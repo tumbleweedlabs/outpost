@@ -47,6 +47,8 @@ import { DriveNameEditor, nameEditorFocus } from './name-editor';
 import { useMediaQuery } from '../notes/use-media-query';
 import { isMarkdownFile, isPathInNoteFolders, useNoteFolders } from '../notes/api';
 import { NoteEditorPane } from '../notes/note-editor-pane';
+import { AddToTasksMenu, useAddToTasksController } from '../tasks/add-to-tasks';
+import { LinkedTasksList } from '../tasks/linked-tasks';
 import './drive.css';
 
 const drive = pillars.find((pillar) => pillar.path === '/drive')!;
@@ -1028,6 +1030,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
       onSelect: ({ target }) => void moveItemsToTrash([target]),
     },
   ]);
+  const driveTasks = useAddToTasksController(userID, null);
   const itemActions = <>
     {singleItem && <MenuItem className="menu-item" onClick={() => openItem(singleItem)}>Open</MenuItem>}
     {phone && selectableList && (
@@ -1044,6 +1047,25 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
       onClick={() => open({ kind: 'move', items: selectedItems })}>Move to…</MenuItem>}
     <MenuItem className="menu-item" disabled={!canDownload || download.checking} onClick={downloadSelection}>{downloadLabel}</MenuItem>
     <MenuItem className="menu-item" disabled={busy || !canShare} onClick={shareSelection}>Share</MenuItem>
+    {singleItem && singleItem.kind === 'file' && !singleItem.hidden && (
+      <>
+        <BaseMenu.Separator className="drive-menu-separator" />
+        <MenuItem
+          className="menu-item"
+          data-testid="drive-menu-add-to-tasks-new"
+          onClick={() => driveTasks.startNewTask({ kind: 'file', id: singleItem.id, title: singleItem.name })}
+        >
+          Add to Tasks: New task
+        </MenuItem>
+        <MenuItem
+          className="menu-item"
+          data-testid="drive-menu-add-to-tasks-existing"
+          onClick={() => driveTasks.openExistingPicker({ kind: 'file', id: singleItem.id, title: singleItem.name })}
+        >
+          Add to a task…
+        </MenuItem>
+      </>
+    )}
     {canDelete && <>
       <BaseMenu.Separator className="drive-menu-separator" />
       <MenuItem className="menu-item drive-menu-danger" disabled={busy || !canMutateSelection}
@@ -1333,7 +1355,30 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
             {showListing && query.hasNextPage && <PageButton pending={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()} />}
           </div>
           {detailsOpen && <DetailsInspector id={detailsID} userID={userID} item={singleItem} close={closeDetails}
-            onShare={(item) => setShareDialog({ location: selectionLocation, item })} footer={<DriveWatchDetails userID={userID} />} />}
+            onShare={(item) => setShareDialog({ location: selectionLocation, item })} footer={
+              <>
+                {singleItem && singleItem.kind === 'file' && !singleItem.hidden && (
+                  <LinkedTasksList
+                    userID={userID}
+                    kind="file"
+                    targetID={singleItem.id}
+                    hideWhenEmpty={false}
+                    emptyText="No linked tasks."
+                    compact
+                    testID="drive-details-linked-tasks"
+                    headerAction={
+                      <AddToTasksMenu
+                        userID={userID}
+                        target={{ kind: 'file', id: singleItem.id, title: singleItem.name }}
+                        variant="compact"
+                        testID="drive-details-add-to-tasks"
+                      />
+                    }
+                  />
+                )}
+                <DriveWatchDetails userID={userID} />
+              </>
+            } />}
         </div>
         </>}
         {previewItem && !uploadsLoading && <DriveLightbox userID={userID} items={previewFiles} active={previewItem}

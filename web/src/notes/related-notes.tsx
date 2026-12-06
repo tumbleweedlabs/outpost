@@ -1,5 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
 import { downloadItemURL } from '../drive/download';
+import { AddToTasksMenu } from '../tasks/add-to-tasks';
+import { LinkedTasksList } from '../tasks/linked-tasks';
+import { openTaskDialog } from '../tasks/task-float';
 import { isMarkdownFile } from './api';
 import { isPlainLinkClick, noteLinkHref, readRelatedLinks, type RelatedNoteLink } from './link-api';
 
@@ -67,5 +70,47 @@ export function RelatedNotes({ noteID, userID, open }: { noteID: string; userID:
         <ReferenceList items={links.data.outgoing ?? []} incoming={false} truncated={links.data.outgoing_truncated} open={open} />
       </section>
     </>
+  );
+}
+
+export function NoteLinkedTasks({
+  userID,
+  noteID,
+  title,
+  inNoteFolder,
+  onClosePanel,
+}: {
+  userID: string;
+  noteID: string;
+  title: string;
+  inNoteFolder: boolean;
+  onClosePanel?: () => void;
+}) {
+  const kind = inNoteFolder ? 'note' : 'file';
+  return (
+    <section aria-label="Linked tasks" className="notes-reference-section">
+      <LinkedTasksList
+        userID={userID}
+        kind={kind}
+        targetID={noteID}
+        hideWhenEmpty={false}
+        emptyText="No linked tasks."
+        compact
+        testID="note-linked-tasks"
+        headerAction={
+          <AddToTasksMenu
+            userID={userID}
+            target={{ kind, id: noteID, title }}
+            variant="compact"
+            testID="note-info-add-to-tasks"
+            onBeforeNewTask={onClosePanel}
+          />
+        }
+        onOpenTask={(task) => {
+          onClosePanel?.();
+          openTaskDialog(task.ref);
+        }}
+      />
+    </section>
   );
 }

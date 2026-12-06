@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
-import { Calendar, ContactRound, Hash, Link2, Plus, X } from 'lucide-react';
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Calendar, ContactRound, Hash, Hourglass, Link2, Plus, X } from 'lucide-react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { TimeFormat } from '../calendar/dates';
 import { searchContactsRequest } from '../contacts/search';
 import { useRecentItems } from '../shell/recent-items';
@@ -9,10 +9,14 @@ import {
   formatTaskTime,
   searchWorkspaceLinks,
   toTaskLinkInputs,
+  toTaskWaitingOnInputs,
   useSharedTags,
+  type CreateTaskInput,
   type SharedTag,
   type TaskLinkInput,
   type TaskLinkKind,
+  type TaskWaitingOnInput,
+  type TaskWaitingOnKind,
 } from './api';
 import {
   linkKey,
@@ -36,6 +40,39 @@ import {
   type QuickAddParserExtension,
 } from './quick-add-parser';
 
+export interface TaskQuickAddPrefillLink {
+  kind: TaskLinkKind;
+  targetID: string;
+  title: string;
+}
+
+export interface TaskQuickAddPrefillWaitingOn {
+  kind: TaskWaitingOnKind;
+  targetID: string;
+  label: string;
+}
+
+/**
+ * Extension chip slot for #602 (event/birthday-following "Shows" lead-time chip
+ * or other contextual quick-add chips).
+ */
+export interface TaskQuickAddExtraChip {
+  id: string;
+  label: string;
+  removable?: boolean;
+  render?: () => ReactNode;
+}
+
+export interface TaskQuickAddPrefill {
+  title?: string;
+  links?: readonly TaskQuickAddPrefillLink[];
+  waitingOn?: readonly TaskQuickAddPrefillWaitingOn[];
+  dueDate?: string;
+  dueTime?: string;
+  extraChips?: readonly TaskQuickAddExtraChip[];
+  createExtras?: Partial<CreateTaskInput>;
+}
+
 export interface QuickAddSubmitPayload {
   title: string;
   tags: string[];
@@ -44,6 +81,8 @@ export interface QuickAddSubmitPayload {
   contacts: string[];
   links: string[];
   resolvedLinks: TaskLinkInput[];
+  waitingOn: TaskWaitingOnInput[];
+  createExtras?: Partial<CreateTaskInput>;
   raw: string;
 }
 
@@ -54,13 +93,59 @@ export interface TaskQuickAddProps {
   placeholder: string;
   ariaLabel: string;
   initialValue?: string;
+  prefill?: TaskQuickAddPrefill | null;
   autoFocus?: boolean;
   inputRef?: React.RefObject<HTMLInputElement | null>;
   testID?: string;
   className?: string;
   extensions?: QuickAddParserExtension;
   onSubmit: (payload: QuickAddSubmitPayload) => Promise<boolean>;
+  onPrefillConsumed?: () => void;
   onClose?: () => void;
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Strips the leading `@` from prefilled Waiting On contact mentions such as
+ * `"Waiting on @Dana Whitfield"` so the saved task title stays readable
+ * (`"Waiting on Dana Whitfield"`) while the structured Contact blocker carries
+ * the Waiting On link.
+ */
+export function cleanPrefilledWaitingTitle(
+  title: string,
+  waitingContacts: readonly Pick<TaskQuickAddPrefillWaitingOn, 'kind' | 'label'>[],
+): string {
+  let out = title;
+  for (const item of waitingContacts) {
+    if (item.kind !== 'contact') continue;
+    const label = item.label.trim();
+    if (!label) continue;
+    const re = new RegExp(`(^|\\s)@(${escapeRegExp(label)})(?=$|\\s|[,.;:!?])`, 'gi');
+    out = out.replace(re, '$1$2');
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+function prefilledWaitingMentionRanges(
+  rawValue: string,
+  waitingContacts: readonly Pick<TaskQuickAddPrefillWaitingOn, 'kind' | 'label'>[],
+): { start: number; end: number }[] {
+  const ranges: { start: number; end: number }[] = [];
+  for (const item of waitingContacts) {
+    if (item.kind !== 'contact') continue;
+    const label = item.label.trim();
+    if (!label) continue;
+    const re = new RegExp(`(^|\\s)(@${escapeRegExp(label)})(?=$|\\s|[,.;:!?])`, 'gi');
+    for (const m of rawValue.matchAll(re)) {
+      const start = (m.index ?? 0) + m[1]!.length;
+      const end = start + m[2]!.length;
+      ranges.push({ start, end });
+    }
+  }
+  return ranges;
 }
 
 interface TagSuggestionOption {
@@ -146,14 +231,17 @@ export function TaskQuickAdd({
   placeholder,
   ariaLabel,
   initialValue = '',
+  prefill = null,
   autoFocus = true,
   inputRef,
   testID = 'tasks-quick-add-input',
   className,
   extensions,
   onSubmit,
+  onPrefillConsumed,
   onClose,
 }: TaskQuickAddProps) {
+  const effectiveInitialValue = prefill?.title ?? initialValue;
   const localRef = useRef<HTMLInputElement>(null);
   const effectiveRef = inputRef ?? localRef;
   const pendingSelectionRef = useRef<number | null>(null);
@@ -163,24 +251,41 @@ export function TaskQuickAdd({
   useEffect(() => () => {
     submitAbortRef.current?.abort();
   }, []);
-  const [value, setValue] = useState(initialValue);
-  const [caret, setCaret] = useState(initialValue.length);
+  const [value, setValue] = useState(effectiveInitialValue);
+  const [caret, setCaret] = useState(effectiveInitialValue.length);
   const [submitting, setSubmitting] = useState(false);
   const [focused, setFocused] = useState(autoFocus);
+  const [hasTyped, setHasTyped] = useState(!effectiveInitialValue);
   const [activeIndex, setActiveIndex] = useState(0);
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
   const [tokenOnlyNotice, setTokenOnlyNotice] = useState(false);
   const [pickedContacts, setPickedContacts] = useState<QuickAddKnownContact[]>([]);
   const [pickedLinks, setPickedLinks] = useState<PickedLinkEntry[]>([]);
+  const [prefilledLinks, setPrefilledLinks] = useState<TaskQuickAddPrefillLink[]>(() =>
+    prefill?.links ? [...prefill.links] : [],
+  );
+  const [prefilledWaitingOn, setPrefilledWaitingOn] = useState<TaskQuickAddPrefillWaitingOn[]>(() =>
+    prefill?.waitingOn ? [...prefill.waitingOn] : [],
+  );
+  const [prefilledDue, setPrefilledDue] = useState<{ dueDate: string; dueTime?: string } | null>(() =>
+    prefill?.dueDate ? { dueDate: prefill.dueDate, dueTime: prefill.dueTime } : null,
+  );
+  const [dismissedExtraChipIDs, setDismissedExtraChipIDs] = useState<string[]>([]);
 
   useEffect(() => {
-    setValue(initialValue);
-    setCaret(initialValue.length);
+    const nextInitial = prefill?.title ?? initialValue;
+    setValue(nextInitial);
+    setCaret(nextInitial.length);
+    setHasTyped(!nextInitial);
     setTokenOnlyNotice(false);
     setDismissedKey(null);
     setPickedContacts([]);
     setPickedLinks([]);
-  }, [initialValue]);
+    setPrefilledLinks(prefill?.links ? [...prefill.links] : []);
+    setPrefilledWaitingOn(prefill?.waitingOn ? [...prefill.waitingOn] : []);
+    setPrefilledDue(prefill?.dueDate ? { dueDate: prefill.dueDate, dueTime: prefill.dueTime } : null);
+    setDismissedExtraChipIDs([]);
+  }, [initialValue, prefill]);
 
   const pickedLinksByLower = useMemo(() => {
     const map = new Map<string, PickedLinkEntry>();
@@ -220,7 +325,7 @@ export function TaskQuickAdd({
 
   // Detect active autocomplete trigger at caret (at most one active; [[ takes priority over # and @).
   const activeTrigger = useMemo(() => {
-    if (!focused) return null;
+    if (!focused || !hasTyped) return null;
     const wiki = findActiveWikiLinkTrigger(value, caret);
     if (wiki) return { mode: 'link' as const, trigger: wiki };
     const hash = findActiveHashTrigger(value, caret);
@@ -228,7 +333,7 @@ export function TaskQuickAdd({
     const mention = findActiveMentionTrigger(value, caret);
     if (mention) return { mode: 'contact' as const, trigger: mention };
     return null;
-  }, [caret, focused, value]);
+  }, [caret, focused, hasTyped, value]);
 
   const triggerKey = activeTrigger
     ? `${activeTrigger.mode}:${activeTrigger.trigger.start}:${activeTrigger.trigger.prefix}`
@@ -457,13 +562,17 @@ export function TaskQuickAdd({
       uniqueWikiTokens.push(inner);
     }
 
+    const waitingMentionRanges = prefilledWaitingMentionRanges(rawValue, prefilledWaitingOn);
+    const overlapsWaitingMention = (start: number, end: number) =>
+      waitingMentionRanges.some((r) => start < r.end && end > r.start);
+
     const uniqueMentions: string[] = [];
     const seenMentions = new Set<string>();
     for (const m of rawValue.matchAll(/(^|\s)(@[\p{L}\p{M}\p{N}._+-]+)/gu)) {
       const start = (m.index ?? 0) + m[1]!.length;
       const rawTok = m[2]!;
       const end = start + rawTok.length;
-      if (overlapsChip(start, end)) continue;
+      if (overlapsChip(start, end) || overlapsWaitingMention(start, end)) continue;
       const q = rawTok.slice(1).trim();
       const lower = q.toLowerCase();
       if (!q || seenMentions.has(lower)) continue;
@@ -549,8 +658,9 @@ export function TaskQuickAdd({
     });
     const bareSyntaxTokenOnly = syntaxParsed.tokenOnly;
 
-    const resolvedLinks = toTaskLinkInputs(
-      finalParsed.chips.flatMap((chip): TaskLinkInput[] => {
+    const resolvedLinks = toTaskLinkInputs([
+      ...prefilledLinks.map((link): TaskLinkInput => ({ kind: link.kind, target_id: link.targetID })),
+      ...finalParsed.chips.flatMap((chip): TaskLinkInput[] => {
         if (chip.kind === 'contact' && chip.contactId) {
           return [{ kind: 'contact', target_id: chip.contactId }];
         }
@@ -559,7 +669,7 @@ export function TaskQuickAdd({
         }
         return [];
       }),
-    );
+    ]);
 
     return { result: finalParsed, resolvedLinks, bareSyntaxTokenOnly };
   };
@@ -583,27 +693,45 @@ export function TaskQuickAdd({
         controller.signal,
       );
       if (controller.signal.aborted) return;
-      if (result.tokenOnly || bareSyntaxTokenOnly || !result.title) {
+      const cleanedTitle = cleanPrefilledWaitingTitle(result.title, prefilledWaitingOn);
+      if (result.tokenOnly || bareSyntaxTokenOnly || !cleanedTitle) {
         setTokenOnlyNotice(true);
         requestAnimationFrame(() => effectiveRef.current?.focus());
         return;
       }
+      const waitingOn = toTaskWaitingOnInputs(
+        prefilledWaitingOn.map((item) => ({
+          kind: item.kind,
+          target_id: item.targetID,
+          label: item.label,
+        })),
+      );
+      const effectiveDueDate = result.dueDate ?? prefilledDue?.dueDate;
+      const effectiveDueTime = result.dueDate ? result.dueTime : prefilledDue?.dueTime;
       const ok = await onSubmit({
-        title: result.title,
+        title: cleanedTitle,
         tags: result.tags,
-        dueDate: result.dueDate,
-        dueTime: result.dueTime,
+        dueDate: effectiveDueDate,
+        dueTime: effectiveDueTime,
         contacts: result.contacts,
         links: result.links,
         resolvedLinks,
+        waitingOn,
+        createExtras: prefill?.createExtras,
         raw: value,
       });
       if (ok) {
         setValue('');
         setCaret(0);
+        setHasTyped(true);
         setPickedContacts([]);
         setPickedLinks([]);
+        setPrefilledLinks([]);
+        setPrefilledWaitingOn([]);
+        setPrefilledDue(null);
+        setDismissedExtraChipIDs([]);
         setDismissedKey(null);
+        onPrefillConsumed?.();
         requestAnimationFrame(() => effectiveRef.current?.focus());
       }
     } finally {
@@ -654,6 +782,7 @@ export function TaskQuickAdd({
             const nextVal = event.target.value;
             setValue(nextVal);
             setCaret(event.target.selectionStart ?? nextVal.length);
+            setHasTyped(true);
             setTokenOnlyNotice(false);
             setDismissedKey(null);
           }}
@@ -768,42 +897,167 @@ export function TaskQuickAdd({
         )}
       </div>
 
-      {previewChips.length > 0 && (
-        <div className="tasks-quick-add-chips" data-testid="tasks-quick-add-chips">
-          {previewChips.map((chip) => {
-            const label =
-              chip.kind === 'due' && chip.dueDate
-                ? `${formatDueDate(chip.dueDate, today)}${chip.dueTime ? ` ${formatTaskTime(chip.dueTime, timeFormat)}` : ''}`
-                : chip.label;
-            return (
+      {(() => {
+        const showPrefilledDue = Boolean(prefilledDue && !parsed.dueDate);
+        const visibleExtraChips = (prefill?.extraChips ?? []).filter(
+          (chip) => !dismissedExtraChipIDs.includes(chip.id),
+        );
+        const hasAnyChips =
+          previewChips.length > 0 ||
+          showPrefilledDue ||
+          prefilledWaitingOn.length > 0 ||
+          prefilledLinks.length > 0 ||
+          visibleExtraChips.length > 0;
+        if (!hasAnyChips) return null;
+        return (
+          <div className="tasks-quick-add-chips" data-testid="tasks-quick-add-chips">
+            {showPrefilledDue && prefilledDue && (
               <span
-                key={`${chip.kind}:${chip.start}:${chip.label}`}
                 className="task-chip tasks-quick-add-chip"
-                data-kind={chip.kind}
+                data-kind="due"
+                data-prefilled="true"
+                data-testid="tasks-quick-add-prefilled-due"
               >
-                {chip.kind === 'due' && <Calendar size={11} aria-hidden="true" />}
-                {chip.kind === 'contact' && <ContactRound size={11} aria-hidden="true" />}
-                {chip.kind === 'link' &&
-                  (chip.linkKind ? (
-                    <TaskLinkIcon kind={chip.linkKind} size={11} />
-                  ) : (
-                    <Link2 size={11} aria-hidden="true" />
-                  ))}
-                <span>{label}</span>
+                <Calendar size={11} aria-hidden="true" />
+                <span>
+                  {formatDueDate(prefilledDue.dueDate, today)}
+                  {prefilledDue.dueTime ? ` ${formatTaskTime(prefilledDue.dueTime, timeFormat)}` : ''}
+                </span>
                 <button
                   type="button"
                   className="task-chip-remove"
-                  aria-label={`Remove ${label}`}
+                  aria-label="Remove due date"
                   onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => handleRemoveChip(chip)}
+                  onClick={() => {
+                    setPrefilledDue(null);
+                    requestAnimationFrame(() => effectiveRef.current?.focus());
+                  }}
                 >
                   <X size={11} aria-hidden="true" />
                 </button>
               </span>
-            );
-          })}
-        </div>
-      )}
+            )}
+            {prefilledWaitingOn.map((item) => {
+              const label = item.kind === 'contact' ? `Waiting on @${item.label}` : `Waiting on ${item.label}`;
+              return (
+                <span
+                  key={`waiting:${item.kind}:${item.targetID}`}
+                  className="task-chip tasks-quick-add-chip"
+                  data-kind="waiting"
+                  data-prefilled="true"
+                  data-testid={`tasks-quick-add-waiting-${item.kind}-${item.targetID}`}
+                >
+                  <Hourglass size={11} aria-hidden="true" />
+                  <span>{label}</span>
+                  <button
+                    type="button"
+                    className="task-chip-remove"
+                    aria-label={`Remove ${label}`}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      setPrefilledWaitingOn((prev) =>
+                        prev.filter((entry) => !(entry.kind === item.kind && entry.targetID === item.targetID)),
+                      );
+                      requestAnimationFrame(() => effectiveRef.current?.focus());
+                    }}
+                  >
+                    <X size={11} aria-hidden="true" />
+                  </button>
+                </span>
+              );
+            })}
+            {prefilledLinks.map((link) => (
+              <span
+                key={`prefill:${link.kind}:${link.targetID}`}
+                className="task-chip tasks-quick-add-chip"
+                data-kind="link"
+                data-link-kind={link.kind}
+                data-prefilled="true"
+                data-testid={`tasks-quick-add-link-${link.kind}-${link.targetID}`}
+              >
+                <TaskLinkIcon kind={link.kind} size={11} />
+                <span className="tasks-quick-add-chip-label" title={link.title}>{link.title}</span>
+                <button
+                  type="button"
+                  className="task-chip-remove"
+                  aria-label={`Remove link to ${link.title}`}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => {
+                    setPrefilledLinks((prev) =>
+                      prev.filter((entry) => !(entry.kind === link.kind && entry.targetID === link.targetID)),
+                    );
+                    requestAnimationFrame(() => effectiveRef.current?.focus());
+                  }}
+                >
+                  <X size={11} aria-hidden="true" />
+                </button>
+              </span>
+            ))}
+            {visibleExtraChips.map((chip) =>
+              chip.render ? (
+                <span key={`extra:${chip.id}`} className="tasks-quick-add-extra-chip" data-extra-chip={chip.id}>
+                  {chip.render()}
+                </span>
+              ) : (
+                <span
+                  key={`extra:${chip.id}`}
+                  className="task-chip tasks-quick-add-chip"
+                  data-kind="extra"
+                  data-extra-chip={chip.id}
+                >
+                  <span>{chip.label}</span>
+                  {chip.removable && (
+                    <button
+                      type="button"
+                      className="task-chip-remove"
+                      aria-label={`Remove ${chip.label}`}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => {
+                        setDismissedExtraChipIDs((prev) => [...prev, chip.id]);
+                        requestAnimationFrame(() => effectiveRef.current?.focus());
+                      }}
+                    >
+                      <X size={11} aria-hidden="true" />
+                    </button>
+                  )}
+                </span>
+              ),
+            )}
+            {previewChips.map((chip) => {
+              const label =
+                chip.kind === 'due' && chip.dueDate
+                  ? `${formatDueDate(chip.dueDate, today)}${chip.dueTime ? ` ${formatTaskTime(chip.dueTime, timeFormat)}` : ''}`
+                  : chip.label;
+              return (
+                <span
+                  key={`${chip.kind}:${chip.start}:${chip.label}`}
+                  className="task-chip tasks-quick-add-chip"
+                  data-kind={chip.kind}
+                >
+                  {chip.kind === 'due' && <Calendar size={11} aria-hidden="true" />}
+                  {chip.kind === 'contact' && <ContactRound size={11} aria-hidden="true" />}
+                  {chip.kind === 'link' &&
+                    (chip.linkKind ? (
+                      <TaskLinkIcon kind={chip.linkKind} size={11} />
+                    ) : (
+                      <Link2 size={11} aria-hidden="true" />
+                    ))}
+                  <span>{label}</span>
+                  <button
+                    type="button"
+                    className="task-chip-remove"
+                    aria-label={`Remove ${label}`}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => handleRemoveChip(chip)}
+                  >
+                    <X size={11} aria-hidden="true" />
+                  </button>
+                </span>
+              );
+            })}
+          </div>
+        );
+      })()}
 
       {tokenOnlyNotice && (
         <p className="tasks-quick-add-hint" role="status" data-testid="tasks-quick-add-token-only">

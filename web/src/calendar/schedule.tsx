@@ -1,10 +1,13 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { Repeat } from 'lucide-react';
-import { useId, useLayoutEffect, useMemo, useRef, type CSSProperties, type PointerEvent, type ReactNode, type RefObject } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode, type RefObject } from 'react';
 import { ContextMenu, ContextMenuActionList, resolveContextMenuEntries } from '../components/ui/context-menu';
 import { MenuItem, MenuLinkItem, MenuSeparator } from '../components/ui/menu';
 import { Popover } from '../components/ui/popover';
+import { AddToTasksMenu, type AddToTasksQuickAddExtra } from '../tasks/add-to-tasks';
+import { LinkedTasksList } from '../tasks/linked-tasks';
+import { openTaskDialog } from '../tasks/task-float';
 import {
   addDays, compactTimeRange, eventCardTime, eventRange, eventDayLabel, eventTimeLabel, formatDate, formatMinutes, isScheduledEvent, isScheduledTask, layoutDayStrips, layoutTimedEvents, wallMinutes,
   type CalendarEvent, type CalendarResource, type CalendarTask, type ScheduledEvent, type ScheduleItem, type TimeFormat,
@@ -26,6 +29,9 @@ export type ScheduleEventActionOptions = {
 };
 
 type ScheduleProps = {
+  userID?: string;
+  /** Optional extension hook for #602's birthday-following "Shows" chip & follow payload. */
+  birthdayAddToTasksExtra?: (contactID: string, day: string) => AddToTasksQuickAddExtra | undefined;
   days: string[];
   events: ScheduleItem[];
   today: string;
@@ -56,7 +62,98 @@ export function calendarColor(value: string): CSSProperties {
   return { '--calendar-color': value } as CSSProperties;
 }
 
-function EventButton({ item, format, busy, onEvent, onTask, onToggleTask, pendingTaskIDs, selected, style, showTime = false, showRepeats = true, nested = false, short = false, onDrag }: {
+function BirthdayPopoverButton({
+  userID,
+  birthdayAddToTasksExtra,
+  item,
+  name,
+  description,
+  format,
+  busy,
+  buttonProps,
+  content,
+}: {
+  userID?: string;
+  birthdayAddToTasksExtra?: ScheduleProps['birthdayAddToTasksExtra'];
+  item: Extract<ScheduleItem, { contactID: string }>;
+  name: string;
+  description: string;
+  format: TimeFormat;
+  busy: boolean;
+  buttonProps: {
+    className: string;
+    'data-nested'?: true;
+    'data-short'?: true;
+    'data-selected'?: true;
+    'data-occurrence'?: string;
+    style: CSSProperties;
+    title: string;
+  };
+  content: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Popover
+      label={name}
+      title={name}
+      side="right"
+      open={open}
+      onOpenChange={setOpen}
+      className="calendar-event-popover"
+      testID="calendar-birthday-popover"
+      trigger={
+        <button {...buttonProps} type="button" disabled={busy} aria-label={name} aria-description={description}>
+          {content}
+        </button>
+      }
+    >
+      <p className="calendar-event-when">
+        <span>{eventRange(item.firstDay, addDays(item.lastDay, 1), format).day}</span>
+      </p>
+      <p className="calendar-event-line">
+        <span className="calendar-swatch" style={calendarColor(item.calendar.color)} aria-hidden="true" />
+        <span>{item.calendar.name} · Read only</span>
+      </p>
+      {userID && (
+        <LinkedTasksList
+          userID={userID}
+          kind="contact"
+          targetID={item.contactID}
+          contactName={name}
+          compact
+          testID="calendar-birthday-linked-tasks"
+          onOpenTask={(task) => {
+            setOpen(false);
+            openTaskDialog(task.ref);
+          }}
+        />
+      )}
+      <div className="calendar-event-actions">
+        <Link className="primary-button" to="/contacts" search={{ contact: item.contactID }}>
+          View contact
+        </Link>
+        {userID && (
+          <AddToTasksMenu
+            userID={userID}
+            target={{ kind: 'contact', id: item.contactID, title: name, isBirthday: true }}
+            variant="button"
+            testID="calendar-birthday-add-to-tasks"
+            extraQuickAdd={
+              birthdayAddToTasksExtra
+                ? () => birthdayAddToTasksExtra(item.contactID, item.firstDay)
+                : undefined
+            }
+            onBeforeNewTask={() => setOpen(false)}
+          />
+        )}
+      </div>
+    </Popover>
+  );
+}
+
+function EventButton({ userID, birthdayAddToTasksExtra, item, format, busy, onEvent, onTask, onToggleTask, pendingTaskIDs, selected, style, showTime = false, showRepeats = true, nested = false, short = false, onDrag }: {
+  userID?: string;
+  birthdayAddToTasksExtra?: ScheduleProps['birthdayAddToTasksExtra'];
   item: ScheduleItem;
   format: TimeFormat;
   busy: boolean;
@@ -148,17 +245,17 @@ function EventButton({ item, format, busy, onEvent, onTask, onToggleTask, pendin
     title: [name, description].join(' · '),
   };
   if ('contactID' in item) return (
-    <Popover label={name} title={name} side="right" className="calendar-event-popover" testID="calendar-birthday-popover"
-      trigger={<button {...props} type="button" disabled={busy} aria-label={name} aria-description={description}>{content}</button>}>
-      <p className="calendar-event-when"><span>{eventRange(item.firstDay, addDays(item.lastDay, 1), format).day}</span></p>
-      <p className="calendar-event-line">
-        <span className="calendar-swatch" style={calendarColor(item.calendar.color)} aria-hidden="true" />
-        <span>{item.calendar.name} · Read only</span>
-      </p>
-      <div className="calendar-event-actions">
-        <Link className="primary-button" to="/contacts" search={{ contact: item.contactID }}>View contact</Link>
-      </div>
-    </Popover>
+    <BirthdayPopoverButton
+      userID={userID}
+      birthdayAddToTasksExtra={birthdayAddToTasksExtra}
+      item={item}
+      name={name}
+      description={description}
+      format={format}
+      busy={busy}
+      buttonProps={props}
+      content={content}
+    />
   );
   return <button {...props} type="button" disabled={busy} aria-label={name} aria-description={description}
     data-event-key={occurrenceKey(item)}
@@ -179,7 +276,7 @@ function openingHour(now: string) {
   return Math.min(18, Math.max(7, Math.floor(wallMinutes(now) / 60) - 1));
 }
 
-export function TimeGrid({ days, events, today, format, busy, onEvent, onTask, onToggleTask, onSnoozeTask, pendingTaskIDs, selected, now, scroll, onDay, canCreate, onCreate, onChange, draft }: ScheduleProps & {
+export function TimeGrid({ userID, birthdayAddToTasksExtra, days, events, today, format, busy, onEvent, onTask, onToggleTask, onSnoozeTask, pendingTaskIDs, selected, now, scroll, onDay, canCreate, onCreate, onChange, draft }: ScheduleProps & {
   now: string;
   /** Where the grid was scrolled, kept by the page so paging keeps the visible hours. */
   scroll: RefObject<number | undefined>;
@@ -242,7 +339,7 @@ export function TimeGrid({ days, events, today, format, busy, onEvent, onTask, o
         <section className="calendar-grid-tracks calendar-day-strips" aria-label="All-day and multi-day events">
           <span className="calendar-hour-label" style={{ gridArea: '1 / 1' }}>All day</span>
           {strips.map(({ item, row, start, end }) => <EventButton key={occurrenceKey(item)}
-            {...{ item, format, busy, onEvent, onTask, onToggleTask, pendingTaskIDs, selected }}
+            {...{ userID, birthdayAddToTasksExtra, item, format, busy, onEvent, onTask, onToggleTask, pendingTaskIDs, selected }}
             onDrag={isScheduledTask(item) ? handleFor(item) : undefined}
             style={{ gridColumn: `${start + 2} / ${end + 3}`, gridRow: row + 1 }} />)}
           {preview?.kind === 'allDay' && days.includes(preview.day) && <div className="calendar-drag-preview calendar-task-drag-preview" aria-hidden="true" style={{
@@ -270,7 +367,7 @@ export function TimeGrid({ days, events, today, format, busy, onEvent, onTask, o
               {blocks.map(({ item, start, end, column, columns, indent }) => {
                 const isTask = isScheduledTask(item);
                 return <EventButton key={occurrenceKey(item)}
-                  {...{ item, format, busy, onEvent, onTask, onToggleTask, pendingTaskIDs, selected }} onDrag={handleFor(item)}
+                  {...{ userID, birthdayAddToTasksExtra, item, format, busy, onEvent, onTask, onToggleTask, pendingTaskIDs, selected }} onDrag={handleFor(item)}
                   showTime={isTask ? true : end - start >= 45}
                   short={!isTask && end - start < 45} showRepeats={!isTask && end - start >= 75} style={{
                     '--indent': indent,
@@ -341,7 +438,7 @@ function DayMarks({ items }: { items: ScheduleItem[] }) {
   );
 }
 
-export function MonthGrid({ days, events, today, format, busy, onEvent, onTask, onToggleTask, onSnoozeTask, pendingTaskIDs, selected, date, onDay, picked }: ScheduleProps & {
+export function MonthGrid({ userID, birthdayAddToTasksExtra, days, events, today, format, busy, onEvent, onTask, onToggleTask, onSnoozeTask, pendingTaskIDs, selected, date, onDay, picked }: ScheduleProps & {
   date: string;
   onDay: (date: string) => void;
   /** On a phone, the day whose events show under the month. */
@@ -371,7 +468,7 @@ export function MonthGrid({ days, events, today, format, busy, onEvent, onTask, 
             onClick={() => onDay(day)}>{Number(day.slice(-2))}</button>
           {picked === undefined
             ? onDayItems(events, day).map((item) => <EventButton key={occurrenceKey(item)}
-              {...{ item, format, busy, onEvent, onTask, onToggleTask, pendingTaskIDs, selected }}
+              {...{ userID, birthdayAddToTasksExtra, item, format, busy, onEvent, onTask, onToggleTask, pendingTaskIDs, selected }}
               showTime={isScheduledTask(item)}
               onDrag={isScheduledTask(item) && !item.done && onSnoozeTask && !pendingTaskIDs?.has(item.task.id) ? (event) => startMonthDrag(event, item) : undefined} />)
             : <DayMarks items={onDayItems(events, day)} />}
@@ -387,7 +484,7 @@ function agendaDay(day: string, today: string) {
   return formatDate(day, { weekday: 'long', month: 'long', day: 'numeric', ...(day.slice(0, 4) !== today.slice(0, 4) && { year: 'numeric' }) });
 }
 
-export function AgendaList({ days, events, today, format, busy, onEvent, onTask, onToggleTask, pendingTaskIDs, selected, loading, empty = 'No events in this period.' }: ScheduleProps & {
+export function AgendaList({ userID, birthdayAddToTasksExtra, days, events, today, format, busy, onEvent, onTask, onToggleTask, pendingTaskIDs, selected, loading, empty = 'No events in this period.' }: ScheduleProps & {
   loading?: boolean;
   /** What shows when the period has no events. */
   empty?: string;
@@ -419,7 +516,7 @@ export function AgendaList({ days, events, today, format, busy, onEvent, onTask,
                 style={calendarColor(isScheduledTask(item) && item.overdue ? 'var(--status-err)' : item.calendar.color)}
               >
                 {!item.allDay && <time dateTime={item.event.start}>{eventCardTime(item, format)}</time>}
-                <EventButton {...{ item, format, busy, onEvent, onTask, onToggleTask, pendingTaskIDs, selected }} />
+                <EventButton {...{ userID, birthdayAddToTasksExtra, item, format, busy, onEvent, onTask, onToggleTask, pendingTaskIDs, selected }} />
                 <span>
                   {item.allDay ? 'All day · ' : ''}
                   {item.calendar.name}
