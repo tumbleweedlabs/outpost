@@ -1,4 +1,4 @@
-package app_test
+package calendar_test
 
 import (
 	"net/http"
@@ -8,13 +8,12 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
-
-const calendarOccurrencesPath = "/api/v1/calendar/occurrences"
 
 func TestCalendarRecurringSeriesHTTP(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	event := createCalendarEventHTTP(t, f, map[string]any{
 		"calendar_id": cal.ID, "summary": "Night shift", "start": "2027-03-12T02:30",
@@ -30,9 +29,9 @@ func TestCalendarRecurringSeriesHTTP(t *testing.T) {
 		path := rangePath
 		var result []string
 		for {
-			resp, body := doJSONReq(t, f.ti, http.MethodGet, path, nil, f.aliceCookie, nil)
-			assertAccountStatus(t, resp, body, 200, "")
-			page := decodeIsolation[pagination.Page[httpapi.CalendarEventResource]](t, body)
+			resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, path, nil, f.AliceCookie, nil)
+			apiclient.AssertStatus(t, resp, body, 200, "")
+			page := apiclient.Decode[pagination.Page[httpapi.CalendarEventResource]](t, body)
 			for _, item := range page.Items {
 				if item.ID != event.ID || item.EditableStart || !item.Recurring {
 					t.Fatalf("expected a guarded occurrence of the series: %+v", item)
@@ -50,13 +49,13 @@ func TestCalendarRecurringSeriesHTTP(t *testing.T) {
 	}
 
 	path := calendarEventsPath + "/" + event.ID
-	headers := sameOriginHeaders(f.ti)
+	headers := apiclient.SameOriginHeaders(f.TI)
 	headers["If-Match"] = event.ETag
-	resp, body := doJSONReq(t, f.ti, http.MethodPatch, path+"?scope=series", map[string]any{
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodPatch, path+"?scope=series", map[string]any{
 		"recurrence": map[string]any{"frequency": "daily", "interval": 2, "until": "2027-03-16"},
-	}, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, 200, "")
-	changed := decodeIsolation[httpapi.CalendarEventDocument](t, body)
+	}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	changed := apiclient.Decode[httpapi.CalendarEventDocument](t, body)
 	if !strings.Contains(changed.ICalendar, "RRULE:FREQ=DAILY;INTERVAL=2;UNTIL=20270317T035959Z") {
 		t.Fatalf("expected inclusive local date in the rule: %s", changed.ICalendar)
 	}
@@ -64,8 +63,8 @@ func TestCalendarRecurringSeriesHTTP(t *testing.T) {
 		t.Fatalf("edited occurrences = %v, want %v", got, want)
 	}
 	headers["If-Match"] = changed.ETag
-	resp, body = doJSONReq(t, f.ti, http.MethodDelete, path+"?scope=series", nil, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, 204, "")
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodDelete, path+"?scope=series", nil, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 204, "")
 	if got := starts(); len(got) != 0 {
 		t.Fatalf("deleted series still has occurrences: %v", got)
 	}
@@ -73,7 +72,7 @@ func TestCalendarRecurringSeriesHTTP(t *testing.T) {
 
 func TestCalendarRecurrenceTimingEditsHTTP(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	for _, tc := range []struct {
 		name string
@@ -91,12 +90,12 @@ func TestCalendarRecurrenceTimingEditsHTTP(t *testing.T) {
 				"calendar_id": cal.ID, "summary": "Roundtable", "start": "2027-02-09T09:00",
 				"end": "2027-02-09T10:00", "timezone": "America/New_York", "recurrence": tc.rule,
 			}, "")
-			headers := sameOriginHeaders(f.ti)
+			headers := apiclient.SameOriginHeaders(f.TI)
 			headers["If-Match"] = event.ETag
 			path := calendarEventsPath + "/" + event.ID + "?scope=series"
-			resp, body := doJSONReq(t, f.ti, http.MethodPatch, path, tc.edit, f.aliceCookie, headers)
-			assertAccountStatus(t, resp, body, 200, "")
-			edited := decodeIsolation[httpapi.CalendarEventDocument](t, body)
+			resp, body := apiclient.DoJSON(t, f.TI, http.MethodPatch, path, tc.edit, f.AliceCookie, headers)
+			apiclient.AssertStatus(t, resp, body, 200, "")
+			edited := apiclient.Decode[httpapi.CalendarEventDocument](t, body)
 			if edited.Recurrence == nil || !strings.Contains(edited.ICalendar, tc.want) {
 				t.Fatalf("want editable recurrence with %q: %s", tc.want, edited.ICalendar)
 			}
@@ -106,7 +105,7 @@ func TestCalendarRecurrenceTimingEditsHTTP(t *testing.T) {
 
 func TestCalendarImportedDateOnlyRecurrenceBoundsHTTP(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	raw := strings.Join([]string{
 		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "BEGIN:VEVENT",
@@ -117,9 +116,9 @@ func TestCalendarImportedDateOnlyRecurrenceBoundsHTTP(t *testing.T) {
 	}, "\r\n")
 	createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "icalendar": raw}, "")
 	path := calendarOccurrencesPath + "?start=2027-03-01&end=2027-03-07"
-	resp, body := doJSONReq(t, f.ti, http.MethodGet, path, nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	page := decodeIsolation[httpapi.CalendarOccurrencePage](t, body)
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, path, nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	page := apiclient.Decode[httpapi.CalendarOccurrencePage](t, body)
 	var starts []string
 	for _, occurrence := range page.Items {
 		starts = append(starts, occurrence.Start)
@@ -131,7 +130,7 @@ func TestCalendarImportedDateOnlyRecurrenceBoundsHTTP(t *testing.T) {
 
 func TestCalendarImportedSeriesHTTP(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	raw := strings.Join([]string{
 		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN",
@@ -155,20 +154,20 @@ func TestCalendarImportedSeriesHTTP(t *testing.T) {
 		t.Fatalf("expected an advanced recurrence summary: %+v", event)
 	}
 	path := calendarEventsPath + "/" + event.ID
-	headers := sameOriginHeaders(f.ti)
+	headers := apiclient.SameOriginHeaders(f.TI)
 	headers["If-Match"] = event.ETag
-	resp, body := doJSONReq(t, f.ti, http.MethodPatch, path+"?scope=series", map[string]string{"summary": "New title"}, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, 200, "")
-	edited := decodeIsolation[httpapi.CalendarEventDocument](t, body)
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodPatch, path+"?scope=series", map[string]string{"summary": "New title"}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	edited := apiclient.Decode[httpapi.CalendarEventDocument](t, body)
 	wantRaw := strings.Replace(raw, "SUMMARY:Imported", "SUMMARY:New title", 1)
 	if edited.ICalendar != wantRaw {
 		t.Fatalf("series edit changed unrelated bytes:\n%s", edited.ICalendar)
 	}
 
 	rangePath := calendarOccurrencesPath + "?start=2027-03-01&end=2027-06-01"
-	resp, body = doJSONReq(t, f.ti, http.MethodGet, rangePath, nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	got := decodeIsolation[httpapi.CalendarOccurrencePage](t, body)
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodGet, rangePath, nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	got := apiclient.Decode[httpapi.CalendarOccurrencePage](t, body)
 	if got.Incomplete || len(got.Items) != 3 {
 		t.Fatalf("expected moved instance and added dates, got %s", body)
 	}
@@ -183,18 +182,18 @@ func TestCalendarImportedSeriesHTTP(t *testing.T) {
 		}
 	}
 
-	resp, body = doJSONReq(t, f.ti, http.MethodGet, rangePath, nil, f.bobCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	if leaked := decodeIsolation[httpapi.CalendarOccurrencePage](t, body).Items; len(leaked) != 0 {
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodGet, rangePath, nil, f.BobCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	if leaked := apiclient.Decode[httpapi.CalendarOccurrencePage](t, body).Items; len(leaked) != 0 {
 		t.Fatalf("another workspace's occurrences leaked: %+v", leaked)
 	}
 
 	headers["If-Match"] = edited.ETag
-	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path+"?scope=series", map[string]any{
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPatch, path+"?scope=series", map[string]any{
 		"recurrence": map[string]any{"frequency": "daily", "until": "2027-03-02"},
-	}, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, 200, "")
-	replaced := decodeIsolation[httpapi.CalendarEventDocument](t, body)
+	}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	replaced := apiclient.Decode[httpapi.CalendarEventDocument](t, body)
 	zoneStart, zoneEnd := strings.Index(raw, "BEGIN:VTIMEZONE"), strings.Index(raw, "END:VTIMEZONE")+len("END:VTIMEZONE")
 	if !strings.Contains(replaced.ICalendar, raw[zoneStart:zoneEnd]) ||
 		!strings.Contains(replaced.ICalendar, "RRULE:FREQ=DAILY;UNTIL=20270302T205959Z") ||
@@ -206,7 +205,7 @@ func TestCalendarImportedSeriesHTTP(t *testing.T) {
 
 func TestCalendarRecurringTimezoneHTTP(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	event := createCalendarEventHTTP(t, f, map[string]any{
 		"calendar_id": cal.ID, "summary": "Friday call", "start": "2027-03-12T09:00",
@@ -229,9 +228,9 @@ func TestCalendarRecurringTimezoneHTTP(t *testing.T) {
 	raw = strings.ReplaceAll(raw, "X-OUTPOST-GENERATED-TIMEZONE:TRUE\r\n", "")
 	roundTrip := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "icalendar": raw}, "")
 	path := calendarOccurrencesPath + "?start=2052-11-01&end=2052-11-11"
-	resp, body := doJSONReq(t, f.ti, http.MethodGet, path, nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	page := decodeIsolation[httpapi.CalendarOccurrencePage](t, body)
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, path, nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	page := apiclient.Decode[httpapi.CalendarOccurrencePage](t, body)
 	var starts []string
 	for _, item := range page.Items {
 		if item.ID == roundTrip.ID {
@@ -245,7 +244,7 @@ func TestCalendarRecurringTimezoneHTTP(t *testing.T) {
 
 func TestCalendarRecurrencePresetsHTTP(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	for _, tc := range []struct {
 		name, start, from, to string
@@ -276,9 +275,9 @@ func TestCalendarRecurrencePresetsHTTP(t *testing.T) {
 				t.Fatalf("authored rule is not editable: %+v", event)
 			}
 			path := calendarOccurrencesPath + "?start=" + tc.from + "&end=" + tc.to + "&timezone=Pacific%2FAuckland"
-			resp, body := doJSONReq(t, f.ti, http.MethodGet, path, nil, f.aliceCookie, nil)
-			assertAccountStatus(t, resp, body, 200, "")
-			page := decodeIsolation[httpapi.CalendarOccurrencePage](t, body)
+			resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, path, nil, f.AliceCookie, nil)
+			apiclient.AssertStatus(t, resp, body, 200, "")
+			page := apiclient.Decode[httpapi.CalendarOccurrencePage](t, body)
 			var got []string
 			for _, item := range page.Items {
 				if item.ID == event.ID {
@@ -293,6 +292,6 @@ func TestCalendarRecurrencePresetsHTTP(t *testing.T) {
 			}
 		})
 	}
-	resp, body := doJSONReq(t, f.ti, http.MethodGet, calendarOccurrencesPath+"?start=2027-01-01&end=2028-01-01", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 422, "invalid_calendar_range")
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, calendarOccurrencesPath+"?start=2027-01-01&end=2028-01-01", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 422, "invalid_calendar_range")
 }

@@ -1,4 +1,4 @@
-package app_test
+package calendar_test
 
 import (
 	"net/http"
@@ -12,9 +12,8 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 	"github.com/tumbleweedlabs/outpost/internal/settings"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
-
-const remindersPath = "/api/v1/calendar/reminders"
 
 func reminderPath(from, through, zone string) string {
 	return remindersPath + "?" + (url.Values{
@@ -24,7 +23,7 @@ func reminderPath(from, through, zone string) string {
 
 func TestCalendarAlarmOffsetsHTTP(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	editable := "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;RELATED=START:-PT15M\r\nDESCRIPTION:Folded display\r\n description\r\nX-APPLE-LOCAL:KEEP\r\nEND:VALARM\r\n"
 	opaque := "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER;VALUE=DATE-TIME:20270312T180000Z\r\nATTACH:CID:sound@example.test\r\nEND:VALARM\r\n"
@@ -33,14 +32,14 @@ func TestCalendarAlarmOffsetsHTTP(t *testing.T) {
 	if event.ICalendar != source || event.OtherAlarms != 1 || !reflect.DeepEqual(event.AlarmOffsets, []calendar.AlarmOffset{{Position: 2, MinutesBefore: 15}}) {
 		t.Fatalf("wrong projection of imported alarms: %+v", event)
 	}
-	headers := sameOriginHeaders(f.ti)
+	headers := apiclient.SameOriginHeaders(f.TI)
 	path := calendarEventsPath + "/" + event.ID
 	patch := func(current httpapi.CalendarEventDocument, data map[string]any) httpapi.CalendarEventDocument {
 		t.Helper()
 		headers["If-Match"] = current.ETag
-		resp, body := doJSONReq(t, f.ti, http.MethodPatch, path, data, f.aliceCookie, headers)
-		assertAccountStatus(t, resp, body, 200, "")
-		return decodeIsolation[httpapi.CalendarEventDocument](t, body)
+		resp, body := apiclient.DoJSON(t, f.TI, http.MethodPatch, path, data, f.AliceCookie, headers)
+		apiclient.AssertStatus(t, resp, body, 200, "")
+		return apiclient.Decode[httpapi.CalendarEventDocument](t, body)
 	}
 
 	renamed := patch(event, map[string]any{"summary": "Garden planning"})
@@ -48,10 +47,10 @@ func TestCalendarAlarmOffsetsHTTP(t *testing.T) {
 		t.Fatalf("unrelated edit changed VALARM bytes: %s", renamed.ICalendar)
 	}
 	headers["If-Match"] = renamed.ETag
-	resp, body := doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodPatch, path, map[string]any{
 		"alarm_offsets": []map[string]int{{"position": 1, "minutes_before": 45}},
-	}, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, 422, "invalid_calendar_event")
+	}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 422, "invalid_calendar_event")
 
 	updated := patch(renamed, map[string]any{"alarm_offsets": []map[string]int{
 		{"position": 2, "minutes_before": 45}, {"minutes_before": 0},
@@ -60,10 +59,10 @@ func TestCalendarAlarmOffsetsHTTP(t *testing.T) {
 		!strings.Contains(updated.ICalendar, "TRIGGER:PT0M\r\nDESCRIPTION:Garden planning") {
 		t.Fatalf("alarm edit changed unrelated native data: %s", updated.ICalendar)
 	}
-	setup := readDAVSetup(t, f.ti, f.aliceCookie)
-	credential, _ := f.createAppPassword(t, f.aliceCookie, "Native alarm sync", "")
+	setup := readDAVSetup(t, f.TI, f.AliceCookie)
+	credential, _ := createAppPassword(t, f, f.AliceCookie, "Native alarm sync", "")
 	davPath := "/dav/" + setup.Username + "/calendars/" + cal.Slug + "/" + event.ID + ".ics"
-	davResponse, davRaw := davRequest(t, f.ti, http.MethodGet, davPath, "", setup.Username, credential.Password, nil)
+	davResponse, davRaw := davRequest(t, f.TI, http.MethodGet, davPath, "", setup.Username, credential.Password, nil)
 	assertDAVStatus(t, davResponse, davRaw, 200)
 	if davRaw != updated.ICalendar {
 		t.Fatalf("DAV response diverged from edited canonical data: %s", davRaw)
@@ -78,7 +77,7 @@ func TestCalendarAlarmOffsetsHTTP(t *testing.T) {
 
 func TestCalendarFollowingAlarmEditPreservesDetachedAlarmHTTP(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	event := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID,
 		"icalendar": scopedCalendarFixture(
@@ -88,13 +87,13 @@ func TestCalendarFollowingAlarmEditPreservesDetachedAlarmHTTP(t *testing.T) {
 			"RECURRENCE-ID:20270303T090000Z", "DTSTART:20270303T100000Z", "SUMMARY:Moved",
 			"BEGIN:VALARM", "ACTION:DISPLAY", "TRIGGER:-PT5M", "DESCRIPTION:Detached alarm", "END:VALARM",
 		)}, "")
-	headers := sameOriginHeaders(f.ti)
+	headers := apiclient.SameOriginHeaders(f.TI)
 	headers["If-Match"] = event.ETag
-	resp, body := doJSONReq(t, f.ti, http.MethodPatch,
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodPatch,
 		scopedEventPath(event.ID, "following", "2027-03-03T09:00:00Z"),
-		map[string]any{"alarm_offsets": []map[string]int{{"position": 1, "minutes_before": 30}}}, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, 200, "")
-	future := decodeIsolation[httpapi.CalendarEventDocument](t, body)
+		map[string]any{"alarm_offsets": []map[string]int{{"position": 1, "minutes_before": 30}}}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	future := apiclient.Decode[httpapi.CalendarEventDocument](t, body)
 	past := readScopedEvent(t, f, event.ID)
 	if !strings.Contains(past.ICalendar, "TRIGGER:-PT15M\r\nDESCRIPTION:Master alarm") ||
 		!strings.Contains(future.ICalendar, "TRIGGER:-PT30M\r\nDESCRIPTION:Master alarm") ||
@@ -105,7 +104,7 @@ func TestCalendarFollowingAlarmEditPreservesDetachedAlarmHTTP(t *testing.T) {
 
 func TestCalendarRemindersHTTP(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	const seriesStart = "2027-03-13T09:00:00"
 	series := createCalendarEventHTTP(t, f, map[string]any{
@@ -124,12 +123,12 @@ func TestCalendarRemindersHTTP(t *testing.T) {
 			if pageCount > 5 {
 				t.Fatal("reminder pagination did not advance")
 			}
-			resp, body := doJSONReq(t, f.ti, http.MethodGet, next, nil, cookie, nil)
-			assertAccountStatus(t, resp, body, 200, "")
+			resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, next, nil, cookie, nil)
+			apiclient.AssertStatus(t, resp, body, 200, "")
 			if got := resp.Header.Get("Cache-Control"); got != "private, no-store" {
 				t.Fatalf("wrong cache policy: %s", got)
 			}
-			page := decodeIsolation[pagination.Page[httpapi.CalendarReminderResource]](t, body)
+			page := apiclient.Decode[pagination.Page[httpapi.CalendarReminderResource]](t, body)
 			result = append(result, page.Items...)
 			next = ""
 			if page.NextCursor != nil {
@@ -139,7 +138,7 @@ func TestCalendarRemindersHTTP(t *testing.T) {
 		return result
 	}
 	path := reminderPath("2027-03-14T12:29:00Z", "2027-03-14T12:30:00Z", "America/New_York")
-	items := read(path, f.aliceCookie)
+	items := read(path, f.AliceCookie)
 	if len(items) != 2 {
 		t.Fatalf("expected two scoped reminders: %+v", items)
 	}
@@ -160,44 +159,44 @@ func TestCalendarRemindersHTTP(t *testing.T) {
 			t.Fatalf("unexpected reminder: %+v", item)
 		}
 	}
-	for _, cookie := range []*http.Cookie{f.bobCookie, f.adminCookie} {
+	for _, cookie := range []*http.Cookie{f.BobCookie, f.AdminCookie} {
 		if got := read(path, cookie); len(got) != 0 {
 			t.Fatalf("unrelated Workspace received reminders: %+v", got)
 		}
 	}
-	resp, body := doJSONReq(t, f.ti, http.MethodGet, path, nil, nil, nil)
-	assertAccountStatus(t, resp, body, 401, "unauthenticated")
-	if got := read(reminderPath("2027-03-14T12:30:00Z", "2027-03-14T12:31:00Z", "UTC"), f.aliceCookie); len(got) != 0 {
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, path, nil, nil, nil)
+	apiclient.AssertStatus(t, resp, body, 401, "unauthenticated")
+	if got := read(reminderPath("2027-03-14T12:30:00Z", "2027-03-14T12:31:00Z", "UTC"), f.AliceCookie); len(got) != 0 {
 		t.Fatalf("already passed reminders leaked over the range edge: %+v", got)
 	}
 }
 
 func TestCalendarNotificationPreferenceHTTP(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newCalendarFixture(t)
 	const path = "/api/v1/me/preferences"
 	get := func(cookie *http.Cookie) settings.Preferences {
 		t.Helper()
-		resp, body := doJSONReq(t, f.ti, http.MethodGet, path, nil, cookie, nil)
-		assertAccountStatus(t, resp, body, 200, "")
-		return decodeIsolation[settings.Preferences](t, body)
+		resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, path, nil, cookie, nil)
+		apiclient.AssertStatus(t, resp, body, 200, "")
+		return apiclient.Decode[settings.Preferences](t, body)
 	}
-	prefs := get(f.aliceCookie)
+	prefs := get(f.AliceCookie)
 	if prefs.CalendarDesktopNotifications {
 		t.Fatal("desktop reminders must default off")
 	}
-	headers := sameOriginHeaders(f.ti)
+	headers := apiclient.SameOriginHeaders(f.TI)
 	headers["If-Match"] = prefs.ETag
-	resp, body := doJSONReq(t, f.ti, http.MethodPatch, path, map[string]bool{"calendar_desktop_notifications": true}, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, 200, "")
-	if !get(f.aliceCookie).CalendarDesktopNotifications || get(f.bobCookie).CalendarDesktopNotifications || get(f.adminCookie).CalendarDesktopNotifications {
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodPatch, path, map[string]bool{"calendar_desktop_notifications": true}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	if !get(f.AliceCookie).CalendarDesktopNotifications || get(f.BobCookie).CalendarDesktopNotifications || get(f.AdminCookie).CalendarDesktopNotifications {
 		t.Fatal("desktop notification opt-in did not persist for just the requesting User")
 	}
 }
 
 func TestCalendarImportedRemindersHTTP(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	seriesText := strings.Join([]string{
 		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN",
@@ -228,9 +227,9 @@ func TestCalendarImportedRemindersHTTP(t *testing.T) {
 			t.Fatal(err)
 		}
 		path := reminderPath(at.Add(-time.Second).Format(time.RFC3339), tc.time, "America/New_York")
-		resp, body := doJSONReq(t, f.ti, http.MethodGet, path, nil, f.aliceCookie, nil)
-		assertAccountStatus(t, resp, body, 200, "")
-		page := decodeIsolation[pagination.Page[httpapi.CalendarReminderResource]](t, body)
+		resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, path, nil, f.AliceCookie, nil)
+		apiclient.AssertStatus(t, resp, body, 200, "")
+		page := apiclient.Decode[pagination.Page[httpapi.CalendarReminderResource]](t, body)
 		if tc.eventID == "" {
 			if len(page.Items) != 0 {
 				t.Fatalf("unexpected reminder at %s: %s", tc.time, body)
