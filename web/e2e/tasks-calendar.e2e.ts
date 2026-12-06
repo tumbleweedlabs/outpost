@@ -336,7 +336,38 @@ test('checks off tasks in place with Undo, opens Task dialog over Calendar, and 
     return `${t.due_date}|${t.due_time ?? ''}`;
   }).toBe(`${sameWeekOtherDay}|`);
 
-  // 5. Drag-to-snooze timed task between days in Month view preserves its due_time.
+  // 5. Drag date-only task from the all-day strip down onto a timed slot (sets due_time),
+  //    then drag it back up into the all-day strip (clears due_time).
+  const movedAllDayChip = allDayStrip.getByTestId(`calendar-task-${allDayTask.ref}`);
+  await expect(movedAllDayChip).toBeVisible();
+  const movedAllDayBox = (await movedAllDayChip.boundingBox())!;
+  const freshTargetColBox = (await targetCol.boundingBox())!;
+  await dragBy(
+    page,
+    { x: movedAllDayBox.x + movedAllDayBox.width * 0.65, y: movedAllDayBox.y + movedAllDayBox.height / 2 },
+    { x: freshTargetColBox.x + freshTargetColBox.width / 2, y: freshTargetColBox.y + 11 * 60 * minute },
+  );
+  await expect(targetCol.getByTestId(`calendar-task-${allDayTask.ref}`)).toBeVisible();
+  await expect.poll(async () => {
+    const t = await readTask(context, origin, allDayTask.id);
+    return `${t.due_date}|${t.due_time ?? ''}`;
+  }).toBe(`${sameWeekOtherDay}|11:00`);
+
+  const nowTimedChip = targetCol.getByTestId(`calendar-task-${allDayTask.ref}`);
+  const nowTimedBox = (await nowTimedChip.boundingBox())!;
+  const stripBox = (await allDayStrip.boundingBox())!;
+  await dragBy(
+    page,
+    { x: nowTimedBox.x + nowTimedBox.width * 0.65, y: nowTimedBox.y + nowTimedBox.height / 2 },
+    { x: freshTargetColBox.x + freshTargetColBox.width / 2, y: stripBox.y + stripBox.height / 2 },
+  );
+  await expect(allDayStrip.getByTestId(`calendar-task-${allDayTask.ref}`)).toBeVisible();
+  await expect.poll(async () => {
+    const t = await readTask(context, origin, allDayTask.id);
+    return `${t.due_date}|${t.due_time ?? ''}`;
+  }).toBe(`${sameWeekOtherDay}|`);
+
+  // 6. Drag-to-snooze timed task between days in Month view preserves its due_time.
   await page.goto(`/calendar?view=month&date=${today}`);
   const monthSource = page.locator(`.calendar-month-day[data-calendar-day="${today}"]`);
   const monthTarget = page.locator(`.calendar-month-day[data-calendar-day="${sameWeekOtherDay}"]`);

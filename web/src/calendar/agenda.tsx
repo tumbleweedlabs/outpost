@@ -268,6 +268,8 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   });
   const [openTaskRef, setOpenTaskRef] = useState<string | null>(null);
   const [snoozeDialogTask, setSnoozeDialogTask] = useState<{ task: Task; mode: 'presets' | 'custom' } | null>(null);
+  const [pendingTaskIDs, setPendingTaskIDs] = useState<ReadonlySet<string>>(() => new Set());
+  const pendingTaskIDsRef = useRef<Set<string>>(new Set());
   const taskColumns = useQuery({
     ...taskColumnsQuery(userID, clock.zone),
     enabled: Boolean(openTaskRef),
@@ -484,110 +486,198 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     restoreCalendarFocus();
   }, [restoreCalendarFocus]);
 
+  const setTaskPending = useCallback((id: string, active: boolean) => {
+    if (active) pendingTaskIDsRef.current.add(id);
+    else pendingTaskIDsRef.current.delete(id);
+    setPendingTaskIDs(new Set(pendingTaskIDsRef.current));
+  }, []);
+
+  const patchCalendarTasksCache = useCallback((updater: (items: Task[]) => Task[]) => {
+    client.setQueriesData<Task[]>(
+      { queryKey: ['tasks', userID, 'calendar'] },
+      (prev) => (prev ? updater(prev) : prev),
+    );
+  }, [client, userID]);
+
   const handleToggleTask = useCallback((task: Task, nextDone: boolean) => {
-    toggleTaskDone.mutate(
-      { task, done: nextDone },
-      {
-        onSuccess: (result) => {
-          const cascaded = result.cascaded_subtask_ids ?? [];
-          showToast({
-            id: 'tasks-check-off',
-            message: nextDone ? `Checked off ${task.ref}` : `Reopened ${task.ref}`,
-            detail: nextDone && cascaded.length > 0
-              ? `Also checked off ${cascaded.length} ${cascaded.length === 1 ? 'subtask' : 'subtasks'}`
-              : undefined,
-            action: {
-              label: 'Undo',
-              run: () => {
-                toggleTaskDone.mutate(
-                  {
+    if (pendingTaskIDsRef.current.has(task.id)) return;
+    const prevCompletedAt = task.completed_at;
+    const prevReturnDate = task.return_date;
+    setTaskPending(task.id, true);
+    // Update the Calendar's task cache immediately so the checkbox never bounces
+    // back before the refetch lands.
+    const optimisticCompletedAt = nextDone ? new Date().toISOString() : undefined;
+    patchCalendarTasksCache((items) =>
+      items.map((item) => (item.id === task.id
+        ? { ...item, completed_at: optimisticCompletedAt, return_date: undefined }
+        : item)),
+    );
+    void (async () => {
+      try {
+        const result = await toggleTaskDone.mutateAsync({ task, done: nextDone });
+        const { cascaded_subtask_ids: cascadedIDs, ...cleanTask } = result;
+        const cascaded = cascadedIDs ?? [];
+        const cascadedSet = new Set(cascaded);
+        patchCalendarTasksCache((items) =>
+          items.map((item) => {
+            if (item.id === cleanTask.id) return { ...item, ...cleanTask };
+            if (nextDone && cascadedSet.has(item.id)) {
+              return { ...item, column_id: cleanTask.column_id, completed_at: cleanTask.completed_at };
+            }
+            return item;
+          }),
+        );
+        showToast({
+          id: `tasks-check-off-${task.id}`,
+          message: nextDone ? `Checked off ${task.ref}` : `Reopened ${task.ref}`,
+          detail: nextDone && cascaded.length > 0
+            ? `Also checked off ${cascaded.length} ${cascaded.length === 1 ? 'subtask' : 'subtasks'}`
+            : undefined,
+          action: {
+            label: 'Undo',
+            run: () => {
+              if (pendingTaskIDsRef.current.has(task.id)) return;
+              const undoDone = !nextDone;
+              setTaskPending(task.id, true);
+              patchCalendarTasksCache((items) =>
+                items.map((item) => {
+                  if (item.id === task.id) {
+                    return { ...item, completed_at: undoDone ? new Date().toISOString() : undefined, return_date: undefined };
+                  }
+                  if (!undoDone && cascadedSet.has(item.id)) {
+                    return { ...item, completed_at: undefined };
+                  }
+                  return item;
+                }),
+              );
+              void (async () => {
+                try {
+                  const undone = await toggleTaskDone.mutateAsync({
                     task: result,
-                    done: !nextDone,
+                    done: undoDone,
                     restoreSubtaskIDs: nextDone && cascaded.length > 0 ? cascaded : undefined,
                     skipIfMatch: true,
-                  },
-                  {
-                    onError: (err) => {
-                      showToast({
-                        message: nextDone ? 'Could not undo check-off' : 'Could not undo reopen',
-                        detail: err instanceof Error ? err.message : undefined,
-                        tone: 'error',
-                      });
-                    },
-                  },
-                );
-              },
+                  });
+                  const { cascaded_subtask_ids: _ignored, ...cleanUndone } = undone;
+                  patchCalendarTasksCache((items) =>
+                    items.map((item) => {
+                      if (item.id === cleanUndone.id) return { ...item, ...cleanUndone };
+                      if (!undoDone && cascadedSet.has(item.id)) {
+                        return { ...item, column_id: cleanUndone.column_id, completed_at: undefined };
+                      }
+                      return item;
+                    }),
+                  );
+                } catch (err) {
+                  void client.invalidateQueries({ queryKey: ['tasks', userID] });
+                  showToast({
+                    message: nextDone ? 'Could not undo check-off' : 'Could not undo reopen',
+                    detail: err instanceof Error ? err.message : undefined,
+                    tone: 'error',
+                  });
+                } finally {
+                  setTaskPending(task.id, false);
+                }
+              })();
             },
-          });
-        },
-        onError: (err) => {
-          showToast({
-            message: nextDone ? 'Could not check off task' : 'Could not uncheck task',
-            detail: err instanceof Error ? err.message : undefined,
-            tone: 'error',
-          });
-        },
-      },
-    );
-  }, [toggleTaskDone]);
+          },
+        });
+      } catch (err) {
+        patchCalendarTasksCache((items) =>
+          items.map((item) => (item.id === task.id
+            ? { ...item, completed_at: prevCompletedAt, return_date: prevReturnDate }
+            : item)),
+        );
+        showToast({
+          message: nextDone ? 'Could not check off task' : 'Could not uncheck task',
+          detail: err instanceof Error ? err.message : undefined,
+          tone: 'error',
+        });
+      } finally {
+        setTaskPending(task.id, false);
+      }
+    })();
+  }, [client, patchCalendarTasksCache, setTaskPending, toggleTaskDone, userID]);
 
   const handleSnoozeTask = useCallback((task: Task, dueDate: string, dueTime?: string) => {
+    if (pendingTaskIDsRef.current.has(task.id)) return;
     const prevDueDate = task.due_date ?? '';
     const prevDueTime = task.due_time ?? '';
-    snoozeTaskMutation.mutate(
-      { task, due_date: dueDate, due_time: dueTime },
-      {
-        onSuccess: (updated) => {
-          const labelTime = updated.due_time ? ` ${formatTaskTime(updated.due_time, format)}` : '';
-          showToast({
-            id: 'tasks-snooze',
-            message: `Snoozed ${task.ref} to ${formatDueDate(dueDate, today)}${labelTime}`,
-            action: {
-              label: 'Undo',
-              run: () => {
-                if (prevDueDate) {
-                  snoozeTaskMutation.mutate(
-                    {
+    const optimisticDueTime = dueTime === undefined ? task.due_time : (dueTime === '' ? undefined : dueTime);
+    setTaskPending(task.id, true);
+    // Move the chip in the Calendar's task cache right away so it stays where dropped
+    // instead of snapping back until the refetch lands.
+    patchCalendarTasksCache((items) =>
+      items.map((item) => (item.id === task.id
+        ? { ...item, due_date: dueDate, due_time: optimisticDueTime }
+        : item)),
+    );
+    void (async () => {
+      try {
+        const updated = await snoozeTaskMutation.mutateAsync({ task, due_date: dueDate, due_time: dueTime });
+        patchCalendarTasksCache((items) =>
+          items.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)),
+        );
+        const labelTime = updated.due_time ? ` ${formatTaskTime(updated.due_time, format)}` : '';
+        showToast({
+          id: `tasks-snooze-${task.id}`,
+          message: `Snoozed ${task.ref} to ${formatDueDate(dueDate, today)}${labelTime}`,
+          action: {
+            label: 'Undo',
+            run: () => {
+              if (pendingTaskIDsRef.current.has(task.id)) return;
+              setTaskPending(task.id, true);
+              patchCalendarTasksCache((items) =>
+                items.map((item) => (item.id === task.id
+                  ? { ...item, due_date: prevDueDate || undefined, due_time: prevDueTime || undefined }
+                  : item)),
+              );
+              void (async () => {
+                try {
+                  if (prevDueDate) {
+                    const restored = await snoozeTaskMutation.mutateAsync({
                       task: updated,
                       due_date: prevDueDate,
                       due_time: prevDueTime,
                       skipIfMatch: true,
-                    },
-                    {
-                      onError: (err) => {
-                        showToast({
-                          message: 'Could not undo snooze',
-                          detail: err instanceof Error ? err.message : undefined,
-                          tone: 'error',
-                        });
-                      },
-                    },
-                  );
-                } else {
-                  void patchTaskRequest(updated.id, updated.etag, { due_date: '', due_time: '' })
-                    .then(() => client.invalidateQueries({ queryKey: ['tasks', userID] }))
-                    .catch((err) => {
-                      showToast({
-                        message: 'Could not undo snooze',
-                        detail: err instanceof Error ? err.message : undefined,
-                        tone: 'error',
-                      });
                     });
+                    patchCalendarTasksCache((items) =>
+                      items.map((item) => (item.id === restored.id ? { ...item, ...restored } : item)),
+                    );
+                  } else {
+                    await patchTaskRequest(updated.id, updated.etag, { due_date: '', due_time: '' });
+                    void client.invalidateQueries({ queryKey: ['tasks', userID] });
+                  }
+                } catch (err) {
+                  void client.invalidateQueries({ queryKey: ['tasks', userID] });
+                  showToast({
+                    message: 'Could not undo snooze',
+                    detail: err instanceof Error ? err.message : undefined,
+                    tone: 'error',
+                  });
+                } finally {
+                  setTaskPending(task.id, false);
                 }
-              },
+              })();
             },
-          });
-        },
-        onError: (err) => {
-          showToast({
-            message: 'Could not snooze task',
-            detail: err instanceof Error ? err.message : undefined,
-            tone: 'error',
-          });
-        },
-      },
-    );
-  }, [client, format, snoozeTaskMutation, today, userID]);
+          },
+        });
+      } catch (err) {
+        patchCalendarTasksCache((items) =>
+          items.map((item) => (item.id === task.id
+            ? { ...item, due_date: prevDueDate || undefined, due_time: prevDueTime || undefined }
+            : item)),
+        );
+        showToast({
+          message: 'Could not snooze task',
+          detail: err instanceof Error ? err.message : undefined,
+          tone: 'error',
+        });
+      } finally {
+        setTaskPending(task.id, false);
+      }
+    })();
+  }, [client, format, patchCalendarTasksCache, setTaskPending, snoozeTaskMutation, today, userID]);
 
   const taskActionExtensions = useMemo<TaskActionExtensions>(() => ({
     renderSnoozeSubmenu: ({ task, portalContainer }) => (
@@ -993,6 +1083,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     onTask: openTask,
     onToggleTask: handleToggleTask,
     onSnoozeTask: handleSnoozeTask,
+    pendingTaskIDs,
     selected,
   };
   // A new event takes focus once it shows, so the grid scrolls to where it landed.

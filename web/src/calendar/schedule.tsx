@@ -39,6 +39,8 @@ type ScheduleProps = {
   onToggleTask?: (task: CalendarTask, nextDone: boolean) => void;
   /** Snoozes a task to a new due date (and optional due time) on drag. */
   onSnoozeTask?: (task: CalendarTask, dueDate: string, dueTime?: string) => void;
+  /** Task IDs with an in-flight check-off or snooze request, disabled until settled. */
+  pendingTaskIDs?: ReadonlySet<string>;
   /** The event last opened or created, shown highlighted: an event ID, or ID/recurrence ID for one occurrence. */
   selected?: string;
 };
@@ -54,13 +56,14 @@ export function calendarColor(value: string): CSSProperties {
   return { '--calendar-color': value } as CSSProperties;
 }
 
-function EventButton({ item, format, busy, onEvent, onTask, onToggleTask, selected, style, showTime = false, showRepeats = true, nested = false, short = false, onDrag }: {
+function EventButton({ item, format, busy, onEvent, onTask, onToggleTask, pendingTaskIDs, selected, style, showTime = false, showRepeats = true, nested = false, short = false, onDrag }: {
   item: ScheduleItem;
   format: TimeFormat;
   busy: boolean;
   onEvent: ScheduleProps['onEvent'];
   onTask?: ScheduleProps['onTask'];
   onToggleTask?: ScheduleProps['onToggleTask'];
+  pendingTaskIDs?: ScheduleProps['pendingTaskIDs'];
   selected?: string;
   style?: CSSProperties;
   showTime?: boolean;
@@ -72,6 +75,7 @@ function EventButton({ item, format, busy, onEvent, onTask, onToggleTask, select
 }) {
   if (isScheduledTask(item)) {
     const { task, done, overdue } = item;
+    const taskBusy = busy || Boolean(pendingTaskIDs?.has(task.id));
     const name = task.title || 'Untitled task';
     const time = eventTimeLabel(item, format);
     const description = [
@@ -94,7 +98,7 @@ function EventButton({ item, format, busy, onEvent, onTask, onToggleTask, select
         data-overdue={overdue || undefined}
         data-done={done || undefined}
         data-nested={nested || undefined}
-        data-draggable={!!onDrag || undefined}
+        data-draggable={(!taskBusy && !!onDrag) || undefined}
         style={{ ...calendarColor(color), ...style }}
         title={[name, description].join(' · ')}
       >
@@ -103,7 +107,7 @@ function EventButton({ item, format, busy, onEvent, onTask, onToggleTask, select
           className="calendar-task-check"
           data-testid={`calendar-task-check-${task.ref}`}
           checked={done}
-          disabled={busy}
+          disabled={taskBusy}
           aria-label={done ? `Mark ${name} not done` : `Check off ${name}`}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => event.stopPropagation()}
@@ -112,10 +116,10 @@ function EventButton({ item, format, busy, onEvent, onTask, onToggleTask, select
         <button
           type="button"
           className="calendar-task-open"
-          disabled={busy}
+          disabled={taskBusy}
           aria-label={name}
           aria-description={description}
-          onPointerDown={onDrag}
+          onPointerDown={taskBusy ? undefined : onDrag}
           onClick={() => onTask?.(task)}
         >
           <span className="calendar-event-title">{name}</span>
@@ -175,7 +179,7 @@ function openingHour(now: string) {
   return Math.min(18, Math.max(7, Math.floor(wallMinutes(now) / 60) - 1));
 }
 
-export function TimeGrid({ days, events, today, format, busy, onEvent, onTask, onToggleTask, onSnoozeTask, selected, now, scroll, onDay, canCreate, onCreate, onChange, draft }: ScheduleProps & {
+export function TimeGrid({ days, events, today, format, busy, onEvent, onTask, onToggleTask, onSnoozeTask, pendingTaskIDs, selected, now, scroll, onDay, canCreate, onCreate, onChange, draft }: ScheduleProps & {
   now: string;
   /** Where the grid was scrolled, kept by the page so paging keeps the visible hours. */
   scroll: RefObject<number | undefined>;
@@ -211,7 +215,7 @@ export function TimeGrid({ days, events, today, format, busy, onEvent, onTask, o
   const { handlers, start: startDrag, preview } = useTimeGridDrag({ enabled: !busy, canCreate, onCreate, onChange, onSnoozeTask });
   function handleFor(item: ScheduleItem) {
     if (isScheduledTask(item)) {
-      if (item.done || !onSnoozeTask) return;
+      if (item.done || !onSnoozeTask || pendingTaskIDs?.has(item.task.id)) return;
       return (event: PointerEvent<HTMLButtonElement>) => {
         startDrag(event, { kind: 'snooze', item });
       };
@@ -238,7 +242,7 @@ export function TimeGrid({ days, events, today, format, busy, onEvent, onTask, o
         <section className="calendar-grid-tracks calendar-day-strips" aria-label="All-day and multi-day events">
           <span className="calendar-hour-label" style={{ gridArea: '1 / 1' }}>All day</span>
           {strips.map(({ item, row, start, end }) => <EventButton key={occurrenceKey(item)}
-            {...{ item, format, busy, onEvent, onTask, onToggleTask, selected }}
+            {...{ item, format, busy, onEvent, onTask, onToggleTask, pendingTaskIDs, selected }}
             onDrag={isScheduledTask(item) ? handleFor(item) : undefined}
             style={{ gridColumn: `${start + 2} / ${end + 3}`, gridRow: row + 1 }} />)}
           {preview?.kind === 'allDay' && days.includes(preview.day) && <div className="calendar-drag-preview calendar-task-drag-preview" aria-hidden="true" style={{
@@ -266,7 +270,7 @@ export function TimeGrid({ days, events, today, format, busy, onEvent, onTask, o
               {blocks.map(({ item, start, end, column, columns, indent }) => {
                 const isTask = isScheduledTask(item);
                 return <EventButton key={occurrenceKey(item)}
-                  {...{ item, format, busy, onEvent, onTask, onToggleTask, selected }} onDrag={handleFor(item)}
+                  {...{ item, format, busy, onEvent, onTask, onToggleTask, pendingTaskIDs, selected }} onDrag={handleFor(item)}
                   showTime={isTask ? true : end - start >= 45}
                   short={!isTask && end - start < 45} showRepeats={!isTask && end - start >= 75} style={{
                     '--indent': indent,
@@ -337,7 +341,7 @@ function DayMarks({ items }: { items: ScheduleItem[] }) {
   );
 }
 
-export function MonthGrid({ days, events, today, format, busy, onEvent, onTask, onToggleTask, onSnoozeTask, selected, date, onDay, picked }: ScheduleProps & {
+export function MonthGrid({ days, events, today, format, busy, onEvent, onTask, onToggleTask, onSnoozeTask, pendingTaskIDs, selected, date, onDay, picked }: ScheduleProps & {
   date: string;
   onDay: (date: string) => void;
   /** On a phone, the day whose events show under the month. */
@@ -367,9 +371,9 @@ export function MonthGrid({ days, events, today, format, busy, onEvent, onTask, 
             onClick={() => onDay(day)}>{Number(day.slice(-2))}</button>
           {picked === undefined
             ? onDayItems(events, day).map((item) => <EventButton key={occurrenceKey(item)}
-              {...{ item, format, busy, onEvent, onTask, onToggleTask, selected }}
+              {...{ item, format, busy, onEvent, onTask, onToggleTask, pendingTaskIDs, selected }}
               showTime={isScheduledTask(item)}
-              onDrag={isScheduledTask(item) && !item.done && onSnoozeTask ? (event) => startMonthDrag(event, item) : undefined} />)
+              onDrag={isScheduledTask(item) && !item.done && onSnoozeTask && !pendingTaskIDs?.has(item.task.id) ? (event) => startMonthDrag(event, item) : undefined} />)
             : <DayMarks items={onDayItems(events, day)} />}
         </div>
       ))}
@@ -383,7 +387,7 @@ function agendaDay(day: string, today: string) {
   return formatDate(day, { weekday: 'long', month: 'long', day: 'numeric', ...(day.slice(0, 4) !== today.slice(0, 4) && { year: 'numeric' }) });
 }
 
-export function AgendaList({ days, events, today, format, busy, onEvent, onTask, onToggleTask, selected, loading, empty = 'No events in this period.' }: ScheduleProps & {
+export function AgendaList({ days, events, today, format, busy, onEvent, onTask, onToggleTask, pendingTaskIDs, selected, loading, empty = 'No events in this period.' }: ScheduleProps & {
   loading?: boolean;
   /** What shows when the period has no events. */
   empty?: string;
@@ -415,7 +419,7 @@ export function AgendaList({ days, events, today, format, busy, onEvent, onTask,
                 style={calendarColor(isScheduledTask(item) && item.overdue ? 'var(--status-err)' : item.calendar.color)}
               >
                 {!item.allDay && <time dateTime={item.event.start}>{eventCardTime(item, format)}</time>}
-                <EventButton {...{ item, format, busy, onEvent, onTask, onToggleTask, selected }} />
+                <EventButton {...{ item, format, busy, onEvent, onTask, onToggleTask, pendingTaskIDs, selected }} />
                 <span>
                   {item.allDay ? 'All day · ' : ''}
                   {item.calendar.name}
