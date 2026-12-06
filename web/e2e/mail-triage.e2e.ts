@@ -33,7 +33,7 @@ async function seedInbox(fakeMail: FakeMailServer): Promise<Record<string, numbe
   return uids;
 }
 
-test('triages with the keyboard, row checkboxes and the bulk bar', async ({ page, context, origin, fakeMail }) => {
+test('triages with the keyboard, shared selection and the bulk bar', async ({ page, context, origin, fakeMail }) => {
   await post(context, origin, '/auth/setup', admin);
   // Archive moves to "y" instead of "e": shortcuts are customizable.
   await setPreferences(context, origin, { mail_mark_read_delay: 'manual', mail_conversation_grouping: false });
@@ -45,12 +45,15 @@ test('triages with the keyboard, row checkboxes and the bulk bar', async ({ page
   const listPane = page.getByTestId('mail-list-pane');
   const readingPane = page.getByTestId('mail-reading-pane');
   const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
+  const item = (subject: string) => listPane.locator('.mail-row-item', { hasText: subject });
   const openRow = listPane.locator('.mail-message-row[aria-current="true"]');
   const rows = listPane.locator('.mail-message-row');
 
   await expect(rows).toHaveCount(5);
+  await expect(listPane.getByRole('checkbox')).toHaveCount(0);
   await row('Alder report').click();
   await expect(openRow).toContainText('Alder report');
+  await expect(item('Alder report')).toHaveAttribute('data-selected', 'true');
 
   // Shortcuts stay quiet while typing in Workspace Header search.
   const searchBox = page.getByTestId('header-search-input');
@@ -94,27 +97,27 @@ test('triages with the keyboard, row checkboxes and the bulk bar', async ({ page
   await expect(row('Beech notes')).toHaveCount(0);
   await expect(openRow).toContainText('Cedar invoice');
 
-  // X checks the open row; Shift+Click checks the range to another row.
-  await page.keyboard.press('x');
+  // Shift+Click selects the range from the open/anchored row without changing the reading pane.
   const bulkBar = page.getByTestId('mail-bulk-bar');
-  await expect(bulkBar).toContainText('1 selected');
-  await listPane.getByRole('checkbox', { name: 'Select Elm schedule' }).click({ modifiers: ['Shift'] });
+  await expect(bulkBar).toHaveCount(0);
+  await row('Elm schedule').click({ modifiers: ['Shift'] });
   await expect(bulkBar).toContainText('3 selected');
+  await expect(readingPane.getByRole('heading', { name: 'Cedar invoice' })).toBeVisible();
   for (const subject of ['Cedar invoice', 'Dogwood estimate', 'Elm schedule']) {
-    await expect(listPane.getByRole('checkbox', { name: `Select ${subject}` })).toBeChecked();
+    await expect(item(subject)).toHaveAttribute('data-selected', 'true');
   }
 
-  // The bulk bar acts on every checked row.
+  // The bulk bar acts on every selected row.
   await bulkBar.getByRole('button', { name: 'Mark read', exact: true }).click();
   for (const subject of ['Cedar invoice', 'Dogwood estimate', 'Elm schedule']) {
     await expect(row(subject)).toHaveAttribute('data-unread', 'false');
   }
   await expect.poll(async () => (await fakeMail.messageFlags(uids['Elm schedule']!)).flags).toContain('\\Seen');
 
-  // Clear, then Select all in view, then Trash: the Inbox empties.
+  // Clear, then Ctrl/Cmd+A selects all in view, then Trash: the Inbox empties.
   await bulkBar.getByRole('button', { name: 'Clear selection' }).click();
   await expect(bulkBar).toHaveCount(0);
-  await listPane.getByRole('checkbox', { name: 'Select all in view' }).check();
+  await page.keyboard.press('ControlOrMeta+a');
   await expect(bulkBar).toContainText('3 selected');
   await bulkBar.getByRole('button', { name: 'Trash', exact: true }).click();
   await expect(rows).toHaveCount(0);
@@ -123,7 +126,7 @@ test('triages with the keyboard, row checkboxes and the bulk bar', async ({ page
   const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
   await accountNav.getByRole('button', { name: /^Trash\b/ }).click();
   await expect(rows).toHaveCount(4);
-  await listPane.getByRole('checkbox', { name: 'Select all in view' }).check();
+  await page.keyboard.press('ControlOrMeta+a');
   await expect(bulkBar).toContainText('4 selected');
   await bulkBar.getByRole('button', { name: 'Delete forever', exact: true }).click();
   // It can't be undone, so it asks first.
@@ -234,22 +237,25 @@ test('triages rows in All Inboxes and in search results', async ({ page, context
   const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
   const unifiedNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Unified views' });
 
-  // Switch to the All Inboxes unified view and archive one row via bulk selection.
+  // Switch to the All Inboxes unified view and archive two rows via bulk selection.
   await unifiedNav.getByRole('button', { name: /^All Inboxes\b/ }).click();
   await expect(rows).toHaveCount(5);
-  await listPane.getByRole('checkbox', { name: 'Select Alder report' }).check();
+  await row('Alder report').click();
+  await row('Beech notes').click({ modifiers: ['ControlOrMeta'] });
   const bulkBar = page.getByTestId('mail-bulk-bar');
-  await expect(bulkBar).toContainText('1 selected');
+  await expect(bulkBar).toContainText('2 selected');
   await bulkBar.getByRole('button', { name: 'Archive', exact: true }).click();
   await expect(row('Alder report')).toHaveCount(0);
-  await expect(rows).toHaveCount(4);
+  await expect(row('Beech notes')).toHaveCount(0);
+  await expect(rows).toHaveCount(3);
 
-  // Search for a message and flag it straight from the search results list.
+  // Search for a message and flag it straight from the search results context menu.
   await searchIn(page, 'mail', 'invoice');
   await expect(page.getByTestId('mail-search-results')).toBeVisible();
   await expect(row('Cedar invoice')).toBeVisible();
-  await listPane.getByRole('checkbox', { name: 'Select Cedar invoice' }).check();
-  await bulkBar.getByRole('button', { name: 'Flag', exact: true }).click();
+  await row('Cedar invoice').click({ button: 'right' });
+  const menu = page.getByRole('menu').filter({ visible: true });
+  await menu.getByRole('menuitem', { name: 'Flag', exact: true }).click();
   await expect.poll(async () => (await fakeMail.messageFlags(uids['Cedar invoice']!)).flags).toContain('\\Flagged');
 });
 
@@ -322,7 +328,12 @@ test('keeps the thread toolbar on one row and offers Move without a shortcut', a
   await expect(listPane.locator('.mail-message-row', { hasText: 'Alder report' })).toHaveCount(0);
 });
 
-test('keeps the list quiet until a row is hovered, and Shift+Click checks a range', async ({ page, context, origin, fakeMail }) => {
+test('uses shared selection without checkboxes, fills full row width, and clears on folder/filter/search changes', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   await setPreferences(context, origin, { mail_mark_read_delay: 'manual', mail_conversation_grouping: false });
   await seedInbox(fakeMail);
@@ -331,46 +342,273 @@ test('keeps the list quiet until a row is hovered, and Shift+Click checks a rang
 
   await page.goto('/mail');
   const listPane = page.getByTestId('mail-list-pane');
+  const readingPane = page.getByTestId('mail-reading-pane');
   const rows = listPane.locator('.mail-message-row');
-  await expect(rows).toHaveCount(5);
   const item = (subject: string) => listPane.locator('.mail-row-item', { hasText: subject });
-  const box = (subject: string) => item(subject).getByRole('checkbox');
-  const opacity = (subject: string) => box(subject).evaluate((el) => getComputedStyle(el).opacity);
-
-  // An idle list shows no checkboxes, only the unread dots in their place.
-  await page.mouse.move(0, 0);
-  for (const subject of subjects) await expect.poll(() => opacity(subject)).toBe('0');
-  await expect(item('Cedar invoice').locator('.mail-gutter-dot')).toHaveAttribute('data-unread', 'true');
-  await expect(listPane.getByRole('checkbox', { name: 'Select all in view' })).toHaveCSS('opacity', '0');
-
-  // Hovering a row shows its checkbox, and nothing in the row moves.
-  const before = await item('Cedar invoice').locator('.mail-row-subject').boundingBox();
-  await item('Cedar invoice').hover();
-  await expect.poll(() => opacity('Cedar invoice')).toBe('1');
-  await expect.poll(() => opacity('Beech notes')).toBe('0');
-  expect(await item('Cedar invoice').locator('.mail-row-subject').boundingBox()).toEqual(before);
-
-  // Open one, then Shift+Click another: every row between is checked, and
-  // every checkbox shows while any is checked.
-  await rows.filter({ hasText: 'Beech notes' }).click();
-  await rows.filter({ hasText: 'Dogwood estimate' }).click({ modifiers: ['Shift'] });
+  const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
   const bulk = page.getByTestId('mail-bulk-bar');
-  await expect(bulk).toContainText('3 selected');
-  for (const subject of ['Beech notes', 'Cedar invoice', 'Dogwood estimate']) await expect(box(subject)).toBeChecked();
-  await expect(box('Alder report')).not.toBeChecked();
-  await page.mouse.move(0, 0);
-  for (const subject of subjects) await expect.poll(() => opacity(subject)).toBe('1');
+  await expect(rows).toHaveCount(5);
 
-  // Ctrl+Click adds one more, and X still checks the open row.
-  await rows.filter({ hasText: 'Elm schedule' }).click({ modifiers: ['ControlOrMeta'] });
-  await expect(bulk).toContainText('4 selected');
-  await expect(box('Elm schedule')).toBeChecked();
-  await bulk.getByRole('button', { name: 'Clear selection' }).click();
+  // Story 11: no row or header checkboxes anywhere in the message list.
+  await expect(listPane.getByRole('checkbox')).toHaveCount(0);
+
+  // Story 12 & 20: single click selects one message, opens it, shows no bulk bar, and highlights edge-to-edge.
+  await row('Beech notes').click();
+  await expect(item('Beech notes')).toHaveAttribute('data-selected', 'true');
+  await expect(readingPane.getByRole('heading', { name: 'Beech notes', exact: true })).toBeVisible();
   await expect(bulk).toHaveCount(0);
-  await rows.filter({ hasText: 'Alder report' }).click();
+
+  const listBox = (await listPane.locator('.mail-message-list').boundingBox())!;
+  const selectedBox = (await item('Beech notes').boundingBox())!;
+  expect(Math.abs(selectedBox.x - listBox.x)).toBeLessThanOrEqual(1);
+  expect(Math.abs(selectedBox.width - listBox.width)).toBeLessThanOrEqual(1);
+  const selectedBg = await item('Beech notes').evaluate((el) => getComputedStyle(el).backgroundColor);
+  const unselectedBg = await item('Alder report').evaluate((el) => getComputedStyle(el).backgroundColor);
+  expect(selectedBg).not.toBe('rgba(0, 0, 0, 0)');
+  expect(selectedBg).not.toBe(unselectedBg);
+
+  // Story 13 & 15: Ctrl/Cmd+click adds a second item without opening it, showing the bulk bar at 2+.
+  await row('Dogwood estimate').click({ modifiers: ['ControlOrMeta'] });
+  await expect(bulk).toContainText('2 selected');
+  await expect(item('Beech notes')).toHaveAttribute('data-selected', 'true');
+  await expect(item('Dogwood estimate')).toHaveAttribute('data-selected', 'true');
+  await expect(readingPane.getByRole('heading', { name: 'Beech notes', exact: true })).toBeVisible();
+
+  // Ctrl/Cmd+click removes that item and hides the bulk bar when back to 1 selected.
+  await row('Dogwood estimate').click({ modifiers: ['ControlOrMeta'] });
+  await expect(bulk).toHaveCount(0);
+  await expect(item('Dogwood estimate')).not.toHaveAttribute('data-selected', 'true');
+
+  // Story 14: Shift+click selects the contiguous range from the last clicked item.
+  await row('Beech notes').click();
+  await row('Dogwood estimate').click({ modifiers: ['Shift'] });
+  await expect(bulk).toContainText('3 selected');
+  for (const subject of ['Beech notes', 'Cedar invoice', 'Dogwood estimate']) {
+    await expect(item(subject)).toHaveAttribute('data-selected', 'true');
+  }
+  await expect(item('Alder report')).not.toHaveAttribute('data-selected', 'true');
+  await expect(readingPane.getByRole('heading', { name: 'Beech notes', exact: true })).toBeVisible();
+
+  // Story 18: Shift+Arrow, x, Ctrl/Cmd+A, Escape, and Enter work with the shared selection.
+  await row('Dogwood estimate').focus();
+  await page.keyboard.press('Shift+ArrowDown');
+  await expect(bulk).toContainText('4 selected');
+  await expect(item('Elm schedule')).toHaveAttribute('data-selected', 'true');
   await page.keyboard.press('x');
-  await expect(box('Alder report')).toBeChecked();
-  await expect(bulk).toContainText('1 selected');
+  await expect(bulk).toContainText('3 selected');
+  await expect(item('Elm schedule')).not.toHaveAttribute('data-selected', 'true');
+  await page.keyboard.press('x');
+  await expect(bulk).toContainText('4 selected');
+  await page.keyboard.press('ControlOrMeta+a');
+  await expect(bulk).toContainText('5 selected');
+  await page.keyboard.press('Escape');
+  await expect(bulk).toHaveCount(0);
+  await row('Alder report').focus();
+  await page.keyboard.press('Enter');
+  await expect(readingPane.getByRole('heading', { name: 'Alder report', exact: true })).toBeVisible();
+  await expect(item('Alder report')).toHaveAttribute('data-selected', 'true');
+
+  // Story 16: changing search, filter, or folder clears selection.
+  await row('Beech notes').click({ modifiers: ['ControlOrMeta'] });
+  await expect(bulk).toContainText('2 selected');
+  await searchIn(page, 'mail', 'is:unread');
+  await expect(page.getByTestId('mail-search-results')).toBeVisible();
+  await expect(bulk).toHaveCount(0);
+
+  await row('Alder report').click();
+  await row('Beech notes').click({ modifiers: ['ControlOrMeta'] });
+  await expect(bulk).toContainText('2 selected');
+  await listPane.getByRole('button', { name: 'Remove filter: Unread' }).click();
+  await expect(bulk).toHaveCount(0);
+
+  await row('Alder report').click();
+  await row('Beech notes').click({ modifiers: ['ControlOrMeta'] });
+  await expect(bulk).toContainText('2 selected');
+  const unifiedNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Unified views' });
+  await unifiedNav.getByRole('button', { name: /^All Inboxes\b/ }).click();
+  await expect(bulk).toHaveCount(0);
+});
+
+test('Up and Down arrows move selection without scrolling and wait for the normal mark-read delay', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, { mail_mark_read_delay: 'short_pause', mail_conversation_grouping: false });
+  await seedInbox(fakeMail);
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+  await page.clock.install();
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  const readingPane = page.getByTestId('mail-reading-pane');
+  const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
+  const item = (subject: string) => listPane.locator('.mail-row-item', { hasText: subject });
+  await expect(listPane.getByRole('heading', { name: 'Inbox', exact: true })).toBeVisible();
+  await expect(listPane.locator('.mail-message-row')).toHaveCount(5);
+
+  const readRequests: string[] = [];
+  page.on('request', (req) => {
+    if (req.method() === 'PATCH' && /\/api\/v1\/mail\/messages\/msg_/.test(req.url())) {
+      readRequests.push(req.url());
+    }
+  });
+
+  // ArrowDown moves selection into the list and opens the first message without marking it read yet.
+  await page.keyboard.press('ArrowDown');
+  await expect(item('Alder report')).toHaveAttribute('data-selected', 'true');
+  await expect(row('Alder report')).toBeFocused();
+  await expect(readingPane.getByRole('heading', { name: 'Alder report', exact: true })).toBeVisible();
+  await page.clock.fastForward(500);
+  await expect(row('Alder report')).toHaveAttribute('data-unread', 'true');
+  expect(readRequests).toHaveLength(0);
+
+  // Moving on before the read delay cancels Alder report's timer so it stays unread.
+  await page.keyboard.press('ArrowDown');
+  await expect(item('Beech notes')).toHaveAttribute('data-selected', 'true');
+  await expect(row('Beech notes')).toBeFocused();
+  await expect(readingPane.getByRole('heading', { name: 'Beech notes', exact: true })).toBeVisible();
+  await page.clock.fastForward(500);
+  await expect(row('Beech notes')).toHaveAttribute('data-unread', 'true');
+  expect(readRequests).toHaveLength(0);
+
+  // Pausing on Cedar invoice past the normal 1.5s delay fires the mark-read request for Cedar only.
+  await page.keyboard.press('ArrowDown');
+  await expect(item('Cedar invoice')).toHaveAttribute('data-selected', 'true');
+  await expect(readingPane.getByRole('heading', { name: 'Cedar invoice', exact: true })).toBeVisible();
+  const readDone = page.waitForResponse(
+    (res) => res.request().method() === 'PATCH' && /\/api\/v1\/mail\/messages\/msg_/.test(res.url()) && res.ok(),
+  );
+  await page.clock.fastForward(1_600);
+  await readDone;
+  await expect(row('Cedar invoice')).toHaveAttribute('data-unread', 'false');
+  await expect(row('Alder report')).toHaveAttribute('data-unread', 'true');
+  await expect(row('Beech notes')).toHaveAttribute('data-unread', 'true');
+  expect(readRequests).toHaveLength(1);
+
+  // ArrowUp moves selection back up without prematurely marking Beech notes read.
+  await page.keyboard.press('ArrowUp');
+  await expect(item('Beech notes')).toHaveAttribute('data-selected', 'true');
+  await expect(row('Beech notes')).toBeFocused();
+  await expect(row('Beech notes')).toHaveAttribute('data-unread', 'true');
+});
+
+test('right-click context menu handles single vs batch actions, folder guards, and native escape hatches', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, { mail_mark_read_delay: 'manual', mail_conversation_grouping: false });
+  await fakeMail.createMailbox('Junk', { specialUse: ['\\Junk'] });
+  await fakeMail.createMailbox('Projects');
+  await seedInbox(fakeMail);
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+    smtp_host: fakeMail.smtpHost,
+    smtp_port: fakeMail.smtpPort,
+  });
+
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  const readingPane = page.getByTestId('mail-reading-pane');
+  const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
+  const item = (subject: string) => listPane.locator('.mail-row-item', { hasText: subject });
+  const menu = () => page.getByRole('menu').filter({ visible: true });
+  await expect(listPane.getByRole('heading', { name: 'Inbox', exact: true })).toBeVisible();
+  await expect(listPane.locator('.mail-message-row')).toHaveCount(5);
+
+  // Open Alder report, then right-click unselected Beech notes: selects Beech notes only while reading pane stays on Alder.
+  await row('Alder report').click();
+  await expect(readingPane.getByRole('heading', { name: 'Alder report', exact: true })).toBeVisible();
+  await row('Beech notes').click({ button: 'right' });
+  await expect(menu()).toBeVisible();
+  await expect(item('Beech notes')).toHaveAttribute('data-selected', 'true');
+  await expect(item('Alder report')).not.toHaveAttribute('data-selected', 'true');
+  await expect(readingPane.locator('.mail-message-subject')).toHaveText('Alder report');
+
+  for (const label of ['Reply', 'Reply all', 'Forward', 'Flag', 'Mark read', 'Snooze', 'Move', 'Spam', 'Delete']) {
+    await expect(menu().getByRole('menuitem', { name: label, exact: true })).toBeVisible();
+  }
+  await expect(menu().getByRole('menuitem', { name: 'Pin', exact: true })).toHaveCount(0);
+
+  // Flag acts on Beech notes only, and the reading pane stays on Alder report.
+  await menu().getByRole('menuitem', { name: 'Flag', exact: true }).click();
+  await expect(readingPane.getByRole('heading', { name: 'Alder report', exact: true })).toBeVisible();
+  await expect(item('Beech notes').getByLabel('Flagged')).toBeVisible();
+  await expect(item('Alder report').getByLabel('Flagged')).toHaveCount(0);
+
+  // Single-item Reply opens the composer.
+  await row('Beech notes').click({ button: 'right' });
+  await expect(menu().getByRole('menuitem', { name: 'Unflag', exact: true })).toBeVisible();
+  await menu().getByRole('menuitem', { name: 'Reply', exact: true }).click();
+  await expect(page.getByTestId('compose-body')).toBeVisible();
+  await page.getByTestId('compose-sheet').getByRole('button', { name: 'Discard draft' }).click();
+  await expect(page.getByTestId('compose-body')).toHaveCount(0);
+
+  // Right-clicking an already-selected multi-selection keeps selection and hides single-only Reply/Reply all/Forward.
+  await row('Alder report').click();
+  await row('Beech notes').click({ modifiers: ['ControlOrMeta'] });
+  await expect(page.getByTestId('mail-bulk-bar')).toContainText('2 selected');
+  await row('Beech notes').click({ button: 'right' });
+  await expect(menu()).toBeVisible();
+  for (const singleOnly of ['Reply', 'Reply all', 'Forward']) {
+    await expect(menu().getByRole('menuitem', { name: singleOnly, exact: true })).toHaveCount(0);
+  }
+  await menu().getByRole('menuitem', { name: 'Mark read', exact: true }).click();
+  await expect(row('Alder report')).toHaveAttribute('data-unread', 'false');
+  await expect(row('Beech notes')).toHaveAttribute('data-unread', 'false');
+
+  // Snooze from context menu opens the Snooze picker and snoozes the message.
+  await row('Cedar invoice').click({ button: 'right' });
+  await menu().getByRole('menuitem', { name: 'Snooze', exact: true }).click();
+  const snoozeDialog = page.getByTestId('mail-snooze-dialog');
+  await expect(snoozeDialog).toBeVisible();
+  await snoozeDialog.getByRole('button', { name: /^Tomorrow/ }).click();
+  await expect(row('Cedar invoice')).toHaveCount(0);
+
+  // Move from context menu opens the folder picker.
+  await row('Dogwood estimate').click({ button: 'right' });
+  await menu().getByRole('menuitem', { name: 'Move', exact: true }).click();
+  const movePicker = page.getByTestId('mail-move-picker');
+  await expect(movePicker).toBeVisible();
+  await movePicker.getByRole('option', { name: 'Projects' }).click();
+  await expect(row('Dogwood estimate')).toHaveCount(0);
+
+  // Delete moves to Trash; in Trash, Delete forever replaces Delete and Snooze is hidden.
+  await row('Elm schedule').click({ button: 'right' });
+  await menu().getByRole('menuitem', { name: 'Delete', exact: true }).click();
+  await expect(row('Elm schedule')).toHaveCount(0);
+
+  const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+  await accountNav.getByRole('button', { name: /^Trash\b/ }).click();
+  await expect(row('Elm schedule')).toBeVisible();
+  await row('Elm schedule').click({ button: 'right' });
+  await expect(menu().getByRole('menuitem', { name: 'Delete forever', exact: true })).toBeVisible();
+  await expect(menu().getByRole('menuitem', { name: 'Snooze', exact: true })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  // Shift+right-click and message bodies let the browser's native menu through (defaultPrevented is false).
+  await accountNav.getByRole('button', { name: /^Inbox\b/ }).click();
+  await row('Alder report').click();
+  const shiftPrevented = await row('Alder report').evaluate((el) => {
+    const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, shiftKey: true, button: 2 });
+    el.dispatchEvent(ev);
+    return ev.defaultPrevented;
+  });
+  expect(shiftPrevented).toBe(false);
+  await expect(menu()).toHaveCount(0);
+
+  const bodyPrevented = await readingPane.getByTestId('mail-message-body').evaluate((el) => {
+    const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 });
+    el.dispatchEvent(ev);
+    return ev.defaultPrevented;
+  });
+  expect(bodyPrevented).toBe(false);
+  await expect(menu()).toHaveCount(0);
 });
 
 test('marking spam marks the mail read locally and on the server, and Undo restores previous read state', async ({

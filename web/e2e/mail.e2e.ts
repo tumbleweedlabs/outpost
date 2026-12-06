@@ -181,13 +181,21 @@ test('aligns Email into one 44px Pillar bar, replaces it in place when selecting
     subject: 'Your November domain renewal receipt',
     body: 'Renewal confirmed for example.com through November 2027.',
   });
+  await fakeMail.deliverMessage({
+    from: 'Northwind Billing <billing@northwind.example>',
+    to: [fakeMail.username],
+    subject: 'Your October domain renewal receipt',
+    body: 'Previous statement for example.com.',
+  });
   await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
 
   await page.goto('/mail');
   const listPane = page.getByTestId('mail-list-pane');
   const readingPane = page.getByTestId('mail-reading-pane');
   const firstRow = listPane.getByRole('button', { name: /Your November domain renewal receipt/ });
+  const secondRow = listPane.getByRole('button', { name: /Your October domain renewal receipt/ });
   await expect(firstRow).toBeVisible();
+  await expect(secondRow).toBeVisible();
   await firstRow.click();
   await expect(readingPane.getByRole('heading', { name: 'Your November domain renewal receipt', exact: true })).toBeVisible();
 
@@ -209,9 +217,9 @@ test('aligns Email into one 44px Pillar bar, replaces it in place when selecting
 
   // Selection mode replaces the Pillar bar at the exact same height without shifting rows down.
   const rowTopBefore = (await firstRow.boundingBox())!.y;
-  await listPane.getByRole('checkbox', { name: /Select Your November domain renewal receipt/ }).check();
+  await secondRow.click({ modifiers: ['ControlOrMeta'] });
   const bulkBar = page.getByTestId('mail-bulk-bar');
-  await expect(bulkBar).toContainText('1 selected');
+  await expect(bulkBar).toContainText('2 selected');
   const bulkBox = (await bulkBar.boundingBox())!;
   expect(Math.round(bulkBox.height)).toBe(44);
   expect(Math.abs(bulkBox.y - listBar.y)).toBeLessThanOrEqual(1);

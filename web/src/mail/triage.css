@@ -1,89 +1,36 @@
 @reference "../styles.css";
 
 @layer components.mail {
-  /* A row is its checkbox plus the button that opens it. */
+  /* Each list item spans edge-to-edge so selection fills the whole row. */
   .mail-message-list > li.mail-row-item {
-    @apply grid items-stretch;
-    grid-template-columns: auto minmax(0, 1fr);
+    display: block;
+    inline-size: 100%;
   }
 
   .mail-message-list > li.mail-row-item[data-selected="true"] {
     background: var(--selection-bg);
   }
 
-  /* The gutter keeps its width whether the checkbox shows or not, so text
-     never shifts. The checkbox and the unread dot share it. */
-  .mail-row-check {
-    @apply grid place-items-center;
-    grid-template-areas: "gutter";
-    padding-inline-start: 0.625rem;
-    min-inline-size: 1.75rem;
+  .mail-message-list > li.mail-row-item:not([data-selected="true"]):hover,
+  .mail-message-list > li.mail-row-item[data-menu-target]:not([data-selected="true"]) {
+    background: var(--bg-hover);
   }
 
-  .mail-row-check > * {
-    grid-area: gutter;
-  }
-
-  .mail-row-check input {
-    @apply size-4 cursor-pointer;
-    accent-color: var(--accent);
-  }
-
-  .mail-gutter-dot {
-    @apply size-2 rounded-full;
-    pointer-events: none;
-  }
-
-  .mail-gutter-dot[data-unread="true"] {
-    background: var(--accent);
-  }
-
-  /* With a mouse, a quiet list: no checkboxes until a row is hovered or has
-     keyboard focus, or some row is checked. A row opened by a click keeps its
-     unread dot. Touch screens keep them. */
-  @media (hover: hover) {
-    .mail-row-item .mail-row-sender > .mail-unread-dot {
-      display: none;
-    }
-
-    /* With the dot in the gutter, the lines under the sender start where
-       the sender does. */
-    .mail-row-item :is(.mail-row-subject, .mail-row-snippet) {
-      padding-inline-start: 0;
-    }
-
-    .mail-message-list:not([data-selecting]) > .mail-row-item:not(:hover, :has(:focus-visible)) .mail-row-check input,
-    .mail-list-header:not([data-selecting], :hover, :focus-within) .mail-select-all input {
-      opacity: 0;
-    }
-
-    .mail-message-list[data-selecting] .mail-gutter-dot,
-    .mail-row-item:is(:hover, :has(:focus-visible)) .mail-gutter-dot {
-      opacity: 0;
-    }
-  }
-
-  @media (hover: none) {
-    .mail-gutter-dot {
-      display: none;
-    }
-  }
-
-  .mail-row-item .mail-message-row {
-    padding-inline-start: 0.5rem;
-  }
-
-  .mail-select-all {
-    padding-inline-start: 0;
+  /* When a row stays open in the reading pane while not part of the active
+     selection (e.g. after clearing bulk selection or multi-selecting others),
+     keep a subtle leading edge indicator without looking selected. */
+  .mail-message-list > li.mail-row-item:not([data-selected="true"]):has(> .mail-message-row[aria-current="true"]) {
+    box-shadow: inset 2px 0 0 var(--accent);
   }
 
   .mail-bulk-bar {
     gap: 0.375rem;
-    padding-inline: 0.625rem 0.75rem;
+    padding-inline: 0.75rem;
   }
 
-  .mail-bulk-bar .mail-select-all {
-    padding-inline-start: 0;
+  /* Keep Mail's right-click menu above Mail's bottom-of-list toast stack. */
+  .menu-positioner:has(.mail-context-menu) {
+    z-index: 65;
   }
 
   /* On narrow viewports, let the bulk actions scroll sideways on one line so

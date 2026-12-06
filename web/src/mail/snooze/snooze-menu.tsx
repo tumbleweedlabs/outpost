@@ -2,6 +2,7 @@ import { AlarmClockOff, CalendarClock, Clock } from 'lucide-react';
 import {
   forwardRef,
   useCallback,
+  useEffect,
   useId,
   useImperativeHandle,
   useRef,
@@ -245,3 +246,160 @@ export const SnoozeMenu = forwardRef<SnoozeMenuHandle, SnoozeMenuProps>(function
     </>
   );
 });
+
+/**
+ * Standalone modal Snooze picker dialog used from the right-click context menu
+ * (and keyboard shortcut when no toolbar Snooze trigger is mounted).
+ */
+export function SnoozePickerDialog({
+  zone,
+  snoozedUntil,
+  canUnsnooze = false,
+  onSnooze,
+  onUnsnooze,
+  onClose,
+}: {
+  zone: string;
+  snoozedUntil?: string;
+  canUnsnooze?: boolean;
+  onSnooze: (wakeAt: Date) => void;
+  onUnsnooze?: () => void;
+  onClose: () => void;
+}) {
+  const titleID = useId();
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [presets] = useState<SnoozePreset[]>(() => snoozePresets(new Date(), zone));
+  const [showCustom, setShowCustom] = useState(false);
+  const [custom, setCustom] = useState(() => {
+    const start = snoozePresets(new Date(), zone).find((p) => p.id === 'tomorrow')?.wakeAt ?? new Date(Date.now() + 60 * 60 * 1000);
+    return wallClockValue(snoozedUntil ? new Date(snoozedUntil) : start, zone);
+  });
+  const [customError, setCustomError] = useState('');
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (dialog && !dialog.open) dialog.showModal();
+  }, []);
+
+  const choose = (wakeAt: Date) => {
+    dialogRef.current?.close();
+    onSnooze(wakeAt);
+  };
+
+  const submitCustom = () => {
+    const wakeAt = customWakeAt(custom, zone);
+    if (!wakeAt) {
+      setCustomError('Pick a date and time.');
+      return;
+    }
+    if (wakeAt.getTime() <= Date.now()) {
+      setCustomError('Pick a time in the future.');
+      return;
+    }
+    choose(wakeAt);
+  };
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="mail-snooze-dialog"
+      aria-labelledby={titleID}
+      data-testid="mail-snooze-dialog"
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+      onClose={onClose}
+    >
+      {showCustom ? (
+        <form
+          method="dialog"
+          onSubmit={(event) => {
+            event.preventDefault();
+            submitCustom();
+          }}
+        >
+          <h2 id={titleID}>Snooze until</h2>
+          <label>
+            <span>Date and time</span>
+            <input
+              type="datetime-local"
+              value={custom}
+              min={wallClockValue(new Date(), zone)}
+              onChange={(event) => {
+                setCustom(event.target.value);
+                setCustomError('');
+              }}
+              aria-invalid={customError ? true : undefined}
+              aria-describedby={`${titleID}-zone ${titleID}-error`}
+              required
+            />
+          </label>
+          <p id={`${titleID}-zone`} className="mail-snooze-zone">
+            Times are in {zone.replaceAll('_', ' ')}.
+          </p>
+          <p id={`${titleID}-error`} className="mail-snooze-error" role="alert">
+            {customError}
+          </p>
+          <div className="mail-snooze-dialog-actions">
+            <button type="button" className="secondary-button" onClick={onClose}>
+              Cancel
+            </button>
+            <button type="submit" className="primary-button">
+              Snooze
+            </button>
+          </div>
+        </form>
+      ) : (
+        <div className="grid gap-1">
+          <h2 id={titleID} className="mail-snooze-current">
+            {snoozedUntil ? `Snoozed until ${formatWakeAt(new Date(snoozedUntil), zone)}` : 'Snooze until…'}
+          </h2>
+          {presets.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              className="mail-snooze-item"
+              disabled={!p.wakeAt}
+              onClick={() => p.wakeAt && choose(p.wakeAt)}
+            >
+              <span>{p.label}</span>
+              <small>{p.wakeAt ? formatWakeAt(p.wakeAt, zone) : p.note}</small>
+            </button>
+          ))}
+          <button
+            type="button"
+            className="mail-snooze-item"
+            onClick={() => {
+              setCustomError('');
+              setShowCustom(true);
+            }}
+          >
+            <span>
+              <CalendarClock size={14} aria-hidden="true" /> Pick a date and time…
+            </span>
+          </button>
+          {canUnsnooze && onUnsnooze && (
+            <button
+              type="button"
+              className="mail-snooze-item"
+              onClick={() => {
+                dialogRef.current?.close();
+                onUnsnooze();
+              }}
+            >
+              <span>
+                <AlarmClockOff size={14} aria-hidden="true" /> Unsnooze now
+              </span>
+            </button>
+          )}
+          <div className="mail-snooze-dialog-actions pt-2">
+            <button type="button" className="secondary-button" onClick={onClose}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+    </dialog>
+  );
+}

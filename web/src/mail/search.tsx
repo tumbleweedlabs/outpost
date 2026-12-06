@@ -1,7 +1,7 @@
 import { skipToken, useInfiniteQuery } from '@tanstack/react-query';
 import { useLocation, useNavigate } from '@tanstack/react-router';
 import { ListFilter, Paperclip, Star, X } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type LiHTMLAttributes } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
@@ -17,7 +17,6 @@ import {
   removeOperatorToken,
   toggleOperatorToken,
 } from '../shell/search-operators';
-import { checkOnClick, keepTextOnShift, RowCheckbox, type RowSelection } from './triage';
 import { MailRemoteSearch } from './remote-search';
 import { MailListEnd } from './list-end';
 import { formatShortDate } from './format';
@@ -252,7 +251,14 @@ function senderLabel(hit: MailSearchHit): string {
 }
 
 /** The Email search results that replace the message list while a search is active. */
-export function MailSearchResults({ search, scope = 'all', selectedID, checked, onSelect }: {
+export function MailSearchResults({
+  search,
+  scope = 'all',
+  selectedID,
+  selecting = false,
+  getRowProps,
+  onSelect,
+}: {
   search: MailSearchState;
   /**
    * 'list' when filters narrow the list on screen, so rows leave out their
@@ -261,7 +267,8 @@ export function MailSearchResults({ search, scope = 'all', selectedID, checked, 
    */
   scope?: 'list' | 'all mail' | 'all';
   selectedID: string | null;
-  checked?: RowSelection;
+  selecting?: boolean;
+  getRowProps?: (hit: MailSearchHit) => LiHTMLAttributes<HTMLLIElement>;
   onSelect: (id: string) => void;
 }) {
   const { results, hits, total, ready } = search;
@@ -339,56 +346,49 @@ export function MailSearchResults({ search, scope = 'all', selectedID, checked, 
           </p>
         )}
       {hits.length > 0 && (
-        <ul className="mail-message-list" role="list" data-selecting={checked && checked.ids.size > 0 ? '' : undefined}>
-          {hits.map((hit) => (
-            <li
-              key={hit.id}
-              className={checked ? 'mail-row-item' : undefined}
-              data-row-id={hit.id}
-              data-selected={checked?.has(hit.id) ? 'true' : undefined}
-            >
-              {checked && (
-                <RowCheckbox
-                  checked={checked.has(hit.id)}
-                  label={`Select ${hit.subject || '(No subject)'}`}
-                  unread={!hit.is_read}
-                  onToggle={(range) => checked.toggle(hit.id, range)}
-                />
-              )}
-              <button
-                type="button"
-                className="mail-message-row"
-                data-message-id={hit.id}
-                data-unread={hit.is_read ? 'false' : 'true'}
-                aria-current={selectedID === hit.id ? 'true' : undefined}
-                onMouseDown={checked ? keepTextOnShift : undefined}
-                onClick={(event) => {
-                  if (!checked || !checkOnClick(event, hit.id, checked, selectedID)) onSelect(hit.id);
-                }}
+        <ul className="mail-message-list" role="list" data-selecting={selecting ? '' : undefined}>
+          {hits.map((hit) => {
+            const isDraft = hit.id.startsWith('drf_');
+            return (
+              <li
+                key={hit.id}
+                className="mail-row-item"
+                data-row-id={hit.id}
+                {...(!isDraft ? getRowProps?.(hit) : undefined)}
               >
-                <span className="mail-row-top">
-                  <span className="mail-row-sender">
-                    <span className="mail-unread-dot" aria-hidden="true" />
-                    <bdi>{senderLabel(hit)}</bdi>
+                <button
+                  type="button"
+                  className="mail-message-row"
+                  data-selection-row=""
+                  data-message-id={hit.id}
+                  data-unread={hit.is_read ? 'false' : 'true'}
+                  aria-current={selectedID === hit.id ? 'true' : undefined}
+                  onClick={() => onSelect(hit.id)}
+                >
+                  <span className="mail-row-top">
+                    <span className="mail-row-sender">
+                      <span className="mail-unread-dot" aria-hidden="true" />
+                      <bdi>{senderLabel(hit)}</bdi>
+                    </span>
+                    <span className="mail-row-meta">
+                      {hit.is_flagged && <Star size={13} strokeWidth={1.75} className="mail-flag-icon" aria-label="Flagged" />}
+                      {hit.has_attachments && <Paperclip size={13} strokeWidth={1.75} aria-label="Has attachment" />}
+                      <time dateTime={hit.received_at}>{formatShortDate(hit.received_at)}</time>
+                    </span>
                   </span>
-                  <span className="mail-row-meta">
-                    {hit.is_flagged && <Star size={13} strokeWidth={1.75} className="mail-flag-icon" aria-label="Flagged" />}
-                    {hit.has_attachments && <Paperclip size={13} strokeWidth={1.75} aria-label="Has attachment" />}
-                    <time dateTime={hit.received_at}>{formatShortDate(hit.received_at)}</time>
+                  <span className="mail-row-subject">
+                    {hit.subject_highlight.text
+                      ? <bdi><HighlightedTextView value={hit.subject_highlight} /></bdi>
+                      : '(No subject)'}
                   </span>
-                </span>
-                <span className="mail-row-subject">
-                  {hit.subject_highlight.text
-                    ? <bdi><HighlightedTextView value={hit.subject_highlight} /></bdi>
-                    : '(No subject)'}
-                </span>
-                {hit.excerpt
-                  ? <span className="mail-row-snippet"><bdi><HighlightedTextView value={hit.excerpt} /></bdi></span>
-                  : hit.snippet && <span className="mail-row-snippet">{hit.snippet}</span>}
-                {hit.folder_name && scope !== 'list' && <span className="mail-search-folder"><bdi>{hit.folder_name}</bdi></span>}
-              </button>
-            </li>
-          ))}
+                  {hit.excerpt
+                    ? <span className="mail-row-snippet"><bdi><HighlightedTextView value={hit.excerpt} /></bdi></span>
+                    : hit.snippet && <span className="mail-row-snippet">{hit.snippet}</span>}
+                  {hit.folder_name && scope !== 'list' && <span className="mail-search-folder"><bdi>{hit.folder_name}</bdi></span>}
+                </button>
+              </li>
+            );
+          })}
         </ul>
       )}
       {(hits.length > 0 || results.hasNextPage) && (
