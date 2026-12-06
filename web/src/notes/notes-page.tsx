@@ -813,15 +813,43 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     setDropTargetID(undefined);
   }
 
+  const clearOpenFolder = useCallback((id: string) => {
+    setOpenFolders((previous) => {
+      if (!(id in previous)) return previous;
+      const next = { ...previous };
+      delete next[id];
+      return next;
+    });
+  }, []);
+
+  // Reveal ancestors when navigating into a nested folder via URL, reload, or opening a note,
+  // and keep them expanded so double-clicking an ancestor cleanly collapses it.
+  const ancestorKey = useMemo(() => [...ancestors].join('/'), [ancestors]);
+  useEffect(() => {
+    if (!selectedID || !ancestorKey) return;
+    setOpenFolders((previous) => {
+      let changed = false;
+      const next = { ...previous };
+      for (const id of ancestors) {
+        if (next[id] !== true) {
+          next[id] = true;
+          changed = true;
+        }
+      }
+      return changed ? next : previous;
+    });
+  }, [selectedID, ancestorKey, ancestors]);
+
   const folderNav: FolderNavigation = {
     userID, selectedID: selectedFolder?.id, ancestors, open: openFolders, counts,
     canDrag: canDelete,
     dropTargetID,
+    compact: phone,
     select: (folder) => {
-      setOpenFolders((previous) => ({ ...previous, [folder.id]: true }));
       showView(folder.id);
     },
     toggle: (folder, expanded) => setOpenFolders((previous) => ({ ...previous, [folder.id]: expanded })),
+    clearOpen: clearOpenFolder,
     startFolderDrag: (event, folder, top) => {
       if (!canDelete || dropMove.isPending || top || folder.path === 'Notes') {
         event.preventDefault();
