@@ -1800,6 +1800,15 @@
     color: var(--accent-text);
   }
 
+  .task-links-indicator {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.18rem;
+    font-size: 0.6875rem;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+  }
+
   .tasks-quick-add-hint {
     margin: 0.3rem 0 0;
     font-size: 0.72rem;

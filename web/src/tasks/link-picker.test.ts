@@ -177,7 +177,7 @@ describe('link-picker helpers', () => {
       filterKind: 'all',
     });
 
-    expect(groups.map((g) => g.kind)).toEqual(['email', 'event', 'note', 'file', 'task']);
+    expect(groups.map((g) => g.kind)).toEqual(['note', 'file', 'event', 'email', 'task']);
     // Draft email (drf_1) is excluded; folder in Drive is excluded; self task and linked contact are excluded.
     expect(groups.find((g) => g.kind === 'email')?.items.map((i) => i.targetID)).toEqual(['msg_1']);
     expect(groups.find((g) => g.kind === 'file')?.items.map((i) => i.targetID)).toEqual(['itm_file_1']);

@@ -140,10 +140,16 @@ test.describe('Tasks Links picker, recent items, In Trash/Deleted chips & quick-
     await dialog.getByTestId(`task-link-option-task-${t2.id}`).click();
     await expect(dialog.getByTestId(`task-link-task-${t2.id}`)).toContainText('Finalize press release');
 
-    // 5. Open + Add link -> click "Browse Drive…" -> pick Docs/budget-report.txt.
+    // 5. Open + Add link -> click "Browse Drive…", verify dismissing Browse Drive keeps Task dialog open, then pick Docs/budget-report.txt.
     await dialog.getByTestId('task-add-link-button').click();
     await dialog.getByTestId('task-link-browse-drive').click();
     const driveDialog = page.getByTestId('task-link-drive-dialog');
+    await expect(driveDialog).toBeVisible();
+    await driveDialog.getByRole('button', { name: 'Close Browse Drive' }).click();
+    await expect(driveDialog).toBeHidden();
+    await expect(dialog).toBeVisible();
+
+    await dialog.getByTestId('task-link-browse-drive').click();
     await expect(driveDialog).toBeVisible();
     await driveDialog.getByRole('button', { name: 'Docs' }).click();
     await driveDialog.getByRole('button', { name: /budget-report\.txt/ }).click();
@@ -251,7 +257,7 @@ test.describe('Tasks Links picker, recent items, In Trash/Deleted chips & quick-
     await linkSuggest.getByRole('option', { name: /Launch Plan/ }).click();
     await expect(quickAdd).toHaveValue('Review [[Launch Plan]] ');
 
-    await quickAdd.type('with @Ali');
+    await quickAdd.pressSequentially('with @Ali');
     const contactSuggest = page.getByTestId('tasks-quick-add-contact-suggestions');
     await expect(contactSuggest).toBeVisible();
     await expect(contactSuggest).not.toContainText('Create');
@@ -296,21 +302,18 @@ test.describe('Tasks Email links lifecycle (resolve-on-click, In Trash, Deleted 
 
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/mail');
-    await expect(page.getByText('Re: Invoice from Dana')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText('Re: Invoice from Dana')).toBeVisible();
 
     // Wait for the synced email to appear in search index.
     let msgID = '';
     await expect
-      .poll(
-        async () => {
-          const res = await context.request.get(`${origin}/api/v1/search?q=Invoice&kinds=email`);
-          if (!res.ok()) return '';
-          const body = await res.json();
-          msgID = body.mail?.[0]?.id ?? '';
-          return msgID;
-        },
-        { timeout: 15_000 },
-      )
+      .poll(async () => {
+        const res = await context.request.get(`${origin}/api/v1/search?q=Invoice&kinds=email`);
+        if (!res.ok()) return '';
+        const body = await res.json();
+        msgID = body.mail?.[0]?.id ?? '';
+        return msgID;
+      })
       .not.toBe('');
 
     const task = await post<{ id: string; ref: string }>(context, origin, '/tasks', {

@@ -41,15 +41,15 @@ export interface LinkCandidateGroup {
 
 export const LINK_KIND_FILTERS: readonly { value: LinkKindFilter; label: string }[] = [
   { value: 'all', label: 'All' },
-  { value: 'email', label: 'Email' },
-  { value: 'event', label: 'Calendar' },
   { value: 'note', label: 'Notes' },
   { value: 'file', label: 'Drive' },
+  { value: 'event', label: 'Calendar' },
+  { value: 'email', label: 'Email' },
   { value: 'contact', label: 'Contacts' },
   { value: 'task', label: 'Tasks' },
 ];
 
-const ALL_LINK_KINDS: readonly TaskLinkKind[] = ['email', 'event', 'note', 'file', 'contact', 'task'];
+const ALL_LINK_KINDS: readonly TaskLinkKind[] = ['note', 'file', 'event', 'email', 'contact', 'task'];
 
 const KIND_GROUP_LABELS: Record<TaskLinkKind, string> = {
   email: 'Email',
@@ -121,33 +121,6 @@ export function mapSearchResultsToLinkCandidates(
 
   const groups: LinkCandidateGroup[] = [];
 
-  const emails: LinkCandidate[] = [];
-  for (const hit of results.mail ?? []) {
-    if (hit.is_draft || hit.id.startsWith('drf_')) continue;
-    if (!allow('email', hit.id)) continue;
-    const sender = hit.from?.name || hit.from?.address;
-    emails.push({
-      kind: 'email',
-      targetID: hit.id,
-      title: hit.subject || hit.subject_highlight?.text || '(No subject)',
-      subtitle: [sender, hit.folder_name].filter(Boolean).join(' · ') || undefined,
-    });
-  }
-  if (emails.length > 0) groups.push({ kind: 'email', label: KIND_GROUP_LABELS.email, items: emails });
-
-  const events: LinkCandidate[] = [];
-  for (const hit of results.calendar ?? []) {
-    if (!allow('event', hit.id)) continue;
-    const day = hit.start ? hit.start.slice(0, 10) : '';
-    events.push({
-      kind: 'event',
-      targetID: hit.id,
-      title: hit.summary_highlight?.text || 'Untitled event',
-      subtitle: [hit.calendar, day].filter(Boolean).join(' · ') || undefined,
-    });
-  }
-  if (events.length > 0) groups.push({ kind: 'event', label: KIND_GROUP_LABELS.event, items: events });
-
   const notes: LinkCandidate[] = [];
   for (const hit of results.notes ?? []) {
     if (!allow('note', hit.id)) continue;
@@ -172,6 +145,33 @@ export function mapSearchResultsToLinkCandidates(
     });
   }
   if (files.length > 0) groups.push({ kind: 'file', label: KIND_GROUP_LABELS.file, items: files });
+
+  const events: LinkCandidate[] = [];
+  for (const hit of results.calendar ?? []) {
+    if (!allow('event', hit.id)) continue;
+    const day = hit.start ? hit.start.slice(0, 10) : '';
+    events.push({
+      kind: 'event',
+      targetID: hit.id,
+      title: hit.summary_highlight?.text || 'Untitled event',
+      subtitle: [hit.calendar, day].filter(Boolean).join(' · ') || undefined,
+    });
+  }
+  if (events.length > 0) groups.push({ kind: 'event', label: KIND_GROUP_LABELS.event, items: events });
+
+  const emails: LinkCandidate[] = [];
+  for (const hit of results.mail ?? []) {
+    if (hit.is_draft || hit.id.startsWith('drf_')) continue;
+    if (!allow('email', hit.id)) continue;
+    const sender = hit.from?.name || hit.from?.address;
+    emails.push({
+      kind: 'email',
+      targetID: hit.id,
+      title: hit.subject || hit.subject_highlight?.text || '(No subject)',
+      subtitle: [sender, hit.folder_name].filter(Boolean).join(' · ') || undefined,
+    });
+  }
+  if (emails.length > 0) groups.push({ kind: 'email', label: KIND_GROUP_LABELS.email, items: emails });
 
   const contacts: LinkCandidate[] = [];
   for (const hit of results.contacts ?? []) {
@@ -530,8 +530,8 @@ function TaskLinkPicker({
             aria-label="Search items to link"
             role="combobox"
             aria-autocomplete="list"
-            aria-expanded
-            aria-controls={listboxID}
+            aria-expanded={flatOptions.length > 0}
+            aria-controls={flatOptions.length > 0 ? listboxID : undefined}
             aria-activedescendant={
               activeOption ? `${listboxID}-${activeOption.kind}-${activeOption.targetID}` : undefined
             }
@@ -605,18 +605,24 @@ function TaskLinkPicker({
         ))}
       </div>
 
-      <div
-        id={listboxID}
-        role="listbox"
-        aria-label="Link matches"
-        className="task-link-picker-results"
-        data-testid="task-link-picker-results"
-      >
-        {isEmptyQuery ? (
-          recentCandidates.length > 0 ? (
-            <div data-testid="task-link-recent-list">
-              <div className="task-link-picker-group-title">Recently opened</div>
-              <ul className="task-link-picker-list">
+      {isEmptyQuery ? (
+        recentCandidates.length > 0 ? (
+          <div
+            id={listboxID}
+            role="listbox"
+            aria-label="Link matches"
+            className="task-link-picker-results"
+            data-testid="task-link-picker-results"
+          >
+            <div
+              role="group"
+              aria-labelledby={`${listboxID}-recent-heading`}
+              data-testid="task-link-recent-list"
+            >
+              <div id={`${listboxID}-recent-heading`} className="task-link-picker-group-title">
+                Recently opened
+              </div>
+              <ul role="presentation" className="task-link-picker-list">
                 {recentCandidates.map((item, idx) => {
                   const selected = idx === clampedIndex;
                   const optionID = `${listboxID}-${item.kind}-${item.targetID}`;
@@ -650,70 +656,88 @@ function TaskLinkPicker({
                 })}
               </ul>
             </div>
-          ) : (
-            <p className="task-link-picker-empty" data-testid="task-link-picker-empty">
-              {activeKind === 'all'
-                ? 'Type to search across your Workspace.'
-                : `No recent ${KIND_GROUP_LABELS[activeKind].toLowerCase()} items. Type to search.`}
-            </p>
-          )
-        ) : searchQuery.isPending || query.trim() !== debouncedQuery ? (
-          <p className="task-link-picker-empty" role="status">
-            Searching…
-          </p>
-        ) : searchQuery.isError ? (
-          <p className="task-link-picker-empty" role="alert">
-            Could not search items.
-          </p>
-        ) : searchGroups.length === 0 ? (
-          <p className="task-link-picker-empty" data-testid="task-link-picker-empty">
-            No matching items.
-          </p>
+          </div>
         ) : (
-          (() => {
+          <p className="task-link-picker-empty" role="status" data-testid="task-link-picker-empty">
+            {activeKind === 'all'
+              ? 'Type to search across your Workspace.'
+              : `No recent ${KIND_GROUP_LABELS[activeKind].toLowerCase()} items. Type to search.`}
+          </p>
+        )
+      ) : searchQuery.isPending || query.trim() !== debouncedQuery ? (
+        <p className="task-link-picker-empty" role="status">
+          Searching…
+        </p>
+      ) : searchQuery.isError ? (
+        <p className="task-link-picker-empty" role="alert">
+          Could not search items.
+        </p>
+      ) : searchGroups.length === 0 ? (
+        <p className="task-link-picker-empty" role="status" data-testid="task-link-picker-empty">
+          No matching items.
+        </p>
+      ) : (
+        <div
+          id={listboxID}
+          role="listbox"
+          aria-label="Link matches"
+          className="task-link-picker-results"
+          data-testid="task-link-picker-results"
+        >
+          {(() => {
             let flatIdx = 0;
-            return searchGroups.map((group) => (
-              <div key={group.kind} data-testid={`task-link-group-${group.kind}`}>
-                <div className="task-link-picker-group-title">{group.label}</div>
-                <ul className="task-link-picker-list">
-                  {group.items.map((item) => {
-                    const idx = flatIdx++;
-                    const selected = idx === clampedIndex;
-                    const optionID = `${listboxID}-${item.kind}-${item.targetID}`;
-                    return (
-                      <li
-                        key={linkKey(item.kind, item.targetID)}
-                        id={optionID}
-                        role="option"
-                        aria-selected={selected}
-                        className="task-link-picker-option"
-                        data-active={selected || undefined}
-                        data-kind={item.kind}
-                        data-testid={`task-link-option-${item.kind}-${item.targetID}`}
-                        onMouseDown={(event) => {
-                          event.preventDefault();
-                          onPick(item);
-                        }}
-                        onMouseEnter={() => setActiveIndex(idx)}
-                      >
-                        <TaskLinkIcon kind={item.kind} size={14} />
-                        <span className="task-link-picker-option-main">
-                          <span className="task-link-picker-option-title">
-                            {item.taskRef ? `${item.taskRef} ${item.title}` : item.title}
+            return searchGroups.map((group) => {
+              const groupHeadingID = `${listboxID}-group-${group.kind}`;
+              return (
+                <div
+                  key={group.kind}
+                  role="group"
+                  aria-labelledby={groupHeadingID}
+                  data-testid={`task-link-group-${group.kind}`}
+                >
+                  <div id={groupHeadingID} className="task-link-picker-group-title">
+                    {group.label}
+                  </div>
+                  <ul role="presentation" className="task-link-picker-list">
+                    {group.items.map((item) => {
+                      const idx = flatIdx++;
+                      const selected = idx === clampedIndex;
+                      const optionID = `${listboxID}-${item.kind}-${item.targetID}`;
+                      return (
+                        <li
+                          key={linkKey(item.kind, item.targetID)}
+                          id={optionID}
+                          role="option"
+                          aria-selected={selected}
+                          className="task-link-picker-option"
+                          data-active={selected || undefined}
+                          data-kind={item.kind}
+                          data-testid={`task-link-option-${item.kind}-${item.targetID}`}
+                          onMouseDown={(event) => {
+                            event.preventDefault();
+                            onPick(item);
+                          }}
+                          onMouseEnter={() => setActiveIndex(idx)}
+                        >
+                          <TaskLinkIcon kind={item.kind} size={14} />
+                          <span className="task-link-picker-option-main">
+                            <span className="task-link-picker-option-title">
+                              {item.taskRef ? `${item.taskRef} ${item.title}` : item.title}
+                            </span>
+                            {item.subtitle && (
+                              <span className="task-link-picker-option-sub">{item.subtitle}</span>
+                            )}
                           </span>
-                          {item.subtitle && (
-                            <span className="task-link-picker-option-sub">{item.subtitle}</span>
-                          )}
-                        </span>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
-            ));
-          })()
-        )}
-      </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              );
+            });
+          })()}
+        </div>
+      )}
 
       <div className="task-link-picker-footer">
         <button
@@ -738,7 +762,8 @@ function TaskLinkPicker({
           event.stopPropagation();
           setDriveOpen(false);
         }}
-        onClose={() => {
+        onClose={(event) => {
+          event.stopPropagation();
           if (driveOpen) setDriveOpen(false);
         }}
       >
