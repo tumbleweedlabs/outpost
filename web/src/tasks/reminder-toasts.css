@@ -3,9 +3,9 @@
 @layer components.tasks {
   .task-reminder-tray {
     position: fixed;
-    inset: auto 1rem 1rem auto;
+    inset: auto 1rem calc(1rem + var(--calendar-tray-offset, 0px)) auto;
     inline-size: min(22rem, calc(100% - 2rem));
-    max-block-size: calc(100dvb - 2rem);
+    max-block-size: calc(100dvb - 2rem - var(--calendar-tray-offset, 0px));
     margin: 0;
     padding: 0.25rem;
     overflow: auto;
@@ -13,12 +13,6 @@
     color: var(--text-primary);
     border: 0;
     z-index: 10;
-  }
-
-  /* Keep task reminders clear of due Calendar reminder toasts when both fire at once. */
-  :root:has(.calendar-reminder-tray:popover-open) .task-reminder-tray {
-    inset-block-end: 6.25rem;
-    max-block-size: calc(100dvb - 7.25rem);
   }
 
   .task-reminder-toast {

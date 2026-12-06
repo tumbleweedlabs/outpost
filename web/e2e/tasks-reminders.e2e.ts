@@ -81,6 +81,12 @@ test('shows in-tab task reminder toasts and Notification Bell Tasks group with O
     due_time: '11:00',
     reminder: { kind: 'minutes_before', offset_minutes: 15 },
   });
+  const third = await post<{ id: string; ref: string; title: string }>(context, origin, '/tasks', {
+    title: 'Mail tax forms',
+    due_date: '2027-03-10',
+    due_time: '12:00',
+    reminder: { kind: 'minutes_before', offset_minutes: 15 },
+  });
 
   await fakeDesktopNotifications(page, 'granted');
   await page.clock.install({ time: new Date('2027-03-10T09:44:00Z') });
@@ -155,6 +161,17 @@ test('shows in-tab task reminder toasts and Notification Bell Tasks group with O
   const afterDismissPoll = taskReminderPoll(page);
   await page.reload();
   await afterDismissPoll;
+  await expect(tray).toBeHidden();
+  await expect(page.getByTestId('notification-bell-indicator')).toHaveCount(0);
+
+  // Third reminder fires one hour later: completing the task clears both the live toast and Bell entry automatically.
+  await advanceToReminder(page, 3_600_000);
+  await expect(tray.getByTestId(`task-reminder-toast-${third.ref}`)).toBeVisible();
+  await expect(page.getByTestId('notification-bell-indicator')).toBeVisible();
+
+  const clearPoll = taskReminderPoll(page);
+  await post(context, origin, `/tasks/${third.id}/complete`);
+  await clearPoll;
   await expect(tray).toBeHidden();
   await expect(page.getByTestId('notification-bell-indicator')).toHaveCount(0);
 });
@@ -250,6 +267,37 @@ test('initializes Task dialog Reminder selector from Settings -> Tasks defaults 
     const body = (await res.json()) as { reminder?: { kind: string } };
     return body.reminder?.kind ?? 'none';
   }).toBe('none');
+
+  // New-task dialog initializes its Reminder selector from Settings -> Tasks defaults and saves overrides.
+  await dialog.getByTestId('task-dialog-close').click();
+  await expect(dialog).toBeHidden();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/tasks');
+  await page.getByTestId('header-new-primary').click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByTestId('task-dialog-title').fill('Draft task with timed default');
+  await expect(dialog.getByTestId('task-dialog-reminder')).toBeDisabled();
+
+  await dialog.getByTestId('task-dialog-due-date').click();
+  await page.getByTestId('task-dialog-due-date-popover').getByRole('button', { name: 'Tomorrow' }).click();
+  await expect(dialog.getByTestId('task-dialog-reminder')).toHaveAttribute('data-reminder-mode', 'date');
+  await expect(dialog.getByTestId('task-dialog-reminder')).toHaveValue('on_day');
+
+  await dialog.getByTestId('task-dialog-due-time').fill('4:00 PM');
+  await dialog.getByTestId('task-dialog-due-time').press('Enter');
+  await expect(dialog.getByTestId('task-dialog-reminder')).toHaveAttribute('data-reminder-mode', 'timed');
+  await expect(dialog.getByTestId('task-dialog-reminder')).toHaveValue('15m');
+
+  await dialog.getByTestId('task-dialog-reminder').selectOption('5m');
+  await dialog.getByTestId('task-dialog-close').click();
+  await expect(dialog).toBeHidden();
+
+  await expect.poll(async () => {
+    const res = await context.request.get(`${origin}/api/v1/tasks/T-02`);
+    if (!res.ok()) return '';
+    const body = (await res.json()) as { title?: string; due_time?: string; reminder?: { kind: string; offset_minutes?: number } };
+    return `${body.title}|${body.due_time}|${body.reminder?.kind}:${body.reminder?.offset_minutes}`;
+  }).toBe('Draft task with timed default|16:00|minutes_before:5');
 });
 
 async function installFakePushManagerAndTabSpy(page: Page, endpoint: string) {
@@ -528,7 +576,24 @@ test.describe('Task reminder Web Push', () => {
       data: JSON.stringify({ type: 'task_reminder', id: firstTask.id }),
     });
     await expect.poll(getSWTargetChecks).toBeGreaterThan(checksBeforeToastPush);
-    expect(await getSWNotifications()).toEqual([]);
+    // Deliver a sentinel push for secondTask afterwards and assert ONLY secondTask
+    // appears, proving firstTask's push finished handling and was suppressed.
+    await cdp.send('ServiceWorker.deliverPushMessage', {
+      origin,
+      registrationId,
+      data: JSON.stringify({ type: 'task_reminder', id: secondTask.id }),
+    });
+    await expect.poll(getSWNotifications).toEqual([
+      expect.objectContaining({
+        title: secondTask.title,
+        body: 'Task reminder',
+        tag: `outpost-task-${secondTask.id}`,
+      }),
+    ]);
+    await sw.evaluate(() => {
+      const swGlobal = self as unknown as { __shownNotifications: Array<{ close: () => void }> };
+      for (const n of [...swGlobal.__shownNotifications]) n.close();
+    });
 
     // 2. Dismiss the in-tab toast and navigate to /drive -> delivering the push
     //    NOW shows the system notification, and clicking it navigates to /tasks/T-01
@@ -589,8 +654,43 @@ test.describe('Task reminder Web Push', () => {
       data: JSON.stringify({ type: 'task_reminder', id: firstTask.id }),
     });
     await expect.poll(getSWTargetChecks).toBeGreaterThan(checksBeforeDialogPush);
-    expect(await getSWNotifications()).toEqual([]);
+    await cdp.send('ServiceWorker.deliverPushMessage', {
+      origin,
+      registrationId,
+      data: JSON.stringify({ type: 'task_reminder', id: secondTask.id }),
+    });
+    await expect.poll(getSWNotifications).toEqual([
+      expect.objectContaining({
+        title: secondTask.title,
+        body: 'Task reminder',
+        tag: `outpost-task-${secondTask.id}`,
+      }),
+    ]);
+    await dialog.getByTestId('task-dialog-close').click();
+    await expect(dialog).toBeHidden();
+    await sw.evaluate(() => {
+      const swGlobal = self as unknown as { __shownNotifications: Array<{ close: () => void }> };
+      for (const n of [...swGlobal.__shownNotifications]) n.close();
+    });
 
+    // 3b. Open firstTask in the Task dialog from the floating Task List on /drive
+    //     (URL stays /drive, so suppression proves TaskDialogBody's
+    //     useReportOpenNotificationTarget(task.id) works independently of URL).
+    await setPreferences(context, origin, { tasks_float_shown: true, tasks_float_source: 'inbox' });
+    await page.goto('/drive');
+    await page.getByTestId('task-float-bar').click();
+    await page.getByTestId(`task-float-open-${firstTask.ref}`).click();
+    await expect(dialog).toBeVisible();
+    await expect(page).toHaveURL(new RegExp('/drive$'));
+    await page.bringToFront();
+
+    const checksBeforeFloatDialogPush = await getSWTargetChecks();
+    await cdp.send('ServiceWorker.deliverPushMessage', {
+      origin,
+      registrationId,
+      data: JSON.stringify({ type: 'task_reminder', id: firstTask.id }),
+    });
+    await expect.poll(getSWTargetChecks).toBeGreaterThan(checksBeforeFloatDialogPush);
     await cdp.send('ServiceWorker.deliverPushMessage', {
       origin,
       registrationId,
