@@ -26,9 +26,12 @@ import (
 const (
 	adminJobsPath             = "/api/v1/admin/jobs"
 	adminJobQueuesPath        = adminJobsPath + "/queues"
+	adminJobClearFailedPath   = adminJobsPath + "/clear-failed"
 	adminJobSearchReindexPath = adminJobsPath + "/search-reindex"
 	auditJobRetried           = "admin.job_retried"
 	auditJobCancelled         = "admin.job_cancelled"
+	auditJobCleared           = "admin.job_cleared"
+	auditJobsCleared          = "admin.jobs_cleared"
 	auditSearchReindexQueued  = "admin.search_reindex_queued"
 )
 
@@ -55,6 +58,7 @@ type AdminJob struct {
 	MaxAttempts       int64      `json:"max_attempts" doc:"Maximum attempts allowed for this job."`
 	CancelRequested   bool       `json:"cancel_requested" doc:"True when a running job has been marked to stop at its next checkpoint."`
 	CancelRequestedAt *time.Time `json:"cancel_requested_at,omitempty" doc:"Timestamp when cancellation was requested for a running job (UTC RFC 3339)."`
+	ClearedAt         *time.Time `json:"cleared_at,omitempty" doc:"Timestamp when an Admin cleared (acknowledged) this failed job (UTC RFC 3339)."`
 	ErrorSummary      *string    `json:"error_summary,omitempty" doc:"Redacted error summary when retrying or failed. Never contains secrets or Workspace content."`
 	RunAt             time.Time  `json:"run_at" doc:"Next scheduled execution time (UTC RFC 3339)."`
 	CreatedAt         time.Time  `json:"created_at" doc:"Creation timestamp (UTC RFC 3339)."`
@@ -75,10 +79,21 @@ type AdminJobsPage struct {
 }
 
 // AdminJobUpdatedEvent is emitted on GET /api/v1/admin/events as event: job.updated
-// whenever any Instance or Workspace background job changes lifecycle state.
+// whenever any Instance or Workspace background job changes lifecycle state,
+// or when an Admin clears all failed jobs in bulk.
 type AdminJobUpdatedEvent struct {
-	Job    AdminJob              `json:"job" doc:"Updated privacy-safe job summary."`
-	Queues []AdminJobQueueCounts `json:"queues,omitempty" doc:"Updated per-queue job counts across the Instance."`
+	Job              AdminJob              `json:"job" doc:"Updated privacy-safe job summary (for bulk clear, one of the newly cleared failed jobs)."`
+	ClearedAllFailed bool                  `json:"cleared_all_failed,omitempty" doc:"True when an Admin cleared all failed jobs in bulk."`
+	ClearedCount     int64                 `json:"cleared_count,omitempty" doc:"Number of failed jobs cleared when cleared_all_failed is true."`
+	ClearedAt        *time.Time            `json:"cleared_at,omitempty" doc:"Timestamp when all failed jobs were cleared (UTC RFC 3339), set when cleared_all_failed is true."`
+	Queues           []AdminJobQueueCounts `json:"queues,omitempty" doc:"Updated per-queue job counts across the Instance."`
+}
+
+// AdminClearFailedJobsResponse is the payload of POST /api/v1/admin/jobs/clear-failed.
+type AdminClearFailedJobsResponse struct {
+	ClearedCount int64                 `json:"cleared_count" doc:"Number of failed jobs cleared by this request."`
+	ClearedAt    *time.Time            `json:"cleared_at,omitempty" doc:"Timestamp when the failed jobs were cleared (UTC RFC 3339), omitted when cleared_count is 0."`
+	Queues       []AdminJobQueueCounts `json:"queues" nullable:"false" doc:"Updated per-queue background job counts across the Instance."`
 }
 
 type adminJobQueuesOutput struct {
@@ -105,6 +120,15 @@ type adminJobRetryInput struct {
 
 type adminJobCancelInput struct {
 	ID string `path:"id" doc:"Background job ID (job_...)."`
+}
+
+type adminJobClearInput struct {
+	ID string `path:"id" doc:"Background job ID (job_...)."`
+}
+
+type adminClearFailedJobsOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         AdminClearFailedJobsResponse
 }
 
 // AdminSearchReindexRequest selects which search pillar(s) to rebuild.
@@ -140,8 +164,31 @@ func PublishAdminJobUpdated(hub *adminstream.Hub, mgr *jobs.Manager, job jobs.Jo
 	})
 }
 
+// PublishAdminJobsCleared publishes a bulk clear update onto the dedicated
+// Admin SSE stream as event: job.updated when at least one Admin client is
+// connected.
+func PublishAdminJobsCleared(hub *adminstream.Hub, mgr *jobs.Manager, sample jobs.Job, clearedCount int64, clearedAt time.Time) {
+	if hub == nil || hub.ActiveConnections() == 0 || clearedCount <= 0 {
+		return
+	}
+	var queues []AdminJobQueueCounts
+	if mgr != nil {
+		if counts, err := mgr.QueueCounts(context.Background()); err == nil {
+			queues = adminQueueCountsFromJobs(counts)
+		}
+	}
+	utc := clearedAt.UTC()
+	hub.Publish(adminstream.EventJobUpdated, "", AdminJobUpdatedEvent{
+		Job:              adminJobFromSummary(jobs.AdminSummaryFromJob(sample)),
+		ClearedAllFailed: true,
+		ClearedCount:     clearedCount,
+		ClearedAt:        &utc,
+		Queues:           queues,
+	})
+}
+
 // registerAdminJobs mounts Admin Jobs routes (queue counts, failed/queued lists,
-// retry, cancel, and search reindex).
+// retry, cancel, clear, clear-failed, and search reindex).
 //
 // Mount JSON routes on adminAPI (or adminStepUpAPI when Step-up Re-authentication
 // is required). Raw chi routes can use adminRoot (already wrapped with Admin auth
@@ -322,6 +369,88 @@ func registerAdminJobs(_ chi.Router, api, adminAPI, _ huma.API, deps Dependencie
 		}, nil
 	})
 
+	clearOp := accountOperation("clearAdminJob", http.MethodPost, adminJobsPath+"/{id}/clear", "Clear a failed background job", adminTag)
+	clearOp.Description = "Clears (acknowledges) a failed background job so it leaves the Failed view and count and can no longer be retried, broadcasts the update on the Admin stream, and writes an audit entry."
+	clearOp.Errors = []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict}
+	huma.Register(adminAPI, clearOp, func(ctx context.Context, input *adminJobClearInput) (*adminJobOutput, error) {
+		mgr, store, err := availableAdminJobs(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		principal, ok := authctx.FromContext(ctx)
+		if !ok || principal == nil {
+			return nil, NewProblem(http.StatusUnauthorized, "unauthenticated", "authentication required")
+		}
+
+		var cleared jobs.Job
+		err = store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			var cerr error
+			cleared, cerr = mgr.ClearJobTx(ctx, q, input.ID)
+			if cerr != nil {
+				return cerr
+			}
+			return recordAdminJobAuditTx(ctx, q, deps, principal, auditJobCleared, cleared, "", nil)
+		})
+		if err != nil {
+			return nil, mapAdminJobMutationError(ctx, deps.Logger, err)
+		}
+		return &adminJobOutput{
+			CacheControl: "no-store",
+			Body:         adminJobFromSummary(jobs.AdminSummaryFromJob(cleared)),
+		}, nil
+	})
+
+	clearAllOp := accountOperation("clearFailedAdminJobs", http.MethodPost, adminJobClearFailedPath, "Clear all failed background jobs", adminTag)
+	clearAllOp.Description = "Clears (acknowledges) every uncleared failed background job across all queues so they leave the Failed view and count and can no longer be retried, broadcasts the update on the Admin stream, and writes an audit entry."
+	clearAllOp.Errors = []int{http.StatusUnauthorized, http.StatusForbidden}
+	huma.Register(adminAPI, clearAllOp, func(ctx context.Context, _ *struct{}) (*adminClearFailedJobsOutput, error) {
+		mgr, store, err := availableAdminJobs(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		principal, ok := authctx.FromContext(ctx)
+		if !ok || principal == nil {
+			return nil, NewProblem(http.StatusUnauthorized, "unauthenticated", "authentication required")
+		}
+
+		var (
+			clearedCount int64
+			clearedAt    time.Time
+			counts       []jobs.QueueCounts
+		)
+		err = store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			var cerr error
+			clearedCount, clearedAt, cerr = mgr.ClearAllFailedJobsTx(ctx, q)
+			if cerr != nil {
+				return cerr
+			}
+			counts, cerr = mgr.QueueCountsTx(ctx, q)
+			if cerr != nil {
+				return cerr
+			}
+			if clearedCount > 0 {
+				return recordAdminJobsBulkClearAuditTx(ctx, q, deps, principal, clearedCount)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, internalAdminJobsError(ctx, deps.Logger, "failed to clear failed background jobs", err)
+		}
+		var clearedAtPtr *time.Time
+		if clearedCount > 0 {
+			utc := clearedAt.UTC()
+			clearedAtPtr = &utc
+		}
+		return &adminClearFailedJobsOutput{
+			CacheControl: "no-store",
+			Body: AdminClearFailedJobsResponse{
+				ClearedCount: clearedCount,
+				ClearedAt:    clearedAtPtr,
+				Queues:       adminQueueCountsFromJobs(counts),
+			},
+		}, nil
+	})
+
 	reindexOp := accountOperation("reindexAdminSearch", http.MethodPost, adminJobSearchReindexPath, "Queue a search index rebuild", adminTag)
 	reindexOp.Description = "Enqueues a maintenance job to rebuild search indexes for one pillar or all pillars from canonical source rows, accepts an Idempotency-Key header, and writes an audit entry."
 	reindexOp.DefaultStatus = http.StatusAccepted
@@ -410,6 +539,7 @@ func adminJobFromSummary(s jobs.AdminJobSummary) AdminJob {
 		MaxAttempts:       s.MaxAttempts,
 		CancelRequested:   s.CancelRequestedAt != nil,
 		CancelRequestedAt: s.CancelRequestedAt,
+		ClearedAt:         s.ClearedAt,
 		ErrorSummary:      s.ErrorSummary,
 		RunAt:             s.RunAt.UTC(),
 		CreatedAt:         s.CreatedAt.UTC(),
@@ -464,6 +594,42 @@ func recordAdminJobAuditTx(
 	})
 }
 
+func recordAdminJobsBulkClearAuditTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	deps Dependencies,
+	principal *authctx.Principal,
+	clearedCount int64,
+) error {
+	audID, err := id.New(id.PrefixAuditLog)
+	if err != nil {
+		return err
+	}
+	metaBytes, err := json.Marshal(map[string]any{
+		"cleared_count": clearedCount,
+	})
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	if deps.Clock != nil {
+		now = deps.Clock.Now().UTC()
+	}
+	clientIP := strings.TrimSpace(ClientInfoFromContext(ctx).IP)
+	return q.InsertAuditLog(ctx, sqlcgen.InsertAuditLogParams{
+		ID:           audID,
+		WorkspaceID:  sql.NullString{},
+		ActorType:    "user",
+		ActorID:      principal.UserID,
+		Action:       auditJobsCleared,
+		TargetType:   sql.NullString{String: "job", Valid: true},
+		TargetID:     sql.NullString{},
+		ClientIp:     sql.NullString{String: clientIP, Valid: clientIP != ""},
+		MetadataJson: string(metaBytes),
+		CreatedAt:    db.FormatTime(now),
+	})
+}
+
 func mapAdminJobMutationError(ctx context.Context, logger interface {
 	ErrorContext(context.Context, string, ...any)
 }, err error) error {
@@ -471,8 +637,12 @@ func mapAdminJobMutationError(ctx context.Context, logger interface {
 	switch {
 	case errors.Is(err, jobs.ErrJobNotFound):
 		p = NewProblem(http.StatusNotFound, "not_found", "job not found")
+	case errors.Is(err, jobs.ErrJobCleared):
+		p = NewProblem(http.StatusConflict, "job_not_retryable", "cleared jobs cannot be retried")
 	case errors.Is(err, jobs.ErrJobNotRetryable):
 		p = NewProblem(http.StatusConflict, "job_not_retryable", "only failed jobs can be retried")
+	case errors.Is(err, jobs.ErrJobNotClearable):
+		p = NewProblem(http.StatusConflict, "job_not_clearable", "only uncleared failed jobs can be cleared")
 	case errors.Is(err, jobs.ErrJobBusy):
 		p = NewProblem(http.StatusConflict, "job_already_active", "a job with the same work is already queued or running")
 	case errors.Is(err, jobs.ErrJobNotCancellable):

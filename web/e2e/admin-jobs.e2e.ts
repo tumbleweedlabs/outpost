@@ -210,3 +210,104 @@ test('Rebuild search queues a maintenance job for the chosen app, updates live, 
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow).toBeLessThanOrEqual(1);
 });
+
+async function waitForIOQueueIdle(context: BrowserContext, origin: string) {
+  await expect.poll(async () => {
+    const res = await context.request.get(`${origin}/api/v1/admin/jobs/queues`);
+    if (!res.ok()) return -1;
+    const body = await res.json() as { queues: { queue: string; queued: number; running: number; failed: number }[] };
+    const io = body.queues.find((q) => q.queue === 'io');
+    return io ? io.queued + io.running : -1;
+  }).toBe(0);
+}
+
+test('Clear and Clear all failed update every open Admin page live, block retry, and fit narrow screens', async ({ page, context, origin, fakeMail }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'ClearTest',
+    color: '#3b82f6',
+  });
+  await waitForIOQueueIdle(context, origin);
+
+  // Open two Admin Jobs pages to verify live updates arrive on every open Admin page.
+  await page.goto('/admin/jobs');
+  const page2 = await context.newPage();
+  await page2.goto('/admin/jobs');
+
+  const jobs1 = page.getByTestId('admin-jobs');
+  const jobs2 = page2.getByTestId('admin-jobs');
+  const queues1 = jobs1.getByTestId('admin-jobs-queues');
+  const queues2 = jobs2.getByTestId('admin-jobs-queues');
+  const list1 = jobs1.getByTestId('admin-jobs-list');
+  const list2 = jobs2.getByTestId('admin-jobs-list');
+
+  await expect(jobs1.getByText('Live updates active')).toBeVisible();
+  await expect(jobs2.getByText('Live updates active')).toBeVisible();
+
+  const ioFailed1 = queues1.getByRole('button', { name: /failed in File work$/ });
+  const ioFailed2 = queues2.getByRole('button', { name: /failed in File work$/ });
+
+  // Trigger three real failed mail.sync jobs one after another.
+  for (const [index, badPassword] of ['clear-bad-1', 'clear-bad-2', 'clear-bad-3'].entries()) {
+    await failMailSync(context, origin, fakeMail, account.id, badPassword);
+    const wantLabel = `${index + 1} failed in File work`;
+    await expect(ioFailed1).toHaveAccessibleName(wantLabel);
+    await expect(ioFailed2).toHaveAccessibleName(wantLabel);
+    await waitForIOQueueIdle(context, origin);
+  }
+
+  await expect(list1.locator('tbody tr')).toHaveCount(3);
+  await expect(list2.locator('tbody tr')).toHaveCount(3);
+  await expect(list1.getByRole('button', { name: 'Clear all failed' })).toBeVisible();
+
+  // Capture the first failed job ID from its Clear button label so we can verify
+  // Retry refuses it after clearing.
+  const firstClearBtn = list1.getByRole('button', { name: /^Clear Sync / }).first();
+  const clearLabel = (await firstClearBtn.getAttribute('aria-label')) ?? '';
+  const clearedJobID = clearLabel.match(/job_[0-9a-f-]+$/)?.[0];
+  expect(clearedJobID).toBeTruthy();
+
+  // 1. Clear one failed job from page 1 and verify both open Admin pages update live.
+  await firstClearBtn.click();
+  await expect(list1.getByRole('status')).toContainText('Cleared Sync');
+  await expect(ioFailed1).toHaveAccessibleName('2 failed in File work');
+  await expect(ioFailed2).toHaveAccessibleName('2 failed in File work');
+  await expect(list1.locator('tbody tr')).toHaveCount(2);
+  await expect(list2.locator('tbody tr')).toHaveCount(2);
+
+  // A cleared job cannot be retried via API and shows as cleared without Retry/Clear in All states.
+  const retryClearedRes = await context.request.post(`${origin}/api/v1/admin/jobs/${clearedJobID}/retry`, {
+    headers: { Origin: origin },
+  });
+  expect(retryClearedRes.status()).toBe(409);
+
+  await list1.getByLabel('State', { exact: true }).selectOption('all');
+  const clearedRow = list1.locator('tbody tr').filter({ hasText: 'cleared' }).first();
+  await expect(clearedRow).toBeVisible();
+  await expect(clearedRow.getByRole('button', { name: /^Retry / })).toHaveCount(0);
+  await expect(clearedRow.getByRole('button', { name: /^Clear / })).toHaveCount(0);
+  await list1.getByLabel('State', { exact: true }).selectOption('failed');
+  await expect(list1.locator('tbody tr')).toHaveCount(2);
+
+  // Check narrow screen with Clear all failed + per-row Clear/Retry buttons visible.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(list1.getByRole('button', { name: 'Clear all failed' })).toBeVisible();
+  const narrowOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(narrowOverflow).toBeLessThanOrEqual(1);
+
+  // 2. Clear all remaining failed jobs from page 1 and verify both pages update live.
+  await list1.getByRole('button', { name: 'Clear all failed' }).click();
+  const dialog = page.getByTestId('admin-jobs-clear-all-dialog');
+  await expect(dialog.getByRole('heading', { name: 'Clear all 2 failed jobs?' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Clear all failed' }).click();
+
+  await expect(list1.getByRole('status')).toContainText('Cleared 2 failed jobs.');
+  await expect(ioFailed1).toHaveAccessibleName('0 failed in File work');
+  await expect(ioFailed2).toHaveAccessibleName('0 failed in File work');
+  await expect(list1.getByText('No jobs match the selected filters.')).toBeVisible();
+  await expect(list2.getByText('No jobs match the selected filters.')).toBeVisible();
+  await expect(list1.getByRole('button', { name: 'Clear all failed' })).toHaveCount(0);
+  await expect(list2.getByRole('button', { name: 'Clear all failed' })).toHaveCount(0);
+
+  await page2.close();
+});
