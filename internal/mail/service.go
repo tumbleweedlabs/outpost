@@ -19,6 +19,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
+	"github.com/tumbleweedlabs/outpost/internal/mail/bimi"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/shares"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
@@ -88,6 +89,7 @@ type Service struct {
 	mu           sync.Mutex
 	closed       bool
 	blobs        *BlobStore
+	bimiResolver *bimi.Resolver
 	testInFlight sync.Map
 	// discoverInFlight allows one server discovery per User at a time.
 	discoverInFlight sync.Map
@@ -119,6 +121,13 @@ func NewService(opts Options) (*Service, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	var bimiDNS bimi.TXTResolver
+	if opts.ProviderNetwork.LookupIP != nil || opts.ProviderNetwork.Dial != nil {
+		// Hermetic test/dev networks intercept outbound IP/TCP traffic via
+		// ProviderNetwork; avoid leaking real _bimi DNS queries out of the
+		// machine unless a test injects a fixture resolver with SetBIMIResolver.
+		bimiDNS = hermeticNoTXTDNS{}
+	}
 	s := &Service{
 		config:             opts.Config,
 		store:              opts.Store,
@@ -135,9 +144,37 @@ func NewService(opts Options) (*Service, error) {
 		imageSlots:         make(chan struct{}, remoteImageSlots),
 		onSyncActivity:     opts.OnSyncActivity,
 		onNewMail:          opts.OnNewMail,
+		bimiResolver: bimi.NewResolver(bimi.Config{
+			DNS: bimiDNS,
+			Fetcher: bimi.HTTPFetcher{
+				Policy: outbound.Policy{Network: opts.ProviderNetwork},
+			},
+			Clock: clk,
+		}),
 	}
 	s.idle = newIdleCoordinator(s)
 	return s, nil
+}
+
+type hermeticNoTXTDNS struct{}
+
+func (hermeticNoTXTDNS) LookupTXT(_ context.Context, name string) ([]string, error) {
+	return nil, &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
+}
+
+// BIMIResolver returns the Mail service's BIMI lookup and verification resolver.
+func (s *Service) BIMIResolver() *bimi.Resolver {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.bimiResolver
+}
+
+// SetBIMIResolver replaces the Mail service's BIMI resolver. Used by tests to
+// inject fixture DNS, fetchers, and trust roots.
+func (s *Service) SetBIMIResolver(r *bimi.Resolver) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.bimiResolver = r
 }
 
 func (s *Service) emitNewMail(ctx context.Context, arrivals []NewMailArrival) {

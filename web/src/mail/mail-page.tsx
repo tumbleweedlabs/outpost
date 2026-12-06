@@ -461,13 +461,13 @@ export function MailPage({
   // provider's and open in the composer.
   const draftsOpen = !search.active && (selectedFolderRole === 'drafts' || (selection.kind === 'unified' && selection.id === 'drafts'));
   const scheduledOpen = !search.active && selection.kind === 'scheduled';
-  const senderAddressesForLookup = useMemo(
-    () => visibleRows.map((row) => row.primarySender?.address),
+  const senderPhotoTargets = useMemo(
+    () => visibleRows.map((row) => ({ email: row.primarySender?.address, messageID: row.messageID })),
     [visibleRows],
   );
   const senderPhotos = useMailSenderPhotos(
     userID,
-    senderAddressesForLookup,
+    senderPhotoTargets,
     density === 'comfortable' && !outboxOpen && !scheduledOpen && !draftsOpen,
   );
   const draftsCount = useDraftsView(userID).data?.pages[0]?.total_count ?? 0;
