@@ -401,3 +401,44 @@ func TestMailInvitationRSVPOnSyncedCalendarHTTP(t *testing.T) {
 		t.Fatalf("answering a synced invitation queued %d emails, want none: the provider replies", n)
 	}
 }
+
+func TestMailInvitationConferenceAndLinksHTTP(t *testing.T) {
+	t.Parallel()
+	f := newComposeFixture(t, nil)
+
+	ics := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REQUEST",
+		"BEGIN:VEVENT",
+		"UID:invite-conf-1@example.com",
+		"DTSTAMP:20261201T120000Z",
+		"DTSTART:20261203T170000Z",
+		"DTEND:20261203T180000Z",
+		"SUMMARY:Kickoff",
+		"LOCATION:Room 2 https://maps.example.test/r2",
+		"DESCRIPTION:See https://docs.example.test/kickoff",
+		"URL:https://example.test/kickoff-page",
+		"CONFERENCE;VALUE=URI;FEATURE=VIDEO:https://video.example.test/kickoff",
+		"ORGANIZER;CN=Ada Organizer:mailto:ada@example.com",
+		"ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:alice@example.test",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	msgID := f.deliverInvitation(t, "Ada Organizer <ada@example.com>", "Invitation: Kickoff", "invite-conf-1@example.com", "REQUEST", ics)
+	inv := getMailInvitation(t, f.isolationFixture, msgID)
+	if inv == nil ||
+		inv.Location != "Room 2 https://maps.example.test/r2" ||
+		inv.Description != "See https://docs.example.test/kickoff" ||
+		inv.URL != "https://example.test/kickoff-page" ||
+		inv.ConferenceURL != "https://video.example.test/kickoff" {
+		t.Fatalf("invitation conference/link fields = %+v", inv)
+	}
+
+	unsafeICS := strings.NewReplacer(
+		"UID:invite-conf-1@example.com", "UID:invite-conf-2@example.com",
+		"CONFERENCE;VALUE=URI;FEATURE=VIDEO:https://video.example.test/kickoff", "CONFERENCE;VALUE=URI;FEATURE=VIDEO:javascript:alert(1)\r\nX-GOOGLE-CONFERENCE:https://meet.google.com/abc-defg-hij",
+	).Replace(ics)
+	msg2ID := f.deliverInvitation(t, "Ada Organizer <ada@example.com>", "Invitation: Kickoff 2", "invite-conf-2@example.com", "REQUEST", unsafeICS)
+	inv2 := getMailInvitation(t, f.isolationFixture, msg2ID)
+	if inv2 == nil || inv2.ConferenceURL != "https://meet.google.com/abc-defg-hij" {
+		t.Fatalf("fallback X-GOOGLE-CONFERENCE = %+v", inv2)
+	}
+}

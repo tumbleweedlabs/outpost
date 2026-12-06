@@ -485,6 +485,66 @@ test.describe('contextual ? shortcuts card', () => {
       await page.keyboard.press('i');
       await expect(card).toHaveCount(0);
       await expect(details.getByRole('heading', { name: 'Details' })).toBeVisible();
+      await page.keyboard.press('i');
+      await expect(details).toHaveCount(0);
+
+      // Fixed Drive keys work through the ? card instead of falling through to the browser,
+      // and focus returns to the row when the card closes.
+      const budgetLink = reports.getByRole('link', { name: 'Budget [draft].txt', exact: true });
+      await budgetLink.focus();
+      await expect(budgetLink).toBeFocused();
+      await page.keyboard.press('?');
+      await expect(card).toBeVisible();
+      await expect(card).toBeFocused();
+
+      // Escape dismisses the card and returns focus to the Drive row without clearing selection.
+      await page.keyboard.press('Escape');
+      await expect(card).toHaveCount(0);
+      await expect(budgetLink).toBeFocused();
+
+      // Ctrl/Cmd+A while ? is open selects all items in Drive (not page text), closes the card, and restores focus.
+      await page.keyboard.press('?');
+      await expect(card).toBeVisible();
+      await page.keyboard.press('ControlOrMeta+a');
+      await expect(card).toHaveCount(0);
+      await expect(budgetLink).toBeFocused();
+      await expect(page.getByRole('status').filter({ hasText: '2 selected' })).toBeVisible();
+      const pageSelectedText = await page.evaluate(() => window.getSelection()?.toString() ?? '');
+      expect(pageSelectedText).toBe('');
+
+      // ArrowDown through ? moves focus and selection to the next Drive item and closes the card.
+      const firstRowLink = reports.locator('[data-drive-item] .drive-item-name').first();
+      await firstRowLink.focus();
+      await page.keyboard.press('?');
+      await expect(card).toBeVisible();
+      await page.keyboard.press('ArrowDown');
+      await expect(card).toHaveCount(0);
+      await expect(firstRowLink).not.toBeFocused();
+      await expect(reports.locator('[data-drive-item] .drive-item-name').nth(1)).toBeFocused();
+
+      // Space through ? opens preview for the focused file and closes the card.
+      await budgetLink.focus();
+      await page.keyboard.press('?');
+      await expect(card).toBeVisible();
+      await page.keyboard.press('Space');
+      await expect(card).toHaveCount(0);
+      const preview = page.getByRole('dialog', { name: 'Budget [draft].txt' });
+      await expect(preview).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(preview).toHaveCount(0);
+
+      // F2 through ? starts inline rename for the single selected item and closes the card.
+      await reports.getByRole('row').filter({ has: page.getByRole('link', { name: 'Budget [draft].txt', exact: true }) }).getByRole('cell').nth(1).click();
+      await budgetLink.focus();
+      await page.keyboard.press('?');
+      await expect(card).toBeVisible();
+      await page.keyboard.press('F2');
+      await expect(card).toHaveCount(0);
+      const renameField = reports.getByRole('textbox', { name: 'Rename Budget [draft].txt' });
+      await expect(renameField).toBeVisible();
+      await expect(renameField).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(renameField).toHaveCount(0);
     });
   });
 
