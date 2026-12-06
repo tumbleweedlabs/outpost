@@ -22,8 +22,11 @@ import {
 import {
   applyOperatorSuggestion,
   getOperatorSuggestions,
+  removeOperatorToken,
   stripPillarExclusiveOperators,
+  toggleOperatorToken,
   type OperatorSuggestion,
+  type ParsedOperator,
 } from './search-operators';
 
 export const SEARCH_DEBOUNCE_MS = 180;
@@ -554,6 +557,30 @@ export class SearchController {
     this.host.focusInput();
   }
 
+  toggleOperatorChip(canonicalToken: string, pillar: SearchPillar): void {
+    const nextQ = toggleOperatorToken(this.snapshot.parsed.q, canonicalToken, pillar);
+    this.applyQueryUpdate(nextQ);
+  }
+
+  removeOperatorChip(target: Pick<ParsedOperator, 'start' | 'end'>): void {
+    const nextQ = removeOperatorToken(this.snapshot.parsed.q, target);
+    this.applyQueryUpdate(nextQ);
+  }
+
+  private applyQueryUpdate(nextQ: string): void {
+    const { typedPillar, term } = this.snapshot.parsed;
+    const leadingSpaces = this.core.search.length - term.length;
+    const prefix = typedPillar ? this.core.search.slice(0, leadingSpaces + typedPillar.length + 1) : '';
+    const nextSearch = prefix ? (nextQ ? `${prefix} ${nextQ}` : prefix) : nextQ;
+    this.patchCore({
+      search: nextSearch,
+      settledQuery: nextQ,
+      open: true,
+    });
+    this.commit();
+    this.host.focusInput({ cursorAtEnd: true, cursorPos: nextSearch.length });
+  }
+
   navigateToPillarResults(
     targetPillar: SearchPillar,
     rawQuery: string,
@@ -648,7 +675,7 @@ export class SearchController {
       && operatorSuggestions.mode === 'value'
       && parsed.operators.length === 0
       && !parsed.q.includes(' ');
-    const seeAllPillar = bareOperatorOnly || incompleteValueOnly
+    const candidateSeeAll = bareOperatorOnly || incompleteValueOnly
       ? undefined
       : resolveSeeAllPillar(
         parsed,
@@ -657,6 +684,9 @@ export class SearchController {
           ? [this.env.activePillar]
           : this.env.searchablePillars,
       );
+    const seeAllPillar = candidateSeeAll && this.host.getAdapter(candidateSeeAll).supportsFullResults !== false
+      ? candidateSeeAll
+      : undefined;
     const inLiveRefinement = Boolean(
       this.env.activePillar
       && this.pillarResultsOpen
