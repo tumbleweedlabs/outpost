@@ -14,10 +14,53 @@ export type WebPushPillar = 'mail' | 'calendar';
 // showing in-tab desktop notifications so Users never lose notifications.
 const serverPushTriggers: Record<WebPushPillar, boolean> = {
   mail: true,
-  calendar: false,
+  calendar: true,
 };
 
 const openNotificationTargets = new Map<string, number>();
+
+/** Builds the open-target key for a Calendar event (scoped to an occurrence when recurring). */
+export function calendarNotificationTarget(eventID: string | null | undefined, occurrence?: string | null): string | null {
+  const id = eventID?.trim();
+  if (!id) return null;
+  const occ = occurrence?.trim();
+  return occ ? `calendar:${id}:${occ}` : id;
+}
+
+/** Builds the service worker notification tag matching `/api/v1/push/notifications/{id}` for a Calendar event. */
+export function calendarNotificationTag(eventID: string | null | undefined, occurrence?: string | null): string | null {
+  const id = eventID?.trim();
+  if (!id) return null;
+  const occ = occurrence?.trim();
+  return occ ? `outpost-calendar-${id}-${occ}` : `outpost-calendar-${id}`;
+}
+
+/**
+ * Best-effort closes any active service worker notifications matching `tags`.
+ * Used when a focused Outpost tab shows or dismisses a live Calendar reminder
+ * toast after a Web Push already displayed the OS notification, so the User
+ * never sees both at once (Story 78).
+ */
+export async function closeServiceWorkerNotifications(tags: Iterable<string | null | undefined>): Promise<void> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+  const uniqueTags = new Set<string>();
+  for (const tag of tags) {
+    if (tag) uniqueTags.add(tag);
+  }
+  if (uniqueTags.size === 0) return;
+  try {
+    const registration = await navigator.serviceWorker.getRegistration('/');
+    if (!registration || typeof registration.getNotifications !== 'function') return;
+    await Promise.all([...uniqueTags].map(async (tag) => {
+      const notifications = await registration.getNotifications({ tag });
+      for (const n of notifications) {
+        n.close();
+      }
+    }));
+  } catch {
+    // Ignore when service workers are blocked or unsupported.
+  }
+}
 
 export function registerOpenNotificationTarget(id: string | null | undefined): () => void {
   if (!id) return () => {};
@@ -40,25 +83,42 @@ export function useReportOpenNotificationTarget(id: string | null | undefined) {
   useEffect(() => registerOpenNotificationTarget(id), [id]);
 }
 
+let openTargetResponderRefs = 0;
+
+function onOpenTargetCheckMessage(event: MessageEvent) {
+  const data = event.data as { type?: string; id?: string; target_id?: string; occurrence?: string } | null;
+  if (data?.type !== 'outpost:check-open-target') return;
+  const port = event.ports?.[0];
+  if (!port) return;
+  const occ = typeof data.occurrence === 'string' ? data.occurrence.trim() : '';
+  const open = occ
+    ? isOpenNotificationTarget(
+      calendarNotificationTarget(data.id, occ),
+      calendarNotificationTarget(data.target_id, occ),
+    )
+    : isOpenNotificationTarget(data.id, data.target_id);
+  port.postMessage({ open });
+}
+
 /**
  * Answers service worker queries asking whether this tab is currently showing
- * a notification's target message or conversation (needed because Mail clears
- * ?message= from the address bar once opened).
+ * a notification's target message, conversation, Calendar event, or visible
+ * Calendar reminder toast. Ref-counted so multiple pillar hosts can mount it
+ * safely without replying twice on the same MessagePort.
  */
 export function useRespondOpenNotificationTargets() {
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
-    const onMessage = (event: MessageEvent) => {
-      const data = event.data as { type?: string; id?: string; target_id?: string } | null;
-      if (data?.type !== 'outpost:check-open-target') return;
-      const port = event.ports?.[0];
-      if (!port) return;
-      port.postMessage({ open: isOpenNotificationTarget(data.id, data.target_id) });
-    };
-    navigator.serviceWorker.addEventListener('message', onMessage);
-    navigator.serviceWorker.startMessages?.();
+    if (openTargetResponderRefs === 0) {
+      navigator.serviceWorker.addEventListener('message', onOpenTargetCheckMessage);
+      navigator.serviceWorker.startMessages?.();
+    }
+    openTargetResponderRefs++;
     return () => {
-      navigator.serviceWorker.removeEventListener('message', onMessage);
+      openTargetResponderRefs = Math.max(0, openTargetResponderRefs - 1);
+      if (openTargetResponderRefs === 0) {
+        navigator.serviceWorker.removeEventListener('message', onOpenTargetCheckMessage);
+      }
     };
   }, []);
 }
@@ -85,19 +145,32 @@ export function isWebPushSupported(): boolean {
 }
 
 /**
+ * Reports whether Web Push is active for this browser session and whether the
+ * subscription check has settled (`ready`). Waiting for `ready` before firing
+ * an in-tab desktop fallback avoids a race on reload where a tab fires a
+ * duplicate `new Notification(...)` right before `/api/v1/push/subscriptions`
+ * resolves.
+ */
+export function useWebPushState(userID: string, pillar: WebPushPillar): { active: boolean; ready: boolean } {
+  const { data: capabilities, isPending: capabilitiesPending } = useDriveCapabilities(userID);
+  const enabled = serverPushTriggers[pillar] && capabilities?.features.web_push === true;
+  const { data, isPending: subsPending } = useQuery({
+    ...pushSubscriptionsQuery(userID),
+    enabled,
+  });
+  const ready = !capabilitiesPending && (!enabled || !subsPending);
+  const active = Boolean(enabled && data?.items?.some((item) => item.current));
+  return { active, ready };
+}
+
+/**
  * True when Web Push is enabled on the Instance, the server trigger for pillar
  * is active, and this browser session has an active sign-up. While true, the
  * service worker owns desktop notifications so open tabs skip showing
  * duplicate `new Notification(...)` popups.
  */
 export function useHasActiveWebPush(userID: string, pillar: WebPushPillar): boolean {
-  const { data: capabilities } = useDriveCapabilities(userID);
-  const enabled = serverPushTriggers[pillar] && capabilities?.features.web_push === true;
-  const { data } = useQuery({
-    ...pushSubscriptionsQuery(userID),
-    enabled,
-  });
-  return Boolean(enabled && data?.items?.some((item) => item.current));
+  return useWebPushState(userID, pillar).active;
 }
 
 async function sha256Hex(value: string): Promise<string> {
@@ -227,7 +300,15 @@ export async function subscribeCurrentBrowser(): Promise<PushSubscriptionItem> {
   if (!subscription.endpoint || !p256dh || !auth) {
     throw new Error('This browser did not return valid push encryption keys.');
   }
+  const browserTimezone = (() => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    } catch {
+      return '';
+    }
+  })();
   return requireData(await apiClient.POST('/api/v1/push/subscriptions', {
+    headers: browserTimezone ? { 'X-Outpost-Timezone': browserTimezone } : undefined,
     body: {
       endpoint: subscription.endpoint,
       p256dh,

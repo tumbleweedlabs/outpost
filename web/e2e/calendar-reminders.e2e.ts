@@ -184,3 +184,397 @@ for (const permission of ['denied', 'unsupported'] as const) {
     await expect(tray).toBeHidden();
   });
 }
+
+async function installFakePushManagerAndTabSpy(page: Page, endpoint: string) {
+  await page.addInitScript(({ subEndpoint }) => {
+    const decodeB64URL = (s: string) => {
+      const pad = '='.repeat((4 - (s.length % 4)) % 4);
+      const raw = atob((s + pad).replace(/-/g, '+').replace(/_/g, '/'));
+      const out = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+      return out.buffer;
+    };
+    const p256dhBuf = decodeB64URL('BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4');
+    const authBuf = decodeB64URL('BTBZMqHH6r4Tts7J_aSIgg');
+
+    const permKey = '__outpost_cal_push_perm';
+    const win = window as unknown as {
+      __tabNotifications: Array<{ title: string; body: string; tag: string }>;
+      __swTargetChecks: number;
+      __closedSWTags: string[];
+    };
+    win.__tabNotifications = [];
+    win.__swTargetChecks = 0;
+    win.__closedSWTags = [];
+
+    if (typeof ServiceWorkerRegistration !== 'undefined') {
+      const origGetNotifications = ServiceWorkerRegistration.prototype.getNotifications;
+      ServiceWorkerRegistration.prototype.getNotifications = async function (filter?: GetNotificationOptions) {
+        const native = await origGetNotifications.call(this, filter).catch(() => [] as Notification[]);
+        if (native.length > 0) {
+          for (const item of native) {
+            const origClose = item.close.bind(item);
+            item.close = () => {
+              if (item.tag) win.__closedSWTags.push(item.tag);
+              origClose();
+            };
+          }
+          return native;
+        }
+        if (filter?.tag) {
+          const tag = filter.tag;
+          return [{
+            tag,
+            close() {
+              win.__closedSWTags.push(tag);
+            },
+          } as unknown as Notification];
+        }
+        return [];
+      };
+    }
+
+    const Wrapped = function (this: unknown, title: string, options?: NotificationOptions) {
+      win.__tabNotifications.push({
+        title,
+        body: options?.body ?? '',
+        tag: options?.tag ?? '',
+      });
+      return {
+        title,
+        body: options?.body ?? '',
+        tag: options?.tag ?? '',
+        onclick: null,
+        onclose: null,
+        close() {},
+      };
+    } as unknown as typeof Notification;
+    Object.defineProperty(Wrapped, 'permission', {
+      configurable: true,
+      get: () => (sessionStorage.getItem(permKey) as NotificationPermission | null) ?? 'default',
+    });
+    Wrapped.requestPermission = async () => {
+      sessionStorage.setItem(permKey, 'granted');
+      return 'granted';
+    };
+    Object.defineProperty(window, 'Notification', {
+      configurable: true,
+      writable: true,
+      value: Wrapped,
+    });
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', (event) => {
+        const data = event.data as { type?: string } | null;
+        if (data?.type === 'outpost:check-open-target') {
+          win.__swTargetChecks++;
+        }
+      });
+    }
+
+    let activeSub: unknown = null;
+    if (typeof PushManager !== 'undefined') {
+      PushManager.prototype.getSubscription = async function () {
+        return activeSub as PushSubscription | null;
+      };
+      PushManager.prototype.subscribe = async function (options?: PushSubscriptionOptionsInit) {
+        const appKey = options?.applicationServerKey ?? null;
+        const appKeyBuf = appKey instanceof ArrayBuffer
+          ? appKey
+          : ArrayBuffer.isView(appKey)
+            ? appKey.buffer.slice(appKey.byteOffset, appKey.byteOffset + appKey.byteLength)
+            : null;
+        activeSub = {
+          endpoint: subEndpoint,
+          expirationTime: null,
+          options: {
+            userVisibleOnly: true,
+            applicationServerKey: appKeyBuf,
+          },
+          getKey(name: PushEncryptionKeyName) {
+            if (name === 'p256dh') return p256dhBuf.slice(0);
+            if (name === 'auth') return authBuf.slice(0);
+            return null;
+          },
+          unsubscribe: async () => {
+            activeSub = null;
+            return true;
+          },
+          toJSON() {
+            return { endpoint: subEndpoint };
+          },
+        };
+        return activeSub as PushSubscription;
+      };
+    }
+  }, { subEndpoint: endpoint });
+}
+
+test.describe('Calendar reminder Web Push', () => {
+  test.use({ serviceWorkers: 'allow' });
+
+  test('suppresses duplicate desktop and push notifications alongside visible toasts or open events, opens event on click, and falls back when Web Push is off', async ({
+    page,
+    context,
+    origin,
+  }) => {
+    await post(context, origin, '/auth/setup', admin);
+    await context.grantPermissions(['notifications'], { origin });
+    await installFakePushManagerAndTabSpy(page, 'https://nonexistent-e2e.push.services.mozilla.com/wpush/v2/e2e-cal-push');
+
+    const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
+    const series = await post<components['schemas']['CalendarEventDocument']>(context, origin, '/calendar/events', {
+      calendar_id: calendar.id,
+      summary: 'Weekly Design Sync',
+      start: '2027-03-10T10:00:00',
+      timezone: 'UTC',
+      recurrence: { frequency: 'daily', count: 3 },
+      alarm_offsets: [{ minutes_before: 15 }],
+    });
+
+    await page.clock.install({ time: new Date('2027-03-10T09:44:00Z') });
+
+    const cdp = await context.newCDPSession(page);
+    await cdp.send('ServiceWorker.enable');
+    let registrationId = '';
+    const wantScope = origin + '/';
+    const registrationReady = new Promise<string>((resolve) => {
+      cdp.on('ServiceWorker.workerRegistrationUpdated', (params) => {
+        for (const reg of params.registrations) {
+          if (!reg.isDeleted && reg.scopeURL === wantScope) {
+            registrationId = reg.registrationId;
+            resolve(reg.registrationId);
+          }
+        }
+      });
+    });
+
+    const swPromise = context.waitForEvent('serviceworker');
+    const initialPoll = reminderPoll(page);
+    await page.goto('/settings/notifications');
+    await initialPoll;
+
+    const calSwitch = page.locator('#calendar-reminders').getByRole('switch', { name: 'Desktop notifications' });
+    await calSwitch.click();
+    await expect(calSwitch).toBeChecked();
+    await expect(page.getByTestId('push-browser-row')).toHaveCount(1);
+
+    const sw = await swPromise;
+    registrationId = registrationId || await registrationReady;
+    await page.evaluate(async () => {
+      await navigator.serviceWorker.ready;
+    });
+
+    await sw.evaluate(() => {
+      type CapturedNotification = { title: string; body: string; tag: string; data: unknown; closed: boolean; close: () => void };
+      const swGlobal = self as unknown as {
+        registration: ServiceWorkerRegistration;
+        __shownNotifications: CapturedNotification[];
+      };
+      swGlobal.__shownNotifications = [];
+      const origShow = swGlobal.registration.showNotification.bind(swGlobal.registration);
+      swGlobal.registration.showNotification = async (title: string, options?: NotificationOptions) => {
+        const record: CapturedNotification = {
+          title,
+          body: options?.body ?? '',
+          tag: options?.tag ?? '',
+          data: options?.data ?? null,
+          closed: false,
+          close() {
+            record.closed = true;
+            swGlobal.__shownNotifications = swGlobal.__shownNotifications.filter((n) => n !== record);
+          },
+        };
+        if (record.tag) {
+          swGlobal.__shownNotifications = swGlobal.__shownNotifications.filter((n) => n.tag !== record.tag);
+        }
+        swGlobal.__shownNotifications.push(record);
+        try {
+          await origShow(title, options);
+        } catch {
+          // Expected in headless shell without a native notification daemon.
+        }
+      };
+    });
+
+    const getSWNotifications = () => sw.evaluate(() => {
+      const swGlobal = self as unknown as {
+        __shownNotifications: Array<{ title: string; body: string; tag: string; data: unknown }>;
+      };
+      return swGlobal.__shownNotifications.map(({ title, body, tag, data }) => ({ title, body, tag, data }));
+    });
+    const getTabNotifications = () => page.evaluate(() => {
+      return (window as unknown as { __tabNotifications: Array<{ title: string; body: string; tag: string }> }).__tabNotifications;
+    });
+    const getSWTargetChecks = () => page.evaluate(() => {
+      return (window as unknown as { __swTargetChecks: number }).__swTargetChecks;
+    });
+    const getClosedSWTags = () => page.evaluate(() => {
+      return (window as unknown as { __closedSWTags: string[] }).__closedSWTags;
+    });
+
+    // 1. Push arrives BEFORE the tab's 15s poll: SW displays the notification,
+    //    then when the focused tab's poll renders the live toast for the same
+    //    occurrence, zero in-tab `new Notification(...)` popups fire AND the
+    //    tab closes the matching SW notification tag so both never stay stacked;
+    //    a subsequent push while the toast is visible is skipped by /sw.js.
+    await page.bringToFront();
+    const expectedTagDay1 = `outpost-calendar-${series.id}-2027-03-10T10:00:00Z`;
+    await cdp.send('ServiceWorker.deliverPushMessage', {
+      origin,
+      registrationId,
+      data: JSON.stringify({
+        type: 'calendar_reminder',
+        id: series.id,
+        occurrence: '2027-03-10T10:00:00Z',
+      }),
+    });
+    await expect.poll(getSWNotifications).toEqual([
+      expect.objectContaining({
+        title: 'Weekly Design Sync',
+        tag: expectedTagDay1,
+      }),
+    ]);
+
+    const tray = page.getByRole('region', { name: 'Due Calendar reminders' });
+    await advanceToReminder(page, 75_000);
+    await expect(tray.getByRole('link', { name: series.summary })).toBeVisible();
+    expect(await getTabNotifications()).toEqual([]);
+    await expect.poll(getClosedSWTags).toContain(expectedTagDay1);
+
+    // Clear SW spy store to verify the next push while the toast is visible is skipped.
+    await sw.evaluate(() => {
+      const swGlobal = self as unknown as { __shownNotifications: Array<{ close: () => void }> };
+      for (const n of [...swGlobal.__shownNotifications]) n.close();
+    });
+
+    const checksBeforeToastPush = await getSWTargetChecks();
+    await cdp.send('ServiceWorker.deliverPushMessage', {
+      origin,
+      registrationId,
+      data: JSON.stringify({
+        type: 'calendar_reminder',
+        id: series.id,
+        occurrence: '2027-03-10T10:00:00Z',
+      }),
+    });
+    await expect.poll(getSWTargetChecks).toBeGreaterThan(checksBeforeToastPush);
+    expect(await getSWNotifications()).toEqual([]);
+
+    // 2. Dismiss the in-tab toast and navigate to /drive -> delivering the push
+    //    NOW shows the system notification, and clicking it opens the exact
+    //    recurring occurrence in Calendar.
+    await tray.getByRole('button', { name: 'Dismiss reminder for Weekly Design Sync' }).click();
+    await expect(tray).toBeHidden();
+    await page.goto('/drive');
+
+    await cdp.send('ServiceWorker.deliverPushMessage', {
+      origin,
+      registrationId,
+      data: JSON.stringify({
+        type: 'calendar_reminder',
+        id: series.id,
+        occurrence: '2027-03-10T10:00:00Z',
+      }),
+    });
+    await expect.poll(getSWNotifications).toEqual([
+      expect.objectContaining({
+        title: 'Weekly Design Sync',
+        body: 'Calendar reminder',
+        tag: `outpost-calendar-${series.id}-2027-03-10T10:00:00Z`,
+        data: expect.objectContaining({
+          type: 'calendar_reminder',
+          target_id: series.id,
+        }),
+      }),
+    ]);
+
+    await sw.evaluate(async () => {
+      const swGlobal = self as unknown as EventTarget & {
+        __shownNotifications: Array<{ title: string; body: string; tag: string; data: unknown; close: () => void }>;
+      };
+      const [record] = swGlobal.__shownNotifications;
+      if (!record) throw new Error('expected an active calendar notification to click');
+      const waitPromises: Promise<unknown>[] = [];
+      const clickEvent = Object.assign(new Event('notificationclick'), {
+        notification: record,
+        action: '',
+        waitUntil(p: Promise<unknown>) {
+          waitPromises.push(Promise.resolve(p));
+        },
+      });
+      swGlobal.dispatchEvent(clickEvent);
+      await Promise.all(waitPromises);
+    });
+
+    await expect(page).toHaveURL(new RegExp(`/calendar\\?.*event=${series.id}`));
+    const details = page.getByRole('dialog', { name: series.summary });
+    await expect(details).toBeVisible();
+    await expect(details.locator('time').first()).toHaveAttribute('datetime', '2027-03-10T10:00:00Z');
+    await expect.poll(async () => (await getSWNotifications()).length).toBe(0);
+
+    // 3. Close the URL-linked dialog and click the March 10 event directly on the
+    //    Calendar view (no ?event= in URL): pushing March 10 is skipped by /sw.js
+    //    via EventDialog's open-target registration, while pushing March 11 shows!
+    await details.getByRole('button', { name: 'Close' }).click();
+    await expect(details).toBeHidden();
+    await expect(page).not.toHaveURL(/event=/);
+
+    await page.getByRole('button', { name: series.summary, exact: true }).first().click();
+    await expect(details).toBeVisible();
+    await page.bringToFront();
+
+    const checksBeforeDialogPush = await getSWTargetChecks();
+    await cdp.send('ServiceWorker.deliverPushMessage', {
+      origin,
+      registrationId,
+      data: JSON.stringify({
+        type: 'calendar_reminder',
+        id: series.id,
+        occurrence: '2027-03-10T10:00:00Z',
+      }),
+    });
+    await expect.poll(getSWTargetChecks).toBeGreaterThan(checksBeforeDialogPush);
+    expect(await getSWNotifications()).toEqual([]);
+
+    await cdp.send('ServiceWorker.deliverPushMessage', {
+      origin,
+      registrationId,
+      data: JSON.stringify({
+        type: 'calendar_reminder',
+        id: series.id,
+        occurrence: '2027-03-11T10:00:00Z',
+      }),
+    });
+    await expect.poll(getSWNotifications).toEqual([
+      expect.objectContaining({
+        title: 'Weekly Design Sync',
+        body: 'Calendar reminder',
+        tag: `outpost-calendar-${series.id}-2027-03-11T10:00:00Z`,
+      }),
+    ]);
+    await details.getByRole('button', { name: 'Close' }).click();
+    expect(await getTabNotifications()).toEqual([]);
+
+    // 4. Admin turns Web Push off -> reloading restores in-tab desktop
+    //    Notification fallback when the next occurrence's reminder becomes due.
+    await post(context, origin, '/auth/step-up', { password: admin.password });
+    const disableResp = await context.request.patch(origin + '/api/v1/admin/settings', {
+      headers: { Origin: origin },
+      data: { web_push_enabled: false },
+    });
+    await expect(disableResp).toBeOK();
+
+    const fallbackPoll = reminderPoll(page);
+    await page.goto('/drive');
+    await fallbackPoll;
+    await advanceToReminder(page, 86_400_000);
+    await expect(tray.getByRole('link', { name: series.summary })).toBeVisible();
+    await expect.poll(getTabNotifications).toEqual([
+      expect.objectContaining({
+        title: series.summary,
+        body: 'Calendar reminder',
+      }),
+    ]);
+  });
+});

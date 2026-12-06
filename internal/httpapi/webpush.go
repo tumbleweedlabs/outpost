@@ -12,6 +12,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
+	"github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
@@ -31,6 +32,7 @@ type vapidKeyOutput struct {
 
 type createPushSubscriptionInput struct {
 	UserAgent string `header:"User-Agent" hidden:"true"`
+	Timezone  string `header:"X-Outpost-Timezone" hidden:"true"`
 	Body      struct {
 		Endpoint    string `json:"endpoint" minLength:"1" maxLength:"2048" doc:"HTTPS push service endpoint URL from PushManager.subscribe()."`
 		P256DH      string `json:"p256dh" minLength:"1" maxLength:"256" doc:"Base64url-encoded 65-byte uncompressed P-256 client public key."`
@@ -135,6 +137,7 @@ func registerWebPush(api huma.API, deps Dependencies) {
 			Auth:        input.Body.Auth,
 			DeviceLabel: input.Body.DeviceLabel,
 			UserAgent:   input.UserAgent,
+			Timezone:    input.Timezone,
 		})
 		if err != nil {
 			return nil, mapWebPushError(ctx, deps, err)
@@ -267,7 +270,7 @@ func loadPushNotificationDetail(ctx context.Context, deps Dependencies, store *d
 		if err != nil {
 			return PushNotificationDetail{}, internalWebPushError(ctx, deps, err)
 		}
-		tz := "UTC"
+		tz := ""
 		if deps.Auth != nil {
 			if authSvc := deps.Auth(); authSvc != nil {
 				if prefs, perr := authSvc.Preferences(ctx, p.WorkspaceID); perr == nil && prefs.CalendarTimezone != "" {
@@ -275,12 +278,38 @@ func loadPushNotificationDetail(ctx context.Context, deps Dependencies, store *d
 				}
 			}
 		}
+		if tz == "" {
+			if subs, serr := store.Queries().ListActivePushSubscriptionsByWorkspace(ctx, p.WorkspaceID); serr == nil {
+				for _, sub := range subs {
+					if p.AuthKind == authctx.AuthKindSession && p.TokenID != "" && sub.SessionID == p.TokenID && sub.Timezone != "" {
+						tz = sub.Timezone
+						break
+					}
+					if tz == "" && sub.Timezone != "" {
+						tz = sub.Timezone
+					}
+				}
+			}
+		}
+		if tz == "" {
+			tz = "UTC"
+		}
 		title := strings.TrimSpace(ev.Summary)
+		occ := strings.TrimSpace(occurrence)
+		zone := calendar.ResolveReminderZone(tz)
+		var dateStr string
+		if resolvedSummary, resolvedDate, ok := calendar.ReminderDetailForOccurrence(ev.Ical, occ, zone); ok {
+			if resolvedSummary != "" {
+				title = resolvedSummary
+			}
+			dateStr = resolvedDate
+		}
 		if title == "" {
 			title = "Untitled event"
 		}
-		occ := strings.TrimSpace(occurrence)
-		dateStr := calendarEventDateForURL(ev.StartsAt, occ, tz)
+		if dateStr == "" {
+			dateStr = calendarEventDateForURL(ev.StartsAt, occ, tz)
+		}
 		q := url.Values{}
 		if dateStr != "" {
 			q.Set("date", dateStr)
