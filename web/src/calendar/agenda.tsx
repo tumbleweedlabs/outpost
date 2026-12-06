@@ -20,6 +20,7 @@ import {
   type BirthdayOccurrence, type CalendarEvent as Event, type CalendarResource as Calendar, type CalendarSearch, type CalendarView, type ScheduledEvent,
 } from './dates';
 import { EventDialog, type CreateDetails } from './event-dialog';
+import { calendarsQuery } from './calendars-query';
 import { getDefaultCalendarID, getWritableCalendars, type EventStartAction } from './event-actions';
 import {
   createCalendarDraftFields,
@@ -168,7 +169,8 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
 }) {
   const client = useQueryClient();
   const shellAction = useContext(ShellShortcutActions);
-  const { data: prefs, isError: preferencesError } = useQuery(preferencesQuery(userID));
+  const { data: prefs, isError: preferencesError, isPending: preferencesPending } = useQuery(preferencesQuery(userID));
+  const prefsSettled = !preferencesPending;
   const shortcuts = useMemo(() => configuredShortcuts(prefs?.shortcuts)
     .filter(({ scope }) => scope !== 'Drive'), [prefs?.shortcuts]);
   const narrow = useNarrowScreen();
@@ -194,14 +196,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const weekStart = prefs?.calendar_week_start ?? 'sunday';
   const format = prefs?.calendar_time_format ?? '12h';
   const days = useMemo(() => visibleDays(date, view, weekStart), [date, view, weekStart]);
-  const calendars = useQuery({
-    queryKey: ['calendar', userID, 'calendars'],
-    queryFn: async ({ signal }) => {
-      const items = await loadPages<Calendar>(async (after) =>
-        requireData(await apiClient.GET('/api/v1/calendars', { signal, params: { query: { after } } })));
-      return items.sort((a, b) => a.order - b.order);
-    },
-  });
+  const calendars = useQuery(calendarsQuery(userID));
   const subscriptions = useSyncConnections(userID);
   // Calendar search results open whenever the Workspace Header search sets ?q=.
   const searchText = search.q ?? '';
@@ -388,6 +383,8 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     if (!hasCalendarDraftForUser(saved, userID)) return;
     if (saved!.mode === 'quickCreate' && saved!.quickCreate) {
       draftBaseline.current = saved!.quickCreate.before;
+      draftCalendarPicked.current = true;
+      draftAppliedPrefs.current = true;
       setDraft(saved!.quickCreate.draft);
       return;
     }
@@ -469,7 +466,28 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
 
   const writableCalendars = useMemo(() => getWritableCalendars(calendars.data ?? []), [calendars.data]);
   const canCreate = writableCalendars.length > 0;
-  const defaultCalendarID = getDefaultCalendarID(calendars.data ?? []);
+  const defaultCalendarID = getDefaultCalendarID(calendars.data ?? [], prefs?.calendar_default_id);
+  const draftCalendarPicked = useRef(Boolean(draft));
+  const draftAppliedPrefs = useRef(prefsSettled || Boolean(draft));
+
+  useEffect(() => {
+    if (!draft) {
+      draftCalendarPicked.current = false;
+      draftAppliedPrefs.current = prefsSettled;
+      return;
+    }
+    const calendarValid = writableCalendars.some(({ id }) => id === draft.calendar_id);
+    const shouldApplySettledDefault = prefsSettled && !draftAppliedPrefs.current && !draftCalendarPicked.current;
+    if (shouldApplySettledDefault) {
+      draftAppliedPrefs.current = true;
+    }
+    if ((shouldApplySettledDefault || !calendarValid) && defaultCalendarID && draft.calendar_id !== defaultCalendarID) {
+      if (draftBaseline.current) {
+        draftBaseline.current = { ...draftBaseline.current, calendar_id: defaultCalendarID };
+      }
+      setDraft((current) => (current ? { ...current, calendar_id: defaultCalendarID } : current));
+    }
+  }, [draft, prefsSettled, writableCalendars, defaultCalendarID]);
 
   function startDraft({ start, end }: GridCreateTime, anchor?: HTMLElement | null) {
     if (busy.current || eventForm || calendarForm) return;
@@ -481,9 +499,14 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     setError('');
     setSelected(undefined);
     setDraft((current) => {
+      const keepCurrent = current && writableCalendars.some(({ id }) => id === current.calendar_id);
+      if (!keepCurrent) {
+        draftCalendarPicked.current = false;
+        draftAppliedPrefs.current = prefsSettled;
+      }
       const next: CreateDraft = {
         day, start: from, end: to, allDay: false, summary: '',
-        calendar_id: writableCalendars.some(({ id }) => id === current?.calendar_id) ? current!.calendar_id : defaultCalendarID,
+        calendar_id: keepCurrent ? current.calendar_id : defaultCalendarID,
       };
       draftBaseline.current = next;
       return next;
@@ -568,7 +591,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
 
   const pendingCreate = useCreateRegistry((s) => s.pendingRequest);
   useEffect(() => {
-    if (!pendingCreate || !calendars.isSuccess) return;
+    if (!pendingCreate || !calendars.isSuccess || !prefsSettled) return;
     if (pendingCreate.action === 'calendar.newEvent') {
       useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
       calendarCreateRef.current.newEvent(pendingCreate.seed);
@@ -576,7 +599,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
       calendarCreateRef.current.newCalendar(pendingCreate.seed);
     }
-  }, [pendingCreate, calendars.isSuccess]);
+  }, [pendingCreate, calendars.isSuccess, prefsSettled]);
 
   const onShortcut = useCallback((action: ShortcutActionId) => {
     if (importOpen) return;
@@ -1159,11 +1182,15 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         </section>
       </PillarLayout>
       {eventForm && <EventDialog key={eventFormKey(eventForm)} {...eventForm} userID={userID} calendars={calendars.data ?? []}
+        defaultCalendarID={prefs?.calendar_default_id} preferencesSettled={prefsSettled}
         date={date} timezone={clock.zone} timeZones={timeZones} format={format} pending={pending} error={error}
         onClose={closeForms} onDraftEditorOpenChange={setEventDialogScrim} onSaved={eventSaved} onDelete={deleteEvent} save={save} retryKey={retryKey} />}
       {quickCreateOpen && draft && <QuickCreate draft={draft} calendars={writableCalendars}
         format={format} pending={pending} error={error} showDay={view === 'agenda' || view === 'month'} anchor={draftAnchor.current}
-        onChange={setDraft} onSave={saveDraft}
+        onChange={(next) => {
+          if (next.calendar_id !== draft.calendar_id) draftCalendarPicked.current = true;
+          setDraft(next);
+        }} onSave={saveDraft}
         onCancel={() => {
           draftAnchor.current = null;
           draftBaseline.current = undefined;

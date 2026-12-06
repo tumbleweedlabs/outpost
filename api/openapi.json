@@ -9353,6 +9353,11 @@
           "calendar_birthdays_hidden": {
             "type": "boolean"
           },
+          "calendar_default_id": {
+            "description": "Default Calendar ID for new events and email invitations. An empty string restores automatic selection.",
+            "maxLength": 64,
+            "type": "string"
+          },
           "calendar_desktop_notifications": {
             "type": "boolean"
           },
@@ -9540,6 +9545,10 @@
           "calendar_birthdays_hidden": {
             "description": "Hide the local read-only Birthdays Calendar.",
             "type": "boolean"
+          },
+          "calendar_default_id": {
+            "description": "Default Calendar ID for new events and email invitations. Empty uses the first writable Calendar.",
+            "type": "string"
           },
           "calendar_desktop_notifications": {
             "description": "Allow desktop Calendar reminders while an Outpost tab is open and browser permission is granted.",

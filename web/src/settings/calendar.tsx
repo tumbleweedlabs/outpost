@@ -4,7 +4,9 @@ import { useId, useMemo, useState } from 'react';
 import { apiClient } from '../api/client';
 import { preferencesQuery } from '../api/queries';
 import type { components } from '../api/schema';
+import { calendarsQuery as userCalendarsQuery } from '../calendar/calendars-query';
 import type { TimeFormat, WeekStart } from '../calendar/dates';
+import { getDefaultCalendarID, getWritableCalendars } from '../calendar/event-actions';
 import { calendarTimeZones } from '../calendar/time-zones';
 import { webcalHandlerTemplate } from '../calendar/webcal';
 import { SettingName, SwitchRow, useSavedMarks } from '../components/ui/switch-row';
@@ -14,7 +16,7 @@ import './settings.css';
 
 type CalendarPreferencePatch = Pick<
   components['schemas']['PreferencePatch'],
-  'calendar_week_start' | 'calendar_time_format' | 'calendar_timezone' | 'calendar_birthdays_hidden'
+  'calendar_week_start' | 'calendar_time_format' | 'calendar_timezone' | 'calendar_birthdays_hidden' | 'calendar_default_id'
 >;
 
 const WEBCAL_HANDLER_STORAGE_KEY = 'outpost.protocolHandler.webcal';
@@ -151,6 +153,7 @@ export function CalendarSettings({ userID }: { userID: string }) {
   const client = useQueryClient();
   const options = preferencesQuery(userID);
   const { data: prefs, isError } = useQuery(options);
+  const calendarsQuery = useQuery(userCalendarsQuery(userID));
   const marks = useSavedMarks();
   // Show each pick immediately while sequential mutations commit with the latest ETag.
   const [draft, setDraft] = useState<CalendarPreferencePatch>({});
@@ -191,9 +194,24 @@ export function CalendarSettings({ userID }: { userID: string }) {
   const timeZone = draft.calendar_timezone ?? savedZone;
   const birthdaysHidden = draft.calendar_birthdays_hidden ?? prefs?.calendar_birthdays_hidden ?? false;
 
+  const writableCalendars = useMemo(() => getWritableCalendars(calendarsQuery.data ?? []), [calendarsQuery.data]);
+  const fallbackCalendarID = useMemo(() => getDefaultCalendarID(calendarsQuery.data ?? []), [calendarsQuery.data]);
+  const fallbackCalendarName = writableCalendars.find((calendar) => calendar.id === fallbackCalendarID)?.name;
+  const savedDefaultID = prefs?.calendar_default_id ?? '';
+  const validSavedDefault = savedDefaultID !== '' && writableCalendars.some((calendar) => calendar.id === savedDefaultID)
+    ? savedDefaultID
+    : '';
+  const defaultCalendarID = draft.calendar_default_id ?? validSavedDefault;
+
   const weekStartID = useId();
   const timeFormatID = useId();
   const timeZoneID = useId();
+  const defaultCalendarFieldID = useId();
+
+  const calendarsSectionError = Boolean(
+    change.error && change.variables && ('calendar_default_id' in change.variables || 'calendar_birthdays_hidden' in change.variables),
+  );
+  const displaySectionError = Boolean(change.error && !calendarsSectionError);
 
   function save(patch: CalendarPreferencePatch) {
     setDraft((current) => ({ ...current, ...patch }));
@@ -243,19 +261,43 @@ export function CalendarSettings({ userID }: { userID: string }) {
             </select>
           </div>
         </div>
-        {change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
+        {displaySectionError && change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
       </section>
 
-      <section id="calendar-birthdays" className="settings-group" aria-labelledby="settings-calendar-calendars">
+      <section className="settings-group" aria-labelledby="settings-calendar-calendars">
         <h2 id="settings-calendar-calendars">Calendars</h2>
-        <SwitchRow
-          label="Show Birthdays calendar"
-          description="Display birthdays from your Contacts as a read-only calendar."
-          checked={!birthdaysHidden}
-          disabled={!prefs}
-          saved={marks.count('calendar_birthdays_hidden')}
-          onChange={(on) => save({ calendar_birthdays_hidden: !on })}
-        />
+        <div id="calendar-default" className="account-field">
+          <SettingName htmlFor={defaultCalendarFieldID} saved={marks.count('calendar_default_id')}>Default calendar</SettingName>
+          <select
+            id={defaultCalendarFieldID}
+            data-testid="calendar-default-select"
+            value={defaultCalendarID}
+            disabled={!prefs || calendarsQuery.isPending || calendarsQuery.isError}
+            onChange={(event) => save({ calendar_default_id: event.currentTarget.value })}
+          >
+            <option value="">Automatic</option>
+            {writableCalendars.map((calendar) => (
+              <option key={calendar.id} value={calendar.id}>{calendar.name}</option>
+            ))}
+          </select>
+          <p className="muted settings-help">
+            {fallbackCalendarName
+              ? `Used for new events (currently ${fallbackCalendarName} when Automatic). Email invites you answer save here too when it is a local calendar; otherwise they use the calendar you last picked.`
+              : 'Used for new events. Email invites you answer save here too when it is a local calendar; otherwise they use the calendar you last picked.'}
+          </p>
+          {calendarsQuery.isError && <p role="alert" className="inline-error">Could not load calendars.</p>}
+        </div>
+        <div id="calendar-birthdays">
+          <SwitchRow
+            label="Show Birthdays calendar"
+            description="Display birthdays from your Contacts as a read-only calendar."
+            checked={!birthdaysHidden}
+            disabled={!prefs}
+            saved={marks.count('calendar_birthdays_hidden')}
+            onChange={(on) => save({ calendar_birthdays_hidden: !on })}
+          />
+        </div>
+        {calendarsSectionError && change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
       </section>
 
       <WebcalHandlerSetting />

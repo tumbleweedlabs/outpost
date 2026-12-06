@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { Page } from '@playwright/test';
 import { admin, connectLocalBridgeMailAccount, expect, post, test } from './instance';
 
@@ -400,6 +402,92 @@ test.describe('Settings at desktop size', () => {
     await page.reload();
     await expect(registerBtn).toBeDisabled();
     await expect(status).toContainText('browser’s or system’s settings');
+  });
+
+  test('Calendar default calendar lists writable calendars, persists, is searchable via Ctrl+K, and falls back when removed or read-only', async ({ page, context, origin, dataDir }) => {
+    await post(context, origin, '/auth/setup', admin);
+    const work = await post<{ id: string; etag: string }>(context, origin, '/calendars', { name: 'Work' });
+    const team = await post<{ id: string; etag: string }>(context, origin, '/calendars', { name: 'Team' });
+    const roFeed = await post<{ id: string; etag: string }>(context, origin, '/calendars', { name: 'Holidays' });
+
+    const setReadOnly = (id: string) => {
+      const database = new DatabaseSync(join(dataDir, 'outpost.db'));
+      try {
+        database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+        database.prepare('UPDATE calendars SET read_only = 1 WHERE id = ?').run(id);
+        database.exec('COMMIT');
+      } finally {
+        database.close();
+      }
+    };
+    setReadOnly(roFeed.id);
+
+    await page.goto('/settings/calendar');
+    const select = page.getByTestId('calendar-default-select');
+    await expect(select).toBeEnabled();
+    await expect(select).toHaveValue('');
+    // Read-only calendars are omitted; automatic option is offered first and help text names the current fallback.
+    await expect(select.locator('option')).toHaveText([
+      'Automatic',
+      'Calendar',
+      'Work',
+      'Team',
+    ]);
+    await expect(page.locator('#calendar-default')).toContainText('currently Calendar when Automatic');
+
+    // Selecting Work persists across reload and shows the saved mark.
+    const savedWork = page.waitForResponse((response) =>
+      response.url().endsWith('/api/v1/me/preferences') && response.request().method() === 'PATCH' && response.ok(),
+    );
+    await select.selectOption(work.id);
+    await savedWork;
+    await expect(page.locator('#calendar-default .saved-mark-text')).toBeVisible();
+    await page.reload();
+    await expect(select).toHaveValue(work.id);
+
+    // Ctrl+K locates Default calendar and focuses the select control.
+    await page.goto('/settings/profile');
+    await expect(page.getByTestId('profile-settings')).toBeVisible();
+    await page.keyboard.press('Control+k');
+    const dropdown = page.getByTestId('header-search-dropdown');
+    await page.getByTestId('header-search-input').fill('default calendar');
+    await dropdown.getByRole('option', { name: /Default calendar/ }).click();
+    await expect(page).toHaveURL(origin + '/settings/calendar#calendar-default');
+    await expect(select).toBeFocused();
+    await expect(select).toHaveValue(work.id);
+
+    // Removing the saved default calendar falls back quietly to Automatic.
+    const database = new DatabaseSync(join(dataDir, 'outpost.db'));
+    try {
+      database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+      database.prepare('DELETE FROM calendars WHERE id = ?').run(work.id);
+      database.exec('COMMIT');
+    } finally {
+      database.close();
+    }
+    await page.reload();
+    await expect(select).toBeEnabled();
+    await expect(select).toHaveValue('');
+    await expect(select.locator('option')).toHaveText([
+      'Automatic',
+      'Calendar',
+      'Team',
+    ]);
+
+    // Marking the saved default calendar read-only also falls back quietly to Automatic.
+    const savedTeam = page.waitForResponse((response) =>
+      response.url().endsWith('/api/v1/me/preferences') && response.request().method() === 'PATCH' && response.ok(),
+    );
+    await select.selectOption(team.id);
+    await savedTeam;
+    setReadOnly(team.id);
+    await page.reload();
+    await expect(select).toBeEnabled();
+    await expect(select).toHaveValue('');
+    await expect(select.locator('option')).toHaveText([
+      'Automatic',
+      'Calendar',
+    ]);
   });
 });
 

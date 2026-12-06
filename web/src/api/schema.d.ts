@@ -7726,6 +7726,8 @@ export interface components {
         };
         PreferencePatch: {
             calendar_birthdays_hidden?: boolean;
+            /** @description Default Calendar ID for new events and email invitations. An empty string restores automatic selection. */
+            calendar_default_id?: string;
             calendar_desktop_notifications?: boolean;
             /** @enum {string} */
             calendar_time_format?: "12h" | "24h";
@@ -7782,6 +7784,8 @@ export interface components {
         Preferences: {
             /** @description Hide the local read-only Birthdays Calendar. */
             calendar_birthdays_hidden: boolean;
+            /** @description Default Calendar ID for new events and email invitations. Empty uses the first writable Calendar. */
+            calendar_default_id?: string;
             /** @description Allow desktop Calendar reminders while an Outpost tab is open and browser permission is granted. */
             calendar_desktop_notifications: boolean;
             /** @enum {string} */
