@@ -9755,7 +9755,10 @@
       "PreferencePatch": {
         "additionalProperties": false,
         "properties": {
-          "calendar_birthdays_hidden": {
+          "calendar_birthdays_enabled": {
+            "type": "boolean"
+          },
+          "calendar_birthdays_visible": {
             "type": "boolean"
           },
           "calendar_default_id": {
@@ -9764,6 +9767,12 @@
             "type": "string"
           },
           "calendar_desktop_notifications": {
+            "type": "boolean"
+          },
+          "calendar_tasks_enabled": {
+            "type": "boolean"
+          },
+          "calendar_tasks_visible": {
             "type": "boolean"
           },
           "calendar_time_format": {
@@ -9922,6 +9931,59 @@
             ],
             "type": "string"
           },
+          "tasks_auto_archive": {
+            "enum": [
+              "1w",
+              "2w",
+              "1m",
+              "never"
+            ],
+            "type": "string"
+          },
+          "tasks_badge_mode": {
+            "enum": [
+              "count",
+              "dot",
+              "off"
+            ],
+            "type": "string"
+          },
+          "tasks_date_reminder_time": {
+            "maxLength": 5,
+            "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+            "type": "string"
+          },
+          "tasks_default_date_reminder": {
+            "enum": [
+              "none",
+              "on_day",
+              "day_before"
+            ],
+            "type": "string"
+          },
+          "tasks_default_timed_reminder": {
+            "enum": [
+              "none",
+              "at_time",
+              "5m",
+              "15m",
+              "30m",
+              "60m",
+              "1d"
+            ],
+            "type": "string"
+          },
+          "tasks_desktop_notifications": {
+            "type": "boolean"
+          },
+          "tasks_float_shown": {
+            "type": "boolean"
+          },
+          "tasks_float_source": {
+            "description": "List shown in the floating Task List: today, upcoming, inbox, or a Column ID (col_...) in this Workspace.",
+            "maxLength": 64,
+            "type": "string"
+          },
           "theme": {
             "enum": [
               "graphite",
@@ -9947,8 +10009,12 @@
       "Preferences": {
         "additionalProperties": false,
         "properties": {
-          "calendar_birthdays_hidden": {
-            "description": "Hide the local read-only Birthdays Calendar.",
+          "calendar_birthdays_enabled": {
+            "description": "Enable the local read-only Birthdays Calendar in Settings.",
+            "type": "boolean"
+          },
+          "calendar_birthdays_visible": {
+            "description": "Show the Birthdays Calendar on the Calendar grid when enabled.",
             "type": "boolean"
           },
           "calendar_default_id": {
@@ -9957,6 +10023,14 @@
           },
           "calendar_desktop_notifications": {
             "description": "Allow desktop Calendar reminders while an Outpost tab is open and browser permission is granted.",
+            "type": "boolean"
+          },
+          "calendar_tasks_enabled": {
+            "description": "Enable the local read-only Tasks Calendar in Settings.",
+            "type": "boolean"
+          },
+          "calendar_tasks_visible": {
+            "description": "Show the Tasks Calendar on the Calendar grid when enabled.",
             "type": "boolean"
           },
           "calendar_time_format": {
@@ -10119,6 +10193,64 @@
           "surface": {
             "type": "string"
           },
+          "tasks_auto_archive": {
+            "description": "Auto-archive finished tasks in Done after this duration, or never.",
+            "enum": [
+              "1w",
+              "2w",
+              "1m",
+              "never"
+            ],
+            "type": "string"
+          },
+          "tasks_badge_mode": {
+            "description": "Tasks rail due-today badge style.",
+            "enum": [
+              "count",
+              "dot",
+              "off"
+            ],
+            "type": "string"
+          },
+          "tasks_date_reminder_time": {
+            "description": "Floating local clock time (HH:MM) for date-only task reminders.",
+            "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+            "type": "string"
+          },
+          "tasks_default_date_reminder": {
+            "description": "Default reminder for new date-only tasks.",
+            "enum": [
+              "none",
+              "on_day",
+              "day_before"
+            ],
+            "type": "string"
+          },
+          "tasks_default_timed_reminder": {
+            "description": "Default reminder for new tasks with a due time.",
+            "enum": [
+              "none",
+              "at_time",
+              "5m",
+              "15m",
+              "30m",
+              "60m",
+              "1d"
+            ],
+            "type": "string"
+          },
+          "tasks_desktop_notifications": {
+            "description": "Allow desktop Task reminders while an Outpost tab is open and browser permission is granted.",
+            "type": "boolean"
+          },
+          "tasks_float_shown": {
+            "description": "Show the floating Task List across other Pillars.",
+            "type": "boolean"
+          },
+          "tasks_float_source": {
+            "description": "List shown in the floating Task List: today, upcoming, inbox, or a Column ID (col_...) in this Workspace.",
+            "type": "string"
+          },
           "theme": {
             "type": "string"
           },
@@ -10141,7 +10273,10 @@
           "calendar_week_start",
           "calendar_time_format",
           "calendar_timezone",
-          "calendar_birthdays_hidden",
+          "calendar_birthdays_enabled",
+          "calendar_birthdays_visible",
+          "calendar_tasks_enabled",
+          "calendar_tasks_visible",
           "calendar_desktop_notifications",
           "mail_layout",
           "mail_density",
@@ -10151,6 +10286,14 @@
           "mail_badge_mode",
           "mail_tab_title_count",
           "mail_desktop_notifications",
+          "tasks_auto_archive",
+          "tasks_default_timed_reminder",
+          "tasks_default_date_reminder",
+          "tasks_date_reminder_time",
+          "tasks_float_shown",
+          "tasks_float_source",
+          "tasks_desktop_notifications",
+          "tasks_badge_mode",
           "show_hidden_files",
           "shortcuts",
           "etag"
