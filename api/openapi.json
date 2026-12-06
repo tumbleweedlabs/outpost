@@ -1286,6 +1286,10 @@
           "calendar_id": {
             "type": "string"
           },
+          "conference_url": {
+            "description": "HTTP or HTTPS meeting URL from CONFERENCE or X-GOOGLE-CONFERENCE.",
+            "type": "string"
+          },
           "description": {
             "type": "string"
           },
@@ -3119,6 +3123,10 @@
               "busy",
               "free"
             ],
+            "type": "string"
+          },
+          "conference_url": {
+            "description": "HTTP or HTTPS meeting URL from CONFERENCE or X-GOOGLE-CONFERENCE.",
             "type": "string"
           },
           "description": {
@@ -5993,6 +6001,13 @@
               "null"
             ]
           },
+          "conference_url": {
+            "description": "HTTP or HTTPS meeting URL from CONFERENCE or X-GOOGLE-CONFERENCE.",
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
           "end": {
             "type": "string"
           },
@@ -6060,6 +6075,9 @@
             "type": "boolean"
           },
           "uid": {
+            "type": "string"
+          },
+          "url": {
             "type": "string"
           }
         },

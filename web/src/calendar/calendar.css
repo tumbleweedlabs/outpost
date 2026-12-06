@@ -264,6 +264,7 @@
   .calendar-event-when > small { color: var(--text-secondary); }
   .calendar-event-line { @apply flex min-w-0 items-center gap-2 text-sm; overflow-wrap: anywhere; }
   .calendar-event-line > svg { flex: none; color: var(--text-secondary); }
+  .calendar-event-join { @apply m-0; }
   .calendar-event-popover .calendar-event-description { @apply text-sm; white-space: pre-wrap; overflow-wrap: anywhere; max-block-size: 10rem; overflow-y: auto; }
   .calendar-event-popover .calendar-event-details { @apply text-sm; }
   .calendar-event-popover .calendar-event-details:empty { display: none; }

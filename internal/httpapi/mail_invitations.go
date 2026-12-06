@@ -57,6 +57,9 @@ type MailInvitation struct {
 	End               string                 `json:"end"`
 	AllDay            bool                   `json:"all_day"`
 	Location          string                 `json:"location,omitempty"`
+	Description       string                 `json:"description,omitempty"`
+	URL               string                 `json:"url,omitempty"`
+	ConferenceURL     string                 `json:"conference_url,omitempty" doc:"HTTP or HTTPS meeting URL from CONFERENCE or X-GOOGLE-CONFERENCE."`
 	RecurrenceSummary string                 `json:"recurrence_summary,omitempty"`
 	Occurrence        bool                   `json:"occurrence" doc:"The message is about one occurrence of a recurring event."`
 	Organizer         MailInvitationParty    `json:"organizer"`
@@ -277,6 +280,7 @@ func invitationView(ctx context.Context, q *sqlcgen.Queries, workspaceID string,
 	view := MailInvitation{
 		Method: inv.Method, UID: inv.UID, Summary: inv.Event.Summary, Start: inv.Event.Start, End: inv.Event.End,
 		AllDay: len(inv.Event.Start) == len(time.DateOnly), Location: inv.Event.Location,
+		Description: inv.Event.Description, URL: inv.Event.URL, ConferenceURL: inv.Event.ConferenceURL,
 		RecurrenceSummary: inv.Event.RecurrenceSummary, Occurrence: inv.RecurrenceID != "",
 		Organizer: MailInvitationParty{Name: inv.Organizer.Name, Address: inv.Organizer.Address},
 		State:     "new", Changes: []calendar.FieldChange{}, Clashes: []MailInvitationClash{},
