@@ -11,18 +11,6 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
-// authResultsSchemaForOlderSync gives a schema from before mail_auth_results
-// the message columns today's sync writes, and undo drops them before the real
-// upgrade runs.
-func authResultsSchemaForOlderSync(exec func(stmt string)) (undo func()) {
-	exec(`ALTER TABLE mail_messages ADD COLUMN auth_dmarc_pass INTEGER NOT NULL DEFAULT 0`)
-	exec(`ALTER TABLE mail_messages ADD COLUMN auth_bimi_selector TEXT NOT NULL DEFAULT ''`)
-	return func() {
-		exec(`ALTER TABLE mail_messages DROP COLUMN auth_bimi_selector`)
-		exec(`ALTER TABLE mail_messages DROP COLUMN auth_dmarc_pass`)
-	}
-}
-
 func rawAuthMessageHTTP(from, to, subject, body string, date time.Time, extraHeaders ...string) []byte {
 	lines := append([]string{}, extraHeaders...)
 	lines = append(lines,
@@ -91,17 +79,9 @@ func TestMailAuthResultsUpgradeExistingInstance(t *testing.T) {
 	_, cookie := setupAdminHTTP(t, older, "auth-upgrade@example.test", "auth-upgrade", isolationPassword)
 	before := isolationFixture{ti: older, aliceCookie: cookie}
 
-	alterOlder := func(stmt string) {
-		t.Helper()
-		if _, err := older.DB.Writer().ExecContext(t.Context(), stmt); err != nil {
-			t.Fatal(err)
-		}
-	}
-	undoAuth := authResultsSchemaForOlderSync(alterOlder)
 	stream := openMailSSE(t, before, cookie)
 	acct := createLocalCopyAccount(t, before)
 	triggerMailSyncAndWaitSSE(t, before, stream, cookie, acct.ID, "succeeded")
-	undoAuth()
 	if err := older.Instance.Close(); err != nil {
 		t.Fatal(err)
 	}

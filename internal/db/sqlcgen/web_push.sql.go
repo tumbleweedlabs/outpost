@@ -10,6 +10,18 @@ import (
 	"database/sql"
 )
 
+const deleteAllPushSubscriptions = `-- name: DeleteAllPushSubscriptions :execrows
+DELETE FROM push_subscriptions
+`
+
+func (q *Queries) DeleteAllPushSubscriptions(ctx context.Context) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteAllPushSubscriptions)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteOtherPushSubscriptionsForUser = `-- name: DeleteOtherPushSubscriptionsForUser :execrows
 DELETE FROM push_subscriptions
 WHERE user_id = ? AND session_id <> '' AND session_id <> ?
