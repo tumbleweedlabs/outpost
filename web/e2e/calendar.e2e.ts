@@ -885,8 +885,40 @@ test('manages a read-only Calendar subscription from Sync & DAV', async ({ page,
   await copy.getByRole('button', { name: 'Copy to Calendar' }).click();
   await expect(eventButton).toHaveCount(2);
 
-  await page.getByRole('button', { name: 'Manage calendars', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Subscriptions and sync' }).click();
+  // Healthy subscription shows a read-only lock icon and no sync status, Sync now, or warning icon.
+  const calendarSidebar = page.getByTestId('pillar-sidebar');
+  const feedRow = calendarSidebar.locator('.calendar-collection-row').filter({ hasText: 'Published schedule' });
+  await expect(feedRow.getByRole('img', { name: 'Read only', exact: true })).toBeVisible();
+  await expect(calendarSidebar.getByRole('button', { name: /Sync now/ })).toHaveCount(0);
+  await expect(calendarSidebar.getByText(/Up to date|Read only/)).toHaveCount(0);
+  await expect(calendarSidebar.getByRole('link', { name: /Sync needs attention/ })).toHaveCount(0);
+  await expect(calendarSidebar.getByRole('button', { name: 'Manage calendars' })).toHaveCount(0);
+
+  // When a subscription fails to sync, a warning icon on Subscriptions opens that subscription's Settings page.
+  const errorDB = new DatabaseSync(join(dataDir, 'outpost.db'));
+  try {
+    errorDB.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+    errorDB.prepare("UPDATE sync_connections SET state = 'error' WHERE id = ?").run(connection);
+    errorDB.exec('COMMIT');
+  } finally {
+    errorDB.close();
+  }
+  await page.reload();
+  const subWarning = calendarSidebar.getByRole('link', { name: 'Sync needs attention for Published schedule' });
+  await expect(subWarning).toBeVisible();
+  await subWarning.click();
+  await expect(page).toHaveURL(new RegExp('/settings/calendar-contacts/' + connection + '$'));
+
+  // Restore healthy state for the remaining Settings assertions.
+  const readyDB = new DatabaseSync(join(dataDir, 'outpost.db'));
+  try {
+    readyDB.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+    readyDB.prepare("UPDATE sync_connections SET state = 'ready' WHERE id = ?").run(connection);
+    readyDB.exec('COMMIT');
+  } finally {
+    readyDB.close();
+  }
+  await page.getByTestId('sync-back').click();
   await expect(page.getByRole('heading', { name: 'Calendar & Contacts' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'See your app passwords' })).toBeVisible();
   await expect(page.getByText('Server URL', { exact: true })).toBeVisible();
@@ -1163,16 +1195,10 @@ test('keeps calendar rows quiet until hovered, with every action two clicks away
   await page.keyboard.press('Escape');
   await expect(options).toBeFocused();
 
-  // Import and sync share one entry; preferences live in User Settings.
-  const manage = page.getByRole('button', { name: 'Manage calendars', exact: true });
-  await manage.click();
-  await expect(page.getByRole('menu').getByRole('menuitem')).toHaveText(['Import events', 'Subscriptions and sync']);
-  await page.getByRole('menuitem', { name: 'Import events' }).click();
-  const importing = page.getByRole('dialog', { name: 'Import calendar events' });
-  await expect(importing).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(importing).toHaveCount(0);
-  await expect(manage).toBeFocused();
+  // Manage calendars is gone; From apps sits at the bottom and setup lives in Calendar settings.
+  await expect(page.getByRole('button', { name: 'Manage calendars' })).toHaveCount(0);
+  await expect(page.getByTestId('calendar-from-apps').getByRole('heading', { name: 'From apps', exact: true })).toBeVisible();
+  await expect(page.getByTestId('calendar-settings-link')).toHaveAttribute('href', '/settings/calendar');
 
   // On a touch screen, with no hover, the menu button always shows.
   const touch = await browser.newContext({ hasTouch: true, viewport: { width: 1440, height: 900 }, storageState: await context.storageState() });
@@ -1379,7 +1405,9 @@ test.describe('on a phone', () => {
     await month.click();
     const sheet = page.getByRole('dialog', { name: 'Calendars' });
     await expect(sheet.getByRole('checkbox', { name: 'Show Work' })).toBeChecked();
-    await expect(sheet.getByRole('button', { name: 'Manage calendars' })).toBeVisible();
+    await expect(sheet.getByRole('heading', { name: 'From apps', exact: true })).toBeVisible();
+    await expect(sheet.getByRole('button', { name: 'Manage calendars' })).toHaveCount(0);
+    await expect(sheet.getByTestId('calendar-settings-link')).toHaveAttribute('href', '/settings/calendar');
     await sheet.getByRole('button', { name: 'Friday, January 8, 2027' }).click();
     await expect(sheet).toHaveCount(0);
     await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-01-08');
