@@ -30,6 +30,7 @@ import (
 const (
 	EventTypeMail             = "mail"
 	EventTypeCalendarReminder = "calendar_reminder"
+	EventTypeTaskReminder     = "task_reminder"
 
 	JobKindDeliverPush = "webpush.deliver"
 
@@ -63,6 +64,7 @@ type Options struct {
 	Logger              *slog.Logger
 	ProviderNetwork     outbound.Network
 	CalendarPreferences func(ctx context.Context, workspaceID string) (CalendarReminderPreferences, error)
+	TasksPreferences    func(ctx context.Context, workspaceID string) (TaskReminderPreferences, error)
 }
 
 // Payload is the strictly zero-content JSON message sent through the browser
@@ -89,6 +91,11 @@ func (p Payload) Validate() error {
 			return ErrInvalidPayload
 		}
 		if len(p.Occurrence) > 64 {
+			return ErrInvalidPayload
+		}
+		return nil
+	case EventTypeTaskReminder:
+		if !id.IsValid(id.PrefixTask, p.ID) || p.Occurrence != "" {
 			return ErrInvalidPayload
 		}
 		return nil
@@ -144,8 +151,10 @@ type Service struct {
 	cfgFn           func() *config.Config
 	clock           clock.Clock
 	logger          *slog.Logger
-	providerNetwork outbound.Network
-	calendarPrefsFn func(ctx context.Context, workspaceID string) (CalendarReminderPreferences, error)
+	providerNetwork           outbound.Network
+	calendarPrefsFn           func(ctx context.Context, workspaceID string) (CalendarReminderPreferences, error)
+	tasksPrefsFn              func(ctx context.Context, workspaceID string) (TaskReminderPreferences, error)
+	taskReminderPushesEnabled bool
 
 	vapidMu sync.Mutex
 	vapid   *VAPIDKeyPair
@@ -168,14 +177,16 @@ func NewService(opts Options) (*Service, error) {
 		logger = slog.Default()
 	}
 	return &Service{
-		store:           opts.Store,
-		crypto:          opts.Crypto,
-		jobs:            opts.Jobs,
-		cfgFn:           opts.Config,
-		clock:           clk,
-		logger:          logger,
-		providerNetwork: opts.ProviderNetwork,
-		calendarPrefsFn: opts.CalendarPreferences,
+		store:                     opts.Store,
+		crypto:                    opts.Crypto,
+		jobs:                      opts.Jobs,
+		cfgFn:                     opts.Config,
+		clock:                     clk,
+		logger:                    logger,
+		providerNetwork:           opts.ProviderNetwork,
+		calendarPrefsFn:           opts.CalendarPreferences,
+		tasksPrefsFn:              opts.TasksPreferences,
+		taskReminderPushesEnabled: detectTableExists(context.Background(), opts.Store, "task_reminder_pushes"),
 	}, nil
 }
 
@@ -591,6 +602,20 @@ func (s *Service) RegisterJobs(mgr *jobs.Manager) error {
 			return err
 		}
 	}
+	if err := mgr.Register(JobKindPollTaskReminders, jobs.PoolMaintenance, s.runPollTaskRemindersJob); err != nil {
+		return err
+	}
+	if s.tasksPrefsFn != nil {
+		if err := mgr.SchedulePeriodic(jobs.PeriodicSpec{
+			Kind:        JobKindPollTaskReminders,
+			Pool:        jobs.PoolMaintenance,
+			Interval:    TaskReminderPollInterval,
+			DedupeKey:   "periodic:" + JobKindPollTaskReminders,
+			MaxAttempts: 1,
+		}); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -675,7 +700,7 @@ func (s *Service) deliverToSubscription(ctx context.Context, sub sqlcgen.PushSub
 	}
 	ttl := defaultPushTTLSeconds
 	urgency := "normal"
-	if payload.Type == EventTypeCalendarReminder {
+	if payload.Type == EventTypeCalendarReminder || payload.Type == EventTypeTaskReminder {
 		ttl = reminderPushTTLSecs
 		urgency = "high"
 	}

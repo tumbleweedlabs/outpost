@@ -644,6 +644,17 @@ func (i *Instance) Start(ctx context.Context) error {
 				Timezone:             prefs.CalendarTimezone,
 			}, nil
 		},
+		TasksPreferences: func(prefCtx context.Context, wsID string) (webpush.TaskReminderPreferences, error) {
+			prefs, perr := settingsSvc.Preferences(prefCtx, wsID)
+			if perr != nil {
+				return webpush.TaskReminderPreferences{}, perr
+			}
+			return webpush.TaskReminderPreferences{
+				DesktopNotifications: prefs.TasksDesktopNotifications,
+				Timezone:             prefs.CalendarTimezone,
+				DateReminderTime:     prefs.TasksDateReminderTime,
+			}, nil
+		},
 	})
 	if err != nil {
 		_ = i.Close()
@@ -818,6 +829,17 @@ func (i *Instance) Start(ctx context.Context) error {
 				return "", perr
 			}
 			return prefs.CalendarWeekStart, nil
+		},
+		ReminderDefaults: func(remCtx context.Context, workspaceID string) (tasks.ReminderDefaults, error) {
+			prefs, perr := settingsSvc.Preferences(remCtx, workspaceID)
+			if perr != nil {
+				return tasks.ReminderDefaults{}, perr
+			}
+			return tasks.ReminderDefaults{
+				TimedReminder:    prefs.TasksDefaultTimedReminder,
+				DateReminder:     prefs.TasksDefaultDateReminder,
+				DateReminderTime: prefs.TasksDateReminderTime,
+			}, nil
 		},
 	})
 	if err != nil {
