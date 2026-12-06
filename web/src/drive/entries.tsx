@@ -1,7 +1,7 @@
-import { ContextMenu } from '@base-ui/react/context-menu';
 import { ArrowDown, ArrowUp, Ellipsis, Star } from 'lucide-react';
 import { useRef, type DragEvent, type ReactNode } from 'react';
 import type { SelectionController } from '../components/selection';
+import { ContextMenu } from '../components/ui/context-menu';
 import { IconButton, Tip } from '../components/ui/icon-button';
 import { Menu, MenuTrigger } from '../components/ui/menu';
 import { fileKind, fileKindLabel } from './file-kind';
@@ -228,16 +228,11 @@ export function DriveEntries({
   );
 }
 
-function isTouchContextEvent(event: Event): boolean {
-  if (event.type.startsWith('touch')) return true;
-  if ('pointerType' in event && (event as PointerEvent).pointerType === 'touch') return true;
-  return false;
-}
-
 /**
- * Right-click opens a row's actions. Touch long-press is handled by the shared
- * selection controller (entering touch multi-select mode), so touch-triggered
- * context menu opens are cancelled here.
+ * Right-click opens a row's actions via the shared selection-aware ContextMenu.
+ * Shift+right-click and editable text fields (such as inline rename inputs)
+ * keep the browser's own context menu. Touch long-press is owned by the shared
+ * selection controller, so touch context opens are cancelled.
  */
 export function DriveEntryContextMenu({ selectedIds, setSingle, actions, children, suppressTouch = false }: {
   selectedIds: DriveEntrySelection['selectedIds'];
@@ -246,33 +241,30 @@ export function DriveEntryContextMenu({ selectedIds, setSingle, actions, childre
   children: ReactNode;
   suppressTouch?: boolean;
 }) {
-  const contextItem = useRef<HTMLElement>(null);
   return (
-    <ContextMenu.Root onOpenChange={(open, details) => {
-      if (!open) return;
-      if (suppressTouch || isTouchContextEvent(details.event)) {
-        details.cancel();
-        return;
-      }
-      const target = details.event.target;
-      const row = target instanceof Element ? target.closest<HTMLElement>('[data-drive-item]') : null;
-      const id = row?.dataset.driveItem;
-      if (!id) {
-        details.cancel();
-        return;
-      }
-      contextItem.current = row?.querySelector('.drive-item-name') ?? null;
-      if (!selectedIds.has(id)) setSingle(id);
-    }}>
-      <ContextMenu.Trigger className="drive-entry-list">{children}</ContextMenu.Trigger>
-      <ContextMenu.Portal>
-        <ContextMenu.Positioner className="menu-positioner" sideOffset={4}>
-          <ContextMenu.Popup className="menu-popup" aria-label="Drive item actions"
-            finalFocus={() => document.querySelector<HTMLElement>('.drive-name-editor input') ?? contextItem.current ?? true}>
-            {actions}
-          </ContextMenu.Popup>
-        </ContextMenu.Positioner>
-      </ContextMenu.Portal>
-    </ContextMenu.Root>
+    <ContextMenu
+      selection={{ selectedIds, setSingle }}
+      triggerClassName="drive-entry-list"
+      label="Drive item actions"
+      suppressTouch={suppressTouch}
+      ignoreTouchEvents
+      focusSelector=".drive-item-name"
+      finalFocus={(state) => {
+        const editorInput = document.querySelector<HTMLElement>('.drive-name-editor input');
+        if (editorInput) return editorInput;
+        const itemLink = state?.element.querySelector<HTMLElement>('.drive-item-name');
+        return itemLink?.isConnected ? itemLink : true;
+      }}
+      resolveTarget={(event) => {
+        const target = event.target;
+        const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+        const row = el?.closest<HTMLElement>('[data-drive-item]') ?? null;
+        const id = row?.dataset.driveItem;
+        return row && id ? { id, element: row, target: id } : null;
+      }}
+      renderMenu={() => actions}
+    >
+      {children}
+    </ContextMenu>
   );
 }

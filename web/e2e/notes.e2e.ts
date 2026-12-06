@@ -270,9 +270,21 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await page.keyboard.press('ControlOrMeta+z');
     await expect(list.getByRole('link', { name: new RegExp(`^${menuVictim}`) })).toBeFocused();
 
-    // Right-click on a row offers the same actions; Duplicate opens the copy.
-    await list.getByRole('link', { name: /^Charlie/ }).click({ button: 'right' });
+    // Shift+right-click on a note row lets the browser's native menu through without opening Outpost's menu.
+    const charlieLink = list.getByRole('link', { name: /^Charlie/ });
+    await charlieLink.click({ button: 'right', modifiers: ['Shift'] });
     const contextMenu = page.getByRole('menu', { name: 'Actions for Charlie' });
+    await expect(contextMenu).toHaveCount(0);
+    await expect(list.locator('li', { hasText: 'Charlie' })).not.toHaveAttribute('data-menu-target');
+    expect(await charlieLink.evaluate((el) => el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, shiftKey: true })))).toBe(true);
+
+    // Right-click inside the note editor body lets the browser's native menu through.
+    await editor.click({ button: 'right' });
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    expect(await editor.evaluate((el) => el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })))).toBe(true);
+
+    // Right-click on a row offers the same actions; Duplicate opens the copy.
+    await charlieLink.click({ button: 'right' });
     await expect(contextMenu.getByRole('menuitem')).toHaveText(['Pin', 'Rename', 'Duplicate', 'Move…', 'Show in Drive', 'Delete']);
     await expect(contextMenu.locator('.notes-menu-heading')).toHaveText('Charlie');
     await expect.poll(() => outline('Charlie')).toBe('solid');
@@ -281,11 +293,13 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(list.getByRole('link')).toHaveCount(4);
     expect(await readFile(join(folder, 'Charlie copy.md'), 'utf8')).toBe('Body of Charlie\n');
 
-    // Rename from a row's menu opens that note with its title selected.
+    // Rename from a row's menu opens that note with its title selected; right-clicking the title field keeps the native menu.
     await list.getByRole('button', { name: 'Actions for Alpha', exact: true }).click();
     await page.getByRole('menu', { name: 'Actions for Alpha' }).getByRole('menuitem', { name: 'Rename' }).click();
     const titleInput = page.getByTestId('note-title-input');
     await expect(titleInput).toBeFocused();
+    expect(await titleInput.evaluate((el) => el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })))).toBe(true);
+    await expect(page.getByRole('menu')).toHaveCount(0);
     await page.keyboard.type('Apple');
     await page.keyboard.press('Enter');
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Trashy/Apple.md');
