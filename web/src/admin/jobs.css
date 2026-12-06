@@ -70,6 +70,12 @@
     border-color: color-mix(in oklab, var(--status-ok) 35%, var(--border-hairline));
   }
 
+  .admin-jobs-badge[data-state="cleared"] {
+    color: var(--text-secondary);
+    background: var(--badge-bg);
+    border-color: var(--border-hairline);
+  }
+
   .admin-jobs-stream-status {
     @apply inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium;
     background: var(--badge-bg);
@@ -166,6 +172,19 @@
   .admin-jobs-count-label {
     @apply inline-flex items-center gap-0.5 text-xs;
     color: var(--text-secondary);
+  }
+
+  .admin-jobs-toolbar {
+    @apply flex flex-wrap items-end justify-between gap-3;
+  }
+
+  .admin-jobs-toolbar > search {
+    flex: 1 1 20rem;
+    min-inline-size: 0;
+  }
+
+  .admin-jobs-bulk-actions {
+    @apply flex flex-wrap items-center gap-2;
   }
 
   .admin-jobs-filters {

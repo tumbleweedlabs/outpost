@@ -65,6 +65,12 @@ var (
 	// ErrJobNotRetryable is returned when Admin retry is requested for a job
 	// that is not currently in StatusFailed.
 	ErrJobNotRetryable = errors.New("jobs: only failed jobs can be retried")
+	// ErrJobCleared is returned when Admin retry is requested for a failed job
+	// that has already been cleared (acknowledged).
+	ErrJobCleared = errors.New("jobs: cleared jobs cannot be retried")
+	// ErrJobNotClearable is returned when Admin clear is requested for a job
+	// that is not an uncleared failed job.
+	ErrJobNotClearable = errors.New("jobs: only uncleared failed jobs can be cleared")
 	// ErrJobNotCancellable is returned when Admin cancel is requested for a job
 	// that is neither queued nor running.
 	ErrJobNotCancellable = errors.New("jobs: only queued or running jobs can be cancelled")
@@ -90,6 +96,7 @@ type Job struct {
 	Progress          json.RawMessage `json:"progress,omitempty"`
 	LastError         *string         `json:"last_error,omitempty"`
 	CancelRequestedAt *time.Time      `json:"-"`
+	ClearedAt         *time.Time      `json:"-"`
 	CreatedAt         time.Time       `json:"created_at"`
 	UpdatedAt         time.Time       `json:"updated_at"`
 }
@@ -205,6 +212,7 @@ type Manager struct {
 	periodicsByDedupe  map[string]PeriodicSpec
 	onJobUpdated       func(Job)
 	onAdminJobUpdated  func(Job)
+	onAdminJobsCleared func(Job, int64, time.Time)
 	runningCancelFlags map[string]*runningCancelFlag
 	started            bool
 	pools              map[Pool]*poolState
@@ -297,6 +305,14 @@ func (m *Manager) SetOnJobUpdated(fn func(Job)) {
 func (m *Manager) SetOnAdminJobUpdated(fn func(Job)) {
 	m.mu.Lock()
 	m.onAdminJobUpdated = fn
+	m.mu.Unlock()
+}
+
+// SetOnAdminJobsCleared registers a callback invoked after an Admin clears all
+// failed jobs in bulk (used to publish Admin stream job.updated events).
+func (m *Manager) SetOnAdminJobsCleared(fn func(sample Job, clearedCount int64, clearedAt time.Time)) {
+	m.mu.Lock()
+	m.onAdminJobsCleared = fn
 	m.mu.Unlock()
 }
 
@@ -1370,6 +1386,24 @@ func (m *Manager) notifyUpdated(job Job) {
 	}
 }
 
+func (m *Manager) notifyAdminUpdated(job Job) {
+	m.mu.RLock()
+	adminFn := m.onAdminJobUpdated
+	m.mu.RUnlock()
+	if adminFn != nil {
+		adminFn(job)
+	}
+}
+
+func (m *Manager) notifyAdminJobsCleared(sample Job, count int64, clearedAt time.Time) {
+	m.mu.RLock()
+	fn := m.onAdminJobsCleared
+	m.mu.RUnlock()
+	if fn != nil {
+		fn(sample, count, clearedAt)
+	}
+}
+
 func (m *Manager) notifyProgress(job Job) {
 	if job.WorkspaceID == "" {
 		return
@@ -1413,6 +1447,15 @@ func jobFromRow(r sqlcgen.Job) (Job, error) {
 		utc := ts.UTC()
 		cancelReq = &utc
 	}
+	var clearedAt *time.Time
+	if r.ClearedAt.Valid && r.ClearedAt.String != "" {
+		ts, err := time.Parse(time.RFC3339Nano, r.ClearedAt.String)
+		if err != nil {
+			return Job{}, fmt.Errorf("jobs: parse cleared_at %q: %w", r.ClearedAt.String, err)
+		}
+		utc := ts.UTC()
+		clearedAt = &utc
+	}
 	var progress json.RawMessage
 	if r.ProgressJson.Valid && r.ProgressJson.String != "" {
 		progress = json.RawMessage(r.ProgressJson.String)
@@ -1438,6 +1481,7 @@ func jobFromRow(r sqlcgen.Job) (Job, error) {
 		Progress:          progress,
 		LastError:         lastErr,
 		CancelRequestedAt: cancelReq,
+		ClearedAt:         clearedAt,
 		CreatedAt:         createdAt.UTC(),
 		UpdatedAt:         updatedAt.UTC(),
 	}, nil
@@ -1465,7 +1509,7 @@ func (m *Manager) RequeueDriveS3Job(ctx context.Context, job Job) error {
 	if updated != 1 {
 		return ErrJobBusy
 	}
-	job.Status, job.LastError, job.RunAt, job.UpdatedAt = StatusQueued, nil, now, now
+	job.Status, job.LastError, job.ClearedAt, job.RunAt, job.UpdatedAt = StatusQueued, nil, nil, now, now
 	job.MaxAttempts = job.Attempts + DefaultMaxAttempts
 	m.wakePool(job.Pool)
 	m.notifyUpdated(job)
