@@ -187,6 +187,15 @@
     @apply flex flex-wrap items-center gap-2;
   }
 
+  .admin-jobs-export-button {
+    @apply inline-flex items-center gap-1.5;
+  }
+
+  .admin-jobs-export-button[aria-expanded="true"] {
+    background: var(--bg-hover);
+    border-color: var(--text-muted);
+  }
+
   .admin-jobs-filters {
     @apply flex flex-wrap items-end gap-2.5;
   }
