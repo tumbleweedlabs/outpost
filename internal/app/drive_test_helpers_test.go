@@ -1,0 +1,395 @@
+package app_test
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/base64"
+	"fmt"
+	"io/fs"
+	"mime"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tumbleweedlabs/outpost/internal/drive"
+	"github.com/tumbleweedlabs/outpost/internal/httpapi"
+	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/testutil"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
+)
+
+const (
+	driveItemsPath     = "/api/v1/drive/items"
+	driveUploadPath    = driveItemsPath + "/upload"
+	driveDownloadsPath = "/api/v1/drive/downloads"
+	driveTrashPath     = "/api/v1/drive/trash"
+	driveWatchPath     = "/api/v1/drive/watch"
+	driveRescanPath    = "/api/v1/drive/rescan"
+	driveSearchPath    = "/api/v1/drive/search"
+	tusUploadsPath     = "/api/v1/uploads"
+	adminUsagePath     = "/api/v1/admin/storage/usage"
+
+	// driveWaitLimit bounds waits for background Drive work such as scans.
+	// Each wait returns as soon as its state appears; the limit only stops a
+	// hung test, so it leaves room for a heavily loaded race-enabled runner.
+	driveWaitLimit = time.Minute
+
+	// driveMissingHeld is a missing-item grace window no test step outlasts.
+	// A step that moves an item away and back sets it, so the item keeps its
+	// identity however slow the runner is.
+	driveMissingHeld = 24 * time.Hour
+)
+
+type usageResponse struct {
+	TotalBytes     int64  `json:"total_bytes"`
+	ThresholdBytes int64  `json:"threshold_bytes"`
+	Status         string `json:"status"`
+	Categories     []struct {
+		Category   string `json:"category"`
+		FolderName string `json:"folder_name"`
+		Bytes      int64  `json:"bytes"`
+	} `json:"categories"`
+}
+
+func driveGetAfterIndex(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie, endpoint string) (*http.Response, []byte) {
+	t.Helper()
+	var res *http.Response
+	var raw []byte
+	eventuallyDrive(t, "Drive finished indexing", func() bool {
+		res, raw = doJSONReq(t, ti, http.MethodGet, endpoint, nil, cookie, nil)
+		return res.StatusCode != http.StatusServiceUnavailable || !bytes.Contains(raw, []byte(`"code":"drive_indexing"`))
+	})
+	return res, raw
+}
+
+func listDrive(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie, query string) drive.Listing {
+	t.Helper()
+	res, raw := driveGetAfterIndex(t, ti, cookie, driveItemsPath+query)
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	decoded := decodeIsolation[drive.Listing](t, raw)
+	if res.Header.Get("Cache-Control") != "private, no-store" || decoded.Items == nil || decoded.Breadcrumbs == nil {
+		t.Fatalf("unexpected Drive listing headers/body: %v %s", res.Header, raw)
+	}
+	return decoded
+}
+
+func driveItemNamed(t *testing.T, items []drive.Item, name string) drive.Item {
+	t.Helper()
+	for _, item := range items {
+		if item.Name == name {
+			return item
+		}
+	}
+	t.Fatalf("expected %q in %+v", name, items)
+	return drive.Item{}
+}
+
+func driveFixtureFile(t *testing.T, name string, data []byte) {
+	t.Helper()
+	apiclient.WriteFixtureFile(t, name, data)
+}
+
+func assertDriveBytes(t *testing.T, name string, want []byte) {
+	t.Helper()
+	apiclient.AssertFileBytes(t, name, want)
+}
+
+func latestWorkspaceChange(t *testing.T, ti *testutil.TestInstance, workspaceID string) int64 {
+	t.Helper()
+	return apiclient.LatestWorkspaceChange(t, ti, workspaceID)
+}
+
+func createOrdinaryDriveFolders(t *testing.T, f isolationFixture) {
+	t.Helper()
+	for _, name := range []string{"Files", "Photos", "Music", "Videos"} {
+		driveCreateFolder(t, f, "", name, nil)
+	}
+}
+
+func driveCreateFolder(t *testing.T, f isolationFixture, parent, name string, headers map[string]string) drive.Item {
+	t.Helper()
+	if headers == nil {
+		headers = sameOriginHeaders(f.ti)
+	}
+	res, raw := doJSONReq(t, f.ti, http.MethodPost, driveItemsPath+"/folders", map[string]string{"parent_id": parent, "name": name}, f.aliceCookie, headers)
+	assertAccountStatus(t, res, raw, http.StatusCreated, "")
+	return decodeIsolation[drive.Item](t, raw)
+}
+
+func transferBody(dest, action string, ids []string) map[string]any {
+	return map[string]any{"destination_id": dest, "operation": action, "item_ids": ids}
+}
+
+func driveTransfer(t *testing.T, f isolationFixture, dest, action string, ids []string) []drive.Item {
+	t.Helper()
+	res, raw := doJSONReq(t, f.ti, http.MethodPost, driveItemsPath+"/transfer", transferBody(dest, action, ids), f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	return decodeIsolation[struct {
+		Items []drive.Item `json:"items"`
+	}](t, raw).Items
+}
+
+func uploadURL(parent, name, policy string) string {
+	return driveUploadPath + "?" + (url.Values{"name": {name}, "parent_id": {parent}, "collision": {policy}}).Encode()
+}
+
+func uploadBytes(t *testing.T, ti *testutil.TestInstance, path string, content []byte, cookie *http.Cookie, headers map[string]string) (*http.Response, []byte) {
+	t.Helper()
+	return doJSONReq(t, ti, http.MethodPost, path, rawRequestBody{"application/octet-stream", content}, cookie, headers)
+}
+
+func successfulUpload(t *testing.T, f isolationFixture, parent, name string, content []byte, headers map[string]string) drive.UploadResult {
+	t.Helper()
+	if headers == nil {
+		headers = sameOriginHeaders(f.ti)
+	}
+	res, raw := uploadBytes(t, f.ti, uploadURL(parent, name, ""), content, f.aliceCookie, headers)
+	want := http.StatusCreated
+	if headers["If-Match"] != "" {
+		want = http.StatusOK
+	}
+	assertAccountStatus(t, res, raw, want, "")
+	result := decodeIsolation[drive.UploadResult](t, raw)
+	if result.ID == "" || result.ETag == "" || result.ETag != res.Header.Get("ETag") || result.Kind != "file" || result.SizeBytes != int64(len(content)) {
+		t.Fatalf("invalid upload result: %+v, header ETag %q", result, res.Header.Get("ETag"))
+	}
+	return result
+}
+
+func successfulUploadInOtherWorkspace(t *testing.T, f isolationFixture, key string) drive.UploadResult {
+	t.Helper()
+	folder := driveItemNamed(t, listDrive(t, f.ti, f.bobCookie, "").Items, "Notes")
+	headers := sameOriginHeaders(f.ti)
+	headers["Idempotency-Key"] = key
+	resp, body := uploadBytes(t, f.ti, uploadURL(folder.ID, "Report.txt", "keep_both"), []byte("second"), f.bobCookie, headers)
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
+	return decodeIsolation[drive.UploadResult](t, body)
+}
+
+func driveUploadEventually(t *testing.T, desc string, test func() bool) {
+	t.Helper()
+	apiclient.Eventually(t, driveWaitLimit, desc, test)
+}
+
+func tusMetadata(pairs map[string]string) string {
+	parts := make([]string, 0, len(pairs))
+	for k, v := range pairs {
+		if v == "" {
+			continue
+		}
+		parts = append(parts, k+" "+base64.StdEncoding.EncodeToString([]byte(v)))
+	}
+	return strings.Join(parts, ",")
+}
+
+func tusCreateHeaders(ti *testutil.TestInstance, parentID, filename string, length int64, collision, ifMatch, idemKey string) map[string]string {
+	h := sameOriginHeaders(ti)
+	h["Tus-Resumable"] = "1.0.0"
+	h["Upload-Length"] = strconv.FormatInt(length, 10)
+	h["Upload-Metadata"] = tusMetadata(map[string]string{
+		"filename":  filename,
+		"parent_id": parentID,
+		"collision": collision,
+	})
+	if ifMatch != "" {
+		h["If-Match"] = ifMatch
+	}
+	if idemKey != "" {
+		h["Idempotency-Key"] = idemKey
+	}
+	return h
+}
+
+func createTUSUploadID(t *testing.T, f isolationFixture, cookie *http.Cookie, parentID, filename string, length int64, collision, ifMatch string) string {
+	t.Helper()
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, tusUploadsPath, nil, cookie,
+		tusCreateHeaders(f.ti, parentID, filename, length, collision, ifMatch, ""))
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
+	loc := resp.Header.Get("Location")
+	uploadID, ok := strings.CutPrefix(loc, tusUploadsPath+"/")
+	if !ok || !id.IsValid(id.PrefixUpload, uploadID) {
+		t.Fatalf("unexpected Location header %q", loc)
+	}
+	return uploadID
+}
+
+func tusPatch(t *testing.T, ti *testutil.TestInstance, loc string, offset int64, chunk []byte, cookie *http.Cookie, extra map[string]string) (*http.Response, []byte) {
+	t.Helper()
+	h := sameOriginHeaders(ti)
+	h["Tus-Resumable"] = "1.0.0"
+	h["Upload-Offset"] = strconv.FormatInt(offset, 10)
+	for k, v := range extra {
+		h[k] = v
+	}
+	return doJSONReq(t, ti, http.MethodPatch, loc, rawRequestBody{contentType: "application/offset+octet-stream", bytes: chunk}, cookie, h)
+}
+
+func driveDownloadIsolationTarget(t *testing.T, f isolationFixture) isolationTarget {
+	t.Helper()
+	return isolationTarget{id: seedDownloadFile(t, f, "private.txt", "private bytes").ID}
+}
+
+func seedDownloadFile(t *testing.T, f isolationFixture, name, content string) drive.Item {
+	t.Helper()
+	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
+	driveFixtureFile(t, filepath.Join(root, name), []byte(content))
+	scanDriveDownloads(t, f.ti)
+	return driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, name)
+}
+
+func scanDriveDownloads(t *testing.T, ti *testutil.TestInstance) {
+	t.Helper()
+	if err := ti.Instance.Drive().ScanExisting(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func itemDownloadPath(itemID string) string { return driveItemsPath + "/" + itemID + "/download" }
+
+func selectionDownloadPath(ids ...string) string {
+	return driveDownloadsPath + "?" + url.Values{"item_id": ids}.Encode()
+}
+
+func assertAttachment(t *testing.T, res *http.Response, name, contentType string) {
+	t.Helper()
+	kind, params, err := mime.ParseMediaType(res.Header.Get("Content-Disposition"))
+	if err != nil || kind != "attachment" || params["filename"] != name ||
+		res.Header.Get("Content-Type") != contentType || res.Header.Get("X-Content-Type-Options") != "nosniff" ||
+		res.Header.Get("Cache-Control") != "private, no-store" || res.Header.Get("Cross-Origin-Resource-Policy") != "same-origin" {
+		t.Fatalf("invalid attachment headers %v: %v", res.Header, err)
+	}
+}
+
+func downloadProblem(t *testing.T, res *http.Response, raw []byte) httpapi.Problem {
+	t.Helper()
+	problem := decodeIsolation[httpapi.Problem](t, raw)
+	if res.Header.Get("Content-Disposition") != "" || res.Header.Get("Content-Type") != httpapi.ProblemContentType ||
+		problem.RequestID == "" || problem.RequestID != res.Header.Get("X-Request-Id") {
+		t.Fatalf("unexpected download problem: %v %q", res.Header, raw)
+	}
+	return problem
+}
+
+func assertArchiveEntries(t *testing.T, data []byte, want map[string]string) {
+	t.Helper()
+	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(archive.File) != len(want) {
+		t.Fatalf("got %d ZIP entries, want %d", len(archive.File), len(want))
+	}
+	seen := make(map[string]bool)
+	for _, file := range archive.File {
+		content, ok := want[file.Name]
+		if !ok || seen[file.Name] {
+			t.Fatalf("unexpected ZIP entry %s", file.Name)
+		}
+		seen[file.Name] = true
+		if strings.HasSuffix(file.Name, "/") {
+			if !file.FileInfo().IsDir() {
+				t.Fatalf("ZIP entry %s is not a directory", file.Name)
+			}
+			continue
+		}
+		raw, err := fs.ReadFile(archive, file.Name)
+		if err != nil || string(raw) != content {
+			t.Fatalf("ZIP entry %s got %q, want %q: %v", file.Name, raw, content, err)
+		}
+	}
+}
+
+func trashSelection(ids ...string) map[string][]string {
+	return map[string][]string{"item_ids": ids}
+}
+
+func trashDriveSelection(t *testing.T, f isolationFixture, ids ...string) {
+	t.Helper()
+	res, raw := doJSONReq(t, f.ti, http.MethodPost, driveTrashPath, trashSelection(ids...), f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, raw, http.StatusNoContent, "")
+}
+
+func restoreDriveItem(t *testing.T, f isolationFixture, itemID string) drive.RestoreResult {
+	t.Helper()
+	res, raw := doJSONReq(t, f.ti, http.MethodPost, driveTrashPath+"/"+itemID+"/restore", nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	return decodeIsolation[drive.RestoreResult](t, raw)
+}
+
+func getDriveWatch(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie) drive.WatchStatus {
+	t.Helper()
+	res, raw := doJSONReq(t, ti, http.MethodGet, driveWatchPath, nil, cookie, nil)
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	if res.Header.Get("Cache-Control") != "private, no-store" {
+		t.Fatalf("unexpected watch status Cache-Control: %s", res.Header.Get("Cache-Control"))
+	}
+	return decodeIsolation[drive.WatchStatus](t, raw)
+}
+
+func waitDriveWatch(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie, mode, state string, after time.Time) drive.WatchStatus {
+	t.Helper()
+	var status drive.WatchStatus
+	eventuallyDrive(t, fmt.Sprintf("Drive %s/%s check after %v", mode, state, after), func() bool {
+		status = getDriveWatch(t, ti, cookie)
+		return status.Mode == mode && status.State == state && status.LastChecked != nil && status.LastChecked.After(after)
+	})
+	return status
+}
+
+// awaitDriveScanStartedAfter returns once a local Drive scan that began after
+// at has finished. The watcher must already have a check due after at, such
+// as its retry for an item that went missing. It relies on the watcher
+// reporting "checking", not "ready", when a scan ends with a request still
+// queued (see the watch loop in internal/drive/watch.go).
+func awaitDriveScanStartedAfter(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie, at time.Time) {
+	t.Helper()
+	// A check finishing after at shows the time has passed, though that
+	// check may have begun before it. A rescan requested now begins later.
+	waitDriveWatch(t, ti, cookie, "watch", "ready", at)
+	requested := time.Now()
+	res, raw := doJSONReq(t, ti, http.MethodPost, driveRescanPath, nil, cookie, sameOriginHeaders(ti))
+	assertAccountStatus(t, res, raw, http.StatusAccepted, "")
+	// The first ready check after the request began after it: a check already
+	// running when the request arrives reports "checking" instead.
+	waitDriveWatch(t, ti, cookie, "watch", "ready", requested)
+}
+
+func eventuallyDrive(t *testing.T, desc string, check func() bool) {
+	t.Helper()
+	apiclient.Eventually(t, driveWaitLimit, desc, check)
+}
+
+func getDriveItem(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie, itemID string) drive.Item {
+	t.Helper()
+	res, raw := doJSONReq(t, ti, http.MethodGet, driveItemsPath+"/"+itemID, nil, cookie, nil)
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	return decodeIsolation[drive.Item](t, raw)
+}
+
+func searchDrive(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie, headers map[string]string, query url.Values) drive.SearchResults {
+	t.Helper()
+	endpoint := driveSearchPath
+	if len(query) > 0 {
+		endpoint += "?" + query.Encode()
+	}
+	resp, body := doJSONReq(t, ti, http.MethodGet, endpoint, nil, cookie, headers)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	return decodeIsolation[drive.SearchResults](t, body)
+}
+
+func waitForDriveBodyHit(t *testing.T, f isolationFixture, term, itemID string) {
+	t.Helper()
+	driveUploadEventually(t, "Drive body term "+term+" was not searchable", func() bool {
+		matches := searchDrive(t, f.ti, f.aliceCookie, nil, url.Values{"q": {term}})
+		return matches.TotalCount == 1 && matches.Items[0].ID == itemID
+	})
+}
+
+func putWorkspaceStorage(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie, endpoint, path string) (*http.Response, []byte) {
+	t.Helper()
+	return apiclient.PutWorkspaceStorage(t, ti, cookie, endpoint, path)
+}
