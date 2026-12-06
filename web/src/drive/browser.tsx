@@ -18,6 +18,7 @@ const driveUndoToast = 'drive-undo';
 import { registerCreateHandlers, useCreateRegistry, type CreateActionSeed } from '../shell/create-actions';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
+import { recordRecentItem } from '../shell/recent-items';
 import { useShellState } from '../shell/state';
 import { shortcutBinding } from '../shortcuts/registry';
 import { useFixedKeys } from '../shortcuts/fixed-keys';
@@ -216,6 +217,15 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
   if (openedFile && !previewFiles.some((item) => item.id === openedFile.id)) previewFiles.push(openedFile);
   const activePreviewID = previewID ?? previewFileID;
   const previewItem = activePreviewID ? previewFiles.find((item) => item.id === activePreviewID) : undefined;
+  useEffect(() => {
+    if (!previewItem || previewItem.kind !== 'file') return;
+    recordRecentItem(userID, {
+      kind: 'file',
+      id: previewItem.id,
+      title: previewItem.name,
+      subtitle: previewItem.path,
+    });
+  }, [previewItem?.id, previewItem?.kind, previewItem?.name, previewItem?.path, userID]);
   const detailsID = useId();
   const detailsButton = useRef<HTMLButtonElement>(null);
   const folderLayout = folder ? query.data?.pages[0]?.folder_layout ?? 'default' : prefs.rootLayout;

@@ -10,6 +10,7 @@ import {
 import { MailAttachments } from './attachments';
 import { MailBackButton } from './back-button';
 import { PillarBar } from '../shell/pillar-frame';
+import { recordRecentItem } from '../shell/recent-items';
 import { useReportOpenNotificationTarget } from '../notifications/web-push';
 import { MessageRecipients, SenderAddress } from './message-header';
 import { InlineReply, MessageReplyButtons, ReplyShortcuts, useInlineHost, useInlineReplyFor, type ReplySource } from './compose/reply';
@@ -91,6 +92,16 @@ export function ConversationReader({
   const conversation = conversationQuery.data ?? null;
   const messages = useMemo(() => conversation?.messages ?? [], [conversation]);
   const newest = messages[0] ?? null;
+
+  useEffect(() => {
+    if (!newest) return;
+    recordRecentItem(userID, {
+      kind: 'email',
+      id: newest.id,
+      title: newest.subject || '(No subject)',
+      subtitle: newest.from?.name || newest.from?.address || undefined,
+    });
+  }, [newest?.from?.address, newest?.from?.name, newest?.id, newest?.subject, userID]);
 
   // A reply sits right below the message it answers, so both stay in view.
   useInlineHost(threadID);

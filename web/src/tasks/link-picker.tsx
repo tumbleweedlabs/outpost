@@ -1,0 +1,774 @@
+import { useQuery } from '@tanstack/react-query';
+import {
+  BookOpen,
+  Calendar,
+  ContactRound,
+  File as FileIcon,
+  FolderOpen,
+  Link2,
+  Mail,
+  Search,
+  SquareCheckBig,
+  X,
+} from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { DriveItemPicker } from '../drive/item-picker';
+import type { Item as DriveItem } from '../drive/listing';
+import { useRecentItems, type RecentItem } from '../shell/recent-items';
+import {
+  searchWorkspaceLinks,
+  type TaskLink,
+  type TaskLinkKind,
+  type WorkspaceSearchResults,
+} from './api';
+import './link-picker.css';
+
+export type LinkKindFilter = 'all' | TaskLinkKind;
+
+export interface LinkCandidate {
+  kind: TaskLinkKind;
+  targetID: string;
+  title: string;
+  subtitle?: string;
+  taskRef?: string;
+}
+
+export interface LinkCandidateGroup {
+  kind: TaskLinkKind;
+  label: string;
+  items: LinkCandidate[];
+}
+
+export const LINK_KIND_FILTERS: readonly { value: LinkKindFilter; label: string }[] = [
+  { value: 'all', label: 'All' },
+  { value: 'email', label: 'Email' },
+  { value: 'event', label: 'Calendar' },
+  { value: 'note', label: 'Notes' },
+  { value: 'file', label: 'Drive' },
+  { value: 'contact', label: 'Contacts' },
+  { value: 'task', label: 'Tasks' },
+];
+
+const ALL_LINK_KINDS: readonly TaskLinkKind[] = ['email', 'event', 'note', 'file', 'contact', 'task'];
+
+const KIND_GROUP_LABELS: Record<TaskLinkKind, string> = {
+  email: 'Email',
+  event: 'Calendar',
+  note: 'Notes',
+  file: 'Drive',
+  contact: 'Contacts',
+  task: 'Tasks',
+};
+
+export function TaskLinkIcon({ kind, size = 14 }: { kind: TaskLinkKind; size?: number }) {
+  switch (kind) {
+    case 'email':
+      return <Mail size={size} aria-hidden="true" />;
+    case 'event':
+      return <Calendar size={size} aria-hidden="true" />;
+    case 'note':
+      return <BookOpen size={size} aria-hidden="true" />;
+    case 'file':
+      return <FileIcon size={size} aria-hidden="true" />;
+    case 'contact':
+      return <ContactRound size={size} aria-hidden="true" />;
+    case 'task':
+      return <SquareCheckBig size={size} aria-hidden="true" />;
+  }
+}
+
+export function linkKey(kind: TaskLinkKind, targetID: string): string {
+  return `${kind}:${targetID}`;
+}
+
+function formatShortDate(iso: string, timeZone?: string): string {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      month: 'short',
+      day: 'numeric',
+      ...(timeZone ? { timeZone } : {}),
+    }).format(dt);
+  } catch {
+    return dt.toISOString().slice(0, 10);
+  }
+}
+
+export function formatDeletedEmailSnapshot(link: TaskLink, timeZone?: string): string {
+  const subject = link.title.trim() || '(No subject)';
+  const parts = [subject];
+  if (link.sender?.trim()) parts.push(link.sender.trim());
+  if (link.date?.trim()) parts.push(formatShortDate(link.date.trim(), timeZone));
+  return parts.join(', ');
+}
+
+export function mapSearchResultsToLinkCandidates(
+  results: WorkspaceSearchResults,
+  options: {
+    excludeTaskID?: string;
+    linkedKeys?: ReadonlySet<string>;
+    filterKind?: LinkKindFilter;
+  } = {},
+): LinkCandidateGroup[] {
+  const { excludeTaskID, linkedKeys, filterKind = 'all' } = options;
+  const allow = (kind: TaskLinkKind, id: string) => {
+    if (filterKind !== 'all' && filterKind !== kind) return false;
+    if (kind === 'task' && excludeTaskID && id === excludeTaskID) return false;
+    if (linkedKeys?.has(linkKey(kind, id))) return false;
+    return true;
+  };
+
+  const groups: LinkCandidateGroup[] = [];
+
+  const emails: LinkCandidate[] = [];
+  for (const hit of results.mail ?? []) {
+    if (hit.is_draft || hit.id.startsWith('drf_')) continue;
+    if (!allow('email', hit.id)) continue;
+    const sender = hit.from?.name || hit.from?.address;
+    emails.push({
+      kind: 'email',
+      targetID: hit.id,
+      title: hit.subject || hit.subject_highlight?.text || '(No subject)',
+      subtitle: [sender, hit.folder_name].filter(Boolean).join(' · ') || undefined,
+    });
+  }
+  if (emails.length > 0) groups.push({ kind: 'email', label: KIND_GROUP_LABELS.email, items: emails });
+
+  const events: LinkCandidate[] = [];
+  for (const hit of results.calendar ?? []) {
+    if (!allow('event', hit.id)) continue;
+    const day = hit.start ? hit.start.slice(0, 10) : '';
+    events.push({
+      kind: 'event',
+      targetID: hit.id,
+      title: hit.summary_highlight?.text || 'Untitled event',
+      subtitle: [hit.calendar, day].filter(Boolean).join(' · ') || undefined,
+    });
+  }
+  if (events.length > 0) groups.push({ kind: 'event', label: KIND_GROUP_LABELS.event, items: events });
+
+  const notes: LinkCandidate[] = [];
+  for (const hit of results.notes ?? []) {
+    if (!allow('note', hit.id)) continue;
+    notes.push({
+      kind: 'note',
+      targetID: hit.id,
+      title: hit.title || 'Untitled note',
+      subtitle: hit.path || undefined,
+    });
+  }
+  if (notes.length > 0) groups.push({ kind: 'note', label: KIND_GROUP_LABELS.note, items: notes });
+
+  const files: LinkCandidate[] = [];
+  for (const hit of results.drive ?? []) {
+    if (hit.kind !== 'file' || hit.in_trash) continue;
+    if (!allow('file', hit.id)) continue;
+    files.push({
+      kind: 'file',
+      targetID: hit.id,
+      title: hit.name,
+      subtitle: hit.path || undefined,
+    });
+  }
+  if (files.length > 0) groups.push({ kind: 'file', label: KIND_GROUP_LABELS.file, items: files });
+
+  const contacts: LinkCandidate[] = [];
+  for (const hit of results.contacts ?? []) {
+    if (!allow('contact', hit.id)) continue;
+    contacts.push({
+      kind: 'contact',
+      targetID: hit.id,
+      title: hit.name_highlight?.text || hit.emails?.[0] || 'Unnamed contact',
+      subtitle: [hit.emails?.[0], hit.organization].filter(Boolean).join(' · ') || undefined,
+    });
+  }
+  if (contacts.length > 0) groups.push({ kind: 'contact', label: KIND_GROUP_LABELS.contact, items: contacts });
+
+  const tasks: LinkCandidate[] = [];
+  for (const hit of results.tasks ?? []) {
+    if (hit.deleted_at) continue;
+    if (!allow('task', hit.id)) continue;
+    tasks.push({
+      kind: 'task',
+      targetID: hit.id,
+      title: hit.title,
+      taskRef: hit.ref,
+      subtitle: [hit.ref, hit.column_name].filter(Boolean).join(' · ') || undefined,
+    });
+  }
+  if (tasks.length > 0) groups.push({ kind: 'task', label: KIND_GROUP_LABELS.task, items: tasks });
+
+  return groups;
+}
+
+export function mapRecentItemsToLinkCandidates(
+  recent: readonly RecentItem[],
+  options: {
+    excludeTaskID?: string;
+    linkedKeys?: ReadonlySet<string>;
+    filterKind?: LinkKindFilter;
+  } = {},
+): LinkCandidate[] {
+  const { excludeTaskID, linkedKeys, filterKind = 'all' } = options;
+  const out: LinkCandidate[] = [];
+  for (const item of recent) {
+    if (filterKind !== 'all' && item.kind !== filterKind) continue;
+    if (item.kind === 'task' && excludeTaskID && item.id === excludeTaskID) continue;
+    if (linkedKeys?.has(linkKey(item.kind, item.id))) continue;
+    out.push({
+      kind: item.kind,
+      targetID: item.id,
+      title: item.title,
+      subtitle: item.subtitle,
+      taskRef: item.taskRef,
+    });
+  }
+  return out;
+}
+
+export interface TaskLinksSectionProps {
+  userID: string;
+  taskID?: string;
+  links: readonly TaskLink[];
+  timezone?: string;
+  disabled?: boolean;
+  onAddLink: (candidate: LinkCandidate) => void;
+  onRemoveLink: (link: TaskLink) => void;
+  onOpenLink?: (link: TaskLink) => Promise<void> | void;
+}
+
+export function TaskLinksSection({
+  userID,
+  taskID,
+  links,
+  timezone,
+  disabled = false,
+  onAddLink,
+  onRemoveLink,
+  onOpenLink,
+}: TaskLinksSectionProps) {
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [resolvingKey, setResolvingKey] = useState<string | null>(null);
+  const addButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  const linkedKeys = useMemo(
+    () => new Set(links.map((l) => linkKey(l.kind, l.target_id))),
+    [links],
+  );
+
+  const handleOpen = async (link: TaskLink) => {
+    if (!onOpenLink || link.status === 'deleted') return;
+    const key = linkKey(link.kind, link.target_id);
+    if (resolvingKey) return;
+    setResolvingKey(key);
+    try {
+      await onOpenLink(link);
+    } finally {
+      setResolvingKey(null);
+    }
+  };
+
+  return (
+    <div className="task-links-section" data-testid="task-links-section">
+      {links.length > 0 && (
+        <ul className="task-dialog-links" data-testid="task-dialog-links">
+          {links.map((link) => {
+            const key = linkKey(link.kind, link.target_id);
+            const isDeleted = link.status === 'deleted';
+            const isInTrash = link.status === 'in_trash';
+            const isResolving = resolvingKey === key;
+            const label =
+              isDeleted && link.kind === 'email'
+                ? formatDeletedEmailSnapshot(link, timezone)
+                : link.title || (link.kind === 'email' ? '(No subject)' : link.target_id);
+            const removeLabel = `Remove link to ${link.title || link.target_id}`;
+
+            return (
+              <li
+                key={key}
+                data-kind={link.kind}
+                data-status={link.status}
+                data-testid={`task-link-${link.kind}-${link.target_id}`}
+              >
+                {isDeleted ? (
+                  <span className="task-link-deleted">
+                    <TaskLinkIcon kind={link.kind} size={link.kind === 'contact' ? 13 : 14} />
+                    {link.kind === 'email' ? (
+                      <>
+                        <span className="task-link-state" data-status="deleted">
+                          Deleted
+                        </span>
+                        <span className="task-link-sep" aria-hidden="true">
+                          ·
+                        </span>
+                        <span className="task-link-title" title={label}>
+                          {label}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        {link.kind === 'task' && link.task_ref && (
+                          <span className="task-link-ref">{link.task_ref}</span>
+                        )}
+                        <span className="task-link-title" title={label}>
+                          {label}
+                        </span>
+                        <span className="task-link-state" data-status="deleted">
+                          Deleted
+                        </span>
+                      </>
+                    )}
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    className="task-link-open"
+                    disabled={!onOpenLink || isResolving}
+                    data-testid={`task-link-open-${link.kind}-${link.target_id}`}
+                    onClick={() => void handleOpen(link)}
+                  >
+                    <TaskLinkIcon kind={link.kind} size={14} />
+                    {link.kind === 'task' && link.task_ref && (
+                      <span className="task-link-ref">{link.task_ref}</span>
+                    )}
+                    <span className="task-link-title" title={label}>
+                      {label}
+                    </span>
+                    {isInTrash && (
+                      <span className="task-link-state" data-status="in_trash">
+                        In Trash
+                      </span>
+                    )}
+                  </button>
+                )}
+                {!disabled && (
+                  <button
+                    type="button"
+                    className="task-link-remove"
+                    aria-label={removeLabel}
+                    data-testid={`task-link-remove-${link.kind}-${link.target_id}`}
+                    onClick={() => onRemoveLink(link)}
+                  >
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      {!disabled && !pickerOpen && (
+        <button
+          ref={addButtonRef}
+          type="button"
+          className="task-dialog-add-link"
+          data-testid="task-add-link-button"
+          onClick={() => setPickerOpen(true)}
+        >
+          <Link2 size={14} aria-hidden="true" />
+          <span>Add link</span>
+        </button>
+      )}
+
+      {!disabled && pickerOpen && (
+        <TaskLinkPicker
+          userID={userID}
+          taskID={taskID}
+          timezone={timezone}
+          linkedKeys={linkedKeys}
+          onPick={(candidate) => {
+            onAddLink(candidate);
+            setPickerOpen(false);
+            requestAnimationFrame(() => addButtonRef.current?.focus());
+          }}
+          onClose={() => {
+            setPickerOpen(false);
+            requestAnimationFrame(() => addButtonRef.current?.focus());
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+interface TaskLinkPickerProps {
+  userID: string;
+  taskID?: string;
+  timezone?: string;
+  linkedKeys: ReadonlySet<string>;
+  onPick: (candidate: LinkCandidate) => void;
+  onClose: () => void;
+}
+
+function TaskLinkPicker({
+  userID,
+  taskID,
+  timezone,
+  linkedKeys,
+  onPick,
+  onClose,
+}: TaskLinkPickerProps) {
+  const listboxID = useId();
+  const driveHeadingID = useId();
+  const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [activeKind, setActiveKind] = useState<LinkKindFilter>('all');
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [driveOpen, setDriveOpen] = useState(false);
+
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const driveDialogRef = useRef<HTMLDialogElement | null>(null);
+
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setDebouncedQuery('');
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedQuery(trimmed), 150);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+
+  useEffect(() => {
+    const dialog = driveDialogRef.current;
+    if (!dialog) return;
+    if (driveOpen && !dialog.open) {
+      dialog.showModal();
+    } else if (!driveOpen && dialog.open) {
+      dialog.close();
+    }
+  }, [driveOpen]);
+
+  const recentItems = useRecentItems(userID);
+  const searchKinds = useMemo<readonly TaskLinkKind[]>(
+    () => (activeKind === 'all' ? ALL_LINK_KINDS : [activeKind]),
+    [activeKind],
+  );
+  const searchLimit = activeKind === 'all' ? 8 : 15;
+
+  const searchQuery = useQuery({
+    queryKey: ['tasks', userID, 'link-search', debouncedQuery, searchKinds.join(','), searchLimit, timezone ?? ''],
+    enabled: debouncedQuery.length > 0,
+    staleTime: 10_000,
+    queryFn: ({ signal }) =>
+      searchWorkspaceLinks(
+        {
+          q: debouncedQuery,
+          kinds: searchKinds,
+          limit: searchLimit,
+          timezone,
+        },
+        signal,
+      ),
+  });
+
+  const isEmptyQuery = query.trim().length === 0;
+
+  const recentCandidates = useMemo(
+    () =>
+      isEmptyQuery
+        ? mapRecentItemsToLinkCandidates(recentItems, {
+            excludeTaskID: taskID,
+            linkedKeys,
+            filterKind: activeKind,
+          })
+        : [],
+    [activeKind, isEmptyQuery, linkedKeys, recentItems, taskID],
+  );
+
+  const searchGroups = useMemo(
+    () =>
+      !isEmptyQuery && searchQuery.data
+        ? mapSearchResultsToLinkCandidates(searchQuery.data, {
+            excludeTaskID: taskID,
+            linkedKeys,
+            filterKind: activeKind,
+          })
+        : [],
+    [activeKind, isEmptyQuery, linkedKeys, searchQuery.data, taskID],
+  );
+
+  const flatOptions = useMemo<LinkCandidate[]>(
+    () => (isEmptyQuery ? recentCandidates : searchGroups.flatMap((g) => g.items)),
+    [isEmptyQuery, recentCandidates, searchGroups],
+  );
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [debouncedQuery, activeKind, flatOptions.length]);
+
+  const clampedIndex = flatOptions.length > 0 ? Math.min(activeIndex, flatOptions.length - 1) : -1;
+  const activeOption = clampedIndex >= 0 ? flatOptions[clampedIndex] : undefined;
+
+  const handleDrivePick = (item: DriveItem) => {
+    setDriveOpen(false);
+    if (linkedKeys.has(linkKey('file', item.id))) {
+      onClose();
+      return;
+    }
+    onPick({
+      kind: 'file',
+      targetID: item.id,
+      title: item.name,
+      subtitle: item.path || undefined,
+    });
+  };
+
+  return (
+    <div className="task-link-picker" data-testid="task-link-picker">
+      <div className="task-link-picker-input-row">
+        <div className="task-link-picker-input-wrap">
+          <Search size={14} aria-hidden="true" />
+          <input
+            ref={inputRef}
+            type="text"
+            autoFocus
+            className="task-link-picker-input"
+            placeholder="Search emails, events, notes, files, contacts, tasks…"
+            aria-label="Search items to link"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded
+            aria-controls={listboxID}
+            aria-activedescendant={
+              activeOption ? `${listboxID}-${activeOption.kind}-${activeOption.targetID}` : undefined
+            }
+            data-testid="task-link-picker-input"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'ArrowDown') {
+                if (flatOptions.length > 0) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setActiveIndex((idx) => (idx + 1) % flatOptions.length);
+                }
+                return;
+              }
+              if (event.key === 'ArrowUp') {
+                if (flatOptions.length > 0) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setActiveIndex((idx) => (idx - 1 + flatOptions.length) % flatOptions.length);
+                }
+                return;
+              }
+              if (event.key === 'Enter') {
+                if (activeOption) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onPick(activeOption);
+                }
+                return;
+              }
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                onClose();
+              }
+            }}
+          />
+        </div>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="Close link picker"
+          data-testid="task-link-picker-close"
+          onClick={onClose}
+        >
+          <X size={14} aria-hidden="true" />
+        </button>
+      </div>
+
+      <div
+        className="task-link-kind-filters"
+        role="group"
+        aria-label="Filter by kind"
+        data-testid="task-link-kind-filters"
+      >
+        {LINK_KIND_FILTERS.map((opt) => (
+          <button
+            key={opt.value}
+            type="button"
+            className="task-link-kind-pill"
+            aria-pressed={activeKind === opt.value}
+            data-testid={`task-link-kind-${opt.value}`}
+            onClick={() => {
+              setActiveKind(opt.value);
+              inputRef.current?.focus();
+            }}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+
+      <div
+        id={listboxID}
+        role="listbox"
+        aria-label="Link matches"
+        className="task-link-picker-results"
+        data-testid="task-link-picker-results"
+      >
+        {isEmptyQuery ? (
+          recentCandidates.length > 0 ? (
+            <div data-testid="task-link-recent-list">
+              <div className="task-link-picker-group-title">Recently opened</div>
+              <ul className="task-link-picker-list">
+                {recentCandidates.map((item, idx) => {
+                  const selected = idx === clampedIndex;
+                  const optionID = `${listboxID}-${item.kind}-${item.targetID}`;
+                  return (
+                    <li
+                      key={linkKey(item.kind, item.targetID)}
+                      id={optionID}
+                      role="option"
+                      aria-selected={selected}
+                      className="task-link-picker-option"
+                      data-active={selected || undefined}
+                      data-kind={item.kind}
+                      data-testid={`task-link-option-${item.kind}-${item.targetID}`}
+                      onMouseDown={(event) => {
+                        event.preventDefault();
+                        onPick(item);
+                      }}
+                      onMouseEnter={() => setActiveIndex(idx)}
+                    >
+                      <TaskLinkIcon kind={item.kind} size={14} />
+                      <span className="task-link-picker-option-main">
+                        <span className="task-link-picker-option-title">
+                          {item.taskRef ? `${item.taskRef} ${item.title}` : item.title}
+                        </span>
+                        {item.subtitle && (
+                          <span className="task-link-picker-option-sub">{item.subtitle}</span>
+                        )}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ) : (
+            <p className="task-link-picker-empty" data-testid="task-link-picker-empty">
+              {activeKind === 'all'
+                ? 'Type to search across your Workspace.'
+                : `No recent ${KIND_GROUP_LABELS[activeKind].toLowerCase()} items. Type to search.`}
+            </p>
+          )
+        ) : searchQuery.isPending || query.trim() !== debouncedQuery ? (
+          <p className="task-link-picker-empty" role="status">
+            Searching…
+          </p>
+        ) : searchQuery.isError ? (
+          <p className="task-link-picker-empty" role="alert">
+            Could not search items.
+          </p>
+        ) : searchGroups.length === 0 ? (
+          <p className="task-link-picker-empty" data-testid="task-link-picker-empty">
+            No matching items.
+          </p>
+        ) : (
+          (() => {
+            let flatIdx = 0;
+            return searchGroups.map((group) => (
+              <div key={group.kind} data-testid={`task-link-group-${group.kind}`}>
+                <div className="task-link-picker-group-title">{group.label}</div>
+                <ul className="task-link-picker-list">
+                  {group.items.map((item) => {
+                    const idx = flatIdx++;
+                    const selected = idx === clampedIndex;
+                    const optionID = `${listboxID}-${item.kind}-${item.targetID}`;
+                    return (
+                      <li
+                        key={linkKey(item.kind, item.targetID)}
+                        id={optionID}
+                        role="option"
+                        aria-selected={selected}
+                        className="task-link-picker-option"
+                        data-active={selected || undefined}
+                        data-kind={item.kind}
+                        data-testid={`task-link-option-${item.kind}-${item.targetID}`}
+                        onMouseDown={(event) => {
+                          event.preventDefault();
+                          onPick(item);
+                        }}
+                        onMouseEnter={() => setActiveIndex(idx)}
+                      >
+                        <TaskLinkIcon kind={item.kind} size={14} />
+                        <span className="task-link-picker-option-main">
+                          <span className="task-link-picker-option-title">
+                            {item.taskRef ? `${item.taskRef} ${item.title}` : item.title}
+                          </span>
+                          {item.subtitle && (
+                            <span className="task-link-picker-option-sub">{item.subtitle}</span>
+                          )}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            ));
+          })()
+        )}
+      </div>
+
+      <div className="task-link-picker-footer">
+        <button
+          type="button"
+          className="task-link-browse-drive"
+          data-testid="task-link-browse-drive"
+          onClick={() => setDriveOpen(true)}
+        >
+          <FolderOpen size={14} aria-hidden="true" />
+          <span>Browse Drive…</span>
+        </button>
+      </div>
+
+      <dialog
+        ref={driveDialogRef}
+        className="task-link-drive-dialog"
+        data-testid="task-link-drive-dialog"
+        aria-labelledby={driveHeadingID}
+        onKeyDown={(event) => event.stopPropagation()}
+        onCancel={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          setDriveOpen(false);
+        }}
+        onClose={() => {
+          if (driveOpen) setDriveOpen(false);
+        }}
+      >
+        {driveOpen && (
+          <>
+            <div className="task-link-drive-dialog-head">
+              <h2 id={driveHeadingID}>Browse Drive</h2>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Close Browse Drive"
+                onClick={() => setDriveOpen(false)}
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="task-link-drive-dialog-body">
+              <DriveItemPicker
+                userID={userID}
+                selection="file"
+                confirmLabel="Link file"
+                rememberAs="tasks-link-drive"
+                itemHint={(item) => (linkedKeys.has(linkKey('file', item.id)) ? 'Linked' : undefined)}
+                close={() => setDriveOpen(false)}
+                submit={handleDrivePick}
+              />
+            </div>
+          </>
+        )}
+      </dialog>
+    </div>
+  );
+}

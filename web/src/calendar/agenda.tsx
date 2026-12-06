@@ -11,6 +11,7 @@ import { accountKinds } from '../settings/sync-accounts';
 import { useSyncConnections } from '../settings/sync-dav';
 import { registerCreateHandlers, useCreateRegistry, type CreateActionSeed } from '../shell/create-actions';
 import { PillarLayout, PillarViewSwitcher } from '../shell/pillar-frame';
+import { recordRecentItem } from '../shell/recent-items';
 import type { Pillar } from '../shell/pillars';
 import { ShellShortcutActions } from '../shell/shortcut-actions';
 import { savePreferences } from '../settings/save-preferences';
@@ -340,6 +341,16 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const linkMissing = !!search.event && fetchedEvent.error instanceof APIError && fetchedEvent.error.status === 404;
   const linkedForm = useMemo(() => linkedEvent ? { selection: linkedEvent, anchor: null } : undefined, [linkedEvent]);
   const eventForm = search.event ? linkedForm : localEvent;
+  const openEventItem = eventForm && eventForm.selection !== 'new' ? eventForm.selection : undefined;
+  useEffect(() => {
+    if (!openEventItem) return;
+    recordRecentItem(userID, {
+      kind: 'event',
+      id: openEventItem.id,
+      title: openEventItem.summary || 'Untitled event',
+      subtitle: openEventItem.start?.slice(0, 10) || undefined,
+    });
+  }, [openEventItem?.id, openEventItem?.start, openEventItem?.summary, userID]);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const returnFocus = useRef<HTMLElement | null>(null);
