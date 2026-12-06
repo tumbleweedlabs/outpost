@@ -1944,3 +1944,317 @@ test('opens the subscribe sheet pre-filled from a webcal: link without auto-subm
   await expect(page.getByTestId('sync-empty')).toBeVisible();
   expect(feedPosts).toEqual([]);
 });
+
+test('supports right-click actions on Calendar events across views with read-only, recurring, and Join meeting rules', async ({ page, context, origin, dataDir }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const work = await post<{ id: string }>(context, origin, '/calendars', { name: 'Work' });
+  const readonly = await post<{ id: string }>(context, origin, '/calendars', { name: 'Holidays' });
+
+  const seed = async (calendarID: string, uid: string, summary: string, start: string, end: string, extra: string[] = []) => {
+    const icalendar = [
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'BEGIN:VEVENT',
+      `UID:${uid}`, 'DTSTAMP:20260101T000000Z',
+      `DTSTART:${start}`, `DTEND:${end}`,
+      `SUMMARY:${summary}`,
+      ...extra,
+      'END:VEVENT', 'END:VCALENDAR', '',
+    ].join('\r\n');
+    await post(context, origin, '/calendar/events', { calendar_id: calendarID, icalendar });
+  };
+
+  await seed(work.id, 'rc-meeting@example.test', 'Design review', '20270316T100000', '20270316T110000', [
+    'CONFERENCE;VALUE=URI;FEATURE=VIDEO:https://video.selfhosted.test/design',
+  ]);
+  await seed(work.id, 'rc-plain@example.test', 'Docs cleanup', '20270316T120000', '20270316T130000', [
+    'URL:https://example.test/docs',
+  ]);
+  await seed(work.id, 'rc-series@example.test', 'Daily sync', '20270316T150000', '20270316T153000', [
+    'RRULE:FREQ=DAILY;COUNT=3',
+    'DESCRIPTION:Join at https://us02web.zoom.us/j/555444333',
+  ]);
+  await seed(readonly.id, 'rc-ro@example.test', 'Company holiday', '20270316T090000', '20270316T094500', [
+    'DESCRIPTION:Stream at https://meet.google.com/abc-defg-hij',
+  ]);
+
+  // Mark Holidays as a read-only subscribed calendar.
+  const connection = 'syn_01ab7736-a7a2-7000-8000-000000000099';
+  const database = new DatabaseSync(join(dataDir, 'outpost.db'));
+  try {
+    database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+    database.prepare(`
+      INSERT INTO sync_connections (id, workspace_id, kind, state)
+      SELECT ?, workspace_id, 'ical_feed', 'ready' FROM calendars WHERE id = ?
+    `).run(connection, readonly.id);
+    database.prepare(`
+      INSERT INTO calendar_subscriptions (connection_id, origin, source_cipher)
+      VALUES (?, 'https://calendar.example.test', '')
+    `).run(connection);
+    database.prepare('UPDATE calendars SET sync_connection_id = ?, read_only = TRUE, dav_exposed = FALSE WHERE id = ?')
+      .run(connection, readonly.id);
+    database.exec('COMMIT');
+  } finally {
+    database.close();
+  }
+
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.clock.setFixedTime(new Date('2027-03-16T08:00:00'));
+  await page.goto('/calendar?view=day&date=2027-03-16');
+
+  const timed = page.getByRole('region', { name: 'Timed events' });
+  const meetingCard = timed.getByRole('button', { name: 'Design review' });
+  await expect(meetingCard).toBeVisible();
+
+  // 1) Writable event with meeting link: Open, Edit, Duplicate, Join meeting, Delete.
+  await meetingCard.click({ button: 'right' });
+  const menu = page.getByRole('menu', { name: 'Actions for Design review' });
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Open', exact: true })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Edit', exact: true })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Duplicate', exact: true })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Delete', exact: true })).toBeVisible();
+  const joinItem = menu.getByRole('menuitem', { name: 'Join meeting', exact: true });
+  await expect(joinItem).toBeVisible();
+  await expect(joinItem).toHaveAttribute('href', 'https://video.selfhosted.test/design');
+  await expect(joinItem).toHaveAttribute('target', '_blank');
+  await expect(joinItem).toHaveAttribute('rel', 'noopener noreferrer');
+  await expect(joinItem).toHaveAccessibleDescription('video.selfhosted.test');
+
+  // Open opens the event details popover.
+  await menu.getByRole('menuitem', { name: 'Open', exact: true }).click();
+  const popover = page.getByTestId('calendar-event-popover');
+  await expect(popover).toBeVisible();
+  await expect(popover.getByRole('heading', { name: 'Design review' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(popover).toBeHidden();
+
+  // Plain event without a meeting link omits Join meeting; Edit saves inline changes.
+  const plainCard = timed.getByRole('button', { name: 'Docs cleanup' });
+  await plainCard.click({ button: 'right' });
+  const plainMenu = page.getByRole('menu', { name: 'Actions for Docs cleanup' });
+  await expect(plainMenu).toBeVisible();
+  await expect(plainMenu.getByRole('menuitem', { name: 'Join meeting', exact: true })).toHaveCount(0);
+  await plainMenu.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  await expect(popover).toBeVisible();
+  await popover.getByLabel('Event title').fill('Docs polish');
+  await popover.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(popover).toBeHidden();
+  const polishedCard = timed.getByRole('button', { name: 'Docs polish' });
+  await expect(polishedCard).toBeVisible();
+
+  // Duplicate via right-click creates a second copy.
+  await polishedCard.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Duplicate', exact: true }).click();
+  const dupDialog = page.getByRole('dialog', { name: 'Duplicate event' });
+  await expect(dupDialog).toBeVisible();
+  await dupDialog.getByRole('button', { name: 'Duplicate event', exact: true }).click();
+  await expect(dupDialog).toBeHidden();
+  await expect(timed.getByRole('button', { name: 'Docs polish' })).toHaveCount(2);
+
+  // Delete plain event immediately removes it with an Undo toast.
+  await timed.getByRole('button', { name: 'Docs polish' }).first().click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+  await expect(timed.getByRole('button', { name: 'Docs polish' })).toHaveCount(1);
+  const undoToast = page.getByTestId('toast').filter({ hasText: /Deleted/i });
+  await expect(undoToast).toBeVisible();
+  await undoToast.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(timed.getByRole('button', { name: 'Docs polish' })).toHaveCount(2);
+
+  // 2) Read-only calendar event hides Edit and Delete, keeps Open, Copy to Calendar, and Join meeting.
+  const roCard = timed.getByRole('button', { name: 'Company holiday' });
+  await roCard.click({ button: 'right' });
+  const roMenu = page.getByRole('menu', { name: 'Actions for Company holiday' });
+  await expect(roMenu).toBeVisible();
+  await expect(roMenu.getByRole('menuitem', { name: 'Open', exact: true })).toBeVisible();
+  await expect(roMenu.getByRole('menuitem', { name: 'Edit', exact: true })).toHaveCount(0);
+  await expect(roMenu.getByRole('menuitem', { name: 'Delete', exact: true })).toHaveCount(0);
+  const roJoin = roMenu.getByRole('menuitem', { name: 'Join meeting', exact: true });
+  await expect(roJoin).toBeVisible();
+  await expect(roJoin).toHaveAttribute('href', 'https://meet.google.com/abc-defg-hij');
+  await roMenu.getByRole('menuitem', { name: 'Copy to Calendar', exact: true }).click();
+  const copyDialog = page.getByRole('dialog', { name: 'Copy to Calendar' });
+  await expect(copyDialog).toBeVisible();
+  await copyDialog.getByRole('button', { name: 'Copy to Calendar', exact: true }).click();
+  await expect(copyDialog).toBeHidden();
+  await expect(timed.getByRole('button', { name: 'Company holiday' })).toHaveCount(2);
+
+  // 3) Recurring event right-click follows recurring rules (Duplicate series, Join meeting, Delete scope prompt).
+  await page.getByRole('button', { name: 'Week', exact: true }).click();
+  await expect(page).toHaveURL(/view=week/);
+  const syncCards = timed.getByRole('button', { name: 'Daily sync' });
+  await expect(syncCards).toHaveCount(3);
+  await syncCards.first().click({ button: 'right' });
+  const seriesMenu = page.getByRole('menu', { name: 'Actions for Daily sync' });
+  await expect(seriesMenu).toBeVisible();
+  await expect(seriesMenu.getByRole('menuitem', { name: 'Duplicate series', exact: true })).toBeVisible();
+  await expect(seriesMenu.getByRole('menuitem', { name: 'Join meeting', exact: true })).toHaveAttribute(
+    'href',
+    'https://us02web.zoom.us/j/555444333',
+  );
+  await seriesMenu.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+  const deleteScope = page.getByRole('dialog', { name: 'Delete recurring event?' });
+  await expect(deleteScope).toBeVisible();
+  await expect(deleteScope.getByRole('radio', { name: 'This occurrence' })).toBeChecked();
+  await deleteScope.getByRole('button', { name: 'Delete event', exact: true }).click();
+  await expect(deleteScope).toBeHidden();
+  await expect(syncCards).toHaveCount(2);
+
+  // 4) Month view and Agenda view event right-click menus work identically.
+  await page.getByRole('button', { name: 'Month', exact: true }).click();
+  await expect(page).toHaveURL(/view=month/);
+  const monthEvent = page.getByRole('group', { name: 'Tuesday, March 16, 2027' }).getByRole('button', { name: 'Design review' });
+  await monthEvent.click({ button: 'right' });
+  const monthMenu = page.getByRole('menu', { name: 'Actions for Design review' });
+  await expect(monthMenu.getByRole('menuitem', { name: 'Open', exact: true })).toBeVisible();
+  await expect(monthMenu.getByRole('menuitem', { name: 'Join meeting', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(monthMenu).toBeHidden();
+
+  await page.getByRole('button', { name: 'Agenda', exact: true }).click();
+  await expect(page).toHaveURL(/view=agenda/);
+  const agendaEvent = page.getByRole('button', { name: 'Design review' });
+  await agendaEvent.click({ button: 'right' });
+  const agendaMenu = page.getByRole('menu', { name: 'Actions for Design review' });
+  await expect(agendaMenu.getByRole('menuitem', { name: 'Open', exact: true })).toBeVisible();
+  await expect(agendaMenu.getByRole('menuitem', { name: 'Edit', exact: true })).toBeVisible();
+  await expect(agendaMenu.getByRole('menuitem', { name: 'Join meeting', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(agendaMenu).toBeHidden();
+});
+
+test('supports right-click on empty time slots, Month days, sidebar calendars, and Shift+right-click escape hatch', async ({ page, context, origin, dataDir }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const work = await post<{ id: string }>(context, origin, '/calendars', { name: 'Work' });
+  await post(context, origin, '/calendar/events', {
+    calendar_id: work.id,
+    summary: 'Morning briefing',
+    start: '2027-03-16T09:00:00',
+    end: '2027-03-16T10:00:00',
+  });
+
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.clock.setFixedTime(new Date('2027-03-16T08:00:00'));
+  await page.goto('/calendar?view=day&date=2027-03-16');
+
+  const timed = page.getByRole('region', { name: 'Timed events' });
+  const column = timed.getByRole('group', { name: 'Tuesday, March 16, 2027' });
+  await expect(column).toBeVisible();
+
+  // 1) Right-click on an empty time slot at 14:00 offers New event without triggering drag-to-create.
+  const box = await column.boundingBox();
+  expect(box).not.toBeNull();
+  const twoPmY = Math.round(box!.height * (14 / 24) + 4);
+  await column.click({ button: 'right', position: { x: Math.round(box!.width / 2), y: twoPmY } });
+  const slotMenu = page.getByRole('menu', { name: /Actions for Mar 16, 2027/ });
+  await expect(slotMenu).toBeVisible();
+  await expect(page.getByTestId('calendar-quick-create')).toHaveCount(0);
+  await slotMenu.getByRole('menuitem', { name: 'New event', exact: true }).click();
+
+  const quickCreate = page.getByTestId('calendar-quick-create');
+  await expect(quickCreate).toBeVisible();
+  await expect(quickCreate.getByLabel('Start', { exact: true })).toHaveValue('2:00 PM');
+  await expect(quickCreate.getByLabel('End', { exact: true })).toHaveValue('3:00 PM');
+
+  // Right-click inside an editable text input lets the browser's own context menu through.
+  const titleInput = quickCreate.getByLabel('Event title');
+  await expect(titleInput).toBeFocused();
+  expect(
+    await titleInput.evaluate((el) =>
+      el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })),
+    ),
+  ).toBe(true);
+  await expect(page.getByRole('menu')).toHaveCount(0);
+
+  await titleInput.fill('Afternoon workshop');
+  await quickCreate.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(quickCreate).toBeHidden();
+  await expect(timed.getByRole('button', { name: 'Afternoon workshop' })).toBeVisible();
+
+  // 2) Shift+right-click on an event, empty time slot, and sidebar calendar lets the native menu through.
+  const briefing = timed.getByRole('button', { name: 'Morning briefing' });
+  await briefing.click({ button: 'right', modifiers: ['Shift'] });
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  expect(
+    await briefing.evaluate((el) =>
+      el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, shiftKey: true })),
+    ),
+  ).toBe(true);
+
+  const fourPmY = Math.round(box!.height * (16 / 24) + 4);
+  await column.click({ button: 'right', modifiers: ['Shift'], position: { x: Math.round(box!.width / 2), y: fourPmY } });
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await expect(page.getByTestId('calendar-quick-create')).toHaveCount(0);
+  expect(
+    await column.evaluate((el) =>
+      el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, shiftKey: true })),
+    ),
+  ).toBe(true);
+
+  // 3) Right-click on an empty day in Month view offers New event pre-filled with that date.
+  await page.getByRole('button', { name: 'Month', exact: true }).click();
+  await expect(page).toHaveURL(/view=month/);
+  const march18 = page.getByRole('group', { name: 'Thursday, March 18, 2027' });
+  await march18.click({ button: 'right' });
+  const dayMenu = page.getByRole('menu', { name: /Actions for Mar 18, 2027/ });
+  await expect(dayMenu).toBeVisible();
+  await dayMenu.getByRole('menuitem', { name: 'New event', exact: true }).click();
+  await expect(quickCreate).toBeVisible();
+  await expect(quickCreate.getByLabel('Date')).toHaveValue('2027-03-18');
+  await page.keyboard.press('Escape');
+  await expect(quickCreate).toBeHidden();
+
+  // 4) Right-click on a sidebar Calendar shows the same actions as its ⋯ menu, and Shift+right-click passes through.
+  const sidebar = page.getByTestId('pillar-sidebar');
+  const workRow = sidebar.locator('.calendar-collection-row', { hasText: 'Work' });
+  await expect(workRow).toBeVisible();
+
+  await workRow.click({ button: 'right', modifiers: ['Shift'] });
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  expect(
+    await workRow.evaluate((el) =>
+      el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, shiftKey: true })),
+    ),
+  ).toBe(true);
+
+  await workRow.click({ button: 'right' });
+  const calMenu = page.getByRole('menu', { name: 'Options for Work' });
+  await expect(calMenu).toBeVisible();
+  await expect(calMenu.getByRole('menuitem', { name: 'Edit calendar', exact: true })).toBeVisible();
+  const exportLink = calMenu.getByRole('menuitem', { name: 'Export events', exact: true });
+  await expect(exportLink).toHaveAttribute('href', `/api/v1/calendars/${work.id}/export`);
+  await expect(calMenu.getByRole('group', { name: 'Color' })).toBeVisible();
+  await calMenu.getByRole('menuitemradio', { name: 'Teal' }).click();
+  await expect(calMenu).toBeHidden();
+
+  await workRow.click({ button: 'right' });
+  await expect(page.getByRole('menuitemradio', { name: 'Teal' })).toBeChecked();
+  await page.getByRole('menuitem', { name: 'Edit calendar', exact: true }).click();
+  const calForm = page.getByTestId('calendar-form');
+  await expect(calForm).toBeVisible();
+  await calForm.getByLabel('Calendar name').fill('Team');
+  await calForm.getByRole('button', { name: 'Save calendar', exact: true }).click();
+  await expect(calForm).toBeHidden();
+  await expect(sidebar.locator('.calendar-collection-row', { hasText: 'Team' })).toBeVisible();
+
+  // 5) With no writable calendars left, right-clicking an empty time slot does not offer New event.
+  const database = new DatabaseSync(join(dataDir, 'outpost.db'));
+  try {
+    database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+    database.prepare('UPDATE calendars SET read_only = TRUE').run();
+    database.exec('COMMIT');
+  } finally {
+    database.close();
+  }
+  await page.goto('/calendar?view=day&date=2027-03-16');
+  const roTimed = page.getByRole('region', { name: 'Timed events' });
+  const roColumn = roTimed.getByRole('group', { name: 'Tuesday, March 16, 2027' });
+  await expect(roColumn).toBeVisible();
+  const roBox = await roColumn.boundingBox();
+  expect(roBox).not.toBeNull();
+  // Empty 16:00 slot offers no New event menu when no writable calendar exists.
+  await roColumn.click({ button: 'right', position: { x: Math.round(roBox!.width / 2), y: Math.round(roBox!.height * (16 / 24) + 4) } });
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  // Existing event with no writable calendar offers only Open (no Edit, Copy/Duplicate, or Delete).
+  await roTimed.getByRole('button', { name: 'Afternoon workshop' }).click({ button: 'right' });
+  const roOnlyMenu = page.getByRole('menu', { name: 'Actions for Afternoon workshop' });
+  await expect(roOnlyMenu.getByRole('menuitem')).toHaveText(['Open']);
+});

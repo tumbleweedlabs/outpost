@@ -141,13 +141,14 @@ export function QuickEventForm({ draft, calendars, format, pending, error, label
  * Enter saves, Escape cancels, and clicking away keeps a titled draft as an
  * event and drops an untitled one.
  */
-export function QuickCreate({ draft, calendars, format, pending, error, showDay = false, onChange, onSave, onCancel, onMore }: {
+export function QuickCreate({ draft, calendars, format, pending, error, showDay = false, anchor, onChange, onSave, onCancel, onMore }: {
   draft: CreateDraft;
   calendars: CalendarResource[];
   format: TimeFormat;
   pending: boolean;
   error: string;
   showDay?: boolean;
+  anchor?: HTMLElement | null;
   onChange: (draft: CreateDraft) => void;
   onSave: () => void;
   onCancel: () => void;
@@ -205,7 +206,9 @@ export function QuickCreate({ draft, calendars, format, pending, error, showDay 
   );
   return (
     <Popover label="New event" open
-      anchor={() => document.querySelector('.calendar-draft') ?? new DOMRect(window.innerWidth / 2 - 176, 96, 352, 0)}
+      anchor={() => document.querySelector('.calendar-draft')
+        ?? (anchor?.isConnected ? anchor : null)
+        ?? new DOMRect(window.innerWidth / 2 - 176, 96, 352, 0)}
       side="right" align="start"
       initialFocus={title} finalFocus={() => !saved.current} onOpenChange={closed} className="calendar-quick-create" testID="calendar-quick-create">
       {form}
