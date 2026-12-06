@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/tumbleweedlabs/outpost/internal/auth"
+	"github.com/tumbleweedlabs/outpost/internal/settings"
 )
 
 func TestThemePreferencesRoundTrip(t *testing.T) {
@@ -12,11 +12,11 @@ func TestThemePreferencesRoundTrip(t *testing.T) {
 	f := newIsolationFixture(t)
 	const path = "/api/v1/me/preferences"
 
-	getPrefs := func(cookie *http.Cookie) auth.Preferences {
+	getPrefs := func(cookie *http.Cookie) settings.Preferences {
 		t.Helper()
 		resp, body := doJSONReq(t, f.ti, http.MethodGet, path, nil, cookie, nil)
 		assertAccountStatus(t, resp, body, http.StatusOK, "")
-		return decodeIsolation[auth.Preferences](t, body)
+		return decodeIsolation[settings.Preferences](t, body)
 	}
 
 	themes := []string{
@@ -39,7 +39,7 @@ func TestThemePreferencesRoundTrip(t *testing.T) {
 			"mode":  mode,
 		}, f.aliceCookie, headers)
 		assertAccountStatus(t, resp, body, http.StatusOK, "")
-		patched := decodeIsolation[auth.Preferences](t, body)
+		patched := decodeIsolation[settings.Preferences](t, body)
 		if patched.Theme != theme || patched.Mode != mode {
 			t.Fatalf("PATCH theme=%q mode=%q returned (%q, %q)", theme, mode, patched.Theme, patched.Mode)
 		}

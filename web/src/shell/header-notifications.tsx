@@ -10,6 +10,7 @@ import { Link } from '@tanstack/react-router';
 import { Bell, CalendarClock, ChevronRight, HardDrive, RefreshCwOff, ShieldAlert, X } from 'lucide-react';
 import { useState, type ComponentPropsWithRef } from 'react';
 import { Popover } from '../components/ui/popover';
+import { shellNavigationProps } from './chrome';
 import type { HeaderSlotProps } from './header-slots';
 import {
   useWorkspaceNotifications,
@@ -199,6 +200,7 @@ export function HeaderNotifications({ user }: HeaderSlotProps) {
       onOpenChange={setOpen}
       className="notifications-popover"
       testID="notifications-popover"
+      popupProps={shellNavigationProps}
       trigger={<BellTrigger count={count} tone={tone} popoverOpen={open} />}
     >
       {(close) => (

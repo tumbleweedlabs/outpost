@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react';
-import type { HighlightedText } from '../drive/search';
+import type { HighlightedText } from '../components/ui/highlighted-text';
 import { isCreateQuery, type CreateActionDefinition } from './create-actions';
 import {
   parseQueryOperators,
@@ -183,53 +183,4 @@ export function resolveSeeAllPillar(
   if (parsed.commandsOnly || parsed.createMode || parsed.q === '') return undefined;
   const candidate = parsed.effectiveScope ?? activePillar;
   return candidate && searchablePillars.includes(candidate) ? candidate : undefined;
-}
-
-/**
- * Reads the active full-results search text from the current Pillar's URL
- * search parameters (empty string when not in a text search).
- */
-export function extractPillarSearchQuery(
-  pillar: SearchPillar | undefined,
-  searchParams: Record<string, unknown>,
-  splitMailText?: (raw: string) => string,
-): string {
-  if (!pillar) return '';
-  if (pillar === 'drive' && (searchParams.file || searchParams.preview)) return '';
-  const raw = typeof searchParams.q === 'string' ? searchParams.q : '';
-  if (!raw) return '';
-  if (pillar === 'mail') return splitMailText ? splitMailText(raw) : raw;
-  return raw;
-}
-
-/**
- * True when the active Pillar is currently showing its full paginated search
- * results view (including filter-only Drive or Notes searches).
- */
-export function isPillarResultsOpen(
-  pillar: SearchPillar | undefined,
-  searchParams: Record<string, unknown>,
-  splitMailText?: (raw: string) => string,
-): boolean {
-  if (!pillar) return false;
-  if (pillar === 'drive') {
-    if (searchParams.file || searchParams.preview) return false;
-    return Boolean(
-      (typeof searchParams.q === 'string' && searchParams.q.trim())
-      || searchParams.type
-      || searchParams.scope
-      || searchParams.hidden,
-    );
-  }
-  if (pillar === 'notes') {
-    return Boolean(
-      (typeof searchParams.q === 'string' && searchParams.q.trim())
-      || searchParams.tag
-      || searchParams.folder,
-    );
-  }
-  if (pillar === 'mail') {
-    return typeof searchParams.q === 'string' && searchParams.q.trim() !== '';
-  }
-  return extractPillarSearchQuery(pillar, searchParams, splitMailText).trim() !== '';
 }

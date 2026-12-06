@@ -11,9 +11,9 @@ import (
 
 	gomail "github.com/emersion/go-message/mail"
 
-	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
+	"github.com/tumbleweedlabs/outpost/internal/settings"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
 )
 
@@ -458,11 +458,11 @@ func TestMailInvitationsDefaultCalendarHTTP(t *testing.T) {
 		assertAccountStatus(t, resp, body, http.StatusCreated, "")
 		return decodeIsolation[httpapi.CalendarResource](t, body)
 	}
-	getPrefs := func() auth.Preferences {
+	getPrefs := func() settings.Preferences {
 		t.Helper()
 		resp, body := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/me/preferences", nil, f.aliceCookie, nil)
 		assertAccountStatus(t, resp, body, http.StatusOK, "")
-		return decodeIsolation[auth.Preferences](t, body)
+		return decodeIsolation[settings.Preferences](t, body)
 	}
 	patchPrefs := func(payload map[string]any) {
 		t.Helper()

@@ -1,7 +1,7 @@
 import { Menu as BaseMenu } from '@base-ui/react/menu';
 import type { ComponentProps, ReactNode } from 'react';
 
-export function Menu({ trigger, children, side = 'right', align = 'end', sideOffset = 8, anchor, onOpenChange, label, finalFocus }: {
+export function Menu({ trigger, children, side = 'right', align = 'end', sideOffset = 8, anchor, onOpenChange, label, finalFocus, popupProps }: {
   trigger: ReactNode; children: ReactNode; side?: 'right' | 'bottom' | 'top'; align?: 'start' | 'center' | 'end';
   /** The gap in pixels between the popup and what it is placed against. */
   sideOffset?: number;
@@ -13,13 +13,15 @@ export function Menu({ trigger, children, side = 'right', align = 'end', sideOff
   label?: string;
   /** Where focus goes as the menu closes, when not back to its trigger (Base UI's `finalFocus`). */
   finalFocus?: ComponentProps<typeof BaseMenu.Popup>['finalFocus'];
+  /** Additional semantic data attributes spread onto the menu popup element. */
+  popupProps?: Readonly<Record<`data-${string}`, string | undefined>>;
 }) {
   return (
     <BaseMenu.Root onOpenChange={onOpenChange ? (open) => onOpenChange(open) : undefined}>
       {trigger}
       <BaseMenu.Portal>
         <BaseMenu.Positioner side={side} sideOffset={sideOffset} align={align} anchor={anchor} className="menu-positioner">
-          <BaseMenu.Popup className="menu-popup" aria-label={label} finalFocus={finalFocus}>{children}</BaseMenu.Popup>
+          <BaseMenu.Popup className="menu-popup" aria-label={label} finalFocus={finalFocus} {...popupProps}>{children}</BaseMenu.Popup>
         </BaseMenu.Positioner>
       </BaseMenu.Portal>
     </BaseMenu.Root>

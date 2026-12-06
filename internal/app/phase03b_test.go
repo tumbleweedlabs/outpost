@@ -15,7 +15,9 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
+	"github.com/tumbleweedlabs/outpost/internal/settings"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
 func TestPreferencesPreconditionsAndDeltaSync(t *testing.T) {
@@ -59,7 +61,7 @@ func TestPreferencesPreconditionsAndDeltaSync(t *testing.T) {
 	delete(headers, "If-Match")
 	res, body = doJSONReq(t, ti, http.MethodPatch, path, map[string]string{"mode": "dark", "theme": "nordic", "surface": "flat"}, cookie, headers)
 	assertAccountStatus(t, res, body, http.StatusOK, "")
-	var preferences auth.Preferences
+	var preferences settings.Preferences
 	if err := json.Unmarshal(body, &preferences); err != nil || preferences.Mode != "dark" || preferences.Theme != "nordic" || preferences.Surface != "flat" || preferences.Shortcuts["go.drive"] != "G D" {
 		t.Fatalf("PATCH did not preserve shortcuts, body %s", body)
 	}
@@ -395,11 +397,11 @@ func TestAdminSuspensionDeletionAndLastAdmin(t *testing.T) {
 func TestAdminSettingsLocksAndBackupNotice(t *testing.T) {
 	ti := testutil.NewTestInstance(t, testutil.WithEnv(map[string]string{"OUTPOST_INSTANCE_NAME": "Configured Name"}))
 	_, admin := setupAdminHTTP(t, ti, "admin@example.test", "admin", "long admin password")
-	const settings = "/api/v1/admin/settings"
-	res, body := doJSONReq(t, ti, http.MethodGet, settings, nil, admin, nil)
+	const settingsPath = "/api/v1/admin/settings"
+	res, body := doJSONReq(t, ti, http.MethodGet, settingsPath, nil, admin, nil)
 	assertAccountStatus(t, res, body, http.StatusOK, "")
 	var list struct {
-		Settings []auth.GeneralSetting `json:"settings"`
+		Settings []settings.GeneralSetting `json:"settings"`
 	}
 	if err := json.Unmarshal(body, &list); err != nil {
 		t.Fatal(err)
@@ -414,9 +416,9 @@ func TestAdminSettingsLocksAndBackupNotice(t *testing.T) {
 		t.Fatalf("missing env lock metadata, body %s", body)
 	}
 	headers := sameOriginHeaders(ti)
-	res, body = doJSONReq(t, ti, http.MethodPatch, settings, map[string]string{"instance_name": "Ignored", "registration_mode": "open"}, admin, headers)
+	res, body = doJSONReq(t, ti, http.MethodPatch, settingsPath, map[string]string{"instance_name": "Ignored", "registration_mode": "open"}, admin, headers)
 	assertAccountStatus(t, res, body, http.StatusConflict, "managed_by_config")
-	res, body = doJSONReq(t, ti, http.MethodPatch, settings, map[string]int{"session_idle_days": 60, "session_max_days": 30}, admin, headers)
+	res, body = doJSONReq(t, ti, http.MethodPatch, settingsPath, map[string]int{"session_idle_days": 60, "session_max_days": 30}, admin, headers)
 	assertAccountStatus(t, res, body, http.StatusUnprocessableEntity, "")
 	const notice = "/api/v1/admin/master-key/backup-notice"
 	res, body = doJSONReq(t, ti, http.MethodGet, notice, nil, admin, nil)
@@ -435,12 +437,7 @@ func TestAdminSettingsLocksAndBackupNotice(t *testing.T) {
 
 func assertAccountStatus(t *testing.T, resp *http.Response, body []byte, status int, code string) {
 	t.Helper()
-	var problem struct {
-		Code string `json:"code"`
-	}
-	if resp.StatusCode != status || (code != "" && (json.Unmarshal(body, &problem) != nil || problem.Code != code)) {
-		t.Fatalf("%s %s: got status %d, want %d (%s), body %s", resp.Request.Method, resp.Request.URL.Path, resp.StatusCode, status, code, body)
-	}
+	apiclient.AssertStatus(t, resp, body, status, code)
 }
 
 func linkToken(t *testing.T, body []byte, canonical string) string {
@@ -460,19 +457,12 @@ func linkToken(t *testing.T, body []byte, canonical string) string {
 
 func loginAccount(t *testing.T, ti *testutil.TestInstance, username, password string) *http.Cookie {
 	t.Helper()
-	resp, body := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/login", map[string]string{"identifier": username, "password": password}, nil, nil)
-	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	cookie := findCookie(resp, auth.SessionCookieName)
-	if cookie == nil {
-		t.Fatal("login did not issue a session")
-	}
-	return cookie
+	return apiclient.Login(t, ti, username, password)
 }
 
 func stepUpAccount(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie, password string) {
 	t.Helper()
-	resp, body := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/step-up", map[string]string{"password": password}, cookie, sameOriginHeaders(ti))
-	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	apiclient.StepUp(t, ti, cookie, password)
 }
 
 func checkAccountPages(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie, endpoint string, want int) {

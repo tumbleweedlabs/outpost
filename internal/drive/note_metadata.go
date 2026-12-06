@@ -400,13 +400,12 @@ func (s *Service) refreshS3NoteMetadata(ctx context.Context, workspaceID string,
 
 // Keep the last recognizable links if the current bytes cannot be parsed
 // safely. The move will report those occurrences as skipped.
-func (s *Service) refreshS3NoteMetadataForMove(ctx context.Context, workspaceID string, remote *s3Mutation) error {
-	reader := storageMutation{s3: remote}
+func (s *Service) refreshS3NoteMetadataForMove(ctx context.Context, workspaceID string, remote *s3StorageBackend) error {
 	return s.refreshNoteMetadata(ctx, workspaceID, &remote.target, func(row sqlcgen.DriveItem) (noteProjection, error) {
 		if row.SizeBytes > maxIndexedNoteBytes {
 			return noteProjection{}, ErrNoteTooLarge
 		}
-		doc, err := reader.readIndexedNote(ctx, row, nil)
+		doc, err := readNoteFromBackend(ctx, remote, row, nil)
 		if err != nil {
 			return noteProjection{}, err
 		}

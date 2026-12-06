@@ -1,9 +1,9 @@
 import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 import { apiClient } from '../api/client';
+import { useCapabilities } from '../api/queries';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
-import { useDriveCapabilities } from '../drive/uploads';
 import { deviceName } from '../settings/devices';
 
 export type PushSubscriptionItem = components['schemas']['Subscription'];
@@ -152,7 +152,7 @@ export function isWebPushSupported(): boolean {
  * resolves.
  */
 export function useWebPushState(userID: string, pillar: WebPushPillar): { active: boolean; ready: boolean } {
-  const { data: capabilities, isPending: capabilitiesPending } = useDriveCapabilities(userID);
+  const { data: capabilities, isPending: capabilitiesPending } = useCapabilities(userID);
   const enabled = serverPushTriggers[pillar] && capabilities?.features.web_push === true;
   const { data, isPending: subsPending } = useQuery({
     ...pushSubscriptionsQuery(userID),
@@ -187,7 +187,7 @@ async function sha256Hex(value: string): Promise<string> {
  */
 export function useSyncWebPushSubscription(userID: string) {
   const queryClient = useQueryClient();
-  const { data: capabilities } = useDriveCapabilities(userID);
+  const { data: capabilities } = useCapabilities(userID);
   const webPushEnabled = capabilities?.features.web_push === true;
   const { data } = useQuery({
     ...pushSubscriptionsQuery(userID),

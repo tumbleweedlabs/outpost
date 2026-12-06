@@ -718,24 +718,9 @@
     border: 1px solid var(--border-hairline);
     color: var(--text-secondary);
   }
-  .drive-search-mark {
-    background: var(--accent-soft);
-    color: var(--text-primary);
-    text-decoration: underline;
-    text-decoration-color: var(--accent-text);
-    text-underline-offset: 0.15em;
-    border-radius: 0.2em;
-    padding-inline: 0.1em;
-  }
-  @media (forced-colors: active) {
-    .drive-search-mark {
-      background: Mark;
-      color: MarkText;
-    }
-  }
   /* A match the name's middle cut runs through stays one piece. */
-  .drive-search-mark[data-cut="end"] { padding-inline-end: 0; border-start-end-radius: 0; border-end-end-radius: 0; }
-  .drive-search-mark[data-cut="start"] { padding-inline-start: 0; border-start-start-radius: 0; border-end-start-radius: 0; }
+  .drive-name .search-highlight-mark[data-cut="end"] { padding-inline-end: 0; border-start-end-radius: 0; border-end-end-radius: 0; }
+  .drive-name .search-highlight-mark[data-cut="start"] { padding-inline-start: 0; border-start-start-radius: 0; border-end-start-radius: 0; }
 
   /* Inline name editing: rename in the row, or a draft row for a new folder. */
   .drive-item-edit { @apply flex min-w-0 items-start gap-2; }

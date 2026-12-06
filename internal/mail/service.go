@@ -21,6 +21,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/mail/bimi"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
+	"github.com/tumbleweedlabs/outpost/internal/provideroauth"
 	"github.com/tumbleweedlabs/outpost/internal/shares"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
@@ -38,6 +39,7 @@ type Options struct {
 	SSE             *sse.Hub
 	Drive           *drive.Service
 	Shares          *shares.Service
+	ProviderOAuth   *provideroauth.Service
 	ProviderNetwork outbound.Network
 	// RemoteImageTimeout bounds one image proxy fetch. Zero means
 	// imageproxy.DefaultTimeout.
@@ -77,6 +79,7 @@ type Service struct {
 	sse             *sse.Hub
 	drive           *drive.Service
 	shares          *shares.Service
+	providerOAuth   *provideroauth.Service
 	providerNetwork outbound.Network
 	// remoteImageTimeout bounds one image proxy fetch.
 	remoteImageTimeout time.Duration
@@ -128,6 +131,21 @@ func NewService(opts Options) (*Service, error) {
 		// machine unless a test injects a fixture resolver with SetBIMIResolver.
 		bimiDNS = hermeticNoTXTDNS{}
 	}
+	providerOAuthSvc := opts.ProviderOAuth
+	if providerOAuthSvc == nil && opts.Store != nil && opts.Crypto != nil {
+		var err error
+		providerOAuthSvc, err = provideroauth.NewService(provideroauth.Options{
+			Store:           opts.Store,
+			Crypto:          opts.Crypto,
+			Clock:           clk,
+			Config:          opts.Config,
+			Logger:          logger,
+			ProviderNetwork: opts.ProviderNetwork,
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
 	s := &Service{
 		config:             opts.Config,
 		store:              opts.Store,
@@ -139,6 +157,7 @@ func NewService(opts Options) (*Service, error) {
 		sse:                opts.SSE,
 		drive:              opts.Drive,
 		shares:             opts.Shares,
+		providerOAuth:      providerOAuthSvc,
 		providerNetwork:    opts.ProviderNetwork,
 		remoteImageTimeout: opts.RemoteImageTimeout,
 		imageSlots:         make(chan struct{}, remoteImageSlots),
@@ -151,6 +170,9 @@ func NewService(opts Options) (*Service, error) {
 			},
 			Clock: clk,
 		}),
+	}
+	if s.providerOAuth != nil {
+		s.providerOAuth.RegisterCompleter(provideroauth.PurposeMail, s.oauthCompleter())
 	}
 	s.idle = newIdleCoordinator(s)
 	return s, nil

@@ -1,4 +1,3 @@
-// Package contacts owns the canonical vCard and its editable projection.
 package contacts
 
 import (

@@ -2,7 +2,7 @@ import { ExternalLink, Maximize2, Minimize2, Minus, Trash2, X } from 'lucide-rea
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { apiClient } from '../../api/client';
-import { preferencesQuery } from '../../api/queries';
+import { preferencesQuery, useCapabilities } from '../../api/queries';
 import { requireData } from '../../api/result';
 import type { Item } from '../../drive/listing';
 import type { ShareLink } from '../../drive/shares';
@@ -132,10 +132,7 @@ export function ComposeSheet({
       cancels.clear();
     };
   }, []);
-  const capabilities = useQuery({
-    queryKey: ['capabilities', userID],
-    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/me/capabilities', { signal })),
-  }).data;
+  const capabilities = useCapabilities(userID).data;
   const queryClient = useQueryClient();
   const prefsQuery = useQuery(preferencesQuery(userID));
   const prefs = prefsQuery.data;

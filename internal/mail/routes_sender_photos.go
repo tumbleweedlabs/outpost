@@ -9,6 +9,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
 
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/mail/bimi"
 )
 
@@ -88,12 +89,12 @@ func serveBIMILogo(w http.ResponseWriter, r *http.Request, deps RouteDeps) {
 	h.Set("Referrer-Policy", "no-referrer")
 	svc, principal, err := requireMailService(ctx, deps)
 	if err != nil {
-		writeRawProblem(w, err)
+		writeRawProblem(w, r, err)
 		return
 	}
 	logo, err := svc.GetMessageBIMILogo(ctx, principal.WorkspaceID, chi.URLParam(r, "id"))
 	if err != nil {
-		writeRawProblem(w, mapBIMILogoError(ctx, deps, err))
+		writeRawProblem(w, r, mapBIMILogoError(ctx, deps, err))
 		return
 	}
 	h.Set("Content-Type", logo.ContentType)
@@ -137,7 +138,7 @@ func documentBIMILogoRoute(api huma.API) {
 		"Referrer-Policy":              header("no-referrer."),
 		"X-Content-Type-Options":       header("nosniff."),
 	}
-	problem := map[string]*huma.MediaType{problemContentType: {Schema: &huma.Schema{Ref: "#/components/schemas/Problem"}}}
+	problem := map[string]*huma.MediaType{httpx.ProblemContentType: {Schema: &huma.Schema{Ref: "#/components/schemas/Problem"}}}
 
 	op := mailOperation(
 		"getMailMessageBIMILogo",

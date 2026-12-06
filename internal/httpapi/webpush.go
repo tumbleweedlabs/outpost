@@ -224,9 +224,9 @@ func loadPushNotificationDetail(ctx context.Context, deps Dependencies, store *d
 			return PushNotificationDetail{}, internalWebPushError(ctx, deps, err)
 		}
 		grouping := true
-		if deps.Auth != nil {
-			if authSvc := deps.Auth(); authSvc != nil {
-				if prefs, perr := authSvc.Preferences(ctx, p.WorkspaceID); perr == nil {
+		if deps.Settings != nil {
+			if settingsSvc := deps.Settings(); settingsSvc != nil {
+				if prefs, perr := settingsSvc.Preferences(ctx, p.WorkspaceID); perr == nil {
 					grouping = prefs.MailConversationGrouping
 				}
 			}
@@ -271,9 +271,9 @@ func loadPushNotificationDetail(ctx context.Context, deps Dependencies, store *d
 			return PushNotificationDetail{}, internalWebPushError(ctx, deps, err)
 		}
 		tz := ""
-		if deps.Auth != nil {
-			if authSvc := deps.Auth(); authSvc != nil {
-				if prefs, perr := authSvc.Preferences(ctx, p.WorkspaceID); perr == nil && prefs.CalendarTimezone != "" {
+		if deps.Settings != nil {
+			if settingsSvc := deps.Settings(); settingsSvc != nil {
+				if prefs, perr := settingsSvc.Preferences(ctx, p.WorkspaceID); perr == nil && prefs.CalendarTimezone != "" {
 					tz = prefs.CalendarTimezone
 				}
 			}

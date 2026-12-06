@@ -11,6 +11,7 @@ import { KeyChips } from '../components/ui/key-chips';
 import { Menu, MenuItem, MenuLinkItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
 import { useDriveUploads } from '../drive/uploads';
 import { shortcutBinding } from '../shortcuts/registry';
+import { shellNavigationProps } from './chrome';
 import type { HeaderSlotProps } from './header-slots';
 import { ShellShortcutActions } from './shortcut-actions';
 import { UserAvatar } from './user-avatar';
@@ -40,7 +41,7 @@ export function UserMenu({ user, path, shortcuts, signingOut, signOut }: HeaderS
   }, []);
 
   return (
-    <Menu side="bottom" align="end" sideOffset={6} onOpenChange={setMenuOpen} finalFocus={finalFocus} trigger={
+    <Menu side="bottom" align="end" sideOffset={6} popupProps={shellNavigationProps} onOpenChange={setMenuOpen} finalFocus={finalFocus} trigger={
       <Tip side="bottom" label="User menu" disabled={menuOpen}>
         <MenuTrigger ref={trigger} className="user-menu-trigger" aria-label="User menu"
           data-testid="profile-menu" data-active={inSettings || inAdmin || undefined}>

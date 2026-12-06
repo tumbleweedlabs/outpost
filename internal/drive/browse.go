@@ -102,7 +102,8 @@ func (s *Service) GetBrowsable(ctx context.Context, workspaceID, itemID string, 
 	if !isS3 {
 		return item, nil
 	}
-	fresh, _, verr := s.validateS3File(ctx, workspaceID, target, row)
+	entry, verr := s.newS3ReadBackend(target).Stat(ctx, row.RelPath, storageStatOptions{Kind: "file"})
+	fresh := s.reconcileS3ReadStat(ctx, workspaceID, row, entry, verr)
 	if verr != nil {
 		return Item{}, verr
 	}

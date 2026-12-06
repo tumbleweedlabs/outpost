@@ -19,18 +19,25 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/adminstream"
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
+	"github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/config"
+	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
+	"github.com/tumbleweedlabs/outpost/internal/dav"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
+	"github.com/tumbleweedlabs/outpost/internal/provideroauth"
+	"github.com/tumbleweedlabs/outpost/internal/settings"
 	"github.com/tumbleweedlabs/outpost/internal/shares"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+	"github.com/tumbleweedlabs/outpost/internal/syncconn"
 	"github.com/tumbleweedlabs/outpost/internal/system"
 	"github.com/tumbleweedlabs/outpost/internal/version"
 	"github.com/tumbleweedlabs/outpost/internal/webpush"
@@ -47,7 +54,13 @@ type Dependencies struct {
 	IsInitialized   func(ctx context.Context) bool
 	Authenticator   func() authctx.Authenticator
 	Auth            func() *auth.Service
+	Settings        func() *settings.Service
+	ProviderOAuth   func() *provideroauth.Service
 	Drive           func() *drive.Service
+	Calendar        func() *calendar.Service
+	Contacts        func() *contacts.Service
+	DAV             func() *dav.Handler
+	SyncConn        func() *syncconn.Service
 	Mail            func() *mail.Service
 	Shares          func() *shares.Service
 	Store           func() *db.Store
@@ -185,7 +198,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 		return nil
 	}))
 	root.Use(recoverMiddleware(deps.Logger))
-	root.Use(davMiddleware(deps))
+	root.Use(dav.Middleware(deps.DAV))
 
 	// Unauthenticated health probes with minimal JSON and zero internal details.
 	root.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -534,10 +547,7 @@ func DumpOpenAPIJSON() ([]byte, error) {
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
+	httpx.WriteJSON(w, status, payload)
 }
 
 func requireAdminMiddleware(authFn func() authctx.Authenticator, cfgFn func() *config.Config) func(http.Handler) http.Handler {

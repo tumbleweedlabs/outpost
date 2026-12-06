@@ -9,7 +9,8 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/calendar"
+	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
 )
@@ -70,28 +71,31 @@ func registerWorkspaceSearch(api huma.API, deps Dependencies) {
 		}
 
 		var svc *drive.Service
-		var store *db.Store
+		var contactsSvc *contacts.Service
+		var calSvc *calendar.Service
 		if pillar != "contacts" && pillar != "calendar" {
 			svc, _, err = driveRequest(ctx, deps)
 			if err != nil && pillar != "" {
 				return nil, err
 			}
 		}
-		if pillar == "" || pillar == "contacts" || pillar == "calendar" {
-			if pillar == "calendar" {
-				store, _, err = calendarStore(ctx, deps)
-			} else {
-				_, store, err = contactsStore(ctx, deps)
+		if pillar == "" || pillar == "calendar" {
+			calSvc, _, err = calendarService(ctx, deps)
+			if err != nil && pillar == "calendar" {
+				return nil, err
 			}
-			if err != nil && (pillar != "" || svc == nil) {
+		}
+		if pillar == "" || pillar == "contacts" {
+			contactsSvc, _, err = contactsService(ctx, deps)
+			if err != nil && (pillar == "contacts" || (svc == nil && calSvc == nil)) {
 				return nil, err
 			}
 		}
 		var wg sync.WaitGroup
 		var driveResults drive.SearchResults
 		var noteResults drive.NoteSearchResults
-		var contactsResults contactSearchResults
-		var calendarResults calendarSearchResults
+		var contactsResults contacts.SearchResults
+		var calendarResults calendar.SearchResults
 		var mailResults mail.MailSearchResults
 		var driveErr, noteErr, contactsErr, calendarErr, mailErr error
 		if mailSvc != nil {
@@ -114,16 +118,16 @@ func registerWorkspaceSearch(api huma.API, deps Dependencies) {
 				noteResults, noteErr = svc.SearchNotes(ctx, principal.WorkspaceID, drive.NoteSearchOptions{Query: query, Limit: input.Limit})
 			})
 		}
-		if store != nil && (pillar == "" || pillar == "contacts") {
+		if contactsSvc != nil && (pillar == "" || pillar == "contacts") {
 			wg.Go(func() {
-				contactsResults, contactsErr = searchContacts(ctx, store, principal.WorkspaceID, contactSearchInput{
-					Query: query, ContactPageInput: ContactPageInput{Limit: input.Limit},
+				contactsResults, contactsErr = contactsSvc.Search(ctx, principal.WorkspaceID, contacts.SearchParams{
+					Query: query, Limit: input.Limit,
 				})
 			})
 		}
-		if store != nil && (pillar == "" || pillar == "calendar") {
+		if calSvc != nil && (pillar == "" || pillar == "calendar") {
 			wg.Go(func() {
-				calendarResults, calendarErr = searchCalendar(ctx, store, principal.WorkspaceID, deps.Clock.Now(), calendarSearchInput{
+				calendarResults, calendarErr = calSvc.Search(ctx, principal.WorkspaceID, calendar.SearchParams{
 					Query: query, Limit: input.Limit,
 				})
 			})
@@ -136,12 +140,12 @@ func registerWorkspaceSearch(api huma.API, deps Dependencies) {
 		if calendarErr != nil {
 			return nil, calendarError(ctx, deps, calendarErr)
 		}
-		out.Body.Calendar = append(out.Body.Calendar, calendarResults.Items...)
+		out.Body.Calendar = append(out.Body.Calendar, calendarSearchResultsFromDomain(calendarResults).Items...)
 		if contactsErr != nil {
-			return nil, contactsErr
+			return nil, contactsError(ctx, deps, contactsErr)
 		}
-		out.Body.Contacts = append(out.Body.Contacts, contactsResults.Items...)
-		optionalDrive := pillar == "" && store != nil
+		out.Body.Contacts = append(out.Body.Contacts, contactSearchResultsFromDomain(contactsResults).Items...)
+		optionalDrive := pillar == "" && (contactsSvc != nil || calSvc != nil)
 		if driveErr != nil && !(optionalDrive && searchTemporarilyUnavailable(driveErr)) {
 			return nil, mapDriveError(ctx, deps, driveErr)
 		}

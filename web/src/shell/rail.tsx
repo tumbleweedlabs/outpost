@@ -11,6 +11,7 @@ import { Pin, PinOff } from 'lucide-react';
 import { Tip } from '../components/ui/icon-button';
 import { MailRailBadge, useMailRailAriaLabel } from '../mail/shell-slots';
 import { shortcutBinding, type ShortcutDefinition } from '../shortcuts/registry';
+import { shellNavigationProps } from './chrome';
 import { usePillarDraftFlags, type DraftPillar } from './drafts';
 import { pillars } from './pillars';
 import { useShellState } from './state';
@@ -25,7 +26,7 @@ export function Rail({ userID, shortcuts }: { userID: string; shortcuts: readonl
   const draftFlags = usePillarDraftFlags(userID);
 
   return (
-    <div className="rail" data-expanded={pinned} data-testid="navigation-rail">
+    <div className="rail" data-expanded={pinned} data-testid="navigation-rail" {...shellNavigationProps}>
       <nav className="rail-pillars" aria-label="Workspace navigation">
         {pillars.map(({ path: to, title, icon: Icon, action }) => {
           const slug = to.slice(1);

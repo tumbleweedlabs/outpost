@@ -3,6 +3,7 @@ import { Outlet, useNavigate, useParams, useRouter } from '@tanstack/react-route
 import { BookOpen, ChevronDown, ChevronLeft, FolderInput, LayoutTemplate, Pin, SquarePen, Trash2, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { apiClient } from '../api/client';
+import { newIdempotencyKey } from '../api/idempotency';
 import { preferencesQuery } from '../api/queries';
 import { APIError, checkResponse, requireData } from '../api/result';
 import { SelectionCount, useSelectionController } from '../components/selection';
@@ -24,7 +25,7 @@ import { useFixedKeys } from '../shortcuts/fixed-keys';
 import { configuredShortcuts } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import {
-  createNoteRequest, getNoteRequest, newIdempotencyKey, toMarkdownFilename, useNoteFolderStatus, useNotesList,
+  createNoteRequest, getNoteRequest, toMarkdownFilename, useNoteFolderStatus, useNotesList,
   type ListedNote, type NoteDocument, type NoteFolder,
 } from './api';
 import type { NoteMenuActions } from './note-actions';

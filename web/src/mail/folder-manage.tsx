@@ -1,9 +1,9 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { Folder, FolderPlus } from 'lucide-react';
+import { newIdempotencyKey } from '../api/idempotency';
 import type { MailFolder } from './api';
 import { folderIcon, folderLabel } from './folder-tree';
 import {
-  newFolderRetryKey,
   useCreateMailFolder,
   useDeleteMailFolder,
   useEmptyMailFolder,
@@ -92,7 +92,7 @@ function NameFolderDialog({
   const errorID = useId();
   const create = useCreateMailFolder(userID);
   const rename = useRenameMailFolder(userID);
-  const retryKey = useRef(newFolderRetryKey());
+  const retryKey = useRef(newIdempotencyKey());
   const [name, setName] = useState(state.kind === 'rename' ? state.folder.display_name : '');
   const mutation = state.kind === 'create' ? create : rename;
   const title =
@@ -133,7 +133,7 @@ function NameFolderDialog({
               // The name being saved stays as sent until the server answers.
               if (mutation.isPending) return;
               setName(e.target.value);
-              if (state.kind === 'create') retryKey.current = newFolderRetryKey();
+              if (state.kind === 'create') retryKey.current = newIdempotencyKey();
               mutation.reset();
             }}
           />
@@ -532,7 +532,7 @@ function NewFolderAndMove({
 }) {
   const errorID = useId();
   const create = useCreateMailFolder(userID);
-  const retryKey = useRef(newFolderRetryKey());
+  const retryKey = useRef(newIdempotencyKey());
   const [name, setName] = useState(initialName);
 
   function submit(event: FormEvent) {
@@ -559,7 +559,7 @@ function NewFolderAndMove({
           onChange={(e) => {
             if (create.isPending) return;
             setName(e.target.value);
-            retryKey.current = newFolderRetryKey();
+            retryKey.current = newIdempotencyKey();
             create.reset();
           }}
         />
