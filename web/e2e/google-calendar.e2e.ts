@@ -294,3 +294,74 @@ test('explains when Google webhooks are unavailable and shows their status on th
   await expect(card.getByText('Instant updates are not working, so Outpost checks on its regular schedule. ' +
     'Google Calendar did not accept the webhook address: Unauthorized WebHook callback channel.')).toBeVisible();
 });
+
+test('shows a warning icon on a Google Calendar account heading only when sync needs attention', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', {
+    email: 'google-sidebar@example.test',
+    password: 'outpost Google sidebar password',
+  });
+  let state: 'ready' | 'reauthorization_required' = 'ready';
+  await page.route((url) => url.pathname === '/api/v1/calendars', async (route) => {
+    const response = await route.fetch();
+    const body = await response.json() as { items: Record<string, unknown>[] };
+    body.items.push({
+      id: 'cal_google_jane',
+      slug: 'google-jane',
+      name: 'Jane Google',
+      color: '#16a34a',
+      hidden: false,
+      order: 1,
+      read_only: false,
+      dav_exposed: false,
+      sync_connection_id: 'syc_google',
+      etag: '"cal-google-1"',
+    });
+    await route.fulfill({ response, json: body });
+  });
+  await page.route((url) => url.pathname === '/api/v1/sync/connections', (route) => route.fulfill({
+    json: {
+      items: [{
+        id: 'syc_google',
+        calendar_id: '',
+        kind: 'google',
+        provider: 'google',
+        auth_kind: 'oauth',
+        name: 'Google · jane@example.test',
+        account_label: 'jane@example.test',
+        origin: 'https://www.googleapis.com',
+        state,
+        refreshable: true,
+        read_only: false,
+        collections: [{
+          id: 'syl_jane',
+          calendar_id: 'cal_google_jane',
+          pillar: 'calendar',
+          name: 'Jane Google',
+          followed: true,
+          available: true,
+          remote_writable: true,
+          read_only: false,
+          writable: true,
+          dav_exposed: false,
+        }],
+      }],
+    },
+  }));
+
+  await page.goto('/calendar?view=week&date=2027-03-14');
+  const sidebar = page.getByTestId('pillar-sidebar');
+  await expect(sidebar.getByRole('heading', { name: 'Google · jane@example.test' })).toBeVisible();
+  await expect(sidebar.getByRole('checkbox', { name: 'Show Jane Google' })).toBeChecked();
+  await expect(sidebar.getByText(/Two-way sync|Up to date|Following/)).toHaveCount(0);
+  await expect(sidebar.getByRole('button', { name: /Sync now/ })).toHaveCount(0);
+  await expect(sidebar.getByRole('link', { name: /Sync needs attention/ })).toHaveCount(0);
+
+  state = 'reauthorization_required';
+  await page.reload();
+  const warning = sidebar.getByRole('link', { name: 'Sync needs attention for Google · jane@example.test' });
+  await expect(warning).toBeVisible();
+  await warning.hover();
+  await expect(page.locator('.ui-tooltip').filter({ hasText: 'Reauthorize to resume sync' })).toBeVisible();
+  await warning.click();
+  await expect(page).toHaveURL(/\/settings\/calendar-contacts\/syc_google$/);
+});
