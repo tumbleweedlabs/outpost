@@ -177,6 +177,49 @@ func (s *Service) UpdateCalendar(ctx context.Context, p *authctx.Principal, cale
 	return updated, err
 }
 
+// DAVCalendarProperties holds the mutable display and ordering fields updated
+// by a CalDAV PROPPATCH request on a Calendar collection.
+type DAVCalendarProperties struct {
+	Name             string
+	Color            string
+	DavColorAlpha    string
+	DavSymbolicColor string
+	DavOrder         int64
+}
+
+// UpdateDAVCalendarPropertiesTx updates a Calendar's DAV display and ordering
+// properties inside the caller's write transaction, records local sync
+// preferences for synced Calendars, and appends the Workspace change.
+func (s *Service) UpdateDAVCalendarPropertiesTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, cal sqlcgen.Calendar, props DAVCalendarProperties) error {
+	if err := origin.Validate(); err != nil {
+		return err
+	}
+	if err := q.UpdateDAVCalendarProperties(ctx, sqlcgen.UpdateDAVCalendarPropertiesParams{
+		Name:             props.Name,
+		Color:            props.Color,
+		DavColorAlpha:    props.DavColorAlpha,
+		DavSymbolicColor: props.DavSymbolicColor,
+		DavOrder:         props.DavOrder,
+		WorkspaceID:      cal.WorkspaceID,
+		ID:               cal.ID,
+	}); err != nil {
+		return err
+	}
+	if cal.SyncConnectionID.Valid && (props.Name != cal.Name || props.Color != cal.Color) {
+		// As in the browser, a native client's name or color for a synced
+		// Calendar outlasts later provider changes.
+		if err := q.SetDAVCollectionPreferences(ctx, sqlcgen.SetDAVCollectionPreferencesParams{
+			WorkspaceID:     cal.WorkspaceID,
+			CalendarID:      sql.NullString{String: cal.ID, Valid: true},
+			NamePreference:  props.Name != cal.Name,
+			ColorPreference: props.Color != cal.Color,
+		}); err != nil {
+			return err
+		}
+	}
+	return s.RecordChangeTx(ctx, q, cal.WorkspaceID, "calendar", cal.ID, "", CollectionETag(cal.ID, cal.Version+1), wsync.OpUpsert)
+}
+
 // CountUpcomingOrganizedEventsTx counts upcoming local Calendar events in
 // workspaceID whose organizer address is in lostAddressKeys and that have at
 // least one guest.

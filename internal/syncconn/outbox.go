@@ -1,0 +1,321 @@
+package syncconn
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+
+	"github.com/tumbleweedlabs/outpost/internal/calendar"
+	"github.com/tumbleweedlabs/outpost/internal/contacts"
+	"github.com/tumbleweedlabs/outpost/internal/dav"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+)
+
+// OnEventUpsertTx implements calendar.ProviderOutbox. It records, inside the
+// caller's write transaction, that a local Calendar event change must be
+// uploaded to its upstream provider.
+func (s *Service) OnEventUpsertTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error {
+	return s.noteDAVPut(ctx, q, event)
+}
+
+// OnEventDeleteTx implements calendar.ProviderOutbox. It records, inside the
+// caller's write transaction, that a deleted event leaving a synced Calendar
+// must be removed from its upstream provider.
+func (s *Service) OnEventDeleteTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error {
+	return s.noteDAVDelete(ctx, q, event)
+}
+
+// EventSyncStateTx implements calendar.ProviderOutbox. It reports whether the
+// event currently has a pending or failing upload.
+func (s *Service) EventSyncStateTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, eventID string) (string, string, error) {
+	return eventSyncState(ctx, q, workspaceID, eventID)
+}
+
+// OnContactUpsertTx implements contacts.ProviderOutbox. It records, inside the
+// caller's write transaction, that a local Contact change must be uploaded to
+// its upstream provider.
+func (s *Service) OnContactUpsertTx(ctx context.Context, q *sqlcgen.Queries, contact sqlcgen.Contact) error {
+	return s.noteCardPut(ctx, q, contactCard(contact))
+}
+
+// OnContactDeleteTx implements contacts.ProviderOutbox. It records, inside the
+// caller's write transaction, that a deleted Contact leaving a synced Address
+// Book must be removed from its upstream provider.
+func (s *Service) OnContactDeleteTx(ctx context.Context, q *sqlcgen.Queries, contact sqlcgen.Contact) error {
+	return s.noteCardDelete(ctx, q, contactCard(contact))
+}
+
+// OnGroupUpsertTx implements contacts.ProviderOutbox. It records, inside the
+// caller's write transaction, that a local Contact Group change must be
+// uploaded to its upstream provider.
+func (s *Service) OnGroupUpsertTx(ctx context.Context, q *sqlcgen.Queries, group sqlcgen.ContactGroup) error {
+	return s.noteCardPut(ctx, q, groupCard(group))
+}
+
+// OnGroupDeleteTx implements contacts.ProviderOutbox. It records, inside the
+// caller's write transaction, that a deleted Contact Group leaving a synced
+// Address Book must be removed from its upstream provider.
+func (s *Service) OnGroupDeleteTx(ctx context.Context, q *sqlcgen.Queries, group sqlcgen.ContactGroup) error {
+	return s.noteCardDelete(ctx, q, groupCard(group))
+}
+
+// eventSyncState reports an unsent or failing upload of the event.
+func eventSyncState(ctx context.Context, q *sqlcgen.Queries, workspace, eventID string) (state, detail string, err error) {
+	push, err := q.GetDAVPushForEvent(ctx, sqlcgen.GetDAVPushForEventParams{WorkspaceID: workspace, EventID: eventID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if push.Error != "" {
+		return "failed", push.Error, nil
+	}
+	return "pending", "", nil
+}
+
+// davTarget is the followed collection behind a synced Calendar.
+func davTarget(ctx context.Context, q *sqlcgen.Queries, workspace, calendarID string) (sqlcgen.DavCollection, bool, error) {
+	collection, err := q.GetDAVCollectionForCalendar(ctx, sqlcgen.GetDAVCollectionForCalendarParams{
+		WorkspaceID: workspace, CalendarID: sql.NullString{String: calendarID, Valid: true},
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return collection, false, nil
+	}
+	return collection, err == nil, err
+}
+
+// davObjectFor finds where an event lives on the provider and which provider
+// version Outpost last saw. A new event gets a fresh member URL.
+func davObjectFor(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, event sqlcgen.CalendarEvent) (href, etag string, err error) {
+	object, err := q.GetDAVObjectForEvent(ctx, sqlcgen.GetDAVObjectForEventParams{
+		CollectionID: collection.ID, EventID: sql.NullString{String: event.ID, Valid: true},
+	})
+	if err == nil {
+		return object.Href, object.Etag, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", "", err
+	}
+	push, err := q.GetCollectionPushForEvent(ctx, sqlcgen.GetCollectionPushForEventParams{CollectionID: collection.ID, EventID: event.ID})
+	if err == nil {
+		return push.Href, push.BaseEtag, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", "", err
+	}
+	kind, err := q.GetSyncConnectionKind(ctx, sqlcgen.GetSyncConnectionKindParams{WorkspaceID: collection.WorkspaceID, ID: collection.ConnectionID})
+	if err != nil {
+		return "", "", err
+	}
+	if kind == KindGoogle {
+		// A Google object is named by its iCalendar UID, which Google keeps
+		// as the event's iCalUID.
+		return event.Uid, "", nil
+	}
+	// A new event keeps the member name a native client chose, so a phone and
+	// the provider agree on its URL.
+	return strings.TrimSuffix(collection.Href, "/") + "/" + dav.MemberSegment(calendar.DAVEventName(event.ID, event.DavName)), "", nil
+}
+
+// noteDAVPut records, in the transaction of a local change, that the event
+// must be uploaded to its provider.
+func (s *Service) noteDAVPut(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error {
+	collection, ok, err := davTarget(ctx, q, event.WorkspaceID, event.CalendarID)
+	if !ok || err != nil {
+		return err
+	}
+	href, etag, err := davObjectFor(ctx, q, collection, event)
+	if err != nil {
+		return err
+	}
+	return s.savePush(ctx, q, collection, sqlcgen.UpsertDAVPushParams{
+		Href: href, EventID: event.ID, Op: PushPut, BaseEtag: etag, Ical: event.Ical, Summary: event.Summary,
+	})
+}
+
+// noteDAVDelete records that an event leaving a synced Calendar must be
+// removed from the provider. A new event that never reached the provider is
+// simply forgotten.
+func (s *Service) noteDAVDelete(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error {
+	collection, ok, err := davTarget(ctx, q, event.WorkspaceID, event.CalendarID)
+	if !ok || err != nil {
+		return err
+	}
+	href, etag, err := davObjectFor(ctx, q, collection, event)
+	if err != nil {
+		return err
+	}
+	if etag == "" {
+		if _, err := q.GetDAVObjectForEvent(ctx, sqlcgen.GetDAVObjectForEventParams{
+			CollectionID: collection.ID, EventID: sql.NullString{String: event.ID, Valid: true},
+		}); errors.Is(err, sql.ErrNoRows) {
+			// Never uploaded. A running upload that lands anyway is removed
+			// again when its result is recorded.
+			return q.DeleteDAVPush(ctx, sqlcgen.DeleteDAVPushParams{CollectionID: collection.ID, Href: href})
+		} else if err != nil {
+			return err
+		}
+	}
+	return s.savePush(ctx, q, collection, sqlcgen.UpsertDAVPushParams{
+		Href: href, EventID: event.ID, Op: PushDelete, BaseEtag: etag, Ical: event.Ical, Summary: event.Summary,
+	})
+}
+
+func (s *Service) savePush(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, push sqlcgen.UpsertDAVPushParams) error {
+	push.CollectionID, push.WorkspaceID, push.ConnectionID, push.Now = collection.ID, collection.WorkspaceID, collection.ConnectionID, s.Now()
+	if push.ItemKind == "" {
+		push.ItemKind = ItemEvent
+	}
+	if err := q.UpsertDAVPush(ctx, push); err != nil {
+		return err
+	}
+	if _, err := s.EnqueueSyncTx(ctx, q, collection.WorkspaceID, collection.ConnectionID); err != nil {
+		return err
+	}
+	return s.recordChangeTx(ctx, q, collection.WorkspaceID, "sync_connection", collection.ConnectionID, "", "", wsync.OpUpsert)
+}
+
+// isCard reports whether a queued change carries a Contact or Contact Group
+// card rather than an event, which an older change names with no kind.
+func isCard(kind string) bool {
+	return kind != ItemEvent && kind != ""
+}
+
+// cardTarget is the followed collection behind a synced Address Book, whose
+// card changes go to its provider.
+func cardTarget(ctx context.Context, q *sqlcgen.Queries, workspace, bookID string) (sqlcgen.DavCollection, bool, error) {
+	collection, err := q.GetDAVCollectionForAddressBook(ctx, sqlcgen.GetDAVCollectionForAddressBookParams{
+		WorkspaceID: workspace, AddressBookID: sql.NullString{String: bookID, Valid: true},
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return collection, false, nil
+	}
+	if err != nil {
+		return collection, false, err
+	}
+	return collection, true, nil
+}
+
+// davCard is one Contact or Contact Group as the queue sees it.
+type davCard struct {
+	kind, id, workspace, bookID string
+	davName                     sql.NullString
+	card, summary               string
+}
+
+func contactCard(row sqlcgen.Contact) davCard {
+	return davCard{
+		kind: ItemContact, id: row.ID, workspace: row.WorkspaceID, bookID: row.AddressBookID,
+		davName: row.DavName, card: row.Card, summary: contacts.FormattedName(row.Card),
+	}
+}
+
+func groupCard(row sqlcgen.ContactGroup) davCard {
+	return davCard{
+		kind: ItemGroup, id: row.ID, workspace: row.WorkspaceID, bookID: row.AddressBookID,
+		davName: row.DavName, card: row.Card, summary: row.Name,
+	}
+}
+
+// cardObjectFor finds where a card lives on the provider and which provider
+// version Outpost last saw. A new card gets a fresh member URL.
+func cardObjectFor(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, item davCard) (href, etag string, known bool, err error) {
+	stored, err := q.GetDAVCardForItem(ctx, sqlcgen.GetDAVCardForItemParams{
+		CollectionID: collection.ID, Kind: item.kind, ItemID: sql.NullString{String: item.id, Valid: true},
+	})
+	if err == nil {
+		return stored.Href, stored.Etag, true, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", "", false, err
+	}
+	push, err := q.GetCollectionPushForItem(ctx, sqlcgen.GetCollectionPushForItemParams{
+		CollectionID: collection.ID, ItemKind: item.kind, ItemID: item.id,
+	})
+	if err == nil {
+		return push.Href, push.BaseEtag, false, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", "", false, err
+	}
+	return strings.TrimSuffix(collection.Href, "/") + "/" + dav.MemberSegment(contacts.DAVCardName(item.id, item.davName)), "", false, nil
+}
+
+// noteCardPut records, in the transaction of a local change, that a card must
+// be uploaded to its provider.
+func (s *Service) noteCardPut(ctx context.Context, q *sqlcgen.Queries, item davCard) error {
+	collection, ok, err := cardTarget(ctx, q, item.workspace, item.bookID)
+	if !ok || err != nil {
+		return err
+	}
+	href, etag, _, err := cardObjectFor(ctx, q, collection, item)
+	if err != nil {
+		return err
+	}
+	return s.savePush(ctx, q, collection, sqlcgen.UpsertDAVPushParams{
+		Href: href, ItemKind: item.kind, EventID: item.id, Op: PushPut, BaseEtag: etag, Ical: contacts.WireCard(item.card), Summary: item.summary,
+	})
+}
+
+// noteCardDelete records that a card leaving a synced Address Book must be
+// removed from the provider. It runs before the local row goes, while the
+// stored provider member still points at it. A card that never reached the
+// provider is simply forgotten.
+func (s *Service) noteCardDelete(ctx context.Context, q *sqlcgen.Queries, item davCard) error {
+	collection, ok, err := cardTarget(ctx, q, item.workspace, item.bookID)
+	if !ok || err != nil {
+		return err
+	}
+	href, etag, known, err := cardObjectFor(ctx, q, collection, item)
+	if err != nil {
+		return err
+	}
+	if etag == "" && !known {
+		pending, err := q.GetDAVPush(ctx, sqlcgen.GetDAVPushParams{CollectionID: collection.ID, Href: href})
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && !pending.CreateSent) {
+			return q.DeleteDAVPush(ctx, sqlcgen.DeleteDAVPushParams{CollectionID: collection.ID, Href: href})
+		}
+		if err != nil {
+			return err
+		}
+		// A create was sent and its answer lost: the contact may be on the
+		// provider, so the change becomes its deletion.
+	}
+	if item.card == "" {
+		// Bulk actions drop large cards; the conflict copy needs the card.
+		if item.card, err = loadCard(ctx, q, item); err != nil {
+			return err
+		}
+	}
+	return s.savePush(ctx, q, collection, sqlcgen.UpsertDAVPushParams{
+		Href: href, ItemKind: item.kind, EventID: item.id, Op: PushDelete, BaseEtag: etag, Ical: item.card, Summary: item.summary,
+	})
+}
+
+func loadCard(ctx context.Context, q *sqlcgen.Queries, item davCard) (string, error) {
+	if item.kind == ItemGroup {
+		row, err := q.GetContactGroup(ctx, sqlcgen.GetContactGroupParams{WorkspaceID: item.workspace, ID: item.id})
+		return row.Card, err
+	}
+	row, err := q.GetContact(ctx, sqlcgen.GetContactParams{WorkspaceID: item.workspace, ID: item.id})
+	return row.Card, err
+}
+
+// loadCardIn returns a card's current text when it still lives in bookID.
+func loadCardIn(ctx context.Context, q *sqlcgen.Queries, item davCard, bookID string) (*string, error) {
+	if item.kind == ItemGroup {
+		row, err := q.GetContactGroup(ctx, sqlcgen.GetContactGroupParams{WorkspaceID: item.workspace, ID: item.id})
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && row.AddressBookID != bookID) {
+			return nil, nil
+		}
+		return &row.Card, err
+	}
+	row, err := q.GetContact(ctx, sqlcgen.GetContactParams{WorkspaceID: item.workspace, ID: item.id})
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && row.AddressBookID != bookID) {
+		return nil, nil
+	}
+	return &row.Card, err
+}
