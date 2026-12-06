@@ -96,39 +96,33 @@ func (q taskSearchQuery) conditions(wsToken string) []taskSearchPredicate {
 		out = append(out, taskSearchPredicate{sql: "(t.archived_at IS NULL AND t.deleted_at IS NULL)"})
 	}
 	for _, tag := range q.includeTags {
-		out = append(out, taskTagPredicate(wsToken, tag, false))
+		out = append(out, taskTagPredicate(tag, false))
 	}
 	for _, tag := range q.excludeTags {
-		out = append(out, taskTagPredicate(wsToken, tag, true))
+		out = append(out, taskTagPredicate(tag, true))
 	}
 	return out
 }
 
-// taskTagPredicate builds the SQL predicate for tag:<tag> filtering.
-// Extended in #589 to query task_tag_paths for exact + nested-child matching;
-// until then, it matches the indexed tasks_fts.tags column safely without
-// leaking literal "tag" text into title/description searches.
-func taskTagPredicate(wsToken, normalizedTag string, negated bool) taskSearchPredicate {
-	tokens := fts.Tokenize(normalizedTag)
-	if len(tokens) == 0 {
+// taskTagPredicate builds the SQL predicate for tag:<tag> filtering using
+// task_tag_paths so exact tags and nested descendants match without false
+// positives (mirroring Notes' note_tag_paths predicate).
+func taskTagPredicate(normalizedTag string, negated bool) taskSearchPredicate {
+	if normalizedTag == "" {
 		if negated {
 			return taskSearchPredicate{sql: "(1 = 1)"}
 		}
 		return taskSearchPredicate{sql: "(0 = 1)"}
 	}
-	matchExpr := fts.MatchColumns(wsToken, []fts.ColumnTerm{{
-		Columns: "{tags}",
-		Term:    fts.Term{Tokens: tokens, Phrase: true},
-	}}, nil)
 	if negated {
 		return taskSearchPredicate{
-			sql:  "(t.id NOT IN (SELECT task_id FROM tasks_fts WHERE tasks_fts MATCH ?))",
-			args: []any{matchExpr},
+			sql:  "(NOT EXISTS (SELECT 1 FROM task_tag_paths tp WHERE tp.workspace_id = t.workspace_id AND tp.task_id = t.id AND tp.path = ?))",
+			args: []any{normalizedTag},
 		}
 	}
 	return taskSearchPredicate{
-		sql:  "(t.id IN (SELECT task_id FROM tasks_fts WHERE tasks_fts MATCH ?))",
-		args: []any{matchExpr},
+		sql:  "(EXISTS (SELECT 1 FROM task_tag_paths tp WHERE tp.workspace_id = t.workspace_id AND tp.task_id = t.id AND tp.path = ?))",
+		args: []any{normalizedTag},
 	}
 }
 

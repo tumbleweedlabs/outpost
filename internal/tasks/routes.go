@@ -114,7 +114,7 @@ type countsInput struct {
 }
 
 type searchTasksInput struct {
-	Query    string `query:"q" maxLength:"1024" doc:"Search Tasks and Subtasks by T- reference, bare number, title, tags, plain-text description, and Waiting On text. Supports prefixes, quoted phrases, exclusions, and operators column:, priority:, due: (today, tomorrow, overdue, week, none, or YYYY-MM-DD), before:, after:, is:open|done|recurring, in:archive, and in:trash."`
+	Query    string `query:"q" maxLength:"1024" doc:"Search Tasks and Subtasks by T- reference, bare number, title, tags, plain-text description, and Waiting On text. Supports prefixes, quoted phrases, exclusions, and operators tag:, column:, priority:, due: (today, tomorrow, overdue, week, none, or YYYY-MM-DD), before:, after:, is:open|done|recurring, in:archive, and in:trash."`
 	ColumnID string `query:"column_id" maxLength:"64" required:"false" doc:"Optional Board Column ID (col_...) scoping search to that Column."`
 	Timezone string `query:"timezone" maxLength:"128" required:"false" doc:"Optional browser IANA timezone fallback when calendar_timezone is unset."`
 	Cursor   string `query:"cursor" maxLength:"512" required:"false" doc:"Opaque cursor from the previous page."`
@@ -126,29 +126,46 @@ type searchTasksOutput struct {
 	Body         TaskSearchResults
 }
 
+type listSharedTagsInput struct {
+	Prefix string `query:"prefix" maxLength:"256" required:"false" doc:"Optional tag prefix (leading # ignored, case-insensitive). Empty returns most recently used tags."`
+	Limit  int    `query:"limit" minimum:"1" maximum:"8" default:"8" doc:"Maximum merged tag suggestions to return (default 8, max 8)."`
+}
+
+type sharedTagsOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         SharedTagList
+}
+
+type taskTagsOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         TaskTagList
+}
+
 type listTasksInput struct {
-	View     string `query:"view" required:"false" enum:"board,today,upcoming,archive,trash" doc:"Optional view filter (board, today, upcoming, archive, trash)."`
-	ColumnID string `query:"column_id" maxLength:"64" required:"false" doc:"Filter to tasks in a specific Column (col_...)."`
-	ParentID string `query:"parent_id" maxLength:"64" required:"false" doc:"Filter to Subtasks of a parent task (tsk_... or T-...)."`
-	DueFrom  string `query:"due_from" maxLength:"10" required:"false" doc:"Inclusive start of due_date range filter (YYYY-MM-DD)."`
-	DueTo    string `query:"due_to" maxLength:"10" required:"false" doc:"Inclusive end of due_date range filter (YYYY-MM-DD)."`
-	Timezone string `query:"timezone" maxLength:"64" required:"false" doc:"Optional browser IANA timezone fallback when calendar_timezone is unset."`
-	After    string `query:"after" maxLength:"256" required:"false" doc:"Opaque pagination cursor from the previous page."`
-	Limit    int    `query:"limit" minimum:"1" maximum:"200" default:"50" doc:"Maximum tasks per page (default 50, max 200)."`
+	View     string   `query:"view" required:"false" enum:"board,today,upcoming,archive,trash" doc:"Optional view filter (board, today, upcoming, archive, trash)."`
+	ColumnID string   `query:"column_id" maxLength:"64" required:"false" doc:"Filter to tasks in a specific Column (col_...)."`
+	ParentID string   `query:"parent_id" maxLength:"64" required:"false" doc:"Filter to Subtasks of a parent task (tsk_... or T-...)."`
+	Tag      []string `query:"tag,explode" maxItems:"20" required:"false" doc:"Repeatable tag filter with OR semantics; matches tasks carrying any specified tag or a nested child tag."`
+	DueFrom  string   `query:"due_from" maxLength:"10" required:"false" doc:"Inclusive start of due_date range filter (YYYY-MM-DD)."`
+	DueTo    string   `query:"due_to" maxLength:"10" required:"false" doc:"Inclusive end of due_date range filter (YYYY-MM-DD)."`
+	Timezone string   `query:"timezone" maxLength:"64" required:"false" doc:"Optional browser IANA timezone fallback when calendar_timezone is unset."`
+	After    string   `query:"after" maxLength:"256" required:"false" doc:"Opaque pagination cursor from the previous page."`
+	Limit    int      `query:"limit" minimum:"1" maximum:"200" default:"50" doc:"Maximum tasks per page (default 50, max 200)."`
 }
 
 type createTaskInput struct {
 	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key retained for 24 hours."`
 	Body           struct {
-		Title       string          `json:"title" minLength:"1" maxLength:"500" doc:"Plain-text task title."`
-		Description string          `json:"description,omitempty" maxLength:"100000" doc:"Markdown task description."`
-		ColumnID    string          `json:"column_id,omitempty" maxLength:"64" doc:"Target Column ID (col_...); defaults to Inbox."`
-		ParentID    string          `json:"parent_id,omitempty" maxLength:"64" doc:"Optional parent task ID to create a 1-level Subtask."`
-		Priority    string          `json:"priority,omitempty" enum:"none,low,medium,high" doc:"Task priority (default none)."`
+		Title       string               `json:"title" minLength:"1" maxLength:"500" doc:"Plain-text task title."`
+		Description string               `json:"description,omitempty" maxLength:"100000" doc:"Markdown task description."`
+		ColumnID    string               `json:"column_id,omitempty" maxLength:"64" doc:"Target Column ID (col_...); defaults to Inbox."`
+		ParentID    string               `json:"parent_id,omitempty" maxLength:"64" doc:"Optional parent task ID to create a 1-level Subtask."`
+		Priority    string               `json:"priority,omitempty" enum:"none,low,medium,high" doc:"Task priority (default none)."`
 		DueDate     *string              `json:"due_date,omitempty" maxLength:"10" doc:"Due date (YYYY-MM-DD)."`
 		DueTime     *string              `json:"due_time,omitempty" maxLength:"5" doc:"Optional floating local time (HH:MM); requires due_date."`
 		StartDate   *string              `json:"start_date,omitempty" maxLength:"10" doc:"Optional 'Show on Board from' date (YYYY-MM-DD)."`
 		Recurrence  *TaskRecurrenceInput `json:"recurrence,omitempty" doc:"Optional schedule-based repeat rule; requires due_date."`
+		Tags        []string             `json:"tags,omitempty" maxItems:"50" doc:"Optional tags to attach to the new Task (case-folded, leading # stripped)."`
 		Links       []TaskLinkInput      `json:"links,omitempty" maxItems:"100" doc:"Optional structured cross-Pillar links to attach to the new Task."`
 		Position    string               `json:"position,omitempty" enum:"top,bottom" doc:"Insert placement in the target Column (default top, or bottom for Subtasks)."`
 		BeforeID    string               `json:"before_id,omitempty" maxLength:"64" doc:"Optional sibling task ID to insert immediately before."`
@@ -174,6 +191,7 @@ type updateTaskInput struct {
 		DueTime     *string              `json:"due_time,omitempty" maxLength:"5" doc:"HH:MM, or empty string to clear."`
 		StartDate   *string              `json:"start_date,omitempty" maxLength:"10" doc:"YYYY-MM-DD, or empty string to clear."`
 		Recurrence  *TaskRecurrenceInput `json:"recurrence,omitempty" doc:"Set or update schedule-based repeat rule, or pass frequency='none' to stop repeating."`
+		Tags        []string             `json:"tags,omitempty" maxItems:"50" doc:"Whole-list replacement of task tags; omit to leave unchanged, pass an empty array to clear."`
 		Links       []TaskLinkInput      `json:"links,omitempty" maxItems:"100" doc:"Whole-list replacement of structured cross-Pillar links; omit to leave unchanged, pass an empty array to clear."`
 	}
 }
@@ -252,12 +270,14 @@ type bulkTasksInput struct {
 	Timezone       string `query:"timezone" maxLength:"64" required:"false" doc:"Optional browser IANA timezone fallback when calendar_timezone is unset."`
 	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key retained for 24 hours."`
 	Body           struct {
-		TaskIDs  []string `json:"task_ids" minItems:"1" maxItems:"100" doc:"Task IDs (tsk_...) or T- references to update (1 to 100)."`
-		Action   string   `json:"action" enum:"move,priority,due_date,archive,delete" doc:"Bulk action to apply (move, priority, due_date, archive, delete)."`
-		ColumnID *string  `json:"column_id,omitempty" maxLength:"64" doc:"Target Column ID (col_...) when action is move."`
-		Priority *string  `json:"priority,omitempty" enum:"none,low,medium,high" doc:"Target priority when action is priority."`
-		DueDate  *string  `json:"due_date,omitempty" maxLength:"10" doc:"Target due date (YYYY-MM-DD, or empty string to clear) when action is due_date."`
-		DueTime  *string  `json:"due_time,omitempty" maxLength:"5" doc:"Optional floating local time (HH:MM, or empty string to clear) when action is due_date."`
+		TaskIDs    []string `json:"task_ids" minItems:"1" maxItems:"100" doc:"Task IDs (tsk_...) or T- references to update (1 to 100)."`
+		Action     string   `json:"action" enum:"move,priority,due_date,tag,archive,delete" doc:"Bulk action to apply (move, priority, due_date, tag, archive, delete)."`
+		ColumnID   *string  `json:"column_id,omitempty" maxLength:"64" doc:"Target Column ID (col_...) when action is move."`
+		Priority   *string  `json:"priority,omitempty" enum:"none,low,medium,high" doc:"Target priority when action is priority."`
+		DueDate    *string  `json:"due_date,omitempty" maxLength:"10" doc:"Target due date (YYYY-MM-DD, or empty string to clear) when action is due_date."`
+		DueTime    *string  `json:"due_time,omitempty" maxLength:"5" doc:"Optional floating local time (HH:MM, or empty string to clear) when action is due_date."`
+		AddTags    []string `json:"add_tags,omitempty" maxItems:"50" doc:"Tags to add to each selected Task when action is tag."`
+		RemoveTags []string `json:"remove_tags,omitempty" maxItems:"50" doc:"Tags to remove from each selected Task when action is tag."`
 	}
 }
 
@@ -543,6 +563,53 @@ func RegisterRoutes(deps RouteDeps) {
 		}, nil
 	})
 
+	sharedTagsOp := httpx.AuthenticatedOperation(
+		"listSharedTags",
+		http.MethodGet,
+		"/api/v1/tags",
+		"List merged Workspace-wide tags across Notes and Tasks",
+		"Tags",
+	)
+	sharedTagsOp.Description = "Case-insensitively merges Notes and Task tags for the authenticated Workspace, summing counts and taking newest last_used_at. Empty prefix returns the most recently used tags; non-empty prefix ranks prefix matches then nested-segment prefix matches with ties broken by count, capped at 8 rows."
+	sharedTagsOp.Errors = []int{400, 401, 403, 422, 500, 503}
+	huma.Register(deps.AuthedAPI, sharedTagsOp, func(ctx context.Context, in *listSharedTagsInput) (*sharedTagsOutput, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		res, err := svc.ListSharedTags(ctx, principal.WorkspaceID, ListSharedTagsParams{
+			Prefix: in.Prefix,
+			Limit:  in.Limit,
+		})
+		if err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return &sharedTagsOutput{
+			CacheControl: privateNoStore,
+			Body:         res,
+		}, nil
+	})
+
+	huma.Register(deps.AuthedAPI, tasksOperation(
+		"listTaskTags",
+		http.MethodGet,
+		tasksBasePath+"/tags",
+		"List nested Task tags and active task counts for the authenticated Workspace",
+	), func(ctx context.Context, _ *struct{}) (*taskTagsOutput, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		res, err := svc.ListTaskTags(ctx, principal.WorkspaceID)
+		if err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return &taskTagsOutput{
+			CacheControl: privateNoStore,
+			Body:         res,
+		}, nil
+	})
+
 	huma.Register(deps.AuthedAPI, tasksOperation(
 		"listTasks",
 		http.MethodGet,
@@ -557,6 +624,7 @@ func RegisterRoutes(deps RouteDeps) {
 			View:     in.View,
 			ColumnID: in.ColumnID,
 			ParentID: in.ParentID,
+			Tags:     in.Tag,
 			DueFrom:  in.DueFrom,
 			DueTo:    in.DueTo,
 			Timezone: in.Timezone,
@@ -599,6 +667,7 @@ func RegisterRoutes(deps RouteDeps) {
 			DueTime:     in.Body.DueTime,
 			StartDate:   in.Body.StartDate,
 			Recurrence:  in.Body.Recurrence,
+			Tags:        in.Body.Tags,
 			Links:       in.Body.Links,
 			Placement:   in.Body.Position,
 			BeforeID:    in.Body.BeforeID,
@@ -619,7 +688,7 @@ func RegisterRoutes(deps RouteDeps) {
 		"bulkTasks",
 		http.MethodPost,
 		tasksBasePath+"/bulk",
-		"Apply a bulk action (move, priority, due_date, archive, delete) to selected Tasks",
+		"Apply a bulk action (move, priority, due_date, tag, archive, delete) to selected Tasks",
 	)
 	bulkOp.Middlewares = huma.Middlewares{txMW}
 	huma.Register(deps.AuthedAPI, bulkOp, func(ctx context.Context, in *bulkTasksInput) (*bulkTasksOutput, error) {
@@ -632,13 +701,15 @@ func RegisterRoutes(deps RouteDeps) {
 			return nil, err
 		}
 		res, err := svc.BulkTasksTx(ctx, q, principal.WorkspaceID, BulkTasksParams{
-			TaskIDs:  in.Body.TaskIDs,
-			Action:   in.Body.Action,
-			ColumnID: in.Body.ColumnID,
-			Priority: in.Body.Priority,
-			DueDate:  in.Body.DueDate,
-			DueTime:  in.Body.DueTime,
-			Timezone: in.Timezone,
+			TaskIDs:    in.Body.TaskIDs,
+			Action:     in.Body.Action,
+			ColumnID:   in.Body.ColumnID,
+			Priority:   in.Body.Priority,
+			DueDate:    in.Body.DueDate,
+			DueTime:    in.Body.DueTime,
+			AddTags:    in.Body.AddTags,
+			RemoveTags: in.Body.RemoveTags,
+			Timezone:   in.Timezone,
 		})
 		if err != nil {
 			return nil, mapTasksError(ctx, deps.Logger, err)
@@ -715,6 +786,7 @@ func RegisterRoutes(deps RouteDeps) {
 			DueTime:     in.Body.DueTime,
 			StartDate:   in.Body.StartDate,
 			Recurrence:  in.Body.Recurrence,
+			Tags:        tagsInputParam(in.Body.Tags),
 			Links:       linksInputParam(in.Body.Links),
 			Timezone:    in.Timezone,
 			IfMatch:     in.IfMatch,
