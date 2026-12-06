@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
+	"github.com/tumbleweedlabs/outpost/internal/tasks"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 	"github.com/tumbleweedlabs/outpost/internal/testutil/davinterop"
 )
@@ -307,5 +308,84 @@ func TestInteropRadicaleContactsTwoWay(t *testing.T) {
 	}
 	if got := f.conflicts(t); len(got) != 0 {
 		t.Fatalf("the conflict was not resolved: %+v", got)
+	}
+}
+
+// TestInteropRadicaleTaskLinkSyncMove verifies Story 66 end-to-end through
+// Outpost's real CalDAV sync engine against a real Radicale server: moving an
+// event between two synced CalDAV calendars externally (PUT on Work + DELETE
+// on Home keeping the same UID) and pulling via syncNow preserves the
+// event<->task link, keeps GET /api/v1/tasks/linked working on the new evt_ ID,
+// heals via POST /api/v1/tasks/{id}/resolve-link, and transitions to "deleted"
+// with the saved title when later deleted on Radicale.
+func TestInteropRadicaleTaskLinkSyncMove(t *testing.T) {
+	t.Parallel()
+	f, server := newRadicaleFixture(t)
+	server.MkCalendar(t, "alice", "/alice/home/", "Home", "#AA3300", "VEVENT")
+	server.MkCalendar(t, "alice", "/alice/work/", "Work", "#0055AA", "VEVENT")
+	const eventUID = "sync-move-review@radicale"
+	// Keep one unrelated event in each calendar so removing review.ics does not
+	// trip Outpost's empty-collection wipe guard on a 1->0 remote drop.
+	server.Put(t, "alice", "/alice/home/keep-home.ics", providerEvent("keep-home@radicale", "Home Anchor", "20270510"))
+	server.Put(t, "alice", "/alice/home/review.ics", providerEvent(eventUID, "Design Review", "20270515"))
+	server.Put(t, "alice", "/alice/work/keep-work.ics", providerEvent("keep-work@radicale", "Work Anchor", "20270511"))
+
+	found := f.discover(t, f.account())
+	if len(found) != 2 {
+		t.Fatalf("expected Home and Work calendars from Radicale: %+v", found)
+	}
+	awaitSyncJob(t, f.isolationFixture, f.connect(t, f.account(), found), "succeeded")
+	f.connectionID = f.connection(t).ID
+	homeCol := f.collection(t, "Home")
+	workCol := f.collection(t, "Work")
+
+	events := subscriptionEvents(t, f.isolationFixture)
+	origEvt := events["Design Review"]
+	if origEvt.ID == "" || origEvt.CalendarID != homeCol.CalendarID {
+		t.Fatalf("expected Design Review on Home (%s), got %+v", homeCol.CalendarID, origEvt)
+	}
+
+	// Link a Task to the synced Home event over HTTP.
+	created := createTaskHTTP(t, f.isolationFixture, f.aliceCookie, map[string]any{
+		"title": "Prepare review slides",
+		"links": []map[string]string{{"kind": "event", "target_id": origEvt.ID}},
+	})
+	if len(created.Links) != 1 || created.Links[0].Status != tasks.LinkStatusLive || created.Links[0].TargetID != origEvt.ID {
+		t.Fatalf("initial task links = %+v", created.Links)
+	}
+
+	// Externally move the event from Home to Work on Radicale, keeping the same UID.
+	server.Put(t, "alice", "/alice/work/review.ics", providerEvent(eventUID, "Design Review (Work)", "20270516"))
+	server.Delete(t, "alice", "/alice/home/review.ics")
+
+	// Run Outpost's real CalDAV sync pull job.
+	f.syncNow(t, "succeeded")
+	after := subscriptionEvents(t, f.isolationFixture)
+	movedEvt := after["Design Review (Work)"]
+	if movedEvt.ID == "" || movedEvt.ID == origEvt.ID || movedEvt.CalendarID != workCol.CalendarID {
+		t.Fatalf("expected moved event with new evt_ ID on Work (%s), got %+v (all=%+v)", workCol.CalendarID, movedEvt, after)
+	}
+
+	// Task read resolves live to movedEvt on Work, reverse lookup finds the task, and resolve-link heals target_id.
+	gotTask := getTaskHTTP(t, f.isolationFixture, f.aliceCookie, created.ID)
+	if len(gotTask.Links) != 1 || gotTask.Links[0].Status != tasks.LinkStatusLive ||
+		gotTask.Links[0].TargetID != movedEvt.ID || gotTask.Links[0].Title != "Design Review (Work)" ||
+		gotTask.Links[0].CalendarID == nil || *gotTask.Links[0].CalendarID != workCol.CalendarID {
+		t.Fatalf("task link after real CalDAV sync move = %+v, want live -> %s on Work (%s)", gotTask.Links, movedEvt.ID, workCol.CalendarID)
+	}
+	if linked := listLinkedTasksHTTP(t, f.isolationFixture, f.aliceCookie, tasks.LinkKindEvent, movedEvt.ID); len(linked) != 1 || linked[0].ID != created.ID {
+		t.Fatalf("reverse lookup on moved synced event = %+v, want [%s]", linked, created.ID)
+	}
+	healed := resolveTaskLinkHTTP(t, f.isolationFixture, f.aliceCookie, created.ID, tasks.LinkKindEvent, origEvt.ID)
+	if !healed.Healed || healed.Link.Status != tasks.LinkStatusLive || healed.Link.TargetID != movedEvt.ID {
+		t.Fatalf("resolve-link after real CalDAV sync move = %+v, want healed -> %s", healed, movedEvt.ID)
+	}
+
+	// Externally delete the event on Radicale and sync -> link transitions to "deleted" preserving last-known title.
+	server.Delete(t, "alice", "/alice/work/review.ics")
+	f.syncNow(t, "succeeded")
+	gotTask = getTaskHTTP(t, f.isolationFixture, f.aliceCookie, created.ID)
+	if len(gotTask.Links) != 1 || gotTask.Links[0].Status != tasks.LinkStatusDeleted || gotTask.Links[0].Title != "Design Review (Work)" {
+		t.Fatalf("task link after real CalDAV sync delete = %+v, want deleted 'Design Review (Work)'", gotTask.Links)
 	}
 }

@@ -141,20 +141,35 @@ func (s *Service) BulkTasksTx(ctx context.Context, q *sqlcgen.Queries, workspace
 	}
 
 	nowStr := db.FormatTime(s.clock.Now().UTC())
+	var (
+		res BulkTasksResult
+		err error
+	)
 	switch action {
 	case BulkActionMove:
-		return s.bulkMoveTx(ctx, q, workspaceID, rows, destCol, nowStr)
+		res, err = s.bulkMoveTx(ctx, q, workspaceID, rows, destCol, nowStr)
 	case BulkActionPriority:
-		return s.bulkPriorityTx(ctx, q, workspaceID, rows, targetPriority, nowStr)
+		res, err = s.bulkPriorityTx(ctx, q, workspaceID, rows, targetPriority, nowStr)
 	case BulkActionDueDate:
-		return s.bulkDueDateTx(ctx, q, workspaceID, rows, targetDueDate, hasDueTime, targetDueTime, nowStr)
+		res, err = s.bulkDueDateTx(ctx, q, workspaceID, rows, targetDueDate, hasDueTime, targetDueTime, nowStr)
 	case BulkActionArchive:
-		return s.bulkArchiveTx(ctx, q, workspaceID, rows, nowStr)
+		res, err = s.bulkArchiveTx(ctx, q, workspaceID, rows, nowStr)
 	case BulkActionDelete:
-		return s.bulkDeleteTx(ctx, q, workspaceID, rows, nowStr)
+		res, err = s.bulkDeleteTx(ctx, q, workspaceID, rows, nowStr)
 	default:
 		return BulkTasksResult{}, fmt.Errorf("%w: unknown bulk action %q", ErrValidation, params.Action)
 	}
+	if err != nil {
+		return BulkTasksResult{}, err
+	}
+	ptrs := make([]*TaskResource, len(res.Tasks))
+	for i := range res.Tasks {
+		ptrs[i] = &res.Tasks[i]
+	}
+	if err := s.attachTaskLinksTx(ctx, q, workspaceID, ptrs...); err != nil {
+		return BulkTasksResult{}, err
+	}
+	return res, nil
 }
 
 func (s *Service) bulkMoveTx(

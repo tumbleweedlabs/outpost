@@ -77,8 +77,9 @@ type TaskResource struct {
 	HasRecurrence    bool           `json:"has_recurrence" doc:"True when the task repeats on a schedule."`
 	CompletedAt      *time.Time     `json:"completed_at,omitempty" doc:"UTC timestamp when checked off."`
 	ArchivedAt       *time.Time     `json:"archived_at,omitempty" doc:"UTC timestamp when archived."`
-	DeletedAt        *time.Time     `json:"deleted_at,omitempty" doc:"UTC timestamp when moved to Trash."`
-	Subtasks         []TaskResource `json:"subtasks,omitempty" doc:"Active 1-level Subtasks of this Task in display order (populated on Board and single-task responses)."`
+	DeletedAt        *time.Time         `json:"deleted_at,omitempty" doc:"UTC timestamp when moved to Trash."`
+	Links            []TaskLinkResource `json:"links,omitempty" doc:"Structured cross-Pillar links attached to this Task, resolved against live targets."`
+	Subtasks         []TaskResource     `json:"subtasks,omitempty" doc:"Active 1-level Subtasks of this Task in display order (populated on Board and single-task responses)."`
 	Version          int64          `json:"version" doc:"Monotonic row version."`
 	ETag             string         `json:"etag" doc:"Opaque strong ETag for If-Match."`
 	CreatedAt        time.Time      `json:"created_at"`
@@ -127,6 +128,7 @@ type CreateTaskParams struct {
 	DueDate     *string
 	DueTime     *string
 	StartDate   *string
+	Links       []TaskLinkInput
 	Placement   string // "top" (default) or "bottom"
 	BeforeID    string
 	AfterID     string
@@ -141,6 +143,7 @@ type UpdateTaskParams struct {
 	DueDate     *string // empty string clears
 	DueTime     *string // empty string clears
 	StartDate   *string // empty string clears
+	Links       *[]TaskLinkInput
 	IfMatch     string
 }
 
