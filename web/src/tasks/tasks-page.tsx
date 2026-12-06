@@ -99,11 +99,13 @@ import {
   findCardAtPointerY,
   isInNestZone,
   isNoOpDrop,
+  isPointerInsideRect,
   isTaskCardDrag,
   isTaskColumnDrag,
   isTaskItemDrag,
   isTaskSubtaskDrag,
   NEST_HOLD_MS,
+  optimisticallyMoveTask,
   resolveColumnReorder,
   resolveMoveNeighbor,
   sameDrop,
@@ -262,6 +264,7 @@ export function TasksPage({
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
   const quickAddInputRef = useRef<HTMLInputElement>(null);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
+  const moveInFlightRef = useRef(false);
 
   useEffect(() => {
     setListPrefs(loadListPrefs(userID));
@@ -809,6 +812,17 @@ export function TasksPage({
       const prevBeforeID = prevIndex >= 0 ? sameColCards[prevIndex + 1]?.id : undefined;
       const prevAfterID = prevIndex > 0 ? sameColCards[prevIndex - 1]?.id : undefined;
 
+      // Optimistically apply the new order/column in cached task lists so drops
+      // never snap back while waiting for the server refetch (Findings #1, #7).
+      moveInFlightRef.current = true;
+      const prevCaches = queryClient.getQueriesData<Task[]>({
+        queryKey: ['tasks', userID, 'list'],
+      });
+      queryClient.setQueriesData<Task[]>(
+        { queryKey: ['tasks', userID, 'list'] },
+        (prev) => (prev ? optimisticallyMoveTask(prev, task.id, destColumn, neighbor) : prev),
+      );
+
       moveTask.mutate(
         {
           task,
@@ -817,7 +831,20 @@ export function TasksPage({
           ...(neighbor.after_id ? { after_id: neighbor.after_id } : {}),
         },
         {
+          onSettled: () => {
+            moveInFlightRef.current = false;
+          },
           onSuccess: (updated) => {
+            const { cascaded_subtask_ids: _ignored, ...cleanUpdated } = updated;
+            queryClient.setQueriesData<Task[]>(
+              { queryKey: ['tasks', userID, 'list'] },
+              (prev) =>
+                prev?.map((item) =>
+                  item.id === cleanUpdated.id
+                    ? { ...cleanUpdated, subtasks: cleanUpdated.subtasks ?? item.subtasks }
+                    : item,
+                ),
+            );
             if (options?.keepFocus) {
               selection.setSingle(task.id);
               focusTaskElement(task.id);
@@ -855,41 +882,49 @@ export function TasksPage({
               action: {
                 label: 'Undo',
                 run: () => {
+                  const undoNeighbor = prevBeforeID
+                    ? { before_id: prevBeforeID }
+                    : prevAfterID
+                      ? { after_id: prevAfterID }
+                      : {};
                   if (checkedOff) {
-                    toggleDone.mutate(
-                      {
-                        task: updated,
-                        done: false,
-                        restoreSubtaskIDs: cascaded.length > 0 ? cascaded : undefined,
-                        skipIfMatch: true,
-                      },
-                      {
-                        onSuccess: () => {
-                          if (options?.keepFocus) {
-                            selection.setSingle(task.id);
-                            focusTaskElement(task.id);
+                    void (async () => {
+                      try {
+                        const restored = await toggleDone.mutateAsync({
+                          task: updated,
+                          done: false,
+                          restoreSubtaskIDs: cascaded.length > 0 ? cascaded : undefined,
+                          skipIfMatch: true,
+                        });
+                        if (undoNeighbor.before_id || undoNeighbor.after_id) {
+                          try {
+                            await moveTask.mutateAsync({
+                              task: restored,
+                              column_id: prevColID,
+                              ...undoNeighbor,
+                            });
+                          } catch {
+                            // Neighbor may have moved; task is already restored to its column.
                           }
-                          announceTaskAction(`Undid move of ${task.ref}`);
-                        },
-                        onError: (err) => {
-                          showToast({
-                            message: 'Could not undo move',
-                            detail: err instanceof Error ? err.message : undefined,
-                            tone: 'error',
-                          });
-                        },
-                      },
-                    );
+                        }
+                        if (options?.keepFocus) {
+                          selection.setSingle(task.id);
+                          focusTaskElement(task.id);
+                        }
+                        announceTaskAction(`Undid move of ${task.ref}`);
+                      } catch (err) {
+                        showToast({
+                          message: 'Could not undo move',
+                          detail: err instanceof Error ? err.message : undefined,
+                          tone: 'error',
+                        });
+                      }
+                    })();
                     return;
                   }
                   void (async () => {
                     try {
                       const fresh = await getTaskRequest(task.id, timezone);
-                      const undoNeighbor = prevBeforeID
-                        ? { before_id: prevBeforeID }
-                        : prevAfterID
-                          ? { after_id: prevAfterID }
-                          : {};
                       try {
                         await moveTask.mutateAsync({ task: fresh, column_id: prevColID, ...undoNeighbor });
                       } catch {
@@ -913,6 +948,9 @@ export function TasksPage({
             });
           },
           onError: (err) => {
+            for (const [key, data] of prevCaches) {
+              queryClient.setQueryData(key, data);
+            }
             showToast({
               message: 'Could not move task',
               detail: err instanceof Error ? err.message : undefined,
@@ -922,7 +960,7 @@ export function TasksPage({
         },
       );
     },
-    [moveTask, selection, tasks, timezone, today, toggleDone],
+    [moveTask, queryClient, selection, tasks, timezone, today, toggleDone, userID],
   );
 
   const handleMakeSubtask = useCallback(
@@ -931,67 +969,97 @@ export function TasksPage({
         return;
       }
       const prevColID = source.column_id;
-      const prevSubtaskIDs = (source.subtasks ?? [])
-        .filter((s) => !s.deleted_at && !s.archived_at)
-        .map((s) => s.id);
+      const sameColCards = tasks.filter(
+        (t) => !t.parent_id && !t.deleted_at && !t.archived_at && t.column_id === prevColID,
+      );
+      const prevIndex = sameColCards.findIndex((t) => t.id === source.id);
+      const prevBeforeID = prevIndex >= 0 ? sameColCards[prevIndex + 1]?.id : undefined;
+      const prevAfterID = prevIndex > 0 ? sameColCards[prevIndex - 1]?.id : undefined;
 
-      moveTask.mutate(
-        { task: source, parent_id: targetParent.id },
-        {
-          onSuccess: () => {
-            selection.setSingle(targetParent.id);
-            const msg = `Made ${source.ref} a subtask of ${targetParent.ref}`;
-            announceTaskAction(msg);
-            showToast({
-              id: 'tasks-nest',
-              message: msg,
-              detail:
-                prevSubtaskIDs.length > 0
-                  ? `Also moved ${prevSubtaskIDs.length} ${prevSubtaskIDs.length === 1 ? 'subtask' : 'subtasks'} under ${targetParent.ref}`
-                  : undefined,
-              action: {
-                label: 'Undo',
-                run: () => {
-                  void (async () => {
-                    try {
-                      const freshSource = await getTaskRequest(source.id, timezone);
-                      await moveTask.mutateAsync({
-                        task: freshSource,
-                        parent_id: '',
-                        column_id: prevColID,
-                      });
-                      for (const subID of prevSubtaskIDs) {
-                        const freshSub = await getTaskRequest(subID, timezone);
-                        await moveTask.mutateAsync({
-                          task: freshSub,
-                          parent_id: source.id,
+      void (async () => {
+        // Fetch fresh task detail so Undo captures future-start Subtasks not shown on the Board.
+        let latestSource = source;
+        try {
+          latestSource = await getTaskRequest(source.id, timezone);
+        } catch {
+          // Fall back to the cached Board copy if detail fetch fails.
+        }
+        const prevSubtaskIDs = (latestSource.subtasks ?? source.subtasks ?? [])
+          .filter((s) => !s.deleted_at && !s.archived_at)
+          .map((s) => s.id);
+
+        moveTask.mutate(
+          { task: latestSource, parent_id: targetParent.id },
+          {
+            onSuccess: () => {
+              selection.setSingle(targetParent.id);
+              const msg = `Made ${source.ref} a subtask of ${targetParent.ref}`;
+              announceTaskAction(msg);
+              showToast({
+                id: 'tasks-nest',
+                message: msg,
+                detail:
+                  prevSubtaskIDs.length > 0
+                    ? `Also moved ${prevSubtaskIDs.length} ${prevSubtaskIDs.length === 1 ? 'subtask' : 'subtasks'} under ${targetParent.ref}`
+                    : undefined,
+                action: {
+                  label: 'Undo',
+                  run: () => {
+                    void (async () => {
+                      try {
+                        const freshSource = await getTaskRequest(source.id, timezone);
+                        const undoNeighbor = prevBeforeID
+                          ? { before_id: prevBeforeID }
+                          : prevAfterID
+                            ? { after_id: prevAfterID }
+                            : {};
+                        try {
+                          await moveTask.mutateAsync({
+                            task: freshSource,
+                            parent_id: '',
+                            column_id: prevColID,
+                            ...undoNeighbor,
+                          });
+                        } catch {
+                          await moveTask.mutateAsync({
+                            task: freshSource,
+                            parent_id: '',
+                            column_id: prevColID,
+                          });
+                        }
+                        for (const subID of prevSubtaskIDs) {
+                          const freshSub = await getTaskRequest(subID, timezone);
+                          await moveTask.mutateAsync({
+                            task: freshSub,
+                            parent_id: source.id,
+                          });
+                        }
+                        selection.setSingle(source.id);
+                        announceTaskAction(`Restored ${source.ref} as a top-level task`);
+                      } catch (err) {
+                        showToast({
+                          message: 'Could not undo nesting',
+                          detail: err instanceof Error ? err.message : undefined,
+                          tone: 'error',
                         });
                       }
-                      selection.setSingle(source.id);
-                      announceTaskAction(`Restored ${source.ref} as a top-level task`);
-                    } catch (err) {
-                      showToast({
-                        message: 'Could not undo nesting',
-                        detail: err instanceof Error ? err.message : undefined,
-                        tone: 'error',
-                      });
-                    }
-                  })();
+                    })();
+                  },
                 },
-              },
-            });
+              });
+            },
+            onError: (err) => {
+              showToast({
+                message: 'Could not make subtask',
+                detail: err instanceof Error ? err.message : undefined,
+                tone: 'error',
+              });
+            },
           },
-          onError: (err) => {
-            showToast({
-              message: 'Could not make subtask',
-              detail: err instanceof Error ? err.message : undefined,
-              tone: 'error',
-            });
-          },
-        },
-      );
+        );
+      })();
     },
-    [moveTask, selection, timezone],
+    [moveTask, selection, tasks, timezone],
   );
 
   const handlePromoteSubtask = useCallback(
@@ -1002,6 +1070,13 @@ export function TasksPage({
     ) => {
       if (!subtask.parent_id) return;
       const origParentID = subtask.parent_id;
+      const wasCompleted = Boolean(subtask.completed_at);
+      const parentTask = tasks.find((t) => t.id === origParentID);
+      const siblings = (parentTask?.subtasks ?? []).filter((s) => !s.deleted_at && !s.archived_at);
+      const sibIdx = siblings.findIndex((s) => s.id === subtask.id);
+      const prevSubBeforeID = sibIdx >= 0 ? siblings[sibIdx + 1]?.id : undefined;
+      const prevSubAfterID = sibIdx > 0 ? siblings[sibIdx - 1]?.id : undefined;
+
       moveTask.mutate(
         {
           task: subtask,
@@ -1026,7 +1101,31 @@ export function TasksPage({
                   void (async () => {
                     try {
                       const fresh = await getTaskRequest(subtask.id, timezone);
-                      await moveTask.mutateAsync({ task: fresh, parent_id: origParentID });
+                      const undoNeighbor = prevSubBeforeID
+                        ? { before_id: prevSubBeforeID }
+                        : prevSubAfterID
+                          ? { after_id: prevSubAfterID }
+                          : {};
+                      let restored: Task;
+                      try {
+                        restored = await moveTask.mutateAsync({
+                          task: fresh,
+                          parent_id: origParentID,
+                          ...undoNeighbor,
+                        });
+                      } catch {
+                        restored = await moveTask.mutateAsync({
+                          task: fresh,
+                          parent_id: origParentID,
+                        });
+                      }
+                      if (wasCompleted && !restored.completed_at) {
+                        await toggleDone.mutateAsync({
+                          task: restored,
+                          done: true,
+                          skipIfMatch: true,
+                        });
+                      }
                       announceTaskAction(`Moved ${subtask.ref} back as a subtask`);
                     } catch (err) {
                       showToast({
@@ -1050,7 +1149,7 @@ export function TasksPage({
         },
       );
     },
-    [moveTask, selection, timezone],
+    [moveTask, selection, tasks, timezone, toggleDone],
   );
 
   const handleMakeTask = useCallback(
@@ -1514,7 +1613,7 @@ export function TasksPage({
 
   const handleKeyboardReorderVertical = useCallback(
     (direction: 'up' | 'down') => {
-      if (!activeTask || activeTask.parent_id) return;
+      if (moveInFlightRef.current || moveTask.isPending || !activeTask || activeTask.parent_id) return;
       const col = columns.find((c) => c.id === activeTask.column_id);
       if (!col) return;
       const colCards = tasks.filter(
@@ -1535,17 +1634,17 @@ export function TasksPage({
         },
       );
     },
-    [activeTask, columns, handleDropMoveTask, tasks],
+    [activeTask, columns, handleDropMoveTask, moveTask.isPending, tasks],
   );
 
   const handleKeyboardMoveColumn = useCallback(
     (direction: 'left' | 'right') => {
-      if (!activeTask || activeTask.parent_id) return;
+      if (moveInFlightRef.current || moveTask.isPending || !activeTask || activeTask.parent_id) return;
       const destCol = computeHorizontalColumnMove(columns, activeTask.column_id, direction);
       if (!destCol) return;
       handleDropMoveTask(activeTask, destCol, {}, { keepFocus: true });
     },
-    [activeTask, columns, handleDropMoveTask],
+    [activeTask, columns, handleDropMoveTask, moveTask.isPending],
   );
 
   // Page-load arrow navigation, Enter to open, Escape to clear multi-selection,
@@ -2911,10 +3010,26 @@ function Board({
         if (isTaskSubtaskDrag(source.data)) {
           const subtask = curByID.get(source.data.taskID);
           if (!subtask) return;
-          let resolvedDrop = currentDrop;
           const colTarget = location.current.dropTargets.find(
             (t) => t.data.kind === 'tasks-column' && typeof t.data.columnID === 'string',
           );
+          if (colTarget && colTarget.element instanceof HTMLElement) {
+            const parentCardEl = colTarget.element.querySelector<HTMLElement>(
+              `.task-card[data-task-id="${CSS.escape(source.data.parentID)}"]`,
+            );
+            if (
+              parentCardEl &&
+              isPointerInsideRect(
+                location.current.input.clientX,
+                location.current.input.clientY,
+                parentCardEl.getBoundingClientRect(),
+              )
+            ) {
+              // Dropping a Subtask back inside its own parent Card is a no-op (Story 25).
+              return;
+            }
+          }
+          let resolvedDrop = currentDrop;
           if (colTarget && colTarget.element instanceof HTMLElement) {
             const targetColID = colTarget.data.columnID as string;
             const before = dropPoint(
@@ -3224,12 +3339,28 @@ function BoardColumn({
   useEffect(() => {
     const colEl = columnRef.current;
     const headerEl = headerRef.current;
+    if (!colEl || !headerEl || renaming) return;
+    return draggable({
+      element: colEl,
+      dragHandle: headerEl,
+      canDrag: () => !latestRef.current.renaming,
+      getInitialData: (): TaskColumnDragData => ({
+        kind: 'task-column',
+        columnID: latestRef.current.column.id,
+        columnName: latestRef.current.column.name,
+      }),
+    });
+  }, [renaming]);
+
+  useEffect(() => {
+    const colEl = columnRef.current;
     const cardsEl = cardsRef.current;
-    if (!colEl || !headerEl || !cardsEl) return;
+    if (!colEl || !cardsEl) return;
 
     const handlePointerMove = (
       sourceData: Record<string | symbol, unknown>,
       selfData: Record<string | symbol, unknown>,
+      clientX: number,
       clientY: number,
     ) => {
       const {
@@ -3278,22 +3409,19 @@ function BoardColumn({
 
       if (isTaskSubtaskDrag(sourceData)) {
         disarm();
+        const parentCardEl = colEl.querySelector<HTMLElement>(
+          `.task-card[data-task-id="${CSS.escape(sourceData.parentID)}"]`,
+        );
+        if (parentCardEl && isPointerInsideRect(clientX, clientY, parentCardEl.getBoundingClientRect())) {
+          setNextDrop(null);
+          return;
+        }
         const before = dropPoint(colEl, clientY, sourceData.taskID, '.task-card');
         setNextDrop({ group: curCol.id, before });
       }
     };
 
     return combine(
-      draggable({
-        element: colEl,
-        dragHandle: headerEl,
-        canDrag: () => !latestRef.current.renaming,
-        getInitialData: (): TaskColumnDragData => ({
-          kind: 'task-column',
-          columnID: latestRef.current.column.id,
-          columnName: latestRef.current.column.name,
-        }),
-      }),
       dropTargetForElements({
         element: colEl,
         canDrop: ({ source }) =>
@@ -3312,13 +3440,13 @@ function BoardColumn({
           return base;
         },
         onDragStart: ({ source, self, location }) => {
-          handlePointerMove(source.data, self.data, location.current.input.clientY);
+          handlePointerMove(source.data, self.data, location.current.input.clientX, location.current.input.clientY);
         },
         onDragEnter: ({ source, self, location }) => {
-          handlePointerMove(source.data, self.data, location.current.input.clientY);
+          handlePointerMove(source.data, self.data, location.current.input.clientX, location.current.input.clientY);
         },
         onDrag: ({ source, self, location }) => {
-          handlePointerMove(source.data, self.data, location.current.input.clientY);
+          handlePointerMove(source.data, self.data, location.current.input.clientX, location.current.input.clientY);
         },
       }),
       autoScrollForElements({
@@ -3464,6 +3592,7 @@ function BoardColumn({
             tabbable={anySelected ? activeID === task.id : task.id === firstID}
             pending={pendingToggle}
             draggableEnabled
+            showNestSlot={draggingCardID !== null && draggingCardID !== task.id}
             armed={armedID === task.id}
             dragging={draggingCardID === task.id}
             dropLine={dropLinesMap.get(task.id) ?? null}
@@ -3497,6 +3626,8 @@ function MakeSubtaskDialog({
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listboxID = useId();
+  const optionPrefix = useId();
 
   const columnNameByID = useMemo(() => {
     const map = new Map<string, string>();
@@ -3519,6 +3650,7 @@ function MakeSubtaskDialog({
   }, [columnNameByID, columns, query, task.id, tasks]);
 
   const clampedIdx = candidates.length > 0 ? Math.min(activeIdx, candidates.length - 1) : 0;
+  const activeOptionID = candidates[clampedIdx] ? `${optionPrefix}-${candidates[clampedIdx]!.id}` : undefined;
   const subCount = (task.subtasks ?? []).filter((s) => !s.deleted_at && !s.archived_at).length;
 
   return (
@@ -3539,6 +3671,11 @@ function MakeSubtaskDialog({
         <input
           ref={inputRef}
           type="search"
+          role="combobox"
+          aria-expanded={candidates.length > 0}
+          aria-controls={listboxID}
+          aria-autocomplete="list"
+          aria-activedescendant={activeOptionID}
           className="tasks-nest-search"
           placeholder="Search tasks by title or T- number…"
           aria-label="Choose parent task"
@@ -3568,24 +3705,32 @@ function MakeSubtaskDialog({
         {candidates.length === 0 ? (
           <p className="tasks-nest-empty">No matching parent tasks.</p>
         ) : (
-          <ul className="tasks-nest-list" role="listbox" aria-label="Parent task candidates">
+          <ul
+            id={listboxID}
+            className="tasks-nest-list"
+            role="listbox"
+            aria-label="Parent task candidates"
+          >
             {candidates.map((candidate, idx) => (
-              <li key={candidate.id} role="option" aria-selected={idx === clampedIdx}>
-                <button
-                  type="button"
-                  className="tasks-nest-option"
-                  data-active={idx === clampedIdx ? 'true' : undefined}
-                  data-testid={`tasks-make-subtask-option-${candidate.ref}`}
-                  disabled={pending}
-                  onMouseEnter={() => setActiveIdx(idx)}
-                  onClick={() => onPick(candidate)}
-                >
-                  <span className="tasks-nest-option-ref">{candidate.ref}</span>
-                  <span className="tasks-nest-option-title">{candidate.title}</span>
-                  <span className="tasks-nest-option-col">
-                    {columnNameByID.get(candidate.column_id) ?? ''}
-                  </span>
-                </button>
+              <li
+                key={candidate.id}
+                id={`${optionPrefix}-${candidate.id}`}
+                role="option"
+                aria-selected={idx === clampedIdx}
+                aria-disabled={pending || undefined}
+                className="tasks-nest-option"
+                data-active={idx === clampedIdx ? 'true' : undefined}
+                data-testid={`tasks-make-subtask-option-${candidate.ref}`}
+                onMouseEnter={() => setActiveIdx(idx)}
+                onClick={() => {
+                  if (!pending) onPick(candidate);
+                }}
+              >
+                <span className="tasks-nest-option-ref">{candidate.ref}</span>
+                <span className="tasks-nest-option-title">{candidate.title}</span>
+                <span className="tasks-nest-option-col">
+                  {columnNameByID.get(candidate.column_id) ?? ''}
+                </span>
               </li>
             ))}
           </ul>

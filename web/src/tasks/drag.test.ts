@@ -8,7 +8,9 @@ import {
   dropPointFromRects,
   isInNestZone,
   isNoOpDrop,
+  isPointerInsideRect,
   NEST_HOLD_MS,
+  optimisticallyMoveTask,
   resolveColumnReorder,
   resolveMoveNeighbor,
   sameDrop,
@@ -366,5 +368,39 @@ describe('List view grouping, sorting, and remembered preferences (Story 30)', (
     expect(loadListPrefs('usr_1', fakeStorage)).toEqual({ groupBy: 'priority', sortBy: 'due' });
     store.set('outpost.tasks.listPrefs:usr_1', JSON.stringify({ groupBy: 'bogus', sortBy: 'newest' }));
     expect(loadListPrefs('usr_1', fakeStorage)).toEqual({ groupBy: 'column', sortBy: 'newest' });
+  });
+});
+
+describe('Optimistic cache moves and parent-card Subtask guard', () => {
+  const inbox = makeColumn('col_inbox', 'Inbox', 'inbox');
+  const todo = makeColumn('col_todo', 'To Do');
+  const done = makeColumn('col_done', 'Done', 'done');
+  const t1 = makeTask('tsk_1', 'T-01', 'col_inbox');
+  const t2 = makeTask('tsk_2', 'T-02', 'col_inbox');
+  const t3 = makeTask('tsk_3', 'T-03', 'col_todo');
+
+  it('reorders within a column and updates column/completion on cross-column move', () => {
+    const reordered = optimisticallyMoveTask([t1, t2, t3], 'tsk_1', inbox, { after_id: 'tsk_2' });
+    expect(reordered.map((t) => t.id)).toEqual(['tsk_2', 'tsk_1', 'tsk_3']);
+
+    const movedToDone = optimisticallyMoveTask([t1, t2, t3], 'tsk_1', done, {});
+    const doneTask = movedToDone.find((t) => t.id === 'tsk_1')!;
+    expect(doneTask.column_id).toBe('col_done');
+    expect(doneTask.completed_at).toBeTruthy();
+    expect(doneTask.previous_column_id).toBe('col_inbox');
+
+    const movedBack = optimisticallyMoveTask(movedToDone, 'tsk_1', todo, { before_id: 'tsk_3' });
+    const backTask = movedBack.find((t) => t.id === 'tsk_1')!;
+    expect(backTask.column_id).toBe('col_todo');
+    expect(backTask.completed_at).toBeUndefined();
+    expect(movedBack.filter((t) => t.column_id === 'col_todo').map((t) => t.id)).toEqual(['tsk_1', 'tsk_3']);
+  });
+
+  it('detects whether a pointer is still inside a parent card rect', () => {
+    const rect = { left: 100, right: 300, top: 200, bottom: 320 };
+    expect(isPointerInsideRect(200, 260, rect)).toBe(true);
+    expect(isPointerInsideRect(100, 200, rect)).toBe(true);
+    expect(isPointerInsideRect(99, 260, rect)).toBe(false);
+    expect(isPointerInsideRect(200, 321, rect)).toBe(false);
   });
 });

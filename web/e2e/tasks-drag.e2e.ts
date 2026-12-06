@@ -21,12 +21,17 @@ async function centerOf(locator: Locator): Promise<{ x: number; y: number; box: 
  * keeps the mouse button pressed so callers can inspect mid-drag indicators
  * (drop line, no-op suppression, armed nest slot) before releasing.
  */
+/**
+ * Moves the pointer during an already-active HTML5 drag. Headless Chromium can
+ * skip synthesizing `dragover` for subsequent `mouse.move` calls once a drag
+ * pauses for assertions, so we also dispatch a `dragover` at the new point.
+ */
 async function moveDragTo(page: Page, x: number, y: number) {
   await page.mouse.move(x, y, { steps: 4 });
   await page.evaluate(({ x, y }) => {
     const target = document.elementFromPoint(x, y);
     if (!target) return;
-    target.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+    target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
   }, { x, y });
 }
 
@@ -63,6 +68,8 @@ test('Board Card drag-and-drop, flicker-free overlay drop line, no-op suppressio
 
   await expect(inbox.locator('.task-card')).toHaveCount(3);
   await expect(inbox.locator('.task-card .task-number')).toHaveText(['T-03', 'T-02', 'T-01']);
+  // Empty nest slot is not rendered on resting cards until a card drag starts.
+  await expect(inbox.locator('.task-slot')).toHaveCount(0);
 
   const topCard = inbox.getByTestId('task-card-T-03');
   const midCard = inbox.getByTestId('task-card-T-02');
@@ -107,12 +114,28 @@ test('Board Card drag-and-drop, flicker-free overlay drop line, no-op suppressio
   const toast = page.getByTestId('toast').filter({ hasText: 'Checked off T-02' });
   await expect(toast).toBeVisible();
   await toast.getByRole('button', { name: 'Undo' }).click();
-  await expect(todo.getByTestId('task-card-T-02')).toBeVisible();
+  await expect(todo.locator('.task-card .task-number')).toHaveText(['T-02', 'T-04']);
   await expect(todo.getByTestId('task-card-T-02')).not.toHaveAttribute('data-done', 'true');
 
-  // Column header drag reorder: drag "In Progress" left of "To Do".
+  // Column header drag is suppressed while the column rename input is open.
   const inProgHeader = page.getByTestId('tasks-column-header-in-progress');
   const todoColBox = (await centerOf(todo)).box;
+  await inProgHeader.locator('h2').dblclick();
+  const renameInput = page.getByTestId('tasks-column-rename-input');
+  await expect(renameInput).toBeVisible();
+  await beginDragTo(page, renameInput, todoColBox.x + 16, todoColBox.y + 24);
+  await expect(todo).not.toHaveAttribute('data-col-drop-edge', 'left');
+  await page.mouse.up();
+  await renameInput.press('Escape');
+  await expect(renameInput).toHaveCount(0);
+  await expect(board.locator('.tasks-column-header h2')).toHaveText([
+    'Inbox',
+    'To Do',
+    'In Progress',
+    'Done',
+  ]);
+
+  // Column header drag reorder: drag "In Progress" left of "To Do".
   await beginDragTo(page, inProgHeader, todoColBox.x + 16, todoColBox.y + 24);
   await expect(todo).toHaveAttribute('data-col-drop-edge', 'left');
   await page.mouse.up();
@@ -197,7 +220,7 @@ test('Half-second hover-to-nest with growing slot, reduced motion, Undo with Sub
   });
   await expect(nestToast).toBeVisible();
   await nestToast.getByRole('button', { name: 'Undo' }).click();
-  await expect(inbox.getByTestId('task-card-T-02')).toBeVisible();
+  await expect(inbox.locator('.task-card .task-number')).toHaveText(['T-02', 'T-01', 'T-04']);
   await expect(inbox.getByTestId('task-card-T-02').getByTestId('task-subtask-T-03')).toBeVisible();
   await expect(cardT1.getByTestId('task-subtask-T-02')).toHaveCount(0);
 
@@ -212,6 +235,14 @@ test('Half-second hover-to-nest with growing slot, reduced motion, Undo with Sub
   expect(transitionDuration).toBe('0s');
   await page.mouse.up();
   await expect(cardT1.getByTestId('task-subtask-T-02')).toBeVisible();
+
+  // Story 25: An accidental tiny Subtask drag dropped back inside its own parent Card does not promote it.
+  const parentBox = (await centerOf(cardT1)).box;
+  await beginDragTo(page, cardT1.getByTestId('task-subtask-T-02'), parentBox.x + parentBox.width / 2, parentBox.y + 12);
+  await expect(inbox.locator('.task-card-wrap[data-drop-line]')).toHaveCount(0);
+  await page.mouse.up();
+  await expect(cardT1.getByTestId('task-subtask-T-02')).toBeVisible();
+  await expect(inbox.getByTestId('task-card-T-02')).toHaveCount(0);
 
   // Story 25: Drag Subtask T-02 out onto the To Do Column to promote it to a top-level Task.
   const todoCenter = await centerOf(todo.locator('.tasks-column-cards'));
@@ -242,15 +273,34 @@ test('Keyboard Shift+Arrow moves, Make subtask of… / Make task menus, and poli
 
   await expect(inbox.locator('.task-card .task-number')).toHaveText(['T-03', 'T-02', 'T-01']);
 
-  // First ArrowDown selects T-03; Shift+ArrowDown reorders it below T-02 and announces politely.
+  // First ArrowDown selects T-03. Two back-to-back Shift+ArrowDown keydowns in the
+  // same tick are guarded so only one move runs (no 412 conflict toast), leaving T-03
+  // cleanly at position 2 of 3 with a polite live-region announcement.
   await page.keyboard.press('ArrowDown');
   await expect(inbox.getByTestId('task-card-T-03')).toHaveAttribute('data-selected', 'true');
 
-  await page.keyboard.press('Shift+ArrowDown');
+  await page.evaluate(() => {
+    const target = document.activeElement ?? window;
+    target.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', shiftKey: true, bubbles: true }));
+    target.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', shiftKey: true, bubbles: true }));
+  });
   await expect(inbox.locator('.task-card .task-number')).toHaveText(['T-02', 'T-03', 'T-01']);
   await expect(inbox.getByTestId('task-card-T-03')).toHaveAttribute('data-selected', 'true');
   const liveRegion = page.locator('body > [role="status"][aria-live="polite"]');
   await expect(liveRegion).toContainText('Moved T-03 down to position 2 of 3 in Inbox');
+  const kbToast = page.getByTestId('toast').filter({ hasText: 'Reordered T-03' });
+  await expect(kbToast).toBeVisible();
+  await expect(page.getByTestId('toast').filter({ hasText: 'Could not move task' })).toHaveCount(0);
+
+  // A follow-up Shift+ArrowDown immediately after uses the updated ETag/order from cache
+  // (no 412 conflict) to reach position 3 of 3, and Undo restores position 2.
+  await page.keyboard.press('Shift+ArrowDown');
+  await expect(inbox.locator('.task-card .task-number')).toHaveText(['T-02', 'T-01', 'T-03']);
+  await expect(page.getByTestId('toast').filter({ hasText: 'Could not move task' })).toHaveCount(0);
+  await expect(liveRegion).toContainText('Moved T-03 down to position 3 of 3 in Inbox');
+
+  await kbToast.getByRole('button', { name: 'Undo' }).click();
+  await expect(inbox.locator('.task-card .task-number')).toHaveText(['T-02', 'T-03', 'T-01']);
 
   // Shift+ArrowRight moves T-03 into To Do and keeps it selected.
   await page.keyboard.press('Shift+ArrowRight');
@@ -333,6 +383,24 @@ test('List view grouping/sorting persistence, row drag into collapsed Done, and 
   await page.mouse.up();
   await expect(inboxGroup.locator('.tasks-row .task-number')).toHaveText(['T-01', 'T-02']);
 
+  // Undo after List row reorder restores original order, then re-drag to keep flow.
+  const listUndoToast = page.getByTestId('toast').filter({ hasText: 'Reordered T-02' });
+  await expect(listUndoToast).toBeVisible();
+  await listUndoToast.getByRole('button', { name: 'Undo' }).click();
+  await expect(inboxGroup.locator('.tasks-row .task-number')).toHaveText(['T-02', 'T-01']);
+
+  // Dragging across non-Done Column groups works even while sorted by Due date.
+  const groupSelect = list.getByTestId('tasks-list-group-by');
+  const sortSelect = list.getByTestId('tasks-list-sort-by');
+  await sortSelect.selectOption('due');
+  const todoGroup = list.getByTestId('tasks-list-group-to-do');
+  const todoGroupCenter = await centerOf(todoGroup);
+  await beginDragTo(page, inboxGroup.getByTestId('tasks-row-T-02'), todoGroupCenter.x, todoGroupCenter.y);
+  await page.mouse.up();
+  await expect(todoGroup.getByTestId('tasks-row-T-02')).toBeVisible();
+  await expect(inboxGroup.getByTestId('tasks-row-T-02')).toHaveCount(0);
+  await sortSelect.selectOption('manual');
+
   // Story 26: Drag T-01 across groups into collapsed Done -> checks it off!
   const doneGroup = list.getByTestId('tasks-list-group-done');
   const doneCenter = await centerOf(doneGroup);
@@ -346,9 +414,6 @@ test('List view grouping/sorting persistence, row drag into collapsed Done, and 
   await expect(doneGroup.getByTestId('tasks-row-T-01')).toHaveAttribute('data-done', 'true');
 
   // Story 30: Change Group by & Sort by and verify localStorage remembers them across reload.
-  const groupSelect = list.getByTestId('tasks-list-group-by');
-  const sortSelect = list.getByTestId('tasks-list-sort-by');
-
   await groupSelect.selectOption('priority');
   await sortSelect.selectOption('due');
   await expect(list.locator('.tasks-group-heading').first()).toContainText('High · 1');
