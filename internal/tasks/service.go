@@ -196,7 +196,7 @@ func (s *Service) GetTask(ctx context.Context, workspaceID, idOrRef string) (Tas
 				out.ParentTitle = &pt
 			}
 		} else {
-			subRows, err := q.ListActiveTasksByParent(ctx, sqlcgen.ListActiveTasksByParentParams{
+			subRows, err := q.ListAllTasksByParent(ctx, sqlcgen.ListAllTasksByParentParams{
 				WorkspaceID: workspaceID,
 				ParentID:    sql.NullString{String: row.ID, Valid: true},
 			})
@@ -206,8 +206,19 @@ func (s *Service) GetTask(ctx context.Context, workspaceID, idOrRef string) (Tas
 			if len(subRows) > 0 {
 				subs := make([]TaskResource, 0, len(subRows))
 				for _, sr := range subRows {
-					if sr.ArchivedAt.Valid {
-						continue
+					switch {
+					case row.DeletedAt.Valid:
+						if !sr.DeletedAt.Valid {
+							continue
+						}
+					case row.ArchivedAt.Valid:
+						if sr.DeletedAt.Valid || !sr.ArchivedAt.Valid {
+							continue
+						}
+					default:
+						if sr.DeletedAt.Valid || sr.ArchivedAt.Valid {
+							continue
+						}
 					}
 					subRes, err := taskResourceFromRow(sr)
 					if err != nil {
@@ -309,6 +320,19 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 
 		var rows []sqlcgen.Task
 		switch {
+		case filterParentID != "" && (view == "archive" || view == "trash"):
+			allChildren, cErr := q.ListAllTasksByParent(ctx, sqlcgen.ListAllTasksByParentParams{
+				WorkspaceID: workspaceID,
+				ParentID:    sql.NullString{String: filterParentID, Valid: true},
+			})
+			err = cErr
+			for _, child := range allChildren {
+				if view == "archive" && child.ArchivedAt.Valid && !child.DeletedAt.Valid {
+					rows = append(rows, child)
+				} else if view == "trash" && child.DeletedAt.Valid {
+					rows = append(rows, child)
+				}
+			}
 		case filterParentID != "":
 			rows, err = q.ListActiveTasksByParent(ctx, sqlcgen.ListActiveTasksByParentParams{
 				WorkspaceID: workspaceID,
@@ -329,6 +353,15 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 		}
 		if err != nil {
 			return err
+		}
+
+		presentIDs := make(map[string]struct{}, len(rows))
+		if (view == "archive" || view == "trash") && filterParentID == "" {
+			for _, r := range rows {
+				if !r.ParentID.Valid {
+					presentIDs[r.ID] = struct{}{}
+				}
+			}
 		}
 
 		// Apply view, column, and due-date range filters.
@@ -366,6 +399,12 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 			case "upcoming":
 				if !IsUpcomingTask(r, today) {
 					continue
+				}
+			case "archive", "trash":
+				if filterParentID == "" && r.ParentID.Valid {
+					if _, parentPresent := presentIDs[r.ParentID.String]; parentPresent {
+						continue
+					}
 				}
 			}
 			filtered = append(filtered, r)
@@ -466,6 +505,23 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 				}
 				return cmp.Compare(a.ID, b.ID)
 			})
+		case view == "archive":
+			slices.SortFunc(filtered, func(a, b sqlcgen.Task) int {
+				if c := cmp.Compare(archiveSortKey(b), archiveSortKey(a)); c != 0 {
+					return c
+				}
+				if c := cmp.Compare(b.ArchivedAt.String, a.ArchivedAt.String); c != 0 {
+					return c
+				}
+				return cmp.Compare(b.ID, a.ID)
+			})
+		case view == "trash":
+			slices.SortFunc(filtered, func(a, b sqlcgen.Task) int {
+				if c := cmp.Compare(b.DeletedAt.String, a.DeletedAt.String); c != 0 {
+					return c
+				}
+				return cmp.Compare(b.ID, a.ID)
+			})
 		}
 
 		// Apply opaque cursor seek (if supplied).
@@ -473,6 +529,19 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 		if cursor.ID != "" {
 			if idx := slices.IndexFunc(filtered, func(r sqlcgen.Task) bool { return r.ID == cursor.ID }); idx >= 0 {
 				start = idx + 1
+			} else if view == "archive" || view == "trash" {
+				// If the anchor item was restored/purged between pages, seek past its sort key.
+				start = len(filtered)
+				for i, r := range filtered {
+					key := r.DeletedAt.String
+					if view == "archive" {
+						key = archiveSortKey(r)
+					}
+					if key < cursor.Timestamp || (key == cursor.Timestamp && r.ID < cursor.ID) {
+						start = i
+						break
+					}
+				}
 			}
 		}
 		window := filtered[start:]
@@ -487,7 +556,8 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 			}
 			resources = append(resources, res)
 		}
-		if err := attachSubtasksAndParentTitles(rows, resources, view == "board" && filterParentID == "", today); err != nil {
+		embedSubtasks := filterParentID == "" && (view == "board" || view == "archive" || view == "trash")
+		if err := attachSubtasksAndParentTitles(rows, resources, embedSubtasks, view, today); err != nil {
 			return err
 		}
 		// Resolve missing ParentTitle for Subtasks whose parent fell outside the query window
@@ -518,7 +588,21 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 			}
 		}
 		page, err = pagination.BuildPage(resources, limit, func(t TaskResource) pagination.Cursor {
-			key := t.Position
+			var key string
+			switch view {
+			case "archive":
+				if t.CompletedAt != nil {
+					key = db.FormatTime(*t.CompletedAt)
+				} else if t.ArchivedAt != nil {
+					key = db.FormatTime(*t.ArchivedAt)
+				}
+			case "trash":
+				if t.DeletedAt != nil {
+					key = db.FormatTime(*t.DeletedAt)
+				}
+			default:
+				key = t.Position
+			}
 			if key == "" {
 				key = t.UpdatedAt.Format(db.TimestampFormat)
 			}
@@ -527,6 +611,13 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 		return err
 	})
 	return page, err
+}
+
+func archiveSortKey(r sqlcgen.Task) string {
+	if r.CompletedAt.Valid && r.CompletedAt.String != "" {
+		return r.CompletedAt.String
+	}
+	return r.ArchivedAt.String
 }
 
 func isTodayTask(r sqlcgen.Task, today string, loc *time.Location) bool {
