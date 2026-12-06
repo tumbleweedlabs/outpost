@@ -519,6 +519,15 @@
     object-fit: cover;
   }
 
+  .mail-row-avatar[data-avatar-source="bimi"] {
+    background: #fff;
+    box-shadow: inset 0 0 0 1px var(--border-hairline);
+  }
+
+  .mail-row-avatar[data-avatar-source="bimi"] img {
+    object-fit: contain;
+  }
+
   .mail-row-avatar[data-initials] {
     background: light-dark(
       oklch(0.92 0.045 var(--avatar-hue, 250)),
