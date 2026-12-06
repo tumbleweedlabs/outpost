@@ -73,9 +73,12 @@ type TaskResource struct {
 	ScheduledDueDate *string        `json:"scheduled_due_date,omitempty" doc:"Scheduled due date before Snooze (YYYY-MM-DD)."`
 	ScheduledDueTime *string        `json:"scheduled_due_time,omitempty" doc:"Scheduled due time before Snooze (HH:MM)."`
 	StartDate        *string        `json:"start_date,omitempty" doc:"Optional 'Show on Board from' date (YYYY-MM-DD)."`
-	ReturnDate       *string        `json:"return_date,omitempty" doc:"Date a finished recurring task returns to its previous Column (YYYY-MM-DD)."`
-	HasRecurrence    bool           `json:"has_recurrence" doc:"True when the task repeats on a schedule."`
-	CompletedAt      *time.Time     `json:"completed_at,omitempty" doc:"UTC timestamp when checked off."`
+	ReturnDate       *string            `json:"return_date,omitempty" doc:"Date a finished recurring task returns to its previous Column (YYYY-MM-DD)."`
+	HasRecurrence    bool               `json:"has_recurrence" doc:"True when the task repeats on a schedule."`
+	Recurrence       *TaskRecurrence    `json:"recurrence,omitempty" doc:"Schedule-based repeat rule when this task repeats."`
+	CompletionCount  int64              `json:"completion_count,omitempty" doc:"Number of completed occurrences recorded in completion history."`
+	LastCompletedAt  *time.Time         `json:"last_completed_at,omitempty" doc:"UTC timestamp of the most recent recorded completion in history."`
+	CompletedAt      *time.Time         `json:"completed_at,omitempty" doc:"UTC timestamp when checked off."`
 	ArchivedAt       *time.Time     `json:"archived_at,omitempty" doc:"UTC timestamp when archived."`
 	DeletedAt        *time.Time         `json:"deleted_at,omitempty" doc:"UTC timestamp when moved to Trash."`
 	Links            []TaskLinkResource `json:"links,omitempty" doc:"Structured cross-Pillar links attached to this Task, resolved against live targets."`
@@ -95,6 +98,7 @@ type CompleteTaskResource struct {
 // UncompleteTaskParams holds optional inputs for POST /api/v1/tasks/{id}/uncomplete.
 type UncompleteTaskParams struct {
 	RestoreSubtaskIDs []string
+	Timezone          string
 	IfMatch           string
 }
 
@@ -128,6 +132,7 @@ type CreateTaskParams struct {
 	DueDate     *string
 	DueTime     *string
 	StartDate   *string
+	Recurrence  *TaskRecurrenceInput
 	Links       []TaskLinkInput
 	Placement   string // "top" (default) or "bottom"
 	BeforeID    string
@@ -143,7 +148,9 @@ type UpdateTaskParams struct {
 	DueDate     *string // empty string clears
 	DueTime     *string // empty string clears
 	StartDate   *string // empty string clears
+	Recurrence  *TaskRecurrenceInput
 	Links       *[]TaskLinkInput
+	Timezone    string
 	IfMatch     string
 }
 
@@ -153,6 +160,7 @@ type MoveTaskParams struct {
 	BeforeID *string
 	AfterID  *string
 	ParentID *string
+	Timezone string
 	IfMatch  string
 }
 

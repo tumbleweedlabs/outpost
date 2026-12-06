@@ -32,6 +32,7 @@ type Options struct {
 	AuthorizeMutation httpx.AuthorizeMutationFunc
 	OnWorkspaceChange func(wsync.Change)
 	Timezone          func(ctx context.Context, workspaceID string) (string, error)
+	WeekStart         func(ctx context.Context, workspaceID string) (string, error)
 }
 
 // Service owns core Tasks storage, ordering, completion sync, and change-log emission.
@@ -43,6 +44,7 @@ type Service struct {
 	authorizeMutation httpx.AuthorizeMutationFunc
 	onWorkspaceChange func(wsync.Change)
 	timezone          func(ctx context.Context, workspaceID string) (string, error)
+	weekStart         func(ctx context.Context, workspaceID string) (string, error)
 	ftsEnabled        bool
 }
 
@@ -67,6 +69,7 @@ func NewService(opts Options) (*Service, error) {
 		authorizeMutation: opts.AuthorizeMutation,
 		onWorkspaceChange: opts.OnWorkspaceChange,
 		timezone:          opts.Timezone,
+		weekStart:         opts.WeekStart,
 		ftsEnabled:        detectTasksSearch(context.Background(), opts.Store, logger),
 	}, nil
 }
@@ -177,6 +180,14 @@ func (s *Service) GetCounts(ctx context.Context, workspaceID, queryTZ string) (C
 
 // GetTask looks up a single Task or Subtask by tsk_ ID or T- ref.
 func (s *Service) GetTask(ctx context.Context, workspaceID, idOrRef string) (TaskResource, error) {
+	return s.GetTaskInTimezone(ctx, workspaceID, idOrRef, "")
+}
+
+// GetTaskInTimezone looks up a single Task or Subtask by tsk_ ID or T- ref,
+// projecting returned recurring tasks (and their Subtasks) at read time using
+// calendar_timezone or the optional browser timezone fallback.
+func (s *Service) GetTaskInTimezone(ctx context.Context, workspaceID, idOrRef, queryTZ string) (TaskResource, error) {
+	today, _ := s.resolveToday(ctx, workspaceID, queryTZ)
 	var out TaskResource
 	err := s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		row, err := resolveTaskTx(ctx, q, workspaceID, idOrRef)
@@ -187,6 +198,22 @@ func (s *Service) GetTask(ctx context.Context, workspaceID, idOrRef string) (Tas
 		if err != nil {
 			return err
 		}
+		rowReturned := IsReturnedRecurring(row, today)
+		if rowReturned && !row.ParentID.Valid {
+			restoredColID, rErr := resolveRestoredColumnIDTx(ctx, q, workspaceID, row.PreviousColumnID)
+			if rErr != nil {
+				return rErr
+			}
+			out.ColumnID = restoredColID
+			out.PreviousColumnID = nil
+			out.CompletedAt = nil
+			out.ReturnDate = nil
+		} else if rowReturned {
+			out.PreviousColumnID = nil
+			out.CompletedAt = nil
+			out.ReturnDate = nil
+		}
+
 		if row.ParentID.Valid {
 			if parent, err := q.GetTaskByID(ctx, sqlcgen.GetTaskByIDParams{
 				WorkspaceID: workspaceID,
@@ -194,6 +221,14 @@ func (s *Service) GetTask(ctx context.Context, workspaceID, idOrRef string) (Tas
 			}); err == nil {
 				pt := parent.Title
 				out.ParentTitle = &pt
+				if IsReturnedRecurring(parent, today) {
+					if restoredColID, rErr := resolveRestoredColumnIDTx(ctx, q, workspaceID, parent.PreviousColumnID); rErr == nil {
+						out.ColumnID = restoredColID
+					}
+					out.CompletedAt = nil
+					out.ReturnDate = nil
+					out.PreviousColumnID = nil
+				}
 			}
 		} else {
 			subRows, err := q.ListAllTasksByParent(ctx, sqlcgen.ListAllTasksByParentParams{
@@ -224,6 +259,12 @@ func (s *Service) GetTask(ctx context.Context, workspaceID, idOrRef string) (Tas
 					if err != nil {
 						return err
 					}
+					if rowReturned || IsReturnedRecurring(sr, today) {
+						subRes.CompletedAt = nil
+						subRes.ReturnDate = nil
+						subRes.PreviousColumnID = nil
+						subRes.ColumnID = out.ColumnID
+					}
 					pt := out.Title
 					subRes.ParentTitle = &pt
 					subs = append(subs, subRes)
@@ -233,7 +274,7 @@ func (s *Service) GetTask(ctx context.Context, workspaceID, idOrRef string) (Tas
 				}
 			}
 		}
-		if err := s.attachTaskLinksTx(ctx, q, workspaceID, &out); err != nil {
+		if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
 			return err
 		}
 		return nil
@@ -313,11 +354,17 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 			return err
 		}
 		colIndex := make(map[string]int, len(cols))
+		colByID := make(map[string]sqlcgen.TaskColumn, len(cols))
 		doneColID := ""
+		inboxColID := ""
 		for i, c := range cols {
 			colIndex[c.ID] = i
+			colByID[c.ID] = c
 			if c.Role == ColumnRoleDone {
 				doneColID = c.ID
+			}
+			if c.Role == ColumnRoleInbox {
+				inboxColID = c.ID
 			}
 		}
 
@@ -367,10 +414,18 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 			}
 		}
 
+		returnedParents := returnedParentColumns(rows, today, colByID, inboxColID)
+		effCol := func(r sqlcgen.Task) string {
+			if parentColID, ok := isSubtaskOfReturnedParent(r, returnedParents); ok {
+				return parentColID
+			}
+			return effectiveColumnIDForRow(r, today, colByID, inboxColID)
+		}
+
 		// Apply view, column, and due-date range filters.
 		filtered := make([]sqlcgen.Task, 0, len(rows))
 		for _, r := range rows {
-			if filterColID != "" && r.ColumnID != filterColID {
+			if filterColID != "" && effCol(r) != filterColID {
 				continue
 			}
 			if hasDueRange {
@@ -396,7 +451,7 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 					continue
 				}
 			case "today":
-				if !isTodayTask(r, today, loc) {
+				if !isTodayTask(r, today, loc, returnedParents) {
 					continue
 				}
 			case "upcoming":
@@ -430,10 +485,12 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 			})
 		case view == "board" || view == "":
 			slices.SortFunc(filtered, func(a, b sqlcgen.Task) int {
-				if c := cmp.Compare(colIndex[a.ColumnID], colIndex[b.ColumnID]); c != 0 {
+				aCol := effCol(a)
+				bCol := effCol(b)
+				if c := cmp.Compare(colIndex[aCol], colIndex[bCol]); c != 0 {
 					return c
 				}
-				if a.ColumnID == doneColID && b.ColumnID == doneColID {
+				if aCol == doneColID && bCol == doneColID {
 					if c := cmp.Compare(b.CompletedAt.String, a.CompletedAt.String); c != 0 {
 						return c
 					}
@@ -459,8 +516,10 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 			})
 		case view == "today":
 			slices.SortFunc(filtered, func(a, b sqlcgen.Task) int {
-				aDone := !IsTaskEffectivelyOpen(a, today)
-				bDone := !IsTaskEffectivelyOpen(b, today)
+				_, aParentRet := isSubtaskOfReturnedParent(a, returnedParents)
+				_, bParentRet := isSubtaskOfReturnedParent(b, returnedParents)
+				aDone := !IsTaskEffectivelyOpen(a, today) && !aParentRet
+				bDone := !IsTaskEffectivelyOpen(b, today) && !bParentRet
 				if aDone != bDone {
 					if aDone {
 						return 1
@@ -566,10 +625,17 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 			if err != nil {
 				return err
 			}
+			projectReturnedTaskResource(&res, r, today, colByID, inboxColID)
+			if parentColID, ok := isSubtaskOfReturnedParent(r, returnedParents); ok {
+				res.ColumnID = parentColID
+				res.CompletedAt = nil
+				res.ReturnDate = nil
+				res.PreviousColumnID = nil
+			}
 			resources = append(resources, res)
 		}
 		embedSubtasks := filterParentID == "" && (view == "board" || view == "archive" || view == "trash")
-		if err := attachSubtasksAndParentTitles(rows, resources, embedSubtasks, view, today); err != nil {
+		if err := attachSubtasksAndParentTitles(rows, resources, embedSubtasks, view, today, returnedParents); err != nil {
 			return err
 		}
 		// Resolve missing ParentTitle for Subtasks whose parent fell outside the query window
@@ -603,7 +669,7 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 		for i := range resources {
 			linkTargets[i] = &resources[i]
 		}
-		if err := s.attachTaskLinksTx(ctx, q, workspaceID, linkTargets...); err != nil {
+		if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, linkTargets...); err != nil {
 			return err
 		}
 		page, err = pagination.BuildPage(resources, limit, func(t TaskResource) pagination.Cursor {
@@ -646,8 +712,9 @@ func archiveSortKey(r sqlcgen.Task) string {
 	return r.ArchivedAt.String
 }
 
-func isTodayTask(r sqlcgen.Task, today string, loc *time.Location) bool {
-	if IsTaskEffectivelyOpen(r, today) {
+func isTodayTask(r sqlcgen.Task, today string, loc *time.Location, returnedParents map[string]string) bool {
+	_, parentReturned := isSubtaskOfReturnedParent(r, returnedParents)
+	if IsTaskEffectivelyOpen(r, today) || parentReturned {
 		return r.DueDate.Valid && r.DueDate.String <= today
 	}
 	// Checked off today stays visible and crossed out until tomorrow.
@@ -697,6 +764,30 @@ func (s *Service) CreateTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 			return TaskResource{}, err
 		}
 		startDate = sql.NullString{String: sd, Valid: true}
+	}
+
+	var rule *TaskRecurrence
+	if params.Recurrence != nil {
+		rule, err = NormalizeRecurrence(*params.Recurrence)
+		if err != nil {
+			return TaskResource{}, err
+		}
+		if rule != nil {
+			if strings.TrimSpace(params.ParentID) != "" {
+				return TaskResource{}, fmt.Errorf("%w: subtasks cannot repeat", ErrValidation)
+			}
+			if !dueDate.Valid {
+				return TaskResource{}, fmt.Errorf("%w: recurring tasks require a due_date", ErrValidation)
+			}
+			if startDate.Valid {
+				return TaskResource{}, fmt.Errorf("%w: recurring tasks cannot set start_date", ErrValidation)
+			}
+		}
+	}
+	recFreq, recInterval, recWeekdays, showDays := recurrenceToRowColumns(rule)
+	var recAnchor sql.NullString
+	if rule != nil {
+		recAnchor = dueDate
 	}
 
 	var parentID sql.NullString
@@ -793,8 +884,12 @@ func (s *Service) CreateTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 		ScheduledDueDate:   dueDate,
 		ScheduledDueTime:   dueTime,
 		StartDate:          startDate,
-		RecurrenceInterval: 1,
-		ReminderKind:       "none",
+		RecurrenceFreq:       recFreq,
+		RecurrenceInterval:   recInterval,
+		RecurrenceWeekdays:   recWeekdays,
+		ShowDaysBeforeDue:    showDays,
+		RecurrenceAnchorDate: recAnchor,
+		ReminderKind:         "none",
 		CompletedAt:        completedAt,
 		CreatedAt:          nowStr,
 		UpdatedAt:          nowStr,
@@ -919,6 +1014,47 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 			}
 		}
 
+		today, loc := s.resolveToday(ctx, principal.WorkspaceID, params.Timezone)
+		wasReturned := IsReturnedRecurring(row, today)
+
+		recFreq := row.RecurrenceFreq
+		recInterval := row.RecurrenceInterval
+		recWeekdays := row.RecurrenceWeekdays
+		showDays := row.ShowDaysBeforeDue
+		returnDate := row.ReturnDate
+		recAnchor := row.RecurrenceAnchorDate
+		if params.Recurrence != nil {
+			rule, rErr := NormalizeRecurrence(*params.Recurrence)
+			if rErr != nil {
+				return rErr
+			}
+			if rule != nil && row.ParentID.Valid {
+				return fmt.Errorf("%w: subtasks cannot repeat", ErrValidation)
+			}
+			recFreq, recInterval, recWeekdays, showDays = recurrenceToRowColumns(rule)
+			if rule == nil {
+				returnDate = sql.NullString{}
+				recAnchor = sql.NullString{}
+			} else {
+				recAnchor = schedDueDate
+				// Enabling recurrence switches "Show on Board from" to the repeat return schedule;
+				// clear any previously stored one-off start_date unless caller explicitly passed one.
+				if params.StartDate == nil {
+					startDate = sql.NullString{}
+				}
+			}
+		} else if params.DueDate != nil && recFreq.Valid && strings.TrimSpace(recFreq.String) != "" {
+			recAnchor = schedDueDate
+		}
+		if recFreq.Valid && strings.TrimSpace(recFreq.String) != "" {
+			if !dueDate.Valid {
+				return fmt.Errorf("%w: recurring tasks require a due_date", ErrValidation)
+			}
+			if startDate.Valid {
+				return fmt.Errorf("%w: recurring tasks cannot set start_date", ErrValidation)
+			}
+		}
+
 		columnID := row.ColumnID
 		previousColumnID := row.PreviousColumnID
 		position := row.Position
@@ -926,7 +1062,25 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 		nowStr := db.FormatTime(s.clock.Now().UTC())
 		movedIntoDone := false
 
-		if params.ColumnID != nil && strings.TrimSpace(*params.ColumnID) != "" && *params.ColumnID != row.ColumnID {
+		if wasReturned {
+			completedAt = sql.NullString{}
+			returnDate = sql.NullString{}
+			previousColumnID = sql.NullString{}
+			if !row.ParentID.Valid {
+				columnID, err = resolveRestoredColumnIDTx(ctx, q, principal.WorkspaceID, row.PreviousColumnID)
+				if err != nil {
+					return err
+				}
+				if params.ColumnID == nil || strings.TrimSpace(*params.ColumnID) == "" || strings.TrimSpace(*params.ColumnID) == columnID {
+					position, err = s.computePositionTx(ctx, q, principal.WorkspaceID, columnID, "", row.ID, "", "", "top")
+					if err != nil {
+						return err
+					}
+				}
+			}
+		}
+
+		if params.ColumnID != nil && strings.TrimSpace(*params.ColumnID) != "" && strings.TrimSpace(*params.ColumnID) != columnID {
 			if row.ParentID.Valid {
 				return fmt.Errorf("%w: subtasks inherit their parent's Column", ErrValidation)
 			}
@@ -942,7 +1096,7 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 			}
 			oldCol, err := q.GetTaskColumn(ctx, sqlcgen.GetTaskColumnParams{
 				WorkspaceID: principal.WorkspaceID,
-				ID:          row.ColumnID,
+				ID:          columnID,
 			})
 			if err != nil {
 				return err
@@ -958,9 +1112,55 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 				if !completedAt.Valid {
 					completedAt = sql.NullString{String: nowStr, Valid: true}
 				}
-			} else if destCol.Role != ColumnRoleDone && oldCol.Role == ColumnRoleDone {
+				if recFreq.Valid && strings.TrimSpace(recFreq.String) != "" {
+					cand := row
+					cand.DueDate = dueDate
+					cand.DueTime = dueTime
+					cand.ScheduledDueDate = schedDueDate
+					cand.ScheduledDueTime = schedDueTime
+					cand.RecurrenceFreq = recFreq
+					cand.RecurrenceInterval = recInterval
+					cand.RecurrenceWeekdays = recWeekdays
+					cand.ShowDaysBeforeDue = showDays
+					cand.RecurrenceAnchorDate = recAnchor
+					dueDate, dueTime, schedDueDate, schedDueTime, returnDate, err = s.applyRecurringCompletionTx(ctx, q, principal.WorkspaceID, cand, today, nowStr)
+					if err != nil {
+						return err
+					}
+				}
+			} else if destCol.Role != ColumnRoleDone && oldCol.Role == ColumnRoleDone && !wasReturned {
+				if row.CompletedAt.Valid && recurrenceFromRow(row) != nil && params.DueDate == nil {
+					dueDate, dueTime, schedDueDate, schedDueTime, err = revertRecurringCompletionTx(ctx, q, principal.WorkspaceID, row)
+					if err != nil {
+						return err
+					}
+				} else if row.CompletedAt.Valid && recurrenceFromRow(row) != nil {
+					_, _, _, _, err = revertRecurringCompletionTx(ctx, q, principal.WorkspaceID, row)
+					if err != nil {
+						return err
+					}
+				}
 				previousColumnID = sql.NullString{}
 				completedAt = sql.NullString{}
+				returnDate = sql.NullString{}
+			}
+		} else if completedAt.Valid && returnDate.Valid && recFreq.Valid && (params.Recurrence != nil || params.DueDate != nil) {
+			// Task is resting in Done waiting to return, and user adjusted its
+			// recurrence rule or next due date: recompute return_date to stay consistent.
+			cand := row
+			cand.RecurrenceFreq = recFreq
+			cand.RecurrenceInterval = recInterval
+			cand.RecurrenceWeekdays = recWeekdays
+			cand.ShowDaysBeforeDue = showDays
+			if rule := recurrenceFromRow(cand); rule != nil && dueDate.Valid {
+				completedDay := today
+				if ts, pErr := time.Parse(time.RFC3339Nano, completedAt.String); pErr == nil {
+					completedDay = ts.In(loc).Format("2006-01-02")
+				}
+				weekStart := s.resolveWeekStart(ctx, principal.WorkspaceID)
+				if newRet, cErr := ComputeReturnDate(dueDate.String, completedDay, *rule, weekStart); cErr == nil {
+					returnDate = sql.NullString{String: newRet, Valid: true}
+				}
 			}
 		}
 
@@ -980,21 +1180,27 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 		}
 
 		updated, err := q.UpdateTask(ctx, sqlcgen.UpdateTaskParams{
-			ColumnID:         columnID,
-			PreviousColumnID: previousColumnID,
-			Position:         position,
-			Title:            title,
-			Description:      description,
-			Priority:         priority,
-			DueDate:          dueDate,
-			DueTime:          dueTime,
-			ScheduledDueDate: schedDueDate,
-			ScheduledDueTime: schedDueTime,
-			StartDate:        startDate,
-			CompletedAt:      completedAt,
-			UpdatedAt:        nowStr,
-			WorkspaceID:      principal.WorkspaceID,
-			ID:               row.ID,
+			ColumnID:             columnID,
+			PreviousColumnID:     previousColumnID,
+			Position:             position,
+			Title:                title,
+			Description:          description,
+			Priority:             priority,
+			DueDate:              dueDate,
+			DueTime:              dueTime,
+			ScheduledDueDate:     schedDueDate,
+			ScheduledDueTime:     schedDueTime,
+			StartDate:            startDate,
+			RecurrenceFreq:       recFreq,
+			RecurrenceInterval:   recInterval,
+			RecurrenceWeekdays:   recWeekdays,
+			ShowDaysBeforeDue:    showDays,
+			ReturnDate:           returnDate,
+			RecurrenceAnchorDate: recAnchor,
+			CompletedAt:          completedAt,
+			UpdatedAt:            nowStr,
+			WorkspaceID:          principal.WorkspaceID,
+			ID:                   row.ID,
 		})
 		if err != nil {
 			return fmt.Errorf("tasks: update task: %w", err)
@@ -1011,11 +1217,16 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 		if err != nil {
 			return err
 		}
-		if err := s.attachTaskLinksTx(ctx, q, principal.WorkspaceID, &out); err != nil {
+		if err := s.enrichTaskResourcesTx(ctx, q, principal.WorkspaceID, &out); err != nil {
 			return err
 		}
 		if err := s.recordTaskChangeTx(ctx, q, principal.WorkspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
 			return err
+		}
+		if !row.ParentID.Valid && wasReturned {
+			if err := s.resetSubtasksOnReturnTx(ctx, q, principal.WorkspaceID, row.ID, columnID, nowStr); err != nil {
+				return err
+			}
 		}
 		if !row.ParentID.Valid && movedIntoDone {
 			if _, err := s.cascadeCompleteSubtasksTx(ctx, q, principal.WorkspaceID, row.ID, columnID, nowStr); err != nil {
@@ -1069,8 +1280,9 @@ func (s *Service) DeleteTask(ctx context.Context, principal *authctx.Principal, 
 }
 
 // CompleteTaskTx checks off a task inside the caller's write transaction, moving top-level
-// tasks into Done while remembering previous_column_id and cascading check-off to open Subtasks.
-func (s *Service) CompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, idOrRef, ifMatch string) (CompleteTaskResource, error) {
+// tasks into Done while remembering previous_column_id, cascading check-off to open Subtasks,
+// and advancing schedule-based recurring tasks with completion history and return_date.
+func (s *Service) CompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, idOrRef, ifMatch, queryTZ string) (CompleteTaskResource, error) {
 	row, err := resolveTaskTx(ctx, q, workspaceID, idOrRef)
 	if err != nil {
 		return CompleteTaskResource{}, err
@@ -1092,12 +1304,15 @@ func (s *Service) CompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, worksp
 		return CompleteTaskResource{}, err
 	}
 
-	if row.CompletedAt.Valid && (row.ParentID.Valid || row.ColumnID == doneCol.ID) {
+	today, _ := s.resolveToday(ctx, workspaceID, queryTZ)
+	wasReturned := IsReturnedRecurring(row, today)
+
+	if row.CompletedAt.Valid && !wasReturned && (row.ParentID.Valid || row.ColumnID == doneCol.ID) {
 		res, err := taskResourceFromRow(row)
 		if err != nil {
 			return CompleteTaskResource{}, err
 		}
-		if err := s.attachTaskLinksTx(ctx, q, workspaceID, &res); err != nil {
+		if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &res); err != nil {
 			return CompleteTaskResource{}, err
 		}
 		return CompleteTaskResource{TaskResource: res}, nil
@@ -1108,27 +1323,54 @@ func (s *Service) CompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, worksp
 	previousColumnID := row.PreviousColumnID
 	position := row.Position
 
-	if !row.ParentID.Valid && row.ColumnID != doneCol.ID {
-		previousColumnID = sql.NullString{String: row.ColumnID, Valid: true}
-		columnID = doneCol.ID
+	if !row.ParentID.Valid {
+		if wasReturned {
+			restoredColID, rErr := resolveRestoredColumnIDTx(ctx, q, workspaceID, row.PreviousColumnID)
+			if rErr != nil {
+				return CompleteTaskResource{}, rErr
+			}
+			previousColumnID = sql.NullString{String: restoredColID, Valid: true}
+			columnID = doneCol.ID
+		} else if row.ColumnID != doneCol.ID {
+			previousColumnID = sql.NullString{String: row.ColumnID, Valid: true}
+			columnID = doneCol.ID
+		}
+	}
+
+	dueDate := row.DueDate
+	dueTime := row.DueTime
+	schedDueDate := row.ScheduledDueDate
+	schedDueTime := row.ScheduledDueTime
+	returnDate := row.ReturnDate
+	if recurrenceFromRow(row) != nil {
+		dueDate, dueTime, schedDueDate, schedDueTime, returnDate, err = s.applyRecurringCompletionTx(ctx, q, workspaceID, row, today, nowStr)
+		if err != nil {
+			return CompleteTaskResource{}, err
+		}
 	}
 
 	updated, err := q.UpdateTask(ctx, sqlcgen.UpdateTaskParams{
-		ColumnID:         columnID,
-		PreviousColumnID: previousColumnID,
-		Position:         position,
-		Title:            row.Title,
-		Description:      row.Description,
-		Priority:         row.Priority,
-		DueDate:          row.DueDate,
-		DueTime:          row.DueTime,
-		ScheduledDueDate: row.ScheduledDueDate,
-		ScheduledDueTime: row.ScheduledDueTime,
-		StartDate:        row.StartDate,
-		CompletedAt:      sql.NullString{String: nowStr, Valid: true},
-		UpdatedAt:        nowStr,
-		WorkspaceID:      workspaceID,
-		ID:               row.ID,
+		ColumnID:             columnID,
+		PreviousColumnID:     previousColumnID,
+		Position:             position,
+		Title:                row.Title,
+		Description:          row.Description,
+		Priority:             row.Priority,
+		DueDate:              dueDate,
+		DueTime:              dueTime,
+		ScheduledDueDate:     schedDueDate,
+		ScheduledDueTime:     schedDueTime,
+		StartDate:            row.StartDate,
+		RecurrenceFreq:       row.RecurrenceFreq,
+		RecurrenceInterval:   row.RecurrenceInterval,
+		RecurrenceWeekdays:   row.RecurrenceWeekdays,
+		ShowDaysBeforeDue:    row.ShowDaysBeforeDue,
+		ReturnDate:           returnDate,
+		RecurrenceAnchorDate: row.RecurrenceAnchorDate,
+		CompletedAt:          sql.NullString{String: nowStr, Valid: true},
+		UpdatedAt:            nowStr,
+		WorkspaceID:          workspaceID,
+		ID:                   row.ID,
 	})
 	if err != nil {
 		return CompleteTaskResource{}, fmt.Errorf("tasks: complete task: %w", err)
@@ -1137,7 +1379,7 @@ func (s *Service) CompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, worksp
 	if err != nil {
 		return CompleteTaskResource{}, err
 	}
-	if err := s.attachTaskLinksTx(ctx, q, workspaceID, &out); err != nil {
+	if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
 		return CompleteTaskResource{}, err
 	}
 	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
@@ -1145,6 +1387,13 @@ func (s *Service) CompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, worksp
 	}
 	var cascaded []string
 	if !row.ParentID.Valid {
+		if wasReturned {
+			// Subtasks were effectively open upon return; reopen them first so
+			// cascadeCompleteSubtasksTx records them cleanly for Undo.
+			if err := s.resetSubtasksOnReturnTx(ctx, q, workspaceID, row.ID, columnID, nowStr); err != nil {
+				return CompleteTaskResource{}, err
+			}
+		}
 		cascaded, err = s.cascadeCompleteSubtasksTx(ctx, q, workspaceID, row.ID, columnID, nowStr)
 		if err != nil {
 			return CompleteTaskResource{}, err
@@ -1162,7 +1411,8 @@ func (s *Service) CompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, worksp
 }
 
 // UncompleteTaskTx unchecks a task inside the caller's write transaction, restoring top-level
-// tasks to previous_column_id (or Inbox if that Column was deleted) and optionally reopening
+// tasks to previous_column_id (or Inbox if that Column was deleted), cleanly removing any
+// completion history entry for a waiting recurring task, and optionally reopening
 // cascaded Subtasks on Undo.
 func (s *Service) UncompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, idOrRef string, params UncompleteTaskParams) (TaskResource, error) {
 	row, err := resolveTaskTx(ctx, q, workspaceID, idOrRef)
@@ -1190,6 +1440,28 @@ func (s *Service) UncompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, work
 	}
 
 	nowStr := db.FormatTime(s.clock.Now().UTC())
+	today, _ := s.resolveToday(ctx, workspaceID, params.Timezone)
+
+	if IsReturnedRecurring(row, today) {
+		// Already effectively open for the next occurrence: materialize return
+		// without deleting prior completion history.
+		updated, _, err := s.materializeReturnIfDueTx(ctx, q, workspaceID, row, today, true)
+		if err != nil {
+			return TaskResource{}, err
+		}
+		out, err := taskResourceFromRow(updated)
+		if err != nil {
+			return TaskResource{}, err
+		}
+		if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
+			return TaskResource{}, err
+		}
+		if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
+			return TaskResource{}, err
+		}
+		return out, nil
+	}
+
 	if !row.CompletedAt.Valid && (row.ParentID.Valid || row.ColumnID != doneCol.ID) {
 		if len(params.RestoreSubtaskIDs) > 0 {
 			if err := s.restoreCascadedSubtasksTx(ctx, q, workspaceID, row.ID, params.RestoreSubtaskIDs, nowStr); err != nil {
@@ -1200,7 +1472,7 @@ func (s *Service) UncompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, work
 		if err != nil {
 			return TaskResource{}, err
 		}
-		if err := s.attachTaskLinksTx(ctx, q, workspaceID, &res); err != nil {
+		if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &res); err != nil {
 			return TaskResource{}, err
 		}
 		return res, nil
@@ -1210,24 +1482,9 @@ func (s *Service) UncompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, work
 	position := row.Position
 
 	if !row.ParentID.Valid {
-		restoredColID := ""
-		if row.PreviousColumnID.Valid && row.PreviousColumnID.String != "" {
-			if col, err := q.GetTaskColumn(ctx, sqlcgen.GetTaskColumnParams{
-				WorkspaceID: workspaceID,
-				ID:          row.PreviousColumnID.String,
-			}); err == nil && col.Role != ColumnRoleDone {
-				restoredColID = col.ID
-			}
-		}
-		if restoredColID == "" {
-			inboxCol, err := q.GetTaskColumnByRole(ctx, sqlcgen.GetTaskColumnByRoleParams{
-				WorkspaceID: workspaceID,
-				Role:        ColumnRoleInbox,
-			})
-			if err != nil {
-				return TaskResource{}, err
-			}
-			restoredColID = inboxCol.ID
+		restoredColID, rErr := resolveRestoredColumnIDTx(ctx, q, workspaceID, row.PreviousColumnID)
+		if rErr != nil {
+			return TaskResource{}, rErr
 		}
 		if restoredColID != row.ColumnID {
 			columnID = restoredColID
@@ -1240,22 +1497,33 @@ func (s *Service) UncompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, work
 		}
 	}
 
+	dueDate, dueTime, schedDueDate, schedDueTime, err := revertRecurringCompletionTx(ctx, q, workspaceID, row)
+	if err != nil {
+		return TaskResource{}, err
+	}
+
 	updated, err := q.UpdateTask(ctx, sqlcgen.UpdateTaskParams{
-		ColumnID:         columnID,
-		PreviousColumnID: sql.NullString{},
-		Position:         position,
-		Title:            row.Title,
-		Description:      row.Description,
-		Priority:         row.Priority,
-		DueDate:          row.DueDate,
-		DueTime:          row.DueTime,
-		ScheduledDueDate: row.ScheduledDueDate,
-		ScheduledDueTime: row.ScheduledDueTime,
-		StartDate:        row.StartDate,
-		CompletedAt:      sql.NullString{},
-		UpdatedAt:        nowStr,
-		WorkspaceID:      workspaceID,
-		ID:               row.ID,
+		ColumnID:             columnID,
+		PreviousColumnID:     sql.NullString{},
+		Position:             position,
+		Title:                row.Title,
+		Description:          row.Description,
+		Priority:             row.Priority,
+		DueDate:              dueDate,
+		DueTime:              dueTime,
+		ScheduledDueDate:     schedDueDate,
+		ScheduledDueTime:     schedDueTime,
+		StartDate:            row.StartDate,
+		RecurrenceFreq:       row.RecurrenceFreq,
+		RecurrenceInterval:   row.RecurrenceInterval,
+		RecurrenceWeekdays:   row.RecurrenceWeekdays,
+		ShowDaysBeforeDue:    row.ShowDaysBeforeDue,
+		ReturnDate:           sql.NullString{},
+		RecurrenceAnchorDate: row.RecurrenceAnchorDate,
+		CompletedAt:          sql.NullString{},
+		UpdatedAt:            nowStr,
+		WorkspaceID:          workspaceID,
+		ID:                   row.ID,
 	})
 	if err != nil {
 		return TaskResource{}, fmt.Errorf("tasks: uncomplete task: %w", err)
@@ -1264,7 +1532,7 @@ func (s *Service) UncompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, work
 	if err != nil {
 		return TaskResource{}, err
 	}
-	if err := s.attachTaskLinksTx(ctx, q, workspaceID, &out); err != nil {
+	if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
 		return TaskResource{}, err
 	}
 	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
@@ -1301,6 +1569,9 @@ func (s *Service) MoveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 		return CompleteTaskResource{}, err
 	}
 
+	today, _ := s.resolveToday(ctx, workspaceID, params.Timezone)
+	wasReturned := IsReturnedRecurring(row, today)
+
 	beforeID := ""
 	if params.BeforeID != nil {
 		beforeID = strings.TrimSpace(*params.BeforeID)
@@ -1314,6 +1585,12 @@ func (s *Service) MoveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 	// A top-level task sending parent_id="" falls through to the normal move path so
 	// subtask column sync, Done cascade, and previous_column_id rules apply.
 	if params.ParentID != nil && (row.ParentID.Valid || strings.TrimSpace(*params.ParentID) != "") {
+		if wasReturned {
+			row, _, err = s.materializeReturnIfDueTx(ctx, q, workspaceID, row, today, false)
+			if err != nil {
+				return CompleteTaskResource{}, err
+			}
+		}
 		moved, err := s.moveTaskParentTx(ctx, q, workspaceID, row, *params.ParentID, params.ColumnID, beforeID, afterID)
 		if err != nil {
 			return CompleteTaskResource{}, err
@@ -1325,7 +1602,15 @@ func (s *Service) MoveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 		return CompleteTaskResource{}, fmt.Errorf("%w: subtasks belong to their parent's Column", ErrValidation)
 	}
 
-	targetColID := row.ColumnID
+	effectiveOldColID := row.ColumnID
+	if !row.ParentID.Valid && wasReturned {
+		effectiveOldColID, err = resolveRestoredColumnIDTx(ctx, q, workspaceID, row.PreviousColumnID)
+		if err != nil {
+			return CompleteTaskResource{}, err
+		}
+	}
+
+	targetColID := effectiveOldColID
 	if params.ColumnID != nil && strings.TrimSpace(*params.ColumnID) != "" {
 		targetColID = strings.TrimSpace(*params.ColumnID)
 	}
@@ -1341,14 +1626,14 @@ func (s *Service) MoveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 	}
 	oldCol, err := q.GetTaskColumn(ctx, sqlcgen.GetTaskColumnParams{
 		WorkspaceID: workspaceID,
-		ID:          row.ColumnID,
+		ID:          effectiveOldColID,
 	})
 	if err != nil {
 		return CompleteTaskResource{}, err
 	}
 
 	placement := "bottom"
-	if destCol.ID != row.ColumnID {
+	if destCol.ID != effectiveOldColID {
 		placement = "top"
 	}
 	newPos, err := s.computePositionTx(ctx, q, workspaceID, destCol.ID, row.ParentID.String, row.ID, beforeID, afterID, placement)
@@ -1359,6 +1644,16 @@ func (s *Service) MoveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 	nowStr := db.FormatTime(s.clock.Now().UTC())
 	previousColumnID := row.PreviousColumnID
 	completedAt := row.CompletedAt
+	dueDate := row.DueDate
+	dueTime := row.DueTime
+	schedDueDate := row.ScheduledDueDate
+	schedDueTime := row.ScheduledDueTime
+	returnDate := row.ReturnDate
+	if wasReturned {
+		completedAt = sql.NullString{}
+		returnDate = sql.NullString{}
+		previousColumnID = sql.NullString{}
+	}
 	movedIntoDone := false
 	if !row.ParentID.Valid {
 		if destCol.Role == ColumnRoleDone && oldCol.Role != ColumnRoleDone {
@@ -1367,28 +1662,47 @@ func (s *Service) MoveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 			if !completedAt.Valid {
 				completedAt = sql.NullString{String: nowStr, Valid: true}
 			}
-		} else if destCol.Role != ColumnRoleDone && oldCol.Role == ColumnRoleDone {
+			if recurrenceFromRow(row) != nil {
+				dueDate, dueTime, schedDueDate, schedDueTime, returnDate, err = s.applyRecurringCompletionTx(ctx, q, workspaceID, row, today, nowStr)
+				if err != nil {
+					return CompleteTaskResource{}, err
+				}
+			}
+		} else if destCol.Role != ColumnRoleDone && oldCol.Role == ColumnRoleDone && !wasReturned {
+			if row.CompletedAt.Valid && recurrenceFromRow(row) != nil {
+				dueDate, dueTime, schedDueDate, schedDueTime, err = revertRecurringCompletionTx(ctx, q, workspaceID, row)
+				if err != nil {
+					return CompleteTaskResource{}, err
+				}
+			}
 			previousColumnID = sql.NullString{}
 			completedAt = sql.NullString{}
+			returnDate = sql.NullString{}
 		}
 	}
 
 	updated, err := q.UpdateTask(ctx, sqlcgen.UpdateTaskParams{
-		ColumnID:         destCol.ID,
-		PreviousColumnID: previousColumnID,
-		Position:         newPos,
-		Title:            row.Title,
-		Description:      row.Description,
-		Priority:         row.Priority,
-		DueDate:          row.DueDate,
-		DueTime:          row.DueTime,
-		ScheduledDueDate: row.ScheduledDueDate,
-		ScheduledDueTime: row.ScheduledDueTime,
-		StartDate:        row.StartDate,
-		CompletedAt:      completedAt,
-		UpdatedAt:        nowStr,
-		WorkspaceID:      workspaceID,
-		ID:               row.ID,
+		ColumnID:             destCol.ID,
+		PreviousColumnID:     previousColumnID,
+		Position:             newPos,
+		Title:                row.Title,
+		Description:          row.Description,
+		Priority:             row.Priority,
+		DueDate:              dueDate,
+		DueTime:              dueTime,
+		ScheduledDueDate:     schedDueDate,
+		ScheduledDueTime:     schedDueTime,
+		StartDate:            row.StartDate,
+		RecurrenceFreq:       row.RecurrenceFreq,
+		RecurrenceInterval:   row.RecurrenceInterval,
+		RecurrenceWeekdays:   row.RecurrenceWeekdays,
+		ShowDaysBeforeDue:    row.ShowDaysBeforeDue,
+		ReturnDate:           returnDate,
+		RecurrenceAnchorDate: row.RecurrenceAnchorDate,
+		CompletedAt:          completedAt,
+		UpdatedAt:            nowStr,
+		WorkspaceID:          workspaceID,
+		ID:                   row.ID,
 	})
 	if err != nil {
 		return CompleteTaskResource{}, fmt.Errorf("tasks: move task: %w", err)
@@ -1397,13 +1711,18 @@ func (s *Service) MoveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 	if err != nil {
 		return CompleteTaskResource{}, err
 	}
-	if err := s.attachTaskLinksTx(ctx, q, workspaceID, &out); err != nil {
+	if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
 		return CompleteTaskResource{}, err
 	}
 	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
 		return CompleteTaskResource{}, err
 	}
 	var cascaded []string
+	if !row.ParentID.Valid && wasReturned {
+		if err := s.resetSubtasksOnReturnTx(ctx, q, workspaceID, row.ID, destCol.ID, nowStr); err != nil {
+			return CompleteTaskResource{}, err
+		}
+	}
 	if !row.ParentID.Valid && movedIntoDone {
 		cascaded, err = s.cascadeCompleteSubtasksTx(ctx, q, workspaceID, row.ID, destCol.ID, nowStr)
 		if err != nil {
@@ -1500,11 +1819,13 @@ func (s *Service) computePositionTx(
 	}
 
 	siblings := make([]sqlcgen.Task, 0, len(rawSiblings))
+	seenSiblings := make(map[string]struct{}, len(rawSiblings))
 	for _, s := range rawSiblings {
 		if s.ID == excludeTaskID {
 			continue
 		}
 		siblings = append(siblings, s)
+		seenSiblings[s.ID] = struct{}{}
 	}
 
 	var beforeID, afterID string
@@ -1530,42 +1851,92 @@ func (s *Service) computePositionTx(
 	}
 
 	// For top-level Column placement, align sibling ordering with the on-screen
-	// Board order so freshly arrived Start-date cards sit at the top and any move
-	// or insert relative to them materializes their top position permanently.
+	// Board order so freshly arrived Start-date and returned recurring cards sit
+	// at the top and any move or insert relative to them materializes their top
+	// position and returned Column permanently.
+	// Use realToday for DB materialization so placing a card next to a future
+	// Start-date neighbour never prematurely returns a waiting recurring task.
 	anyFreshArrival := false
 	freshByID := make(map[string]bool)
-	if parentID == "" && len(siblings) > 0 {
-		today, loc := s.resolveToday(ctx, workspaceID, "")
-		if beforeRow.StartDate.Valid && beforeRow.StartDate.String > today {
-			today = beforeRow.StartDate.String
+	returnedByID := make(map[string]bool)
+	if parentID == "" {
+		realToday, loc := s.resolveToday(ctx, workspaceID, "")
+		sortToday := realToday
+		if beforeRow.StartDate.Valid && beforeRow.StartDate.String > sortToday {
+			sortToday = beforeRow.StartDate.String
 		}
-		if afterRow.StartDate.Valid && afterRow.StartDate.String > today {
-			today = afterRow.StartDate.String
+		if afterRow.StartDate.Valid && afterRow.StartDate.String > sortToday {
+			sortToday = afterRow.StartDate.String
 		}
-		for _, sib := range siblings {
-			if ok, _ := FreshArrivalDate(sib, today, loc); ok {
-				freshByID[sib.ID] = true
-				anyFreshArrival = true
+		if beforeRow.ReturnDate.Valid && beforeRow.ReturnDate.String > sortToday {
+			sortToday = beforeRow.ReturnDate.String
+		}
+		if afterRow.ReturnDate.Valid && afterRow.ReturnDate.String > sortToday {
+			sortToday = afterRow.ReturnDate.String
+		}
+		returnedRows, rErr := q.ListReturnedRecurringTasks(ctx, sqlcgen.ListReturnedRecurringTasksParams{
+			WorkspaceID: workspaceID,
+			Today:       sql.NullString{String: realToday, Valid: true},
+		})
+		if rErr != nil {
+			return "", rErr
+		}
+		if len(returnedRows) > 0 {
+			cols, cErr := q.ListTaskColumns(ctx, workspaceID)
+			if cErr != nil {
+				return "", cErr
+			}
+			colByID := make(map[string]sqlcgen.TaskColumn, len(cols))
+			inboxColID := ""
+			for _, c := range cols {
+				colByID[c.ID] = c
+				if c.Role == ColumnRoleInbox {
+					inboxColID = c.ID
+				}
+			}
+			for _, rr := range returnedRows {
+				if rr.ID == excludeTaskID {
+					continue
+				}
+				if effectiveColumnIDForRow(rr, realToday, colByID, inboxColID) != columnID {
+					continue
+				}
+				returnedByID[rr.ID] = true
+				if _, exists := seenSiblings[rr.ID]; !exists {
+					siblings = append(siblings, rr)
+					seenSiblings[rr.ID] = struct{}{}
+				}
 			}
 		}
-		if anyFreshArrival {
-			slices.SortFunc(siblings, func(a, b sqlcgen.Task) int {
-				aArr, aArrDate := FreshArrivalDate(a, today, loc)
-				bArr, bArrDate := FreshArrivalDate(b, today, loc)
-				if aArr != bArr {
-					if aArr {
-						return -1
+		if len(siblings) > 0 {
+			for _, sib := range siblings {
+				if ok, _ := FreshArrivalDate(sib, sortToday, loc); ok {
+					freshByID[sib.ID] = true
+					anyFreshArrival = true
+				}
+				if returnedByID[sib.ID] {
+					anyFreshArrival = true
+				}
+			}
+			if anyFreshArrival {
+				slices.SortFunc(siblings, func(a, b sqlcgen.Task) int {
+					aArr, aArrDate := FreshArrivalDate(a, sortToday, loc)
+					bArr, bArrDate := FreshArrivalDate(b, sortToday, loc)
+					if aArr != bArr {
+						if aArr {
+							return -1
+						}
+						return 1
 					}
-					return 1
-				}
-				if aArr && aArrDate != bArrDate {
-					return cmp.Compare(bArrDate, aArrDate)
-				}
-				if c := cmp.Compare(a.Position, b.Position); c != 0 {
-					return c
-				}
-				return cmp.Compare(a.ID, b.ID)
-			})
+					if aArr && aArrDate != bArrDate {
+						return cmp.Compare(bArrDate, aArrDate)
+					}
+					if c := cmp.Compare(a.Position, b.Position); c != 0 {
+						return c
+					}
+					return cmp.Compare(a.ID, b.ID)
+				})
+			}
 		}
 	}
 
@@ -1624,6 +1995,41 @@ func (s *Service) computePositionTx(
 		slot := i
 		if i >= insertIdx {
 			slot = i + 1
+		}
+		if returnedByID[sib.ID] {
+			upd, err := q.UpdateTask(ctx, sqlcgen.UpdateTaskParams{
+				ColumnID:             columnID,
+				PreviousColumnID:     sql.NullString{},
+				Position:             rebalanced[slot],
+				Title:                sib.Title,
+				Description:          sib.Description,
+				Priority:             sib.Priority,
+				DueDate:              sib.DueDate,
+				DueTime:              sib.DueTime,
+				ScheduledDueDate:     sib.ScheduledDueDate,
+				ScheduledDueTime:     sib.ScheduledDueTime,
+				StartDate:            sib.StartDate,
+				RecurrenceFreq:       sib.RecurrenceFreq,
+				RecurrenceInterval:   sib.RecurrenceInterval,
+				RecurrenceWeekdays:   sib.RecurrenceWeekdays,
+				ShowDaysBeforeDue:    sib.ShowDaysBeforeDue,
+				ReturnDate:           sql.NullString{},
+				RecurrenceAnchorDate: sib.RecurrenceAnchorDate,
+				CompletedAt:          sql.NullString{},
+				UpdatedAt:            nowStr,
+				WorkspaceID:          workspaceID,
+				ID:                   sib.ID,
+			})
+			if err != nil {
+				return "", fmt.Errorf("tasks: materialize returned sibling position: %w", err)
+			}
+			if err := s.recordTaskChangeTx(ctx, q, workspaceID, upd.ID, upd.ParentID.String, TaskETag(upd.ID, upd.Version), wsync.OpUpsert); err != nil {
+				return "", err
+			}
+			if err := s.resetSubtasksOnReturnTx(ctx, q, workspaceID, sib.ID, columnID, nowStr); err != nil {
+				return "", err
+			}
+			continue
 		}
 		if sib.Position == rebalanced[slot] && !freshByID[sib.ID] {
 			continue
@@ -1706,6 +2112,7 @@ func taskResourceFromRow(row sqlcgen.Task) (TaskResource, error) {
 		StartDate:        nullStringPtr(row.StartDate),
 		ReturnDate:       nullStringPtr(row.ReturnDate),
 		HasRecurrence:    row.RecurrenceFreq.Valid && row.RecurrenceFreq.String != "",
+		Recurrence:       recurrenceFromRow(row),
 		Version:          row.Version,
 		ETag:             TaskETag(row.ID, row.Version),
 		CreatedAt:        createdAt.UTC(),

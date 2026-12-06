@@ -1317,6 +1317,74 @@
     gap: 0.45rem;
   }
 
+  /* ------------------------------------------------------------ Recurrence editor */
+  .task-recurrence {
+    gap: 0.4rem;
+  }
+
+  .task-recurrence-inline-row {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  .task-recurrence-inline-label {
+    font-size: 0.75rem;
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+
+  .task-recurrence-num {
+    inline-size: 3.5rem;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .task-recurrence-weekdays {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 0.2rem;
+    border: 0;
+    padding: 0;
+    margin: 0;
+  }
+
+  .task-recurrence-day {
+    display: grid;
+    place-items: center;
+    block-size: 1.65rem;
+    border-radius: 0.35rem;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    font-size: 0.7rem;
+    font-weight: 600;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .task-recurrence-day:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+  }
+
+  .task-recurrence-day[data-active] {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-fg);
+  }
+
+  .task-recurrence-day:has(input:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  .task-recurrence-stop {
+    align-self: flex-start;
+    padding: 0.2rem 0.55rem;
+    font-size: 0.75rem;
+  }
+
   @media (width < 768px) {
     .task-dialog {
       margin: 0;

@@ -812,6 +812,13 @@ func (i *Instance) Start(ctx context.Context) error {
 			}
 			return prefs.CalendarTimezone, nil
 		},
+		WeekStart: func(wsCtx context.Context, workspaceID string) (string, error) {
+			prefs, perr := settingsSvc.Preferences(wsCtx, workspaceID)
+			if perr != nil {
+				return "", perr
+			}
+			return prefs.CalendarWeekStart, nil
+		},
 	})
 	if err != nil {
 		_ = i.Close()

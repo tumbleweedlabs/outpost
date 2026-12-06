@@ -43,7 +43,7 @@ func (s *Service) ArchiveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspa
 		if err != nil {
 			return TaskResource{}, err
 		}
-		if err := s.attachTaskLinksTx(ctx, q, workspaceID, &res); err != nil {
+		if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &res); err != nil {
 			return TaskResource{}, err
 		}
 		return res, nil
@@ -63,7 +63,7 @@ func (s *Service) ArchiveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspa
 	if err != nil {
 		return TaskResource{}, err
 	}
-	if err := s.attachTaskLinksTx(ctx, q, workspaceID, &out); err != nil {
+	if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
 		return TaskResource{}, err
 	}
 	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
@@ -97,7 +97,7 @@ func (s *Service) UnarchiveTaskTx(ctx context.Context, q *sqlcgen.Queries, works
 		if err != nil {
 			return TaskResource{}, err
 		}
-		if err := s.attachTaskLinksTx(ctx, q, workspaceID, &res); err != nil {
+		if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &res); err != nil {
 			return TaskResource{}, err
 		}
 		return res, nil
@@ -171,7 +171,7 @@ func (s *Service) UnarchiveTaskTx(ctx context.Context, q *sqlcgen.Queries, works
 	if err != nil {
 		return TaskResource{}, err
 	}
-	if err := s.attachTaskLinksTx(ctx, q, workspaceID, &out); err != nil {
+	if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
 		return TaskResource{}, err
 	}
 	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
@@ -283,7 +283,7 @@ func (s *Service) RestoreTaskTx(ctx context.Context, q *sqlcgen.Queries, workspa
 		if err != nil {
 			return TaskResource{}, err
 		}
-		if err := s.attachTaskLinksTx(ctx, q, workspaceID, &res); err != nil {
+		if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &res); err != nil {
 			return TaskResource{}, err
 		}
 		return res, nil
@@ -383,7 +383,7 @@ func (s *Service) RestoreTaskTx(ctx context.Context, q *sqlcgen.Queries, workspa
 	if err != nil {
 		return TaskResource{}, err
 	}
-	if err := s.attachTaskLinksTx(ctx, q, workspaceID, &out); err != nil {
+	if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
 		return TaskResource{}, err
 	}
 	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
