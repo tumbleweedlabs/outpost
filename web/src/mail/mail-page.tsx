@@ -565,7 +565,7 @@ export function MailPage({
       }
     }
     if (rows.every((row) => row.folderRole === 'trash' || row.folderRole === 'spam')) {
-      return new Set<MailMessageAction>(['mark_read', 'mark_unread', 'flag', 'unflag', 'trash', 'delete']);
+      return new Set<MailMessageAction>(['mark_read', 'mark_unread', 'flag', 'unflag', 'pin', 'unpin', 'trash', 'delete']);
     }
     return actions;
   }
