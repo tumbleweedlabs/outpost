@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,19 +18,26 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/tumbleweedlabs/outpost/internal/adminstream"
+	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
+	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
 const (
-	adminJobsAPIPath            = "/api/v1/admin/jobs"
-	adminJobQueuesAPIPath       = "/api/v1/admin/jobs/queues"
-	adminJobClearFailedAPIPath  = "/api/v1/admin/jobs/clear-failed"
-	adminAuditLogAPIPath        = "/api/v1/admin/audit-log"
+	adminJobsAPIPath           = "/api/v1/admin/jobs"
+	adminJobQueuesAPIPath      = "/api/v1/admin/jobs/queues"
+	adminJobClearFailedAPIPath = "/api/v1/admin/jobs/clear-failed"
+	adminJobExportAPIPath      = "/api/v1/admin/jobs/export"
+	adminAuditLogAPIPath       = "/api/v1/admin/audit-log"
 )
 
 func init() {
+	registerAdminAccessRoutes(adminAccessRoute{
+		method: http.MethodGet,
+		path:   adminJobExportAPIPath,
+	})
 	registerAdminContentCheck("admin_jobs", func(t *testing.T, f adminContentFixture) []byte {
 		// Plant a failed job in Alice's Workspace whose payload and raw error
 		// contain Alice's private Workspace markers, plus open the Admin stream
@@ -115,6 +124,20 @@ func init() {
 		out.Write(f.getAdmin(t, adminJobsAPIPath))
 		out.WriteByte('\n')
 		out.Write(f.getAdmin(t, adminJobsAPIPath+"?status=failed"))
+		out.WriteByte('\n')
+		exportJSON := f.getAdmin(t, adminJobExportAPIPath+"?format=json")
+		exportCSV := f.getAdmin(t, adminJobExportAPIPath+"?format=csv")
+		for _, jobID := range failedJobIDs {
+			if !bytes.Contains(exportJSON, []byte(jobID)) {
+				t.Fatalf("admin failed jobs JSON export missing seeded marker job %s", jobID)
+			}
+			if !bytes.Contains(exportCSV, []byte(jobID)) {
+				t.Fatalf("admin failed jobs CSV export missing seeded marker job %s", jobID)
+			}
+		}
+		out.Write(exportJSON)
+		out.WriteByte('\n')
+		out.Write(exportCSV)
 		out.WriteByte('\n')
 		out.Write(cancelBody)
 		out.WriteByte('\n')
@@ -910,4 +933,353 @@ func TestAdminJobsClearedAtUpgradeExistingInstance(t *testing.T) {
 
 	resp, body = doJSONReq(t, upgraded, http.MethodPost, adminJobsAPIPath+"/"+preFailedID+"/retry", nil, adminCookie, sameOriginHeaders(upgraded))
 	assertAccountStatus(t, resp, body, http.StatusConflict, "job_not_retryable")
+}
+
+func TestAdminJobsExportJSONAndCSV(t *testing.T) {
+	t.Parallel()
+
+	f := newIsolationFixture(t)
+	wantCSVHeader := []string{
+		"id", "kind", "queue", "status", "attempts", "max_attempts",
+		"error_summary", "run_at", "created_at", "updated_at",
+	}
+
+	// 1. Authz and format validation (including check=true).
+	for _, query := range []string{"?format=json", "?format=csv"} {
+		resp, body := doJSONReq(t, f.ti, http.MethodGet, adminJobExportAPIPath+query, nil, nil, nil)
+		assertAccountStatus(t, resp, body, http.StatusUnauthorized, "unauthenticated")
+
+		resp, body = doJSONReq(t, f.ti, http.MethodGet, adminJobExportAPIPath+query, nil, f.bobCookie, nil)
+		assertAccountStatus(t, resp, body, http.StatusForbidden, "admin_required")
+	}
+	for _, badQuery := range []string{"?format=xml", "?format=txt", "?format=json&format=csv", "?format=xml&check=true"} {
+		resp, body := doJSONReq(t, f.ti, http.MethodGet, adminJobExportAPIPath+badQuery, nil, f.adminCookie, nil)
+		assertAccountStatus(t, resp, body, http.StatusBadRequest, "invalid_format")
+	}
+	for _, checkQuery := range []string{"?format=json&check=true", "?format=csv&check=true", "?check=true"} {
+		resp, body := doJSONReq(t, f.ti, http.MethodGet, adminJobExportAPIPath+checkQuery, nil, f.adminCookie, nil)
+		assertAccountStatus(t, resp, body, http.StatusNoContent, "")
+		if len(body) != 0 {
+			t.Fatalf("GET %s returned non-empty body %q", adminJobExportAPIPath+checkQuery, body)
+		}
+		if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+			t.Fatalf("check Cache-Control = %q, want no-store", cc)
+		}
+		if xcto := resp.Header.Get("X-Content-Type-Options"); xcto != "nosniff" {
+			t.Fatalf("check X-Content-Type-Options = %q, want nosniff", xcto)
+		}
+	}
+
+	// 2. Empty export (with non-failed jobs present) yields valid empty JSON array and header-only CSV.
+	for _, query := range []string{"", "?format=json"} {
+		resp, body := doJSONReq(t, f.ti, http.MethodGet, adminJobExportAPIPath+query, nil, f.adminCookie, nil)
+		assertAccountStatus(t, resp, body, http.StatusOK, "")
+		if ct := resp.Header.Get("Content-Type"); ct != "application/json; charset=utf-8" {
+			t.Fatalf("empty JSON Content-Type = %q", ct)
+		}
+		if cd := resp.Header.Get("Content-Disposition"); cd != `attachment; filename="outpost-failed-jobs.json"` {
+			t.Fatalf("empty JSON Content-Disposition = %q", cd)
+		}
+		if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+			t.Fatalf("empty JSON Cache-Control = %q", cc)
+		}
+		if xcto := resp.Header.Get("X-Content-Type-Options"); xcto != "nosniff" {
+			t.Fatalf("empty JSON X-Content-Type-Options = %q", xcto)
+		}
+		var empty []httpapi.AdminJob
+		if err := json.Unmarshal(body, &empty); err != nil || len(empty) != 0 {
+			t.Fatalf("empty JSON export = %q, err=%v", body, err)
+		}
+	}
+
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, adminJobExportAPIPath+"?format=csv", nil, f.adminCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	if ct := resp.Header.Get("Content-Type"); ct != "text/csv; charset=utf-8" {
+		t.Fatalf("empty CSV Content-Type = %q", ct)
+	}
+	if cd := resp.Header.Get("Content-Disposition"); cd != `attachment; filename="outpost-failed-jobs.csv"` {
+		t.Fatalf("empty CSV Content-Disposition = %q", cd)
+	}
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("empty CSV Cache-Control = %q", cc)
+	}
+	if xcto := resp.Header.Get("X-Content-Type-Options"); xcto != "nosniff" {
+		t.Fatalf("empty CSV X-Content-Type-Options = %q", xcto)
+	}
+	emptyCSV, err := csv.NewReader(bytes.NewReader(body)).ReadAll()
+	if err != nil || len(emptyCSV) != 1 || !slices.Equal(emptyCSV[0], wantCSVHeader) {
+		t.Fatalf("empty CSV export = %v, err=%v", emptyCSV, err)
+	}
+
+	// 3. Seed uncleared failed jobs (including redacted secrets, formula-like kinds,
+	// CSV special chars, and nil error_summary) alongside cleared, queued, succeeded,
+	// and cancelled jobs.
+	baseTime := f.ti.Clock.Now().UTC().Add(-2 * time.Hour)
+	insertJob := func(jobID, workspaceID string, pool jobs.Pool, kind, status, payload, lastErr, clearedAt string, updatedAt time.Time) error {
+		ts := db.FormatTime(updatedAt)
+		var wsID, errVal, clearedVal any
+		if workspaceID != "" {
+			wsID = workspaceID
+		}
+		if lastErr != "" {
+			errVal = lastErr
+		}
+		if clearedAt != "" {
+			clearedVal = clearedAt
+		}
+		_, err := f.ti.DB.Writer().ExecContext(
+			t.Context(),
+			`INSERT INTO jobs (id, workspace_id, pool, kind, payload_json, status, attempts, max_attempts, run_at, last_error, cleared_at, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, 2, 3, ?, ?, ?, ?, ?)`,
+			jobID, wsID, string(pool), kind, payload, status, ts, errVal, clearedVal, ts, ts,
+		)
+		return err
+	}
+
+	secretJobID := id.MustNew(id.PrefixJob)
+	formulaJobID := id.MustNew(id.PrefixJob)
+	spaceFormulaJobID := id.MustNew(id.PrefixJob)
+	nilErrJobID := id.MustNew(id.PrefixJob)
+	clearedJobID := id.MustNew(id.PrefixJob)
+	succeededJobID := id.MustNew(id.PrefixJob)
+	cancelledJobID := id.MustNew(id.PrefixJob)
+
+	for _, seed := range []struct {
+		id          string
+		workspaceID string
+		pool        jobs.Pool
+		kind        string
+		status      string
+		payload     string
+		lastErr     string
+		clearedAt   string
+		updatedAt   time.Time
+	}{
+		{
+			id:          secretJobID,
+			workspaceID: f.alice.WorkspaceID,
+			pool:        jobs.PoolIO,
+			kind:        "mail.sync",
+			status:      "failed",
+			payload:     `{"secret_payload":"export-secret-payload-991","user":"alice@secret-export.invalid"}`,
+			lastErr:     `dial tcp: lookup imap.export-secret.invalid: auth failed password=export-pw-777 token=tok_export888 on /var/lib/outpost/users/alice/Files/budget.pdf`,
+			updatedAt:   baseTime.Add(10 * time.Second),
+		},
+		{
+			id:        formulaJobID,
+			pool:      jobs.PoolMaintenance,
+			kind:      `=cmd|' /C calc'!A0,"quoted",comma`,
+			status:    "failed",
+			payload:   `{}`,
+			lastErr:   "job lease expired after max attempts",
+			updatedAt: baseTime.Add(20 * time.Second),
+		},
+		{
+			id:        spaceFormulaJobID,
+			pool:      jobs.PoolIO,
+			kind:      "  +SUM(A1:A2)",
+			status:    "failed",
+			payload:   `{}`,
+			lastErr:   "jobs: cancelled",
+			updatedAt: baseTime.Add(30 * time.Second),
+		},
+		{
+			id:        nilErrJobID,
+			pool:      jobs.PoolMaintenance,
+			kind:      "maintenance.prune_audit_logs",
+			status:    "failed",
+			payload:   `{}`,
+			lastErr:   "",
+			updatedAt: baseTime.Add(40 * time.Second),
+		},
+		{
+			id:        clearedJobID,
+			pool:      jobs.PoolIO,
+			kind:      "mail.sync",
+			status:    "failed",
+			payload:   `{}`,
+			lastErr:   "cleared failure",
+			clearedAt: db.FormatTime(baseTime.Add(45 * time.Second)),
+			updatedAt: baseTime.Add(45 * time.Second),
+		},
+		{
+			id:        succeededJobID,
+			pool:      jobs.PoolIO,
+			kind:      "mail.sync",
+			status:    "succeeded",
+			payload:   `{}`,
+			updatedAt: baseTime.Add(50 * time.Second),
+		},
+		{
+			id:        cancelledJobID,
+			pool:      jobs.PoolMaintenance,
+			kind:      "search.reindex",
+			status:    "cancelled",
+			payload:   `{}`,
+			updatedAt: baseTime.Add(60 * time.Second),
+		},
+	} {
+		if err := insertJob(seed.id, seed.workspaceID, seed.pool, seed.kind, seed.status, seed.payload, seed.lastErr, seed.clearedAt, seed.updatedAt); err != nil {
+			t.Fatalf("seed job %s: %v", seed.id, err)
+		}
+	}
+
+	// Fetch the Admin list for status=failed to verify export matches the exact redacted shape.
+	resp, listBody := doJSONReq(t, f.ti, http.MethodGet, adminJobsAPIPath+"?status=failed", nil, f.adminCookie, nil)
+	assertAccountStatus(t, resp, listBody, http.StatusOK, "")
+	failedList := decodeIsolation[httpapi.AdminJobsPage](t, listBody)
+	if len(failedList.Items) != 4 {
+		t.Fatalf("failed list count = %d, want 4", len(failedList.Items))
+	}
+
+	// Verify JSON export matches the redacted Admin job list exactly and leaks no secrets or cleared/non-failed jobs.
+	resp, jsonBody := doJSONReq(t, f.ti, http.MethodGet, adminJobExportAPIPath+"?format=json", nil, f.adminCookie, nil)
+	assertAccountStatus(t, resp, jsonBody, http.StatusOK, "")
+	for _, forbidden := range []string{
+		"export-secret-payload-991", "export-pw-777", "tok_export888",
+		"imap.export-secret.invalid", "alice@secret-export.invalid", "budget.pdf",
+		f.alice.WorkspaceID, `"workspace_id"`, `"payload"`, `"payload_json"`, `"dedupe_key"`, `"lease_owner"`,
+		clearedJobID, succeededJobID, cancelledJobID,
+	} {
+		if strings.Contains(string(jsonBody), forbidden) {
+			t.Fatalf("JSON export leaked/included forbidden string %q: %s", forbidden, jsonBody)
+		}
+	}
+	var exportedJSON []httpapi.AdminJob
+	if err := json.Unmarshal(jsonBody, &exportedJSON); err != nil {
+		t.Fatalf("unmarshal JSON export: %v\nbody=%s", err, jsonBody)
+	}
+	if len(exportedJSON) != len(failedList.Items) {
+		t.Fatalf("JSON export count = %d, want %d", len(exportedJSON), len(failedList.Items))
+	}
+	for i := range exportedJSON {
+		got := exportedJSON[i]
+		want := failedList.Items[i]
+		if got.ID != want.ID || got.Kind != want.Kind || got.Queue != want.Queue || got.Status != want.Status ||
+			got.Attempts != want.Attempts || got.MaxAttempts != want.MaxAttempts ||
+			!got.RunAt.Equal(want.RunAt) || !got.CreatedAt.Equal(want.CreatedAt) || !got.UpdatedAt.Equal(want.UpdatedAt) {
+			t.Fatalf("JSON export[%d] = %+v, want %+v", i, got, want)
+		}
+		if (got.ErrorSummary == nil) != (want.ErrorSummary == nil) ||
+			(got.ErrorSummary != nil && *got.ErrorSummary != *want.ErrorSummary) {
+			t.Fatalf("JSON export[%d].ErrorSummary = %v, want %v", i, got.ErrorSummary, want.ErrorSummary)
+		}
+	}
+
+	// Verify CSV export matches all rows, neutralizes formula injection, quotes properly, and leaks nothing.
+	resp, csvBody := doJSONReq(t, f.ti, http.MethodGet, adminJobExportAPIPath+"?format=csv", nil, f.adminCookie, nil)
+	assertAccountStatus(t, resp, csvBody, http.StatusOK, "")
+	for _, forbidden := range []string{
+		"export-secret-payload-991", "export-pw-777", "tok_export888",
+		"imap.export-secret.invalid", "alice@secret-export.invalid", "budget.pdf",
+		f.alice.WorkspaceID, clearedJobID, succeededJobID, cancelledJobID,
+	} {
+		if strings.Contains(string(csvBody), forbidden) {
+			t.Fatalf("CSV export leaked/included forbidden string %q: %s", forbidden, csvBody)
+		}
+	}
+	csvRows, err := csv.NewReader(bytes.NewReader(csvBody)).ReadAll()
+	if err != nil {
+		t.Fatalf("parse CSV export: %v\nbody=%s", err, csvBody)
+	}
+	if len(csvRows) != len(failedList.Items)+1 || !slices.Equal(csvRows[0], wantCSVHeader) {
+		t.Fatalf("CSV header/len = %v (%d), want %v (%d)", csvRows[0], len(csvRows), wantCSVHeader, len(failedList.Items)+1)
+	}
+	csvByID := make(map[string][]string, len(csvRows)-1)
+	for i, want := range failedList.Items {
+		row := csvRows[i+1]
+		if row[0] != want.ID || row[2] != want.Queue || row[3] != want.Status || row[4] != "2" || row[5] != "3" {
+			t.Fatalf("CSV row %d = %v, want ID=%s queue=%s status=%s", i, row, want.ID, want.Queue, want.Status)
+		}
+		wantErr := ""
+		if want.ErrorSummary != nil {
+			wantErr = *want.ErrorSummary
+		}
+		if row[6] != wantErr {
+			t.Fatalf("CSV row %d error_summary = %q, want %q", i, row[6], wantErr)
+		}
+		csvByID[row[0]] = row
+	}
+	if got := csvByID[formulaJobID][1]; got != `'=cmd|' /C calc'!A0,"quoted",comma` {
+		t.Fatalf("CSV formula kind = %q, want apostrophe-prefixed", got)
+	}
+	if got := csvByID[spaceFormulaJobID][1]; got != "'  +SUM(A1:A2)" {
+		t.Fatalf("CSV leading-space formula kind = %q, want apostrophe-prefixed", got)
+	}
+	if got := csvByID[nilErrJobID][6]; got != "" {
+		t.Fatalf("CSV nil error_summary = %q, want empty", got)
+	}
+
+	// 4. Multi-batch streaming export (> 200 rows, including duplicate updated_at
+	// timestamps to exercise the (updated_at, id) keyset tie-breaker) streams every
+	// uncleared failed job without truncation or duplicates.
+	const seededExtra = 235
+	batchTime := baseTime.Add(-time.Hour)
+	tx, err := f.ti.DB.Writer().BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatalf("begin seed tx: %v", err)
+	}
+	for i := range seededExtra {
+		pool := jobs.PoolIO
+		if i%2 == 1 {
+			pool = jobs.PoolMaintenance
+		}
+		// Group every 5 jobs under the same timestamp to verify tie-breaking by id.
+		ts := db.FormatTime(batchTime.Add(time.Duration(i/5) * time.Second))
+		if _, err := tx.ExecContext(
+			t.Context(),
+			`INSERT INTO jobs (id, workspace_id, pool, kind, payload_json, status, attempts, max_attempts, run_at, last_error, created_at, updated_at)
+			 VALUES (?, NULL, ?, 'test.batch_export', '{}', 'failed', 1, 1, ?, 'batch failure', ?, ?)`,
+			id.MustNew(id.PrefixJob), string(pool), ts, ts, ts,
+		); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("seed batch job %d: %v", i, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit batch seed tx: %v", err)
+	}
+
+	wantTotal := 4 + seededExtra
+
+	resp, batchJSONBody := doJSONReq(t, f.ti, http.MethodGet, adminJobExportAPIPath+"?format=json", nil, f.adminCookie, nil)
+	assertAccountStatus(t, resp, batchJSONBody, http.StatusOK, "")
+	var batchJSON []httpapi.AdminJob
+	if err := json.Unmarshal(batchJSONBody, &batchJSON); err != nil {
+		t.Fatalf("unmarshal multi-batch JSON export: %v", err)
+	}
+	if len(batchJSON) != wantTotal {
+		t.Fatalf("multi-batch JSON export count = %d, want %d", len(batchJSON), wantTotal)
+	}
+	seenIDs := make(map[string]struct{}, len(batchJSON))
+	for i, item := range batchJSON {
+		if _, dup := seenIDs[item.ID]; dup {
+			t.Fatalf("duplicate job %s in multi-batch JSON export", item.ID)
+		}
+		seenIDs[item.ID] = struct{}{}
+		if item.Status != "failed" || item.ClearedAt != nil {
+			t.Fatalf("unexpected non-uncleared-failed job in export: %+v", item)
+		}
+		if i > 0 {
+			prev := batchJSON[i-1]
+			if item.UpdatedAt.After(prev.UpdatedAt) || (item.UpdatedAt.Equal(prev.UpdatedAt) && item.ID > prev.ID) {
+				t.Fatalf("multi-batch JSON export out of order at %d: prev=(%s,%s) cur=(%s,%s)", i, prev.UpdatedAt, prev.ID, item.UpdatedAt, item.ID)
+			}
+		}
+	}
+
+	resp, batchCSVBody := doJSONReq(t, f.ti, http.MethodGet, adminJobExportAPIPath+"?format=csv", nil, f.adminCookie, nil)
+	assertAccountStatus(t, resp, batchCSVBody, http.StatusOK, "")
+	batchCSV, err := csv.NewReader(bytes.NewReader(batchCSVBody)).ReadAll()
+	if err != nil {
+		t.Fatalf("parse multi-batch CSV export: %v", err)
+	}
+	if len(batchCSV) != wantTotal+1 {
+		t.Fatalf("multi-batch CSV row count = %d, want %d", len(batchCSV), wantTotal+1)
+	}
+	for i, item := range batchJSON {
+		if batchCSV[i+1][0] != item.ID {
+			t.Fatalf("multi-batch CSV row %d ID = %s, want %s", i, batchCSV[i+1][0], item.ID)
+		}
+	}
 }
