@@ -1,4 +1,4 @@
-package app_test
+package syncconn_test
 
 import (
 	"net/http"
@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
 // raceCardEdit edits a Contact while the provider changes the same card, and
@@ -100,7 +101,7 @@ func TestCardDAVConflictResolutionHTTP(t *testing.T) {
 		map[string]string{"target_id": f.people}, 409, "wrong_conflict_kind")
 	body := f.change(t, http.MethodPost, syncConflictsPath+"/"+copied.ID+"/duplicate-contact", "",
 		map[string]string{"target_id": f.work}, 201, "")
-	duplicate := decodeIsolation[bookContact](t, body)
+	duplicate := apiclient.Decode[bookContact](t, body)
 	f.awaitIdle(t)
 	if duplicate.ID == bob.ID || f.contacts(t, f.work)["Bob Local"].ID != duplicate.ID ||
 		f.contacts(t, f.people)["Bob by phone"].ID != bob.ID || len(f.conflicts(t)) != 0 {

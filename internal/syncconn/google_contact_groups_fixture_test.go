@@ -1,4 +1,4 @@
-package app_test
+package syncconn_test
 
 import (
 	"encoding/json"

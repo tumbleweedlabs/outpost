@@ -1,4 +1,4 @@
-package app_test
+package syncconn_test
 
 import (
 	"fmt"
@@ -10,6 +10,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
 // friendsUID is the Apple-style group card in the People book.
@@ -45,7 +46,7 @@ func connectCardTwoWay(t *testing.T, f davConnectFixture) cardTwoWayFixture {
 	f.provider.put("people", "friends.vcf", appleGroup(friendsUID, "Friends", adaUID))
 	f.provider.put("work", "dave.vcf", providerCard(daveUID, "Dave"))
 	f.provider.put("work", "team.vcf", providerGroup(hikersUID, "Team", daveUID))
-	awaitSyncJob(t, f.isolationFixture, f.connectAll(t, f.account(davProviderPassword), f.discoverAll(t, f.account(davProviderPassword))), "succeeded")
+	awaitSyncJob(t, f.syncFixture, f.connectAll(t, f.account(davProviderPassword), f.discoverAll(t, f.account(davProviderPassword))), "succeeded")
 	books := listAddressBooks(t, f)
 	for _, name := range []string{"People", "Work"} {
 		collection := f.collection(t, name)
@@ -75,7 +76,7 @@ func (f cardTwoWayFixture) contacts(t *testing.T, bookID string) map[string]book
 
 func (f cardTwoWayFixture) group(t *testing.T, bookID, name string) groupDocument {
 	t.Helper()
-	for _, group := range bookGroups(t, f.isolationFixture, bookID) {
+	for _, group := range bookGroups(t, f.syncFixture, bookID) {
 		if group.Name == name {
 			return group
 		}
@@ -87,25 +88,25 @@ func (f cardTwoWayFixture) group(t *testing.T, bookID, name string) groupDocumen
 func (f cardTwoWayFixture) create(t *testing.T, bookID, name string) bookContact {
 	t.Helper()
 	resp, body := f.post(t, addressBooksPath+"/"+bookID+"/contacts", map[string]string{"first_name": name})
-	assertAccountStatus(t, resp, body, 201, "")
-	return decodeIsolation[bookContact](t, body)
+	apiclient.AssertStatus(t, resp, body, 201, "")
+	return apiclient.Decode[bookContact](t, body)
 }
 
 func (f cardTwoWayFixture) editContact(t *testing.T, contact bookContact, fields any) bookContact {
 	t.Helper()
-	return decodeIsolation[bookContact](t, f.change(t, http.MethodPatch, contactsPath+"/"+contact.ID, contact.ETag, fields, 200, ""))
+	return apiclient.Decode[bookContact](t, f.change(t, http.MethodPatch, contactsPath+"/"+contact.ID, contact.ETag, fields, 200, ""))
 }
 
 func (f cardTwoWayFixture) createGroup(t *testing.T, bookID, name string) groupDocument {
 	t.Helper()
 	resp, body := f.post(t, addressBooksPath+"/"+bookID+"/groups", map[string]string{"name": name})
-	assertAccountStatus(t, resp, body, 201, "")
-	return decodeIsolation[groupDocument](t, body)
+	apiclient.AssertStatus(t, resp, body, 201, "")
+	return apiclient.Decode[groupDocument](t, body)
 }
 
 func (f cardTwoWayFixture) cardOf(t *testing.T, contactID string) string {
 	t.Helper()
-	card, _ := rawContactVCard(t, f.isolationFixture, contactID)
+	card, _ := rawContactVCard(t, f.syncFixture, contactID)
 	return card
 }
 
@@ -221,10 +222,10 @@ func TestCardDAVTwoWayPushHTTP(t *testing.T) {
 
 	// Pulling again finds Outpost's own versions and changes nothing.
 	writes := len(f.provider.written())
-	before, groups := f.contacts(t, f.people), bookGroups(t, f.isolationFixture, f.people)
+	before, groups := f.contacts(t, f.people), bookGroups(t, f.syncFixture, f.people)
 	f.syncNow(t, "succeeded")
 	after := f.contacts(t, f.people)
-	if len(after) != 3 || len(f.provider.written()) != writes || !slices.Equal(bookGroups(t, f.isolationFixture, f.people), groups) {
+	if len(after) != 3 || len(f.provider.written()) != writes || !slices.Equal(bookGroups(t, f.syncFixture, f.people), groups) {
 		t.Fatalf("the sync after uploading changed or duplicated cards: %+v", after)
 	}
 	for name, contact := range before {
@@ -242,7 +243,7 @@ func TestCardDAVTwoWayPushHTTP(t *testing.T) {
 		t.Fatalf("a deleted Contact is still searchable: %v", ids)
 	}
 
-	deltas := contactDelta(t, f.isolationFixture, 0)
+	deltas := contactDelta(t, f.syncFixture, 0)
 	for _, item := range []struct{ id, op string }{
 		{erin.ID, "upsert"}, {ada.ID, "upsert"}, {bob.ID, "delete"}, {friends.ID, "upsert"}, {hikers.ID, "delete"}, {builders.ID, "upsert"},
 	} {
@@ -258,7 +259,7 @@ func TestCardDAVTwoWayPushHTTP(t *testing.T) {
 func TestCardDAVTwoWayMoveMergeImportHTTP(t *testing.T) {
 	t.Parallel()
 	f := newCardTwoWayFixture(t)
-	mine := createAddressBookFor(t, f.isolationFixture, f.aliceCookie, "Mine")
+	mine := createAddressBookFor(t, f.syncFixture, f.AliceCookie, "Mine")
 	listed := f.contacts(t, f.people)
 	ada, bob, carol := listed["Ada"], listed["Bob"], listed["Carol"]
 
@@ -288,7 +289,7 @@ func TestCardDAVTwoWayMoveMergeImportHTTP(t *testing.T) {
 	}
 
 	// Moving in uploads the card in the destination's vCard 3.0.
-	zed := selectContact(t, f.isolationFixture, addressBooksPath+"/"+mine.ID, "Zed")
+	zed := selectContact(t, f.syncFixture, addressBooksPath+"/"+mine.ID, "Zed")
 	if card := f.cardOf(t, zed.ID); !strings.Contains(card, "VERSION:4.0\r\n") {
 		t.Fatalf("a local Contact should start as vCard 4.0:\n%s", card)
 	}
@@ -322,8 +323,8 @@ func TestCardDAVTwoWayMoveMergeImportHTTP(t *testing.T) {
 		"address_book_id": f.people, "duplicate_policy": "update",
 		"vcard": providerCard(bobUID, "Bob", "EMAIL:bob@example.test\r\n", "BDAY:19900102\r\n"),
 	})
-	assertAccountStatus(t, resp, body, 202, "")
-	f.awaitJobRow(t, decodeIsolation[struct {
+	apiclient.AssertStatus(t, resp, body, 202, "")
+	f.awaitJobRow(t, apiclient.Decode[struct {
 		JobID string `json:"job_id"`
 	}](t, body).JobID)
 	f.awaitIdle(t)
@@ -447,8 +448,8 @@ func TestCardDAVTwoWayConflictsHTTP(t *testing.T) {
 		t.Fatalf("a later sync changed the conflicts: %+v", got)
 	}
 	for _, probe := range []string{syncConflictsPath + "/" + raced.ID, connectionsPath + "/" + f.connectionID + "/conflicts"} {
-		resp, body := doJSONReq(t, f.ti, http.MethodGet, probe, nil, f.bobCookie, nil)
-		assertAccountStatus(t, resp, body, 404, "not_found")
+		resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, probe, nil, f.BobCookie, nil)
+		apiclient.AssertStatus(t, resp, body, 404, "not_found")
 	}
 
 	// The provider deleted the Contact the User edited.
@@ -553,9 +554,9 @@ func TestCardDAVTwoWayReadOnlyHTTP(t *testing.T) {
 		friends := f.group(t, f.people, "Friends")
 		f.change(t, http.MethodPatch, contactGroupsPath+"/"+friends.ID, friends.ETag, map[string]string{"name": "Nope"}, 403, "read_only_address_book")
 		resp, body := f.post(t, addressBooksPath+"/"+f.people+"/contacts", map[string]string{"first_name": "New"})
-		assertAccountStatus(t, resp, body, 403, "read_only_address_book")
+		apiclient.AssertStatus(t, resp, body, 403, "read_only_address_book")
 		resp, body = f.post(t, addressBooksPath+"/"+f.people+"/groups", map[string]string{"name": "Locals"})
-		assertAccountStatus(t, resp, body, 403, "read_only_address_book")
+		apiclient.AssertStatus(t, resp, body, 403, "read_only_address_book")
 		if listAddressBooks(t, f.davConnectFixture)[f.people].Writable || f.collection(t, "People").Writable {
 			t.Fatal("the Address Book should be read-only")
 		}
@@ -608,9 +609,9 @@ func TestCardDAVTwoWayDisconnectHTTP(t *testing.T) {
 	t.Parallel()
 	preview := func(t *testing.T, f cardTwoWayFixture, path string) (events, people int) {
 		t.Helper()
-		resp, body := doJSONReq(t, f.ti, http.MethodGet, path, nil, f.aliceCookie, nil)
-		assertAccountStatus(t, resp, body, 200, "")
-		got := decodeIsolation[struct{ Events, Contacts int }](t, body)
+		resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, path, nil, f.AliceCookie, nil)
+		apiclient.AssertStatus(t, resp, body, 200, "")
+		got := apiclient.Decode[struct{ Events, Contacts int }](t, body)
 		return got.Events, got.Contacts
 	}
 	// waiting leaves one failed change and one conflict on the People book.
@@ -658,7 +659,7 @@ func TestCardDAVTwoWayDisconnectHTTP(t *testing.T) {
 		writes := len(f.provider.written())
 		f.editContact(t, kept, map[string]string{"first_name": "Ada", "last_name": "Kept"})
 		f.createGroup(t, f.people, "Locals")
-		if n := f.count(t, "SELECT count(*) FROM dav_pushes WHERE workspace_id = ?", f.alice.WorkspaceID); n != 0 || len(f.provider.written()) != writes {
+		if n := f.count(t, "SELECT count(*) FROM dav_pushes WHERE workspace_id = ?", f.Alice.WorkspaceID); n != 0 || len(f.provider.written()) != writes {
 			t.Fatalf("an edit after the disconnect was queued for the provider: %d", n)
 		}
 	})
@@ -729,12 +730,12 @@ func TestCardDAVTwoWayForwardUpgradeHTTP(t *testing.T) {
 	t.Parallel()
 	previous := testutil.MigrationsBefore(t, "carddav_two_way_sync")
 	dir := t.TempDir()
-	f := newIsolationFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
-	ws := f.alice.WorkspaceID
+	f := newSyncFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
+	ws := f.Alice.WorkspaceID
 	const connection = "syc_00000000-0000-7000-8000-000000000001"
 	exec := func(query string, args ...any) {
 		t.Helper()
-		if _, err := f.ti.DB.Writer().ExecContext(t.Context(), query, args...); err != nil {
+		if _, err := f.TI.DB.Writer().ExecContext(t.Context(), query, args...); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -755,11 +756,11 @@ func TestCardDAVTwoWayForwardUpgradeHTTP(t *testing.T) {
 			VALUES (?, ?, ?, 'contacts', ?, ?, ?, ?, ?)`,
 			fmt.Sprintf("dco_00000000-0000-7000-8000-00000000000%d", i), connection, ws, "https://dav.example.test/"+slug+"/", slug, book.remote, book.off, bookID)
 	}
-	if err := f.ti.Instance.Close(); err != nil {
+	if err := f.TI.Instance.Close(); err != nil {
 		t.Fatal(err)
 	}
-	f.ti = testutil.NewTestInstance(t, testutil.WithDataDir(dir))
-	listed := listAddressBooks(t, davConnectFixture{isolationFixture: f})
+	f.TI = testutil.NewTestInstance(t, testutil.WithDataDir(dir))
+	listed := listAddressBooks(t, davConnectFixture{syncFixture: f})
 	for i, book := range books {
 		got := listed[fmt.Sprintf("abk_00000000-0000-7000-8000-00000000000%d", i)]
 		if got.ID == "" || got.Writable != book.writable || got.SyncConnectionID != connection {
