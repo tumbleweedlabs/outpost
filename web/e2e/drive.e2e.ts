@@ -1196,6 +1196,8 @@ test.describe('Drive', () => {
   test('organizes a selection with the keyboard and a folder drop', async ({ page, context, origin }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await page.goto('/drive');
+    await expect(page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Upload', exact: true })).toBeEnabled();
     const create = page.getByRole('button', { name: 'New', exact: true });
     await create.focus();
     await page.keyboard.press('Enter');
@@ -1539,6 +1541,11 @@ test.describe('Drive', () => {
     await writeFile(join(previewDir, '03-page.html'), unsafeHTML);
     await writeFile(join(previewDir, '04-data.csv'), csvLines.join('\n') + '\n');
     await writeFile(join(previewDir, '05-binary.bin'), Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]));
+    await post(context, origin, '/drive/rescan');
+    await expect.poll(async () => {
+      const recent = await context.request.get(origin + '/api/v1/drive/items', { params: { view: 'recent' } });
+      return recent.ok() ? ((await recent.json()) as { items: { name: string }[] }).items.map(({ name }) => name) : [];
+    }).toEqual(expect.arrayContaining(['01-photo.png', '05-binary.bin']));
 
     await page.goto('/drive');
     await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
