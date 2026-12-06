@@ -1,4 +1,4 @@
-package httpapi
+package syncconn
 
 import (
 	"context"
@@ -9,7 +9,6 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/providersync"
-	"github.com/tumbleweedlabs/outpost/internal/syncconn"
 )
 
 // storedGooglePerson reads the stored Google copy of one contact, or nil.
@@ -35,13 +34,13 @@ func storedGooglePerson(ctx context.Context, q *sqlcgen.Queries, collectionID, r
 // map and a change made on Google in between is never overwritten. A new
 // Contact carries its UID, so a create whose answer was lost is found again
 // instead of sent twice. When Google refuses, it reads Google's copy so
-// recordPush settles the change the same way it settles a CardDAV one.
-func sendGoogleContactPush(ctx context.Context, deps Dependencies, session *syncconn.Session, collection sqlcgen.DavCollection, push sqlcgen.DavPush) syncconn.PushResult {
-	q := deps.Store().Queries()
-	var result syncconn.PushResult
+// recordPushTx settles the change the same way it settles a CardDAV one.
+func (s *Service) sendGoogleContactPush(ctx context.Context, session *Session, collection sqlcgen.DavCollection, push sqlcgen.DavPush) PushResult {
+	q := s.store.Queries()
+	var result PushResult
 	var contactUpdate *googleContactUpdate
 	result.Err = session.DoGoogle(ctx, func(client *providersync.GoogleClient) error {
-		result = syncconn.PushResult{}
+		result = PushResult{}
 		contactUpdate = nil
 		people := client.PeopleBase()
 		card := func(person *providersync.GoogleContact) *providersync.Object {
@@ -74,7 +73,7 @@ func sendGoogleContactPush(ctx context.Context, deps Dependencies, session *sync
 			if err != nil {
 				return err
 			}
-			if stored == nil && push.Op == syncconn.PushPut {
+			if stored == nil && push.Op == PushPut {
 				// No stored copy: Google deleted it, and the User chose to
 				// keep the Contact, so it is created again.
 				if stored, err = client.Person(ctx, resource); err != nil {
@@ -86,7 +85,7 @@ func sendGoogleContactPush(ctx context.Context, deps Dependencies, session *sync
 			current = stored != nil && card(stored).ETag == push.BaseEtag
 		}
 		if !known {
-			found, err := landedGoogleCreate(ctx, q, collection, push, syncconn.ItemContact,
+			found, err := landedGoogleCreate(ctx, q, collection, push, ItemContact,
 				func(href string) (string, bool) { return providersync.GoogleResourceName(people, href) },
 				func(resource, etag string) *providersync.GoogleContact {
 					return &providersync.GoogleContact{ResourceName: resource, ETag: etag}
@@ -94,7 +93,7 @@ func sendGoogleContactPush(ctx context.Context, deps Dependencies, session *sync
 				func() (*providersync.GoogleContact, error) {
 					return client.FindContact(ctx, providersync.CardUID(push.Ical))
 				})
-			if errors.Is(err, syncconn.ErrPushMoved) {
+			if errors.Is(err, ErrPushMoved) {
 				// Sent next as an edit of the copy the sync attached.
 				result.Href, result.ETag = people+found.ResourceName, found.ETag
 				return err
@@ -103,16 +102,16 @@ func sendGoogleContactPush(ctx context.Context, deps Dependencies, session *sync
 				return err
 			}
 			if found == nil {
-				if push.Op == syncconn.PushDelete {
+				if push.Op == PushDelete {
 					return nil // It never reached Google.
 				}
-				return createGoogleContact(ctx, deps, client, collection, push, done)
+				return s.createGoogleContact(ctx, client, collection, push, done)
 			}
 			resource, base, current = found.ResourceName, found, true
 			result.Href = people + resource
 		}
 
-		if push.Op == syncconn.PushDelete {
+		if push.Op == PushDelete {
 			return deleteGoogleContact(ctx, client, resource, base, current, push.BaseEtag, card, &result, &contactUpdate)
 		}
 		if !current {
@@ -188,7 +187,7 @@ func keepGoogleUID(ctx context.Context, client *providersync.GoogleClient, base,
 
 // refusedGoogleContact reads Google's current copy after a refused change.
 func refusedGoogleContact(ctx context.Context, client *providersync.GoogleClient, resource, local string, refused error,
-	card func(*providersync.GoogleContact) *providersync.Object, done func(providersync.GoogleContact) error, result *syncconn.PushResult, update **googleContactUpdate) error {
+	card func(*providersync.GoogleContact) *providersync.Object, done func(providersync.GoogleContact) error, result *PushResult, update **googleContactUpdate) error {
 	fresh, err := client.Person(ctx, resource)
 	if err != nil {
 		return err
@@ -199,7 +198,7 @@ func refusedGoogleContact(ctx context.Context, client *providersync.GoogleClient
 // settleRefusedGoogleContact reports Google's copy, fresh, as the provider
 // copy of a refused change, unless it already holds the change.
 func settleRefusedGoogleContact(fresh *providersync.GoogleContact, resource, local string, refused error,
-	card func(*providersync.GoogleContact) *providersync.Object, done func(providersync.GoogleContact) error, result *syncconn.PushResult, update **googleContactUpdate) error {
+	card func(*providersync.GoogleContact) *providersync.Object, done func(providersync.GoogleContact) error, result *PushResult, update **googleContactUpdate) error {
 	if fresh == nil {
 		*update = &googleContactUpdate{deletes: []string{resource}}
 		return providersync.ErrPrecondition // Deleted on Google.
@@ -215,7 +214,7 @@ func settleRefusedGoogleContact(fresh *providersync.GoogleContact, resource, loc
 // createGoogleContact creates a new Contact on Google. The change is marked
 // first, so that if the answer is lost the next attempt looks for the
 // contact instead of creating a second one.
-func createGoogleContact(ctx context.Context, deps Dependencies, client *providersync.GoogleClient, collection sqlcgen.DavCollection, push sqlcgen.DavPush,
+func (s *Service) createGoogleContact(ctx context.Context, client *providersync.GoogleClient, collection sqlcgen.DavCollection, push sqlcgen.DavPush,
 	done func(providersync.GoogleContact) error) error {
 	if _, err := contacts.InspectDAV(push.Ical); err != nil {
 		return providersync.RejectedError{Message: "Outpost could not read this Contact to send it to Google."}
@@ -224,7 +223,7 @@ func createGoogleContact(ctx context.Context, deps Dependencies, client *provide
 	if err != nil {
 		return providersync.RejectedError{Message: err.Error()}
 	}
-	if err := markGoogleCreateSent(ctx, deps, collection, push); err != nil {
+	if err := s.markGoogleCreateSent(ctx, collection, push); err != nil {
 		return err
 	}
 	person, err := client.CreateContact(ctx, body)
@@ -237,11 +236,11 @@ func createGoogleContact(ctx context.Context, deps Dependencies, client *provide
 // markGoogleCreateSent records, before a create goes to Google, that it was
 // sent, so that if the answer is lost the next attempt looks for what it
 // created instead of creating it twice.
-func markGoogleCreateSent(ctx context.Context, deps Dependencies, collection sqlcgen.DavCollection, push sqlcgen.DavPush) error {
+func (s *Service) markGoogleCreateSent(ctx context.Context, collection sqlcgen.DavCollection, push sqlcgen.DavPush) error {
 	if push.CreateSent {
 		return nil
 	}
-	return deps.Store().WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+	return s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		return q.MarkDAVPushCreateSent(ctx, sqlcgen.MarkDAVPushCreateSentParams{CollectionID: collection.ID, Href: push.Href})
 	})
 }
@@ -249,7 +248,7 @@ func markGoogleCreateSent(ctx context.Context, deps Dependencies, collection sql
 // landedGoogleCreate finds a Contact or Contact Group of kind that a lost
 // create already put on Google. A sync may have attached it by UID at another
 // Google resource, which moves the change there: it returns attached(resource,
-// etag) with syncconn.ErrPushMoved, where etag is the attached card's version,
+// etag) with ErrPushMoved, where etag is the attached card's version,
 // not Google's. Otherwise, once a create was sent, find searches Google for
 // the one carrying the card's UID.
 func landedGoogleCreate[T any](ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, push sqlcgen.DavPush, kind string,
@@ -262,7 +261,7 @@ func landedGoogleCreate[T any](ctx context.Context, q *sqlcgen.Queries, collecti
 	}
 	if err == nil && stored.Href != push.Href {
 		if resource, ok := resourceName(stored.Href); ok {
-			return attached(resource, stored.Etag), syncconn.ErrPushMoved
+			return attached(resource, stored.Etag), ErrPushMoved
 		}
 	}
 	if !push.CreateSent {
@@ -277,7 +276,7 @@ func landedGoogleCreate[T any](ctx context.Context, q *sqlcgen.Queries, collecti
 // stored copy to compare, such as before a full sync stores it again, Google's
 // copy is compared with the card the User deleted.
 func deleteGoogleContact(ctx context.Context, client *providersync.GoogleClient, resource string, base *providersync.GoogleContact, current bool,
-	cardEtag string, card func(*providersync.GoogleContact) *providersync.Object, result *syncconn.PushResult, update **googleContactUpdate) error {
+	cardEtag string, card func(*providersync.GoogleContact) *providersync.Object, result *PushResult, update **googleContactUpdate) error {
 	fresh, err := client.Person(ctx, resource)
 	if err != nil {
 		return err

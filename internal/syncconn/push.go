@@ -58,12 +58,7 @@ func (s *Service) pushDAV(ctx context.Context, job jobs.Job, session *Session) e
 		}
 		var result PushResult
 		if session.Row.Kind == KindGoogle {
-			bridge := s.googleBridge()
-			if bridge == nil {
-				result = PushResult{Err: errors.New("Google sync backend is unavailable.")}
-			} else {
-				result = bridge.SendPush(ctx, session, collection, push)
-			}
+			result = s.sendGoogleDispatch(ctx, session, collection, push)
 		} else {
 			result = sendPush(ctx, session, collection, push)
 		}

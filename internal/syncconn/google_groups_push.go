@@ -1,4 +1,4 @@
-package httpapi
+package syncconn
 
 import (
 	"context"
@@ -10,7 +10,6 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/providersync"
-	"github.com/tumbleweedlabs/outpost/internal/syncconn"
 )
 
 // Contact Group changes reach Google's own contact groups. Google keeps a
@@ -65,12 +64,12 @@ func (index googlePeopleIndex) members(resources []string) []string {
 // changed on Google in between becomes a Sync Conflict. A new group carries
 // its UID, so a create whose answer was lost is found again instead of sent
 // twice.
-func sendGoogleGroupPush(ctx context.Context, deps Dependencies, session *syncconn.Session, collection sqlcgen.DavCollection, push sqlcgen.DavPush) syncconn.PushResult {
-	q := deps.Store().Queries()
-	var result syncconn.PushResult
+func (s *Service) sendGoogleGroupPush(ctx context.Context, session *Session, collection sqlcgen.DavCollection, push sqlcgen.DavPush) PushResult {
+	q := s.store.Queries()
+	var result PushResult
 	var contactUpdate *googleContactUpdate
 	result.Err = session.DoGoogle(ctx, func(client *providersync.GoogleClient) error {
-		result = syncconn.PushResult{}
+		result = PushResult{}
 		contactUpdate = nil
 		people := client.PeopleBase()
 		index, err := storedGooglePeople(ctx, q, collection.ID)
@@ -91,7 +90,7 @@ func sendGoogleGroupPush(ctx context.Context, deps Dependencies, session *syncco
 				return err
 			}
 			switch {
-			case group == nil && push.Op == syncconn.PushDelete:
+			case group == nil && push.Op == PushDelete:
 				return nil // Already gone.
 			case group == nil && push.BaseEtag != "":
 				return providersync.ErrPrecondition // Deleted on Google.
@@ -102,7 +101,7 @@ func sendGoogleGroupPush(ctx context.Context, deps Dependencies, session *syncco
 			default:
 				if remote := card(group); remote.ETag != push.BaseEtag {
 					// Changed on Google since Outpost last saw it.
-					if push.Op == syncconn.PushPut && syncconn.SameRemote(syncconn.ItemGroup, remote.Data, push.Ical) {
+					if push.Op == PushPut && SameRemote(ItemGroup, remote.Data, push.Ical) {
 						result.ETag, result.Remote = remote.ETag, remote
 						return nil
 					}
@@ -112,7 +111,7 @@ func sendGoogleGroupPush(ctx context.Context, deps Dependencies, session *syncco
 			}
 		}
 		if !known {
-			found, err := landedGoogleCreate(ctx, q, collection, push, syncconn.ItemGroup,
+			found, err := landedGoogleCreate(ctx, q, collection, push, ItemGroup,
 				func(href string) (string, bool) { return providersync.GoogleGroupResourceName(people, href) },
 				func(resource, etag string) *providersync.GoogleContactGroup {
 					return &providersync.GoogleContactGroup{ResourceName: resource, ETag: etag}
@@ -121,14 +120,14 @@ func sendGoogleGroupPush(ctx context.Context, deps Dependencies, session *syncco
 					// The create sent the card's UID as the Contact Group keeps it.
 					return client.FindContactGroup(ctx, contacts.NormalizeUID(providersync.CardUID(push.Ical)))
 				})
-			if errors.Is(err, syncconn.ErrPushMoved) {
+			if errors.Is(err, ErrPushMoved) {
 				result.Href, result.ETag = people+found.ResourceName, found.ETag
 				return err
 			}
 			if err != nil {
 				return err
 			}
-			if found == nil && push.Op == syncconn.PushDelete {
+			if found == nil && push.Op == PushDelete {
 				return nil // It never reached Google.
 			}
 			if found != nil {
@@ -142,7 +141,7 @@ func sendGoogleGroupPush(ctx context.Context, deps Dependencies, session *syncco
 				if err != nil {
 					return providersync.RejectedError{Message: "Outpost could not read this Contact Group to send it to Google."}
 				}
-				if err := markGoogleCreateSent(ctx, deps, collection, push); err != nil {
+				if err := s.markGoogleCreateSent(ctx, collection, push); err != nil {
 					return err
 				}
 				created, err := client.CreateContactGroup(ctx, local.Name, local.UID)
@@ -155,7 +154,7 @@ func sendGoogleGroupPush(ctx context.Context, deps Dependencies, session *syncco
 			result.Href, result.ETag, result.Progress = people+group.ResourceName, card(group).ETag, true
 		}
 
-		if push.Op == syncconn.PushDelete {
+		if push.Op == PushDelete {
 			var members []string
 			for _, name := range group.MemberResourceNames {
 				if _, followed := index.uid[name]; followed {
@@ -186,7 +185,7 @@ func sendGoogleGroupPush(ctx context.Context, deps Dependencies, session *syncco
 // to the local card: its name, then its members.
 func updateGoogleGroup(ctx context.Context, q *sqlcgen.Queries, client *providersync.GoogleClient, collection sqlcgen.DavCollection,
 	push sqlcgen.DavPush, index googlePeopleIndex, group *providersync.GoogleContactGroup,
-	card func(*providersync.GoogleContactGroup) *providersync.Object, result *syncconn.PushResult, contactUpdate **googleContactUpdate) error {
+	card func(*providersync.GoogleContactGroup) *providersync.Object, result *PushResult, contactUpdate **googleContactUpdate) error {
 	local, err := contacts.ParseGroupCard(push.Ical)
 	if err != nil {
 		result.Remote = card(group)
@@ -273,7 +272,7 @@ func memberPending(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.D
 		return false, err
 	}
 	_, err = q.GetCollectionPushForItem(ctx, sqlcgen.GetCollectionPushForItemParams{
-		CollectionID: collection.ID, ItemKind: syncconn.ItemContact, ItemID: contact.ID,
+		CollectionID: collection.ID, ItemKind: ItemContact, ItemID: contact.ID,
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -282,7 +281,7 @@ func memberPending(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.D
 }
 
 // refreshGooglePeople reads the contacts a membership change touched, whose
-// versions and cards it changed, so recordPush stores them as Google has
+// versions and cards it changed, so recordPushTx stores them as Google has
 // them. The sync after the change rebuilds their cards from that, even when
 // Google's listing does not show the change yet.
 func refreshGooglePeople(ctx context.Context, client *providersync.GoogleClient, resources []string, contactUpdate **googleContactUpdate) error {

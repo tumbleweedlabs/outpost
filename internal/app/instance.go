@@ -760,22 +760,6 @@ func (i *Instance) Start(ctx context.Context) error {
 			}
 		},
 		WorkspaceConnected: sseHub.WorkspaceConnected,
-		GoogleBridge: httpapi.NewGoogleSyncBridge(httpapi.Dependencies{
-			Config:          i.Config,
-			Logger:          i.logger,
-			Clock:           i.clock,
-			Auth:            i.Auth,
-			Calendar:        i.Calendar,
-			Contacts:        i.Contacts,
-			SyncConn:        i.SyncConn,
-			ProviderOAuth:   i.ProviderOAuth,
-			Store:           i.DB,
-			Crypto:          i.Crypto,
-			Jobs:            i.Jobs,
-			Sync:            i.Sync,
-			SSE:             i.SSE,
-			ProviderNetwork: i.opts.ProviderNetwork,
-		}),
 	})
 	if err != nil {
 		_ = i.Close()
