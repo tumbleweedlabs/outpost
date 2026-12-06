@@ -10,7 +10,8 @@ Tasks live in their own Pillar ([ADR-0028](0028-tasks-storage-api-and-realtime.m
 
 ### The Tasks calendar
 
-- **Tasks appear on the Calendar through one built-in, read-only calendar called "Tasks".** It sits in the Calendar sidebar with its own checkbox, works like Birthdays, and is shown by default. Its on/off state is a preference, as Birthdays' is. It has no events of its own and can't be edited, shared or deleted.
+- **Tasks appear on the Calendar through one built-in, read-only calendar called "Tasks".** It has no events of its own and can't be edited, shared or deleted.
+- **Two levels, the same as Birthdays.** Settings → Calendar has a switch for the Birthdays calendar and one for the Tasks calendar, both on by default. Turning one off removes it from the Calendar, sidebar entry included. While it is on, its checkbox in the sidebar shows or hides it on the grid like any other calendar, and that choice is saved for the account. Birthdays changes to match: today it is off by default, and its sidebar checkbox and Settings switch are one setting.
 - **It shows every open Task and Subtask with a due date,** plus the ones finished that day, crossed out. Tasks with no due date never appear.
 - **Every task is the same height as an all-day chip.** A date-only task sits in the all-day strip. A task with a due time sits at that time in the day and week views, still at chip height, so a task never looks like a booked block of time.
 - **Clicking a task opens the task dialog over the Calendar.** Its checkbox checks it off.
@@ -18,10 +19,18 @@ Tasks live in their own Pillar ([ADR-0028](0028-tasks-storage-api-and-realtime.m
 - **An overdue task stays on the day it was due, in red.** It doesn't pile up on today, which is the Today view's job.
 - **A repeating task shows only its current due date.** The next occurrence appears on the Calendar when it comes back on the Board and in the Task List, as [ADR-0028](0028-tasks-storage-api-and-realtime.md) describes, and not before.
 
+### The Calendar sidebar
+
+- **The sidebar lists calendars and nothing else.** The sync status lines ("Two-way sync · Following", "Up to date") and the "Sync now" buttons under accounts and Subscriptions leave it. They live in Settings → Calendar & Contacts accounts.
+- **A warning icon appears on an account or Subscription heading only when its sync needs the User,** such as signing in again or a failing sync. It opens that account's Settings page. The bell keeps its sync alerts.
+- **A lock icon marks a read-only calendar,** with "Read only" as its tooltip, in place of the "Read only" text.
+- **"Manage calendars" goes.** Its "Subscriptions and sync" link was already covered by the "Calendar settings" link at the bottom of the sidebar, and "Import events" moves to an Import section in Settings → Calendar. The "+" for a new local calendar stays.
+- **Birthdays and Tasks sit under a "From apps" heading** at the bottom of the list. Without a heading, Birthdays read as part of whichever account was listed last, and mixing them into Local calendars would suggest they can be edited or deleted.
+
 ### Reminders
 
 - **A task with a due time reminds at that time by default.** The choices are at the time, or 5, 15, 30 or 60 minutes before, or 1 day before.
-- **A date-only task reminds only when the User adds a reminder.** The choices are on the day or the day before, at a set time of day. That time, and which of the two is the default, are User settings, decided in [Design Tasks User Settings and task export](https://github.com/tumbleweedlabs/outpost/issues/572).
+- **A date-only task reminds only when the User adds a reminder.** The choices are on the day or the day before, at a set time of day. That time, and both defaults, are User settings ([ADR-0029](0029-tasks-pillar-ui.md)).
 - **Task reminders behave exactly like Calendar reminders.** Clicking one opens the task, and × dismisses it. The bell gets a **Tasks** group whose entries have one "Open task" button. Check off and Snooze stay in the task dialog. Nothing in the app has action buttons on reminders today, and if quick actions are ever added, Calendar and Tasks get them together.
 - **There is no daily summary.** The Rail badge already shows how many tasks are due today or overdue.
 
@@ -31,6 +40,20 @@ Tasks live in their own Pillar ([ADR-0028](0028-tasks-storage-api-and-realtime.m
   - **New task** opens the Task List's quick-add, filled in with the item's title and a chip linking to the item. The User can change the title or type a date or `#tag` before pressing Enter, and the task lands in Inbox like every quick-add. On a Contact, the quick-add is filled in with "Waiting on @Name" instead.
   - **Add to a task…** opens a small search of open and finished tasks, by title or `T-` number, leaving out archived ones. With nothing typed it lists Today's tasks and the tasks opened most recently. Picking a task adds the item as one of its links and shows a "Linked to T-12 · Undo" toast. On a Contact it adds the Contact as a link, and the User can make them a Waiting On from inside the task.
 - **In Mail the button sits in the conversation toolbar** and links to the one message it was used on. Opening that link shows the conversation, scrolled to that message.
+
+### Tasks that follow an event or a birthday
+
+- **"New task" on an event makes a task that follows the event's dates, one way.** The event leads and the task follows. The quick-add shows the event's title, which the User usually changes ("Buy present"), its date as the due date, and a "Shows" chip for 1 day, 3 days, 1 week or 2 weeks before.
+  - **When the event moves, the task moves,** whether it was moved in Outpost or in another app (sync finds it by its UID).
+  - **A repeating event's task repeats on the event's own schedule,** so repeats Tasks can't express itself, like "2nd Tuesday" or skipped dates, just work. Checking the task off brings it back for the event's next date. Snooze moves this time only.
+  - **One-off events work the same way:** "Prepare slides" made from a meeting moves when the meeting is rescheduled.
+  - **A birthday entry's task follows the Contact's birthday** every year and links to the Contact, since birthdays are not events.
+- **Editing the task never moves the event.** Changing a following task's due date asks "Stop following the event and set your own date?" with Cancel and Proceed. The dialog shows the due date as "With Daughter's birthday · 1 week before".
+- **Deleting the event asks about its following tasks.**
+  - **Deleted in Outpost:** the delete dialog asks with buttons: Cancel, "Delete event only", and "Delete event and task" (or "…and 3 tasks"). Deleted tasks go to Trash. Tasks that only link to the event are not offered; their link turns into a greyed "Deleted" link.
+  - **One date of a repeating event, or "this and following",** never asks. The task skips that date, or stops repeating after the series' last date.
+  - **Deleted in another app:** nobody is there to ask, so the task keeps its last date, stops following, and is marked "Its event was deleted" with Keep and Delete buttons on the card and in the task dialog. A bell entry in the Tasks group says the same, with "Open task". Nothing is deleted without the User choosing it.
+- **"Add to a task…" on an event only adds a link.** The existing task keeps its own dates.
 
 ### Links in both directions
 
@@ -68,10 +91,16 @@ Tasks live in their own Pillar ([ADR-0028](0028-tasks-storage-api-and-realtime.m
 - **"Add to Tasks" as a one-click create with an Undo toast.** It was faster, but the User couldn't fix the title or add a date, and couldn't add the item to a task that already exists.
 - **A separate search built only for links.** It would have drifted away from the app-wide search.
 - **Linking emails by `msg_` ID alone.** Filing the email in another mail app would have broken the link.
+- **Copying an event's date into the task.** The task and the event drifted apart as soon as either moved.
+- **Following both ways.** Snoozing "Buy present" on the Tasks calendar would have moved the birthday itself, and on a shared iCloud calendar, moved it for everyone.
+- **A checkbox in the event's delete dialog.** Buttons make the choice plainly.
+- **Sync status and "Sync now" in the Calendar sidebar.** They are settings, and they crowded the calendar list. The warning icon keeps a broken sync visible.
 
 ## Consequences
 
 - Unified Search needs a kind filter and a Tasks source, and the header search can start using it.
 - Mail, Calendar, Notes, Drive and Contacts each gain an "Add to Tasks" button and a linked-tasks list, so the Tasks build touches every Pillar's UI.
 - The server needs a lookup from an item to the tasks that link to it, keyed by Message-ID for emails and UID for events.
+- A following task's due dates come from the Calendar's own occurrence expansion, so Calendar and Tasks share that code, and event sync has to tell Tasks when an event moves or disappears.
+- The Calendar sidebar cleanup and the Birthdays change are built as part of the Tasks work, not as a separate fix.
 - Until Web Push lands ([ADR-0026](0026-web-push-notifications.md)), task reminders appear only while a tab is open, as Calendar reminders do today.

@@ -21,6 +21,7 @@ Tasks is the sixth Pillar: one Board per User, with Columns, Cards, one level of
 - **Typed `#`, `@` and `[[` in a title become chips.** The client takes them out of the title and saves them as Tags, Contacts and links, so a title is saved as "Call plumber", not "Call plumber #home". In the description they are plain Markdown: a `[[link]]` there is clickable but is not one of the task's links, and `#` and `@` mean nothing special. The chips are the only place a task's Tags, Contacts and links live.
 - **Due times are clock times.** A due date is `YYYY-MM-DD`, and a due time is a floating `HH:MM` with no zone. Both are read in the User's timezone: the `calendar_timezone` preference, or the browser's zone when it is unset. Jobs that run on the server use the preference, or else the zone the browser last reported.
 - **Snooze keeps the schedule.** A task stores its current due date and its scheduled one. Snooze changes only the current one, and the reminder moves with it. A task snoozed with no due date gets one. The next occurrence of a recurring task follows the scheduled date.
+- **A task can follow an event or a birthday.** It stores the event, found by its UID, or the Contact, and takes its due dates and repeats from it, one way ([ADR-0030](0030-tasks-across-the-pillars.md)).
 
 ### Links and Waiting On
 
@@ -38,7 +39,7 @@ Tasks is the sixth Pillar: one Board per User, with Columns, Cards, one level of
 
 - **Checking off a task moves it to Done** and remembers its previous Column for uncheck and Undo. Dragging into Done checks it off, and dragging out unchecks it. A previous Column that has since been deleted means Inbox.
 - **Parents and Subtasks.** Checking off a parent also checks off its open Subtasks, with Undo. Checking off the last Subtask does not complete the parent. A Subtask's due date counts toward Today and the Rail badge on its own.
-- **Done auto-archives after 14 days.** A daily maintenance job archives tasks finished more than 14 days ago. A User setting changes the number of days or turns it off. "Archive" and "Archive all done" still work by hand, and an archived task can be unarchived at any time. Archive is permanent and left out of search unless `in:archive` is used. Recurring tasks are never auto-archived.
+- **Done auto-archives after 2 weeks.** A daily maintenance job archives tasks finished longer ago than the User's setting: 1 week, 2 weeks (the default), 1 month or Never ([ADR-0029](0029-tasks-pillar-ui.md)). "Archive" and "Archive all done" still work by hand, and an archived task can be unarchived at any time. Archive is permanent and left out of search unless `in:archive` is used. Recurring tasks are never auto-archived.
 - **Trash is a `deleted_at` time on the row.** A deleted task takes its Subtasks with it. A daily maintenance job purges rows older than 30 days. A Subtask deleted on its own and later restored goes back under its parent when the parent exists. When the parent is in Trash or gone, the Subtask comes back as a top-level task in Inbox.
 
 ### Nesting moves
