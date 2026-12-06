@@ -818,6 +818,9 @@ function TaskDialogBody({
                 .then(() => {
                   void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
                   void queryClient.invalidateQueries({ queryKey: ['tags', userID] });
+                  if (snapshot.follow_event_deleted) {
+                    void queryClient.invalidateQueries({ queryKey: ['task-event-deleted-notices', userID] });
+                  }
                 })
                 .catch((undoErr) => {
                   showToast({
@@ -1242,6 +1245,50 @@ function TaskDialogBody({
 
   const mainSections = slots?.sections?.filter((s) => s.column === 'main') ?? [];
   const fieldSections = slots?.sections?.filter((s) => s.column === 'fields') ?? [];
+
+  const renderShowNowNote = (label: string) => (
+    <div className="task-dialog-upcoming-note" data-testid="task-dialog-upcoming-hint">
+      <span>{label}</span>
+      <button
+        type="button"
+        className="task-dialog-show-now"
+        data-testid="task-dialog-show-now"
+        disabled={showTaskNow.isPending || conflict}
+        onClick={() => {
+          queueSerializedAction(async () => {
+            try {
+              const updated = await showTaskNow.mutateAsync({
+                task: latestTaskRef.current,
+                etag: latestEtagRef.current,
+              });
+              latestEtagRef.current = updated.etag;
+              showToast({ message: `Moved ${task.ref} to Board` });
+            } catch (err) {
+              showToast({
+                message: 'Could not show task on Board',
+                detail: err instanceof Error ? err.message : undefined,
+                tone: 'error',
+              });
+            }
+          });
+        }}
+      >
+        Show now
+      </button>
+    </div>
+  );
+
+  const followShowNowFooter =
+    task.completed_at && task.return_date && task.return_date > today
+      ? renderShowNowNote(`Back ${formatDueDate(task.return_date, today)}`)
+      : task.start_date && task.start_date > today && !task.completed_at
+        ? renderShowNowNote(`In Upcoming until ${formatDueDate(task.start_date, today)}`)
+        : undefined;
+
+  const recurringShowNowFooter =
+    task.completed_at && task.return_date && task.return_date > today
+      ? renderShowNowNote(`Back ${formatDueDate(task.return_date, today)}`)
+      : undefined;
 
   return (
     <div className="task-dialog-body">
@@ -1723,108 +1770,14 @@ function TaskDialogBody({
                           };
                     queuePatch({ follow: followInput }, true);
                   }}
-                  footer={
-                    task.completed_at && task.return_date && task.return_date > today ? (
-                      <div className="task-dialog-upcoming-note" data-testid="task-dialog-upcoming-hint">
-                        <span>Back {formatDueDate(task.return_date, today)}</span>
-                        <button
-                          type="button"
-                          className="task-dialog-show-now"
-                          data-testid="task-dialog-show-now"
-                          disabled={showTaskNow.isPending || conflict}
-                          onClick={() => {
-                            queueSerializedAction(async () => {
-                              try {
-                                const updated = await showTaskNow.mutateAsync({
-                                  task: latestTaskRef.current,
-                                  etag: latestEtagRef.current,
-                                });
-                                latestEtagRef.current = updated.etag;
-                                showToast({ message: `Moved ${task.ref} to Board` });
-                              } catch (err) {
-                                showToast({
-                                  message: 'Could not show task on Board',
-                                  detail: err instanceof Error ? err.message : undefined,
-                                  tone: 'error',
-                                });
-                              }
-                            });
-                          }}
-                        >
-                          Show now
-                        </button>
-                      </div>
-                    ) : task.start_date && task.start_date > today && !task.completed_at ? (
-                      <div className="task-dialog-upcoming-note" data-testid="task-dialog-upcoming-hint">
-                        <span>In Upcoming until {formatDueDate(task.start_date, today)}</span>
-                        <button
-                          type="button"
-                          className="task-dialog-show-now"
-                          data-testid="task-dialog-show-now"
-                          disabled={showTaskNow.isPending || conflict}
-                          onClick={() => {
-                            queueSerializedAction(async () => {
-                              try {
-                                const updated = await showTaskNow.mutateAsync({
-                                  task: latestTaskRef.current,
-                                  etag: latestEtagRef.current,
-                                });
-                                latestEtagRef.current = updated.etag;
-                                showToast({ message: `Moved ${task.ref} to Board` });
-                              } catch (err) {
-                                showToast({
-                                  message: 'Could not show task on Board',
-                                  detail: err instanceof Error ? err.message : undefined,
-                                  tone: 'error',
-                                });
-                              }
-                            });
-                          }}
-                        >
-                          Show now
-                        </button>
-                      </div>
-                    ) : undefined
-                  }
+                  footer={followShowNowFooter}
                 />
               ) : !task.parent_id && task.has_recurrence && task.recurrence ? (
                 <RecurringShowFromField
                   recurrence={task.recurrence}
                   disabled={conflict || Boolean(task.archived_at || task.deleted_at)}
                   onChange={(nextRecurrence) => queuePatch({ recurrence: nextRecurrence }, true)}
-                  footer={
-                    task.completed_at && task.return_date && task.return_date > today ? (
-                      <div className="task-dialog-upcoming-note" data-testid="task-dialog-upcoming-hint">
-                        <span>Back {formatDueDate(task.return_date, today)}</span>
-                        <button
-                          type="button"
-                          className="task-dialog-show-now"
-                          data-testid="task-dialog-show-now"
-                          disabled={showTaskNow.isPending || conflict}
-                          onClick={() => {
-                            queueSerializedAction(async () => {
-                              try {
-                                const updated = await showTaskNow.mutateAsync({
-                                  task: latestTaskRef.current,
-                                  etag: latestEtagRef.current,
-                                });
-                                latestEtagRef.current = updated.etag;
-                                showToast({ message: `Moved ${task.ref} to Board` });
-                              } catch (err) {
-                                showToast({
-                                  message: 'Could not show task on Board',
-                                  detail: err instanceof Error ? err.message : undefined,
-                                  tone: 'error',
-                                });
-                              }
-                            });
-                          }}
-                        >
-                          Show now
-                        </button>
-                      </div>
-                    ) : undefined
-                  }
+                  footer={recurringShowNowFooter}
                 />
               ) : (
                 <TaskDatePickerField

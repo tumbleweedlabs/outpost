@@ -546,6 +546,9 @@ function useTaskFloatActions(userID: string, today: string) {
                 .then(() => {
                   void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
                   void queryClient.invalidateQueries({ queryKey: ['tags', userID] });
+                  if (target.follow_event_deleted) {
+                    void queryClient.invalidateQueries({ queryKey: ['task-event-deleted-notices', userID] });
+                  }
                 })
                 .catch((err) => {
                   showToast({
@@ -604,6 +607,9 @@ function useTaskFloatActions(userID: string, today: string) {
                 .then(() => {
                   void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
                   void queryClient.invalidateQueries({ queryKey: ['tags', userID] });
+                  if (target.follow_event_deleted) {
+                    void queryClient.invalidateQueries({ queryKey: ['task-event-deleted-notices', userID] });
+                  }
                 })
                 .catch((err) => {
                   showToast({
