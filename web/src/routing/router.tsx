@@ -18,6 +18,13 @@ import type { DriveSearchParams, DriveSearchSort } from '../drive/search';
 import { NotesPage } from '../notes/notes-page';
 import { CalendarPage } from '../calendar/agenda';
 import { validateCalendarSearch } from '../calendar/dates';
+import {
+  clearPendingWebcalSubscription,
+  extractRawWebcalParam,
+  parseWebcal,
+  queueWebcalSubscription,
+  WEBCAL_HANDLER_PATH,
+} from '../calendar/webcal';
 import { ContactsPage } from '../contacts/contacts-page';
 import { validateContactSearch } from '../contacts/search';
 import { validateNoteSearch } from '../notes/search';
@@ -170,6 +177,53 @@ const calendar = createRoute({
     return <CalendarPage pillar={pillars.find((pillar) => pillar.path === '/calendar')!}
       userID={calendar.useRouteContext().user.id} search={calendar.useSearch()}
       onNavigate={(search) => { void navigate({ search, resetScroll: false }); }} />;
+  },
+});
+
+const calendarSubscribe = createRoute({
+  getParentRoute: () => workspace,
+  path: WEBCAL_HANDLER_PATH,
+  validateSearch: (search: Record<string, unknown>): { url?: string } => ({
+    url: typeof search.url === 'string' ? search.url : undefined,
+  }),
+  component: function CalendarSubscribeRoute() {
+    const navigate = calendarSubscribe.useNavigate();
+    const { url } = calendarSubscribe.useSearch();
+    const searchStr = useLocation({ select: (location) => location.searchStr });
+    const handledRef = useRef<string | symbol>(Symbol('unhandled'));
+
+    useEffect(() => {
+      let cancelled = false;
+      const raw = extractRawWebcalParam(searchStr, url);
+      const key = raw ?? '';
+      const handle = async () => {
+        await Promise.resolve();
+        if (cancelled || handledRef.current === key) return;
+        handledRef.current = key;
+        if (raw !== undefined) {
+          const parsed = parseWebcal(raw);
+          if (parsed) {
+            const queued = queueWebcalSubscription(parsed);
+            if (!cancelled) {
+              void navigate({ to: '/settings/calendar-contacts', replace: true }).catch(() => {
+                clearPendingWebcalSubscription(queued.id);
+              });
+            }
+            return;
+          }
+          if (raw.trim() !== '') {
+            showToast({ message: 'That link is not a valid calendar link.' });
+          }
+        }
+        if (!cancelled) {
+          void navigate({ to: '/calendar', replace: true });
+        }
+      };
+      void handle();
+      return () => { cancelled = true; };
+    }, [navigate, searchStr, url]);
+
+    return null;
   },
 });
 
@@ -592,7 +646,7 @@ const uiKitSection = createRoute({
 
 const routeTree = root.addChildren([
   workspace.addChildren([
-    home, mail, mailCompose, drive, calendar, contacts, notes.addChildren([notesIndex, noteDetail]),
+    home, mail, mailCompose, drive, calendar, calendarSubscribe, contacts, notes.addChildren([notesIndex, noteDetail]),
     settings.addChildren([appearance, profileSettings, storageSettings, mailSettings, mailAccountSettings, calendarSettings, notesSettings, notificationSettings, syncDAVRedirect, syncDAV, syncConnection, security, securityActivity, shortcutSettings]),
     uiKit.addChildren([uiKitSection]),
     admin.addChildren([adminIndex, adminUsers, adminUser, ...adminRedirectRoutes, adminSystem, adminJobs, adminLogs, adminAudit, adminBackups, adminGeneral, adminSignIn, adminConnectedAccounts, adminStorage, adminEmail]),

@@ -1,12 +1,17 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { AlertTriangle, CalendarSync, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, KeyRound, Plus, Rss, Unplug } from 'lucide-react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { type RefObject, useEffect, useId, useRef, useState } from 'react';
 import { ActionError, Field, submit, useAction, value } from '../account/controls';
 import { CopyValue } from '../account/secret';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
+import {
+  clearPendingWebcalSubscription,
+  peekPendingWebcalSubscription,
+  type PendingWebcalSubscription,
+} from '../calendar/webcal';
 import { EmptyState } from '../components/ui/empty-state';
 import { IconButton } from '../components/ui/icon-button';
 import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
@@ -148,10 +153,18 @@ function ConnectionCards({ label, connections }: { label: string; connections: C
 export function SyncDAVSettings({ userID, admin }: { userID: string; admin: boolean }) {
   const connections = useSyncConnections(userID);
   const returned = useOAuthReturn();
-  // Coming back from a provider sign-in reopens Add account at the picker.
-  const [adding, setAdding] = useState<'account' | 'subscription' | undefined>(returned.grant ? 'account' : undefined);
+  const [pendingWebcal, setPendingWebcal] = useState<PendingWebcalSubscription | null>(() => peekPendingWebcalSubscription());
+  // Coming back from a provider sign-in reopens Add account at the picker;
+  // a webcal: link opens the Subscribe sheet with the normalized URL filled in.
+  const [adding, setAdding] = useState<'account' | 'subscription' | undefined>(
+    returned.grant ? 'account' : pendingWebcal ? 'subscription' : undefined,
+  );
   const notice = oauthReturnNotice(returned);
   const addButton = useRef<HTMLButtonElement>(null);
+  const subscribeNameRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (pendingWebcal && adding === 'subscription') clearPendingWebcalSubscription(pendingWebcal.id);
+  }, [adding, pendingWebcal]);
   const all = connections.data ?? [];
   const accounts = all.filter(({ kind }) => accountKinds.includes(kind));
   const feeds = all.filter(({ kind }) => !accountKinds.includes(kind));
@@ -162,7 +175,7 @@ export function SyncDAVSettings({ userID, admin }: { userID: string; admin: bool
     <MenuItem className="menu-item" onClick={() => setAdding('account')}>
       <CalendarSync size={15} aria-hidden="true" />Account…
     </MenuItem>
-    <MenuItem className="menu-item" onClick={() => setAdding('subscription')}>
+    <MenuItem className="menu-item" onClick={() => { setPendingWebcal(null); setAdding('subscription'); }}>
       <Rss size={15} aria-hidden="true" />Calendar subscription…
     </MenuItem>
   </Menu>;
@@ -182,7 +195,7 @@ export function SyncDAVSettings({ userID, admin }: { userID: string; admin: bool
           <button ref={addButton} type="button" className="primary-button" onClick={() => setAdding('account')}>
             <Plus size={15} aria-hidden="true" />Add account
           </button>
-          <button id="calendar-subscription" type="button" className="secondary-button" onClick={() => setAdding('subscription')}>
+          <button id="calendar-subscription" type="button" className="secondary-button" onClick={() => { setPendingWebcal(null); setAdding('subscription'); }}>
             <Rss size={15} aria-hidden="true" />Subscribe to a calendar
           </button>
         </div>} />}
@@ -204,12 +217,16 @@ export function SyncDAVSettings({ userID, admin }: { userID: string; admin: bool
         showToast({ message: `Connected ${name}`, detail: 'The first sync is on its way.' });
       }} />
     </Sheet>}
-    {adding === 'subscription' && <Sheet title="Subscribe to a calendar" testID="sync-add-subscription" finalFocus={addButton}
-      close={() => setAdding(undefined)}>
-      <SubscribeForm userID={userID} added={(name) => {
-        setAdding(undefined);
-        showToast({ message: `Subscribed to ${name}`, detail: 'The first sync is on its way.' });
-      }} />
+    {adding === 'subscription' && <Sheet title="Subscribe to a calendar" testID="sync-add-subscription"
+      initialFocus={pendingWebcal ? subscribeNameRef : undefined} finalFocus={addButton}
+      close={() => { setAdding(undefined); setPendingWebcal(null); }}>
+      <SubscribeForm key={pendingWebcal?.id ?? 'manual'} userID={userID} initialURL={pendingWebcal?.url}
+        nameRef={subscribeNameRef}
+        added={(name) => {
+          setAdding(undefined);
+          setPendingWebcal(null);
+          showToast({ message: `Subscribed to ${name}`, detail: 'The first sync is on its way.' });
+        }} />
     </Sheet>}
   </>;
 }
@@ -338,7 +355,12 @@ function DAVSetupDetails({ userID, setup }: { userID: string; setup: DAVSetup })
   </>;
 }
 
-function SubscribeForm({ userID, added }: { userID: string; added: (name: string) => void }) {
+function SubscribeForm({ userID, initialURL, nameRef, added }: {
+  userID: string;
+  initialURL?: string;
+  nameRef?: RefObject<HTMLInputElement | null>;
+  added: (name: string) => void;
+}) {
   const client = useQueryClient();
   const [tested, setTested] = useState<number>();
   const [urlError, setURLError] = useState(false);
@@ -388,8 +410,9 @@ function SubscribeForm({ userID, added }: { userID: string; added: (name: string
       <legend className="sr-only">Subscribe to a calendar feed</legend>
       <p className="muted">Paste the address of a calendar someone publishes, such as a team schedule or public
         holidays. Outpost keeps a read-only copy up to date.</p>
-      <Field label="Calendar name" name="name" autoComplete="off" required maxLength={128} />
+      <Field ref={nameRef} label="Calendar name" name="name" autoComplete="off" required maxLength={128} />
       <Field label="iCalendar feed URL" name="url" type="url" required maxLength={4096}
+        defaultValue={initialURL}
         autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false}
         aria-invalid={urlError || undefined} aria-describedby={urlError ? urlID : undefined}
         onChange={() => { setTested(undefined); setURLError(false); action.clearError(); }} />
