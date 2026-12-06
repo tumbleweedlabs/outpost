@@ -4587,6 +4587,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tags": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List merged Workspace-wide tags across Notes and Tasks
+         * @description Case-insensitively merges Notes and Task tags for the authenticated Workspace, summing counts and taking newest last_used_at. Empty prefix returns the most recently used tags; non-empty prefix ranks prefix matches then nested-segment prefix matches with ties broken by count, capped at 8 rows.
+         */
+        get: operations["listSharedTags"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks": {
         parameters: {
             query?: never;
@@ -4614,7 +4634,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Apply a bulk action (move, priority, due_date, archive, delete) to selected Tasks */
+        /** Apply a bulk action (move, priority, due_date, tag, archive, delete) to selected Tasks */
         post: operations["bulkTasks"];
         delete?: never;
         options?: never;
@@ -4721,6 +4741,23 @@ export interface paths {
          * @description Searches active Tasks and Subtasks (including Upcoming) via tasks_fts, pinning exact T- references and bare task numbers first and ranking remaining hits by field-weighted BM25 (title highest, then tags). Archive and Trash are excluded unless in:archive or in:trash is supplied.
          */
         get: operations["searchTasks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/tags": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List nested Task tags and active task counts for the authenticated Workspace */
+        get: operations["listTaskTags"];
         put?: never;
         post?: never;
         delete?: never;
@@ -5557,10 +5594,12 @@ export interface components {
         };
         BulkTasksInputBody: {
             /**
-             * @description Bulk action to apply (move, priority, due_date, archive, delete).
+             * @description Bulk action to apply (move, priority, due_date, tag, archive, delete).
              * @enum {string}
              */
-            action: "move" | "priority" | "due_date" | "archive" | "delete";
+            action: "move" | "priority" | "due_date" | "tag" | "archive" | "delete";
+            /** @description Tags to add to each selected Task when action is tag. */
+            add_tags?: string[] | null;
             /** @description Target Column ID (col_...) when action is move. */
             column_id?: string;
             /** @description Target due date (YYYY-MM-DD, or empty string to clear) when action is due_date. */
@@ -5572,6 +5611,8 @@ export interface components {
              * @enum {string}
              */
             priority?: "none" | "low" | "medium" | "high";
+            /** @description Tags to remove from each selected Task when action is tag. */
+            remove_tags?: string[] | null;
             /** @description Task IDs (tsk_...) or T- references to update (1 to 100). */
             task_ids: string[] | null;
         };
@@ -5580,7 +5621,7 @@ export interface components {
              * @description Bulk action applied to the selected Tasks.
              * @enum {string}
              */
-            action: "move" | "priority" | "due_date" | "archive" | "delete";
+            action: "move" | "priority" | "due_date" | "tag" | "archive" | "delete";
             /** @description IDs of open Subtasks checked off as a cascade when moving parents into Done, for Undo. */
             cascaded_subtask_ids?: string[] | null;
             /** @description Resulting Task resources in request order. */
@@ -5905,6 +5946,8 @@ export interface components {
             start_date?: string;
             /** @description Active 1-level Subtasks of this Task in display order (populated on Board and single-task responses). */
             subtasks?: components["schemas"]["TaskResource"][] | null;
+            /** @description Normalized explicit tags attached to this Task (without leading #). */
+            tags?: string[] | null;
             /**
              * Format: int64
              * @description Workspace-scoped monotonic task number.
@@ -6272,6 +6315,8 @@ export interface components {
             recurrence?: components["schemas"]["TaskRecurrenceInput"];
             /** @description Optional 'Show on Board from' date (YYYY-MM-DD). */
             start_date?: string;
+            /** @description Optional tags to attach to the new Task (case-folded, leading # stripped). */
+            tags?: string[] | null;
             /** @description Plain-text task title. */
             title: string;
         };
@@ -9412,6 +9457,34 @@ export interface components {
             /** Format: int64 */
             size_bytes: number;
         };
+        SharedTag: {
+            /**
+             * Format: int64
+             * @description Summed count of eligible Notes and active Tasks carrying this tag or a descendant.
+             */
+            count: number;
+            /**
+             * Format: date-time
+             * @description Newest timestamp when a Note or Task carrying this tag was updated.
+             */
+            last_used_at?: string;
+            /**
+             * Format: int64
+             * @description Count of eligible Notes carrying this tag or a descendant.
+             */
+            note_count: number;
+            /** @description Normalized lowercase tag path without a leading hash. */
+            path: string;
+            /**
+             * Format: int64
+             * @description Count of active Tasks carrying this tag or a descendant.
+             */
+            task_count: number;
+        };
+        SharedTagList: {
+            /** @description Merged Workspace-wide tag suggestions ordered by recency (empty prefix) or prefix/nested-segment relevance. */
+            items: components["schemas"]["SharedTag"][];
+        };
         SnoozeTaskInputBody: {
             /** @description Target snoozed due date (YYYY-MM-DD). */
             due_date: string;
@@ -10312,6 +10385,8 @@ export interface components {
             start_date?: string;
             /** @description Active 1-level Subtasks of this Task in display order (populated on Board and single-task responses). */
             subtasks?: components["schemas"]["TaskResource"][] | null;
+            /** @description Normalized explicit tags attached to this Task (without leading #). */
+            tags?: string[] | null;
             /**
              * Format: int64
              * @description Workspace-scoped monotonic task number.
@@ -10402,6 +10477,19 @@ export interface components {
              * @description Total matching Tasks in the authenticated Workspace.
              */
             total_count: number;
+        };
+        TaskTagCount: {
+            /**
+             * Format: int64
+             * @description Distinct active Tasks carrying this tag or a descendant.
+             */
+            count: number;
+            /** @description Normalized lowercase tag path without a leading hash. */
+            path: string;
+        };
+        TaskTagList: {
+            /** @description Nested Task tags and active task counts ordered alphabetically by path. */
+            items: components["schemas"]["TaskTagCount"][];
         };
         TestMailAccountInputBody: {
             /** @description IMAP server hostname or loopback address. */
@@ -10624,6 +10712,8 @@ export interface components {
             recurrence?: components["schemas"]["TaskRecurrenceInput"];
             /** @description YYYY-MM-DD, or empty string to clear. */
             start_date?: string;
+            /** @description Whole-list replacement of task tags; omit to leave unchanged, pass an empty array to clear. */
+            tags?: string[] | null;
             title?: string;
         };
         UserProfileResponse: {
@@ -38901,6 +38991,86 @@ export interface operations {
             };
         };
     };
+    listSharedTags: {
+        parameters: {
+            query?: {
+                /** @description Optional tag prefix (leading # ignored, case-insensitive). Empty returns most recently used tags. */
+                prefix?: string;
+                /** @description Maximum merged tag suggestions to return (default 8, max 8). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SharedTagList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     listTasks: {
         parameters: {
             query?: {
@@ -38910,6 +39080,8 @@ export interface operations {
                 column_id?: string;
                 /** @description Filter to Subtasks of a parent task (tsk_... or T-...). */
                 parent_id?: string;
+                /** @description Repeatable tag filter with OR semantics; matches tasks carrying any specified tag or a nested child tag. */
+                tag?: string[] | null;
                 /** @description Inclusive start of due_date range filter (YYYY-MM-DD). */
                 due_from?: string;
                 /** @description Inclusive end of due_date range filter (YYYY-MM-DD). */
@@ -40096,7 +40268,7 @@ export interface operations {
     searchTasks: {
         parameters: {
             query?: {
-                /** @description Search Tasks and Subtasks by T- reference, bare number, title, tags, plain-text description, and Waiting On text. Supports prefixes, quoted phrases, exclusions, and operators column:, priority:, due: (today, tomorrow, overdue, week, none, or YYYY-MM-DD), before:, after:, is:open|done|recurring, in:archive, and in:trash. */
+                /** @description Search Tasks and Subtasks by T- reference, bare number, title, tags, plain-text description, and Waiting On text. Supports prefixes, quoted phrases, exclusions, and operators tag:, column:, priority:, due: (today, tomorrow, overdue, week, none, or YYYY-MM-DD), before:, after:, is:open|done|recurring, in:archive, and in:trash. */
                 q?: string;
                 /** @description Optional Board Column ID (col_...) scoping search to that Column. */
                 column_id?: string;
@@ -40121,6 +40293,117 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskSearchResults"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listTaskTags: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskTagList"];
                 };
             };
             /** @description Bad Request */

@@ -92,6 +92,7 @@ export function createDefaultPillarHandlers(): PillarEventHandlerRegistry {
       void context.queryClient.invalidateQueries({ queryKey: ['drive'] });
       // Drive mutations (moves, renames, deletes, uploads) affect Notes backed by Drive items.
       void context.queryClient.invalidateQueries({ queryKey: ['notes'] });
+      void context.queryClient.invalidateQueries({ queryKey: ['tags'] });
       if (eventName !== 'item.changed') return;
 
       context.invalidateStorageUsage();
@@ -111,9 +112,14 @@ export function createDefaultPillarHandlers(): PillarEventHandlerRegistry {
       void context.queryClient.invalidateQueries({ queryKey: ['notes'] });
       // Note edits and folder changes are backed by Drive files and folders.
       void context.queryClient.invalidateQueries({ queryKey: ['drive'] });
+      void context.queryClient.invalidateQueries({ queryKey: ['tags'] });
       if (eventName === 'item.changed' && payload.resource_type === 'note_folder') {
         context.notifyNoteRefresh({ reconnect: false });
       }
+    },
+    tasks(_eventName, _payload, context) {
+      void context.queryClient.invalidateQueries({ queryKey: ['tasks'] });
+      void context.queryClient.invalidateQueries({ queryKey: ['tags'] });
     },
   };
 }

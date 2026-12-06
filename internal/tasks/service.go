@@ -46,6 +46,8 @@ type Service struct {
 	timezone          func(ctx context.Context, workspaceID string) (string, error)
 	weekStart         func(ctx context.Context, workspaceID string) (string, error)
 	ftsEnabled        bool
+	taskTagsEnabled   bool
+	noteTagsEnabled   bool
 }
 
 // NewService constructs a Tasks domain Service.
@@ -61,6 +63,7 @@ func NewService(opts Options) (*Service, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	bgCtx := context.Background()
 	return &Service{
 		store:             opts.Store,
 		crypto:            opts.Crypto,
@@ -70,7 +73,9 @@ func NewService(opts Options) (*Service, error) {
 		onWorkspaceChange: opts.OnWorkspaceChange,
 		timezone:          opts.Timezone,
 		weekStart:         opts.WeekStart,
-		ftsEnabled:        detectTasksSearch(context.Background(), opts.Store, logger),
+		ftsEnabled:        detectTasksSearch(bgCtx, opts.Store, logger),
+		taskTagsEnabled:   detectTableOrView(bgCtx, opts.Store, "table", "task_tag_paths"),
+		noteTagsEnabled:   detectTableOrView(bgCtx, opts.Store, "view", "indexed_note_metadata"),
 	}, nil
 }
 
@@ -324,6 +329,11 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 	}
 	hasDueRange := dueFrom != "" || dueTo != ""
 
+	filterTags, err := normalizeTagFilter(params.Tags)
+	if err != nil {
+		return pagination.Page[TaskResource]{}, err
+	}
+
 	today, loc := s.resolveToday(ctx, workspaceID, params.Timezone)
 
 	var page pagination.Page[TaskResource]
@@ -422,11 +432,37 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 			return effectiveColumnIDForRow(r, today, colByID, inboxColID)
 		}
 
-		// Apply view, column, and due-date range filters.
+		var matchingTagTaskIDs map[string]struct{}
+		var parentsWithMatchingSubtask map[string]bool
+		if len(filterTags) > 0 {
+			matchingTagTaskIDs, err = s.listTaskIDsByTagPathsTx(ctx, q, workspaceID, filterTags)
+			if err != nil {
+				return err
+			}
+			if view == "board" && filterParentID == "" && len(matchingTagTaskIDs) > 0 {
+				parentsWithMatchingSubtask = make(map[string]bool)
+				for _, r := range rows {
+					if r.ParentID.Valid && !r.DeletedAt.Valid && !r.ArchivedAt.Valid {
+						if _, ok := matchingTagTaskIDs[r.ID]; ok {
+							parentsWithMatchingSubtask[r.ParentID.String] = true
+						}
+					}
+				}
+			}
+		}
+
+		// Apply view, column, tag, and due-date range filters.
 		filtered := make([]sqlcgen.Task, 0, len(rows))
 		for _, r := range rows {
 			if filterColID != "" && effCol(r) != filterColID {
 				continue
+			}
+			if len(filterTags) > 0 {
+				_, selfMatch := matchingTagTaskIDs[r.ID]
+				subMatch := view == "board" && filterParentID == "" && parentsWithMatchingSubtask[r.ID]
+				if !selfMatch && !subMatch {
+					continue
+				}
 			}
 			if hasDueRange {
 				if !r.DueDate.Valid {
@@ -841,6 +877,11 @@ func (s *Service) CreateTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 		return TaskResource{}, fmt.Errorf("%w: position must be top or bottom", ErrValidation)
 	}
 
+	normalizedTags, err := normalizeTaskTags(params.Tags)
+	if err != nil {
+		return TaskResource{}, err
+	}
+
 	var preparedLinks []preparedTaskLink
 	if len(params.Links) > 0 {
 		preparedLinks, err = prepareTaskLinksTx(ctx, q, workspaceID, "", params.Links, nil)
@@ -897,6 +938,11 @@ func (s *Service) CreateTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 	if err != nil {
 		return TaskResource{}, fmt.Errorf("tasks: insert task: %w", err)
 	}
+	if len(normalizedTags) > 0 {
+		if _, err := s.replaceTaskTagsTx(ctx, q, workspaceID, row.ID, normalizedTags, nowStr); err != nil {
+			return TaskResource{}, err
+		}
+	}
 	if len(preparedLinks) > 0 {
 		if err := replaceTaskLinksTx(ctx, q, workspaceID, row.ID, preparedLinks, nowStr); err != nil {
 			return TaskResource{}, err
@@ -908,6 +954,9 @@ func (s *Service) CreateTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 	res, err := taskResourceFromRow(row)
 	if err != nil {
 		return TaskResource{}, err
+	}
+	if len(normalizedTags) > 0 {
+		res.Tags = normalizedTags
 	}
 	if len(preparedLinks) > 0 {
 		if err := s.attachTaskLinksTx(ctx, q, workspaceID, &res); err != nil {
@@ -1164,6 +1213,14 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 			}
 		}
 
+		var normalizedTags []string
+		if params.Tags != nil {
+			normalizedTags, err = normalizeTaskTags(*params.Tags)
+			if err != nil {
+				return err
+			}
+		}
+
 		var preparedLinks []preparedTaskLink
 		if params.Links != nil {
 			existingLinks, lErr := q.ListTaskLinksByTask(ctx, sqlcgen.ListTaskLinksByTaskParams{
@@ -1204,6 +1261,11 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 		})
 		if err != nil {
 			return fmt.Errorf("tasks: update task: %w", err)
+		}
+		if params.Tags != nil {
+			if _, err := s.replaceTaskTagsTx(ctx, q, principal.WorkspaceID, updated.ID, normalizedTags, nowStr); err != nil {
+				return err
+			}
 		}
 		if params.Links != nil {
 			if err := replaceTaskLinksTx(ctx, q, principal.WorkspaceID, updated.ID, preparedLinks, nowStr); err != nil {

@@ -142,7 +142,19 @@ export function Card({
           )}
           <span className="task-number">{task.ref}</span>
         </div>
-        {tagsSlot}
+        {tagsSlot ??
+          ((task.tags?.length ?? 0) > 0 && (
+            <div className="task-tags" data-testid={`task-tags-${task.ref}`}>
+              {task.tags!.slice(0, 2).map((tag) => (
+                <span key={tag} className="task-tag">
+                  #{tag}
+                </span>
+              ))}
+              {task.tags!.length > 2 && (
+                <span className="task-tag-more">+{task.tags!.length - 2}</span>
+              )}
+            </div>
+          ))}
         {customSubtasksSlot ??
           (subtasks.length > 0 && (
             <ul

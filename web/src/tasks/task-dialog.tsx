@@ -50,6 +50,7 @@ import {
 import { DueChip, TaskCheck } from './card';
 import { TaskActionMenuContent } from './context-menu';
 import { formatRecurrenceHistory, RecurrencePicker, RecurringShowFromField } from './recurrence-picker';
+import { TaskTagEditor } from './tag-picker';
 
 const MarkdownEditor = lazy(() =>
   import('../notes/markdown-editor').then((module) => ({ default: module.MarkdownEditor })),
@@ -513,6 +514,8 @@ function TaskDialogBody({
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID, 'counts'] });
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID, 'columns'] });
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID, 'detail'] });
+      void queryClient.invalidateQueries({ queryKey: ['tasks', userID, 'tags'] });
+      void queryClient.invalidateQueries({ queryKey: ['tags', userID] });
     },
     [queryClient, userID],
   );
@@ -1368,7 +1371,16 @@ function TaskDialogBody({
 
           <Field label="Tags">
             <div data-testid="task-dialog-tags-slot">
-              {slots?.tags ? slots.tags(task) : <span className="task-dialog-none">No tags</span>}
+              {slots?.tags ? (
+                slots.tags(task)
+              ) : (
+                <TaskTagEditor
+                  userID={userID}
+                  tags={task.tags ?? []}
+                  disabled={conflict || Boolean(task.archived_at || task.deleted_at)}
+                  onChange={(nextTags) => queuePatch({ tags: nextTags }, true)}
+                />
+              )}
             </div>
           </Field>
 
@@ -1431,15 +1443,16 @@ function NewTaskDialogBody({
   const [selectedColID, setSelectedColID] = useState(columnID);
   const [priority, setPriority] = useState<Task['priority']>('none');
   const [dueDate, setDueDate] = useState('');
+  const [tags, setTags] = useState<string[]>([]);
   const committedRef = useRef(false);
   const closedRef = useRef(false);
-  const stateRef = useRef({ title, description, selectedColID, priority, dueDate });
-  stateRef.current = { title, description, selectedColID, priority, dueDate };
+  const stateRef = useRef({ title, description, selectedColID, priority, dueDate, tags });
+  stateRef.current = { title, description, selectedColID, priority, dueDate, tags };
 
   const commitDraft = useCallback(
     async (navigateAfter: boolean) => {
       if (committedRef.current) return;
-      const { title: t, description: d, selectedColID: colID, priority: prio, dueDate: due } = stateRef.current;
+      const { title: t, description: d, selectedColID: colID, priority: prio, dueDate: due, tags: draftTags } = stateRef.current;
       if (shouldDropNewTaskDraft(t, d)) return;
       const finalTitle = t.trim() || d.trim().split('\n')[0]?.slice(0, 120) || '';
       if (!finalTitle) return;
@@ -1451,6 +1464,7 @@ function NewTaskDialogBody({
           column_id: colID,
           priority: prio,
           due_date: due || undefined,
+          tags: draftTags.length > 0 ? draftTags : undefined,
         });
         if (navigateAfter && !closedRef.current) onCreated(created.ref);
       } catch (err) {
@@ -1566,6 +1580,9 @@ function NewTaskDialogBody({
               <option value="medium">Medium</option>
               <option value="high">High</option>
             </select>
+          </Field>
+          <Field label="Tags">
+            <TaskTagEditor userID={userID} tags={tags} onChange={setTags} />
           </Field>
         </aside>
       </div>

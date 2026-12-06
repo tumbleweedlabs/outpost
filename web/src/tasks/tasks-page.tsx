@@ -11,7 +11,9 @@ import {
   MoreHorizontal,
   Plus,
   Sun,
+  Tag,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { TimeFormat } from '../calendar/dates';
@@ -53,6 +55,7 @@ import {
   useTaskCounts,
   useTasksCalendarPrefs,
   useTasksList,
+  useTaskTags,
   useToggleTaskDone,
   useUnarchiveTask,
   useUpdateTaskColumn,
@@ -63,6 +66,7 @@ import {
   type TaskDialogSectionSlot,
   type TaskDialogSlots,
   type TaskMenuItemSlot,
+  type TaskTagCount,
   type TasksView,
 } from './api';
 import {
@@ -75,20 +79,37 @@ import {
 import { Card } from './card';
 import { TASK_PRIORITY_OPTIONS, TasksContextMenu } from './context-menu';
 import { focusTaskElement, isTaskKeyOverlayOpen, stepVertical, useTaskKeys } from './keys';
+import { TaskQuickAdd, type QuickAddSubmitPayload } from './quick-add';
+import { normalizeTag } from './quick-add-parser';
 import { TaskSnoozeDialog, TaskSnoozeSubmenu } from './snooze-menu';
+import { TaskTagActionDialog } from './tag-picker';
 import { orderedBoardTasks, TaskDialogHost } from './task-dialog';
 import { TaskRow, TodayView, UpcomingView } from './today-upcoming-views';
 import './tasks.css';
 
 export interface TasksSearch {
   view?: TasksView;
+  tags?: string[];
 }
 
 const validViews: readonly TasksView[] = ['board', 'list', 'today', 'upcoming', 'archive', 'trash'];
 
 export function validateTasksSearch(search: Record<string, unknown>): TasksSearch {
+  const view = validViews.includes(search.view as TasksView) ? (search.view as TasksView) : undefined;
+  const rawTags = Array.isArray(search.tags)
+    ? search.tags
+    : typeof search.tags === 'string'
+      ? [search.tags]
+      : [];
+  const tags: string[] = [];
+  for (const item of rawTags) {
+    if (typeof item !== 'string') continue;
+    const norm = normalizeTag(item);
+    if (norm && !tags.includes(norm)) tags.push(norm);
+  }
   return {
-    view: validViews.includes(search.view as TasksView) ? (search.view as TasksView) : undefined,
+    ...(view ? { view } : {}),
+    ...(tags.length > 0 ? { tags } : {}),
   };
 }
 
@@ -142,10 +163,16 @@ export function TasksPage({
   const today = useLocalToday(userID, timezone);
 
   const isArchiveOrTrash = effectiveView === 'archive' || effectiveView === 'trash';
+  const activeTags = useMemo(
+    () => (effectiveView === 'board' || effectiveView === 'list' ? (search.tags ?? []) : []),
+    [effectiveView, search.tags],
+  );
 
   const { data: columns = [], isLoading: columnsLoading } = useTaskColumns(userID);
+  const { data: taskTags = [] } = useTaskTags(userID);
   const { data: tasks = [], isLoading: tasksLoading } = useTasksList(userID, effectiveView, {
     enabled: !isArchiveOrTrash,
+    tags: activeTags,
   });
   const archiveQuery = usePagedTasksList(userID, 'archive', {
     enabled: effectiveView === 'archive',
@@ -187,6 +214,7 @@ export function TasksPage({
   const [quickAddSeed, setQuickAddSeed] = useState('');
   const [deletingColumn, setDeletingColumn] = useState<{ column: TaskColumn; cardCount: number } | null>(null);
   const [snoozeDialog, setSnoozeDialog] = useState<{ task: Task; mode: 'presets' | 'custom' } | null>(null);
+  const [tagDialog, setTagDialog] = useState<{ targets: readonly Task[] } | null>(null);
   const [draftColumnID, setDraftColumnID] = useState<string | null>(null);
   const [listDoneOpen, setListDoneOpen] = useState(false);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
@@ -227,9 +255,44 @@ export function TasksPage({
 
   const go = useCallback(
     (patch: TasksSearch) => {
-      void navigate({ to: '/tasks', search: { view, ...patch }, replace: true });
+      const nextView = patch.view ?? view;
+      const keepTags = nextView === 'board' || nextView === 'list';
+      const nextTags = 'tags' in patch ? patch.tags : keepTags ? search.tags : undefined;
+      void navigate({
+        to: '/tasks',
+        search: {
+          view: nextView,
+          ...(nextTags && nextTags.length > 0 ? { tags: nextTags } : {}),
+        },
+        replace: true,
+      });
     },
-    [navigate, view],
+    [navigate, search.tags, view],
+  );
+
+  const handleToggleSidebarTag = useCallback(
+    (tagPath: string, multi: boolean) => {
+      const current = search.tags ?? [];
+      let next: string[];
+      if (multi) {
+        next = current.includes(tagPath)
+          ? current.filter((t) => t !== tagPath)
+          : [...current, tagPath];
+      } else {
+        next = current.length === 1 && current[0] === tagPath ? [] : [tagPath];
+      }
+      const nextView = view === 'board' || view === 'list' ? view : 'board';
+      go({ view: nextView, tags: next.length > 0 ? next : undefined });
+    },
+    [go, search.tags, view],
+  );
+
+  const handleRemoveTagFilter = useCallback(
+    (tagPath: string) => {
+      const next = (search.tags ?? []).filter((t) => t !== tagPath);
+      go({ tags: next.length > 0 ? next : undefined });
+    },
+    [go, search.tags],
   );
 
   const openTask = useCallback(
@@ -239,12 +302,15 @@ export function TasksPage({
       void navigate({
         to: '/tasks/$taskRef',
         params: { taskRef: ref },
-        search: search.view ? { view: search.view } : {},
+        search: {
+          ...(search.view ? { view: search.view } : {}),
+          ...(search.tags && search.tags.length > 0 ? { tags: search.tags } : {}),
+        },
         // Replace history when stepping or following links inside an already-open dialog.
         replace: Boolean(routeTaskRef),
       });
     },
-    [navigate, routeTaskRef, search.view],
+    [navigate, routeTaskRef, search.tags, search.view],
   );
 
   const selection = useSelectionController<Task>({
@@ -290,7 +356,10 @@ export function TasksPage({
       if (routeTaskRef) {
         void navigate({
           to: '/tasks',
-          search: search.view ? { view: search.view } : {},
+          search: {
+            ...(search.view ? { view: search.view } : {}),
+            ...(search.tags && search.tags.length > 0 ? { tags: search.tags } : {}),
+          },
           replace: true,
         });
       }
@@ -298,7 +367,7 @@ export function TasksPage({
         focusTaskElement(selectTarget);
       }
     },
-    [activeID, navigate, routeTaskRef, search.view, selection, visibleTasks],
+    [activeID, navigate, routeTaskRef, search.tags, search.view, selection, visibleTasks],
   );
 
   const focusInboxQuickAdd = useCallback(
@@ -1119,11 +1188,68 @@ export function TasksPage({
     activeTask,
     enableHorizontal: effectiveView === 'board',
     canClearSelection: selection.bulkActive,
-    paused: dialogOpen || Boolean(deletingColumn) || Boolean(snoozeDialog) || contextMenuOpen || isArchiveOrTrash,
+    paused: dialogOpen || Boolean(deletingColumn) || Boolean(snoozeDialog) || Boolean(tagDialog) || contextMenuOpen || isArchiveOrTrash,
     onSelect: selection.setSingle,
     onOpen: openTask,
     onClearSelection: selection.clear,
   });
+
+  const handleApplyTags = useCallback(
+    async (targets: readonly Task[], addTags: string[], removeTags: string[]) => {
+      if (targets.length === 0) return;
+      const snapshot = targets.map((t) => ({
+        id: t.id,
+        prevTags: new Set(t.tags ?? []),
+      }));
+      const result = await bulkTasks.mutateAsync({
+        action: 'tag',
+        task_ids: targets.map((t) => t.id),
+        ...(addTags.length > 0 ? { add_tags: addTags } : {}),
+        ...(removeTags.length > 0 ? { remove_tags: removeTags } : {}),
+      });
+      const count = result.updated_count;
+      if (count === 0) return;
+      showToast({
+        id: 'tasks-bulk-tag',
+        message:
+          targets.length === 1
+            ? `Updated tags on ${targets[0]!.ref}`
+            : `Updated tags on ${count} ${count === 1 ? 'task' : 'tasks'}`,
+        action: {
+          label: 'Undo',
+          run: () => {
+            const grouped = new Map<string, { add: string[]; remove: string[]; ids: string[] }>();
+            for (const item of snapshot) {
+              const undoRemove = addTags.filter((tag) => !item.prevTags.has(tag)).sort();
+              const undoAdd = removeTags.filter((tag) => item.prevTags.has(tag)).sort();
+              if (undoAdd.length === 0 && undoRemove.length === 0) continue;
+              const key = `${undoAdd.join(',')}|${undoRemove.join(',')}`;
+              const bucket = grouped.get(key) ?? { add: undoAdd, remove: undoRemove, ids: [] };
+              bucket.ids.push(item.id);
+              grouped.set(key, bucket);
+            }
+            void Promise.all(
+              [...grouped.values()].map(({ add, remove, ids }) =>
+                bulkTasks.mutateAsync({
+                  action: 'tag',
+                  task_ids: ids,
+                  ...(add.length > 0 ? { add_tags: add } : {}),
+                  ...(remove.length > 0 ? { remove_tags: remove } : {}),
+                }),
+              ),
+            ).catch((err) => {
+              showToast({
+                message: 'Could not undo tag update',
+                detail: err instanceof Error ? err.message : undefined,
+                tone: 'error',
+              });
+            });
+          },
+        },
+      });
+    },
+    [bulkTasks],
+  );
 
   // Customizable Tasks shortcuts from User Settings (Stories 4, 7, 42, 44).
   const allShortcuts = useContext(ShellShortcuts);
@@ -1145,6 +1271,7 @@ export function TasksPage({
         />
       ),
       onSnooze: (task) => setSnoozeDialog({ task, mode: 'presets' }),
+      onAddTag: (targets) => setTagDialog({ targets }),
       onArchive: handleArchiveTasks,
       onUnarchive: handleUnarchiveTask,
       onDelete: handleDeleteTasks,
@@ -1244,7 +1371,7 @@ export function TasksPage({
         selection,
       ],
     ),
-    dialogOpen || Boolean(deletingColumn) || Boolean(snoozeDialog) || contextMenuOpen,
+    dialogOpen || Boolean(deletingColumn) || Boolean(snoozeDialog) || Boolean(tagDialog) || contextMenuOpen,
     taskShortcuts,
     'Tasks',
   );
@@ -1323,11 +1450,17 @@ export function TasksPage({
   );
 
   const handleQuickAdd = useCallback(
-    async (columnID: string, title: string) => {
-      const trimmed = title.trim();
+    async (columnID: string, payload: QuickAddSubmitPayload) => {
+      const trimmed = payload.title.trim();
       if (!trimmed) return false;
       try {
-        const created = await createTask.mutateAsync({ title: trimmed, column_id: columnID });
+        const created = await createTask.mutateAsync({
+          title: trimmed,
+          column_id: columnID,
+          ...(payload.tags.length > 0 ? { tags: payload.tags } : {}),
+          ...(payload.dueDate ? { due_date: payload.dueDate } : {}),
+          ...(payload.dueTime ? { due_time: payload.dueTime } : {}),
+        });
         selection.setSingle(created.id);
         return true;
       } catch (err) {
@@ -1425,7 +1558,13 @@ export function TasksPage({
         onClick={() => go({ view: 'trash' })}
       />
       <h2 className="tasks-sidebar-heading">Tags</h2>
-      {extensions?.sidebarTagsSlot ?? <p className="tasks-sidebar-empty">No tags yet</p>}
+      {extensions?.sidebarTagsSlot ?? (
+        <TasksSidebarTags
+          tags={taskTags}
+          selectedTags={activeTags}
+          onToggleTag={handleToggleSidebarTag}
+        />
+      )}
     </nav>
   );
 
@@ -1435,6 +1574,24 @@ export function TasksPage({
 
   const bar = (
     <div className="tasks-bar">
+      {activeTags.length > 0 && (
+        <div className="tasks-tag-filter-chips" data-testid="tasks-tag-filter-chips">
+          {activeTags.map((tag) => (
+            <span key={tag} className="task-chip tasks-tag-filter-chip" data-testid={`tasks-tag-chip-${tag}`}>
+              <span>#{tag}</span>
+              <button
+                type="button"
+                className="task-chip-remove"
+                aria-label={`Remove tag filter #${tag}`}
+                data-testid={`tasks-tag-chip-remove-${tag}`}
+                onClick={() => handleRemoveTagFilter(tag)}
+              >
+                <X size={11} aria-hidden="true" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
       {extensions?.toolbarSlot}
       {!isPhone && (view === 'board' || view === 'list') && (
         <div className="tasks-switch" role="radiogroup" aria-label="Layout">
@@ -1508,6 +1665,7 @@ export function TasksPage({
           >
             {effectiveView === 'board' ? (
               <Board
+                userID={userID}
                 columns={columns}
                 tasks={tasks}
                 today={today}
@@ -1632,7 +1790,7 @@ export function TasksPage({
               : tasks
         }
         pendingToggle={toggleDone.isPending}
-        paused={Boolean(snoozeDialog)}
+        paused={Boolean(snoozeDialog) || Boolean(tagDialog)}
         onNavigateTask={openTask}
         onClose={closeDialog}
         onToggleDone={(task, nextDone) => handleToggleDone(task, nextDone)}
@@ -1640,6 +1798,15 @@ export function TasksPage({
         actionExtensions={actionExtensions}
       />
       <Outlet />
+      {tagDialog && (
+        <TaskTagActionDialog
+          userID={userID}
+          targets={tagDialog.targets}
+          pending={bulkTasks.isPending}
+          onApply={(addTags, removeTags) => handleApplyTags(tagDialog.targets, addTags, removeTags)}
+          onClose={() => setTagDialog(null)}
+        />
+      )}
       {snoozeDialog && (
         <TaskSnoozeDialog
           task={snoozeDialog.task}
@@ -1724,6 +1891,19 @@ function TasksBulkBar({
             </MenuItem>
           ))}
         </Menu>
+
+        {actionExtensions?.onAddTag && (
+          <button
+            type="button"
+            className="secondary-button tasks-bulk-btn"
+            disabled={disabled}
+            data-testid="tasks-bulk-tag"
+            onClick={() => actionExtensions.onAddTag?.(selectedTasks)}
+          >
+            <Tag size={14} aria-hidden="true" />
+            <span>Tag</span>
+          </button>
+        )}
 
         <Menu
           side="bottom"
@@ -1919,7 +2099,94 @@ function SideLink({
   );
 }
 
+interface TaskTagBranch extends TaskTagCount {
+  children: TaskTagBranch[];
+}
+
+function buildTaskTagTree(tags: readonly TaskTagCount[]): TaskTagBranch[] {
+  const branches = new Map<string, TaskTagBranch>();
+  const roots: TaskTagBranch[] = [];
+  for (const tag of tags) {
+    const branch: TaskTagBranch = { ...tag, children: [] };
+    branches.set(tag.path, branch);
+    const parentIdx = tag.path.lastIndexOf('/');
+    const parent = parentIdx > 0 ? branches.get(tag.path.slice(0, parentIdx)) : undefined;
+    (parent?.children ?? roots).push(branch);
+  }
+  return roots;
+}
+
+function TasksSidebarTagBranches({
+  items,
+  selectedSet,
+  depth,
+  onToggleTag,
+}: {
+  items: readonly TaskTagBranch[];
+  selectedSet: ReadonlySet<string>;
+  depth: number;
+  onToggleTag: (path: string, multi: boolean) => void;
+}) {
+  return (
+    <ul className="tasks-tag-tree" data-depth={depth}>
+      {items.map((tag) => {
+        const active = selectedSet.has(tag.path);
+        return (
+          <li key={tag.path}>
+            <button
+              type="button"
+              className="tasks-side-link tasks-side-tag"
+              data-nested={depth > 0 ? 'true' : undefined}
+              data-testid={`tasks-side-tag-${tag.path}`}
+              aria-pressed={active}
+              onClick={(event) => onToggleTag(tag.path, event.metaKey || event.ctrlKey)}
+            >
+              <bdi>#{tag.path}</bdi>
+              <span className="tasks-side-count">{tag.count}</span>
+            </button>
+            {tag.children.length > 0 && (
+              <TasksSidebarTagBranches
+                items={tag.children}
+                selectedSet={selectedSet}
+                depth={depth + 1}
+                onToggleTag={onToggleTag}
+              />
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function TasksSidebarTags({
+  tags,
+  selectedTags,
+  onToggleTag,
+}: {
+  tags: readonly TaskTagCount[];
+  selectedTags: readonly string[];
+  onToggleTag: (path: string, multi: boolean) => void;
+}) {
+  const tree = useMemo(() => buildTaskTagTree(tags), [tags]);
+  const selectedSet = useMemo(() => new Set(selectedTags), [selectedTags]);
+  if (tree.length === 0) {
+    return <p className="tasks-sidebar-empty">No tags yet</p>;
+  }
+  return (
+    <div data-testid="tasks-sidebar-tags">
+      <TasksSidebarTagBranches
+        items={tree}
+        selectedSet={selectedSet}
+        depth={0}
+        onToggleTag={onToggleTag}
+      />
+    </div>
+  );
+}
+
 function Board({
+  userID,
   columns,
   tasks,
   today,
@@ -1942,6 +2209,7 @@ function Board({
   cardSlots,
   columnMenuExtra,
 }: {
+  userID: string;
   columns: readonly TaskColumn[];
   tasks: readonly Task[];
   today: string;
@@ -1955,7 +2223,7 @@ function Board({
   onOpen: (task: Task) => void;
   onToggleAdd: (columnID: string) => void;
   onCloseAdd: () => void;
-  onSubmitAdd: (columnID: string, title: string) => Promise<boolean>;
+  onSubmitAdd: (columnID: string, payload: QuickAddSubmitPayload) => Promise<boolean>;
   onToggleDone: (task: Task, nextDone: boolean) => void;
   onCreateColumn: (name: string) => Promise<boolean>;
   onRenameColumn: (column: TaskColumn, name: string) => Promise<boolean>;
@@ -2133,13 +2401,16 @@ function Board({
               </Menu>
             </header>
             {addingColumnID === column.id && (
-              <QuickAdd
-                columnID={column.id}
-                columnName={column.name}
+              <TaskQuickAdd
+                userID={userID}
+                today={today}
+                timeFormat={timeFormat}
+                placeholder={`Add a task to ${column.name}…`}
+                ariaLabel={`New task in ${column.name}`}
                 initialValue={quickAddSeed}
                 inputRef={quickAddInputRef}
                 onClose={onCloseAdd}
-                onSubmit={onSubmitAdd}
+                onSubmit={(payload) => onSubmitAdd(column.id, payload)}
               />
             )}
             <div className="tasks-column-cards">
@@ -2333,66 +2604,6 @@ function DeleteColumnDialog({
         </div>
       </form>
     </Dialog>
-  );
-}
-
-function QuickAdd({
-  columnID,
-  columnName,
-  initialValue,
-  inputRef,
-  onClose,
-  onSubmit,
-}: {
-  columnID: string;
-  columnName: string;
-  initialValue: string;
-  inputRef: React.RefObject<HTMLInputElement | null>;
-  onClose: () => void;
-  onSubmit: (columnID: string, title: string) => Promise<boolean>;
-}) {
-  const [value, setValue] = useState(initialValue);
-  const [submitting, setSubmitting] = useState(false);
-
-  useEffect(() => {
-    setValue(initialValue);
-  }, [initialValue]);
-
-  return (
-    <form
-      className="tasks-quick-add"
-      onSubmit={async (event) => {
-        event.preventDefault();
-        if (submitting || !value.trim()) return;
-        setSubmitting(true);
-        try {
-          const ok = await onSubmit(columnID, value);
-          if (ok) {
-            setValue('');
-            requestAnimationFrame(() => inputRef.current?.focus());
-          }
-        } finally {
-          setSubmitting(false);
-        }
-      }}
-    >
-      <input
-        ref={inputRef}
-        autoFocus
-        value={value}
-        disabled={submitting}
-        placeholder={`Add a task to ${columnName}…`}
-        aria-label={`New task in ${columnName}`}
-        data-testid="tasks-quick-add-input"
-        onChange={(event) => setValue(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') {
-            event.stopPropagation();
-            onClose();
-          }
-        }}
-      />
-    </form>
   );
 }
 

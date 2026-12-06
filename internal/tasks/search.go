@@ -138,7 +138,11 @@ func (s *Service) indexTaskTx(ctx context.Context, q *sqlcgen.Queries, row sqlcg
 	if !s.ftsEnabled {
 		return nil
 	}
-	return IndexTaskTx(ctx, q, row, TaskSearchExtra{})
+	tagsText, err := s.loadTaskSearchTagsTx(ctx, q, row.WorkspaceID, row.ID)
+	if err != nil {
+		return err
+	}
+	return IndexTaskTx(ctx, q, row, TaskSearchExtra{Tags: tagsText})
 }
 
 // taskDescriptionPlainText converts Markdown task descriptions into clean
