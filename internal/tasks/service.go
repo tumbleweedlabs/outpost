@@ -233,6 +233,9 @@ func (s *Service) GetTask(ctx context.Context, workspaceID, idOrRef string) (Tas
 				}
 			}
 		}
+		if err := s.attachTaskLinksTx(ctx, q, workspaceID, &out); err != nil {
+			return err
+		}
 		return nil
 	})
 	return out, err
@@ -596,6 +599,13 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 				missingParents[pid] = ""
 			}
 		}
+		linkTargets := make([]*TaskResource, len(resources))
+		for i := range resources {
+			linkTargets[i] = &resources[i]
+		}
+		if err := s.attachTaskLinksTx(ctx, q, workspaceID, linkTargets...); err != nil {
+			return err
+		}
 		page, err = pagination.BuildPage(resources, limit, func(t TaskResource) pagination.Cursor {
 			var key string
 			switch view {
@@ -740,6 +750,14 @@ func (s *Service) CreateTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 		return TaskResource{}, fmt.Errorf("%w: position must be top or bottom", ErrValidation)
 	}
 
+	var preparedLinks []preparedTaskLink
+	if len(params.Links) > 0 {
+		preparedLinks, err = prepareTaskLinksTx(ctx, q, workspaceID, "", params.Links, nil)
+		if err != nil {
+			return TaskResource{}, err
+		}
+	}
+
 	pos, err := s.computePositionTx(ctx, q, workspaceID, targetCol.ID, parentID.String, "", params.BeforeID, params.AfterID, placement)
 	if err != nil {
 		return TaskResource{}, err
@@ -784,12 +802,22 @@ func (s *Service) CreateTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 	if err != nil {
 		return TaskResource{}, fmt.Errorf("tasks: insert task: %w", err)
 	}
+	if len(preparedLinks) > 0 {
+		if err := replaceTaskLinksTx(ctx, q, workspaceID, row.ID, preparedLinks, nowStr); err != nil {
+			return TaskResource{}, err
+		}
+	}
 	if err := s.indexTaskTx(ctx, q, row); err != nil {
 		return TaskResource{}, err
 	}
 	res, err := taskResourceFromRow(row)
 	if err != nil {
 		return TaskResource{}, err
+	}
+	if len(preparedLinks) > 0 {
+		if err := s.attachTaskLinksTx(ctx, q, workspaceID, &res); err != nil {
+			return TaskResource{}, err
+		}
 	}
 	if err := s.recordTaskChangeTx(ctx, q, workspaceID, row.ID, row.ParentID.String, res.ETag, wsync.OpUpsert); err != nil {
 		return TaskResource{}, err
@@ -936,6 +964,21 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 			}
 		}
 
+		var preparedLinks []preparedTaskLink
+		if params.Links != nil {
+			existingLinks, lErr := q.ListTaskLinksByTask(ctx, sqlcgen.ListTaskLinksByTaskParams{
+				WorkspaceID: principal.WorkspaceID,
+				TaskID:      row.ID,
+			})
+			if lErr != nil {
+				return fmt.Errorf("tasks: list existing links: %w", lErr)
+			}
+			preparedLinks, err = prepareTaskLinksTx(ctx, q, principal.WorkspaceID, row.ID, *params.Links, existingLinks)
+			if err != nil {
+				return err
+			}
+		}
+
 		updated, err := q.UpdateTask(ctx, sqlcgen.UpdateTaskParams{
 			ColumnID:         columnID,
 			PreviousColumnID: previousColumnID,
@@ -956,11 +999,19 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 		if err != nil {
 			return fmt.Errorf("tasks: update task: %w", err)
 		}
+		if params.Links != nil {
+			if err := replaceTaskLinksTx(ctx, q, principal.WorkspaceID, updated.ID, preparedLinks, nowStr); err != nil {
+				return err
+			}
+		}
 		if err := s.indexTaskTx(ctx, q, updated); err != nil {
 			return err
 		}
 		out, err = taskResourceFromRow(updated)
 		if err != nil {
+			return err
+		}
+		if err := s.attachTaskLinksTx(ctx, q, principal.WorkspaceID, &out); err != nil {
 			return err
 		}
 		if err := s.recordTaskChangeTx(ctx, q, principal.WorkspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
@@ -1046,6 +1097,9 @@ func (s *Service) CompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, worksp
 		if err != nil {
 			return CompleteTaskResource{}, err
 		}
+		if err := s.attachTaskLinksTx(ctx, q, workspaceID, &res); err != nil {
+			return CompleteTaskResource{}, err
+		}
 		return CompleteTaskResource{TaskResource: res}, nil
 	}
 
@@ -1081,6 +1135,9 @@ func (s *Service) CompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, worksp
 	}
 	out, err := taskResourceFromRow(updated)
 	if err != nil {
+		return CompleteTaskResource{}, err
+	}
+	if err := s.attachTaskLinksTx(ctx, q, workspaceID, &out); err != nil {
 		return CompleteTaskResource{}, err
 	}
 	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
@@ -1139,7 +1196,14 @@ func (s *Service) UncompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, work
 				return TaskResource{}, err
 			}
 		}
-		return taskResourceFromRow(row)
+		res, err := taskResourceFromRow(row)
+		if err != nil {
+			return TaskResource{}, err
+		}
+		if err := s.attachTaskLinksTx(ctx, q, workspaceID, &res); err != nil {
+			return TaskResource{}, err
+		}
+		return res, nil
 	}
 
 	columnID := row.ColumnID
@@ -1198,6 +1262,9 @@ func (s *Service) UncompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, work
 	}
 	out, err := taskResourceFromRow(updated)
 	if err != nil {
+		return TaskResource{}, err
+	}
+	if err := s.attachTaskLinksTx(ctx, q, workspaceID, &out); err != nil {
 		return TaskResource{}, err
 	}
 	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
@@ -1328,6 +1395,9 @@ func (s *Service) MoveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 	}
 	out, err := taskResourceFromRow(updated)
 	if err != nil {
+		return CompleteTaskResource{}, err
+	}
+	if err := s.attachTaskLinksTx(ctx, q, workspaceID, &out); err != nil {
 		return CompleteTaskResource{}, err
 	}
 	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {

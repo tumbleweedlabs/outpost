@@ -178,6 +178,9 @@ func (s *Service) moveTaskParentTx(
 		if err != nil {
 			return TaskResource{}, err
 		}
+		if err := s.attachTaskLinksTx(ctx, q, workspaceID, &out); err != nil {
+			return TaskResource{}, err
+		}
 		if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, "", out.ETag, wsync.OpUpsert); err != nil {
 			return TaskResource{}, err
 		}
@@ -219,6 +222,9 @@ func (s *Service) moveTaskParentTx(
 	}
 	out, err := taskResourceFromRow(updated)
 	if err != nil {
+		return TaskResource{}, err
+	}
+	if err := s.attachTaskLinksTx(ctx, q, workspaceID, &out); err != nil {
 		return TaskResource{}, err
 	}
 	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, targetParent.ID, out.ETag, wsync.OpUpsert); err != nil {

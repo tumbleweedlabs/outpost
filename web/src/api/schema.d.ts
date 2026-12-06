@@ -4692,6 +4692,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/linked": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List active Tasks linked to an item in the authenticated Workspace */
+        get: operations["listLinkedTasks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/search": {
         parameters: {
             query?: never;
@@ -4811,6 +4828,23 @@ export interface paths {
         post?: never;
         /** Permanently delete a trashed Task (and Subtasks trashed with it) */
         delete: operations["permanentDeleteTask"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{id}/resolve-link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Re-resolve a Task link against live Pillar targets and heal stored target_id when moved */
+        post: operations["resolveTaskLink"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -5815,6 +5849,8 @@ export interface components {
             has_recurrence: boolean;
             /** @description Type-prefixed UUIDv7 task identifier (tsk_...). */
             id: string;
+            /** @description Structured cross-Pillar links attached to this Task, resolved against live targets. */
+            links?: components["schemas"]["TaskLinkResource"][] | null;
             /** @description Parent task ID when this row is a Subtask. */
             parent_id?: string;
             /** @description Parent task title when this row is a Subtask. */
@@ -6189,6 +6225,8 @@ export interface components {
             due_date?: string;
             /** @description Optional floating local time (HH:MM); requires due_date. */
             due_time?: string;
+            /** @description Optional structured cross-Pillar links to attach to the new Task. */
+            links?: components["schemas"]["TaskLinkInput"][] | null;
             /** @description Optional parent task ID to create a 1-level Subtask. */
             parent_id?: string;
             /**
@@ -6801,6 +6839,10 @@ export interface components {
              * @description Link occurrences updated, including uses of a shared Markdown definition.
              */
             updated: number;
+        };
+        LinkedTasksResult: {
+            /** @description Active (non-archived, non-trashed) Tasks linked to the target item in the authenticated Workspace. */
+            items: components["schemas"]["TaskResource"][] | null;
         };
         ListMailFoldersOutputBody: {
             items: components["schemas"]["MailFolderResource"][] | null;
@@ -8858,6 +8900,21 @@ export interface components {
             kind: "password" | "totp";
             url: string;
         };
+        ResolveTaskLinkInputBody: {
+            /**
+             * @description Target Pillar kind of the link to resolve.
+             * @enum {string}
+             */
+            kind: "email" | "event" | "note" | "file" | "contact" | "task";
+            /** @description Stored or currently resolved target ID of the link on this Task. */
+            target_id: string;
+        };
+        ResolveTaskLinkResult: {
+            /** @description True when the stored link row was updated to point at a moved or re-added copy. */
+            healed: boolean;
+            /** @description Resolved link with current status, target_id, title, and navigation metadata. */
+            link: components["schemas"]["TaskLinkResource"];
+        };
         RespondToCalendarEventRequest: {
             /**
              * @description The account's answer. It applies to every occurrence, and the provider tells the organizer.
@@ -10070,6 +10127,51 @@ export interface components {
              */
             sync_mail_items: number;
         };
+        TaskLinkInput: {
+            /**
+             * @description Target Pillar kind (email, event, note, file, contact, or task).
+             * @enum {string}
+             */
+            kind: "email" | "event" | "note" | "file" | "contact" | "task";
+            /** @description Target resource ID (msg_, evt_, itm_, cnt_, or tsk_/T- ref). */
+            target_id: string;
+        };
+        TaskLinkResource: {
+            /** @description Resolved or stored Mail Account ID (email links). */
+            account_id?: string;
+            /** @description Resolved Calendar ID for navigation (live event links). */
+            calendar_id?: string;
+            /** @description Email sent/received RFC3339 date snapshot (email links only). */
+            date?: string;
+            /** @description iCalendar UID (event links only, when present). */
+            event_uid?: string;
+            /** @description Resolved Mail Folder ID (live or in_trash email links). */
+            folder_id?: string;
+            /**
+             * @description Target Pillar kind.
+             * @enum {string}
+             */
+            kind: "email" | "event" | "note" | "file" | "contact" | "task";
+            /** @description Normalized RFC Message-ID header without angle brackets (email links only, when present). */
+            message_id?: string;
+            /** @description Resolved Drive relative path (live note or file links). */
+            rel_path?: string;
+            /** @description Email sender display name or address snapshot (email links only). */
+            sender?: string;
+            /**
+             * @description Live resolution status of the target (live, in_trash, or deleted).
+             * @enum {string}
+             */
+            status: "live" | "in_trash" | "deleted";
+            /** @description Current resolved target ID (or last stored target ID when deleted). */
+            target_id: string;
+            /** @description Formatted T- reference when kind is task. */
+            task_ref?: string;
+            /** @description Resolved email conversation/thread ID for navigation (live or in_trash email links). */
+            thread_id?: string;
+            /** @description Current live title (or last-known title snapshot when in Trash or deleted). */
+            title: string;
+        };
         TaskResource: {
             /**
              * Format: date-time
@@ -10102,6 +10204,8 @@ export interface components {
             has_recurrence: boolean;
             /** @description Type-prefixed UUIDv7 task identifier (tsk_...). */
             id: string;
+            /** @description Structured cross-Pillar links attached to this Task, resolved against live targets. */
+            links?: components["schemas"]["TaskLinkResource"][] | null;
             /** @description Parent task ID when this row is a Subtask. */
             parent_id?: string;
             /** @description Parent task title when this row is a Subtask. */
@@ -10431,6 +10535,8 @@ export interface components {
             due_date?: string;
             /** @description HH:MM, or empty string to clear. */
             due_time?: string;
+            /** @description Whole-list replacement of structured cross-Pillar links; omit to leave unchanged, pass an empty array to clear. */
+            links?: components["schemas"]["TaskLinkInput"][] | null;
             /** @enum {string} */
             priority?: "none" | "low" | "medium" | "high";
             /** @description YYYY-MM-DD, or empty string to clear. */
@@ -39785,6 +39891,122 @@ export interface operations {
             };
         };
     };
+    listLinkedTasks: {
+        parameters: {
+            query: {
+                /** @description Target Pillar kind (email, event, note, file, contact, or task). */
+                kind: "email" | "event" | "note" | "file" | "contact" | "task";
+                /** @description Target resource ID in the authenticated Workspace. */
+                target_id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinkedTasksResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     searchTasks: {
         parameters: {
             query?: {
@@ -40757,6 +40979,127 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    resolveTaskLink: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional UUID retry key retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                /** @description Task ID (tsk_...) or T- reference. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResolveTaskLinkInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResolveTaskLinkResult"];
+                };
             };
             /** @description Bad Request */
             400: {
