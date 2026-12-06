@@ -128,7 +128,7 @@ Where a Task waits, off the Board, until its Start date. It keeps its Column and
 _Avoid_: Scheduled, later, someday
 
 **Archive**:
-The permanent section of the Board for finished Tasks, filled by hand or automatically 14 days after a Task is done. Archived Tasks can be unarchived and are left out of search unless `in:archive` is used. It is not a Column and can't be deleted.
+The permanent section of the Board for finished Tasks, filled by hand or automatically once a Task has been done for a while (two weeks unless the User changes it). Archived Tasks can be unarchived and are left out of search unless `in:archive` is used. It is not a Column and can't be deleted.
 _Avoid_: History, completed list, closed
 
 **Waiting On**:

@@ -74,8 +74,21 @@ The Tasks Pillar is a Kanban Board of compact Cards, also viewable as a List. Tw
 - **Quick-add always lands in Inbox.** A task added while another list is showing flashes "Added to Inbox · T-42", which opens the task when clicked. A typed date gives the task a due date.
 - **It stays small.** You can quick-add, check off with Undo, and click a task to open the Task dialog over the current Pillar. Each row shows the checkbox, title, due date, and small blocked and repeat icons. Dragging, Subtask expanding and inline editing happen only on the Board. The header has Minimize, Expand, Pop out, Hide and "Open Board".
 - **Hidden in the Tasks Pillar.** Going to Tasks hides both the list and the header icon, and `]` does nothing there. Leaving Tasks brings them back as they were.
-- **Remembered per device:** whether it is docked, minimized, expanded or hidden, and which list it shows. It starts hidden for a new User.
+- **Shown or hidden, and which list it shows, belong to the account** and appear in Settings → Tasks. Docked, minimized or expanded is remembered per device, as the composer's is. A new User starts with it shown and minimized, so the feature is found.
 - **Phones** have no floating Task List. Quick-add lives in `+`.
+
+### Settings
+
+- **Settings → Tasks** is a page in the Apps group, between Calendar and Notes. Every Pillar has one.
+  - **Auto-archive finished tasks:** on, after 2 weeks. The choices are After 1 week, After 2 weeks, After 1 month and Never.
+  - **Reminders**, which set what a new task starts with. Each task can still change its own:
+    - Tasks with a time: At the due time (the default), 5, 15, 30 or 60 minutes before, 1 day before, or No reminder.
+    - Tasks with only a date: No reminder (the default), On the day, or The day before.
+    - Time of day for date-only reminders: 9:00 by default.
+  - **Task List:** "Show the Task List" and "List shown" (Today by default). They belong to the account, so every device matches, and the header icon, `]` and the menu in the list's header change these same settings.
+- **Settings → Notifications** gets a Tasks section beside Calendar and Mail: desktop notifications, and Count (the default), Dot or Off for the badge on the Tasks icon.
+- **Settings → Calendar** holds the switches for the Birthdays and Tasks calendars and the Import section ([ADR-0030](0030-tasks-across-the-pillars.md)).
+- **Not settings:** the Columns a Board starts with (always Inbox, To Do, In Progress and Done, then edited on the Board), and "N days before due", which is set on each task.
 
 ### Selection, menus and shortcuts
 
@@ -103,3 +116,7 @@ The Tasks Pillar is a Kanban Board of compact Cards, also viewable as a List. Tw
 - **A Task List you can drag anywhere and resize.** It added saved positions and sizes per device for little gain. One fixed corner is easier to find, and it sits beside the composer the way Gmail places several compose windows in a row.
 - **A mini Board in the Task List.** Dragging and nesting in a 320px list repeats the Board badly. The list is for capture and checking off.
 - **A scroll area inside cards.** It makes a scroll inside a scroll, which is fiddly with a trackpad.
+- **A Task List hidden for new Users.** Behind a header icon and `]`, most Users would never find it.
+- **Remembering per device whether the Task List shows, and what.** Hiding it on one computer and finding it still showing on another would be surprising.
+- **Settings for starting Columns and a default "days before due".** Each would be used once at most, and both are easier to set where they show.
+- **Task export.** The Instance backup and the API cover getting tasks out for now. Export and import are left for later.
