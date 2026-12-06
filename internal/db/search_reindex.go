@@ -204,6 +204,9 @@ func ReindexTasksSearch(ctx context.Context, store *Store, shouldStop func() boo
 	if store == nil {
 		return 0, errors.New("db: store is required")
 	}
+	if taskDescriptionPlainTextFn.Load() == nil {
+		return 0, errors.New("db: task description plain-text function not registered; import internal/tasks")
+	}
 	type taskKey struct {
 		workspaceID string
 		id          string
@@ -284,9 +287,14 @@ DELETE FROM tasks_fts_entries
 WHERE NOT EXISTS (SELECT 1 FROM tasks AS t WHERE t.id = tasks_fts_entries.task_id)`); err != nil {
 			return err
 		}
-		_, err := q.DB().ExecContext(ctx, `
+		if _, err := q.DB().ExecContext(ctx, `
 DELETE FROM tasks_fts
-WHERE rowid NOT IN (SELECT fts_rowid FROM tasks_fts_entries)`)
+WHERE rowid NOT IN (SELECT fts_rowid FROM tasks_fts_entries)`); err != nil {
+			return err
+		}
+		// Rebuild the FTS5 inverted index from tasks_fts_content so corrupted
+		// shadow segments (e.g. damaged tasks_fts_data) are fully repaired.
+		_, err := q.DB().ExecContext(ctx, `INSERT INTO tasks_fts(tasks_fts) VALUES('rebuild')`)
 		return err
 	}); err != nil {
 		return indexed, fmt.Errorf("tasks search reindex: sweep orphans: %w", err)

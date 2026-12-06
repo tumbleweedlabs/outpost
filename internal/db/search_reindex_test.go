@@ -25,6 +25,12 @@ func TestReindexTasksSearch(t *testing.T) {
 		t.Fatalf("store.Migrate: %v", err)
 	}
 
+	// Fails loudly when no task description converter is registered.
+	db.RegisterTaskDescriptionPlainText(nil)
+	if _, err := db.ReindexTasksSearch(ctx, store, nil); err == nil || !strings.Contains(err.Error(), "not registered") {
+		t.Fatalf("expected error when description converter unset, got %v", err)
+	}
+
 	// Register a deterministic description projection and restore on cleanup.
 	db.RegisterTaskDescriptionPlainText(func(raw string) string {
 		return strings.ReplaceAll(raw, "**", "")
