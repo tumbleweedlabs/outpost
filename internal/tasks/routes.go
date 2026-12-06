@@ -130,6 +130,8 @@ type listTasksInput struct {
 	View     string `query:"view" required:"false" enum:"board,today,upcoming,archive,trash" doc:"Optional view filter (board, today, upcoming, archive, trash)."`
 	ColumnID string `query:"column_id" maxLength:"64" required:"false" doc:"Filter to tasks in a specific Column (col_...)."`
 	ParentID string `query:"parent_id" maxLength:"64" required:"false" doc:"Filter to Subtasks of a parent task (tsk_... or T-...)."`
+	DueFrom  string `query:"due_from" maxLength:"10" required:"false" doc:"Inclusive start of due_date range filter (YYYY-MM-DD)."`
+	DueTo    string `query:"due_to" maxLength:"10" required:"false" doc:"Inclusive end of due_date range filter (YYYY-MM-DD)."`
 	Timezone string `query:"timezone" maxLength:"64" required:"false" doc:"Optional browser IANA timezone fallback when calendar_timezone is unset."`
 	After    string `query:"after" maxLength:"256" required:"false" doc:"Opaque pagination cursor from the previous page."`
 	Limit    int    `query:"limit" minimum:"1" maximum:"200" default:"50" doc:"Maximum tasks per page (default 50, max 200)."`
@@ -187,6 +189,16 @@ type uncompleteTaskInput struct {
 	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key retained for 24 hours."`
 	Body           *struct {
 		RestoreSubtaskIDs []string `json:"restore_subtask_ids,omitempty" maxItems:"500" doc:"Optional IDs of Subtasks checked off by a parent cascade to reopen on Undo."`
+	}
+}
+
+type snoozeTaskInput struct {
+	ID             string `path:"id" doc:"Task ID (tsk_...) or T- reference."`
+	IfMatch        string `header:"If-Match" required:"false" doc:"Optional current ETag of the task."`
+	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key retained for 24 hours."`
+	Body           struct {
+		DueDate string  `json:"due_date" minLength:"10" maxLength:"10" doc:"Target snoozed due date (YYYY-MM-DD)."`
+		DueTime *string `json:"due_time,omitempty" maxLength:"5" doc:"Optional floating local clock time (HH:MM), or empty string to clear; omit to preserve existing due_time."`
 	}
 }
 
@@ -445,6 +457,8 @@ func RegisterRoutes(deps RouteDeps) {
 			View:     in.View,
 			ColumnID: in.ColumnID,
 			ParentID: in.ParentID,
+			DueFrom:  in.DueFrom,
+			DueTo:    in.DueTo,
 			Timezone: in.Timezone,
 			After:    in.After,
 			Limit:    in.Limit,
@@ -692,6 +706,64 @@ func RegisterRoutes(deps RouteDeps) {
 			ETag:         res.ETag,
 			CacheControl: privateNoStore,
 			Body:         res,
+		}, nil
+	})
+
+	snoozeOp := tasksOperation(
+		"snoozeTask",
+		http.MethodPost,
+		tasksBasePath+"/{id}/snooze",
+		"Snooze a Task to a new due date while preserving its Column, Start date, and scheduled due date",
+	)
+	snoozeOp.Middlewares = huma.Middlewares{txMW}
+	huma.Register(deps.AuthedAPI, snoozeOp, func(ctx context.Context, in *snoozeTaskInput) (*taskOutput, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
+		task, err := svc.SnoozeTaskTx(ctx, q, principal.WorkspaceID, in.ID, SnoozeTaskParams{
+			DueDate: in.Body.DueDate,
+			DueTime: in.Body.DueTime,
+			IfMatch: in.IfMatch,
+		})
+		if err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return &taskOutput{
+			ETag:         task.ETag,
+			CacheControl: privateNoStore,
+			Body:         task,
+		}, nil
+	})
+
+	showNowOp := tasksOperation(
+		"showTaskNow",
+		http.MethodPost,
+		tasksBasePath+"/{id}/show-now",
+		"Bring an Upcoming Task onto the Board immediately by clearing its Start or return date",
+	)
+	showNowOp.Middlewares = huma.Middlewares{txMW}
+	huma.Register(deps.AuthedAPI, showNowOp, func(ctx context.Context, in *taskActionInput) (*taskOutput, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
+		task, err := svc.ShowNowTaskTx(ctx, q, principal.WorkspaceID, in.ID, in.IfMatch)
+		if err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return &taskOutput{
+			ETag:         task.ETag,
+			CacheControl: privateNoStore,
+			Body:         task,
 		}, nil
 	})
 }

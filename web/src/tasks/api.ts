@@ -4,6 +4,7 @@ import { apiClient } from '../api/client';
 import { preferencesQuery } from '../api/queries';
 import { checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
+import { formatMinutes, type TimeFormat, type WeekStart } from '../calendar/dates';
 
 export type Task = components['schemas']['TaskResource'];
 export type CompleteTaskResult = components['schemas']['CompleteTaskResource'];
@@ -88,6 +89,52 @@ export function browserTimezone(): string {
 export function useTasksTimezone(userID: string): string {
   const { data: prefs } = useQuery(preferencesQuery(userID));
   return prefs?.calendar_timezone || browserTimezone();
+}
+
+export function useTasksCalendarPrefs(userID: string): {
+  timezone: string;
+  weekStart: WeekStart;
+  timeFormat: TimeFormat;
+} {
+  const { data: prefs } = useQuery(preferencesQuery(userID));
+  return {
+    timezone: prefs?.calendar_timezone || browserTimezone(),
+    weekStart: prefs?.calendar_week_start ?? 'sunday',
+    timeFormat: prefs?.calendar_time_format ?? '12h',
+  };
+}
+
+export function hhmmToMinutes(hhmm: string): number | undefined {
+  const match = /^(\d{2}):(\d{2})$/.exec(hhmm.trim());
+  if (!match) return undefined;
+  const hh = Number(match[1]);
+  const mm = Number(match[2]);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return undefined;
+  return hh * 60 + mm;
+}
+
+export function minutesToHHMM(minutes: number): string {
+  const clamped = Math.max(0, Math.min(23 * 60 + 59, Math.floor(minutes)));
+  const hh = String(Math.floor(clamped / 60)).padStart(2, '0');
+  const mm = String(clamped % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+export function formatTaskTime(hhmm: string, timeFormat: TimeFormat = '12h'): string {
+  const mins = hhmmToMinutes(hhmm);
+  if (mins === undefined) return hhmm;
+  return formatMinutes(mins, timeFormat);
+}
+
+export function isTaskEffectivelyDone(task: Task, today: string): boolean {
+  if (!task.completed_at) return false;
+  if (task.return_date && task.return_date <= today) return false;
+  return true;
+}
+
+export function effectiveShowDate(task: Task): string | undefined {
+  if (task.completed_at && task.return_date) return task.return_date;
+  return task.start_date;
 }
 
 export function todayDateString(timeZone: string, now: Date = new Date()): string {
@@ -579,6 +626,108 @@ export function useBulkTasks(userID: string) {
           },
         );
       }
+      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+    },
+  });
+}
+
+export function useSnoozeTask(userID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      task,
+      due_date,
+      due_time,
+      skipIfMatch,
+      etag,
+    }: {
+      task: Task;
+      due_date: string;
+      due_time?: string;
+      skipIfMatch?: boolean;
+      etag?: string;
+    }): Promise<Task> =>
+      requireData(
+        await apiClient.POST('/api/v1/tasks/{id}/snooze', {
+          params: {
+            path: { id: task.id },
+            header: {
+              'Idempotency-Key': idempotencyKey(),
+              ...(skipIfMatch ? {} : { 'If-Match': etag ?? task.etag }),
+            },
+          },
+          body: {
+            due_date,
+            ...(due_time !== undefined ? { due_time } : {}),
+          },
+        }),
+      ),
+    onSuccess: (updated) => {
+      queryClient.setQueriesData<Task[]>(
+        { queryKey: ['tasks', userID, 'list'] },
+        (prev) =>
+          prev?.map((item) => {
+            if (item.id === updated.id) {
+              return { ...updated, subtasks: updated.subtasks ?? item.subtasks };
+            }
+            if (updated.parent_id && item.id === updated.parent_id && item.subtasks?.length) {
+              return {
+                ...item,
+                subtasks: item.subtasks.map((sub) => (sub.id === updated.id ? updated : sub)),
+              };
+            }
+            return item;
+          }),
+      );
+      queryClient.setQueriesData<Task>(
+        { queryKey: ['tasks', userID, 'detail'] },
+        (prev) => {
+          if (!prev) return prev;
+          if (prev.id === updated.id) {
+            return { ...updated, subtasks: updated.subtasks ?? prev.subtasks };
+          }
+          if (updated.parent_id && prev.id === updated.parent_id && prev.subtasks?.length) {
+            return {
+              ...prev,
+              subtasks: prev.subtasks.map((sub) => (sub.id === updated.id ? updated : sub)),
+            };
+          }
+          return prev;
+        },
+      );
+      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+    },
+  });
+}
+
+export function useShowTaskNow(userID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      task,
+      skipIfMatch,
+      etag,
+    }: {
+      task: Task;
+      skipIfMatch?: boolean;
+      etag?: string;
+    }): Promise<Task> =>
+      requireData(
+        await apiClient.POST('/api/v1/tasks/{id}/show-now', {
+          params: {
+            path: { id: task.id },
+            header: {
+              'Idempotency-Key': idempotencyKey(),
+              ...(skipIfMatch ? {} : { 'If-Match': etag ?? task.etag }),
+            },
+          },
+        }),
+      ),
+    onSuccess: (updated) => {
+      queryClient.setQueriesData<Task>(
+        { queryKey: ['tasks', userID, 'detail'] },
+        (prev) => (prev && prev.id === updated.id ? { ...updated, subtasks: updated.subtasks ?? prev.subtasks } : prev),
+      );
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
     },
   });

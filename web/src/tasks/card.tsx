@@ -1,7 +1,8 @@
 import { AlignLeft, Check, Repeat } from 'lucide-react';
 import { useState } from 'react';
+import type { TimeFormat } from '../calendar/dates';
 import type { SelectionItemProps } from '../components/selection';
-import { formatDueDate, type Task, type TaskCardSlots } from './api';
+import { formatDueDate, formatTaskTime, isTaskEffectivelyDone, type Task, type TaskCardSlots } from './api';
 
 const MAX_INLINE_OPEN_SUBTASKS = 5;
 
@@ -37,14 +38,22 @@ export function TaskCheck({
   );
 }
 
-export function DueChip({ task, today }: { task: Task; today: string }) {
+export function DueChip({
+  task,
+  today,
+  timeFormat = '12h',
+}: {
+  task: Task;
+  today: string;
+  timeFormat?: TimeFormat;
+}) {
   if (!task.due_date) return null;
-  const done = Boolean(task.completed_at);
+  const done = isTaskEffectivelyDone(task, today);
   const overdue = !done && task.due_date < today;
   return (
     <span className="task-due" data-overdue={overdue || undefined}>
       {formatDueDate(task.due_date, today)}
-      {task.due_time ? ` ${task.due_time}` : ''}
+      {task.due_time ? ` ${formatTaskTime(task.due_time, timeFormat)}` : ''}
     </span>
   );
 }
@@ -52,6 +61,7 @@ export function DueChip({ task, today }: { task: Task; today: string }) {
 export function Card({
   task,
   today,
+  timeFormat = '12h',
   selected,
   tabbable,
   pending,
@@ -63,6 +73,7 @@ export function Card({
 }: {
   task: Task;
   today: string;
+  timeFormat?: TimeFormat;
   selected: boolean;
   tabbable: boolean;
   pending?: boolean;
@@ -72,7 +83,7 @@ export function Card({
   onToggleDone: (task: Task, nextDone: boolean) => void;
   slots?: TaskCardSlots;
 }) {
-  const done = Boolean(task.completed_at);
+  const done = isTaskEffectivelyDone(task, today);
   const [expanded, setExpanded] = useState(false);
   const [showDone, setShowDone] = useState(false);
 
@@ -109,7 +120,7 @@ export function Card({
           {slots?.menu?.(slotCtx)}
         </div>
         <div className="task-card-meta">
-          <DueChip task={task} today={today} />
+          <DueChip task={task} today={today} timeFormat={timeFormat} />
           {(task.priority === 'high' || task.priority === 'medium') && (
             <span
               className="task-priority"
@@ -142,6 +153,7 @@ export function Card({
                   key={subtask.id}
                   task={subtask}
                   today={today}
+                  timeFormat={timeFormat}
                   pending={pending}
                   onOpen={onOpen}
                   onToggleDone={onToggleDone}
@@ -165,6 +177,7 @@ export function Card({
                     key={subtask.id}
                     task={subtask}
                     today={today}
+                    timeFormat={timeFormat}
                     pending={pending}
                     onOpen={onOpen}
                     onToggleDone={onToggleDone}
@@ -194,12 +207,14 @@ export function Card({
 function SubtaskLine({
   task,
   today,
+  timeFormat,
   pending,
   onOpen,
   onToggleDone,
 }: {
   task: Task;
   today: string;
+  timeFormat: TimeFormat;
   pending?: boolean;
   onOpen?: (task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
@@ -217,7 +232,7 @@ function SubtaskLine({
       <span className="task-subtask-title" onDoubleClick={() => onOpen?.(task)}>
         {task.title}
       </span>
-      {task.due_date && <DueChip task={task} today={today} />}
+      {task.due_date && <DueChip task={task} today={today} timeFormat={timeFormat} />}
     </li>
   );
 }

@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { Outlet, useNavigate, useParams } from '@tanstack/react-router';
 import {
   Archive,
@@ -13,6 +14,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { TimeFormat } from '../calendar/dates';
 import { useSelectionController, type SelectionController } from '../components/selection';
 import { Dialog } from '../components/ui/dialog';
 import { Menu, MenuItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
@@ -26,6 +28,10 @@ import { PillarLayout, PillarSelectionBar } from '../shell/pillar-frame';
 import { ShellShortcuts } from '../shell/shortcut-actions';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import {
+  formatDueDate,
+  formatTaskTime,
+  isTaskEffectivelyDone,
+  patchTaskRequest,
   todayDateString,
   useBulkTasks,
   useCreateTask,
@@ -33,10 +39,12 @@ import {
   useDeleteTask,
   useDeleteTaskColumn,
   useMoveTask,
+  useShowTaskNow,
+  useSnoozeTask,
   useTaskColumns,
   useTaskCounts,
+  useTasksCalendarPrefs,
   useTasksList,
-  useTasksTimezone,
   useToggleTaskDone,
   useUpdateTaskColumn,
   type Task,
@@ -48,10 +56,12 @@ import {
   type TaskMenuItemSlot,
   type TasksView,
 } from './api';
-import { Card, DueChip, TaskCheck } from './card';
+import { Card } from './card';
 import { TASK_PRIORITY_OPTIONS, TasksContextMenu } from './context-menu';
 import { focusTaskElement, isTaskKeyOverlayOpen, stepVertical, useTaskKeys } from './keys';
+import { TaskSnoozeDialog, TaskSnoozeSubmenu } from './snooze-menu';
 import { orderedBoardTasks, TaskDialogHost } from './task-dialog';
+import { TaskRow, TodayView, UpcomingView } from './today-upcoming-views';
 import './tasks.css';
 
 export interface TasksSearch {
@@ -106,12 +116,13 @@ export function TasksPage({
   search: TasksSearch;
   extensions?: TasksPageExtensionSlots;
 }) {
+  const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { taskRef: routeTaskRef } = useParams({ strict: false });
   const isPhone = useMediaQuery('(max-width: 767px)');
   const view: TasksView = search.view ?? 'board';
   const effectiveView: TasksView = isPhone && view === 'board' ? 'list' : view;
-  const timezone = useTasksTimezone(userID);
+  const { timezone, weekStart, timeFormat } = useTasksCalendarPrefs(userID);
   const today = todayDateString(timezone);
 
   const { data: columns = [], isLoading: columnsLoading } = useTaskColumns(userID);
@@ -122,6 +133,8 @@ export function TasksPage({
   const moveTask = useMoveTask(userID);
   const deleteTask = useDeleteTask(userID);
   const bulkTasks = useBulkTasks(userID);
+  const snoozeTask = useSnoozeTask(userID);
+  const showTaskNow = useShowTaskNow(userID);
   const createColumn = useCreateTaskColumn(userID);
   const updateColumn = useUpdateTaskColumn(userID);
   const deleteColumn = useDeleteTaskColumn(userID);
@@ -129,6 +142,7 @@ export function TasksPage({
   const [addingColumnID, setAddingColumnID] = useState<string | null>(null);
   const [quickAddSeed, setQuickAddSeed] = useState('');
   const [deletingColumn, setDeletingColumn] = useState<{ column: TaskColumn; cardCount: number } | null>(null);
+  const [snoozeDialog, setSnoozeDialog] = useState<{ task: Task; mode: 'presets' | 'custom' } | null>(null);
   const [draftColumnID, setDraftColumnID] = useState<string | null>(null);
   const [listDoneOpen, setListDoneOpen] = useState(false);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
@@ -150,9 +164,12 @@ export function TasksPage({
       return orderedBoardTasks(tasks, visibleCols);
     }
     if (effectiveView === 'today') {
-      const overdue = tasks.filter((t) => !t.completed_at && t.due_date && t.due_date < today);
-      const dueToday = tasks.filter((t) => t.completed_at || t.due_date === today);
+      const overdue = tasks.filter((t) => !isTaskEffectivelyDone(t, today) && t.due_date && t.due_date < today);
+      const dueToday = tasks.filter((t) => isTaskEffectivelyDone(t, today) || t.due_date === today);
       return [...overdue, ...dueToday];
+    }
+    if (effectiveView === 'upcoming') {
+      return [...tasks];
     }
     return tasks.filter((t) => !t.parent_id);
   }, [columns, effectiveView, listDoneOpen, tasks, today]);
@@ -611,6 +628,110 @@ export function TasksPage({
     [deleteTask, selection],
   );
 
+  const handleSnoozeTask = useCallback(
+    (task: Task, dueDate: string, dueTime?: string) => {
+      const prevDueDate = task.due_date ?? '';
+      const prevDueTime = task.due_time ?? '';
+      snoozeTask.mutate(
+        { task, due_date: dueDate, due_time: dueTime },
+        {
+          onSuccess: (updated) => {
+            const labelTime = updated.due_time ? ` ${formatTaskTime(updated.due_time, timeFormat)}` : '';
+            showToast({
+              id: 'tasks-snooze',
+              message: `Snoozed ${task.ref} to ${formatDueDate(dueDate, today)}${labelTime}`,
+              action: {
+                label: 'Undo',
+                run: () => {
+                  if (prevDueDate) {
+                    snoozeTask.mutate(
+                      {
+                        task: updated,
+                        due_date: prevDueDate,
+                        due_time: prevDueTime,
+                        skipIfMatch: true,
+                      },
+                      {
+                        onError: (err) => {
+                          showToast({
+                            message: 'Could not undo snooze',
+                            detail: err instanceof Error ? err.message : undefined,
+                            tone: 'error',
+                          });
+                        },
+                      },
+                    );
+                  } else {
+                    void patchTaskRequest(updated.id, updated.etag, { due_date: '', due_time: '' })
+                      .then(() => queryClient.invalidateQueries({ queryKey: ['tasks', userID] }))
+                      .catch((err) => {
+                        showToast({
+                          message: 'Could not undo snooze',
+                          detail: err instanceof Error ? err.message : undefined,
+                          tone: 'error',
+                        });
+                      });
+                  }
+                },
+              },
+            });
+          },
+          onError: (err) => {
+            showToast({
+              message: 'Could not snooze task',
+              detail: err instanceof Error ? err.message : undefined,
+              tone: 'error',
+            });
+          },
+        },
+      );
+    },
+    [queryClient, snoozeTask, timeFormat, today, userID],
+  );
+
+  const handleShowTaskNow = useCallback(
+    (task: Task) => {
+      const prevStartDate = task.start_date ?? '';
+      const wasCompleted = Boolean(task.completed_at);
+      showTaskNow.mutate(
+        { task },
+        {
+          onSuccess: (updated) => {
+            showToast({
+              id: 'tasks-show-now',
+              message: `Moved ${task.ref} to Board`,
+              action:
+                !wasCompleted && prevStartDate
+                  ? {
+                      label: 'Undo',
+                      run: () => {
+                        void patchTaskRequest(updated.id, updated.etag, { start_date: prevStartDate })
+                          .then(() => queryClient.invalidateQueries({ queryKey: ['tasks', userID] }))
+                          .catch((err) => {
+                            showToast({
+                              message: 'Could not undo Show now',
+                              detail: err instanceof Error ? err.message : undefined,
+                              tone: 'error',
+                            });
+                          });
+                      },
+                    }
+                  : undefined,
+            });
+          },
+          onError: (err) => {
+            showToast({
+              message: 'Could not show task on Board',
+              detail: err instanceof Error ? err.message : undefined,
+              tone: 'error',
+            });
+          },
+        },
+      );
+    },
+    [queryClient, showTaskNow, userID],
+  );
+
   // Page-load arrow navigation, Enter to open, Escape to clear multi-selection (Story 42).
   useTaskKeys({
     groups: keyGroups,
@@ -618,7 +739,7 @@ export function TasksPage({
     activeTask,
     enableHorizontal: effectiveView === 'board',
     canClearSelection: selection.bulkActive,
-    paused: dialogOpen || Boolean(deletingColumn) || contextMenuOpen,
+    paused: dialogOpen || Boolean(deletingColumn) || Boolean(snoozeDialog) || contextMenuOpen,
     onSelect: selection.setSingle,
     onOpen: openTask,
     onClearSelection: selection.clear,
@@ -630,7 +751,24 @@ export function TasksPage({
     () => allShortcuts.filter((s) => s.scope === 'Tasks'),
     [allShortcuts],
   );
-  const actionExtensions = extensions?.actionExtensions;
+  const actionExtensions = useMemo<TaskActionExtensions>(
+    () => ({
+      renderSnoozeSubmenu: ({ task, portalContainer }) => (
+        <TaskSnoozeSubmenu
+          task={task}
+          today={today}
+          timezone={timezone}
+          timeFormat={timeFormat}
+          portalContainer={portalContainer}
+          onSnooze={(dueDate, dueTime) => handleSnoozeTask(task, dueDate, dueTime)}
+          onPickDate={() => setSnoozeDialog({ task, mode: 'custom' })}
+        />
+      ),
+      onSnooze: (task) => setSnoozeDialog({ task, mode: 'presets' }),
+      ...extensions?.actionExtensions,
+    }),
+    [extensions?.actionExtensions, handleSnoozeTask, timeFormat, timezone, today],
+  );
   useShortcuts(
     useCallback(
       (action) => {
@@ -707,7 +845,7 @@ export function TasksPage({
         selection,
       ],
     ),
-    dialogOpen || Boolean(deletingColumn) || contextMenuOpen,
+    dialogOpen || Boolean(deletingColumn) || Boolean(snoozeDialog) || contextMenuOpen,
     taskShortcuts,
     'Tasks',
   );
@@ -830,12 +968,15 @@ export function TasksPage({
         label="Today"
         count={counts?.today_count}
         active={view === 'today'}
+        testID="tasks-side-today"
         onClick={() => go({ view: 'today' })}
       />
       <SideLink
         icon={CalendarClock}
         label="Upcoming"
+        count={counts?.upcoming_count}
         active={view === 'upcoming'}
+        testID="tasks-side-upcoming"
         onClick={() => go({ view: 'upcoming' })}
       />
       <SideLink
@@ -915,7 +1056,7 @@ export function TasksPage({
       <div className="work-surface tasks-surface" data-testid="tasks-surface">
         {columnsLoading && columns.length === 0 ? (
           <p className="tasks-empty" role="status">Loading tasks…</p>
-        ) : effectiveView === 'board' || effectiveView === 'list' || effectiveView === 'today' ? (
+        ) : effectiveView === 'board' || effectiveView === 'list' || effectiveView === 'today' || effectiveView === 'upcoming' ? (
           <TasksContextMenu
             tasks={tasks}
             columns={columns}
@@ -937,6 +1078,7 @@ export function TasksPage({
                 columns={columns}
                 tasks={tasks}
                 today={today}
+                timeFormat={timeFormat}
                 activeID={activeID}
                 selection={selection}
                 addingColumnID={effectiveAddingColumnID}
@@ -966,6 +1108,7 @@ export function TasksPage({
                 columns={columns}
                 tasks={tasks}
                 today={today}
+                timeFormat={timeFormat}
                 isPhone={isPhone}
                 doneOpen={listDoneOpen}
                 onToggleDoneOpen={() => setListDoneOpen((open) => !open)}
@@ -975,10 +1118,11 @@ export function TasksPage({
                 onOpen={openTask}
                 onToggleDone={(task, nextDone) => handleToggleDone(task, nextDone)}
               />
-            ) : (
+            ) : effectiveView === 'today' ? (
               <TodayView
                 tasks={tasks}
                 today={today}
+                timeFormat={timeFormat}
                 isPhone={isPhone}
                 loading={tasksLoading}
                 activeID={activeID}
@@ -987,15 +1131,26 @@ export function TasksPage({
                 onOpen={openTask}
                 onToggleDone={(task, nextDone) => handleToggleDone(task, nextDone)}
               />
+            ) : (
+              <UpcomingView
+                tasks={tasks}
+                today={today}
+                timeFormat={timeFormat}
+                isPhone={isPhone}
+                loading={tasksLoading}
+                activeID={activeID}
+                selection={selection}
+                pendingToggle={toggleDone.isPending}
+                pendingShowNow={showTaskNow.isPending}
+                onOpen={openTask}
+                onToggleDone={(task, nextDone) => handleToggleDone(task, nextDone)}
+                onShowNow={handleShowTaskNow}
+              />
             )}
           </TasksContextMenu>
         ) : (
           <p className="tasks-empty">
-            {view === 'upcoming'
-              ? 'No upcoming tasks scheduled yet.'
-              : view === 'archive'
-                ? 'No archived tasks yet.'
-                : 'Trash is empty.'}
+            {view === 'archive' ? 'No archived tasks yet.' : 'Trash is empty.'}
           </p>
         )}
       </div>
@@ -1016,6 +1171,19 @@ export function TasksPage({
         actionExtensions={actionExtensions}
       />
       <Outlet />
+      {snoozeDialog && (
+        <TaskSnoozeDialog
+          task={snoozeDialog.task}
+          initialMode={snoozeDialog.mode}
+          today={today}
+          timezone={timezone}
+          weekStart={weekStart}
+          timeFormat={timeFormat}
+          pending={snoozeTask.isPending}
+          onSnooze={(dueDate, dueTime) => handleSnoozeTask(snoozeDialog.task, dueDate, dueTime)}
+          onClose={() => setSnoozeDialog(null)}
+        />
+      )}
       {deletingColumn && (
         <DeleteColumnDialog
           column={deletingColumn.column}
@@ -1226,12 +1394,14 @@ function SideLink({
   label,
   count,
   active,
+  testID,
   onClick,
 }: {
   icon: typeof Sun;
   label: string;
   count?: number;
   active: boolean;
+  testID?: string;
   onClick: () => void;
 }) {
   return (
@@ -1239,11 +1409,16 @@ function SideLink({
       type="button"
       className="tasks-side-link"
       aria-current={active ? 'page' : undefined}
+      data-testid={testID}
       onClick={onClick}
     >
       <Icon size={15} aria-hidden="true" />
       <span>{label}</span>
-      {count !== undefined && count > 0 && <span className="tasks-side-count">{count}</span>}
+      {count !== undefined && count > 0 && (
+        <span className="tasks-side-count" data-testid={testID ? `${testID}-count` : undefined}>
+          {count}
+        </span>
+      )}
     </button>
   );
 }
@@ -1252,6 +1427,7 @@ function Board({
   columns,
   tasks,
   today,
+  timeFormat,
   activeID,
   selection,
   addingColumnID,
@@ -1273,6 +1449,7 @@ function Board({
   columns: readonly TaskColumn[];
   tasks: readonly Task[];
   today: string;
+  timeFormat: TimeFormat;
   activeID: string | null;
   selection: SelectionController<Task>;
   addingColumnID: string | null;
@@ -1475,6 +1652,7 @@ function Board({
                   key={task.id}
                   task={task}
                   today={today}
+                  timeFormat={timeFormat}
                   selected={selection.isSelected(task.id)}
                   tabbable={anySelected ? activeID === task.id : task.id === firstID}
                   pending={pendingToggle}
@@ -1726,6 +1904,7 @@ function ListView({
   columns,
   tasks,
   today,
+  timeFormat,
   isPhone,
   doneOpen,
   onToggleDoneOpen,
@@ -1738,6 +1917,7 @@ function ListView({
   columns: readonly TaskColumn[];
   tasks: readonly Task[];
   today: string;
+  timeFormat: TimeFormat;
   isPhone: boolean;
   doneOpen: boolean;
   onToggleDoneOpen: () => void;
@@ -1795,6 +1975,7 @@ function ListView({
                   key={task.id}
                   task={task}
                   today={today}
+                  timeFormat={timeFormat}
                   isPhone={isPhone}
                   selected={selection.isSelected(task.id)}
                   tabbable={anySelected ? activeID === task.id : task.id === firstID}
@@ -1809,131 +1990,5 @@ function ListView({
         );
       })}
     </div>
-  );
-}
-
-function TodayView({
-  tasks,
-  today,
-  isPhone,
-  loading,
-  activeID,
-  selection,
-  pendingToggle,
-  onOpen,
-  onToggleDone,
-}: {
-  tasks: readonly Task[];
-  today: string;
-  isPhone: boolean;
-  loading: boolean;
-  activeID: string | null;
-  selection: SelectionController<Task>;
-  pendingToggle: boolean;
-  onOpen: (task: Task) => void;
-  onToggleDone: (task: Task, nextDone: boolean) => void;
-}) {
-  if (loading) return <p className="tasks-empty" role="status">Loading Today…</p>;
-  const overdue = tasks.filter((t) => !t.completed_at && t.due_date && t.due_date < today);
-  const dueToday = tasks.filter((t) => t.completed_at || t.due_date === today);
-  if (overdue.length === 0 && dueToday.length === 0) {
-    return <p className="tasks-empty">Nothing due today.</p>;
-  }
-  const firstID = overdue[0]?.id ?? dueToday[0]?.id ?? null;
-  const anySelected = activeID !== null && tasks.some((t) => t.id === activeID);
-  return (
-    <div className="tasks-list" data-testid="tasks-today">
-      {overdue.length > 0 && (
-        <section>
-          <h2 className="tasks-group-heading" data-tone="overdue">
-            Overdue · {overdue.length}
-          </h2>
-          <ul>
-            {overdue.map((task) => (
-              <TaskRow
-                key={task.id}
-                task={task}
-                today={today}
-                isPhone={isPhone}
-                selected={selection.isSelected(task.id)}
-                tabbable={anySelected ? activeID === task.id : task.id === firstID}
-                pending={pendingToggle}
-                selectionProps={isPhone ? undefined : selection.getItemProps(task)}
-                onOpen={onOpen}
-                onToggleDone={onToggleDone}
-              />
-            ))}
-          </ul>
-        </section>
-      )}
-      <section>
-        <h2 className="tasks-group-heading">Today · {dueToday.length}</h2>
-        <ul>
-          {dueToday.map((task) => (
-            <TaskRow
-              key={task.id}
-              task={task}
-              today={today}
-              isPhone={isPhone}
-              selected={selection.isSelected(task.id)}
-              tabbable={anySelected ? activeID === task.id : task.id === firstID}
-              pending={pendingToggle}
-              selectionProps={isPhone ? undefined : selection.getItemProps(task)}
-              onOpen={onOpen}
-              onToggleDone={onToggleDone}
-            />
-          ))}
-        </ul>
-      </section>
-    </div>
-  );
-}
-
-function TaskRow({
-  task,
-  today,
-  isPhone,
-  selected,
-  tabbable,
-  pending,
-  selectionProps,
-  onOpen,
-  onToggleDone,
-}: {
-  task: Task;
-  today: string;
-  isPhone: boolean;
-  selected: boolean;
-  tabbable: boolean;
-  pending: boolean;
-  selectionProps?: ReturnType<SelectionController<Task>['getItemProps']>;
-  onOpen: (task: Task) => void;
-  onToggleDone: (task: Task, nextDone: boolean) => void;
-}) {
-  const done = Boolean(task.completed_at);
-  return (
-    <li
-      className="tasks-row"
-      data-task-id={task.id}
-      data-task-ref={task.ref}
-      data-testid={`tasks-row-${task.ref}`}
-      data-done={done || undefined}
-      data-selected={selected ? 'true' : undefined}
-      tabIndex={tabbable ? 0 : -1}
-      {...(selectionProps ?? {
-        onClick: () => {
-          if (isPhone) onOpen(task);
-        },
-        onDoubleClick: () => onOpen(task),
-      })}
-    >
-      <TaskCheck task={task} disabled={pending} onToggle={onToggleDone} />
-      <span className="tasks-row-title">
-        {task.title}
-        {task.parent_title && <span className="tasks-row-parent"> · {task.parent_title}</span>}
-      </span>
-      <DueChip task={task} today={today} />
-      <span className="task-number">{task.ref}</span>
-    </li>
   );
 }

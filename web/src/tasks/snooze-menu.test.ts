@@ -1,0 +1,88 @@
+import { describe, expect, it } from 'vitest';
+import { buildTaskSnoozePresets } from './snooze-menu';
+
+describe('buildTaskSnoozePresets', () => {
+  it('omits Later today for date-only and undated tasks and computes exact date presets', () => {
+    // 2026-12-06 is a Sunday.
+    const presets = buildTaskSnoozePresets({
+      today: '2026-12-06',
+      now: new Date('2026-12-06T18:00:00Z'),
+      timezone: 'America/Los_Angeles',
+      timeFormat: '12h',
+      taskDueDate: '2026-12-06',
+    });
+
+    expect(presets.map((p) => p.id)).toEqual([
+      'tomorrow',
+      'in_3_days',
+      'next_week',
+      'in_2_weeks',
+      'next_month',
+    ]);
+    expect(presets.map((p) => p.dueDate)).toEqual([
+      '2026-12-07',
+      '2026-12-09',
+      '2026-12-07', // Sunday -> Monday
+      '2026-12-20',
+      '2027-01-06',
+    ]);
+    expect(presets.every((p) => p.dueTime === undefined)).toBe(true);
+  });
+
+  it('computes Next week as the following Monday when today is Monday', () => {
+    // 2026-12-07 is a Monday -> Next week must be 2026-12-14.
+    const presets = buildTaskSnoozePresets({
+      today: '2026-12-07',
+      now: new Date('2026-12-07T18:00:00Z'),
+      timezone: 'UTC',
+      timeFormat: '24h',
+    });
+    const nextWeek = presets.find((p) => p.id === 'next_week');
+    expect(nextWeek?.dueDate).toBe('2026-12-14');
+  });
+
+  it('includes Later today for timed tasks before 6 PM and disables it after 6 PM', () => {
+    // 2026-12-06 10:15 in America/Los_Angeles (18:15 UTC) -> +3h = 13:15 -> rounded up to 14:00.
+    const morning = buildTaskSnoozePresets({
+      today: '2026-12-06',
+      now: new Date('2026-12-06T18:15:00Z'),
+      timezone: 'America/Los_Angeles',
+      timeFormat: '24h',
+      taskDueDate: '2026-12-06',
+      taskDueTime: '09:00',
+    });
+    expect(morning[0]).toMatchObject({
+      id: 'later_today',
+      dueDate: '2026-12-06',
+      dueTime: '14:00',
+      hint: '14:00',
+    });
+    expect(morning[0]?.disabled).toBeUndefined();
+
+    // 2026-12-06 19:00 in America/Los_Angeles (2026-12-07 03:00 UTC) -> past 6 PM, disabled.
+    const evening = buildTaskSnoozePresets({
+      today: '2026-12-06',
+      now: new Date('2026-12-07T03:00:00Z'),
+      timezone: 'America/Los_Angeles',
+      timeFormat: '12h',
+      taskDueDate: '2026-12-06',
+      taskDueTime: '17:00',
+    });
+    expect(evening[0]).toMatchObject({
+      id: 'later_today',
+      dueDate: null,
+      disabled: true,
+      hint: 'Not offered after 6 PM',
+    });
+  });
+
+  it('clamps Next month cleanly at month ends (Jan 31 -> Feb 28)', () => {
+    const presets = buildTaskSnoozePresets({
+      today: '2026-01-31',
+      now: new Date('2026-01-31T12:00:00Z'),
+      timezone: 'UTC',
+    });
+    const nextMonth = presets.find((p) => p.id === 'next_month');
+    expect(nextMonth?.dueDate).toBe('2026-02-28');
+  });
+});
