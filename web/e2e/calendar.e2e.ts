@@ -2258,3 +2258,96 @@ test('supports right-click on empty time slots, Month days, sidebar calendars, a
   const roOnlyMenu = page.getByRole('menu', { name: 'Actions for Afternoon workshop' });
   await expect(roOnlyMenu.getByRole('menuitem')).toHaveText(['Open']);
 });
+
+test('pre-selects Default Calendar in quick-create and event editor while keeping an existing event calendar', async ({ page, context, origin, dataDir }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const calendarsRes = await context.request.get(origin + '/api/v1/calendars');
+  await expect(calendarsRes).toBeOK();
+  const initialCalendar = ((await calendarsRes.json()) as { items: components['schemas']['CalendarResource'][] }).items[0]!;
+  const work = await post<components['schemas']['CalendarResource']>(context, origin, '/calendars', { name: 'Work' });
+
+  // Create an existing event on the initial Calendar (not Work).
+  await post(context, origin, '/calendar/events', {
+    calendar_id: initialCalendar.id,
+    summary: 'Personal coffee',
+    start: '2027-03-16T11:00:00',
+    end: '2027-03-16T12:00:00',
+    timezone: 'UTC',
+  });
+
+  // Set UTC timezone and Default Calendar = Work via User Settings -> Calendar.
+  await page.goto('/settings/calendar');
+  const tzSelect = page.getByRole('combobox', { name: 'Time zone', exact: true });
+  await expect(tzSelect).toBeEnabled();
+  const savedTZ = page.waitForResponse((r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok());
+  await tzSelect.selectOption('UTC');
+  await savedTZ;
+
+  const defaultSelect = page.getByTestId('calendar-default-select');
+  await expect(defaultSelect).toBeEnabled();
+  const savedDefault = page.waitForResponse((r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok());
+  await defaultSelect.selectOption(work.id);
+  await savedDefault;
+
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.goto('/calendar?view=day&date=2027-03-16');
+  const timed = page.getByRole('region', { name: 'Timed events' });
+  const column = timed.getByRole('group', { name: 'Tuesday, March 16, 2027' });
+  await expect(column).toBeVisible();
+
+  // 1) Quick-create on the grid pre-selects Work and saves into Work.
+  const box = await column.boundingBox();
+  expect(box).not.toBeNull();
+  await column.click({ position: { x: Math.round(box!.width / 2), y: Math.round(box!.height * (14 / 24) + 4) } });
+  const quickCreate = page.getByTestId('calendar-quick-create');
+  await expect(quickCreate).toBeVisible();
+  await expect(quickCreate.getByRole('combobox', { name: 'Calendar' })).toHaveValue(work.id);
+  await quickCreate.getByLabel('Event title').fill('Quick Work Sync');
+  const savedQuick = page.waitForResponse((r) => r.url().endsWith('/api/v1/calendar/events') && r.request().method() === 'POST' && r.ok());
+  await quickCreate.getByRole('button', { name: 'Save', exact: true }).click();
+  const quickCreated = (await (await savedQuick).json()) as components['schemas']['CalendarEventDocument'];
+  expect(quickCreated.calendar_id).toBe(work.id);
+  await expect(quickCreate).toBeHidden();
+
+  // 2) Full event editor (+ New -> More options) pre-selects Work and saves into Work.
+  await page.getByRole('button', { name: 'New event', exact: true }).click();
+  const quickDialog = page.getByRole('dialog', { name: 'New event' });
+  await expect(quickDialog).toBeVisible();
+  await expect(quickDialog.getByRole('combobox', { name: 'Calendar' })).toHaveValue(work.id);
+  await quickDialog.getByLabel('Event title').fill('Full Work Review');
+  await quickDialog.getByRole('button', { name: 'More options' }).click();
+  const fullDialog = page.getByRole('dialog', { name: 'Event options' });
+  await expect(fullDialog).toBeVisible();
+  await expect(fullDialog.getByRole('combobox', { name: 'Calendar' })).toHaveValue(work.id);
+  const savedFull = page.waitForResponse((r) => r.url().endsWith('/api/v1/calendar/events') && r.request().method() === 'POST' && r.ok());
+  await fullDialog.getByRole('button', { name: 'Save event', exact: true }).click();
+  const fullCreated = (await (await savedFull).json()) as components['schemas']['CalendarEventDocument'];
+  expect(fullCreated.calendar_id).toBe(work.id);
+  await expect(fullDialog).toBeHidden();
+
+  // 3) Editing an existing event on the initial Calendar keeps that event's calendar (not Work).
+  await timed.getByRole('button', { name: 'Personal coffee' }).click();
+  const popover = page.getByRole('dialog', { name: 'Personal coffee' });
+  await popover.getByRole('button', { name: 'Edit event' }).click();
+  const quickEdit = page.getByRole('dialog', { name: 'Edit event' });
+  await expect(quickEdit.getByRole('combobox', { name: 'Calendar' })).toHaveValue(initialCalendar.id);
+  await quickEdit.getByRole('button', { name: 'More options' }).click();
+  const fullEdit = page.getByRole('dialog', { name: 'Edit event' });
+  await expect(fullEdit.getByRole('combobox', { name: 'Calendar' })).toHaveValue(initialCalendar.id);
+  await fullEdit.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(fullEdit).toBeHidden();
+
+  // 4) Removing the Default Calendar falls back quietly to the remaining writable calendar.
+  const database = new DatabaseSync(join(dataDir, 'outpost.db'));
+  try {
+    database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+    database.prepare('DELETE FROM calendars WHERE id = ?').run(work.id);
+    database.exec('COMMIT');
+  } finally {
+    database.close();
+  }
+  await page.reload();
+  await page.getByRole('button', { name: 'New event', exact: true }).click();
+  const fallbackDialog = page.getByRole('dialog', { name: 'New event' });
+  await expect(fallbackDialog.getByRole('combobox', { name: 'Calendar' })).toHaveValue(initialCalendar.id);
+});

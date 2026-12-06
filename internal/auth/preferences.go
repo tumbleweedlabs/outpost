@@ -40,6 +40,7 @@ type Preferences struct {
 	CalendarTimezone             string                     `json:"calendar_timezone" doc:"IANA time zone name. An empty string uses the browser time zone."`
 	CalendarBirthdaysHidden      bool                       `json:"calendar_birthdays_hidden" doc:"Hide the local read-only Birthdays Calendar."`
 	CalendarDesktopNotifications bool                       `json:"calendar_desktop_notifications" doc:"Allow desktop Calendar reminders while an Outpost tab is open and browser permission is granted."`
+	CalendarDefaultID            string                     `json:"calendar_default_id,omitempty" doc:"Default Calendar ID for new events and email invitations. Empty uses the first writable Calendar."`
 	MailLayout                   string                     `json:"mail_layout" enum:"right_split,bottom_split,list" doc:"Desktop Email reading-pane layout."`
 	MailDensity                  string                     `json:"mail_density" enum:"compact,comfortable" doc:"Email message list row density."`
 	MailConversationGrouping     bool                       `json:"mail_conversation_grouping" doc:"Group replies into conversations in Email."`
@@ -75,6 +76,7 @@ type PreferencePatch struct {
 	CalendarTimezone             *string                     `json:"calendar_timezone,omitempty" maxLength:"128" doc:"IANA time zone name. An empty string restores the browser time zone."`
 	CalendarBirthdaysHidden      *bool                       `json:"calendar_birthdays_hidden,omitempty"`
 	CalendarDesktopNotifications *bool                       `json:"calendar_desktop_notifications,omitempty"`
+	CalendarDefaultID            *string                     `json:"calendar_default_id,omitempty" maxLength:"64" doc:"Default Calendar ID for new events and email invitations. An empty string restores automatic selection."`
 	MailLayout                   *string                     `json:"mail_layout,omitempty" enum:"right_split,bottom_split,list"`
 	MailDensity                  *string                     `json:"mail_density,omitempty" enum:"compact,comfortable"`
 	MailConversationGrouping     *bool                       `json:"mail_conversation_grouping,omitempty"`
@@ -248,6 +250,21 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 		}
 		if patch.CalendarDesktopNotifications != nil {
 			prefs.CalendarDesktopNotifications = *patch.CalendarDesktopNotifications
+		}
+		if calID := patch.CalendarDefaultID; calID != nil {
+			if *calID != "" {
+				cal, err := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{WorkspaceID: p.WorkspaceID, ID: *calID})
+				if errors.Is(err, sql.ErrNoRows) {
+					return ErrNotFound
+				}
+				if err != nil {
+					return err
+				}
+				if cal.ReadOnly {
+					return fmt.Errorf("%w: default Calendar must be writable", ErrValidation)
+				}
+			}
+			prefs.CalendarDefaultID = *calID
 		}
 		if patch.MailLayout != nil {
 			switch *patch.MailLayout {

@@ -3,25 +3,11 @@ import { useState } from 'react';
 import { apiClient } from '../api/client';
 import { preferencesQuery } from '../api/queries';
 import { requireData } from '../api/result';
-import type { CalendarResource } from '../calendar/dates';
+import { calendarsQuery } from '../calendar/calendars-query';
+import { getInvitationCalendars, resolveInvitationCalendarID } from '../calendar/event-actions';
 import { InviteCard, type Answer } from './invite-card';
 
-type Page<T> = { items: T[] | null; next_cursor: string | null };
-
 const invitationKey = (userID: string, messageID: string) => ['mail', userID, 'invitation', messageID] as const;
-
-async function allCalendars(signal: AbortSignal) {
-  const items: CalendarResource[] = [];
-  let after: string | undefined;
-  do {
-    const page: Page<CalendarResource> = requireData(
-      await apiClient.GET('/api/v1/calendars', { signal, params: { query: { after } } }),
-    );
-    items.push(...(page.items ?? []));
-    after = page.next_cursor ?? undefined;
-  } while (after);
-  return items.sort((a, b) => a.order - b.order);
-}
 
 /** The invite card above a message that carries a calendar invitation. */
 export function MailInvitation({ userID, messageID }: { userID: string; messageID: string }) {
@@ -36,19 +22,15 @@ export function MailInvitation({ userID, messageID }: { userID: string; messageI
   const view = invitation.data;
   const choosing = view?.method === 'request' && !view.saved && view.can_reply;
   const preferences = useQuery({ ...preferencesQuery(userID), enabled: Boolean(view) });
-  const calendars = useQuery({
-    queryKey: ['calendar', userID, 'calendars'],
-    queryFn: ({ signal }) => allCalendars(signal),
-    enabled: Boolean(choosing),
+  const calendars = useQuery({ ...calendarsQuery(userID), enabled: Boolean(choosing) });
+  const choices = getInvitationCalendars(calendars.data ?? []);
+  const [picked, setPicked] = useState<{ messageID: string; calendarID: string }>({ messageID, calendarID: '' });
+  const activePicked = picked.messageID === messageID ? picked.calendarID : '';
+  const calendarID = resolveInvitationCalendarID(calendars.data ?? [], {
+    picked: activePicked,
+    defaultID: preferences.data?.calendar_default_id,
+    lastPickedID: preferences.data?.mail_invite_calendar_id,
   });
-  const choices = (calendars.data ?? []).filter((c) => !c.read_only && !c.sync_connection_id);
-  const [picked, setPicked] = useState('');
-  const remembered = preferences.data?.mail_invite_calendar_id;
-  const calendarID =
-    (choices.some((c) => c.id === picked) && picked) ||
-    (choices.some((c) => c.id === remembered) && remembered) ||
-    choices[0]?.id ||
-    '';
 
   const settle = (next: typeof view) => {
     queryClient.setQueryData(invitationKey(userID, messageID), next ?? null);
@@ -81,8 +63,8 @@ export function MailInvitation({ userID, messageID }: { userID: string; messageI
       timezone={preferences.data?.calendar_timezone}
       calendars={choosing ? choices : []}
       calendarID={calendarID}
-      onCalendarChange={setPicked}
-      pending={respond.isPending || apply.isPending || (Boolean(choosing) && calendars.isPending)}
+      onCalendarChange={(nextID) => setPicked({ messageID, calendarID: nextID })}
+      pending={respond.isPending || apply.isPending || (Boolean(choosing) && (calendars.isPending || preferences.isPending))}
       error={failure ? failure.message : undefined}
       onRespond={(status) => {
         apply.reset();
