@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/clock"
@@ -43,6 +44,8 @@ type Service struct {
 	authorize         httpx.AuthorizeMutationFunc
 	outbox            ProviderOutbox
 	onWorkspaceChange func(wsync.Change)
+	hookMu            sync.RWMutex
+	contactFollowHook ContactFollowHook
 }
 
 // NewService constructs a Contacts Service with explicit typed dependencies.
@@ -89,6 +92,22 @@ func (s *Service) Store() *db.Store {
 // Clock returns the Service's Clock.
 func (s *Service) Clock() clock.Clock {
 	return s.clock
+}
+
+// SetContactFollowHook registers a transactional hook notified on every
+// canonical Contact insert, replace, or delete (and consulted for
+// following-task counts on Contact reads).
+func (s *Service) SetContactFollowHook(hook ContactFollowHook) {
+	s.hookMu.Lock()
+	s.contactFollowHook = hook
+	s.hookMu.Unlock()
+}
+
+func (s *Service) getContactFollowHook() ContactFollowHook {
+	s.hookMu.RLock()
+	h := s.contactFollowHook
+	s.hookMu.RUnlock()
+	return h
 }
 
 // writeTx authorizes p inside a SQLite write transaction and executes work.

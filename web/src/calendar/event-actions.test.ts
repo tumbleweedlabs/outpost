@@ -135,6 +135,8 @@ describe('calendar event action rules', () => {
   it('determines immediate-delete eligibility', () => {
     expect(canDeleteEventImmediately({ recurring: false, attendees: [] })).toBe(true);
     expect(canDeleteEventImmediately({ recurring: false, attendees: null })).toBe(true);
+    expect(canDeleteEventImmediately({ recurring: false, attendees: [], following_task_count: 0 })).toBe(true);
+    expect(canDeleteEventImmediately({ recurring: false, attendees: [], following_task_count: 1 })).toBe(false);
     expect(canDeleteEventImmediately({ recurring: true, attendees: [] })).toBe(false);
     expect(canDeleteEventImmediately({ recurring: false, attendees: ['a@example.com'] })).toBe(false);
   });

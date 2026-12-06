@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
-import { admin, connectLocalBridgeMailAccount, expect, post, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, post, setPreferences, test } from './instance';
 import type { components } from '../src/api/schema';
 
 function reminderPoll(page: Page) {
@@ -285,6 +285,92 @@ test('keeps live Calendar reminder toasts active while syncing unacknowledged re
   await reloadPoll;
   await expect(tray).toBeHidden();
   await expect(page.getByTestId('notification-bell-indicator')).toHaveCount(0);
+});
+
+test('configures Tasks desktop notifications and badge-mode preference with persistence', async ({
+  page,
+  context,
+  origin,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, { calendar_timezone: 'UTC' });
+
+  // Mirror a normal browser whose Notification permission starts in 'default' and grants when toggled.
+  await page.addInitScript(() => {
+    const permKey = '__outpost_test_tasks_notif_perm';
+    const NativeNotification = window.Notification;
+    if (NativeNotification) {
+      Object.defineProperty(NativeNotification, 'permission', {
+        configurable: true,
+        get: () => (sessionStorage.getItem(permKey) as NotificationPermission | null) ?? 'default',
+      });
+      NativeNotification.requestPermission = async () => {
+        sessionStorage.setItem(permKey, 'granted');
+        return 'granted';
+      };
+    }
+  });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/settings/notifications');
+
+  const tasksSection = page.locator('#tasks-notifications');
+  await expect(tasksSection.getByRole('heading', { name: 'Tasks', exact: true })).toBeVisible();
+
+  const desktopSwitch = tasksSection.getByRole('switch', { name: 'Task reminder notifications' });
+  const countRadio = tasksSection.getByRole('radio', { name: 'Count', exact: true });
+  const dotRadio = tasksSection.getByRole('radio', { name: 'Dot', exact: true });
+  const offRadio = tasksSection.getByRole('radio', { name: 'Off', exact: true });
+
+  await expect(desktopSwitch).not.toBeChecked();
+  await expect(countRadio).toBeChecked();
+
+  const waitPrefPatch = () => page.waitForResponse((response) =>
+    response.url().endsWith('/api/v1/me/preferences') && response.request().method() === 'PATCH' && response.ok(),
+  );
+
+  // Turning on Task reminder notifications saves and persists across reload.
+  let patch = waitPrefPatch();
+  await desktopSwitch.click();
+  await patch;
+  await expect(desktopSwitch).toBeChecked();
+
+  await page.reload();
+  await expect(desktopSwitch).toBeChecked();
+
+  // Badge-mode radio changes save and persist across reload (visual Rail badge modes are covered in shell-rail.e2e.ts).
+  patch = waitPrefPatch();
+  await dotRadio.check();
+  await patch;
+  await expect(dotRadio).toBeChecked();
+
+  await page.reload();
+  await expect(dotRadio).toBeChecked();
+
+  patch = waitPrefPatch();
+  await offRadio.check();
+  await patch;
+  await expect(offRadio).toBeChecked();
+
+  await page.reload();
+  await expect(offRadio).toBeChecked();
+
+  patch = waitPrefPatch();
+  await countRadio.check();
+  await patch;
+  await expect(countRadio).toBeChecked();
+
+  // Turning off Task reminder notifications persists false.
+  patch = waitPrefPatch();
+  await desktopSwitch.click();
+  await patch;
+  await expect(desktopSwitch).not.toBeChecked();
+  const prefs = await (await page.request.get('/api/v1/me/preferences')).json() as {
+    tasks_desktop_notifications: boolean;
+    tasks_badge_mode: string;
+  };
+  expect(prefs.tasks_desktop_notifications).toBe(false);
+  expect(prefs.tasks_badge_mode).toBe('count');
 });
 
 /**

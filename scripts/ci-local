@@ -134,13 +134,21 @@ if ((post)); then
         die "$short is not on GitHub; push it first (statuses can only be posted on a pushed commit)"
 fi
 
-master=$(git rev-parse origin/master)
+default_ref=$(git symbolic-ref -q refs/remotes/origin/HEAD || true)
+if [[ -n $default_ref ]] && git rev-parse --verify -q "$default_ref" >/dev/null; then
+    default_branch=${default_ref#refs/remotes/}
+elif git rev-parse --verify -q origin/main >/dev/null; then
+    default_branch=origin/main
+else
+    default_branch=origin/master
+fi
+master=$(git rev-parse "$default_branch")
 if git merge-base --is-ancestor "$master" "$sha"; then
     merge=$sha
 else
     tree=$(git merge-tree --write-tree --no-messages "$master" "$sha") ||
-        die "$short does not merge cleanly with origin/master; merge origin/master into the branch first"
-    merge=$(git commit-tree "$tree" -p "$master" -p "$sha" -m "ci-local: merge $short into master")
+        die "$short does not merge cleanly with $default_branch; merge $default_branch into the branch first"
+    merge=$(git commit-tree "$tree" -p "$master" -p "$sha" -m "ci-local: merge $short into ${default_branch#origin/}")
 fi
 ref=refs/ci-local/$merge
 git update-ref "$ref" "$merge"

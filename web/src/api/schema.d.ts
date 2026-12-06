@@ -3951,7 +3951,7 @@ export interface paths {
         };
         /**
          * Fetch notification details for a zero-content push
-         * @description Called by the service worker with the browser's signed-in session after receiving a zero-content push ping. Returns sender/subject or event title for the authenticated Workspace, or 404 for unknown or cross-Workspace IDs.
+         * @description Called by the service worker with the browser's signed-in session after receiving a zero-content push ping. Returns sender/subject, event title, or task title for the authenticated Workspace, or 404 for unknown or cross-Workspace IDs.
          */
         get: operations["getPushNotificationDetail"];
         put?: never;
@@ -4022,8 +4022,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Search Email, Drive, Notes, Calendar and Contacts in the authenticated Workspace
-         * @description Returns up to five relevance-ranked matches per available pillar with plain-text excerpts and highlight spans. Use a leading mail:, drive:, notes:, calendar:, or contacts: prefix to select a pillar. Paginate with the dedicated pillar search endpoint.
+         * Search Email, Drive, Notes, Calendar, Contacts and Tasks in the authenticated Workspace
+         * @description Returns relevance-ranked matches per available pillar with plain-text excerpts and highlight spans. Default limit is 5 per pillar (up to 10 per kind with kinds, or 20 for a single kind). Use a leading mail:, drive:, notes:, calendar:, contacts:, or tasks: prefix to select a pillar, or pass kinds (note,file,event,email,contact,task) to filter result types. Typing a T- reference pins that exact Task first. Paginate with the dedicated pillar search endpoint.
          */
         get: operations["searchWorkspace"];
         put?: never;
@@ -4587,6 +4587,459 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tags": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List merged Workspace-wide tags across Notes and Tasks
+         * @description Case-insensitively merges Notes and Task tags for the authenticated Workspace, summing counts and taking newest last_used_at. Empty prefix returns the most recently used tags; non-empty prefix ranks prefix matches then nested-segment prefix matches with ties broken by count, capped at 8 rows.
+         */
+        get: operations["listSharedTags"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List tasks for the authenticated Workspace */
+        get: operations["listTasks"];
+        put?: never;
+        /** Create a Task or 1-level Subtask */
+        post: operations["createTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/bulk": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Apply a bulk action (move, priority, due_date, tag, archive, delete) to selected Tasks */
+        post: operations["bulkTasks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/columns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Board Columns for the authenticated Workspace */
+        get: operations["listTaskColumns"];
+        put?: never;
+        /** Create a Board Column for the authenticated Workspace */
+        post: operations["createTaskColumn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/columns/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete a non-protected Board Column and transfer its cards (default Inbox) */
+        delete: operations["deleteTaskColumn"];
+        options?: never;
+        head?: never;
+        /** Rename or reorder a Board Column (requires If-Match) */
+        patch: operations["updateTaskColumn"];
+        trace?: never;
+    };
+    "/api/v1/tasks/columns/{id}/archive-done": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Archive all non-recurring completed Tasks in the Done Column */
+        post: operations["archiveColumnDone"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/counts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Today and Overdue open task counts for the Rail badge */
+        get: operations["getTaskCounts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/linked": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List active Tasks linked to an item in the authenticated Workspace */
+        get: operations["listLinkedTasks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/reminders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List due Task reminders in a rolling window */
+        get: operations["listTaskReminders"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search Tasks and Subtasks in the authenticated Workspace
+         * @description Searches active Tasks and Subtasks (including Upcoming) via tasks_fts, pinning exact T- references and bare task numbers first and ranking remaining hits by field-weighted BM25 (title highest, then tags). Archive and Trash are excluded unless in:archive or in:trash is supplied.
+         */
+        get: operations["searchTasks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/tags": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List nested Task tags and active task counts for the authenticated Workspace */
+        get: operations["listTaskTags"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/trash/empty": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Permanently delete all trashed Tasks and Subtasks in the authenticated Workspace */
+        post: operations["emptyTaskTrash"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a single Task or Subtask by tsk_ ID or T- reference */
+        get: operations["getTask"];
+        put?: never;
+        post?: never;
+        /** Move a Task (and its Subtasks) to Trash */
+        delete: operations["deleteTask"];
+        options?: never;
+        head?: never;
+        /** Update a Task or Subtask (requires If-Match) */
+        patch: operations["updateTask"];
+        trace?: never;
+    };
+    "/api/v1/tasks/{id}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Permanently archive a Task (and its active Subtasks) */
+        post: operations["archiveTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{id}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Check off a Task (cascading to open Subtasks) and move it to Done */
+        post: operations["completeTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{id}/dismiss-deleted-blocker": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Dismiss a deleted or trashed Task blocker chip from a waiting Task */
+        post: operations["dismissDeletedBlocker"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{id}/keep-after-event-deleted": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Dismiss the external event-deleted notice and keep the detached Task with its last due date */
+        post: operations["keepTaskAfterEventDeleted"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{id}/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Move a Task to another Column, reorder it, or change its Subtask parent */
+        post: operations["moveTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{id}/permanent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Permanently delete a trashed Task (and Subtasks trashed with it) */
+        delete: operations["permanentDeleteTask"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{id}/resolve-link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Re-resolve a Task link against live Pillar targets and heal stored target_id when moved */
+        post: operations["resolveTaskLink"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Restore a trashed Task (or orphaned Subtask to Inbox) */
+        post: operations["restoreTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{id}/show-now": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Bring an Upcoming Task onto the Board immediately by clearing its Start or return date */
+        post: operations["showTaskNow"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{id}/snooze": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Snooze a Task to a new due date while preserving its Column, Start date, and scheduled due date */
+        post: operations["snoozeTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{id}/stop-repeating": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stop repeating a recurring Task and leave an ordinary Task */
+        post: operations["stopTaskRepeating"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{id}/unarchive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Return an archived Task (and Subtasks archived with it) to the Board */
+        post: operations["unarchiveTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{id}/uncomplete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Uncheck a Task and restore it to its previous Column (or Inbox) */
+        post: operations["uncompleteTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/uploads": {
         parameters: {
             query?: never;
@@ -5006,10 +5459,10 @@ export interface components {
         };
         AdminSearchReindexRequest: {
             /**
-             * @description Search pillar to rebuild (all, drive, notes, calendar, contacts, or mail). Omit or pass all to rebuild every pillar.
+             * @description Search pillar to rebuild (all, drive, notes, calendar, contacts, mail, or tasks). Omit or pass all to rebuild every pillar.
              * @enum {string}
              */
-            pillar?: "all" | "drive" | "notes" | "calendar" | "contacts" | "mail";
+            pillar?: "all" | "drive" | "notes" | "calendar" | "contacts" | "mail" | "tasks";
         };
         AdminSettingsOutputBody: {
             etag: string;
@@ -5128,6 +5581,15 @@ export interface components {
             /** @enum {string} */
             scope: "dav";
         };
+        ArchiveDoneResult: {
+            /**
+             * Format: int64
+             * @description Number of completed top-level Tasks archived from the Done Column.
+             */
+            archived_count: number;
+            /** @description IDs of archived top-level Tasks, for Undo. */
+            archived_task_ids: string[] | null;
+        };
         AttachDriveItemInputBody: {
             /** @description Drive file identifier (itm_...) in the authenticated Workspace. */
             item_id: string;
@@ -5181,6 +5643,46 @@ export interface components {
              */
             count: number;
         };
+        BulkTasksInputBody: {
+            /**
+             * @description Bulk action to apply (move, priority, due_date, tag, archive, delete).
+             * @enum {string}
+             */
+            action: "move" | "priority" | "due_date" | "tag" | "archive" | "delete";
+            /** @description Tags to add to each selected Task when action is tag. */
+            add_tags?: string[] | null;
+            /** @description Target Column ID (col_...) when action is move. */
+            column_id?: string;
+            /** @description Target due date (YYYY-MM-DD, or empty string to clear) when action is due_date. */
+            due_date?: string;
+            /** @description Optional floating local time (HH:MM, or empty string to clear) when action is due_date. */
+            due_time?: string;
+            /**
+             * @description Target priority when action is priority.
+             * @enum {string}
+             */
+            priority?: "none" | "low" | "medium" | "high";
+            /** @description Tags to remove from each selected Task when action is tag. */
+            remove_tags?: string[] | null;
+            /** @description Task IDs (tsk_...) or T- references to update (1 to 100). */
+            task_ids: string[] | null;
+        };
+        BulkTasksResult: {
+            /**
+             * @description Bulk action applied to the selected Tasks.
+             * @enum {string}
+             */
+            action: "move" | "priority" | "due_date" | "tag" | "archive" | "delete";
+            /** @description IDs of open Subtasks checked off as a cascade when moving parents into Done, for Undo. */
+            cascaded_subtask_ids?: string[] | null;
+            /** @description Resulting Task resources in request order. */
+            tasks: components["schemas"]["TaskResource"][] | null;
+            /**
+             * Format: int64
+             * @description Number of target Tasks modified.
+             */
+            updated_count: number;
+        };
         CalendarEventDocument: {
             alarm_offsets: components["schemas"]["AlarmOffset"][] | null;
             attendees: string[] | null;
@@ -5197,6 +5699,11 @@ export interface components {
             /** @description Source time zone if the end could not be converted to an instant. */
             end_zone?: string;
             etag: string;
+            /**
+             * Format: int64
+             * @description Number of active Tasks following this event.
+             */
+            following_task_count?: number;
             icalendar: string;
             id: string;
             location?: string;
@@ -5384,6 +5891,34 @@ export interface components {
             /** @description When true, revokes all other active web sessions for this User. */
             revoke_other_sessions?: boolean;
         };
+        ColumnResource: {
+            /** Format: date-time */
+            created_at: string;
+            /** @description Opaque strong ETag. */
+            etag: string;
+            /** @description Task Column identifier (col_...). */
+            id: string;
+            /** @description Display name of the Column. */
+            name: string;
+            /** @description Lexicographically sortable order key. */
+            position: string;
+            /**
+             * @description Protected Column role (inbox or done), omitted for user Columns.
+             * @enum {string}
+             */
+            role?: "inbox" | "done";
+            /**
+             * Format: int64
+             * @description Count of active top-level Board tasks in this Column.
+             */
+            task_count: number;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        ColumnsListOutputBody: {
+            /** @description Board Columns in display order. */
+            items: components["schemas"]["ColumnResource"][] | null;
+        };
         CompleteMFARequestBody: {
             /** @description 6-digit single-use TOTP verification code. */
             code?: string;
@@ -5393,6 +5928,106 @@ export interface components {
             next?: string;
             /** @description Single-use recovery code. */
             recovery_code?: string;
+        };
+        CompleteTaskResource: {
+            /**
+             * Format: date-time
+             * @description UTC timestamp when archived.
+             */
+            archived_at?: string;
+            /** @description IDs of open Subtasks that were checked off alongside this parent Task, for Undo. */
+            cascaded_subtask_ids?: string[] | null;
+            /** @description Current Board Column ID (col_...). */
+            column_id: string;
+            /**
+             * Format: date-time
+             * @description UTC timestamp when checked off.
+             */
+            completed_at?: string;
+            /**
+             * Format: int64
+             * @description Number of completed occurrences recorded in completion history.
+             */
+            completion_count?: number;
+            /** Format: date-time */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @description UTC timestamp when moved to Trash.
+             */
+            deleted_at?: string;
+            /** @description Markdown task description. */
+            description: string;
+            /** @description Current due date (YYYY-MM-DD). */
+            due_date?: string;
+            /** @description Optional floating local clock time (HH:MM). */
+            due_time?: string;
+            /** @description Opaque strong ETag for If-Match. */
+            etag: string;
+            /** @description One-way Calendar event or Contact birthday schedule that this task follows. */
+            follow?: components["schemas"]["TaskFollow"];
+            /** @description True when the followed Calendar event or birthday was deleted externally and awaits the User's Keep or Delete choice. */
+            follow_event_deleted?: boolean;
+            /** @description True when the task repeats on a schedule. */
+            has_recurrence: boolean;
+            /** @description Type-prefixed UUIDv7 task identifier (tsk_...). */
+            id: string;
+            /** @description True when this Task currently has at least one Waiting On blocker. */
+            is_blocked?: boolean;
+            /**
+             * Format: date-time
+             * @description UTC timestamp of the most recent recorded completion in history.
+             */
+            last_completed_at?: string;
+            /** @description Structured cross-Pillar links attached to this Task, resolved against live targets. */
+            links?: components["schemas"]["TaskLinkResource"][] | null;
+            /** @description Parent task ID when this row is a Subtask. */
+            parent_id?: string;
+            /** @description Parent task title when this row is a Subtask. */
+            parent_title?: string;
+            /** @description Lexicographically sortable order key within its Column or parent. */
+            position: string;
+            /** @description Column the task belonged to before completion. */
+            previous_column_id?: string;
+            /**
+             * @description Task priority.
+             * @enum {string}
+             */
+            priority: "none" | "low" | "medium" | "high";
+            /** @description Schedule-based repeat rule when this task repeats. */
+            recurrence?: components["schemas"]["TaskRecurrence"];
+            /** @description Permanent human-readable reference (T-01..T-99, then T-100+). */
+            ref: string;
+            /** @description Reminder trigger configuration when enabled on this task. */
+            reminder?: components["schemas"]["TaskReminder"];
+            /** @description Date a finished recurring task returns to its previous Column (YYYY-MM-DD). */
+            return_date?: string;
+            /** @description Scheduled due date before Snooze (YYYY-MM-DD). */
+            scheduled_due_date?: string;
+            /** @description Scheduled due time before Snooze (HH:MM). */
+            scheduled_due_time?: string;
+            /** @description Optional 'Show on Board from' date (YYYY-MM-DD). */
+            start_date?: string;
+            /** @description Active 1-level Subtasks of this Task in display order (populated on Board and single-task responses). */
+            subtasks?: components["schemas"]["TaskResource"][] | null;
+            /** @description Normalized explicit tags attached to this Task (without leading #). */
+            tags?: string[] | null;
+            /**
+             * Format: int64
+             * @description Workspace-scoped monotonic task number.
+             */
+            task_number: number;
+            /** @description Plain-text task title. */
+            title: string;
+            /** Format: date-time */
+            updated_at: string;
+            /**
+             * Format: int64
+             * @description Monotonic row version.
+             */
+            version: number;
+            /** @description Active Waiting On blockers attached to this Task, resolved against live targets. */
+            waiting_on?: components["schemas"]["TaskWaitingOnResource"][] | null;
         };
         ContactImportAcceptedBody: {
             address_book_id: string;
@@ -5444,6 +6079,11 @@ export interface components {
             email?: string;
             etag: string;
             first_name: string;
+            /**
+             * Format: int64
+             * @description Number of active Tasks following this Contact's birthday.
+             */
+            following_task_count?: number;
             /** @description Whether the canonical vCard has a PHOTO property, including photos unavailable for display. */
             has_photo?: boolean;
             id: string;
@@ -5501,6 +6141,28 @@ export interface components {
         };
         ContactVCardOutputBody: {
             vcard: string;
+        };
+        CountsResource: {
+            /**
+             * Format: int64
+             * @description Count of open Tasks and Subtasks due today.
+             */
+            due_today_count: number;
+            /**
+             * Format: int64
+             * @description Count of open Tasks and Subtasks due before today.
+             */
+            overdue_count: number;
+            /**
+             * Format: int64
+             * @description Count of open Tasks and Subtasks due today or overdue (matching the Today view and Rail badge).
+             */
+            today_count: number;
+            /**
+             * Format: int64
+             * @description Count of active Tasks and Subtasks waiting in Upcoming (future Start date or finished recurring waiting to return).
+             */
+            upcoming_count: number;
         };
         CreateAppPasswordInputBody: {
             /**
@@ -5562,6 +6224,14 @@ export interface components {
         CreateCalendarSubscriptionRequest: {
             name: string;
             url: string;
+        };
+        CreateColumnInputBody: {
+            /** @description Optional sibling Column ID to place immediately after. */
+            after_id?: string;
+            /** @description Optional sibling Column ID to place immediately before. */
+            before_id?: string;
+            /** @description Display name of the new Column. */
+            name: string;
         };
         CreateDriveFolderInputBody: {
             name: string;
@@ -5684,6 +6354,48 @@ export interface components {
             label?: string;
             /** @description Optional Share Link password, at least 8 characters and at most 1024 bytes. */
             password?: string;
+        };
+        CreateTaskInputBody: {
+            /** @description Optional sibling task ID to insert immediately after. */
+            after_id?: string;
+            /** @description Optional sibling task ID to insert immediately before. */
+            before_id?: string;
+            /** @description Target Column ID (col_...); defaults to Inbox. */
+            column_id?: string;
+            /** @description Markdown task description. */
+            description?: string;
+            /** @description Due date (YYYY-MM-DD). */
+            due_date?: string;
+            /** @description Optional floating local time (HH:MM); requires due_date. */
+            due_time?: string;
+            /** @description Optional one-way Calendar event or Contact birthday schedule to follow; mutually exclusive with manual recurrence. */
+            follow?: components["schemas"]["TaskFollowInput"];
+            /** @description Optional structured cross-Pillar links to attach to the new Task. */
+            links?: components["schemas"]["TaskLinkInput"][] | null;
+            /** @description Optional parent task ID to create a 1-level Subtask. */
+            parent_id?: string;
+            /**
+             * @description Insert placement in the target Column (default top, or bottom for Subtasks).
+             * @enum {string}
+             */
+            position?: "top" | "bottom";
+            /**
+             * @description Task priority (default none).
+             * @enum {string}
+             */
+            priority?: "none" | "low" | "medium" | "high";
+            /** @description Optional schedule-based repeat rule; requires due_date. */
+            recurrence?: components["schemas"]["TaskRecurrenceInput"];
+            /** @description Optional explicit reminder configuration; omit to apply Workspace default reminder settings. */
+            reminder?: components["schemas"]["TaskReminderInput"];
+            /** @description Optional 'Show on Board from' date (YYYY-MM-DD). */
+            start_date?: string;
+            /** @description Optional tags to attach to the new Task (case-folded, leading # stripped). */
+            tags?: string[] | null;
+            /** @description Plain-text task title. */
+            title: string;
+            /** @description Optional Waiting On blockers (task, contact, tag, or text) to attach to the new Task. */
+            waiting_on?: components["schemas"]["TaskWaitingOnInput"][] | null;
         };
         CreateWikilinkInputBody: {
             /** @description Wikilink text inside the brackets. */
@@ -5840,6 +6552,10 @@ export interface components {
             /** @description Login name the provider expects, usually the email address. */
             username: string;
         };
+        DismissDeletedBlockerInputBody: {
+            /** @description Optional deleted blocker Task ID (tsk_... or T-...) to dismiss; omit to dismiss all deleted Task blockers on this Task. */
+            target_id?: string;
+        };
         DraftAttachmentRef: {
             /** @description An uploaded file on this draft (att_...). */
             id?: string;
@@ -5971,6 +6687,13 @@ export interface components {
             deleted_count: number;
             /** @description The folder with its updated counts. */
             folder: components["schemas"]["MailFolderResource"];
+        };
+        EmptyTrashResult: {
+            /**
+             * Format: int64
+             * @description Number of trashed Tasks and Subtasks permanently deleted.
+             */
+            deleted_count: number;
         };
         ExportContactSelectionInputBody: {
             contact_ids: string[] | null;
@@ -6273,6 +6996,10 @@ export interface components {
              * @description Link occurrences updated, including uses of a shared Markdown definition.
              */
             updated: number;
+        };
+        LinkedTasksResult: {
+            /** @description Active (non-archived, non-trashed) Tasks linked to the target item in the authenticated Workspace. */
+            items: components["schemas"]["TaskResource"][] | null;
         };
         ListMailFoldersOutputBody: {
             items: components["schemas"]["MailFolderResource"][] | null;
@@ -7279,6 +8006,16 @@ export interface components {
             /** @description YAML title when provided, otherwise the current filename without its extension. */
             title: string;
         };
+        MoveTaskInputBody: {
+            /** @description Sibling task ID to place immediately after. */
+            after_id?: string;
+            /** @description Sibling task ID to place immediately before. */
+            before_id?: string;
+            /** @description Target Column ID (col_...). */
+            column_id?: string;
+            /** @description Optional target parent ID (tsk_... or T-...) to nest under, or empty string to promote a Subtask to top-level. */
+            parent_id?: string;
+        };
         MovedMessage: {
             /** @description The folder (mfld_...) the message was in before the move. */
             from_folder_id: string;
@@ -7724,11 +8461,30 @@ export interface components {
             /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
             next_cursor: string | null;
         };
+        PageTaskReminderItem: {
+            /** @description True when additional items exist beyond this page. */
+            has_more: boolean;
+            /** @description Items in this page. */
+            items: components["schemas"]["TaskReminderItem"][] | null;
+            /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
+            next_cursor: string | null;
+        };
+        PageTaskResource: {
+            /** @description True when additional items exist beyond this page. */
+            has_more: boolean;
+            /** @description Items in this page. */
+            items: components["schemas"]["TaskResource"][] | null;
+            /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
+            next_cursor: string | null;
+        };
         PreferencePatch: {
-            calendar_birthdays_hidden?: boolean;
+            calendar_birthdays_enabled?: boolean;
+            calendar_birthdays_visible?: boolean;
             /** @description Default Calendar ID for new events and email invitations. An empty string restores automatic selection. */
             calendar_default_id?: string;
             calendar_desktop_notifications?: boolean;
+            calendar_tasks_enabled?: boolean;
+            calendar_tasks_visible?: boolean;
             /** @enum {string} */
             calendar_time_format?: "12h" | "24h";
             /** @description IANA time zone name. An empty string restores the browser time zone. */
@@ -7779,15 +8535,34 @@ export interface components {
             /** @enum {string} */
             surface?: "inset" | "hybrid" | "flat";
             /** @enum {string} */
+            tasks_auto_archive?: "1w" | "2w" | "1m" | "never";
+            /** @enum {string} */
+            tasks_badge_mode?: "count" | "dot" | "off";
+            tasks_date_reminder_time?: string;
+            /** @enum {string} */
+            tasks_default_date_reminder?: "none" | "on_day" | "day_before";
+            /** @enum {string} */
+            tasks_default_timed_reminder?: "none" | "at_time" | "5m" | "15m" | "30m" | "60m" | "1d";
+            tasks_desktop_notifications?: boolean;
+            tasks_float_shown?: boolean;
+            /** @description List shown in the floating Task List: today, upcoming, inbox, or a Column ID (col_...) in this Workspace. */
+            tasks_float_source?: string;
+            /** @enum {string} */
             theme?: "graphite" | "cobalt" | "crimson" | "stone" | "evergreen" | "tokyo-night" | "catppuccin" | "nordic" | "starship" | "retro-82" | "lumon" | "jade-horse" | "hackerman" | "ethereal";
         };
         Preferences: {
-            /** @description Hide the local read-only Birthdays Calendar. */
-            calendar_birthdays_hidden: boolean;
+            /** @description Enable the local read-only Birthdays Calendar in Settings. */
+            calendar_birthdays_enabled: boolean;
+            /** @description Show the Birthdays Calendar on the Calendar grid when enabled. */
+            calendar_birthdays_visible: boolean;
             /** @description Default Calendar ID for new events and email invitations. Empty uses the first writable Calendar. */
             calendar_default_id?: string;
             /** @description Allow desktop Calendar reminders while an Outpost tab is open and browser permission is granted. */
             calendar_desktop_notifications: boolean;
+            /** @description Enable the local read-only Tasks Calendar in Settings. */
+            calendar_tasks_enabled: boolean;
+            /** @description Show the Tasks Calendar on the Calendar grid when enabled. */
+            calendar_tasks_visible: boolean;
             /** @enum {string} */
             calendar_time_format: "12h" | "24h";
             /** @description IANA time zone name. An empty string uses the browser time zone. */
@@ -7862,6 +8637,34 @@ export interface components {
             };
             show_hidden_files: boolean;
             surface: string;
+            /**
+             * @description Auto-archive finished tasks in Done after this duration, or never.
+             * @enum {string}
+             */
+            tasks_auto_archive: "1w" | "2w" | "1m" | "never";
+            /**
+             * @description Tasks rail due-today badge style.
+             * @enum {string}
+             */
+            tasks_badge_mode: "count" | "dot" | "off";
+            /** @description Floating local clock time (HH:MM) for date-only task reminders. */
+            tasks_date_reminder_time: string;
+            /**
+             * @description Default reminder for new date-only tasks.
+             * @enum {string}
+             */
+            tasks_default_date_reminder: "none" | "on_day" | "day_before";
+            /**
+             * @description Default reminder for new tasks with a due time.
+             * @enum {string}
+             */
+            tasks_default_timed_reminder: "none" | "at_time" | "5m" | "15m" | "30m" | "60m" | "1d";
+            /** @description Allow desktop Task reminders while an Outpost tab is open and browser permission is granted. */
+            tasks_desktop_notifications: boolean;
+            /** @description Show the floating Task List across other Pillars. */
+            tasks_float_shown: boolean;
+            /** @description List shown in the floating Task List: today, upcoming, inbox, or a Column ID (col_...) in this Workspace. */
+            tasks_float_source: string;
             theme: string;
             /** Format: date-time */
             updated_at?: string;
@@ -8094,11 +8897,11 @@ export interface components {
             id: string;
             /** @description Stable notification tag for deduplication. */
             tag: string;
-            /** @description Conversation/message ID or event ID opened on click. */
+            /** @description Conversation/message ID, event ID, or task ID opened on click. */
             target_id: string;
             title: string;
             /** @enum {string} */
-            type: "mail" | "calendar_reminder";
+            type: "mail" | "calendar_reminder" | "task_reminder";
             /** @description App-relative URL to open or focus when the notification is clicked. */
             url: string;
         };
@@ -8261,6 +9064,21 @@ export interface components {
             /** @enum {string} */
             kind: "password" | "totp";
             url: string;
+        };
+        ResolveTaskLinkInputBody: {
+            /**
+             * @description Target Pillar kind of the link to resolve.
+             * @enum {string}
+             */
+            kind: "email" | "event" | "note" | "file" | "contact" | "task";
+            /** @description Stored or currently resolved target ID of the link on this Task. */
+            target_id: string;
+        };
+        ResolveTaskLinkResult: {
+            /** @description True when the stored link row was updated to point at a moved or re-added copy. */
+            healed: boolean;
+            /** @description Resolved link with current status, target_id, title, and navigation metadata. */
+            link: components["schemas"]["TaskLinkResource"];
         };
         RespondToCalendarEventRequest: {
             /**
@@ -8727,6 +9545,40 @@ export interface components {
             path: string;
             /** Format: int64 */
             size_bytes: number;
+        };
+        SharedTag: {
+            /**
+             * Format: int64
+             * @description Summed count of eligible Notes and active Tasks carrying this tag or a descendant.
+             */
+            count: number;
+            /**
+             * Format: date-time
+             * @description Newest timestamp when a Note or Task carrying this tag was updated.
+             */
+            last_used_at?: string;
+            /**
+             * Format: int64
+             * @description Count of eligible Notes carrying this tag or a descendant.
+             */
+            note_count: number;
+            /** @description Normalized lowercase tag path without a leading hash. */
+            path: string;
+            /**
+             * Format: int64
+             * @description Count of active Tasks carrying this tag or a descendant.
+             */
+            task_count: number;
+        };
+        SharedTagList: {
+            /** @description Merged Workspace-wide tag suggestions ordered by recency (empty prefix) or prefix/nested-segment relevance. */
+            items: components["schemas"]["SharedTag"][];
+        };
+        SnoozeTaskInputBody: {
+            /** @description Target snoozed due date (YYYY-MM-DD). */
+            due_date: string;
+            /** @description Optional floating local clock time (HH:MM), or empty string to clear; omit to preserve existing due_time. */
+            due_time?: string;
         };
         StartContactImportInputBody: {
             address_book_id?: string;
@@ -9468,6 +10320,394 @@ export interface components {
              */
             sync_mail_items: number;
         };
+        TaskFollow: {
+            /** @description Followed Contact ID (cnt_...) when kind is birthday. */
+            contact_id?: string;
+            /** @description Followed Calendar event ID (evt_...) when kind is event. */
+            event_id?: string;
+            /** @description Followed Calendar event UID when kind is event. */
+            event_uid?: string;
+            /**
+             * @description Schedule source this Task follows one-way (event or birthday).
+             * @enum {string}
+             */
+            kind: "event" | "birthday";
+            /** @description True when the followed event or birthday repeats on a schedule. */
+            repeating?: boolean;
+            /**
+             * Format: int64
+             * @description Optional lead time in days before the event or birthday to show the Task on the Board (e.g. 1, 3, 7, 14).
+             */
+            show_days_before?: number;
+            /** @description Current display title of the followed Calendar event (or Contact birthday). */
+            target_title?: string;
+        };
+        TaskFollowInput: {
+            /** @description Contact ID (cnt_...) to follow when kind is birthday. */
+            contact_id?: string;
+            /** @description Calendar event ID (evt_...) to follow when kind is event. */
+            event_id?: string;
+            /**
+             * @description Follow mode: event, birthday, or none to stop following.
+             * @enum {string}
+             */
+            kind: "none" | "event" | "birthday";
+            /**
+             * Format: int64
+             * @description Optional lead time in days before the event or birthday to show the Task on the Board (0..365).
+             */
+            show_days_before?: number;
+        };
+        TaskLinkInput: {
+            /**
+             * @description Target Pillar kind (email, event, note, file, contact, or task).
+             * @enum {string}
+             */
+            kind: "email" | "event" | "note" | "file" | "contact" | "task";
+            /** @description Target resource ID (msg_, evt_, itm_, cnt_, or tsk_/T- ref). */
+            target_id: string;
+        };
+        TaskLinkResource: {
+            /** @description Resolved or stored Mail Account ID (email links). */
+            account_id?: string;
+            /** @description Resolved Calendar ID for navigation (live event links). */
+            calendar_id?: string;
+            /** @description Email sent/received RFC3339 date snapshot (email links only). */
+            date?: string;
+            /** @description iCalendar UID (event links only, when present). */
+            event_uid?: string;
+            /** @description Resolved Mail Folder ID (live or in_trash email links). */
+            folder_id?: string;
+            /**
+             * @description Target Pillar kind.
+             * @enum {string}
+             */
+            kind: "email" | "event" | "note" | "file" | "contact" | "task";
+            /** @description Normalized RFC Message-ID header without angle brackets (email links only, when present). */
+            message_id?: string;
+            /** @description Resolved Drive relative path (live note or file links). */
+            rel_path?: string;
+            /** @description Email sender display name or address snapshot (email links only). */
+            sender?: string;
+            /**
+             * @description Live resolution status of the target (live, in_trash, or deleted).
+             * @enum {string}
+             */
+            status: "live" | "in_trash" | "deleted";
+            /** @description Current resolved target ID (or last stored target ID when deleted). */
+            target_id: string;
+            /** @description Formatted T- reference when kind is task. */
+            task_ref?: string;
+            /** @description Resolved email conversation/thread ID for navigation (live or in_trash email links). */
+            thread_id?: string;
+            /** @description Current live title (or last-known title snapshot when in Trash or deleted). */
+            title: string;
+        };
+        TaskRecurrence: {
+            /**
+             * @description Repeat frequency (daily, weekly, monthly, yearly).
+             * @enum {string}
+             */
+            frequency: "daily" | "weekly" | "monthly" | "yearly";
+            /**
+             * Format: int64
+             * @description Repeat every N units (1..999).
+             */
+            interval: number;
+            /**
+             * Format: int64
+             * @description For monthly or yearly repeats, return this many days before the next due date instead of at the start of the week it is due.
+             */
+            show_days_before_due?: number;
+            /** @description Optional canonical weekdays for weekly repeats (MO, TU, WE, TH, FR, SA, SU). */
+            weekdays?: string[] | null;
+        };
+        TaskRecurrenceInput: {
+            /**
+             * @description Repeat frequency (daily, weekly, monthly, yearly), or none to stop repeating.
+             * @enum {string}
+             */
+            frequency: "none" | "daily" | "weekly" | "monthly" | "yearly";
+            /**
+             * Format: int64
+             * @description Repeat every N units (default 1, max 999).
+             */
+            interval?: number;
+            /**
+             * Format: int64
+             * @description For monthly or yearly repeats, return this many days before the next due date.
+             */
+            show_days_before_due?: number;
+            /** @description Optional weekly weekdays (MO, TU, WE, TH, FR, SA, SU). */
+            weekdays?: string[] | null;
+        };
+        TaskReminder: {
+            /**
+             * @description Reminder trigger mode.
+             * @enum {string}
+             */
+            kind: "none" | "at_time" | "minutes_before" | "days_before" | "on_day" | "day_before";
+            /**
+             * Format: int64
+             * @description Minutes before due time when kind is minutes_before (e.g. 5, 15, 30, 60) or days_before (1440 for 1 day).
+             */
+            offset_minutes?: number;
+            /** @description Optional floating local clock time (HH:MM) override for date-only reminders (on_day, day_before). When omitted, uses the Workspace tasks_date_reminder_time preference. */
+            time?: string;
+        };
+        TaskReminderInput: {
+            /**
+             * @description Reminder trigger mode (none, at_time, minutes_before, days_before for timed tasks; none, on_day, day_before for date-only tasks).
+             * @enum {string}
+             */
+            kind: "none" | "at_time" | "minutes_before" | "days_before" | "on_day" | "day_before";
+            /**
+             * Format: int64
+             * @description Minutes before due time for minutes_before (e.g. 5, 15, 30, 60) or days_before (default 1440).
+             */
+            offset_minutes?: number;
+            /** @description Optional floating local clock time (HH:MM) override for date-only reminders (on_day, day_before). */
+            time?: string;
+        };
+        TaskReminderItem: {
+            /**
+             * Format: date-time
+             * @description UTC instant when this reminder becomes due.
+             */
+            due_at: string;
+            /** @description Task due date (YYYY-MM-DD). */
+            due_date: string;
+            /** @description Optional task floating local clock time (HH:MM). */
+            due_time?: string;
+            /** @description Parent task ID when this reminder is for a Subtask. */
+            parent_id?: string;
+            /** @description Parent task title when this reminder is for a Subtask. */
+            parent_title?: string;
+            /** @description Permanent human-readable task reference (e.g. T-12). */
+            ref: string;
+            /** @description Task identifier (tsk_...). */
+            task_id: string;
+            /** @description Task title. */
+            title: string;
+            /** @description App-relative URL opening this task (e.g. /tasks/T-12). */
+            url: string;
+        };
+        TaskResource: {
+            /**
+             * Format: date-time
+             * @description UTC timestamp when archived.
+             */
+            archived_at?: string;
+            /** @description Current Board Column ID (col_...). */
+            column_id: string;
+            /**
+             * Format: date-time
+             * @description UTC timestamp when checked off.
+             */
+            completed_at?: string;
+            /**
+             * Format: int64
+             * @description Number of completed occurrences recorded in completion history.
+             */
+            completion_count?: number;
+            /** Format: date-time */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @description UTC timestamp when moved to Trash.
+             */
+            deleted_at?: string;
+            /** @description Markdown task description. */
+            description: string;
+            /** @description Current due date (YYYY-MM-DD). */
+            due_date?: string;
+            /** @description Optional floating local clock time (HH:MM). */
+            due_time?: string;
+            /** @description Opaque strong ETag for If-Match. */
+            etag: string;
+            /** @description One-way Calendar event or Contact birthday schedule that this task follows. */
+            follow?: components["schemas"]["TaskFollow"];
+            /** @description True when the followed Calendar event or birthday was deleted externally and awaits the User's Keep or Delete choice. */
+            follow_event_deleted?: boolean;
+            /** @description True when the task repeats on a schedule. */
+            has_recurrence: boolean;
+            /** @description Type-prefixed UUIDv7 task identifier (tsk_...). */
+            id: string;
+            /** @description True when this Task currently has at least one Waiting On blocker. */
+            is_blocked?: boolean;
+            /**
+             * Format: date-time
+             * @description UTC timestamp of the most recent recorded completion in history.
+             */
+            last_completed_at?: string;
+            /** @description Structured cross-Pillar links attached to this Task, resolved against live targets. */
+            links?: components["schemas"]["TaskLinkResource"][] | null;
+            /** @description Parent task ID when this row is a Subtask. */
+            parent_id?: string;
+            /** @description Parent task title when this row is a Subtask. */
+            parent_title?: string;
+            /** @description Lexicographically sortable order key within its Column or parent. */
+            position: string;
+            /** @description Column the task belonged to before completion. */
+            previous_column_id?: string;
+            /**
+             * @description Task priority.
+             * @enum {string}
+             */
+            priority: "none" | "low" | "medium" | "high";
+            /** @description Schedule-based repeat rule when this task repeats. */
+            recurrence?: components["schemas"]["TaskRecurrence"];
+            /** @description Permanent human-readable reference (T-01..T-99, then T-100+). */
+            ref: string;
+            /** @description Reminder trigger configuration when enabled on this task. */
+            reminder?: components["schemas"]["TaskReminder"];
+            /** @description Date a finished recurring task returns to its previous Column (YYYY-MM-DD). */
+            return_date?: string;
+            /** @description Scheduled due date before Snooze (YYYY-MM-DD). */
+            scheduled_due_date?: string;
+            /** @description Scheduled due time before Snooze (HH:MM). */
+            scheduled_due_time?: string;
+            /** @description Optional 'Show on Board from' date (YYYY-MM-DD). */
+            start_date?: string;
+            /** @description Active 1-level Subtasks of this Task in display order (populated on Board and single-task responses). */
+            subtasks?: components["schemas"]["TaskResource"][] | null;
+            /** @description Normalized explicit tags attached to this Task (without leading #). */
+            tags?: string[] | null;
+            /**
+             * Format: int64
+             * @description Workspace-scoped monotonic task number.
+             */
+            task_number: number;
+            /** @description Plain-text task title. */
+            title: string;
+            /** Format: date-time */
+            updated_at: string;
+            /**
+             * Format: int64
+             * @description Monotonic row version.
+             */
+            version: number;
+            /** @description Active Waiting On blockers attached to this Task, resolved against live targets. */
+            waiting_on?: components["schemas"]["TaskWaitingOnResource"][] | null;
+        };
+        TaskSearchHit: {
+            /**
+             * Format: date-time
+             * @description UTC timestamp when archived.
+             */
+            archived_at?: string;
+            /** @description Current Board Column ID (col_...). */
+            column_id: string;
+            /** @description Display name of the Task's current Column. */
+            column_name: string;
+            /** @description Protected Column role (inbox or done), omitted for user Columns. */
+            column_role?: string;
+            /**
+             * Format: date-time
+             * @description UTC timestamp when checked off.
+             */
+            completed_at?: string;
+            /**
+             * Format: date-time
+             * @description UTC timestamp when moved to Trash.
+             */
+            deleted_at?: string;
+            /** @description Current due date (YYYY-MM-DD). */
+            due_date?: string;
+            /** @description Optional floating local clock time (HH:MM). */
+            due_time?: string;
+            /** @description Plain-text matching excerpt from description, tags, or Waiting On. */
+            excerpt?: components["schemas"]["HighlightedText"];
+            /** @description True when the task repeats on a schedule. */
+            has_recurrence: boolean;
+            /** @description Type-prefixed UUIDv7 task identifier (tsk_...). */
+            id: string;
+            /** @description True when the task is currently finished as of the searcher's today. */
+            is_done: boolean;
+            /** @description Parent Task ID when this hit is a Subtask. */
+            parent_id?: string;
+            /** @description Parent Task T- reference when this hit is a Subtask. */
+            parent_ref?: string;
+            /** @description Parent Task title when this hit is a Subtask. */
+            parent_title?: string;
+            /** @description True when this Task matched an exact T- reference (or bare number in Tasks scope) and is pinned first. */
+            pinned?: boolean;
+            /**
+             * @description Task priority.
+             * @enum {string}
+             */
+            priority: "none" | "low" | "medium" | "high";
+            /** @description Permanent human-readable reference (T-01..T-99, then T-100+). */
+            ref: string;
+            /** @description Date a finished recurring task returns to its previous Column (YYYY-MM-DD). */
+            return_date?: string;
+            /** @description Optional 'Show on Board from' date (YYYY-MM-DD). */
+            start_date?: string;
+            /**
+             * Format: int64
+             * @description Workspace-scoped monotonic task number.
+             */
+            task_number: number;
+            /** @description Plain-text task title. */
+            title: string;
+            /** @description Plain task title with Unicode code point highlight spans. */
+            title_highlight: components["schemas"]["HighlightedText"];
+        };
+        TaskSearchResults: {
+            /** @description True when additional items exist beyond this page. */
+            has_more: boolean;
+            /** @description Items in this page. */
+            items: components["schemas"]["TaskSearchHit"][] | null;
+            /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
+            next_cursor: string | null;
+            /**
+             * Format: int64
+             * @description Total matching Tasks in the authenticated Workspace.
+             */
+            total_count: number;
+        };
+        TaskTagCount: {
+            /**
+             * Format: int64
+             * @description Distinct active Tasks carrying this tag or a descendant.
+             */
+            count: number;
+            /** @description Normalized lowercase tag path without a leading hash. */
+            path: string;
+        };
+        TaskTagList: {
+            /** @description Nested Task tags and active task counts ordered alphabetically by path. */
+            items: components["schemas"]["TaskTagCount"][];
+        };
+        TaskWaitingOnInput: {
+            /**
+             * @description Blocker kind (task, contact, tag, or text).
+             * @enum {string}
+             */
+            kind: "task" | "contact" | "tag" | "text";
+            /** @description Optional plain-text blocker label when kind is text (or tag path when target_id is omitted). */
+            label?: string;
+            /** @description Target identifier: tsk_ or T- ref (task), cnt_ ID (contact), tag path (tag), or plain text (text; falls back to label if omitted). */
+            target_id?: string;
+        };
+        TaskWaitingOnResource: {
+            /**
+             * @description Blocker kind (task, contact, tag, or text).
+             * @enum {string}
+             */
+            kind: "task" | "contact" | "tag" | "text";
+            /** @description Display label (live title/name/tag/text, or last-known snapshot when deleted). */
+            label: string;
+            /**
+             * @description Live resolution status: live, or deleted when a blocking Task is in Trash/purged or a Contact was deleted.
+             * @enum {string}
+             */
+            status: "live" | "deleted";
+            /** @description Canonical target identifier (tsk_ ID, cnt_ ID, normalized tag path, or plain text). */
+            target_id: string;
+            /** @description Formatted T- reference when kind is task. */
+            task_ref?: string;
+        };
         TestMailAccountInputBody: {
             /** @description IMAP server hostname or loopback address. */
             imap_host: string;
@@ -9582,6 +10822,10 @@ export interface components {
              */
             retention_days: number;
         };
+        UncompleteTaskInputBody: {
+            /** @description Optional IDs of Subtasks checked off by a parent cascade to reopen on Undo. */
+            restore_subtask_ids?: string[] | null;
+        };
         UnfollowSyncCollectionRequest: {
             /**
              * Format: int64
@@ -9595,6 +10839,14 @@ export interface components {
         UnlockShareInputBody: {
             /** @description Password set by the Share Link owner. */
             password: string;
+        };
+        UpdateColumnInputBody: {
+            /** @description Optional sibling Column ID to place immediately after. */
+            after_id?: string;
+            /** @description Optional sibling Column ID to place immediately before. */
+            before_id?: string;
+            /** @description Updated Column name. */
+            name?: string;
         };
         UpdateMailAccountInputBody: {
             /** @description Updated display color as #rrggbb. */
@@ -9661,6 +10913,31 @@ export interface components {
             label?: string;
             /** @description Set or replace the Share Link password. */
             password?: string;
+        };
+        UpdateTaskInputBody: {
+            column_id?: string;
+            description?: string;
+            /** @description YYYY-MM-DD, or empty string to clear. */
+            due_date?: string;
+            /** @description HH:MM, or empty string to clear. */
+            due_time?: string;
+            /** @description Attach or update one-way event/birthday following, or pass kind='none' to stop following. */
+            follow?: components["schemas"]["TaskFollowInput"];
+            /** @description Whole-list replacement of structured cross-Pillar links; omit to leave unchanged, pass an empty array to clear. */
+            links?: components["schemas"]["TaskLinkInput"][] | null;
+            /** @enum {string} */
+            priority?: "none" | "low" | "medium" | "high";
+            /** @description Set or update schedule-based repeat rule, or pass frequency='none' to stop repeating. */
+            recurrence?: components["schemas"]["TaskRecurrenceInput"];
+            /** @description Set or clear (kind='none') this task's reminder. */
+            reminder?: components["schemas"]["TaskReminderInput"];
+            /** @description YYYY-MM-DD, or empty string to clear. */
+            start_date?: string;
+            /** @description Whole-list replacement of task tags; omit to leave unchanged, pass an empty array to clear. */
+            tags?: string[] | null;
+            title?: string;
+            /** @description Whole-list replacement of Waiting On blockers; omit to leave unchanged, pass an empty array to clear. */
+            waiting_on?: components["schemas"]["TaskWaitingOnInput"][] | null;
         };
         UserProfileResponse: {
             /**
@@ -9851,6 +11128,8 @@ export interface components {
             mail: components["schemas"]["MailSearchHit"][];
             /** @description Registered Note matches in relevance order. */
             notes: components["schemas"]["NoteSearchHit"][];
+            /** @description Task and Subtask matches in relevance order, with exact T- references pinned first. */
+            tasks: components["schemas"]["TaskSearchHit"][];
         };
         WorkspaceStorage: {
             /**
@@ -14764,6 +16043,8 @@ export interface operations {
                 send_invitations_from?: string;
                 /** @description With send_invitations_from, email only these attendees: the ones the User was shown. Omit to email every attendee the change concerns. */
                 send_invitations_to?: string[] | null;
+                /** @description How to handle Tasks following this event when deleting the whole event or series: keep (default, detaches Tasks and keeps their last due date) or delete (moves following Tasks to Trash). Ignored for single-occurrence or following-occurrences deletes. */
+                following_tasks_action?: "keep" | "delete";
             };
             header?: {
                 "If-Match"?: string;
@@ -17669,7 +18950,10 @@ export interface operations {
     };
     deleteContact: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description How to handle Tasks following this Contact's birthday on local delete: omit to detach and flag follow_event_deleted, keep to detach cleanly without flagging, or delete to move following Tasks to Trash. */
+                following_tasks_action?: "keep" | "delete";
+            };
             header?: {
                 "If-Match"?: string;
             };
@@ -33563,13 +34847,13 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Optional event type hint from the push payload. */
-                type?: "mail" | "calendar_reminder";
+                type?: "mail" | "calendar_reminder" | "task_reminder";
                 /** @description Optional recurrence identifier for recurring Calendar reminders. */
                 occurrence?: string;
             };
             header?: never;
             path: {
-                /** @description Opaque Outpost resource ID from the push payload (msg_... or evt_...). */
+                /** @description Opaque Outpost resource ID from the push payload (msg_..., evt_..., or tsk_...). */
                 id: string;
             };
             cookie?: never;
@@ -33778,10 +35062,14 @@ export interface operations {
     searchWorkspace: {
         parameters: {
             query?: {
-                /** @description Search query using each pillar's terms and filters. Start with mail:, drive:, notes:, calendar:, or contacts: to search only that pillar, especially when using a pillar-specific filter. */
+                /** @description Search query using each pillar's terms and filters. Start with mail:, drive:, notes:, calendar:, contacts:, or tasks: to search only that pillar, especially when using a pillar-specific filter. Typing a T- reference (such as T-12 or t-012) pins that Task first. */
                 q?: string;
-                /** @description Maximum number of results per pillar. */
+                /** @description Optional comma-separated list of kinds to search: note, file, event, email, contact, task. When supplied, limit may be up to 10 per kind (or up to 20 when selecting a single kind). */
+                kinds?: string;
+                /** @description Maximum number of results per pillar (default 5; max 5 without kinds, max 10 per kind with multiple kinds, max 20 for a single kind). */
                 limit?: number;
+                /** @description Optional browser IANA timezone fallback for date-sensitive Tasks filters when calendar_timezone is unset. */
+                timezone?: string;
             };
             header?: never;
             path?: never;
@@ -37886,6 +39174,3710 @@ export interface operations {
             };
             /** @description Request Entity Too Large */
             413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listSharedTags: {
+        parameters: {
+            query?: {
+                /** @description Optional tag prefix (leading # ignored, case-insensitive). Empty returns most recently used tags. */
+                prefix?: string;
+                /** @description Maximum merged tag suggestions to return (default 8, max 8). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SharedTagList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listTasks: {
+        parameters: {
+            query?: {
+                /** @description Optional view filter (board, today, upcoming, archive, trash). */
+                view?: "board" | "today" | "upcoming" | "archive" | "trash";
+                /** @description Filter to tasks in a specific Column (col_...). */
+                column_id?: string;
+                /** @description Filter to Subtasks of a parent task (tsk_... or T-...). */
+                parent_id?: string;
+                /** @description Repeatable tag filter with OR semantics; matches tasks carrying any specified tag or a nested child tag. */
+                tag?: string[] | null;
+                /** @description Inclusive start of due_date range filter (YYYY-MM-DD). */
+                due_from?: string;
+                /** @description Inclusive end of due_date range filter (YYYY-MM-DD). */
+                due_to?: string;
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+                /** @description Opaque pagination cursor from the previous page. */
+                after?: string;
+                /** @description Maximum tasks per page (default 50, max 200). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageTaskResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createTask: {
+        parameters: {
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
+            header?: {
+                /** @description Optional UUID retry key retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateTaskInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    bulkTasks: {
+        parameters: {
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
+            header?: {
+                /** @description Optional UUID retry key retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkTasksInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkTasksResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listTaskColumns: {
+        parameters: {
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ColumnsListOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createTaskColumn: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional UUID retry key retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateColumnInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ColumnResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteTaskColumn: {
+        parameters: {
+            query?: {
+                /** @description Optional destination Column ID for the deleted Column's cards; defaults to Inbox. */
+                transfer_to_column_id?: string;
+            };
+            header?: {
+                /** @description Optional current ETag of the Column. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Column identifier (col_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    updateTaskColumn: {
+        parameters: {
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
+            header?: {
+                /** @description Required current ETag of the Column. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Column identifier (col_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateColumnInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ColumnResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    archiveColumnDone: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional UUID retry key retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                /** @description Done Column identifier (col_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchiveDoneResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getTaskCounts: {
+        parameters: {
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CountsResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listLinkedTasks: {
+        parameters: {
+            query: {
+                /** @description Target Pillar kind (email, event, note, file, contact, or task). */
+                kind: "email" | "event" | "note" | "file" | "contact" | "task";
+                /** @description Target resource ID in the authenticated Workspace. */
+                target_id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinkedTasksResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listTaskReminders: {
+        parameters: {
+            query: {
+                /** @description Exclusive beginning of the reminder window. */
+                from: string;
+                /** @description Inclusive end, up to one hour after from. */
+                through: string;
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+                /** @description Opaque pagination cursor from the previous page. */
+                after?: string;
+                /** @description Maximum reminders per page (default 50, max 200). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageTaskReminderItem"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    searchTasks: {
+        parameters: {
+            query?: {
+                /** @description Search Tasks and Subtasks by T- reference, bare number, title, tags, plain-text description, and Waiting On text. Supports prefixes, quoted phrases, exclusions, and operators tag:, column:, priority:, due: (today, tomorrow, overdue, week, none, or YYYY-MM-DD), before:, after:, is:open|done|blocked|recurring, in:archive, and in:trash. */
+                q?: string;
+                /** @description Optional Board Column ID (col_...) scoping search to that Column. */
+                column_id?: string;
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+                /** @description Opaque cursor from the previous page. */
+                cursor?: string;
+                /** @description Maximum results per page (default 25, max 100). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskSearchResults"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listTaskTags: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskTagList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    emptyTaskTrash: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional UUID retry key retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmptyTrashResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getTask: {
+        parameters: {
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Task ID (tsk_...) or T- reference (e.g. T-12, T-012, t-12). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteTask: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional current ETag of the task. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Task ID (tsk_...) or T- reference. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    updateTask: {
+        parameters: {
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
+            header?: {
+                /** @description Required current ETag of the task. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Task ID (tsk_...) or T- reference. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateTaskInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    archiveTask: {
+        parameters: {
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
+            header?: {
+                /** @description Optional current ETag of the task. */
+                "If-Match"?: string;
+                /** @description Optional UUID retry key retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                /** @description Task ID (tsk_...) or T- reference. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    completeTask: {
+        parameters: {
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
+            header?: {
+                /** @description Optional current ETag of the task. */
+                "If-Match"?: string;
+                /** @description Optional UUID retry key retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                /** @description Task ID (tsk_...) or T- reference. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompleteTaskResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    dismissDeletedBlocker: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional current ETag of the task. */
+                "If-Match"?: string;
+                /** @description Optional UUID retry key retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                /** @description Task ID (tsk_...) or T- reference. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DismissDeletedBlockerInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    keepTaskAfterEventDeleted: {
+        parameters: {
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
+            header?: {
+                /** @description Optional current ETag of the task. */
+                "If-Match"?: string;
+                /** @description Optional UUID retry key retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                /** @description Task ID (tsk_...) or T- reference. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    moveTask: {
+        parameters: {
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
+            header?: {
+                /** @description Optional current ETag of the task. */
+                "If-Match"?: string;
+                /** @description Optional UUID retry key retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                /** @description Task ID (tsk_...) or T- reference. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveTaskInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompleteTaskResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    permanentDeleteTask: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional current ETag of the task. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Task ID (tsk_...) or T- reference. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    resolveTaskLink: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional UUID retry key retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                /** @description Task ID (tsk_...) or T- reference. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResolveTaskLinkInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResolveTaskLinkResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    restoreTask: {
+        parameters: {
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
+            header?: {
+                /** @description Optional current ETag of the task. */
+                "If-Match"?: string;
+                /** @description Optional UUID retry key retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                /** @description Task ID (tsk_...) or T- reference. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    showTaskNow: {
+        parameters: {
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
+            header?: {
+                /** @description Optional current ETag of the task. */
+                "If-Match"?: string;
+                /** @description Optional UUID retry key retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                /** @description Task ID (tsk_...) or T- reference. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    snoozeTask: {
+        parameters: {
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
+            header?: {
+                /** @description Optional current ETag of the task. */
+                "If-Match"?: string;
+                /** @description Optional UUID retry key retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                /** @description Task ID (tsk_...) or T- reference. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SnoozeTaskInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    stopTaskRepeating: {
+        parameters: {
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
+            header?: {
+                /** @description Optional current ETag of the task. */
+                "If-Match"?: string;
+                /** @description Optional UUID retry key retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                /** @description Task ID (tsk_...) or T- reference. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    unarchiveTask: {
+        parameters: {
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
+            header?: {
+                /** @description Optional current ETag of the task. */
+                "If-Match"?: string;
+                /** @description Optional UUID retry key retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                /** @description Task ID (tsk_...) or T- reference. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    uncompleteTask: {
+        parameters: {
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
+            header?: {
+                /** @description Optional current ETag of the task. */
+                "If-Match"?: string;
+                /** @description Optional UUID retry key retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                /** @description Task ID (tsk_...) or T- reference. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["UncompleteTaskInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
                 headers: {
                     [name: string]: unknown;
                 };

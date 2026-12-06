@@ -7,16 +7,17 @@ import {
   type ParsedOperator,
 } from './search-operators';
 
-export type SearchPillar = 'mail' | 'drive' | 'notes' | 'calendar' | 'contacts';
+export type SearchPillar = 'mail' | 'calendar' | 'contacts' | 'tasks' | 'drive' | 'notes';
 
-export const SEARCH_PILLARS: readonly SearchPillar[] = ['mail', 'drive', 'notes', 'calendar', 'contacts'];
+export const SEARCH_PILLARS: readonly SearchPillar[] = ['mail', 'calendar', 'contacts', 'tasks', 'drive', 'notes'];
 
 export const SEARCH_PILLAR_LABELS: Record<SearchPillar, string> = {
   mail: 'Email',
-  drive: 'Drive',
-  notes: 'Notes',
   calendar: 'Calendar',
   contacts: 'Contacts',
+  tasks: 'Tasks',
+  drive: 'Drive',
+  notes: 'Notes',
 };
 
 export interface SearchEntry {
@@ -43,6 +44,8 @@ export interface SearchEntry {
   createAction?: CreateActionDefinition;
   /** True when the entry is currently unavailable (e.g. read-only storage). */
   disabled?: boolean;
+  /** True when this hit matched an exact `T-` ref (or bare number in Tasks scope) and should pin to the very top. */
+  pinned?: boolean;
   run: () => void;
 }
 
@@ -78,6 +81,7 @@ export function activePillarForPath(path: string): SearchPillar | undefined {
   if (path === '/notes' || path.startsWith('/notes/')) return 'notes';
   if (path === '/calendar' || path.startsWith('/calendar/')) return 'calendar';
   if (path === '/contacts' || path.startsWith('/contacts/')) return 'contacts';
+  if (path === '/tasks' || path.startsWith('/tasks/')) return 'tasks';
   return undefined;
 }
 
@@ -116,7 +120,7 @@ export function parseSearchQuery(
       q: term.slice(7).trim(),
     };
   }
-  const candidate = term.match(/^(mail|drive|notes|contacts|calendar):/i)?.[1]?.toLowerCase();
+  const candidate = term.match(/^(mail|drive|notes|contacts|calendar|tasks):/i)?.[1]?.toLowerCase();
   const typedPillar = candidate && isSearchPillar(candidate) && searchablePillars.includes(candidate)
     ? candidate
     : undefined;
@@ -182,5 +186,7 @@ export function resolveSeeAllPillar(
 ): SearchPillar | undefined {
   if (parsed.commandsOnly || parsed.createMode || parsed.q === '') return undefined;
   const candidate = parsed.effectiveScope ?? activePillar;
-  return candidate && searchablePillars.includes(candidate) ? candidate : undefined;
+  if (!candidate || !searchablePillars.includes(candidate)) return undefined;
+  if (parsed.allowedPillars && !parsed.allowedPillars.includes(candidate)) return undefined;
+  return candidate;
 }

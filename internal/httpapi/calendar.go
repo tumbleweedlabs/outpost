@@ -47,12 +47,13 @@ type CalendarEventResource struct {
 
 type CalendarEventDocument struct {
 	CalendarEventResource
-	ICalendar         string                 `json:"icalendar"`
-	Recurrence        *agenda.RecurrenceRule `json:"recurrence,omitempty"`
-	RecurrenceSummary string                 `json:"recurrence_summary,omitempty"`
-	SyncState         string                 `json:"sync_state,omitempty" enum:"pending,failed" doc:"On a synced Calendar: the latest local change is waiting to upload, or its last upload failed and will be retried."`
-	SyncDetail        string                 `json:"sync_detail,omitempty" doc:"Why the last upload failed."`
-	Participation     string                 `json:"participation,omitempty" enum:"accepted,tentative,declined,needs_action" doc:"On a synced Calendar whose account is invited: that account's response to the invitation."`
+	ICalendar          string                 `json:"icalendar"`
+	Recurrence         *agenda.RecurrenceRule `json:"recurrence,omitempty"`
+	RecurrenceSummary  string                 `json:"recurrence_summary,omitempty"`
+	SyncState          string                 `json:"sync_state,omitempty" enum:"pending,failed" doc:"On a synced Calendar: the latest local change is waiting to upload, or its last upload failed and will be retried."`
+	SyncDetail         string                 `json:"sync_detail,omitempty" doc:"Why the last upload failed."`
+	Participation      string                 `json:"participation,omitempty" enum:"accepted,tentative,declined,needs_action" doc:"On a synced Calendar whose account is invited: that account's response to the invitation."`
+	FollowingTaskCount int64                  `json:"following_task_count,omitempty" doc:"Number of active Tasks following this event."`
 	agenda.Details
 }
 
@@ -365,6 +366,7 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 		out.Body.SyncState = detail.SyncState
 		out.Body.SyncDetail = detail.SyncDetail
 		out.Body.Participation = detail.Participation
+		out.Body.FollowingTaskCount = detail.FollowingTaskCount
 		return out, nil
 	})
 	huma.Register(api, calendarOperation("editCalendarEvent", http.MethodPatch, eventsPath+"/{id}", "Edit an event at the selected recurrence scope"), func(ctx context.Context, in *struct {
@@ -394,16 +396,17 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 	huma.Register(api, remove, func(ctx context.Context, in *struct {
 		CalendarEventConditional
 		CalendarInvitationQuery
+		FollowingTasksAction string `query:"following_tasks_action" required:"false" enum:"keep,delete" doc:"How to handle Tasks following this event when deleting the whole event or series: keep (default, detaches Tasks and keeps their last due date) or delete (moves following Tasks to Trash). Ignored for single-occurrence or following-occurrences deletes."`
 	}) (*struct{}, error) {
 		svc, p, err := calendarService(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
 		origin := agenda.OriginUser(p.UserID, in.CalendarInvitationQuery.toOptions())
-		err = svc.DeleteEvent(ctx, p, origin, in.ID, in.IfMatch, agenda.EventScope{
+		err = svc.DeleteEventWithAction(ctx, p, origin, in.ID, in.IfMatch, agenda.EventScope{
 			Scope:        in.Scope,
 			RecurrenceID: in.RecurrenceID,
-		})
+		}, agenda.EventFollowAction(in.FollowingTasksAction))
 		return nil, calendarError(ctx, deps, err)
 	})
 }

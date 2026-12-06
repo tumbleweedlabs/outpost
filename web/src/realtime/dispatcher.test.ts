@@ -1,4 +1,4 @@
-import { QueryClient, QueryObserver } from '@tanstack/react-query';
+import { InfiniteQueryObserver, QueryClient, QueryObserver, type InfiniteData } from '@tanstack/react-query';
 import type { EventSourceMessage } from 'eventsource-parser/stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startAdminEventStream } from '../admin/events';
@@ -342,6 +342,69 @@ describe('WorkspaceEventDispatcher — coalescedRefresher cancel-and-rerun seman
 
     expect(invalidateSpy).not.toHaveBeenCalled();
   });
+
+  it('coalesces rapid tasks SSE bursts and scopes event-deleted notice refreshes to Calendar/Contacts or active notices', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+
+    const firstRefresh = createDeferred<string>();
+    const secondRefresh = createDeferred<string>();
+    const signals: AbortSignal[] = [];
+    let taskListCalls = 0;
+
+    const observer = observeQuery(queryClient, ['tasks', userID, 'list', 'board', 'UTC'], ({ signal }) => {
+      signals.push(signal);
+      taskListCalls += 1;
+      if (taskListCalls === 1) return Promise.resolve('initial');
+      if (taskListCalls === 2) return firstRefresh.promise;
+      return secondRefresh.promise;
+    });
+
+    let noticeData: Array<{ id: string; follow_event_deleted?: boolean }> = [{ id: 't1', follow_event_deleted: false }];
+    const noticesFetch = vi.fn(async () => noticeData);
+    observeQuery(queryClient, ['task-event-deleted-notices', userID, 'UTC'], noticesFetch);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(taskListCalls).toBe(1);
+    expect(noticesFetch).toHaveBeenCalledTimes(1);
+
+    dispatcher.start();
+    const conn = transport.latest();
+    conn.open();
+    await vi.advanceTimersByTimeAsync(120);
+    expect(taskListCalls).toBe(2);
+    expect(noticesFetch).toHaveBeenCalledTimes(2);
+    noticesFetch.mockClear();
+
+    // A second tasks SSE event arrives while the first refresh is still in flight.
+    // Because no task is currently flagged follow_event_deleted, noticesFetch must NOT run.
+    conn.emit('item.changed', { pillar: 'tasks' });
+    await vi.advanceTimersByTimeAsync(120);
+    expect(taskListCalls).toBe(2);
+    expect(noticesFetch).not.toHaveBeenCalled();
+
+    firstRefresh.resolve('only-first-delete');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(taskListCalls).toBe(3);
+
+    secondRefresh.resolve('both-deletes');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(observer.getCurrentResult().data).toBe('both-deletes');
+    expect(noticesFetch).not.toHaveBeenCalled();
+
+    // Calendar/Contacts SSE DOES coalesce-refresh event-deleted notices.
+    noticeData = [{ id: 't1', follow_event_deleted: true }];
+    conn.emit('item.changed', { pillar: 'calendar' });
+    conn.emit('item.changed', { pillar: 'contacts' });
+    await vi.advanceTimersByTimeAsync(120);
+    expect(noticesFetch).toHaveBeenCalledTimes(1);
+
+    // Once a flagged notice exists, a tasks SSE event refreshes notices so another tab's Keep/Delete clears it.
+    noticesFetch.mockClear();
+    noticeData = [{ id: 't1', follow_event_deleted: false }];
+    conn.emit('item.changed', { pillar: 'tasks' });
+    await vi.advanceTimersByTimeAsync(120);
+    expect(noticesFetch).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('WorkspaceEventDispatcher — Mail count patching & preview readiness predicates', () => {
@@ -671,5 +734,51 @@ describe('WorkspaceEventDispatcher — cross-Pillar invalidation, jobs, reconnec
     await vi.advanceTimersByTimeAsync(120);
     expect(mailFetch).toHaveBeenCalledTimes(1);
     expect(birthdaysFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for an in-flight infinite query fetchNextPage before coalesced SSE refresh cancels it', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+    type Page = { items: string[]; next?: string };
+    const page2Deferred = createDeferred<Page>();
+    const fetchPage = vi.fn(({ pageParam }: { pageParam: string | undefined }): Promise<Page> => {
+      if (!pageParam) {
+        return Promise.resolve({ items: ['p1'], next: 'c2' });
+      }
+      return page2Deferred.promise;
+    });
+
+    const observer = new InfiniteQueryObserver<
+      Page,
+      Error,
+      InfiniteData<Page, string | undefined>,
+      readonly unknown[],
+      string | undefined
+    >(queryClient, {
+      queryKey: ['tasks', userID, 'paged', 'archive', 'UTC', 50],
+      initialPageParam: undefined,
+      getNextPageParam: (page) => page.next,
+      queryFn: ({ pageParam }) => fetchPage({ pageParam }),
+    });
+    cleanups.push(observer.subscribe(() => {}));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(1);
+
+    // SSE open queues a coalesced tasks refresh while the user clicks Load more (fetchNextPage).
+    dispatcher.start();
+    transport.latest().open();
+    const nextPagePromise = observer.fetchNextPage();
+
+    // Advance past the 120ms coalesced refresh timer while page 2 is still in flight.
+    await vi.advanceTimersByTimeAsync(200);
+
+    // Resolve page 2 and ensure both pages survive the subsequent coalesced invalidation.
+    page2Deferred.resolve({ items: ['p2'] });
+    await nextPagePromise;
+    await vi.advanceTimersByTimeAsync(0);
+
+    const pages = observer.getCurrentResult().data?.pages ?? [];
+    expect(pages).toHaveLength(2);
+    expect(pages.flatMap((p) => p.items)).toEqual(['p1', 'p2']);
   });
 });

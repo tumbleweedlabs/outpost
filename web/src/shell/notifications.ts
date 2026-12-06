@@ -17,6 +17,11 @@ import {
   useUnacknowledgedCalendarReminders,
   type CalendarReminderEntry,
 } from '../calendar/reminder-toasts';
+import {
+  dismissTaskReminder,
+  useUnacknowledgedTaskReminders,
+  type TaskReminderEntry,
+} from '../tasks/reminder-toasts';
 import type { MailAccount } from '../mail/api';
 import { mailAccountsKey } from '../settings/mail';
 import { reconnectHash } from '../settings/mail-reconnect';
@@ -27,11 +32,12 @@ type StorageUsage = components['schemas']['StorageUsage'];
 type InstanceStorageUsage = components['schemas']['InstanceStorageUsage'];
 type SyncConnection = components['schemas']['SyncConnectionResource'];
 
-export type NotificationGroupId = 'calendar' | 'sync' | 'storage' | 'admin';
+export type NotificationGroupId = 'calendar' | 'tasks' | 'sync' | 'storage' | 'admin';
 export type NotificationTone = 'info' | 'warn' | 'error';
 
 export type NotificationDestination =
   | { to: '/calendar'; search: { date: string; view: 'agenda'; event: string; occurrence?: string } }
+  | { to: '/tasks/$taskRef'; params: { taskRef: string } }
   | { to: '/settings/mail/$accountId'; params: { accountId: string }; hash?: string }
   | { to: '/settings/calendar-contacts/$connectionId'; params: { connectionId: string } }
   | { to: '/settings/storage' }
@@ -49,6 +55,24 @@ export interface NotificationItem {
   destination: NotificationDestination;
   testID?: string;
   calendarReminderKey?: string;
+  taskReminderKey?: string;
+}
+
+/**
+ * Extensible notice descriptor for non-reminder entries in the Bell's Tasks
+ * group (for example, detached event-following tasks whose event was deleted
+ * externally in #602 / T11b-ui).
+ */
+export interface TaskNotificationNotice {
+  id: string;
+  revision: string;
+  taskID: string;
+  taskRef: string;
+  title: string;
+  detail: string;
+  tone?: NotificationTone;
+  actionLabel?: string;
+  testID?: string;
 }
 
 export interface NotificationGroup {
@@ -59,6 +83,7 @@ export interface NotificationGroup {
 
 const groupOrder: readonly { id: NotificationGroupId; label: string }[] = [
   { id: 'calendar', label: 'Calendar reminders' },
+  { id: 'tasks', label: 'Tasks' },
   { id: 'sync', label: 'Sync errors' },
   { id: 'storage', label: 'Storage' },
   { id: 'admin', label: 'Admin' },
@@ -188,6 +213,122 @@ export function buildCalendarReminderNotifications(reminders: readonly CalendarR
   }));
 }
 
+export function buildTaskReminderNotifications(reminders: readonly TaskReminderEntry[]): NotificationItem[] {
+  return reminders.map(({ reminder, key, due }) => ({
+    id: `task-reminder:${key}`,
+    revision: String(due),
+    group: 'tasks',
+    tone: 'info',
+    title: reminder.title.trim() || 'Untitled task',
+    detail: reminder.parent_title ? `Task reminder · ${reminder.parent_title}` : 'Task reminder',
+    actionLabel: 'Open task',
+    destination: { to: '/tasks/$taskRef', params: { taskRef: reminder.ref } },
+    testID: `notification-task-reminder-${reminder.task_id}`,
+    taskReminderKey: key,
+  }));
+}
+
+export function buildTaskNoticeNotifications(notices: readonly TaskNotificationNotice[]): NotificationItem[] {
+  return notices.map((notice) => ({
+    id: notice.id.startsWith('tasks:') ? notice.id : `tasks:${notice.id}`,
+    revision: notice.revision,
+    group: 'tasks',
+    tone: notice.tone ?? 'warn',
+    title: notice.title.trim() || 'Untitled task',
+    detail: notice.detail,
+    actionLabel: notice.actionLabel ?? 'Open task',
+    destination: { to: '/tasks/$taskRef', params: { taskRef: notice.taskRef } },
+    testID: notice.testID ?? `notification-task-${notice.taskID}`,
+  }));
+}
+
+export interface TaskNotificationsSnapshot {
+  notices: readonly TaskNotificationNotice[];
+  loadedPrefixes: readonly string[];
+}
+
+const emptyTaskNoticesSnapshot: TaskNotificationsSnapshot = {
+  notices: [],
+  loadedPrefixes: [],
+};
+const taskNoticeSourcesByUser = new Map<string, Map<string, readonly TaskNotificationNotice[]>>();
+const taskNoticeSnapshotCache = new Map<string, TaskNotificationsSnapshot>();
+const taskNoticeListeners = new Set<() => void>();
+
+function rebuildTaskNotificationsSnapshot(userID: string) {
+  const bySource = taskNoticeSourcesByUser.get(userID);
+  if (!bySource || bySource.size === 0) {
+    taskNoticeSnapshotCache.set(userID, emptyTaskNoticesSnapshot);
+    return;
+  }
+  const notices: TaskNotificationNotice[] = [];
+  const loadedPrefixes: string[] = [];
+  for (const [sourceID, entries] of bySource) {
+    loadedPrefixes.push(`tasks:${sourceID}:`);
+    notices.push(...entries);
+  }
+  taskNoticeSnapshotCache.set(userID, { notices, loadedPrefixes });
+}
+
+export function readTaskNotificationsSnapshot(userID: string): TaskNotificationsSnapshot {
+  return taskNoticeSnapshotCache.get(userID) ?? emptyTaskNoticesSnapshot;
+}
+
+function normalizeTaskNoticeID(sourceID: string, rawID: string): string {
+  const fullPrefix = `tasks:${sourceID}:`;
+  if (rawID.startsWith(fullPrefix)) return rawID;
+  const sourcePrefix = `${sourceID}:`;
+  if (rawID.startsWith(sourcePrefix)) return `tasks:${rawID}`;
+  if (rawID.startsWith('tasks:')) return `${fullPrefix}${rawID.slice('tasks:'.length)}`;
+  return `${fullPrefix}${rawID}`;
+}
+
+/**
+ * Publishes extensible non-reminder entries into the Bell's Tasks group under
+ * `sourceID` (for example, `'event-deleted'` in #602 / T11b-ui). Normalizes
+ * every entry's ID to `tasks:${sourceID}:...` so dismissals prune automatically
+ * when the source clears. Publishing an empty list keeps `sourceID` marked
+ * loaded so stale dismissals prune cleanly.
+ */
+export function publishTaskNotifications(
+  userID: string,
+  sourceID: string,
+  notices: readonly TaskNotificationNotice[],
+) {
+  let bySource = taskNoticeSourcesByUser.get(userID);
+  if (!bySource) {
+    bySource = new Map();
+    taskNoticeSourcesByUser.set(userID, bySource);
+  }
+  const normalized = notices.map((notice) => ({
+    ...notice,
+    id: normalizeTaskNoticeID(sourceID, notice.id),
+  }));
+  bySource.set(sourceID, normalized);
+  rebuildTaskNotificationsSnapshot(userID);
+  taskNoticeListeners.forEach((listener) => listener());
+}
+
+/** Unregisters a previously published Tasks notification source. */
+export function clearTaskNotifications(userID: string, sourceID: string) {
+  const bySource = taskNoticeSourcesByUser.get(userID);
+  if (!bySource || !bySource.has(sourceID)) return;
+  bySource.delete(sourceID);
+  if (bySource.size === 0) taskNoticeSourcesByUser.delete(userID);
+  rebuildTaskNotificationsSnapshot(userID);
+  taskNoticeListeners.forEach((listener) => listener());
+}
+
+function useTaskNotificationsSnapshot(userID: string): TaskNotificationsSnapshot {
+  return useSyncExternalStore(
+    (listener) => {
+      taskNoticeListeners.add(listener);
+      return () => taskNoticeListeners.delete(listener);
+    },
+    () => readTaskNotificationsSnapshot(userID),
+  );
+}
+
 export function filterDismissedNotifications(
   items: readonly NotificationItem[],
   dismissed: Readonly<Record<string, string>>,
@@ -195,7 +336,7 @@ export function filterDismissedNotifications(
   const active: NotificationItem[] = [];
   let dismissedCount = 0;
   for (const item of items) {
-    if (!item.calendarReminderKey && dismissed[item.id] === item.revision) {
+    if (!item.calendarReminderKey && !item.taskReminderKey && dismissed[item.id] === item.revision) {
       dismissedCount++;
       continue;
     }
@@ -334,9 +475,16 @@ function useDismissedNotifications(userID: string) {
   );
 }
 
-export function dismissNotification(userID: string, item: Pick<NotificationItem, 'id' | 'revision' | 'calendarReminderKey'>) {
+export function dismissNotification(
+  userID: string,
+  item: Pick<NotificationItem, 'id' | 'revision' | 'calendarReminderKey' | 'taskReminderKey'>,
+) {
   if (item.calendarReminderKey) {
     dismissCalendarReminder(userID, item.calendarReminderKey);
+    return;
+  }
+  if (item.taskReminderKey) {
+    dismissTaskReminder(userID, item.taskReminderKey);
     return;
   }
   const current = readDismissed(userID);
@@ -350,6 +498,10 @@ export function dismissAllNotifications(userID: string, items: readonly Notifica
   for (const item of items) {
     if (item.calendarReminderKey) {
       dismissCalendarReminder(userID, item.calendarReminderKey);
+      continue;
+    }
+    if (item.taskReminderKey) {
+      dismissTaskReminder(userID, item.taskReminderKey);
       continue;
     }
     if (next[item.id] !== item.revision) {
@@ -415,10 +567,14 @@ export function useWorkspaceNotifications(userID: string, isAdmin: boolean) {
     Boolean(capabilities?.features.calendar || capabilities?.features.contacts),
   );
   const calendarReminders = useUnacknowledgedCalendarReminders(userID);
+  const taskReminders = useUnacknowledgedTaskReminders(userID);
+  const taskNotices = useTaskNotificationsSnapshot(userID);
   const dismissed = useDismissedNotifications(userID);
 
   const allItems = useMemo(() => [
     ...buildCalendarReminderNotifications(calendarReminders),
+    ...buildTaskReminderNotifications(taskReminders),
+    ...buildTaskNoticeNotifications(taskNotices.notices),
     ...buildMailSyncNotifications(mailAccounts.data),
     ...buildSyncConnectionNotifications(syncConnections.data),
     ...buildWorkspaceStorageNotifications(workspaceStorage.data),
@@ -426,6 +582,8 @@ export function useWorkspaceNotifications(userID: string, isAdmin: boolean) {
     ...(isAdmin ? buildAdminSystemNotifications(instance.data) : []),
   ], [
     calendarReminders,
+    taskReminders,
+    taskNotices.notices,
     mailAccounts.data,
     syncConnections.data,
     workspaceStorage.data,
@@ -435,7 +593,7 @@ export function useWorkspaceNotifications(userID: string, isAdmin: boolean) {
   ]);
 
   const loadedPrefixes = useMemo(() => {
-    const prefixes: string[] = [];
+    const prefixes: string[] = [...taskNotices.loadedPrefixes];
     if (workspaceStorage.isSuccess) prefixes.push('storage:workspace');
     if (isAdmin && adminStorage.isSuccess) prefixes.push('storage:admin');
     if (isAdmin && instance.isSuccess) prefixes.push('admin:insecure-http');
@@ -443,6 +601,7 @@ export function useWorkspaceNotifications(userID: string, isAdmin: boolean) {
     if (syncConnections.isSuccess) prefixes.push('sync:');
     return prefixes;
   }, [
+    taskNotices.loadedPrefixes,
     workspaceStorage.isSuccess,
     isAdmin,
     adminStorage.isSuccess,

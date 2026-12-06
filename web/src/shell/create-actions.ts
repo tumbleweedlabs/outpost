@@ -11,30 +11,41 @@
  */
 import { create } from 'zustand';
 
-export type CreatePillar = 'mail' | 'drive' | 'notes' | 'calendar' | 'contacts';
+export type CreatePillar = 'mail' | 'calendar' | 'contacts' | 'tasks' | 'drive' | 'notes';
 
 /** Stable Navigation Rail order across the Workspace. */
 export const createPillarOrder: readonly CreatePillar[] = [
   'mail',
-  'drive',
-  'notes',
   'calendar',
   'contacts',
+  'tasks',
+  'drive',
+  'notes',
 ];
+
+export const CREATE_PILLAR_LABELS: Record<CreatePillar, string> = {
+  mail: 'Email',
+  calendar: 'Calendar',
+  contacts: 'Contacts',
+  tasks: 'Tasks',
+  drive: 'Drive',
+  notes: 'Notes',
+};
 
 export type CreateActionId =
   | 'mail.compose'
+  | 'calendar.newEvent'
+  | 'calendar.newCalendar'
+  | 'contacts.newContact'
+  | 'contacts.newAddressBook'
+  | 'tasks.newTask'
   | 'drive.upload'
   | 'drive.uploadFolder'
   | 'drive.newFolder'
   | 'notes.newNote'
   | 'notes.newFolder'
   | 'notes.today'
-  | 'notes.fromTemplate'
-  | 'calendar.newEvent'
-  | 'calendar.newCalendar'
-  | 'contacts.newContact'
-  | 'contacts.newAddressBook';
+  | 'notes.fromTemplate';
 
 export interface CreateActionDefinition {
   id: CreateActionId;
@@ -48,7 +59,7 @@ export interface CreateActionDefinition {
   /** Tooltip label on the left half of Split + New when different from `buttonLabel`. */
   tooltipLabel?: string;
   /** Route path for this Pillar (used when triggering creation from another Pillar). */
-  path: '/mail' | '/drive' | '/notes' | '/calendar' | '/contacts';
+  path: '/mail' | '/calendar' | '/contacts' | '/tasks' | '/drive' | '/notes';
   /** Search/autocomplete keywords for `create:` filtering (#485). */
   keywords: readonly string[];
   /** Exact shorthand tokens that directly identify this action in `create:<token>`. */
@@ -218,6 +229,17 @@ export const createActions: readonly CreateActionDefinition[] = [
     multiWordAliases: ['address book'],
     seedLabel: 'Name',
   },
+  {
+    id: 'tasks.newTask',
+    pillar: 'tasks',
+    primary: true,
+    buttonLabel: 'New task',
+    label: 'New task',
+    path: '/tasks',
+    keywords: ['tasks', 'task', 'todo', 'to-do'],
+    primaryTokens: ['task', 'tasks', 'todo'],
+    seedLabel: 'Title',
+  },
 ];
 
 const actionsById = new Map<CreateActionId, CreateActionDefinition>(
@@ -226,10 +248,11 @@ const actionsById = new Map<CreateActionId, CreateActionDefinition>(
 
 const pillarPathPrefixes: readonly (readonly [string, CreatePillar])[] = [
   ['/mail', 'mail'],
-  ['/drive', 'drive'],
-  ['/notes', 'notes'],
   ['/calendar', 'calendar'],
   ['/contacts', 'contacts'],
+  ['/tasks', 'tasks'],
+  ['/drive', 'drive'],
+  ['/notes', 'notes'],
 ];
 
 export function createPillarForPath(pathname: string): CreatePillar | null {

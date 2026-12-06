@@ -10,7 +10,10 @@ import {
 import { MailAttachments } from './attachments';
 import { MailBackButton } from './back-button';
 import { PillarBar } from '../shell/pillar-frame';
+import { recordRecentItem } from '../shell/recent-items';
 import { useReportOpenNotificationTarget } from '../notifications/web-push';
+import { AddToTasksMenu } from '../tasks/add-to-tasks';
+import { LinkedTasksList } from '../tasks/linked-tasks';
 import { MessageRecipients, SenderAddress } from './message-header';
 import { InlineReply, MessageReplyButtons, ReplyShortcuts, useInlineHost, useInlineReplyFor, type ReplySource } from './compose/reply';
 import { formatAddressDisplay, formatFullDate, formatShortDate, senderInitial } from './format';
@@ -27,6 +30,8 @@ export type MarkReadDelay = 'short_pause' | 'immediate' | 'manual';
 export interface ConversationBarContext {
   /** The conversation's messages, newest first: Reply answers the newest. */
   messages: readonly ReplySource[];
+  /** The specific message targeted by toolbar actions like "Add to Tasks". */
+  targetMessage: MailConversationMessage | null;
   /** Some message in the conversation is pinned, once loaded. */
   pinned?: boolean;
   /** Some message in the conversation is unread. */
@@ -39,6 +44,8 @@ export interface ConversationBarContext {
 interface ConversationReaderProps {
   userID: string;
   threadID: string;
+  /** Optional message ID to expand and scroll into view (e.g. from a Task email link). */
+  focusMessageID?: string | null;
   /** Show messages whose only copies are in Trash or Spam (the User is looking at Trash or Spam). */
   includeTrash: boolean;
   /** Changes each time the User opens a conversation, so reopening one marks it read again. */
@@ -71,6 +78,7 @@ interface ConversationReaderProps {
 export function ConversationReader({
   userID,
   threadID,
+  focusMessageID,
   includeTrash,
   selectionSeq,
   markReadDelay,
@@ -91,6 +99,36 @@ export function ConversationReader({
   const conversation = conversationQuery.data ?? null;
   const messages = useMemo(() => conversation?.messages ?? [], [conversation]);
   const newest = messages[0] ?? null;
+  const messageIDs = useMemo(() => messages.map((m) => m.id), [messages]);
+  const focusedMessage = useMemo(() => {
+    if (!focusMessageID) return null;
+    return (
+      messages.find((m) => m.id === focusMessageID || (m.copy_ids ?? []).includes(focusMessageID)) ??
+      null
+    );
+  }, [focusMessageID, messages]);
+  const [activeMessageID, setActiveMessageID] = useState<string | null>(null);
+  const targetMessage = useMemo(() => {
+    if (activeMessageID) {
+      const match = messages.find((m) => m.id === activeMessageID);
+      if (match) return match;
+    }
+    return focusedMessage ?? newest;
+  }, [activeMessageID, focusedMessage, messages, newest]);
+
+  const listRef = useRef<HTMLOListElement>(null);
+  const scrolledFocusKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const recorded = focusedMessage ?? newest;
+    if (!recorded) return;
+    recordRecentItem(userID, {
+      kind: 'email',
+      id: recorded.id,
+      title: recorded.subject || '(No subject)',
+      subtitle: recorded.from?.name || recorded.from?.address || undefined,
+    });
+  }, [focusedMessage, newest, userID]);
 
   // A reply sits right below the message it answers, so both stay in view.
   useInlineHost(threadID);
@@ -100,19 +138,46 @@ export function ConversationReader({
     : messages.findIndex((m) => m.id === replyFor || (m.copy_ids ?? []).includes(replyFor));
 
   // Which messages are open. A message seen for the first time opens when it
-  // is the newest or unread; after that only the User opens or closes it.
+  // is the newest, unread, or explicitly targeted by an email link; after that
+  // only the User opens or closes it.
   const [openIDs, setOpenIDs] = useState<Record<string, boolean>>({});
   useEffect(() => {
     setOpenIDs((prev) => {
       let next: Record<string, boolean> | null = null;
       messages.forEach((m, i) => {
-        if (m.id in prev) return;
+        const isTarget = focusedMessage?.id === m.id;
+        if (m.id in prev) {
+          if (isTarget && !prev[m.id]) {
+            next ??= { ...prev };
+            next[m.id] = true;
+          }
+          return;
+        }
         next ??= { ...prev };
-        next[m.id] = i === 0 || !m.is_read;
+        next[m.id] = i === 0 || !m.is_read || isTarget;
       });
       return next ?? prev;
     });
-  }, [messages]);
+  }, [focusedMessage?.id, messages]);
+
+  useEffect(() => {
+    if (!focusedMessage) return;
+    const key = `${focusedMessage.id}:${selectionSeq}`;
+    if (scrolledFocusKeyRef.current === key) return;
+    const container = listRef.current;
+    if (!container) return;
+    const el = container.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(focusedMessage.id)}"]`);
+    if (!el) return;
+    scrolledFocusKeyRef.current = key;
+    setActiveMessageID(focusedMessage.id);
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    requestAnimationFrame(() => {
+      el.scrollIntoView({ block: 'start', behavior: reducedMotion ? 'auto' : 'smooth' });
+    });
+  }, [focusedMessage, openIDs, selectionSeq]);
   const allOpen = messages.length > 0 && messages.every((m) => openIDs[m.id]);
 
   const unreadCopyIDs = useMemo(
@@ -178,6 +243,7 @@ export function ConversationReader({
         <MailBackButton to={backTo} onClick={onBack} />
         {bar?.({
           messages,
+          targetMessage,
           pinned: conversation ? messages.some((m) => m.is_pinned) : undefined,
           unread: anyUnread || !newest,
           onToggleRead: handleToggleRead,
@@ -230,19 +296,30 @@ export function ConversationReader({
                 </button>
               </div>
             )}
+            <LinkedTasksList
+              userID={userID}
+              kind="email"
+              targetIDs={messageIDs}
+              compact
+              testID="mail-linked-tasks"
+            />
           </header>
 
           {replyFor !== null && replyIndex < 0 && <InlineReply userID={userID} threadID={threadID} />}
 
-          <ol className="mail-conversation" aria-label="Messages, newest first">
+          <ol ref={listRef} className="mail-conversation" aria-label="Messages, newest first">
             {messages.map((m, index) => (
               <li key={m.id}>
                 <ConversationMessage
                   userID={userID}
                   threadID={threadID}
                   message={m}
+                  focused={focusedMessage?.id === m.id}
                   open={!!openIDs[m.id]}
-                  onToggle={(open) => setOpenIDs((prev) => (prev[m.id] === open ? prev : { ...prev, [m.id]: open }))}
+                  onToggle={(open) => {
+                    if (open) setActiveMessageID(m.id);
+                    setOpenIDs((prev) => (prev[m.id] === open ? prev : { ...prev, [m.id]: open }));
+                  }}
                 />
                 {index === replyIndex && <InlineReply userID={userID} threadID={threadID} />}
               </li>
@@ -266,12 +343,14 @@ function ConversationMessage({
   userID,
   threadID,
   message,
+  focused,
   open,
   onToggle,
 }: {
   userID: string;
   threadID: string;
   message: MailConversationMessage;
+  focused?: boolean;
   open: boolean;
   onToggle: (open: boolean) => void;
 }) {
@@ -281,6 +360,7 @@ function ConversationMessage({
       className="mail-conversation-message"
       data-message-id={message.id}
       data-unread={message.is_read ? 'false' : 'true'}
+      data-focused-message={focused ? 'true' : undefined}
       open={open}
       onToggle={(event) => onToggle(event.currentTarget.open)}
     >
@@ -340,7 +420,15 @@ function ConversationMessageBody({ userID, messageID, replies }: { userID: strin
     <div className="mail-conversation-content">
       <div className="mail-message-card-head">
         <MessageRecipients userID={userID} message={message} />
-        {replies}
+        <div className="mail-message-head-actions">
+          <AddToTasksMenu
+            userID={userID}
+            target={{ kind: 'email', id: message.id, title: message.subject || '(No subject)' }}
+            variant="icon"
+            testID={`mail-message-add-to-tasks-${message.id}`}
+          />
+          {replies}
+        </div>
       </div>
       <MailInvitation userID={userID} messageID={message.id} />
 

@@ -39,6 +39,7 @@ import (
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 	"github.com/tumbleweedlabs/outpost/internal/syncconn"
 	"github.com/tumbleweedlabs/outpost/internal/system"
+	"github.com/tumbleweedlabs/outpost/internal/tasks"
 	"github.com/tumbleweedlabs/outpost/internal/version"
 	"github.com/tumbleweedlabs/outpost/internal/webpush"
 	"github.com/tumbleweedlabs/outpost/web"
@@ -59,6 +60,7 @@ type Dependencies struct {
 	Drive           func() *drive.Service
 	Calendar        func() *calendar.Service
 	Contacts        func() *contacts.Service
+	Tasks           func() *tasks.Service
 	DAV             func() *dav.Handler
 	SyncConn        func() *syncconn.Service
 	Mail            func() *mail.Service
@@ -362,6 +364,12 @@ func NewRouter(deps Dependencies) (*Router, error) {
 		Config:         deps.Config,
 		Logger:         deps.Logger,
 		Clock:          deps.Clock,
+	})
+	tasks.RegisterRoutes(tasks.RouteDeps{
+		AuthedAPI: authedAPI,
+		Service:   deps.Tasks,
+		Logger:    deps.Logger,
+		Clock:     deps.Clock,
 	})
 
 	huma.Register(authedAPI, huma.Operation{

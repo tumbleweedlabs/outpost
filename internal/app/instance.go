@@ -42,6 +42,7 @@ import (
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 	"github.com/tumbleweedlabs/outpost/internal/syncconn"
 	"github.com/tumbleweedlabs/outpost/internal/system"
+	"github.com/tumbleweedlabs/outpost/internal/tasks"
 	"github.com/tumbleweedlabs/outpost/internal/webpush"
 )
 
@@ -134,6 +135,7 @@ type Instance struct {
 	driveSvc               *drive.Service
 	calendarSvc            *calendar.Service
 	contactsSvc            *contacts.Service
+	tasksSvc               *tasks.Service
 	davHandler             *dav.Handler
 	syncConnSvc            *syncconn.Service
 	mailSvc                *mail.Service
@@ -224,6 +226,7 @@ func New(opts Options) (*Instance, error) {
 		Drive:           inst.Drive,
 		Calendar:        inst.Calendar,
 		Contacts:        inst.Contacts,
+		Tasks:           inst.Tasks,
 		DAV:             inst.DAV,
 		SyncConn:        inst.SyncConn,
 		Mail:            inst.Mail,
@@ -641,6 +644,17 @@ func (i *Instance) Start(ctx context.Context) error {
 				Timezone:             prefs.CalendarTimezone,
 			}, nil
 		},
+		TasksPreferences: func(prefCtx context.Context, wsID string) (webpush.TaskReminderPreferences, error) {
+			prefs, perr := settingsSvc.Preferences(prefCtx, wsID)
+			if perr != nil {
+				return webpush.TaskReminderPreferences{}, perr
+			}
+			return webpush.TaskReminderPreferences{
+				DesktopNotifications: prefs.TasksDesktopNotifications,
+				Timezone:             prefs.CalendarTimezone,
+				DateReminderTime:     prefs.TasksDateReminderTime,
+			}, nil
+		},
 	})
 	if err != nil {
 		_ = i.Close()
@@ -789,6 +803,54 @@ func (i *Instance) Start(ctx context.Context) error {
 		_ = i.Close()
 		return fmt.Errorf("app: register Contacts jobs: %w", err)
 	}
+	tasksSvc, err := tasks.NewService(tasks.Options{
+		Store:  store,
+		Crypto: cryptoSvc,
+		Clock:  i.clock,
+		Logger: logging.WithSubsystem(i.logger, "tasks"),
+		AuthorizeMutation: func(ctx context.Context, q *sqlcgen.Queries, p *authctx.Principal, admin, stepUp bool) error {
+			svc := i.Auth()
+			if svc == nil {
+				return authctx.ErrUnauthenticated
+			}
+			return svc.AuthorizeMutation(ctx, q, p, admin, stepUp)
+		},
+		OnWorkspaceChange: syncSvc.NotifyChange,
+		Timezone: func(tzCtx context.Context, workspaceID string) (string, error) {
+			prefs, perr := settingsSvc.Preferences(tzCtx, workspaceID)
+			if perr != nil {
+				return "", perr
+			}
+			return prefs.CalendarTimezone, nil
+		},
+		WeekStart: func(wsCtx context.Context, workspaceID string) (string, error) {
+			prefs, perr := settingsSvc.Preferences(wsCtx, workspaceID)
+			if perr != nil {
+				return "", perr
+			}
+			return prefs.CalendarWeekStart, nil
+		},
+		ReminderDefaults: func(remCtx context.Context, workspaceID string) (tasks.ReminderDefaults, error) {
+			prefs, perr := settingsSvc.Preferences(remCtx, workspaceID)
+			if perr != nil {
+				return tasks.ReminderDefaults{}, perr
+			}
+			return tasks.ReminderDefaults{
+				TimedReminder:    prefs.TasksDefaultTimedReminder,
+				DateReminder:     prefs.TasksDefaultDateReminder,
+				DateReminderTime: prefs.TasksDateReminderTime,
+			}, nil
+		},
+	})
+	if err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: init tasks service: %w", err)
+	}
+	i.mu.Lock()
+	i.tasksSvc = tasksSvc
+	i.mu.Unlock()
+	calendarSvc.SetEventFollowHook(tasksSvc)
+	contactsSvc.SetContactFollowHook(tasksSvc)
 	syncConnSvc, err := syncconn.NewService(syncconn.Options{
 		Store:         store,
 		Crypto:        cryptoSvc,
@@ -1118,6 +1180,13 @@ func (i *Instance) Contacts() *contacts.Service {
 	return i.contactsSvc
 }
 
+// Tasks returns the Tasks domain Service (nil before Start).
+func (i *Instance) Tasks() *tasks.Service {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.tasksSvc
+}
+
 // DAV returns the embedded CalDAV/CardDAV HTTP Handler (nil before Start).
 func (i *Instance) DAV() *dav.Handler {
 	i.mu.Lock()
@@ -1394,6 +1463,7 @@ func (i *Instance) Close() error {
 	i.driveSvc = nil
 	i.calendarSvc = nil
 	i.contactsSvc = nil
+	i.tasksSvc = nil
 	i.davHandler = nil
 	i.syncConnSvc = nil
 	i.mailSvc = nil

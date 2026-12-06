@@ -1,22 +1,25 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useMemo, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
+import { newIdempotencyKey } from '../api/idempotency';
 import { preferencesQuery } from '../api/queries';
 import type { components } from '../api/schema';
 import { calendarsQuery as userCalendarsQuery } from '../calendar/calendars-query';
 import type { TimeFormat, WeekStart } from '../calendar/dates';
 import { getDefaultCalendarID, getWritableCalendars } from '../calendar/event-actions';
+import { CalendarImportDialog } from '../calendar/import-dialog';
 import { calendarTimeZones } from '../calendar/time-zones';
 import { webcalHandlerTemplate } from '../calendar/webcal';
 import { SettingName, SwitchRow, useSavedMarks } from '../components/ui/switch-row';
 import { savePreferences } from './save-preferences';
+import '../calendar/calendar.css';
 import './calendar.css';
 import './settings.css';
 
 type CalendarPreferencePatch = Pick<
   components['schemas']['PreferencePatch'],
-  'calendar_week_start' | 'calendar_time_format' | 'calendar_timezone' | 'calendar_birthdays_hidden' | 'calendar_default_id'
+  'calendar_week_start' | 'calendar_time_format' | 'calendar_timezone' | 'calendar_birthdays_enabled' | 'calendar_tasks_enabled' | 'calendar_default_id'
 >;
 
 const WEBCAL_HANDLER_STORAGE_KEY = 'outpost.protocolHandler.webcal';
@@ -192,7 +195,17 @@ export function CalendarSettings({ userID }: { userID: string }) {
   const weekStart: WeekStart = draft.calendar_week_start ?? prefs?.calendar_week_start ?? 'sunday';
   const timeFormat: TimeFormat = draft.calendar_time_format ?? prefs?.calendar_time_format ?? '12h';
   const timeZone = draft.calendar_timezone ?? savedZone;
-  const birthdaysHidden = draft.calendar_birthdays_hidden ?? prefs?.calendar_birthdays_hidden ?? false;
+  const birthdaysEnabled = draft.calendar_birthdays_enabled ?? prefs?.calendar_birthdays_enabled ?? true;
+  const tasksEnabled = draft.calendar_tasks_enabled ?? prefs?.calendar_tasks_enabled ?? true;
+  const [importOpen, setImportOpen] = useState(false);
+  const importButton = useRef<HTMLButtonElement>(null);
+  const retry = useRef<{ body: string; key: string } | undefined>(undefined);
+
+  function retryKey(body: object) {
+    const serialized = JSON.stringify(body);
+    if (retry.current?.body !== serialized) retry.current = { body: serialized, key: newIdempotencyKey() };
+    return retry.current.key;
+  }
 
   const writableCalendars = useMemo(() => getWritableCalendars(calendarsQuery.data ?? []), [calendarsQuery.data]);
   const fallbackCalendarID = useMemo(() => getDefaultCalendarID(calendarsQuery.data ?? []), [calendarsQuery.data]);
@@ -209,7 +222,11 @@ export function CalendarSettings({ userID }: { userID: string }) {
   const defaultCalendarFieldID = useId();
 
   const calendarsSectionError = Boolean(
-    change.error && change.variables && ('calendar_default_id' in change.variables || 'calendar_birthdays_hidden' in change.variables),
+    change.error && change.variables && (
+      'calendar_default_id' in change.variables
+      || 'calendar_birthdays_enabled' in change.variables
+      || 'calendar_tasks_enabled' in change.variables
+    ),
   );
   const displaySectionError = Boolean(change.error && !calendarsSectionError);
 
@@ -291,13 +308,56 @@ export function CalendarSettings({ userID }: { userID: string }) {
           <SwitchRow
             label="Show Birthdays calendar"
             description="Display birthdays from your Contacts as a read-only calendar."
-            checked={!birthdaysHidden}
+            checked={birthdaysEnabled}
             disabled={!prefs}
-            saved={marks.count('calendar_birthdays_hidden')}
-            onChange={(on) => save({ calendar_birthdays_hidden: !on })}
+            saved={marks.count('calendar_birthdays_enabled')}
+            onChange={(on) => save({ calendar_birthdays_enabled: on })}
+          />
+        </div>
+        <div id="calendar-tasks">
+          <SwitchRow
+            label="Show Tasks calendar"
+            description="Display tasks with due dates from Tasks as a read-only calendar."
+            checked={tasksEnabled}
+            disabled={!prefs}
+            saved={marks.count('calendar_tasks_enabled')}
+            onChange={(on) => save({ calendar_tasks_enabled: on })}
           />
         </div>
         {calendarsSectionError && change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
+      </section>
+
+      <section
+        id="calendar-import"
+        className="settings-group"
+        aria-labelledby="settings-calendar-import"
+        data-testid="calendar-import-section"
+      >
+        <h2 id="settings-calendar-import">Import</h2>
+        <p className="muted settings-help">
+          Import events from an iCalendar (<code>.ics</code>) file into an existing calendar or a new local calendar.
+        </p>
+        <div className="account-actions">
+          <button
+            ref={importButton}
+            type="button"
+            className="secondary-button"
+            disabled={calendarsQuery.isPending}
+            onClick={() => setImportOpen(true)}
+          >
+            Import events
+          </button>
+        </div>
+        <CalendarImportDialog
+          open={importOpen}
+          userID={userID}
+          calendars={writableCalendars}
+          onClose={() => {
+            setImportOpen(false);
+            importButton.current?.focus();
+          }}
+          retryKey={retryKey}
+        />
       </section>
 
       <WebcalHandlerSetting />

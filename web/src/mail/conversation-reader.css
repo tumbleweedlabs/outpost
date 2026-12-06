@@ -110,6 +110,15 @@
   .mail-conversation-content {
     @apply grid min-w-0 gap-4 p-4 pt-0;
   }
+
+  .mail-conversation-message[data-focused-message="true"] {
+    outline: 2px solid color-mix(in oklab, var(--accent) 55%, transparent);
+    outline-offset: -1px;
+  }
+
+  .mail-message-head-actions {
+    @apply inline-flex items-center gap-1;
+  }
 }
 
 @layer components.mail {

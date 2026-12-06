@@ -20,7 +20,7 @@ type AdminJobUpdatedEvent = components['schemas']['AdminJobUpdatedEvent'];
 type StateFilter = 'failed' | 'queued' | 'running' | 'cancelled' | 'succeeded' | 'all';
 type QueueFilter = 'all' | 'io' | 'maintenance';
 type CountState = 'queued' | 'running' | 'failed';
-type ReindexApp = 'all' | 'mail' | 'calendar' | 'contacts' | 'drive' | 'notes';
+type ReindexApp = 'all' | 'mail' | 'calendar' | 'contacts' | 'drive' | 'notes' | 'tasks';
 
 const REINDEX_APP_OPTIONS: { value: ReindexApp; label: string }[] = [
   { value: 'all', label: 'All apps' },
@@ -29,6 +29,7 @@ const REINDEX_APP_OPTIONS: { value: ReindexApp; label: string }[] = [
   { value: 'contacts', label: 'Contacts' },
   { value: 'drive', label: 'Drive' },
   { value: 'notes', label: 'Notes' },
+  { value: 'tasks', label: 'Tasks' },
 ];
 
 function reindexAppLabel(app: ReindexApp): string {

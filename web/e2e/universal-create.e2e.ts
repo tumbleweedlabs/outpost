@@ -92,9 +92,10 @@ test.describe('Universal Create (Split + New)', () => {
       'New folder',
       "Today's note",
       'Compose',
-      'Upload files',
       'New event',
       'New contact',
+      'New task',
+      'Upload files',
     ]);
     expect(notesMenuItems.some((label) => /note folder/i.test(label))).toBe(false);
     await page.keyboard.press('Escape');
@@ -118,9 +119,10 @@ test.describe('Universal Create (Split + New)', () => {
       'Upload folder',
       'New folder',
       'Compose',
-      'New note',
       'New event',
       'New contact',
+      'New task',
+      'New note',
     ]);
 
     // Cross-Pillar create: pick New event from Drive -> switches to Calendar and opens New event dialog.
@@ -152,7 +154,21 @@ test.describe('Universal Create (Split + New)', () => {
     await expect(page.getByTestId('pillar-sidebar').getByRole('button', { name: 'New address book', exact: true })).toBeVisible();
     await expect(page.locator('.contacts-empty').getByRole('button', { name: 'New contact', exact: true }).first()).toBeVisible();
 
-    // 6. Outside a Pillar (User Settings): single + New menu button with all 5 primaries in rail order, no separator.
+    // Story 8: choosing New task from + New in another Pillar opens (and unhides if needed)
+    // the floating Task List with quick-add focused without navigating away from Contacts.
+    await page.getByTestId('task-float-hide').click();
+    await expect(page.getByTestId('task-float')).toHaveCount(0);
+    await chevron.click();
+    await expect(menu).toBeVisible();
+    await menu.getByRole('menuitem', { name: 'New task', exact: true }).click();
+    await expect(page).toHaveURL(/\/contacts/);
+    await expect(page.getByTestId('task-float')).toBeVisible();
+    await expect(page.getByTestId('task-float')).toHaveAttribute('data-view', 'docked');
+    await expect(page.getByTestId('task-float-quick-add')).toBeFocused();
+    await page.getByTestId('task-float-hide').click();
+    await expect(page.getByTestId('task-float')).toHaveCount(0);
+
+    // 6. Outside a Pillar (User Settings): single + New menu button with all 6 primaries in rail order, no separator.
     await page.goto('/settings');
     await expect(page.getByRole('heading', { level: 1, name: 'User Settings' })).toBeVisible();
     await expect(primary).toHaveCount(0);
@@ -161,7 +177,7 @@ test.describe('Universal Create (Split + New)', () => {
     await expect(menu.getByTestId('header-new-separator')).toHaveCount(0);
     expect(await menu.getByRole('menuitem').evaluateAll((items) =>
       items.map((el) => el.getAttribute('aria-label') ?? el.textContent?.trim() ?? ''),
-    )).toEqual(['Compose', 'Upload files', 'New note', 'New event', 'New contact']);
+    )).toEqual(['Compose', 'New event', 'New contact', 'New task', 'Upload files', 'New note']);
     await page.keyboard.press('Escape');
   });
 
@@ -414,9 +430,10 @@ test.describe('Universal Create (Split + New)', () => {
       'New folder',
       "Today's note",
       'Compose',
-      'Upload files',
       'New event',
       'New contact',
+      'New task',
+      'Upload files',
     ]);
     expect(createLabels.some((label) => /note folder/i.test(label))).toBe(false);
     expect(searchRequests).toEqual([]);
@@ -559,6 +576,19 @@ test.describe('Universal Create (Split + New)', () => {
     await expect(driveFolderInput).toHaveValue('Archive');
     await driveFolderInput.press('Enter');
     await expect(page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Archive', exact: true })).toBeVisible();
+
+    // 8. Cross-Pillar `create:task Call plumber` opens the floating Task List quick-add pre-filled without leaving Drive or auto-creating.
+    await page.keyboard.press('ControlOrMeta+k');
+    await searchInput.fill('create:task Call plumber');
+    await expect(dropdown.getByTestId('header-search-create-tasks.newTask')).toBeVisible();
+    await searchInput.press('Enter');
+
+    await expect(dropdown).toHaveCount(0);
+    await expect(searchInput).toHaveValue('');
+    await expect(page).toHaveURL(/\/drive/);
+    await expect(page.getByTestId('task-float')).toBeVisible();
+    await expect(page.getByTestId('task-float-quick-add')).toHaveValue('Call plumber');
+    await expect(page.getByTestId('task-float-quick-add')).toBeFocused();
 
     // Confirm nothing auto-sent Email, auto-invited/created Calendar events, or auto-uploaded files.
     expect(unsafeWrites).toEqual([]);

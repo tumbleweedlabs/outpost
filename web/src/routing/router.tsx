@@ -29,6 +29,8 @@ import {
 } from '../calendar/webcal';
 import { ContactsPage } from '../contacts/contacts-page';
 import { contactsSearchAdapter } from '../contacts/search-adapter';
+import { TasksPage, validateTasksSearch } from '../tasks/tasks-page';
+import { TaskFloatWindow } from '../tasks/task-float';
 import { pillars } from '../shell/pillars';
 import { AdminAudit } from '../admin/audit';
 import { AdminBackups } from '../admin/backups';
@@ -52,6 +54,7 @@ import { MailAccountDetails } from '../settings/mail-account-details';
 import { Security } from '../settings/security';
 import { NotificationSettings } from '../settings/notifications';
 import { NotesSettings } from '../settings/notes';
+import { TasksSettings } from '../settings/tasks';
 import { SecurityActivity } from '../settings/activity';
 import { ShortcutSettings } from '../settings/shortcuts';
 import { SyncConnectionDetails, SyncDAVSettings } from '../settings/sync-dav';
@@ -249,6 +252,25 @@ const contacts = createRoute({
   },
 });
 
+const tasks = createRoute({
+  getParentRoute: () => workspace,
+  path: '/tasks',
+  validateSearch: validateTasksSearch,
+  component: () => <TasksPage userID={tasks.useRouteContext().user.id} search={tasks.useSearch()} />,
+});
+
+const tasksIndex = createRoute({
+  getParentRoute: () => tasks,
+  path: '/',
+  component: () => null,
+});
+
+const taskDetail = createRoute({
+  getParentRoute: () => tasks,
+  path: '/$taskRef',
+  component: () => null,
+});
+
 const notes = createRoute({
   getParentRoute: () => workspace,
   path: '/notes',
@@ -351,6 +373,12 @@ const calendarSettings = createRoute({
   getParentRoute: () => settings,
   path: '/calendar',
   component: () => <CalendarSettings userID={calendarSettings.useRouteContext().user.id} />,
+});
+
+const tasksSettings = createRoute({
+  getParentRoute: () => settings,
+  path: '/tasks',
+  component: () => <TasksSettings userID={tasksSettings.useRouteContext().user.id} />,
 });
 
 // The old Sync & DAV address, which provider sign-in still returns to.
@@ -559,6 +587,14 @@ const composeWindow = createRoute({
   ),
 });
 
+// The floating Task List popped out into its own browser window.
+const tasksFloatWindow = createRoute({
+  getParentRoute: () => root,
+  path: '/tasks/float',
+  beforeLoad: requireUser,
+  component: () => <TaskFloatWindow userID={tasksFloatWindow.useRouteContext().user.id} />,
+});
+
 const registration = createRoute({
   getParentRoute: () => root,
   path: '/register',
@@ -619,12 +655,12 @@ const uiKitSection = createRoute({
 
 const routeTree = root.addChildren([
   workspace.addChildren([
-    home, mail, mailCompose, drive, calendar, calendarSubscribe, contacts, notes.addChildren([notesIndex, noteDetail]),
-    settings.addChildren([appearance, profileSettings, storageSettings, mailSettings, mailAccountSettings, calendarSettings, notesSettings, notificationSettings, syncDAVRedirect, syncDAV, syncConnection, security, securityActivity, shortcutSettings]),
+    home, mail, mailCompose, drive, calendar, calendarSubscribe, contacts, tasks.addChildren([tasksIndex, taskDetail]), notes.addChildren([notesIndex, noteDetail]),
+    settings.addChildren([appearance, profileSettings, storageSettings, mailSettings, mailAccountSettings, calendarSettings, tasksSettings, notesSettings, notificationSettings, syncDAVRedirect, syncDAV, syncConnection, security, securityActivity, shortcutSettings]),
     uiKit.addChildren([uiKitSection]),
     admin.addChildren([adminIndex, adminUsers, adminUser, ...adminRedirectRoutes, adminSystem, adminJobs, adminLogs, adminAudit, adminBackups, adminGeneral, adminSignIn, adminConnectedAccounts, adminStorage, adminEmail]),
   ]),
-  composeWindow, login, setup, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,
+  composeWindow, tasksFloatWindow, login, setup, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,
 ]);
 
 export const router = createRouter({ routeTree, context: { queryClient }, defaultPendingMs: 150 });

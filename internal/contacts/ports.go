@@ -62,3 +62,34 @@ type JobQueue interface {
 	EnqueueImportTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, kind string, payload []byte) (jobID string, err error)
 	RegisterImportJob(kind string, fn func(ctx context.Context, run ImportJobRun) error) error
 }
+
+// ContactFollowAction controls how Tasks following a User-deleted Contact's
+// birthday are handled.
+type ContactFollowAction string
+
+const (
+	// ContactFollowActionDefault detaches following Tasks while preserving their
+	// last due date and flagging follow_event_deleted = true (used when the
+	// caller did not explicitly prompt the User about following Tasks, or on
+	// external/sync/whole-book deletes).
+	ContactFollowActionDefault ContactFollowAction = ""
+	// ContactFollowActionKeep detaches following Tasks cleanly while preserving
+	// their last due date without setting follow_event_deleted.
+	ContactFollowActionKeep ContactFollowAction = "keep"
+	// ContactFollowActionDelete moves following Tasks (and their Subtasks) to
+	// Trash.
+	ContactFollowActionDelete ContactFollowAction = "delete"
+)
+
+// ContactFollowHook receives transactional notifications whenever a Contact is
+// inserted, replaced, or deleted through Service's canonical write boundary
+// (InsertContactTx, ReplaceContactTx, DeleteContactTx, DeleteContactByIDTx,
+// BulkAction delete, MergeContacts, and DeleteAddressBookTx), covering local
+// HTTP edits, embedded CardDAV writes, vCard imports, and Google/CardDAV
+// provider sync.
+type ContactFollowHook interface {
+	OnContactUpsertTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, row sqlcgen.Contact) error
+	OnContactsMergedTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, survivor sqlcgen.Contact, duplicates []sqlcgen.Contact) error
+	OnContactDeleteTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, row sqlcgen.Contact, action ContactFollowAction) error
+	CountBirthdayFollowingTasksTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, contactID string) (int64, error)
+}

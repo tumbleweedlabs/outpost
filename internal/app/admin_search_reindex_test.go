@@ -25,37 +25,54 @@ import (
 
 const adminSearchReindexAPIPath = "/api/v1/admin/jobs/search-reindex"
 
+func runAdminSearchReindexContentCheck(t *testing.T, f adminContentFixture, pillar string) []byte {
+	t.Helper()
+	streamCtx, cancelStream := context.WithCancel(t.Context())
+	defer cancelStream()
+	streamResp, reader := openSSEWithCookie(t, f.ti, streamCtx, adminEventsPath, f.adminCookie)
+	defer streamResp.Body.Close()
+
+	headers := sameOriginHeaders(f.ti)
+	headers["Idempotency-Key"] = uuid.NewString()
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, adminSearchReindexAPIPath, map[string]any{
+		"pillar": pillar,
+	}, f.adminCookie, headers)
+	assertAccountStatus(t, resp, body, http.StatusAccepted, "")
+	queued := decodeIsolation[httpapi.AdminJob](t, body)
+
+	var out bytes.Buffer
+	out.Write(body)
+	out.WriteByte('\n')
+	for {
+		ev, err := readAdminSSEEvent(reader)
+		if err != nil {
+			t.Fatalf("read admin stream for search reindex (%s) privacy check: %v", pillar, err)
+		}
+		out.WriteString(ev.Raw)
+		if ev.Event != adminstream.EventJobUpdated {
+			continue
+		}
+		var payload httpapi.AdminJobUpdatedEvent
+		if err := json.Unmarshal([]byte(ev.Data), &payload); err != nil {
+			t.Fatalf("decode job.updated for search reindex (%s): %v", pillar, err)
+		}
+		if payload.Job.ID == queued.ID && payload.Job.Status == "succeeded" {
+			break
+		}
+	}
+	out.Write(f.getAdmin(t, adminJobsAPIPath+"?status=succeeded"))
+	out.WriteByte('\n')
+	out.Write(f.getAdmin(t, adminAuditLogAPIPath+"?action=admin.search_reindex_queued"))
+	out.WriteByte('\n')
+	return out.Bytes()
+}
+
 func init() {
 	registerAdminContentCheck("admin_search_reindex", func(t *testing.T, f adminContentFixture) []byte {
-		streamCtx, cancelStream := context.WithCancel(t.Context())
-		defer cancelStream()
-		streamResp, reader := openSSEWithCookie(t, f.ti, streamCtx, adminEventsPath, f.adminCookie)
-		defer streamResp.Body.Close()
-
-		headers := sameOriginHeaders(f.ti)
-		headers["Idempotency-Key"] = uuid.NewString()
-		resp, body := doJSONReq(t, f.ti, http.MethodPost, adminSearchReindexAPIPath, map[string]any{
-			"pillar": "all",
-		}, f.adminCookie, headers)
-		assertAccountStatus(t, resp, body, http.StatusAccepted, "")
-		queued := decodeIsolation[httpapi.AdminJob](t, body)
-
-		var out bytes.Buffer
-		out.Write(body)
-		out.WriteByte('\n')
-		for {
-			ev, err := readAdminSSEEvent(reader)
-			if err != nil {
-				t.Fatalf("read admin stream for search reindex privacy check: %v", err)
-			}
-			out.WriteString(ev.Raw)
-			if ev.Event == adminstream.EventJobUpdated && strings.Contains(ev.Data, queued.ID) && strings.Contains(ev.Data, `"succeeded"`) {
-				break
-			}
-		}
-		out.Write(f.getAdmin(t, adminAuditLogAPIPath+"?action=admin.search_reindex_queued"))
-		out.WriteByte('\n')
-		return out.Bytes()
+		return runAdminSearchReindexContentCheck(t, f, "all")
+	})
+	registerAdminContentCheck("admin_search_reindex_tasks", func(t *testing.T, f adminContentFixture) []byte {
+		return runAdminSearchReindexContentCheck(t, f, "tasks")
 	})
 }
 
@@ -64,7 +81,7 @@ func TestAdminSearchReindexJobRebuildsAllPillarsIdempotencyAndAudit(t *testing.T
 	ctx := t.Context()
 	f := newIsolationFixture(t)
 
-	// 1. Seed all five searchable pillars in Alice's Workspace.
+	// 1. Seed all six searchable pillars in Alice's Workspace.
 	driveFile := successfulUpload(t, f, "", "online-reindex-report.txt", []byte("OnlineDriveBodyToken6101 quarterly review"), nil)
 	waitForDriveBodyHit(t, f, "OnlineDriveBodyToken6101", driveFile.ID)
 
@@ -84,6 +101,23 @@ func TestAdminSearchReindexJobRebuildsAllPillarsIdempotencyAndAudit(t *testing.T
 	contactID, _ := groupContact(t, f, book, "OnlineContactToken6404")
 
 	seedAdminReindexMail(t, f, f.alice.WorkspaceID, "OnlineMailSubjectToken6505", "OnlineMailBodyToken6505", "OnlineMailDraftToken6606", "onlinecorr6707@example.test")
+
+	resp, taskBody := doJSONReq(t, f.ti, http.MethodPost, "/api/v1/tasks", map[string]any{
+		"title":       "OnlineTaskTitleToken6808",
+		"description": "Review **OnlineTaskDescToken6808** with [[HiddenTarget|OnlineTaskWikiLabel6808]]",
+		"tags":        []string{"ops/onlinereindex"},
+		"waiting_on": []map[string]string{
+			{"kind": "text", "label": "OnlineTaskWaitingText6808"},
+			{"kind": "contact", "target_id": contactID},
+		},
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, taskBody, http.StatusCreated, "")
+	var createdTask struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(taskBody, &createdTask); err != nil || createdTask.ID == "" {
+		t.Fatalf("decode created task: err=%v body=%s", err, taskBody)
+	}
 
 	// Open Admin SSE stream so we observe live job.updated progress.
 	adminCtx, adminCancel := context.WithCancel(ctx)
@@ -113,6 +147,7 @@ func TestAdminSearchReindexJobRebuildsAllPillarsIdempotencyAndAudit(t *testing.T
 			`DELETE FROM contacts_fts`,
 			`DELETE FROM mail_fts`,
 			`DELETE FROM mail_correspondents_fts`,
+			`DELETE FROM tasks_fts`,
 		}
 		for _, stmt := range stmts {
 			if _, err := f.ti.DB.Writer().ExecContext(ctx, stmt); err != nil {
@@ -132,10 +167,26 @@ func TestAdminSearchReindexJobRebuildsAllPillarsIdempotencyAndAudit(t *testing.T
 		}
 		return parsed.Mail
 	}
+	searchTasks := func(q string) []struct {
+		ID string `json:"id"`
+	} {
+		t.Helper()
+		r, b := doJSONReq(t, f.ti, http.MethodGet, unifiedSearchPath+"?"+url.Values{"q": {q}}.Encode(), nil, f.aliceCookie, nil)
+		assertAccountStatus(t, r, b, http.StatusOK, "")
+		var parsed struct {
+			Tasks []struct {
+				ID string `json:"id"`
+			} `json:"tasks"`
+		}
+		if err := json.Unmarshal(b, &parsed); err != nil {
+			t.Fatalf("decode tasks search: %v", err)
+		}
+		return parsed.Tasks
+	}
 
 	wipeAll()
 
-	// Confirm search returns zero hits across all five pillars after deletion.
+	// Confirm search returns zero hits across all six pillars after deletion.
 	if got := searchWorkspace(t, f, f.aliceCookie, nil, url.Values{"q": {"OnlineDriveBodyToken6101"}}); len(got.Drive) != 0 {
 		t.Fatalf("expected 0 drive hits after wipe, got %+v", got.Drive)
 	}
@@ -150,6 +201,9 @@ func TestAdminSearchReindexJobRebuildsAllPillarsIdempotencyAndAudit(t *testing.T
 	}
 	if got := searchMail("OnlineMailBodyToken6505"); len(got) != 0 {
 		t.Fatalf("expected 0 mail hits after wipe, got %+v", got)
+	}
+	if got := searchTasks("OnlineTaskTitleToken6808"); len(got) != 0 {
+		t.Fatalf("expected 0 task hits after wipe, got %+v", got)
 	}
 
 	// 4. Rebuild a single pillar (calendar) with Idempotency-Key and verify idempotent replay.
@@ -168,12 +222,15 @@ func TestAdminSearchReindexJobRebuildsAllPillarsIdempotencyAndAudit(t *testing.T
 
 	waitForAdminJobEvent(t, adminReader, calJob.ID, "succeeded")
 
-	// Calendar is found again, while other pillars remain empty.
+	// Calendar is found again, while other pillars (including tasks) remain empty.
 	if got := searchWorkspace(t, f, f.aliceCookie, nil, url.Values{"q": {"OnlineCalSummaryToken6303"}}); len(got.Calendar) != 1 || got.Calendar[0].ID != event.ID {
 		t.Fatalf("expected calendar hit %s after calendar reindex, got %+v", event.ID, got.Calendar)
 	}
 	if got := searchWorkspace(t, f, f.aliceCookie, nil, url.Values{"q": {"OnlineDriveBodyToken6101"}}); len(got.Drive) != 0 {
 		t.Fatalf("expected drive to remain empty after calendar-only reindex, got %+v", got.Drive)
+	}
+	if got := searchTasks("OnlineTaskTitleToken6808"); len(got) != 0 {
+		t.Fatalf("expected tasks to remain empty after calendar-only reindex, got %+v", got)
 	}
 
 	// Replaying the same Idempotency-Key + body returns the exact cached 202 response without queuing a new job or audit entry.
@@ -187,7 +244,35 @@ func TestAdminSearchReindexJobRebuildsAllPillarsIdempotencyAndAudit(t *testing.T
 	resp, errBody := doJSONReq(t, f.ti, http.MethodPost, adminSearchReindexAPIPath, map[string]any{"pillar": "drive"}, f.adminCookie, calHeaders)
 	assertAccountStatus(t, resp, errBody, http.StatusUnprocessableEntity, "idempotency_key_reused")
 
-	// 5. Rebuild all pillars via the Admin endpoint and wait for succeeded on the Admin stream.
+	// 4b. Rebuild only the tasks pillar and verify drifted tasks_fts (title, plain-text desc, tags, waiting_on) is restored.
+	tasksHeaders := sameOriginHeaders(f.ti)
+	tasksHeaders["Idempotency-Key"] = uuid.NewString()
+	resp, tasksJobBody := doJSONReq(t, f.ti, http.MethodPost, adminSearchReindexAPIPath, map[string]any{"pillar": "tasks"}, f.adminCookie, tasksHeaders)
+	assertAccountStatus(t, resp, tasksJobBody, http.StatusAccepted, "")
+	tasksJob := decodeIsolation[httpapi.AdminJob](t, tasksJobBody)
+	waitForAdminJobEvent(t, adminReader, tasksJob.ID, "succeeded")
+
+	for _, q := range []string{
+		"OnlineTaskTitleToken6808",
+		"OnlineTaskDescToken6808",
+		"OnlineTaskWikiLabel6808",
+		"OnlineTaskWaitingText6808",
+		"tasks:OnlineContactToken6404",
+		"tasks:tag:ops/onlinereindex",
+	} {
+		if got := searchTasks(q); len(got) != 1 || got[0].ID != createdTask.ID {
+			t.Fatalf("tasks search %q after tasks-only reindex = %+v, want %s", q, got, createdTask.ID)
+		}
+	}
+	if got := searchTasks("HiddenTarget"); len(got) != 0 {
+		t.Fatalf("expected hidden wiki-link target not to be indexed in tasks_fts, got %+v", got)
+	}
+	if got := searchWorkspace(t, f, f.aliceCookie, nil, url.Values{"q": {"OnlineDriveBodyToken6101"}}); len(got.Drive) != 0 {
+		t.Fatalf("expected drive to remain empty after tasks-only reindex, got %+v", got.Drive)
+	}
+
+	// 5. Wipe again and rebuild all six pillars via the Admin endpoint and wait for succeeded on the Admin stream.
+	wipeAll()
 	allHeaders := sameOriginHeaders(f.ti)
 	allHeaders["Idempotency-Key"] = uuid.NewString()
 	resp, allJobBody := doJSONReq(t, f.ti, http.MethodPost, adminSearchReindexAPIPath, map[string]any{"pillar": "all"}, f.adminCookie, allHeaders)
@@ -196,7 +281,7 @@ func TestAdminSearchReindexJobRebuildsAllPillarsIdempotencyAndAudit(t *testing.T
 
 	waitForAdminJobEvent(t, adminReader, allJob.ID, "succeeded")
 
-	// Verify all five pillars are searchable again through the HTTP API.
+	// Verify all six pillars are searchable again through the HTTP API.
 	if got := searchWorkspace(t, f, f.aliceCookie, nil, url.Values{"q": {"OnlineDriveBodyToken6101"}}); len(got.Drive) != 1 || got.Drive[0].ID != driveFile.ID {
 		t.Fatalf("drive search after full reindex = %+v, want %s", got.Drive, driveFile.ID)
 	}
@@ -218,18 +303,21 @@ func TestAdminSearchReindexJobRebuildsAllPillarsIdempotencyAndAudit(t *testing.T
 	if got := searchMail("OnlineMailDraftToken6606"); len(got) == 0 {
 		t.Fatal("expected mail draft search hit after full reindex")
 	}
+	if got := searchTasks("OnlineTaskTitleToken6808"); len(got) != 1 || got[0].ID != createdTask.ID {
+		t.Fatalf("tasks search after full reindex = %+v, want %s", got, createdTask.ID)
+	}
 	suggResp, suggBody := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/mail/recipient-suggestions?q=onlinecorr6707", nil, f.aliceCookie, nil)
 	assertAccountStatus(t, suggResp, suggBody, http.StatusOK, "")
 	if !strings.Contains(string(suggBody), "onlinecorr6707@example.test") {
 		t.Fatalf("expected correspondent suggestion after reindex, got %s", suggBody)
 	}
 
-	// 6. Verify audit log entries (exactly 2 despite idempotent replay: calendar + all).
+	// 6. Verify audit log entries (exactly 3 despite idempotent replay: calendar + tasks + all).
 	resp, body = doJSONReq(t, f.ti, http.MethodGet, adminAuditLogAPIPath+"?action=admin.search_reindex_queued", nil, f.adminCookie, nil)
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
 	auditPage := decodeIsolation[httpapi.AdminAuditLogPage](t, body)
-	if len(auditPage.Items) != 2 {
-		t.Fatalf("admin.search_reindex_queued count = %d, want 2 (%+v)", len(auditPage.Items), auditPage.Items)
+	if len(auditPage.Items) != 3 {
+		t.Fatalf("admin.search_reindex_queued count = %d, want 3 (%+v)", len(auditPage.Items), auditPage.Items)
 	}
 	seenTargets := map[string]string{}
 	for _, entry := range auditPage.Items {
@@ -242,8 +330,8 @@ func TestAdminSearchReindexJobRebuildsAllPillarsIdempotencyAndAudit(t *testing.T
 		}
 		seenTargets[*entry.TargetID] = meta["pillar"]
 	}
-	if seenTargets[calJob.ID] != "calendar" || seenTargets[allJob.ID] != "all" {
-		t.Fatalf("audit targets/pillars = %+v, want %s=calendar and %s=all", seenTargets, calJob.ID, allJob.ID)
+	if seenTargets[calJob.ID] != "calendar" || seenTargets[tasksJob.ID] != "tasks" || seenTargets[allJob.ID] != "all" {
+		t.Fatalf("audit targets/pillars = %+v, want %s=calendar, %s=tasks, and %s=all", seenTargets, calJob.ID, tasksJob.ID, allJob.ID)
 	}
 }
 

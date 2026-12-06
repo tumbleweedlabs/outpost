@@ -7,7 +7,7 @@
  */
 import { Tooltip } from '@base-ui/react/tooltip';
 import { Link } from '@tanstack/react-router';
-import { Bell, CalendarClock, ChevronRight, HardDrive, RefreshCwOff, ShieldAlert, X } from 'lucide-react';
+import { Bell, CalendarClock, ChevronRight, HardDrive, RefreshCwOff, ShieldAlert, SquareCheckBig, X } from 'lucide-react';
 import { useState, type ComponentPropsWithRef } from 'react';
 import { Popover } from '../components/ui/popover';
 import { shellNavigationProps } from './chrome';
@@ -24,6 +24,8 @@ function GroupIcon({ group }: { group: NotificationGroupId }) {
   switch (group) {
     case 'calendar':
       return <CalendarClock size={15} strokeWidth={1.6} aria-hidden="true" />;
+    case 'tasks':
+      return <SquareCheckBig size={15} strokeWidth={1.6} aria-hidden="true" />;
     case 'sync':
       return <RefreshCwOff size={15} strokeWidth={1.6} aria-hidden="true" />;
     case 'storage':
@@ -116,6 +118,18 @@ function NotificationRow({
     case '/calendar':
       link = (
         <Link to="/calendar" search={item.destination.search} className="notifications-item-link" onClick={handleLinkClick}>
+          {content}
+        </Link>
+      );
+      break;
+    case '/tasks/$taskRef':
+      link = (
+        <Link
+          to="/tasks/$taskRef"
+          params={item.destination.params}
+          className="notifications-item-link"
+          onClick={handleLinkClick}
+        >
           {content}
         </Link>
       );
@@ -235,7 +249,7 @@ export function HeaderNotifications({ user }: HeaderSlotProps) {
                         key={item.id}
                         item={item}
                         onNavigate={(clicked) => {
-                          if (clicked.calendarReminderKey) dismiss(clicked);
+                          if (clicked.calendarReminderKey || clicked.taskReminderKey) dismiss(clicked);
                           close();
                         }}
                         onDismiss={dismiss}

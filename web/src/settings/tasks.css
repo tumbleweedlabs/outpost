@@ -1,0 +1,9 @@
+@reference "../styles.css";
+
+@layer components.settings {
+  .tasks-settings-fields { @apply flex flex-wrap gap-3; }
+  .tasks-settings-fields > .account-field { flex: 1 1 13rem; min-inline-size: 0; }
+  .tasks-settings-fields > .tasks-settings-time { flex: 0 1 14rem; }
+  .tasks-settings-fields .setting-name { @apply text-sm; }
+  .tasks-settings-links a { text-decoration: underline; text-underline-offset: 2px; }
+}

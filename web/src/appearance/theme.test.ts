@@ -44,6 +44,58 @@ describe('theme palette catalog', () => {
       expect(block?.[2], `${id} tokens must use light-dark()`).toContain('light-dark(');
     }
   });
+
+  it('defines --waiting-surface across all 14 themes in Light and Dark with >= 4.5:1 text contrast', () => {
+    const parseHex = (hex: string): [number, number, number] => {
+      const m = /^#([0-9a-f]{6})$/i.exec(hex.trim());
+      if (!m) throw new Error(`expected 6-digit hex color, got ${hex}`);
+      const n = parseInt(m[1]!, 16);
+      return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    };
+    const luminance = ([r, g, b]: [number, number, number]) => {
+      const lin = (c: number) => {
+        const s = c / 255;
+        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+    };
+    const contrast = (a: string, b: string) => {
+      const la = luminance(parseHex(a));
+      const lb = luminance(parseHex(b));
+      return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+    };
+    const lightDarkPair = (body: string, name: string): [string, string] => {
+      const re = new RegExp(`--${name}:\\s*light-dark\\((#[0-9a-f]{6}),\\s*(#[0-9a-f]{6})\\)`, 'i');
+      const m = re.exec(body);
+      if (!m) throw new Error(`missing light-dark hex token --${name}`);
+      return [m[1]!, m[2]!];
+    };
+
+    const blocks = [...palettesCSS.matchAll(/([^{}]+)\{([^{}]*--bg-canvas[^{}]*)\}/g)];
+    expect(blocks.length).toBe(14);
+
+    for (const id of themeIDs) {
+      const block = id === 'graphite'
+        ? blocks[0]
+        : blocks.find((b) => b[1]?.trim() === `:root[data-theme="${id}"], [data-palette-preview="${id}"]`);
+      expect(block, `missing CSS block for ${id}`).toBeDefined();
+      const body = block![2]!;
+      const [waitLight, waitDark] = lightDarkPair(body, 'waiting-surface');
+      const [elevLight, elevDark] = lightDarkPair(body, 'bg-elevated');
+      const [priLight, priDark] = lightDarkPair(body, 'text-primary');
+      const [secLight, secDark] = lightDarkPair(body, 'text-secondary');
+
+      // Sunken surface must be distinct from the elevated card surface in both modes.
+      expect(waitLight.toLowerCase(), `${id} light waiting-surface matches bg-elevated`).not.toBe(elevLight.toLowerCase());
+      expect(waitDark.toLowerCase(), `${id} dark waiting-surface matches bg-elevated`).not.toBe(elevDark.toLowerCase());
+
+      // Full WCAG AA text contrast (>= 4.5:1) for both primary and secondary text in Light & Dark.
+      expect(contrast(priLight, waitLight), `${id} light primary contrast`).toBeGreaterThanOrEqual(7);
+      expect(contrast(priDark, waitDark), `${id} dark primary contrast`).toBeGreaterThanOrEqual(7);
+      expect(contrast(secLight, waitLight), `${id} light secondary contrast`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(secDark, waitDark), `${id} dark secondary contrast`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
 });
 
 describe('appearance before mounting React', () => {

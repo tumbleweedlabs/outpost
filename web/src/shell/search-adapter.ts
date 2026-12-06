@@ -26,7 +26,9 @@ export type SearchRoutePath =
   | '/notes'
   | '/notes/$noteId'
   | '/calendar'
-  | '/contacts';
+  | '/contacts'
+  | '/tasks'
+  | '/tasks/$taskRef';
 
 export interface SearchNavigationDescriptor<TSearch extends object = Record<string, unknown>> {
   to: SearchRoutePath;
@@ -63,6 +65,8 @@ export interface PillarSearchRequestParams {
   query: string;
   limit: number;
   timezone: string;
+  /** True when the search is explicitly or automatically scoped to this Pillar. */
+  scoped?: boolean;
 }
 
 export interface PillarSupplementalQuery<TData = unknown> {
@@ -95,6 +99,8 @@ export interface PillarSearchAdapter<
 > {
   readonly pillar: SearchPillar;
   readonly label: string;
+  /** When false, dropdown omits "See all in <Pillar>" because this Pillar opens hits directly from the header dropdown. */
+  readonly supportsFullResults?: boolean;
   isEnabled: (capabilities: SearchCapabilities | undefined) => boolean;
   /** Single-source URL search validator shared with TanStack Router. */
   validateSearch: (search: Record<string, unknown>) => TSearchParams;
