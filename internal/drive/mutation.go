@@ -157,8 +157,12 @@ func (s *Service) commitMutation(ctx context.Context, m *storageMutation) ([]Ite
 			}
 		}
 		if refreshNotes {
-			if refreshErr := s.refreshLocalNoteMetadata(ctx, m.root, m.workspaceID); refreshErr != nil {
-				s.logger.WarnContext(ctx, "could not refresh Notes after Drive move", "error", refreshErr)
+			if m.root != nil {
+				if refreshErr := s.refreshLocalNoteMetadata(ctx, m.root, m.workspaceID); refreshErr != nil {
+					s.logger.WarnContext(ctx, "could not refresh Notes after Drive move", "error", refreshErr)
+				}
+			} else if m.s3 != nil && s.noteMetadataEnabled {
+				s.queueS3Scan(m.workspaceID)
 			}
 		}
 	}

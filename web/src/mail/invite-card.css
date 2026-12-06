@@ -51,6 +51,19 @@
     overflow-wrap: anywhere;
   }
 
+  .mail-invite-join {
+    @apply flex flex-wrap items-center gap-2;
+  }
+
+  .mail-invite-description {
+    @apply m-0 text-sm;
+    color: var(--text-primary);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-block-size: 10rem;
+    overflow-y: auto;
+  }
+
   .mail-invite-reply {
     @apply m-0 text-sm;
     color: var(--text-primary);

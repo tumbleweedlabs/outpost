@@ -372,7 +372,8 @@ test('opens, edits and duplicates Calendar event details with the keyboard', asy
   await expect(create).toBeFocused();
   await event.press('Enter');
   await expect(details.getByRole('heading', { name: 'Planning' })).toBeFocused();
-  await expect(details.getByRole('link', { name: 'Join meeting' })).toHaveAttribute('href', 'https://meet.example.test/team');
+  await expect(details.getByRole('link', { name: 'https://meet.example.test/team' })).toHaveAttribute('href', 'https://meet.example.test/team');
+  await expect(details.getByRole('link', { name: 'Join meeting' })).toHaveCount(0);
   await expect(details.getByText('Read the brief')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(event).toBeFocused();
@@ -448,7 +449,8 @@ test('reads, edits and moves one event in a popover beside it', async ({ page, c
   await expect(popover.getByText('10:00 – 11:30 AM', { exact: true })).toBeVisible();
   await expect(popover.getByText('Personal', { exact: true })).toBeVisible();
   await expect(popover.getByText('Room 4')).toBeVisible();
-  await expect(popover.getByRole('link', { name: 'Join meeting' })).toHaveAttribute('href', 'https://meet.example.test/review');
+  await expect(popover.getByRole('link', { name: 'https://meet.example.test/review' })).toHaveAttribute('href', 'https://meet.example.test/review');
+  await expect(popover.getByRole('link', { name: 'Join meeting' })).toHaveCount(0);
   await expect(popover.getByText('Bring the sketches')).toBeVisible();
   await expect(page.locator('dialog[open]')).toHaveCount(0);
 
@@ -1778,4 +1780,95 @@ test('keeps day headers aligned with time-grid columns across Day, Work Week, an
   const hoveredColor = await scroller.evaluate((element) => getComputedStyle(element).scrollbarColor);
   expect(hoveredColor).toMatch(/ rgba\(0, 0, 0, 0\)$/);
   expect(hoveredColor).not.toBe('rgba(0, 0, 0, 0) rgba(0, 0, 0, 0)');
+});
+
+test('renders clickable links and a Join meeting button in the popover and event detail', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Work' });
+
+  const seed = async (uid: string, summary: string, start: string, end: string, extra: string[]) => {
+    const icalendar = [
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'BEGIN:VEVENT',
+      `UID:${uid}`, 'DTSTAMP:20260101T000000Z',
+      `DTSTART:${start}`, `DTEND:${end}`,
+      `SUMMARY:${summary}`,
+      ...extra,
+      'END:VEVENT', 'END:VCALENDAR', '',
+    ].join('\r\n');
+    await post(context, origin, '/calendar/events', { calendar_id: calendar.id, icalendar });
+  };
+
+  await seed('conf-event@example.test', 'Architecture sync', '20270316T100000', '20270316T110000', [
+    'LOCATION:Room 4 (https://maps.example.test/r4)',
+    'URL:https://docs.example.test/agenda',
+    'DESCRIPTION:Read https://wiki.example.test/brief and ignore javascript:alert(1) or tel:+15550100.',
+    'CONFERENCE;VALUE=URI;FEATURE=VIDEO:https://video.selfhosted.test/arch',
+  ]);
+  await seed('zoom-desc@example.test', 'Customer call', '20270316T120000', '20270316T130000', [
+    'DESCRIPTION:Join at https://us02web.zoom.us/j/123456789?pwd=abc and backup https://meet.jit.si/FallbackRoom.',
+  ]);
+  await seed('plain-url@example.test', 'Docs review', '20270316T140000', '20270316T150000', [
+    'URL:https://example.test/release-notes',
+    'DESCRIPTION:No video call needed.',
+  ]);
+
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.clock.setFixedTime(new Date('2027-03-16T09:00:00'));
+  await page.goto('/calendar?view=day&date=2027-03-16');
+
+  const timed = page.getByRole('region', { name: 'Timed events' });
+  const popover = page.getByTestId('calendar-event-popover');
+
+  // 1. CONFERENCE property becomes Join meeting; Location, URL, and Description http(s) links are clickable; non-http stays plain text.
+  await timed.getByRole('button', { name: 'Architecture sync' }).click();
+  const joinConf = popover.getByRole('link', { name: 'Join meeting', exact: true });
+  await expect(joinConf).toHaveAttribute('href', 'https://video.selfhosted.test/arch');
+  await expect(joinConf).toHaveAttribute('target', '_blank');
+  await expect(joinConf).toHaveAttribute('rel', 'noopener noreferrer');
+  await expect(joinConf).toHaveAccessibleDescription('video.selfhosted.test');
+  await expect(popover.getByText('video.selfhosted.test', { exact: true })).toBeVisible();
+
+  for (const href of [
+    'https://maps.example.test/r4',
+    'https://docs.example.test/agenda',
+    'https://wiki.example.test/brief',
+  ]) {
+    const link = popover.getByRole('link', { name: href, exact: true });
+    await expect(link).toHaveAttribute('href', href);
+    await expect(link).toHaveAttribute('target', '_blank');
+    await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  }
+  await expect(popover).toContainText('javascript:alert(1)');
+  await expect(popover).toContainText('tel:+15550100');
+  await expect(popover.locator('a[href^="javascript:"], a[href^="tel:"]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(popover).toBeHidden();
+
+  // 2. Recognized meeting link in Description gets one prominent Join meeting button and stays clickable in text.
+  await timed.getByRole('button', { name: 'Customer call' }).click();
+  const joinZoom = popover.getByRole('link', { name: 'Join meeting', exact: true });
+  await expect(joinZoom).toHaveCount(1);
+  await expect(joinZoom).toHaveAttribute('href', 'https://us02web.zoom.us/j/123456789?pwd=abc');
+  await expect(popover.getByRole('link', { name: 'https://us02web.zoom.us/j/123456789?pwd=abc', exact: true })).toBeVisible();
+  await expect(popover.getByRole('link', { name: 'https://meet.jit.si/FallbackRoom', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // 3. Plain event URL that isn't a meeting link becomes an ordinary link with no Join meeting button.
+  await timed.getByRole('button', { name: 'Docs review' }).click();
+  await expect(popover.getByRole('link', { name: 'Join meeting', exact: true })).toHaveCount(0);
+  const plain = popover.getByRole('link', { name: 'https://example.test/release-notes', exact: true });
+  await expect(plain).toHaveAttribute('href', 'https://example.test/release-notes');
+  await expect(plain).toHaveAttribute('target', '_blank');
+  await expect(plain).toHaveAttribute('rel', 'noopener noreferrer');
+  await page.keyboard.press('Escape');
+
+  // 4. Mobile event detail sheet shows the same Join meeting button and clickable links.
+  await page.setViewportSize({ width: 390, height: 800 });
+  await timed.getByRole('button', { name: 'Architecture sync' }).click();
+  const sheet = page.getByTestId('calendar-event-popover');
+  await expect(sheet.getByRole('link', { name: 'Join meeting', exact: true })).toHaveAttribute('href', 'https://video.selfhosted.test/arch');
+  await expect(sheet.getByRole('link', { name: 'https://maps.example.test/r4', exact: true })).toHaveAttribute('target', '_blank');
+  await expect(sheet.getByRole('link', { name: 'https://docs.example.test/agenda', exact: true })).toHaveAttribute('rel', 'noopener noreferrer');
+  await expect(sheet.getByRole('link', { name: 'https://wiki.example.test/brief', exact: true })).toBeVisible();
+  await expect(sheet.locator('a[href^="javascript:"], a[href^="tel:"]')).toHaveCount(0);
 });

@@ -1,0 +1,39 @@
+@reference "../../styles.css";
+
+@layer components.ui {
+  /* Full-width selection highlight across list rows, cards, and table rows. */
+  [data-selection-item][data-selected="true"] {
+    background: var(--selection-bg);
+  }
+
+  tr[data-selection-item][data-selected="true"] > :is(th, td) {
+    background: var(--selection-bg);
+  }
+
+  /* Keep long-press calm on touch screens without blocking native vertical scroll or swipes. */
+  @media (pointer: coarse) {
+    [data-selection-item] {
+      -webkit-touch-callout: none;
+      user-select: none;
+    }
+  }
+
+  .selection-count-group {
+    @apply inline-flex flex-none items-center gap-1;
+  }
+
+  .selection-bar-sep {
+    color: var(--text-muted);
+    user-select: none;
+  }
+
+  .selection-done-button {
+    @apply inline-flex flex-none items-center justify-center rounded-md px-2 text-sm font-semibold;
+    min-block-size: var(--control-size);
+    color: var(--accent-text);
+  }
+
+  .selection-done-button:hover {
+    background: var(--bg-hover);
+  }
+}

@@ -167,3 +167,90 @@ test('explains why an invitation cannot be answered when the account cannot send
   await expect(card).toContainText(`Set up sending for ${me} in Mail settings to answer invitations.`);
   expect(await fakeMail.smtpMessages()).toEqual([]);
 });
+
+test('shows clickable links and a Join meeting button on the invite card', async ({ page, context, origin, fakeMail }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setTimezone(context, origin, 'UTC');
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal', smtp_host: fakeMail.smtpHost, smtp_port: fakeMail.smtpPort, smtp_security: 'local_bridge',
+  });
+
+  const withConference = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
+    'BEGIN:VEVENT',
+    'UID:invite-links-1@example.com',
+    'SEQUENCE:0',
+    'DTSTAMP:20291201T120000Z',
+    'DTSTART:20300116T150000Z',
+    'DTEND:20300116T160000Z',
+    'SUMMARY:Quarterly sync',
+    'LOCATION:Room 2 https://maps.example.test/r2',
+    'URL:https://docs.example.test/q1',
+    'DESCRIPTION:Agenda: https://wiki.example.test/q1 and ignore javascript:alert(1) or mailto:skip@example.test.',
+    'X-GOOGLE-CONFERENCE:https://meet.google.com/abc-defg-hij',
+    'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
+    `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${me}`,
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+
+  const withPlainURL = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
+    'BEGIN:VEVENT',
+    'UID:invite-links-2@example.com',
+    'SEQUENCE:0',
+    'DTSTAMP:20291202T120000Z',
+    'DTSTART:20300117T150000Z',
+    'DTEND:20300117T160000Z',
+    'SUMMARY:Design walkthrough',
+    'LOCATION:Studio B',
+    'URL:https://example.test/walkthrough',
+    'DESCRIPTION:Dial in: https://us02web.zoom.us/j/998877665',
+    'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
+    `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${me}`,
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+
+  await deliver(
+    context, origin, fakeMail, account.id,
+    'Invitation: Quarterly sync',
+    message('Invitation: Quarterly sync', 'invite-links-1', 'REQUEST', withConference),
+  );
+  await deliver(
+    context, origin, fakeMail, account.id,
+    'Invitation: Design walkthrough',
+    message('Invitation: Design walkthrough', 'invite-links-2', 'REQUEST', withPlainURL),
+  );
+
+  await page.goto('/mail');
+
+  const card1 = await open(page, 'Invitation: Quarterly sync');
+  await expect(card1.getByRole('heading', { name: 'Quarterly sync' })).toBeVisible();
+  const join1 = card1.getByRole('link', { name: 'Join meeting', exact: true });
+  await expect(join1).toHaveAttribute('href', 'https://meet.google.com/abc-defg-hij');
+  await expect(join1).toHaveAttribute('target', '_blank');
+  await expect(join1).toHaveAttribute('rel', 'noopener noreferrer');
+  await expect(join1).toHaveAccessibleDescription('meet.google.com');
+  await expect(card1.getByText('meet.google.com', { exact: true })).toBeVisible();
+
+  for (const href of [
+    'https://maps.example.test/r2',
+    'https://docs.example.test/q1',
+    'https://wiki.example.test/q1',
+  ]) {
+    const link = card1.getByRole('link', { name: href, exact: true });
+    await expect(link).toHaveAttribute('href', href);
+    await expect(link).toHaveAttribute('target', '_blank');
+    await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  }
+  await expect(card1).toContainText('javascript:alert(1)');
+  await expect(card1).toContainText('mailto:skip@example.test');
+  await expect(card1.locator('a[href^="javascript:"], a[href^="mailto:"]')).toHaveCount(0);
+
+  const card2 = await open(page, 'Invitation: Design walkthrough');
+  await expect(card2.getByRole('heading', { name: 'Design walkthrough' })).toBeVisible();
+  await expect(card2.getByRole('link', { name: 'Join meeting', exact: true })).toHaveAttribute('href', 'https://us02web.zoom.us/j/998877665');
+  const plainLink = card2.getByRole('link', { name: 'https://example.test/walkthrough', exact: true });
+  await expect(plainLink).toHaveAttribute('href', 'https://example.test/walkthrough');
+  await expect(plainLink).toHaveAttribute('target', '_blank');
+  await expect(plainLink).toHaveAttribute('rel', 'noopener noreferrer');
+});
