@@ -6,6 +6,7 @@ import {
   lazy,
   Suspense,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -16,6 +17,9 @@ import {
 } from 'react';
 import { APIError } from '../api/result';
 import { showToast } from '../components/ui/toast';
+import { ShellShortcuts } from '../shell/shortcut-actions';
+import { keyboardLayout } from '../shortcuts/keyboard-layout';
+import { createShortcutMatcher, keyboardStrokes } from '../shortcuts/registry';
 import {
   getTaskRequest,
   patchTaskRequest,
@@ -25,12 +29,14 @@ import {
   useTask,
   useTasksTimezone,
   type Task,
+  type TaskActionExtensions,
   type TaskColumn,
   type TaskDialogSlots,
   type TaskPatch,
   type TasksView,
 } from './api';
 import { DueChip, TaskCheck } from './card';
+import { TaskActionMenuContent } from './context-menu';
 
 const MarkdownEditor = lazy(() =>
   import('../notes/markdown-editor').then((module) => ({ default: module.MarkdownEditor })),
@@ -130,6 +136,7 @@ export interface TaskDialogHostProps {
   onClose: (closedTask: Task | null) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
   slots?: TaskDialogSlots;
+  actionExtensions?: TaskActionExtensions;
 }
 
 export function TaskDialogHost({
@@ -146,6 +153,7 @@ export function TaskDialogHost({
   onClose,
   onToggleDone,
   slots,
+  actionExtensions,
 }: TaskDialogHostProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const [dialogEl, setDialogEl] = useState<HTMLDialogElement | null>(null);
@@ -285,6 +293,7 @@ export function TaskDialogHost({
           onClose={handleClose}
           onToggleDone={onToggleDone}
           slots={slots}
+          actionExtensions={actionExtensions}
         />
       )}
       {isOpen && !task && draftColumnID && (
@@ -344,6 +353,7 @@ interface TaskDialogBodyProps {
   onClose: () => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
   slots?: TaskDialogSlots;
+  actionExtensions?: TaskActionExtensions;
 }
 
 function TaskDialogBody({
@@ -363,6 +373,7 @@ function TaskDialogBody({
   onClose,
   onToggleDone,
   slots,
+  actionExtensions,
 }: TaskDialogBodyProps) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -606,34 +617,63 @@ function TaskDialogBody({
     };
   }, [flushRef, settleTitleAndFlush]);
 
-  // Keyboard stepping (j/k, ArrowUp/ArrowDown) and x check-off while not typing.
+  const allShortcuts = useContext(ShellShortcuts);
+  const dialogShortcutMatcher = useMemo(() => {
+    const taskDefs = allShortcuts.filter((s) => s.scope === 'Tasks');
+    return createShortcutMatcher(taskDefs, 'Tasks');
+  }, [allShortcuts]);
+
+  // Keyboard stepping (ArrowUp/ArrowDown + customized tasks.next/tasks.previous) and check-off while not typing.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (menuOpen || isTypingTarget(event.target)) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
-      if ((event.key === 'ArrowDown' || event.key === 'j') && next) {
+      if (!event.shiftKey && event.key === 'ArrowDown' && next) {
         event.preventDefault();
         settleTitleAndFlush();
         onNavigateTask(next.ref);
-      } else if ((event.key === 'ArrowUp' || event.key === 'k') && prev) {
+        return;
+      }
+      if (!event.shiftKey && event.key === 'ArrowUp' && prev) {
         event.preventDefault();
         settleTitleAndFlush();
         onNavigateTask(prev.ref);
-      } else if (event.key === 'x') {
+        return;
+      }
+      const strokes = keyboardStrokes(event, keyboardLayout());
+      const match = dialogShortcutMatcher.press(strokes, performance.now());
+      if (!match || !('action' in match)) return;
+      if (match.action === 'tasks.next' && next) {
+        event.preventDefault();
+        settleTitleAndFlush();
+        onNavigateTask(next.ref);
+      } else if (match.action === 'tasks.previous' && prev) {
+        event.preventDefault();
+        settleTitleAndFlush();
+        onNavigateTask(prev.ref);
+      } else if (match.action === 'tasks.complete') {
         event.preventDefault();
         handleToggleCurrentDone(latestTaskRef.current, !Boolean(latestTaskRef.current.completed_at));
+      } else if (match.action === 'tasks.waitingOn' && actionExtensions?.onWaitingOn) {
+        event.preventDefault();
+        actionExtensions.onWaitingOn(latestTaskRef.current);
+      } else if (match.action === 'tasks.snooze' && actionExtensions?.onSnooze) {
+        event.preventDefault();
+        actionExtensions.onSnooze(latestTaskRef.current);
+      } else if (match.action === 'tasks.archive' && actionExtensions?.onArchive) {
+        event.preventDefault();
+        actionExtensions.onArchive([latestTaskRef.current]);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleToggleCurrentDone, menuOpen, next, onNavigateTask, prev, settleTitleAndFlush]);
+  }, [actionExtensions, dialogShortcutMatcher, handleToggleCurrentDone, menuOpen, next, onNavigateTask, prev, settleTitleAndFlush]);
 
   const column = columns.find((c) => c.id === task.column_id);
   const activeSubtasks = useMemo(
     () => (task.subtasks ?? []).filter((s) => !s.deleted_at && !s.archived_at),
     [task.subtasks],
   );
-  const done = Boolean(task.completed_at);
 
   const handleColumnChange = (nextColumnID: string) => {
     if (!nextColumnID || nextColumnID === task.column_id || task.parent_id) return;
@@ -729,13 +769,6 @@ function TaskDialogBody({
     }
   };
 
-  const copyText = (text: string, labelText: string) => {
-    void navigator.clipboard?.writeText(text).then(
-      () => showToast({ message: labelText }),
-      () => showToast({ message: 'Could not copy to clipboard', tone: 'error' }),
-    );
-  };
-
   const mainSections = slots?.sections?.filter((s) => s.column === 'main') ?? [];
   const fieldSections = slots?.sections?.filter((s) => s.column === 'fields') ?? [];
 
@@ -810,67 +843,20 @@ function TaskDialogBody({
             <BaseMenu.Portal container={dialogEl ?? undefined}>
               <BaseMenu.Positioner side="bottom" align="end" sideOffset={4} className="menu-positioner">
                 <BaseMenu.Popup className="menu-popup" aria-label={`Actions for ${task.ref}`}>
-                  <BaseMenu.Item
-                    className="menu-item"
-                    onClick={() => handleToggleCurrentDone(task, !done)}
-                  >
-                    {done ? 'Mark not done' : 'Check off'}
-                  </BaseMenu.Item>
-                  {task.parent_id && (
-                    <BaseMenu.Item className="menu-item" onClick={handleMakeTask}>
-                      Make task
-                    </BaseMenu.Item>
-                  )}
-                  {!task.parent_id && columns.length > 1 && (
-                    <>
-                      <BaseMenu.Separator className="menu-separator" />
-                      {columns
-                        .filter((c) => c.id !== task.column_id)
-                        .map((c) => (
-                          <BaseMenu.Item
-                            key={c.id}
-                            className="menu-item"
-                            onClick={() => handleColumnChange(c.id)}
-                          >
-                            Move to {c.name}
-                          </BaseMenu.Item>
-                        ))}
-                    </>
-                  )}
-                  {slots?.menuItems && slots.menuItems.length > 0 && (
-                    <>
-                      <BaseMenu.Separator className="menu-separator" />
-                      {slots.menuItems.map((item) => (
-                        <BaseMenu.Item
-                          key={item.id}
-                          className={item.danger ? 'menu-item tasks-menu-danger' : 'menu-item'}
-                          onClick={() => item.onSelect(task)}
-                        >
-                          {item.label}
-                        </BaseMenu.Item>
-                      ))}
-                    </>
-                  )}
-                  <BaseMenu.Separator className="menu-separator" />
-                  <BaseMenu.Item
-                    className="menu-item"
-                    onClick={() => copyText(`${window.location.origin}/tasks/${task.ref}`, `Copied link to ${task.ref}`)}
-                  >
-                    Copy link
-                  </BaseMenu.Item>
-                  <BaseMenu.Item
-                    className="menu-item"
-                    onClick={() => copyText(task.ref, `Copied ${task.ref}`)}
-                  >
-                    Copy {task.ref}
-                  </BaseMenu.Item>
-                  <BaseMenu.Separator className="menu-separator" />
-                  <BaseMenu.Item
-                    className="menu-item tasks-menu-danger"
-                    onClick={handleDelete}
-                  >
-                    Delete
-                  </BaseMenu.Item>
+                  <TaskActionMenuContent
+                    task={task}
+                    targets={[task]}
+                    columns={columns}
+                    inDialog
+                    portalContainer={dialogEl}
+                    onToggleDone={handleToggleCurrentDone}
+                    onMoveToColumn={(_targets, col) => handleColumnChange(col.id)}
+                    onSetPriority={(_targets, priority) => queuePatch({ priority }, true)}
+                    onMakeTask={handleMakeTask}
+                    onDelete={handleDelete}
+                    menuItems={slots?.menuItems}
+                    extensions={actionExtensions}
+                  />
                 </BaseMenu.Popup>
               </BaseMenu.Positioner>
             </BaseMenu.Portal>

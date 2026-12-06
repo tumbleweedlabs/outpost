@@ -382,6 +382,13 @@
     outline-offset: 1px;
   }
 
+  .task-card[data-menu-target],
+  .tasks-row[data-menu-target],
+  .task-subtask[data-menu-target] {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
   .task-card[data-done] .task-card-title {
     color: var(--text-muted);
   }
@@ -889,6 +896,82 @@
     padding: 2rem;
     font-size: 0.875rem;
     color: var(--text-muted);
+  }
+
+  /* ------------------------------------------------------------ Bulk bar & menus */
+  .tasks-bulk-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-inline-size: 0;
+  }
+
+  .tasks-bulk-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    min-block-size: 1.75rem;
+    padding: 0.25rem 0.6rem;
+    font-size: 0.8125rem;
+    white-space: nowrap;
+  }
+
+  .tasks-bulk-limit {
+    font-size: 0.75rem;
+    color: var(--status-warn);
+    white-space: nowrap;
+  }
+
+  .tasks-due-popover {
+    padding: 0.375rem;
+    min-inline-size: 14rem;
+  }
+
+  .tasks-due-popover-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+
+  .tasks-due-presets {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .tasks-due-custom {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.375rem 0.25rem;
+    border-block-start: 1px solid var(--border-hairline);
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .tasks-due-custom input[type="date"] {
+    flex: 1;
+    min-inline-size: 0;
+    padding: 0.25rem 0.4rem;
+    border-radius: 0.35rem;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    font-size: 0.8125rem;
+  }
+
+  .tasks-due-clear {
+    color: var(--text-secondary);
+  }
+
+  .tasks-menu-header {
+    padding: 0.3rem 0.65rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tasks-submenu-trigger {
+    justify-content: space-between;
   }
 
   @media (width < 768px) {
