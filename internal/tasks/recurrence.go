@@ -642,7 +642,8 @@ func (s *Service) StopRepeatingTaskTx(ctx context.Context, q *sqlcgen.Queries, w
 	today, _ := s.resolveToday(ctx, workspaceID, queryTZ)
 	isReturned := IsReturnedRecurring(row, today)
 	hasRecurrence := row.RecurrenceFreq.Valid && strings.TrimSpace(row.RecurrenceFreq.String) != ""
-	if !hasRecurrence && !row.ReturnDate.Valid && !row.ShowDaysBeforeDue.Valid && row.RecurrenceWeekdays == "" && row.RecurrenceInterval == 1 {
+	hasFollow := strings.TrimSpace(row.FollowKind) != ""
+	if !hasRecurrence && !hasFollow && !row.ReturnDate.Valid && !row.ShowDaysBeforeDue.Valid && row.RecurrenceWeekdays == "" && row.RecurrenceInterval == 1 {
 		res, err := taskResourceFromRow(row)
 		if err != nil {
 			return TaskResource{}, err
@@ -699,6 +700,21 @@ func (s *Service) StopRepeatingTaskTx(ctx context.Context, q *sqlcgen.Queries, w
 	})
 	if err != nil {
 		return TaskResource{}, fmt.Errorf("tasks: stop repeating: %w", err)
+	}
+	if hasFollow {
+		updated, err = q.UpdateTaskFollowFields(ctx, sqlcgen.UpdateTaskFollowFieldsParams{
+			FollowKind:           "",
+			FollowEventID:        sql.NullString{},
+			FollowEventUid:       sql.NullString{},
+			FollowContactID:      sql.NullString{},
+			FollowShowDaysBefore: sql.NullInt64{},
+			FollowEventDeleted:   0,
+			WorkspaceID:          workspaceID,
+			ID:                   row.ID,
+		})
+		if err != nil {
+			return TaskResource{}, fmt.Errorf("tasks: clear follow on stop repeating: %w", err)
+		}
 	}
 	out, err := taskResourceFromRow(updated)
 	if err != nil {
@@ -777,13 +793,16 @@ func (s *Service) attachCompletionSummariesTx(ctx context.Context, q *sqlcgen.Qu
 	return nil
 }
 
-// enrichTaskResourcesTx attaches tags, cross-Pillar links, and completion history
-// summaries in batch to avoid N+1 queries.
+// enrichTaskResourcesTx attaches tags, cross-Pillar links, follow metadata, and
+// completion history summaries in batch to avoid N+1 queries.
 func (s *Service) enrichTaskResourcesTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, targets ...*TaskResource) error {
 	if err := s.attachTaskTagsTx(ctx, q, workspaceID, targets...); err != nil {
 		return err
 	}
 	if err := s.attachTaskLinksTx(ctx, q, workspaceID, targets...); err != nil {
+		return err
+	}
+	if err := s.attachTaskFollowInfoTx(ctx, q, workspaceID, targets...); err != nil {
 		return err
 	}
 	return s.attachCompletionSummariesTx(ctx, q, workspaceID, targets...)

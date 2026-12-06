@@ -140,3 +140,25 @@ type Feed struct {
 type FeedFetcher interface {
 	FetchFeed(ctx context.Context, policy outbound.Policy, source *url.URL, previous FeedValidators) (Feed, error)
 }
+
+// EventFollowAction controls how Tasks following a User-deleted event are handled.
+type EventFollowAction string
+
+const (
+	// EventFollowActionKeep detaches following Tasks cleanly while preserving
+	// their last due date ("Delete event only").
+	EventFollowActionKeep EventFollowAction = "keep"
+	// EventFollowActionDelete moves following Tasks (and their Subtasks) to
+	// Trash ("Delete event and task(s)").
+	EventFollowActionDelete EventFollowAction = "delete"
+)
+
+// EventFollowHook receives transactional notifications whenever a Calendar
+// event is inserted, replaced, or deleted through Service's canonical write
+// boundary (InsertEventTx, ReplaceEventTx, DeleteEventTx), covering all six
+// Calendar Origins and whole-calendar disconnect cascades.
+type EventFollowHook interface {
+	OnCalendarEventUpsertTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, row sqlcgen.CalendarEvent) error
+	OnCalendarEventDeleteTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, row sqlcgen.CalendarEvent, action EventFollowAction) error
+	CountFollowingTasksTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, row sqlcgen.CalendarEvent) (int64, error)
+}
