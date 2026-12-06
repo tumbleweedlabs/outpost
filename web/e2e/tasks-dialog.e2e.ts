@@ -366,3 +366,259 @@ test('Subtask deep link followed immediately by Esc stays open on parent, and 41
   await expect(dialog.getByRole('textbox', { name: 'Description' })).toContainText('Edited on another device');
 });
 
+test('Multi-selection (click, Cmd/Ctrl-click, Shift-click) and bulk bar Move, Priority, and Due date with Undo', async ({ page, context, origin }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+
+  const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
+  await expect(colsRes).toBeOK();
+  const cols = (await colsRes.json() as { items: { id: string; name: string; role?: string }[] }).items;
+  const inboxCol = cols.find((c) => c.role === 'inbox')!;
+
+  // Create 3 tasks in Inbox (newest created lands at top: T-03, T-02, T-01).
+  await post(context, origin, '/tasks', { title: 'First bulk task', column_id: inboxCol.id });
+  await post(context, origin, '/tasks', { title: 'Second bulk task', column_id: inboxCol.id });
+  await post(context, origin, '/tasks', { title: 'Third bulk task', column_id: inboxCol.id });
+
+  await page.goto('/tasks');
+  const card1 = page.getByTestId('task-card-T-01');
+  const card2 = page.getByTestId('task-card-T-02');
+  const card3 = page.getByTestId('task-card-T-03');
+  await expect(card1).toBeVisible();
+  await expect(card2).toBeVisible();
+  await expect(card3).toBeVisible();
+
+  // Clicking the round check-off circle checks off a task without opening multi-selection.
+  await page.getByTestId('task-check-T-01').click();
+  await expect(page.getByTestId('tasks-column-done').getByTestId('task-card-T-01')).toBeVisible();
+  await expect(page.getByTestId('tasks-bulk-bar')).toHaveCount(0);
+  // Undo check-off so all 3 are back in Inbox for range selection.
+  await page
+    .locator('.toast', { hasText: 'Checked off T-01' })
+    .getByRole('button', { name: 'Undo' })
+    .click();
+  await expect(page.getByTestId('tasks-column-inbox').getByTestId('task-card-T-01')).toBeVisible();
+
+  // Single-click selects T-03; Shift-click T-01 selects the whole range (T-03, T-02, T-01) and replaces toolbar with bulk bar.
+  await card3.click();
+  await expect(card3).toHaveAttribute('data-selected', 'true');
+  await expect(page.getByTestId('tasks-bulk-bar')).toHaveCount(0);
+
+  await card1.click({ modifiers: ['Shift'] });
+  await expect(card3).toHaveAttribute('data-selected', 'true');
+  await expect(card2).toHaveAttribute('data-selected', 'true');
+  await expect(card1).toHaveAttribute('data-selected', 'true');
+  const bulkBar = page.getByTestId('tasks-bulk-bar');
+  await expect(bulkBar).toBeVisible();
+  await expect(bulkBar).toContainText('3 selected');
+  await expect(page.getByRole('radiogroup', { name: 'Layout' })).toHaveCount(0);
+
+  // Cmd/Ctrl-click toggles T-02 out of selection (leaving 2 selected).
+  await card2.click({ modifiers: ['ControlOrMeta'] });
+  await expect(card2).not.toHaveAttribute('data-selected', 'true');
+  await expect(bulkBar).toContainText('2 selected');
+
+  // Bulk Priority -> High on T-03 and T-01.
+  await bulkBar.getByTestId('tasks-bulk-priority').click();
+  await page.getByRole('menuitem', { name: 'High' }).click();
+  await expect(card3.getByLabel('high priority')).toBeVisible();
+  await expect(card1.getByLabel('high priority')).toBeVisible();
+  await expect(card2.getByLabel('high priority')).toHaveCount(0);
+
+  // Bulk Due date -> custom date 2027-01-15 on T-03 and T-01.
+  await bulkBar.getByTestId('tasks-bulk-due').click();
+  const duePopover = page.getByTestId('tasks-bulk-due-popover');
+  await expect(duePopover).toBeVisible();
+  await duePopover.getByTestId('tasks-bulk-due-input').fill('2027-01-15');
+  await duePopover.getByTestId('tasks-bulk-due-apply').click();
+  await expect.poll(async () => {
+    const [r1, r2, r3] = await Promise.all([
+      context.request.get(`${origin}/api/v1/tasks/T-01`).then((r) => r.json() as Promise<{ due_date?: string }>),
+      context.request.get(`${origin}/api/v1/tasks/T-02`).then((r) => r.json() as Promise<{ due_date?: string }>),
+      context.request.get(`${origin}/api/v1/tasks/T-03`).then((r) => r.json() as Promise<{ due_date?: string }>),
+    ]);
+    return `${r1.due_date ?? ''}|${r2.due_date ?? ''}|${r3.due_date ?? ''}`;
+  }).toBe('2027-01-15||2027-01-15');
+
+  // Bulk Move -> To Do on T-03 and T-01, with Undo toast restoring them to Inbox.
+  await bulkBar.getByTestId('tasks-bulk-move').click();
+  await page.getByRole('menuitem', { name: 'To Do' }).click();
+  const todoColEl = page.getByTestId('tasks-column-to-do');
+  await expect(todoColEl.getByTestId('task-card-T-03')).toBeVisible();
+  await expect(todoColEl.getByTestId('task-card-T-01')).toBeVisible();
+
+  await page
+    .locator('.toast', { hasText: 'Moved 2 tasks to To Do' })
+    .getByRole('button', { name: 'Undo' })
+    .click();
+  const inboxColEl = page.getByTestId('tasks-column-inbox');
+  await expect(inboxColEl.getByTestId('task-card-T-03')).toBeVisible();
+  await expect(inboxColEl.getByTestId('task-card-T-01')).toBeVisible();
+
+  // Escape clears multi-selection and restores the normal toolbar.
+  await page.keyboard.press('Escape');
+  await expect(bulkBar).toHaveCount(0);
+  await expect(page.getByRole('radiogroup', { name: 'Layout' })).toBeVisible();
+
+  // List view also supports multi-selection and bulk bar.
+  await page.getByRole('radio', { name: 'List' }).click();
+  await expect(page.getByTestId('tasks-list')).toBeVisible();
+  await page.getByTestId('tasks-row-T-03').click();
+  await page.getByTestId('tasks-row-T-01').click({ modifiers: ['ControlOrMeta'] });
+  await expect(page.getByTestId('tasks-bulk-bar')).toContainText('2 selected');
+});
+
+test('Right-click context menu on Cards (single & multi-selection) and shared Task dialog menu', async ({ page, context, origin }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+
+  const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
+  await expect(colsRes).toBeOK();
+  const cols = (await colsRes.json() as { items: { id: string; name: string; role?: string }[] }).items;
+  const inboxCol = cols.find((c) => c.role === 'inbox')!;
+
+  await post(context, origin, '/tasks', { title: 'Context Alpha', column_id: inboxCol.id });
+  await post(context, origin, '/tasks', { title: 'Context Beta', column_id: inboxCol.id });
+
+  await page.goto('/tasks');
+  const card1 = page.getByTestId('task-card-T-01');
+  const card2 = page.getByTestId('task-card-T-02');
+  await expect(card1).toBeVisible();
+  await expect(card2).toBeVisible();
+
+  // Right-clicking an unselected Card selects it and opens the context menu with Open, Check off, Move to, Priority, Copy, Delete.
+  await card1.click({ button: 'right' });
+  const menu = page.getByRole('menu', { name: 'Actions for T-01' });
+  await expect(menu).toBeVisible();
+  await expect(card1).toHaveAttribute('data-selected', 'true');
+  await expect(menu.getByRole('menuitem', { name: 'Open' })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Check off' })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Move to' })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Priority' })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Copy link' })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Copy T-01' })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Delete' })).toBeVisible();
+
+  // Move to -> To Do via context submenu.
+  await menu.getByRole('menuitem', { name: 'Move to' }).hover();
+  const moveSubmenu = page.getByRole('menu', { name: 'Move to column' });
+  await expect(moveSubmenu).toBeVisible();
+  await moveSubmenu.getByRole('menuitem', { name: 'To Do' }).click();
+  await expect(page.getByTestId('tasks-column-to-do').getByTestId('task-card-T-01')).toBeVisible();
+
+  // Multi-select both Cards, then right-click T-02 -> preserves selection ("2 selected") and sets Medium priority on both.
+  await card2.click();
+  await page.getByTestId('task-card-T-01').click({ modifiers: ['ControlOrMeta'] });
+  await expect(page.getByTestId('tasks-bulk-bar')).toContainText('2 selected');
+  await card2.click({ button: 'right' });
+  const multiMenu = page.getByRole('menu', { name: 'Actions for 2 selected tasks' });
+  await expect(multiMenu).toBeVisible();
+  await expect(multiMenu.getByTestId('tasks-context-menu-count')).toHaveText('2 selected');
+  await expect(multiMenu.getByRole('menuitem', { name: 'Open' })).toHaveCount(0);
+  await multiMenu.getByRole('menuitem', { name: 'Priority' }).hover();
+  const prioSubmenu = page.getByRole('menu', { name: 'Set priority' });
+  await expect(prioSubmenu).toBeVisible();
+  await prioSubmenu.getByRole('menuitem', { name: 'Medium' }).click();
+  await expect(card1.getByLabel('medium priority')).toBeVisible();
+  await expect(card2.getByLabel('medium priority')).toBeVisible();
+
+  // Shared dialog menu omits "Open" and exposes Priority / Move to submenus inside the modal top layer.
+  await page.keyboard.press('Escape');
+  await card2.dblclick();
+  const dialog = page.getByTestId('task-dialog');
+  await expect(dialog).toBeVisible();
+  await dialog.getByTestId('task-dialog-menu').click();
+  const dialogMenu = dialog.getByRole('menu', { name: 'Actions for T-02' });
+  await expect(dialogMenu).toBeVisible();
+  await expect(dialogMenu.getByRole('menuitem', { name: 'Open' })).toHaveCount(0);
+  await dialogMenu.getByRole('menuitem', { name: 'Priority' }).hover();
+  const dialogPrioSub = dialog.getByRole('menu', { name: 'Set priority' });
+  await expect(dialogPrioSub).toBeVisible();
+  await dialogPrioSub.getByRole('menuitem', { name: 'High' }).click();
+  await expect(dialog.getByTestId('task-dialog-priority')).toHaveValue('high');
+  await dialog.getByTestId('task-dialog-close').click();
+  await expect(dialog).toBeHidden();
+
+  // Right-click Delete moves T-02 to Trash.
+  await card2.click({ button: 'right' });
+  await page.getByRole('menu', { name: 'Actions for T-02' }).getByRole('menuitem', { name: 'Delete' }).click();
+  await expect(page.getByTestId('task-card-T-02')).toHaveCount(0);
+});
+
+test('Page-load keyboard navigation across Columns, x check-off keeping selection, and customizable Tasks shortcuts', async ({ page, context, origin }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+
+  const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
+  await expect(colsRes).toBeOK();
+  const cols = (await colsRes.json() as { items: { id: string; name: string; role?: string }[] }).items;
+  const inboxCol = cols.find((c) => c.role === 'inbox')!;
+  const doingCol = cols.find((c) => c.name === 'In Progress')!;
+
+  // Leave To Do empty so horizontal navigation verifies skipping empty Columns.
+  await post(context, origin, '/tasks', { title: 'Inbox bottom', column_id: inboxCol.id });
+  await post(context, origin, '/tasks', { title: 'Inbox top', column_id: inboxCol.id });
+  await post(context, origin, '/tasks', { title: 'Doing card', column_id: doingCol.id });
+
+  await page.goto('/tasks');
+  await expect(page.getByTestId('task-card-T-02')).toBeVisible();
+  await expect(page.getByTestId('task-card-T-03')).toBeVisible();
+
+  // Story 42: first keypress on fresh page load (without clicking!) selects the first Card (T-02 at top of Inbox).
+  await page.keyboard.press('j');
+  await expect(page.getByTestId('task-card-T-02')).toHaveAttribute('data-selected', 'true');
+
+  // ArrowDown walks to second card in Inbox (T-01), then carries into In Progress (T-03).
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByTestId('task-card-T-01')).toHaveAttribute('data-selected', 'true');
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByTestId('task-card-T-03')).toHaveAttribute('data-selected', 'true');
+
+  // ArrowLeft jumps across empty To Do back to Inbox (T-02).
+  await page.keyboard.press('ArrowLeft');
+  await expect(page.getByTestId('task-card-T-02')).toHaveAttribute('data-selected', 'true');
+
+  // ArrowRight skips empty To Do and lands back on In Progress (T-03).
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByTestId('task-card-T-03')).toHaveAttribute('data-selected', 'true');
+
+  // Story 42: `x` checks off T-03 and keeps it selected as it moves into Done.
+  await page.keyboard.press('x');
+  const doneCard = page.getByTestId('tasks-column-done').getByTestId('task-card-T-03');
+  await expect(doneCard).toBeVisible();
+  await expect(doneCard).toHaveAttribute('data-selected', 'true');
+  await expect(doneCard).toHaveAttribute('data-done', 'true');
+
+  // ArrowLeft from Done jumps back to Inbox (T-02) cleanly because selection was preserved.
+  await page.keyboard.press('ArrowLeft');
+  await expect(page.getByTestId('task-card-T-02')).toHaveAttribute('data-selected', 'true');
+
+  // Story 4: `?` card lists the Tasks shortcuts group, and customizing tasks.complete in Preferences takes effect.
+  await page.keyboard.press('?');
+  const cheatSheet = page.getByTestId('shortcut-guide');
+  await expect(cheatSheet).toBeVisible();
+  await expect(cheatSheet).toContainText('Check off');
+  await expect(cheatSheet).toContainText('Next task');
+  await page.keyboard.press('Escape');
+  await expect(cheatSheet).toBeHidden();
+
+  const prefsRes = await context.request.get(origin + '/api/v1/me/preferences');
+  await expect(prefsRes).toBeOK();
+  const prefsEtag = prefsRes.headers()['etag']!;
+  const putShortcuts = await context.request.put(origin + '/api/v1/me/preferences/shortcuts', {
+    headers: { Origin: origin, 'If-Match': prefsEtag },
+    data: { shortcuts: { 'tasks.complete': 'd' } },
+  });
+  await expect(putShortcuts).toBeOK();
+
+  await page.reload();
+  await expect(page.getByTestId('task-card-T-02')).toBeVisible();
+  await page.keyboard.press('j');
+  await expect(page.getByTestId('task-card-T-02')).toHaveAttribute('data-selected', 'true');
+  // Old default `x` no longer checks off; customized `d` checks off T-02.
+  await page.keyboard.press('x');
+  await expect(page.getByTestId('tasks-column-inbox').getByTestId('task-card-T-02')).toBeVisible();
+  await page.keyboard.press('d');
+  await expect(page.getByTestId('tasks-column-done').getByTestId('task-card-T-02')).toBeVisible();
+});
+

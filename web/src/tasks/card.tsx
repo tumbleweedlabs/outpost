@@ -1,5 +1,6 @@
 import { AlignLeft, Check, Repeat } from 'lucide-react';
 import { useState } from 'react';
+import type { SelectionItemProps } from '../components/selection';
 import { formatDueDate, type Task, type TaskCardSlots } from './api';
 
 const MAX_INLINE_OPEN_SUBTASKS = 5;
@@ -54,6 +55,7 @@ export function Card({
   selected,
   tabbable,
   pending,
+  selectionProps,
   onSelect,
   onOpen,
   onToggleDone,
@@ -64,7 +66,8 @@ export function Card({
   selected: boolean;
   tabbable: boolean;
   pending?: boolean;
-  onSelect: (id: string) => void;
+  selectionProps?: SelectionItemProps;
+  onSelect?: (id: string) => void;
   onOpen?: (task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
   slots?: TaskCardSlots;
@@ -92,10 +95,13 @@ export function Card({
         data-task-ref={task.ref}
         data-testid={`task-card-${task.ref}`}
         data-done={done || undefined}
-        data-selected={selected || undefined}
+        data-selected={selected ? 'true' : undefined}
+        aria-selected={selected || undefined}
         tabIndex={tabbable ? 0 : -1}
-        onClick={() => onSelect(task.id)}
-        onDoubleClick={() => onOpen?.(task)}
+        {...(selectionProps ?? {
+          onClick: () => onSelect?.(task.id),
+          onDoubleClick: () => onOpen?.(task),
+        })}
         aria-label={`${task.ref} ${task.title}`}
       >
         <div className="task-card-title-row">
@@ -127,6 +133,7 @@ export function Card({
           (subtasks.length > 0 && (
             <ul
               className="task-subtasks"
+              data-selection-ignore=""
               data-testid={`task-subtasks-${task.ref}`}
               onClick={(event) => event.stopPropagation()}
               onDoubleClick={(event) => event.stopPropagation()}

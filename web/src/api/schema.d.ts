@@ -4605,6 +4605,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/bulk": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Apply a bulk action (move, priority, due_date) to selected Tasks */
+        post: operations["bulkTasks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/columns": {
         parameters: {
             query?: never;
@@ -5341,6 +5358,42 @@ export interface components {
              * @description Number of Contacts moved, copied or deleted
              */
             count: number;
+        };
+        BulkTasksInputBody: {
+            /**
+             * @description Bulk action to apply (move, priority, due_date).
+             * @enum {string}
+             */
+            action: "move" | "priority" | "due_date";
+            /** @description Target Column ID (col_...) when action is move. */
+            column_id?: string;
+            /** @description Target due date (YYYY-MM-DD, or empty string to clear) when action is due_date. */
+            due_date?: string;
+            /** @description Optional floating local time (HH:MM, or empty string to clear) when action is due_date. */
+            due_time?: string;
+            /**
+             * @description Target priority when action is priority.
+             * @enum {string}
+             */
+            priority?: "none" | "low" | "medium" | "high";
+            /** @description Task IDs (tsk_...) or T- references to update (1 to 100). */
+            task_ids: string[] | null;
+        };
+        BulkTasksResult: {
+            /**
+             * @description Bulk action applied to the selected Tasks.
+             * @enum {string}
+             */
+            action: "move" | "priority" | "due_date";
+            /** @description IDs of open Subtasks checked off as a cascade when moving parents into Done, for Undo. */
+            cascaded_subtask_ids?: string[] | null;
+            /** @description Resulting Task resources in request order. */
+            tasks: components["schemas"]["TaskResource"][] | null;
+            /**
+             * Format: int64
+             * @description Number of target Tasks modified.
+             */
+            updated_count: number;
         };
         CalendarEventDocument: {
             alarm_offsets: components["schemas"]["AlarmOffset"][] | null;
@@ -38646,6 +38699,124 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    bulkTasks: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional UUID retry key retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkTasksInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkTasksResult"];
                 };
             };
             /** @description Bad Request */
