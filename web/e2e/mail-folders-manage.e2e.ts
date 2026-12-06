@@ -15,9 +15,17 @@ async function seedInbox(fakeMail: FakeMailServer, subjects: string[]) {
 }
 
 function sidebar(page: Page) {
-  const nav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+  const root = page.getByTestId('mail-sidebar');
+  const unified = root.getByRole('navigation', { name: 'Unified views' });
+  const nav = root.getByRole('navigation', { name: 'Mail Accounts' });
+  const accountGroup = (accountName: string) =>
+    nav.locator('.mail-account-group', { has: page.locator('.mail-account-label > span', { hasText: new RegExp(`^${accountName}$`) }) });
   return {
+    unified,
+    unifiedItem: (name: string) => unified.getByRole('button', { name: new RegExp(`^${name}\\b`) }),
     nav,
+    accountFolder: (accountName: string, folderName: string) =>
+      accountGroup(accountName).getByRole('button', { name: new RegExp(`^${folderName}\\b`) }),
     folder: (name: string) => nav.getByRole('button', { name: new RegExp(`^${name}\\b`) }),
     // Opens a folder's ⋯ actions menu and returns it.
     actions: async (name: string) => {
@@ -47,23 +55,43 @@ function sidebar(page: Page) {
   };
 }
 
-// Drags a message row onto a folder with the events a browser sends, sharing
-// one DataTransfer as a real drag does. Playwright's own mouse drag stalls
-// once the pointer reaches the sidebar, so the events are sent directly.
-async function dragOnto(page: Page, source: Locator, folder: Locator) {
+// Drags a message row onto a sidebar target (folder row or unified nav button)
+// with the events a browser sends, sharing one DataTransfer as a real drag
+// does. Playwright's own mouse drag stalls once the pointer reaches the
+// sidebar, so the events are sent directly.
+async function dragOnto(
+  page: Page,
+  source: Locator,
+  target: Locator,
+  options: { dropHost?: Locator; expectedDrop?: 'true' | 'invalid' | null; drop?: boolean } = {},
+) {
+  const dropHost = options.dropHost ?? target.locator('xpath=..');
+  const expectedDrop = options.expectedDrop === undefined ? 'true' : options.expectedDrop;
+  const shouldDrop = options.drop ?? expectedDrop !== null;
   const dataTransfer = await page.evaluateHandle(() => new DataTransfer());
-  await source.dispatchEvent('dragstart', { dataTransfer });
-  const label = folder.locator('.mail-nav-label');
-  await folder.dispatchEvent('dragenter', { dataTransfer });
-  await label.dispatchEvent('dragenter', { dataTransfer });
-  await folder.dispatchEvent('dragleave', { dataTransfer });
-  await label.dispatchEvent('dragover', { dataTransfer });
-  // The folder lights up while the messages are over it.
-  await expect(folder.locator('xpath=..')).toHaveAttribute('data-drop', 'true');
-  // The moved rows leave the list, so no dragend reaches the page; the drop
-  // itself ends the drag.
-  await label.dispatchEvent('drop', { dataTransfer });
-  await expect(folder.locator('xpath=..')).not.toHaveAttribute('data-drop');
+  try {
+    await source.dispatchEvent('dragstart', { dataTransfer });
+    const label = target.locator('.mail-nav-label');
+    await target.dispatchEvent('dragenter', { dataTransfer });
+    await label.dispatchEvent('dragenter', { dataTransfer });
+    await target.dispatchEvent('dragleave', { dataTransfer });
+    await label.dispatchEvent('dragover', { dataTransfer });
+    if (expectedDrop === null) {
+      await expect(dropHost).not.toHaveAttribute('data-drop');
+    } else {
+      await expect(dropHost).toHaveAttribute('data-drop', expectedDrop);
+    }
+    if (shouldDrop) {
+      await label.dispatchEvent('drop', { dataTransfer });
+      await expect(dropHost).not.toHaveAttribute('data-drop');
+    } else {
+      await label.dispatchEvent('dragleave', { dataTransfer });
+      await expect(dropHost).not.toHaveAttribute('data-drop');
+      await source.dispatchEvent('dragend', { dataTransfer });
+    }
+  } finally {
+    await dataTransfer.dispose();
+  }
 }
 
 test('creates, renames and deletes folders from the sidebar', async ({ page, context, origin, fakeMail }) => {
@@ -615,4 +643,184 @@ test('empties Trash and Spam from the folder view button, ⋯ menu, and right-cl
   await side.folder('Inbox').click();
   await expect(rows).toHaveCount(1);
   await expect(listPane.getByRole('button', { name: /Keep inbox mail/ })).toBeVisible();
+});
+
+test('drags mail onto Flagged, Spam, Trash, and folders across accounts with mixed-account folder refusal', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, {
+    mail_mark_read_delay: 'manual',
+    mail_conversation_grouping: false,
+  });
+
+  const workUser = 'work@example.test';
+  const workPass = 'work-drag-pw';
+  await fakeMail.addAccount(workUser, workPass);
+  await fakeMail.createMailbox('Junk', { specialUse: ['\\Junk'] });
+  await fakeMail.createMailbox('Projects');
+  await fakeMail.createMailbox('Junk', { username: workUser, specialUse: ['\\Junk'] });
+  await fakeMail.createMailbox('Trash', { username: workUser, specialUse: ['\\Trash'] });
+  await fakeMail.createMailbox('Clients', { username: workUser });
+
+  const personalSubjects = ['Personal report', 'Personal spam', 'Personal trash', 'Personal keep'];
+  for (const [index, subject] of personalSubjects.entries()) {
+    await fakeMail.deliverMessage({
+      from: 'Rowan Park <rowan@grove.example>',
+      to: [fakeMail.username],
+      subject,
+      body: `Personal body for ${subject}.`,
+      headers: { 'Message-ID': `<drag-personal-${index}@grove.example>` },
+      date: hoursAgo(index + 1),
+    });
+  }
+
+  const workSubjects = ['Work brief', 'Work spam', 'Work trash'];
+  for (const [index, subject] of workSubjects.entries()) {
+    await fakeMail.deliverMessage({
+      username: workUser,
+      from: 'Morgan Lee <morgan@acme.example>',
+      to: [workUser],
+      subject,
+      body: `Work body for ${subject}.`,
+      headers: { 'Message-ID': `<drag-work-${index}@acme.example>` },
+      date: hoursAgo(index + 10),
+    });
+  }
+
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+    color: '#3b82f6',
+  });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Work',
+    email: workUser,
+    username: workUser,
+    password: workPass,
+    color: '#10b981',
+  });
+
+  await page.goto('/mail');
+  const side = sidebar(page);
+  const listPane = page.getByTestId('mail-list-pane');
+  const rows = listPane.locator('.mail-message-row');
+  const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
+  const flaggedNav = side.unifiedItem('Flagged');
+  const personalProjects = side.accountFolder('Personal', 'Projects');
+  const personalSpam = side.accountFolder('Personal', 'Spam');
+  const personalTrash = side.accountFolder('Personal', 'Trash');
+  const personalSent = side.accountFolder('Personal', 'Sent');
+  const personalDrafts = side.accountFolder('Personal', 'Drafts');
+  const workSpam = side.accountFolder('Work', 'Spam');
+  const workTrash = side.accountFolder('Work', 'Trash');
+
+  // With two accounts connected, Mail opens in All Inboxes showing all 7 messages.
+  await expect(rows).toHaveCount(7);
+  await expect(personalProjects).toBeVisible();
+  await expect(personalSpam).toBeVisible();
+  await expect(workSpam).toBeVisible();
+
+  // 1. Drag a mixed-account selection onto Flagged: flags both without moving them.
+  await row('Personal report').click();
+  await row('Work brief').click({ modifiers: ['ControlOrMeta'] });
+  await dragOnto(page, row('Personal report'), flaggedNav, { dropHost: flaggedNav });
+  await expect(rows).toHaveCount(7);
+  await expect(row('Personal report').getByLabel('Flagged')).toBeVisible();
+  await expect(row('Work brief').getByLabel('Flagged')).toBeVisible();
+  await flaggedNav.click();
+  await expect(rows).toHaveCount(2);
+  await expect(row('Personal report')).toBeVisible();
+  await expect(row('Work brief')).toBeVisible();
+  // Already in Flagged: hovering Flagged is a no-op.
+  await dragOnto(page, row('Personal report'), flaggedNav, { dropHost: flaggedNav, expectedDrop: null });
+
+  // Return to All Inboxes.
+  await side.unifiedItem('All Inboxes').click();
+  await expect(rows).toHaveCount(7);
+
+  // 2. Mixed-account selection dropped on a regular folder is refused as a whole with an invalid cue and toast.
+  await row('Personal report').click();
+  await row('Work brief').click({ modifiers: ['ControlOrMeta'] });
+  await dragOnto(page, row('Personal report'), personalProjects, { expectedDrop: 'invalid', drop: true });
+  const mixedToast = page.getByTestId('toast').filter({ hasText: 'Can’t move to Projects' });
+  await expect(mixedToast).toContainText('These messages are from different accounts. Projects only takes mail from Personal.');
+  await expect(rows).toHaveCount(7);
+
+  // 3. Dragging an unselected single message from another account onto Personal's Projects is also refused.
+  await dragOnto(page, row('Work spam'), personalProjects, { expectedDrop: 'invalid', drop: true });
+  const crossToast = page.getByTestId('toast').filter({ hasText: 'Mail can’t move between accounts.' });
+  await expect(crossToast).toContainText('Projects only takes mail from Personal.');
+  await expect(rows).toHaveCount(7);
+
+  // 4. Dragging an unselected row from Personal onto Personal's Projects moves only that row,
+  //    even while a mixed selection is active.
+  await dragOnto(page, row('Personal keep'), personalProjects);
+  await expect(row('Personal keep')).toHaveCount(0);
+  await expect(rows).toHaveCount(6);
+  await personalProjects.click();
+  await expect(rows).toHaveCount(1);
+  await expect(row('Personal keep')).toBeVisible();
+
+  // Unsupported move targets (Drafts, Sent) stay no-ops.
+  await side.unifiedItem('All Inboxes').click();
+  await expect(rows).toHaveCount(6);
+  await dragOnto(page, row('Personal report'), personalDrafts, { expectedDrop: null });
+  await dragOnto(page, row('Personal report'), personalSent, { expectedDrop: null });
+
+  // 5. Drag a mixed-account selection onto Spam: each message goes to its own account's Spam,
+  //    is marked read, unpinned, and offers Undo.
+  await row('Personal spam').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Pin', exact: true }).click();
+  await expect(row('Personal spam')).toHaveAttribute('data-pinned', 'true');
+  await row('Personal spam').click();
+  await row('Work spam').click({ modifiers: ['ControlOrMeta'] });
+  await dragOnto(page, row('Personal spam'), personalSpam);
+  await expect(row('Personal spam')).toHaveCount(0);
+  await expect(row('Work spam')).toHaveCount(0);
+  await expect(rows).toHaveCount(4);
+  const spamToast = page.getByTestId('toast').filter({ hasText: 'Moved 2 messages to Spam' });
+  await expect(spamToast).toBeVisible();
+  await expect(spamToast.getByRole('button', { name: 'Undo' })).toBeVisible();
+
+  await personalSpam.click();
+  await expect(rows).toHaveCount(1);
+  await expect(row('Personal spam')).toBeVisible();
+  await expect(row('Personal spam')).toHaveAttribute('data-unread', 'false');
+  await expect(row('Personal spam')).not.toHaveAttribute('data-pinned');
+  await expect(row('Work spam')).toHaveCount(0);
+
+  await workSpam.click();
+  await expect(rows).toHaveCount(1);
+  await expect(row('Work spam')).toBeVisible();
+  await expect(row('Work spam')).toHaveAttribute('data-unread', 'false');
+  await expect(row('Personal spam')).toHaveCount(0);
+
+  // 6. Drag a mixed-account selection onto Trash: each message goes to its own account's Trash with Undo.
+  await side.unifiedItem('All Inboxes').click();
+  await expect(rows).toHaveCount(4);
+  await row('Personal trash').click();
+  await row('Work trash').click({ modifiers: ['ControlOrMeta'] });
+  await dragOnto(page, row('Work trash'), workTrash);
+  await expect(row('Personal trash')).toHaveCount(0);
+  await expect(row('Work trash')).toHaveCount(0);
+  await expect(rows).toHaveCount(2);
+  const trashToast = page.getByTestId('toast').filter({ hasText: 'Moved 2 messages to Trash' });
+  await expect(trashToast).toBeVisible();
+  await expect(trashToast.getByRole('button', { name: 'Undo' })).toBeVisible();
+
+  await personalTrash.click();
+  await expect(rows).toHaveCount(1);
+  await expect(row('Personal trash')).toBeVisible();
+  await expect(row('Work trash')).toHaveCount(0);
+  // Already in Trash: hovering Trash on either account is a no-op.
+  await dragOnto(page, row('Personal trash'), personalTrash, { expectedDrop: null });
+  await dragOnto(page, row('Personal trash'), workTrash, { expectedDrop: null });
+
+  await workTrash.click();
+  await expect(rows).toHaveCount(1);
+  await expect(row('Work trash')).toBeVisible();
+  await expect(row('Personal trash')).toHaveCount(0);
 });

@@ -21,7 +21,8 @@ import {
 import { IconButton, Tip } from '../components/ui/icon-button';
 import { Menu, MenuTrigger } from '../components/ui/menu';
 import type { MailFolder } from './api';
-import { MAIL_ROWS_DRAG_TYPE, folderIsProtected } from './folder-manage';
+import { folderIsProtected } from './folder-manage';
+import { isMailRowsDrag, type MailDropState, type MailDropVerdict } from './mail-drag';
 import { useStackedViewport } from './reading-split';
 
 const ROLE_ORDER = ['inbox', 'snoozed', 'drafts', 'sent', 'archive', 'spam', 'trash'] as const;
@@ -102,10 +103,12 @@ export interface FolderTreeManage {
   onRename: (folder: MailFolder) => void;
   onDelete: (folder: MailFolder) => void;
   onEmpty: (folder: MailFolder) => void;
-  /** The account of the messages being dragged, or null when nothing is. */
-  dragAccountID: string | null;
+  /** Whether mail rows are currently being dragged. */
+  dragging: boolean;
   /** The folder the listed messages are in, which does not take them back. */
   dragFromFolderID?: string;
+  /** Evaluates whether the folder accepts, refuses, or ignores the active mail drag. */
+  evaluateDrop: (folder: MailFolder) => MailDropVerdict;
   onDropRows: (folder: MailFolder) => void;
   /** How many rows are checked, when they all belong to checkedAccountID. */
   checkedCount: number;
@@ -246,12 +249,19 @@ export function MailFolderTree({
   const tree = useMemo(() => buildFolderTree(folders), [folders]);
   const foldersByID = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
-  const [dropID, setDropID] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ id: string; state: MailDropState } | null>(null);
   const contextSkipFocusRef = useRef(false);
   // Drag events cross the folder button's own children, and Chromium gives
   // them no relatedTarget, so a count of enters minus leaves says when the
   // pointer has really left the folder.
   const dropDepth = useRef({ id: '', depth: 0 });
+  const dragging = manage?.dragging ?? false;
+
+  useEffect(() => {
+    if (dragging) return;
+    dropDepth.current = { id: '', depth: 0 };
+    setDropTarget(null);
+  }, [dragging]);
   const openForSelection = useMemo(() => ancestorIDs(folders, selectedID), [folders, selectedID]);
   const ancestorKey = useMemo(() => [...openForSelection].sort().join('/'), [openForSelection]);
 
@@ -283,6 +293,9 @@ export function MailFolderTree({
       manage.checkedCount > 0 &&
       manage.checkedAccountID === folder.account_id &&
       folder.selectable &&
+      folder.role !== 'snoozed' &&
+      folder.role !== 'drafts' &&
+      folder.role !== 'sent' &&
       folder.id !== manage.dragFromFolderID;
     return {
       folder,
@@ -319,14 +332,7 @@ export function MailFolderTree({
       const expanded = isExpanded(folder.id);
       const isSelected = selectedID === folder.id;
       const count = folder.unread_count > 0 ? <span className="mail-nav-count">{folder.unread_count}</span> : null;
-      // Only a folder of the dragged messages' own account takes them, and
-      // Snoozed takes mail only through Snooze.
-      const takesDrop =
-        !!manage &&
-        manage.dragAccountID === folder.account_id &&
-        folder.selectable &&
-        folder.role !== 'snoozed' &&
-        folder.id !== manage.dragFromFolderID;
+      const dropState = dropTarget?.id === folder.id ? dropTarget.state : undefined;
       const handleDoubleClick = hasChildren
         ? (event: MouseEvent) => {
             if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -340,7 +346,7 @@ export function MailFolderTree({
             className="mail-folder-row"
             data-folder-id={folder.id}
             data-active={isSelected ? 'true' : undefined}
-            data-drop={takesDrop && dropID === folder.id ? 'true' : undefined}
+            data-drop={dropState}
           >
             {hasChildren ? (
               <Tip label={`${expanded ? 'Collapse' : 'Expand'} ${label}`}>
@@ -372,30 +378,48 @@ export function MailFolderTree({
                 onClick={() => onSelect(folder.id)}
                 onDoubleClick={handleDoubleClick}
                 onDragEnter={(e) => {
-                  if (!takesDrop || !e.dataTransfer.types.includes(MAIL_ROWS_DRAG_TYPE)) return;
+                  if (!manage || !isMailRowsDrag(e)) return;
+                  const verdict = manage.evaluateDrop(folder);
+                  if (verdict.status === 'noop') return;
                   e.preventDefault();
                   const d = dropDepth.current;
                   dropDepth.current = { id: folder.id, depth: d.id === folder.id ? d.depth + 1 : 1 };
-                  setDropID(folder.id);
+                  const state: MailDropState = verdict.status === 'valid' ? 'true' : 'invalid';
+                  setDropTarget((cur) => (cur?.id === folder.id && cur.state === state ? cur : { id: folder.id, state }));
                 }}
                 onDragOver={(e) => {
-                  if (!takesDrop || !e.dataTransfer.types.includes(MAIL_ROWS_DRAG_TYPE)) return;
+                  if (!manage || !isMailRowsDrag(e)) return;
+                  const verdict = manage.evaluateDrop(folder);
+                  if (verdict.status === 'noop') {
+                    setDropTarget((cur) => (cur?.id === folder.id ? null : cur));
+                    e.dataTransfer.dropEffect = 'none';
+                    return;
+                  }
                   e.preventDefault();
+                  // Keep dropEffect non-'none' on invalid targets so Chromium still fires
+                  // onDrop to display the refusal explanation toast.
                   e.dataTransfer.dropEffect = 'move';
-                  if (dropID !== folder.id) setDropID(folder.id);
+                  const state: MailDropState = verdict.status === 'valid' ? 'true' : 'invalid';
+                  setDropTarget((cur) => (cur?.id === folder.id && cur.state === state ? cur : { id: folder.id, state }));
                 }}
-                onDragLeave={() => {
+                onDragLeave={(e) => {
+                  if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
                   const d = dropDepth.current;
-                  if (d.id !== folder.id) return;
-                  d.depth -= 1;
-                  if (d.depth <= 0) setDropID((cur) => (cur === folder.id ? null : cur));
+                  if (d.id === folder.id && d.depth > 1) {
+                    d.depth -= 1;
+                    return;
+                  }
+                  if (d.id === folder.id) dropDepth.current = { id: '', depth: 0 };
+                  setDropTarget((cur) => (cur?.id === folder.id ? null : cur));
                 }}
                 onDrop={(e) => {
                   dropDepth.current = { id: '', depth: 0 };
-                  setDropID(null);
-                  if (!takesDrop || !e.dataTransfer.types.includes(MAIL_ROWS_DRAG_TYPE)) return;
+                  setDropTarget(null);
+                  if (!manage || !isMailRowsDrag(e)) return;
+                  const verdict = manage.evaluateDrop(folder);
+                  if (verdict.status === 'noop') return;
                   e.preventDefault();
-                  manage?.onDropRows(folder);
+                  manage.onDropRows(folder);
                 }}
               >
                 <Icon size={16} strokeWidth={1.5} aria-hidden="true" />
