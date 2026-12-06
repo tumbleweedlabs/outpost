@@ -172,6 +172,16 @@ func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string
 			prefs.CalendarBirthdaysEnabled = true
 		}
 	}
+	if strings.HasPrefix(prefs.TasksFloatSource, string(id.PrefixTaskColumn)+"_") {
+		if _, err := q.GetTaskColumn(ctx, sqlcgen.GetTaskColumnParams{
+			WorkspaceID: workspaceID,
+			ID:          prefs.TasksFloatSource,
+		}); errors.Is(err, sql.ErrNoRows) {
+			prefs.TasksFloatSource = "today"
+		} else if err != nil {
+			return prefs, 0, err
+		}
+	}
 	prefs.ETag = preferenceETag(row.Revision)
 	updatedAt, err := parseTimestamp(row.UpdatedAt)
 	prefs.UpdatedAt = &updatedAt

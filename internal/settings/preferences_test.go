@@ -347,6 +347,21 @@ func TestTasksPreferencesValidationAndFloatSource(t *testing.T) {
 		t.Fatalf("false overrides reverted to true on reload: %+v", reloaded)
 	}
 
+	// Deleting the Column saved as tasks_float_source falls back to "today" on read without bumping ETag.
+	if _, err := env.store.Writer().ExecContext(ctx, `DELETE FROM task_columns WHERE workspace_id = ? AND id = ?`, alice.WorkspaceID, aliceCol); err != nil {
+		t.Fatalf("delete alice column: %v", err)
+	}
+	afterDelete, err := env.svc.Preferences(ctx, alice.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences after column delete: %v", err)
+	}
+	if afterDelete.TasksFloatSource != "today" {
+		t.Errorf("TasksFloatSource after column delete = %q, want today", afterDelete.TasksFloatSource)
+	}
+	if afterDelete.ETag != reloaded.ETag {
+		t.Errorf("ETag changed on deleted-column fallback read: got %q, want %q", afterDelete.ETag, reloaded.ETag)
+	}
+
 	// Built-in float sources (today, upcoming, inbox) are accepted.
 	for _, src := range []string{"today", "upcoming", "inbox"} {
 		got, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{TasksFloatSource: strPtr(src)}, nil)
