@@ -482,11 +482,16 @@ func csvSafeCell(s string) string {
 		return s
 	}
 	switch s[0] {
-	case '=', '+', '-', '@', '\t', '\r':
+	case '=', '+', '-', '@', '\t', '\r', '\n':
 		return "'" + s
-	default:
-		return s
 	}
+	if trimmed := strings.TrimLeft(s, " \t\r\n"); trimmed != "" {
+		switch trimmed[0] {
+		case '=', '+', '-', '@':
+			return "'" + s
+		}
+	}
+	return s
 }
 
 func streamAuditLogExport(ctx context.Context, q *sqlcgen.Queries, w http.ResponseWriter, format string, filter auditLogFilter, started *bool) error {
