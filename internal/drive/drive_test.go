@@ -1,4 +1,4 @@
-package app_test
+package drive_test
 
 import (
 	"bytes"
@@ -26,9 +26,8 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/settings"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
-
-const driveItemsPath = "/api/v1/drive/items"
 
 func TestDriveUpgradesPhaseZeroAndDiscoversPlainFiles(t *testing.T) {
 	t.Parallel()
@@ -44,10 +43,10 @@ func TestDriveUpgradesPhaseZeroAndDiscoversPlainFiles(t *testing.T) {
 		filepath.Join(".trash", "trashed.txt"), filepath.Join(".obsidian", "configuration.json"),
 		filepath.Join(".git", "config"), filepath.Join(".stfolder", "marker"),
 	} {
-		driveFixtureFile(t, filepath.Join(root, file), original)
+		apiclient.WriteFixtureFile(t, filepath.Join(root, file), original)
 	}
 	outside := t.TempDir()
-	driveFixtureFile(t, filepath.Join(outside, "outside.txt"), original)
+	apiclient.WriteFixtureFile(t, filepath.Join(outside, "outside.txt"), original)
 	if err := os.Symlink(outside, filepath.Join(root, "Videos")); err != nil {
 		t.Fatal(err)
 	}
@@ -55,11 +54,11 @@ func TestDriveUpgradesPhaseZeroAndDiscoversPlainFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := range 140 {
-		driveFixtureFile(t, filepath.Join(root, "Files", fmt.Sprintf("page-%03d.txt", i)), original)
+		apiclient.WriteFixtureFile(t, filepath.Join(root, "Files", fmt.Sprintf("page-%03d.txt", i)), original)
 	}
 
 	ti := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
-	cookie := loginAccount(t, ti, user.Email, isolationPassword)
+	cookie := apiclient.Login(t, ti, user.Email, testPassword)
 	if got := ti.WorkspaceStoragePath(t, user.WorkspaceID); got != root {
 		t.Fatalf("legacy slug changed: %q", got)
 	}
@@ -118,8 +117,8 @@ func TestDriveUpgradesPhaseZeroAndDiscoversPlainFiles(t *testing.T) {
 		if err != nil || row.Classification != want {
 			t.Fatalf("discovery of %q = %+v, error %v", rel, row, err)
 		}
-		res, raw := doJSONReq(t, ti, http.MethodGet, driveItemsPath+"/"+row.ID, nil, cookie, nil)
-		assertAccountStatus(t, res, raw, http.StatusNotFound, "not_found")
+		res, raw := apiclient.DoJSON(t, ti, http.MethodGet, driveItemsPath+"/"+row.ID, nil, cookie, nil)
+		apiclient.AssertStatus(t, res, raw, http.StatusNotFound, "not_found")
 	}
 	if _, err := ti.DB.Writer().ExecContext(t.Context(), "UPDATE users SET storage_slug = 'elsewhere' WHERE id = ?", user.ID); err == nil {
 		t.Fatal("storage slug could be changed")
@@ -139,28 +138,28 @@ func TestDriveUpgradesPhaseZeroAndDiscoversPlainFiles(t *testing.T) {
 		t.Fatalf("same file has a different ID after restart: %q != %q", got.ID, note.ID)
 	}
 	res, raw := driveGetAfterIndex(t, after, cookie, driveItemsPath+"/"+all[1].ID)
-	assertAccountStatus(t, res, raw, http.StatusNotFound, "not_found")
+	apiclient.AssertStatus(t, res, raw, http.StatusNotFound, "not_found")
 	for _, file := range []string{oddName, "Notes", filepath.Join("Files", "Projects", decomposed), ".DS_Store", filepath.Join(".trash", "trashed.txt"),
 		filepath.Join(".obsidian", "configuration.json"), filepath.Join(".git", "config"), filepath.Join(".stfolder", "marker")} {
-		assertDriveBytes(t, filepath.Join(root, file), original)
+		apiclient.AssertFileBytes(t, filepath.Join(root, file), original)
 	}
-	assertDriveBytes(t, filepath.Join(outside, "outside.txt"), original)
+	apiclient.AssertFileBytes(t, filepath.Join(outside, "outside.txt"), original)
 }
 
 func TestDriveNewAccountsDoNotClaimExistingDirectories(t *testing.T) {
 	t.Parallel()
 	localRoot := t.TempDir()
 	orphan := filepath.Join(localRoot, "users", "dev-team", "old.dat")
-	driveFixtureFile(t, orphan, []byte("old account"))
+	apiclient.WriteFixtureFile(t, orphan, []byte("old account"))
 	ti := testutil.NewTestInstance(t, testutil.WithEnv(map[string]string{"OUTPOST_STORAGE_LOCAL_ROOT": localRoot}))
-	admin, cookie := setupAdminHTTP(t, ti, "admin@example.test", "admin", isolationPassword)
-	f := isolationFixture{ti: ti, admin: admin, adminCookie: cookie}
+	admin, cookie := apiclient.SetupAdmin(t, ti, "admin@example.test", "admin", testPassword)
+	f := driveFixture{TI: ti, Admin: admin, AdminCookie: cookie}
 	for _, test := range []struct{ username, slug string }{{"dev.team", "dev-team-2"}, {"dev_team", "dev-team-3"}} {
-		user := f.createUser(t, test.username)
+		user := f.CreateUser(t, test.username)
 		if got := ti.WorkspaceStoragePath(t, user.WorkspaceID); got != filepath.Join(localRoot, "users", test.slug) {
 			t.Fatalf("Workspace root = %q, want slug %q", got, test.slug)
 		}
-		session := loginAccount(t, ti, test.username, isolationPassword)
+		session := apiclient.Login(t, ti, test.username, testPassword)
 		items := listDrive(t, ti, session, "").Items
 		if len(items) != 1 {
 			t.Fatalf("new Workspace has %d items", len(items))
@@ -172,46 +171,46 @@ func TestDriveNewAccountsDoNotClaimExistingDirectories(t *testing.T) {
 			}
 		}
 	}
-	assertDriveBytes(t, orphan, []byte("old account"))
+	apiclient.AssertFileBytes(t, orphan, []byte("old account"))
 }
 
 func TestDriveListingIsScopedForSessionsAndBearer(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newDriveFixture(t)
 	createOrdinaryDriveFolders(t, f)
-	first := listDrive(t, f.ti, f.aliceCookie, "?limit=1")
+	first := listDrive(t, f.TI, f.AliceCookie, "?limit=1")
 	if first.NextCursor == nil {
 		t.Fatal("expected a cursor for Alice")
 	}
 	privateFolder := driveItemNamed(t, first.Items, "Files")
-	status, bobToken := oauthPost(t, f.ti, "token", oauthCode(t, f.ti, f.bobCookie, auth.ScopeRead))
+	status, bobToken := apiclient.OAuthPost(t, f.TI, "token", apiclient.OAuthCode(t, f.TI, f.BobCookie, auth.ScopeRead))
 	if status != http.StatusOK || bobToken.Access == "" {
 		t.Fatalf("Bob OAuth exchange returned %d", status)
 	}
-	status, aliceToken := oauthPost(t, f.ti, "token", oauthCode(t, f.ti, f.aliceCookie, auth.ScopeWrite))
+	status, aliceToken := apiclient.OAuthPost(t, f.TI, "token", apiclient.OAuthCode(t, f.TI, f.AliceCookie, auth.ScopeWrite))
 	if status != http.StatusOK || aliceToken.Access == "" {
 		t.Fatalf("Alice OAuth exchange returned %d", status)
 	}
 	for _, principal := range []struct {
 		cookie  *http.Cookie
 		headers map[string]string
-	}{{f.bobCookie, nil}, {f.adminCookie, nil}, {nil, bearer(bobToken.Access)}} {
+	}{{f.BobCookie, nil}, {f.AdminCookie, nil}, {nil, apiclient.BearerHeader(bobToken.Access)}} {
 		for _, endpoint := range []string{driveItemsPath + "?parent_id=" + privateFolder.ID, driveItemsPath + "/" + privateFolder.ID} {
-			res, raw := doJSONReq(t, f.ti, http.MethodGet, endpoint, nil, principal.cookie, principal.headers)
-			assertAccountStatus(t, res, raw, http.StatusNotFound, "not_found")
+			res, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, endpoint, nil, principal.cookie, principal.headers)
+			apiclient.AssertStatus(t, res, raw, http.StatusNotFound, "not_found")
 		}
-		res, raw := doJSONReq(t, f.ti, http.MethodGet, driveItemsPath+"?cursor="+url.QueryEscape(*first.NextCursor), nil, principal.cookie, principal.headers)
-		assertAccountStatus(t, res, raw, http.StatusUnprocessableEntity, "invalid_cursor")
-		problem := decodeIsolation[httpapi.Problem](t, raw)
+		res, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, driveItemsPath+"?cursor="+url.QueryEscape(*first.NextCursor), nil, principal.cookie, principal.headers)
+		apiclient.AssertStatus(t, res, raw, http.StatusUnprocessableEntity, "invalid_cursor")
+		problem := apiclient.Decode[httpapi.Problem](t, raw)
 		if problem.RequestID == "" || len(problem.Errors) != 1 || problem.Errors[0].Location != "query.cursor" {
 			t.Fatalf("invalid cursor did not return its request and field information: %+v", problem)
 		}
 	}
-	res, raw := doJSONReq(t, f.ti, http.MethodGet, driveItemsPath+"?parent_id="+privateFolder.ID, nil, nil, bearer(aliceToken.Access))
-	assertAccountStatus(t, res, raw, http.StatusForbidden, "insufficient_scope")
-	res, raw = doJSONReq(t, f.ti, http.MethodGet, driveItemsPath+"?workspace_id="+f.alice.WorkspaceID, nil, nil, bearer(bobToken.Access))
-	assertAccountStatus(t, res, raw, http.StatusOK, "")
-	for _, item := range decodeIsolation[drive.Listing](t, raw).Items {
+	res, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, driveItemsPath+"?parent_id="+privateFolder.ID, nil, nil, apiclient.BearerHeader(aliceToken.Access))
+	apiclient.AssertStatus(t, res, raw, http.StatusForbidden, "insufficient_scope")
+	res, raw = apiclient.DoJSON(t, f.TI, http.MethodGet, driveItemsPath+"?workspace_id="+f.Alice.WorkspaceID, nil, nil, apiclient.BearerHeader(bobToken.Access))
+	apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
+	for _, item := range apiclient.Decode[drive.Listing](t, raw).Items {
 		if item.ID == privateFolder.ID {
 			t.Fatal("client-selected Workspace leaked Alice's item")
 		}
@@ -222,22 +221,22 @@ func TestLocalStorageSettingUsesExistingPrecedence(t *testing.T) {
 	t.Parallel()
 	dataDir, dbRoot, tomlRoot, envRoot := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	before := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
-	admin, cookie := setupAdminHTTP(t, before, "settings@example.test", "settings", isolationPassword)
+	admin, cookie := apiclient.SetupAdmin(t, before, "settings@example.test", "settings", testPassword)
 	const settingsPath = "/api/v1/admin/settings"
 	change := func(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie, root string, status int, code string) {
 		t.Helper()
-		res, raw := doJSONReq(t, ti, http.MethodPatch, settingsPath, map[string]string{"storage_local_root": root}, cookie, sameOriginHeaders(ti))
-		assertAccountStatus(t, res, raw, status, code)
+		res, raw := apiclient.DoJSON(t, ti, http.MethodPatch, settingsPath, map[string]string{"storage_local_root": root}, cookie, apiclient.SameOriginHeaders(ti))
+		apiclient.AssertStatus(t, res, raw, status, code)
 	}
 	change(t, before, cookie, "relative/path", http.StatusUnprocessableEntity, "validation_failed")
 	change(t, before, cookie, dbRoot, http.StatusUnprocessableEntity, "validation_failed")
 	storage := before.Instance.Config().LocalStorageRoot()
-	driveFixtureFile(t, filepath.Join(before.WorkspaceStoragePath(t, admin.WorkspaceID), "original.txt"), []byte("original"))
+	apiclient.WriteFixtureFile(t, filepath.Join(before.WorkspaceStoragePath(t, admin.WorkspaceID), "original.txt"), []byte("original"))
 	for _, root := range []string{dbRoot, tomlRoot, envRoot} {
 		if err := os.CopyFS(root, os.DirFS(storage)); err != nil {
 			t.Fatal(err)
 		}
-		driveFixtureFile(t, filepath.Join(root, "users", "settings", filepath.Base(root)+"-drive.txt"), []byte(root))
+		apiclient.WriteFixtureFile(t, filepath.Join(root, "users", "settings", filepath.Base(root)+"-drive.txt"), []byte(root))
 	}
 	change(t, before, cookie, dbRoot, http.StatusOK, "")
 	if before.Instance.Config().LocalStorageRoot() != dbRoot {
@@ -246,7 +245,7 @@ func TestLocalStorageSettingUsesExistingPrecedence(t *testing.T) {
 	if _, err := before.Instance.Drive().CreateFile(t.Context(), admin.WorkspaceID, "", "still-on-old-root.txt", strings.NewReader("pinned")); err != nil {
 		t.Fatal(err)
 	}
-	assertDriveBytes(t, filepath.Join(storage, "users", "settings", "still-on-old-root.txt"), []byte("pinned"))
+	apiclient.AssertFileBytes(t, filepath.Join(storage, "users", "settings", "still-on-old-root.txt"), []byte("pinned"))
 	if err := before.Instance.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -261,9 +260,9 @@ func TestLocalStorageSettingUsesExistingPrecedence(t *testing.T) {
 		{envRoot, config.SourceEnv, []testutil.Option{toml, testutil.WithEnv(map[string]string{"OUTPOST_STORAGE_LOCAL_ROOT": envRoot})}},
 	} {
 		ti := testutil.NewTestInstance(t, append([]testutil.Option{testutil.WithDataDir(dataDir)}, trial.opts...)...)
-		res, raw := doJSONReq(t, ti, http.MethodGet, settingsPath, nil, cookie, nil)
-		assertAccountStatus(t, res, raw, http.StatusOK, "")
-		settings := decodeIsolation[struct {
+		res, raw := apiclient.DoJSON(t, ti, http.MethodGet, settingsPath, nil, cookie, nil)
+		apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
+		settings := apiclient.Decode[struct {
 			Settings []settings.GeneralSetting `json:"settings"`
 		}](t, raw).Settings
 		for _, setting := range settings {
@@ -293,9 +292,9 @@ func TestDriveRefusesMissingAndDifferentStorageRoots(t *testing.T) {
 	}
 	opts := []testutil.Option{testutil.WithDataDir(dataDir), testutil.WithEnv(map[string]string{"OUTPOST_STORAGE_LOCAL_ROOT": root})}
 	before := testutil.NewTestInstance(t, opts...)
-	admin, cookie := setupAdminHTTP(t, before, "mount@example.test", "mount", isolationPassword)
+	admin, cookie := apiclient.SetupAdmin(t, before, "mount@example.test", "mount", testPassword)
 	original := filepath.Join(before.WorkspaceStoragePath(t, admin.WorkspaceID), "original.txt")
-	driveFixtureFile(t, original, []byte("preserve me"))
+	apiclient.WriteFixtureFile(t, original, []byte("preserve me"))
 	if err := before.Instance.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +320,7 @@ func TestDriveRefusesMissingAndDifferentStorageRoots(t *testing.T) {
 		t.Fatalf("startup provisioned on the underlying disk: %v", err)
 	}
 	foreign := filepath.Join(root, ".outpost-storage-id")
-	driveFixtureFile(t, foreign, []byte("11111111-2222-4333-8444-555555555555"))
+	apiclient.WriteFixtureFile(t, foreign, []byte("11111111-2222-4333-8444-555555555555"))
 	refuse()
 	if _, err := os.Lstat(filepath.Join(root, "users")); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("startup provisioned into another Instance's root: %v", err)
@@ -338,16 +337,16 @@ func TestDriveRefusesMissingAndDifferentStorageRoots(t *testing.T) {
 	}
 	restored := testutil.NewTestInstance(t, opts...)
 	driveItemNamed(t, listDrive(t, restored, cookie, "").Items, "original.txt")
-	assertDriveBytes(t, original, []byte("preserve me"))
+	apiclient.AssertFileBytes(t, original, []byte("preserve me"))
 }
 
 func TestDriveAdoptsExistingProvisionedRoot(t *testing.T) {
 	t.Parallel()
 	before := testutil.NewTestInstance(t)
-	admin, cookie := setupAdminHTTP(t, before, "legacy-drive@example.test", "legacy-drive", isolationPassword)
+	admin, cookie := apiclient.SetupAdmin(t, before, "legacy-drive@example.test", "legacy-drive", testPassword)
 	storage := before.Instance.Config().LocalStorageRoot()
 	file := filepath.Join(before.WorkspaceStoragePath(t, admin.WorkspaceID), "original.txt")
-	driveFixtureFile(t, file, []byte("original data"))
+	apiclient.WriteFixtureFile(t, file, []byte("original data"))
 
 	// Recreate the on-disk and database state of an Instance from #49.
 	if err := os.Remove(filepath.Join(storage, ".outpost-storage-id")); err != nil {
@@ -361,7 +360,7 @@ func TestDriveAdoptsExistingProvisionedRoot(t *testing.T) {
 	}
 	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(before.DataDir))
 	driveItemNamed(t, listDrive(t, upgraded, cookie, "").Items, "original.txt")
-	assertDriveBytes(t, file, []byte("original data"))
+	apiclient.AssertFileBytes(t, file, []byte("original data"))
 	if _, err := os.Stat(filepath.Join(storage, ".outpost-storage-id")); err != nil {
 		t.Fatal(err)
 	}
@@ -369,24 +368,24 @@ func TestDriveAdoptsExistingProvisionedRoot(t *testing.T) {
 
 func TestDriveMutationStagesBytesAndRecordsOneChange(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newDriveFixture(t)
 	createOrdinaryDriveFolders(t, f)
 	ctx := t.Context()
-	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
-	service := f.ti.Instance.Drive()
-	files := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
-	otherFolder := driveItemNamed(t, listDrive(t, f.ti, f.bobCookie, "").Items, "Notes")
-	initial := latestWorkspaceChange(t, f.ti, f.alice.WorkspaceID)
+	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
+	service := f.TI.Instance.Drive()
+	files := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "").Items, "Files")
+	otherFolder := driveItemNamed(t, listDrive(t, f.TI, f.BobCookie, "").Items, "Notes")
+	initial := apiclient.LatestWorkspaceChange(t, f.TI, f.Alice.WorkspaceID)
 	for _, name := range []string{"../escape", "a\\b", "a:b", "COM1.txt", "LPT².TXT", ".trash", ".git", "tail ", "tail.", "~$temp", "a\x00b"} {
-		if _, err := service.CreateFile(ctx, f.alice.WorkspaceID, files.ID, name, strings.NewReader("bytes")); !errors.Is(err, drive.ErrInvalidName) {
+		if _, err := service.CreateFile(ctx, f.Alice.WorkspaceID, files.ID, name, strings.NewReader("bytes")); !errors.Is(err, drive.ErrInvalidName) {
 			t.Errorf("invalid name %q: %v", name, err)
 		}
 	}
-	if _, err := service.CreateFile(ctx, f.alice.WorkspaceID, otherFolder.ID, "escape.txt", strings.NewReader("private")); !errors.Is(err, drive.ErrNotFound) {
+	if _, err := service.CreateFile(ctx, f.Alice.WorkspaceID, otherFolder.ID, "escape.txt", strings.NewReader("private")); !errors.Is(err, drive.ErrNotFound) {
 		t.Fatalf("cross-Workspace mutation: %v", err)
 	}
 	disconnected := errors.New("fixture stream interrupted")
-	if _, err := service.CreateFile(ctx, f.alice.WorkspaceID, files.ID, "interrupted.txt",
+	if _, err := service.CreateFile(ctx, f.Alice.WorkspaceID, files.ID, "interrupted.txt",
 		io.MultiReader(strings.NewReader("partial"), iotest.ErrReader(disconnected))); !errors.Is(err, disconnected) {
 		t.Fatalf("interrupted commit: %v", err)
 	}
@@ -396,45 +395,62 @@ func TestDriveMutationStagesBytesAndRecordsOneChange(t *testing.T) {
 	}
 
 	body := []byte("complete binary bytes\x00\xff")
-	item, err := service.CreateFile(ctx, f.alice.WorkspaceID, files.ID, "Cafe\u0301.txt", bytes.NewReader(body))
+	item, err := service.CreateFile(ctx, f.Alice.WorkspaceID, files.ID, "Cafe\u0301.txt", bytes.NewReader(body))
 	if err != nil || item.Name != "Café.txt" {
 		t.Fatalf("file commit = %+v, error %v", item, err)
 	}
-	assertDriveBytes(t, filepath.Join(dir, "Café.txt"), body)
-	if _, err := service.CreateFile(ctx, f.alice.WorkspaceID, files.ID, "CAFE\u0301.TXT", strings.NewReader("replace")); !errors.Is(err, drive.ErrNameTaken) {
+	apiclient.AssertFileBytes(t, filepath.Join(dir, "Café.txt"), body)
+	if _, err := service.CreateFile(ctx, f.Alice.WorkspaceID, files.ID, "CAFE\u0301.TXT", strings.NewReader("replace")); !errors.Is(err, drive.ErrNameTaken) {
 		t.Fatalf("normalization/case collision: %v", err)
 	}
-	assertDriveBytes(t, filepath.Join(dir, "Café.txt"), body)
-	row, err := f.ti.DB.Queries().GetDriveItemByPath(ctx, sqlcgen.GetDriveItemByPathParams{WorkspaceID: f.alice.WorkspaceID, RelPath: "Files/Café.txt"})
+	apiclient.AssertFileBytes(t, filepath.Join(dir, "Café.txt"), body)
+	row, err := f.TI.DB.Queries().GetDriveItemByPath(ctx, sqlcgen.GetDriveItemByPathParams{WorkspaceID: f.Alice.WorkspaceID, RelPath: "Files/Café.txt"})
 	if err != nil || row.ID != item.ID || row.SelfWrite == "" {
 		t.Fatalf("missing watcher registration: %+v, error %v", row, err)
 	}
 	if err := service.ScanExisting(ctx); err != nil {
 		t.Fatal(err)
 	}
-	res, raw := doJSONReq(t, f.ti, http.MethodGet, fmt.Sprintf("/api/v1/sync/changes?since=%d&pillars=drive", initial), nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, raw, http.StatusOK, "")
-	delta := decodeIsolation[httpapi.SyncChangesResponseBody](t, raw)
+	res, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, fmt.Sprintf("/api/v1/sync/changes?since=%d&pillars=drive", initial), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
+	delta := apiclient.Decode[httpapi.SyncChangesResponseBody](t, raw)
 	if len(delta.Items) != 1 || delta.Items[0].ResourceID != item.ID || delta.Items[0].ParentID == nil || *delta.Items[0].ParentID != files.ID {
 		t.Fatalf("expected exactly one committed change, got %+v", delta)
 	}
-	driveFixtureFile(t, filepath.Join(dir, "Café.txt"), []byte("external follow-up"))
+	apiclient.WriteFixtureFile(t, filepath.Join(dir, "Café.txt"), []byte("external follow-up"))
 	if err := service.ScanExisting(ctx); err != nil {
 		t.Fatal(err)
 	}
-	row, err = f.ti.DB.Queries().GetDriveItemByPath(ctx, sqlcgen.GetDriveItemByPathParams{WorkspaceID: f.alice.WorkspaceID, RelPath: "Files/Café.txt"})
+	row, err = f.TI.DB.Queries().GetDriveItemByPath(ctx, sqlcgen.GetDriveItemByPathParams{WorkspaceID: f.Alice.WorkspaceID, RelPath: "Files/Café.txt"})
 	if err != nil || row.ID != item.ID || row.SelfWrite != "" || row.SizeBytes != int64(len("external follow-up")) {
 		t.Fatalf("external edit was suppressed: %+v, error %v", row, err)
 	}
 
-	otherRoot := f.ti.WorkspaceStoragePath(t, f.bob.WorkspaceID)
+	// Stop the running Instance before replacing dir with a symlink so its
+	// background file watcher cannot follow the renamed folder by inode and
+	// update files.ID's rel_path before CreateFile runs.
+	cfg := f.TI.Instance.Config()
+	otherRoot := f.TI.WorkspaceStoragePath(t, f.Bob.WorkspaceID)
+	if err := f.TI.Instance.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err := db.Open(ctx, db.OpenOptions{DataDir: f.TI.DataDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	quietService, err := drive.Open(ctx, cfg, store, f.TI.Clock, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer quietService.Close()
 	if err := os.Rename(dir, dir+"-renamed"); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(filepath.Join(otherRoot, "Files"), dir); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.CreateFile(ctx, f.alice.WorkspaceID, files.ID, "escape.txt", strings.NewReader("private")); !errors.Is(err, drive.ErrUnsafePath) {
+	if _, err := quietService.CreateFile(ctx, f.Alice.WorkspaceID, files.ID, "escape.txt", strings.NewReader("private")); !errors.Is(err, drive.ErrUnsafePath) {
 		t.Fatalf("symlink path mutation: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(otherRoot, "Files", "escape.txt")); !errors.Is(err, fs.ErrNotExist) {
@@ -444,11 +460,11 @@ func TestDriveMutationStagesBytesAndRecordsOneChange(t *testing.T) {
 
 func TestDriveCommitRechecksNamesAfterStaging(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newDriveFixture(t)
 	createOrdinaryDriveFolders(t, f)
-	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
-	service := f.ti.Instance.Drive()
-	files := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
+	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
+	service := f.TI.Instance.Drive()
+	files := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "").Items, "Files")
 	dir := filepath.Join(root, "Files")
 
 	reader, writer := io.Pipe()
@@ -456,7 +472,7 @@ func TestDriveCommitRechecksNamesAfterStaging(t *testing.T) {
 	defer reader.Close()
 	result := make(chan error, 1)
 	go func() {
-		_, err := service.CreateFile(t.Context(), f.alice.WorkspaceID, files.ID, "report.txt", reader)
+		_, err := service.CreateFile(t.Context(), f.Alice.WorkspaceID, files.ID, "report.txt", reader)
 		result <- err
 	}()
 	if _, err := io.WriteString(writer, "complete import"); err != nil {
@@ -466,14 +482,14 @@ func TestDriveCommitRechecksNamesAfterStaging(t *testing.T) {
 		t.Fatalf("staging touched the Workspace while streaming: %v, %v", entries, err)
 	}
 	path := filepath.Join(dir, "REPORT.TXT")
-	driveFixtureFile(t, path, []byte("externally created during the import"))
+	apiclient.WriteFixtureFile(t, path, []byte("externally created during the import"))
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-result; !errors.Is(err, drive.ErrNameTaken) {
 		t.Fatalf("expected a commit-time name collision, got %v", err)
 	}
-	assertDriveBytes(t, path, []byte("externally created during the import"))
+	apiclient.AssertFileBytes(t, path, []byte("externally created during the import"))
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
 		t.Fatalf("colliding commit left entries %v, error %v", entries, err)
 	}
@@ -481,10 +497,10 @@ func TestDriveCommitRechecksNamesAfterStaging(t *testing.T) {
 
 func TestDriveCancellationAndRecreation(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newDriveFixture(t)
 	ctx := t.Context()
-	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
-	service := f.ti.Instance.Drive()
+	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
+	service := f.TI.Instance.Drive()
 
 	request, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -493,7 +509,7 @@ func TestDriveCancellationAndRecreation(t *testing.T) {
 	defer reader.Close()
 	result := make(chan error, 1)
 	go func() {
-		_, err := service.CreateFile(request, f.alice.WorkspaceID, "", "cancelled.txt", reader)
+		_, err := service.CreateFile(request, f.Alice.WorkspaceID, "", "cancelled.txt", reader)
 		result <- err
 	}()
 	if _, err := io.WriteString(writer, "complete but cancelled"); err != nil {
@@ -510,32 +526,32 @@ func TestDriveCancellationAndRecreation(t *testing.T) {
 		t.Fatalf("cancelled stream published bytes: %v", err)
 	}
 
-	first, err := service.CreateFile(ctx, f.alice.WorkspaceID, "", "recreated.txt", strings.NewReader("first"))
+	first, err := service.CreateFile(ctx, f.Alice.WorkspaceID, "", "recreated.txt", strings.NewReader("first"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(filepath.Join(root, first.Name)); err != nil {
 		t.Fatal(err)
 	}
-	second, err := service.CreateFile(ctx, f.alice.WorkspaceID, "", first.Name, strings.NewReader("second"))
+	second, err := service.CreateFile(ctx, f.Alice.WorkspaceID, "", first.Name, strings.NewReader("second"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if first.ID == second.ID {
 		t.Fatalf("recreated path inherited old ID %q", first.ID)
 	}
-	res, raw := doJSONReq(t, f.ti, http.MethodGet, driveItemsPath+"/"+first.ID, nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, raw, http.StatusNotFound, "not_found")
-	assertDriveBytes(t, filepath.Join(root, first.Name), []byte("second"))
+	res, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, driveItemsPath+"/"+first.ID, nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, raw, http.StatusNotFound, "not_found")
+	apiclient.AssertFileBytes(t, filepath.Join(root, first.Name), []byte("second"))
 }
 
 func TestDriveScanFailureStaysInItsWorkspace(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newDriveFixture(t)
 	createOrdinaryDriveFolders(t, f)
-	aliceRoot := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
-	bobRoot := f.ti.WorkspaceStoragePath(t, f.bob.WorkspaceID)
-	if err := f.ti.Instance.Close(); err != nil {
+	aliceRoot := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
+	bobRoot := f.TI.WorkspaceStoragePath(t, f.Bob.WorkspaceID)
+	if err := f.TI.Instance.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Rename(aliceRoot, aliceRoot+"-offline"); err != nil {
@@ -544,51 +560,51 @@ func TestDriveScanFailureStaysInItsWorkspace(t *testing.T) {
 	if err := os.Symlink(bobRoot, aliceRoot); err != nil {
 		t.Fatal(err)
 	}
-	restarted := testutil.NewTestInstance(t, testutil.WithDataDir(f.ti.DataDir))
-	res, raw := driveGetAfterIndex(t, restarted, f.aliceCookie, driveItemsPath)
-	assertAccountStatus(t, res, raw, http.StatusServiceUnavailable, "storage_unavailable")
+	restarted := testutil.NewTestInstance(t, testutil.WithDataDir(f.TI.DataDir))
+	res, raw := driveGetAfterIndex(t, restarted, f.AliceCookie, driveItemsPath)
+	apiclient.AssertStatus(t, res, raw, http.StatusServiceUnavailable, "storage_unavailable")
 	if bytes.Contains(raw, []byte(bobRoot)) {
 		t.Fatal("storage error exposed a host path")
 	}
-	driveItemNamed(t, listDrive(t, restarted, f.bobCookie, "").Items, "Notes")
+	driveItemNamed(t, listDrive(t, restarted, f.BobCookie, "").Items, "Notes")
 }
 
 func TestDriveRecoversPublishedBytesAfterIndexFailure(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newDriveFixture(t)
 	createOrdinaryDriveFolders(t, f)
 	ctx := t.Context()
-	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
-	_, err := f.ti.DB.Writer().ExecContext(ctx, `CREATE TRIGGER test_abort_drive_index
+	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
+	_, err := f.TI.DB.Writer().ExecContext(ctx, `CREATE TRIGGER test_abort_drive_index
 		BEFORE INSERT ON drive_items WHEN NEW.name = 'committed.txt'
 		BEGIN SELECT RAISE(ABORT, 'test index failure'); END`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = f.ti.Instance.Drive().CreateFile(ctx, f.alice.WorkspaceID, "", "committed.txt", strings.NewReader("complete bytes"))
+	_, err = f.TI.Instance.Drive().CreateFile(ctx, f.Alice.WorkspaceID, "", "committed.txt", strings.NewReader("complete bytes"))
 	if err == nil {
 		t.Fatal("expected index failure")
 	}
-	assertDriveBytes(t, filepath.Join(root, "committed.txt"), []byte("complete bytes"))
-	res, raw := doJSONReq(t, f.ti, http.MethodGet, driveItemsPath, nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, raw, http.StatusServiceUnavailable, "storage_unavailable")
-	driveItemNamed(t, listDrive(t, f.ti, f.bobCookie, "").Items, "Notes")
-	if _, err := f.ti.DB.Writer().ExecContext(ctx, "DROP TRIGGER test_abort_drive_index"); err != nil {
+	apiclient.AssertFileBytes(t, filepath.Join(root, "committed.txt"), []byte("complete bytes"))
+	res, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, driveItemsPath, nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, raw, http.StatusServiceUnavailable, "storage_unavailable")
+	driveItemNamed(t, listDrive(t, f.TI, f.BobCookie, "").Items, "Notes")
+	if _, err := f.TI.DB.Writer().ExecContext(ctx, "DROP TRIGGER test_abort_drive_index"); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.ti.Instance.Close(); err != nil {
+	if err := f.TI.Instance.Close(); err != nil {
 		t.Fatal(err)
 	}
-	restarted := testutil.NewTestInstance(t, testutil.WithDataDir(f.ti.DataDir))
-	driveItemNamed(t, listDrive(t, restarted, f.aliceCookie, "").Items, "committed.txt")
-	assertDriveBytes(t, filepath.Join(root, "committed.txt"), []byte("complete bytes"))
+	restarted := testutil.NewTestInstance(t, testutil.WithDataDir(f.TI.DataDir))
+	driveItemNamed(t, listDrive(t, restarted, f.AliceCookie, "").Items, "committed.txt")
+	apiclient.AssertFileBytes(t, filepath.Join(root, "committed.txt"), []byte("complete bytes"))
 }
 
 func TestDriveServesHTTPWhileIndexing(t *testing.T) {
 	t.Parallel()
 	ti := testutil.NewTestInstance(t)
-	user, cookie := setupAdminHTTP(t, ti, "scan@example.test", "scan", isolationPassword)
-	driveFixtureFile(t, filepath.Join(ti.WorkspaceStoragePath(t, user.WorkspaceID), "from-disk.txt"), []byte("scanned later"))
+	user, cookie := apiclient.SetupAdmin(t, ti, "scan@example.test", "scan", testPassword)
+	apiclient.WriteFixtureFile(t, filepath.Join(ti.WorkspaceStoragePath(t, user.WorkspaceID), "from-disk.txt"), []byte("scanned later"))
 
 	// Hold SQLite's single writer connection. The scan can be scheduled
 	// and its state reported, but it cannot yet advance its generation.
@@ -603,12 +619,12 @@ func TestDriveServesHTTPWhileIndexing(t *testing.T) {
 		t.Fatal(err)
 	}
 	cancel()
-	res, raw := doJSONReq(t, ti, http.MethodGet, "/healthz", nil, nil, nil)
-	assertAccountStatus(t, res, raw, http.StatusOK, "")
-	res, raw = doJSONReq(t, ti, http.MethodGet, "/api/v1/me", nil, cookie, nil)
-	assertAccountStatus(t, res, raw, http.StatusOK, "")
-	res, raw = doJSONReq(t, ti, http.MethodGet, driveItemsPath, nil, cookie, nil)
-	assertAccountStatus(t, res, raw, http.StatusServiceUnavailable, "drive_indexing")
+	res, raw := apiclient.DoJSON(t, ti, http.MethodGet, "/healthz", nil, nil, nil)
+	apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
+	res, raw = apiclient.DoJSON(t, ti, http.MethodGet, "/api/v1/me", nil, cookie, nil)
+	apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
+	res, raw = apiclient.DoJSON(t, ti, http.MethodGet, driveItemsPath, nil, cookie, nil)
+	apiclient.AssertStatus(t, res, raw, http.StatusServiceUnavailable, "drive_indexing")
 	if retry := res.Header.Get("Retry-After"); retry != "1" {
 		t.Fatalf("Retry-After = %q, want 1", retry)
 	}
@@ -624,12 +640,12 @@ func TestDriveRetainsIndexForUnreadableSubtree(t *testing.T) {
 		t.Skip("root can read the directory despite its permissions")
 	}
 	ti := testutil.NewTestInstance(t)
-	user, cookie := setupAdminHTTP(t, ti, "partial@example.test", "partial", isolationPassword)
+	user, cookie := apiclient.SetupAdmin(t, ti, "partial@example.test", "partial", testPassword)
 	root := ti.WorkspaceStoragePath(t, user.WorkspaceID)
 	blocked := filepath.Join(root, "Unreadable%_")
 	neighbor := filepath.Join(root, "Unreadable%_ sibling.txt")
-	driveFixtureFile(t, filepath.Join(blocked, "keep.txt"), []byte("original"))
-	driveFixtureFile(t, neighbor, []byte("delete me"))
+	apiclient.WriteFixtureFile(t, filepath.Join(blocked, "keep.txt"), []byte("original"))
+	apiclient.WriteFixtureFile(t, neighbor, []byte("delete me"))
 	if err := ti.Instance.Drive().ScanExisting(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -648,7 +664,7 @@ func TestDriveRetainsIndexForUnreadableSubtree(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(blocked, 0o750) })
-	driveFixtureFile(t, filepath.Join(root, "healthy.txt"), []byte("can still scan"))
+	apiclient.WriteFixtureFile(t, filepath.Join(root, "healthy.txt"), []byte("can still scan"))
 	restarted := testutil.NewTestInstance(t, testutil.WithDataDir(ti.DataDir))
 	after := listDrive(t, restarted, cookie, "").Items
 	driveItemNamed(t, after, "healthy.txt")
@@ -658,8 +674,8 @@ func TestDriveRetainsIndexForUnreadableSubtree(t *testing.T) {
 	if actual := driveItemNamed(t, listDrive(t, restarted, cookie, query).Items, keep.Name); actual.ID != keep.ID {
 		t.Fatalf("unreadable descendant changed ID from %s to %s", keep.ID, actual.ID)
 	}
-	res, raw := doJSONReq(t, restarted, http.MethodGet, driveItemsPath+"/"+deleted.ID, nil, cookie, nil)
-	assertAccountStatus(t, res, raw, http.StatusNotFound, "not_found")
+	res, raw := apiclient.DoJSON(t, restarted, http.MethodGet, driveItemsPath+"/"+deleted.ID, nil, cookie, nil)
+	apiclient.AssertStatus(t, res, raw, http.StatusNotFound, "not_found")
 	if err := os.Chmod(blocked, 0o750); err != nil {
 		t.Fatal(err)
 	}
@@ -669,8 +685,8 @@ func TestDriveRetainsIndexForUnreadableSubtree(t *testing.T) {
 	if err := restarted.Instance.Drive().ScanExisting(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	res, raw = doJSONReq(t, restarted, http.MethodGet, driveItemsPath+"/"+keep.ID, nil, cookie, nil)
-	assertAccountStatus(t, res, raw, http.StatusNotFound, "not_found")
+	res, raw = apiclient.DoJSON(t, restarted, http.MethodGet, driveItemsPath+"/"+keep.ID, nil, cookie, nil)
+	apiclient.AssertStatus(t, res, raw, http.StatusNotFound, "not_found")
 }
 
 func phaseZeroDriveAccount(t *testing.T, dir string) (auth.User, string) {
@@ -704,7 +720,7 @@ func phaseZeroDriveAccount(t *testing.T, dir string) (auth.User, string) {
 		t.Fatal(err)
 	}
 	user, _, err := svc.BootstrapHeadless(ctx, auth.SetupInput{
-		Email: "legacy@example.test", Username: "legacy", Password: isolationPassword, Source: "cli",
+		Email: "legacy@example.test", Username: "legacy", Password: testPassword, Source: "cli",
 	}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -714,17 +730,6 @@ func phaseZeroDriveAccount(t *testing.T, dir string) (auth.User, string) {
 		t.Fatal(err)
 	}
 	return *user, slug
-}
-
-// mustReadDir stays for in-flight branches written before
-// testutil.MigrationsBefore; new upgrade tests use that helper instead.
-func mustReadDir(t *testing.T, fsys fs.FS) []fs.DirEntry {
-	t.Helper()
-	entries, err := fs.ReadDir(fsys, ".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return entries
 }
 
 func assertPhaseZeroBackup(t *testing.T, ti *testutil.TestInstance, userID, slug string) {
@@ -748,72 +753,5 @@ func assertPhaseZeroBackup(t *testing.T, ti *testutil.TestInstance, userID, slug
 	}
 	if err := backup.QueryRowContext(ctx, "SELECT storage_slug FROM users WHERE id = ?", userID).Scan(&backupSlug); err != nil || backupSlug != slug {
 		t.Fatalf("backup lost the legacy account mapping: %q, error %v", backupSlug, err)
-	}
-}
-
-func driveGetAfterIndex(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie, endpoint string) (*http.Response, []byte) {
-	t.Helper()
-	var res *http.Response
-	var raw []byte
-	eventuallyDrive(t, "Drive finished indexing", func() bool {
-		res, raw = doJSONReq(t, ti, http.MethodGet, endpoint, nil, cookie, nil)
-		return res.StatusCode != http.StatusServiceUnavailable || !bytes.Contains(raw, []byte(`"code":"drive_indexing"`))
-	})
-	return res, raw
-}
-
-func listDrive(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie, query string) drive.Listing {
-	t.Helper()
-	res, raw := driveGetAfterIndex(t, ti, cookie, driveItemsPath+query)
-	assertAccountStatus(t, res, raw, http.StatusOK, "")
-	decoded := decodeIsolation[drive.Listing](t, raw)
-	if res.Header.Get("Cache-Control") != "private, no-store" || decoded.Items == nil || decoded.Breadcrumbs == nil {
-		t.Fatalf("unexpected Drive listing headers/body: %v %s", res.Header, raw)
-	}
-	return decoded
-}
-
-func driveItemNamed(t *testing.T, items []drive.Item, name string) drive.Item {
-	t.Helper()
-	for _, item := range items {
-		if item.Name == name {
-			return item
-		}
-	}
-	t.Fatalf("expected %q in %+v", name, items)
-	return drive.Item{}
-}
-
-func driveFixtureFile(t *testing.T, name string, bytes []byte) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(name), 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(name, bytes, 0o640); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func assertDriveBytes(t *testing.T, name string, want []byte) {
-	t.Helper()
-	got, err := os.ReadFile(name)
-	if err != nil || !bytes.Equal(got, want) {
-		t.Fatalf("unexpected bytes in fixture %q: %q, error %v", name, got, err)
-	}
-}
-
-func latestWorkspaceChange(t *testing.T, ti *testutil.TestInstance, workspaceID string) int64 {
-	t.Helper()
-	latest, err := ti.Sync.LatestSeq(t.Context(), workspaceID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return latest
-}
-
-func createOrdinaryDriveFolders(t *testing.T, f isolationFixture) {
-	t.Helper()
-	for _, name := range []string{"Files", "Photos", "Music", "Videos"} {
-		driveCreateFolder(t, f, "", name, nil)
 	}
 }
