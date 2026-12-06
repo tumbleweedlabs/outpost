@@ -19,6 +19,8 @@ describe('Universal Create actions', () => {
     expect(createPillarForPath('/notes/itm_123')).toBe('notes');
     expect(createPillarForPath('/calendar')).toBe('calendar');
     expect(createPillarForPath('/contacts')).toBe('contacts');
+    expect(createPillarForPath('/tasks')).toBe('tasks');
+    expect(createPillarForPath('/tasks/T-12')).toBe('tasks');
     expect(createPillarForPath('/settings')).toBeNull();
     expect(createPillarForPath('/settings/shortcuts')).toBeNull();
     expect(createPillarForPath('/admin')).toBeNull();
@@ -30,6 +32,7 @@ describe('Universal Create actions', () => {
     expect(primaryCreateAction('notes').buttonLabel).toBe('New note');
     expect(primaryCreateAction('calendar').buttonLabel).toBe('New event');
     expect(primaryCreateAction('contacts').buttonLabel).toBe('New contact');
+    expect(primaryCreateAction('tasks').buttonLabel).toBe('New task');
   });
 
   it('sorts active Pillar actions on top and one primary per unfocused Pillar in Navigation Rail order below', () => {
@@ -38,32 +41,37 @@ describe('Universal Create actions', () => {
     });
     expect(notes.active.map((a) => a.label)).toEqual(['New note', 'New folder', "Today's note"]);
     expect(notes.active.some((a) => /note folder/i.test(a.label))).toBe(false);
-    expect(notes.other.map((a) => a.pillar)).toEqual(['mail', 'drive', 'calendar', 'contacts']);
-    expect(notes.other.map((a) => a.label)).toEqual(['Compose', 'Upload files', 'New event', 'New contact']);
+    expect(notes.other.map((a) => a.pillar)).toEqual(['mail', 'calendar', 'contacts', 'tasks', 'drive']);
+    expect(notes.other.map((a) => a.label)).toEqual(['Compose', 'New event', 'New contact', 'New task', 'Upload files']);
 
     const drive = getCreateMenuSections('drive');
     expect(drive.active.map((a) => a.label)).toEqual(['Upload files', 'Upload folder', 'New folder']);
-    expect(drive.other.map((a) => a.pillar)).toEqual(['mail', 'notes', 'calendar', 'contacts']);
+    expect(drive.other.map((a) => a.pillar)).toEqual(['mail', 'calendar', 'contacts', 'tasks', 'notes']);
 
     const calendar = getCreateMenuSections('calendar');
     expect(calendar.active.map((a) => a.label)).toEqual(['New event', 'New calendar']);
-    expect(calendar.other.map((a) => a.pillar)).toEqual(['mail', 'drive', 'notes', 'contacts']);
+    expect(calendar.other.map((a) => a.pillar)).toEqual(['mail', 'contacts', 'tasks', 'drive', 'notes']);
 
     const contacts = getCreateMenuSections('contacts');
     expect(contacts.active.map((a) => a.label)).toEqual(['New contact', 'New address book']);
-    expect(contacts.other.map((a) => a.pillar)).toEqual(['mail', 'drive', 'notes', 'calendar']);
+    expect(contacts.other.map((a) => a.pillar)).toEqual(['mail', 'calendar', 'tasks', 'drive', 'notes']);
+
+    const tasks = getCreateMenuSections('tasks');
+    expect(tasks.active.map((a) => a.label)).toEqual(['New task']);
+    expect(tasks.other.map((a) => a.pillar)).toEqual(['mail', 'calendar', 'contacts', 'drive', 'notes']);
   });
 
-  it('lists all five primary create actions in Navigation Rail order outside any Pillar', () => {
+  it('lists all six primary create actions in Navigation Rail order outside any Pillar', () => {
     const outside = getCreateMenuSections(null);
     expect(outside.active).toEqual([]);
     expect(outside.other.map((a) => a.pillar)).toEqual([...createPillarOrder]);
     expect(orderedCreateActions(null).map((a) => a.id)).toEqual([
       'mail.compose',
-      'drive.upload',
-      'notes.newNote',
       'calendar.newEvent',
       'contacts.newContact',
+      'tasks.newTask',
+      'drive.upload',
+      'notes.newNote',
     ]);
   });
 
@@ -175,18 +183,20 @@ describe('Universal Create actions', () => {
         'New folder',
         "Today's note",
         'Compose',
-        'Upload files',
         'New event',
         'New contact',
+        'New task',
+        'Upload files',
       ]);
 
       const outsideMatch = matchCreateActions('create:', null)!;
       expect(outsideMatch.actions.map((a) => a.id)).toEqual([
         'mail.compose',
-        'drive.upload',
-        'notes.newNote',
         'calendar.newEvent',
         'contacts.newContact',
+        'tasks.newTask',
+        'drive.upload',
+        'notes.newNote',
       ]);
     });
 
@@ -215,6 +225,7 @@ describe('Universal Create actions', () => {
       expect(matchCreateActions('create:email Weekly update', 'drive')?.actions[0]?.id).toBe('mail.compose');
       expect(matchCreateActions('create:event Design review', 'drive')?.actions[0]?.id).toBe('calendar.newEvent');
       expect(matchCreateActions('create:contact Ada Lovelace', 'drive')?.actions[0]?.id).toBe('contacts.newContact');
+      expect(matchCreateActions('create:task Call plumber', 'drive')?.actions[0]?.id).toBe('tasks.newTask');
       expect(matchCreateActions('create:note Q3 roadmap', 'drive')?.actions[0]?.id).toBe('notes.newNote');
 
       // Contacts address book aliases.
@@ -224,9 +235,10 @@ describe('Universal Create actions', () => {
       const partialNew = matchCreateActions('create:new', 'drive')!;
       expect(partialNew.actions.map((a) => a.id)).toEqual([
         'drive.newFolder',
-        'notes.newNote',
         'calendar.newEvent',
         'contacts.newContact',
+        'tasks.newTask',
+        'notes.newNote',
       ]);
 
       // Unknown token returns empty actions.

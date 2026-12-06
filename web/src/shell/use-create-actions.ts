@@ -14,6 +14,7 @@ import {
   FolderPlus,
   FolderUp,
   LayoutTemplate,
+  SquareCheckBig,
   SquarePen,
   Upload,
   UserPlus,
@@ -47,6 +48,7 @@ export const createActionIcons: Record<CreateActionId, LucideIcon> = {
   'calendar.newCalendar': CalendarDays,
   'contacts.newContact': UserPlus,
   'contacts.newAddressBook': BookUser,
+  'tasks.newTask': SquareCheckBig,
 };
 
 export function useCreateActions(path: string) {

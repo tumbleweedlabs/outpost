@@ -92,9 +92,10 @@ test.describe('Universal Create (Split + New)', () => {
       'New folder',
       "Today's note",
       'Compose',
-      'Upload files',
       'New event',
       'New contact',
+      'New task',
+      'Upload files',
     ]);
     expect(notesMenuItems.some((label) => /note folder/i.test(label))).toBe(false);
     await page.keyboard.press('Escape');
@@ -118,9 +119,10 @@ test.describe('Universal Create (Split + New)', () => {
       'Upload folder',
       'New folder',
       'Compose',
-      'New note',
       'New event',
       'New contact',
+      'New task',
+      'New note',
     ]);
 
     // Cross-Pillar create: pick New event from Drive -> switches to Calendar and opens New event dialog.
@@ -152,7 +154,7 @@ test.describe('Universal Create (Split + New)', () => {
     await expect(page.getByTestId('pillar-sidebar').getByRole('button', { name: 'New address book', exact: true })).toBeVisible();
     await expect(page.locator('.contacts-empty').getByRole('button', { name: 'New contact', exact: true }).first()).toBeVisible();
 
-    // 6. Outside a Pillar (User Settings): single + New menu button with all 5 primaries in rail order, no separator.
+    // 6. Outside a Pillar (User Settings): single + New menu button with all 6 primaries in rail order, no separator.
     await page.goto('/settings');
     await expect(page.getByRole('heading', { level: 1, name: 'User Settings' })).toBeVisible();
     await expect(primary).toHaveCount(0);
@@ -161,7 +163,7 @@ test.describe('Universal Create (Split + New)', () => {
     await expect(menu.getByTestId('header-new-separator')).toHaveCount(0);
     expect(await menu.getByRole('menuitem').evaluateAll((items) =>
       items.map((el) => el.getAttribute('aria-label') ?? el.textContent?.trim() ?? ''),
-    )).toEqual(['Compose', 'Upload files', 'New note', 'New event', 'New contact']);
+    )).toEqual(['Compose', 'New event', 'New contact', 'New task', 'Upload files', 'New note']);
     await page.keyboard.press('Escape');
   });
 
@@ -414,9 +416,10 @@ test.describe('Universal Create (Split + New)', () => {
       'New folder',
       "Today's note",
       'Compose',
-      'Upload files',
       'New event',
       'New contact',
+      'New task',
+      'Upload files',
     ]);
     expect(createLabels.some((label) => /note folder/i.test(label))).toBe(false);
     expect(searchRequests).toEqual([]);
