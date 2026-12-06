@@ -2,13 +2,16 @@ import {
   createRootRouteWithContext, createRoute, createRouter, lazyRouteComponent, Link, Outlet, redirect, useLocation, useRouter,
 } from '@tanstack/react-router';
 import { QueryClient, useQuery } from '@tanstack/react-query';
-import { lazy, Suspense, useCallback } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef } from 'react';
 import { Login, Register, Reset, Setup } from '../account/auth';
 import { accountLinkToken } from '../account/auth-links';
 import { Standalone } from '../account/standalone';
 import { instanceQuery, profileQuery } from '../api/queries';
 import { useAppearance } from '../appearance/use-appearance';
+import { showToast } from '../components/ui/toast';
+import { openMailtoCompose } from '../mail/compose/compose-sheet';
 import { MailPage } from '../mail/mail-page';
+import { extractRawMailtoParam, MAILTO_HANDLER_PATH, parseMailto } from '../mail/mailto';
 import { validateMailSearch, type MailPhoneScreen } from '../mail/search';
 import { DriveBrowser, type DriveRouteView } from '../drive/browser';
 import type { DriveSearchParams, DriveSearchSort } from '../drive/search';
@@ -112,6 +115,49 @@ const mail = createRoute({
         void navigate({ search: (current) => ({ ...current, q: query || undefined }), replace: true, resetScroll: false });
       }}
       onMessageOpened={onMessageOpened} />;
+  },
+});
+
+const mailCompose = createRoute({
+  getParentRoute: () => workspace,
+  path: MAILTO_HANDLER_PATH,
+  validateSearch: (search: Record<string, unknown>): { mailto?: string } => ({
+    mailto: typeof search.mailto === 'string' ? search.mailto : undefined,
+  }),
+  component: function MailComposeRoute() {
+    const navigate = mailCompose.useNavigate();
+    const { mailto } = mailCompose.useSearch();
+    const searchStr = useLocation({ select: (location) => location.searchStr });
+    const handledRef = useRef<string | symbol>(Symbol('unhandled'));
+
+    useEffect(() => {
+      let cancelled = false;
+      const raw = extractRawMailtoParam(searchStr, mailto);
+      const key = raw ?? '';
+      const handle = async () => {
+        await Promise.resolve();
+        if (cancelled || handledRef.current === key) return;
+        handledRef.current = key;
+        if (raw !== undefined) {
+          const parsed = parseMailto(raw);
+          if (parsed) {
+            const opened = await openMailtoCompose(parsed);
+            if (!opened) {
+              showToast({ message: 'Save or close the current draft before opening this email link.' });
+            }
+          } else if (raw.trim() !== '') {
+            showToast({ message: 'That link is not a valid email link.' });
+          }
+        }
+        if (!cancelled) {
+          void navigate({ to: '/mail', replace: true });
+        }
+      };
+      void handle();
+      return () => { cancelled = true; };
+    }, [mailto, navigate, searchStr]);
+
+    return null;
   },
 });
 
@@ -546,7 +592,7 @@ const uiKitSection = createRoute({
 
 const routeTree = root.addChildren([
   workspace.addChildren([
-    home, mail, drive, calendar, contacts, notes.addChildren([notesIndex, noteDetail]),
+    home, mail, mailCompose, drive, calendar, contacts, notes.addChildren([notesIndex, noteDetail]),
     settings.addChildren([appearance, profileSettings, storageSettings, mailSettings, mailAccountSettings, calendarSettings, notesSettings, notificationSettings, syncDAVRedirect, syncDAV, syncConnection, security, securityActivity, shortcutSettings]),
     uiKit.addChildren([uiKitSection]),
     admin.addChildren([adminIndex, adminUsers, adminUser, ...adminRedirectRoutes, adminSystem, adminJobs, adminLogs, adminAudit, adminBackups, adminGeneral, adminSignIn, adminConnectedAccounts, adminStorage, adminEmail]),
