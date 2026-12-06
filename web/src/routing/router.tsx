@@ -2,13 +2,16 @@ import {
   createRootRouteWithContext, createRoute, createRouter, lazyRouteComponent, Link, Outlet, redirect, useLocation, useRouter,
 } from '@tanstack/react-router';
 import { QueryClient, useQuery } from '@tanstack/react-query';
-import { lazy, Suspense, useCallback } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef } from 'react';
 import { Login, Register, Reset, Setup } from '../account/auth';
 import { accountLinkToken } from '../account/auth-links';
 import { Standalone } from '../account/standalone';
 import { instanceQuery, profileQuery } from '../api/queries';
 import { useAppearance } from '../appearance/use-appearance';
+import { showToast } from '../components/ui/toast';
+import { openMailtoCompose } from '../mail/compose/compose-sheet';
 import { MailPage } from '../mail/mail-page';
+import { extractRawMailtoParam, MAILTO_HANDLER_PATH, parseMailto } from '../mail/mailto';
 import type { MailPhoneScreen } from '../mail/search';
 import { mailSearchAdapter } from '../mail/search-adapter';
 import { DriveBrowser } from '../drive/browser';
@@ -17,6 +20,13 @@ import { NotesPage } from '../notes/notes-page';
 import { notesSearchAdapter } from '../notes/search-adapter';
 import { CalendarPage } from '../calendar/agenda';
 import { calendarSearchAdapter } from '../calendar/search-adapter';
+import {
+  clearPendingWebcalSubscription,
+  extractRawWebcalParam,
+  parseWebcal,
+  queueWebcalSubscription,
+  WEBCAL_HANDLER_PATH,
+} from '../calendar/webcal';
 import { ContactsPage } from '../contacts/contacts-page';
 import { contactsSearchAdapter } from '../contacts/search-adapter';
 import { pillars } from '../shell/pillars';
@@ -116,6 +126,49 @@ const mail = createRoute({
   },
 });
 
+const mailCompose = createRoute({
+  getParentRoute: () => workspace,
+  path: MAILTO_HANDLER_PATH,
+  validateSearch: (search: Record<string, unknown>): { mailto?: string } => ({
+    mailto: typeof search.mailto === 'string' ? search.mailto : undefined,
+  }),
+  component: function MailComposeRoute() {
+    const navigate = mailCompose.useNavigate();
+    const { mailto } = mailCompose.useSearch();
+    const searchStr = useLocation({ select: (location) => location.searchStr });
+    const handledRef = useRef<string | symbol>(Symbol('unhandled'));
+
+    useEffect(() => {
+      let cancelled = false;
+      const raw = extractRawMailtoParam(searchStr, mailto);
+      const key = raw ?? '';
+      const handle = async () => {
+        await Promise.resolve();
+        if (cancelled || handledRef.current === key) return;
+        handledRef.current = key;
+        if (raw !== undefined) {
+          const parsed = parseMailto(raw);
+          if (parsed) {
+            const opened = await openMailtoCompose(parsed);
+            if (!opened) {
+              showToast({ message: 'Save or close the current draft before opening this email link.' });
+            }
+          } else if (raw.trim() !== '') {
+            showToast({ message: 'That link is not a valid email link.' });
+          }
+        }
+        if (!cancelled) {
+          void navigate({ to: '/mail', replace: true });
+        }
+      };
+      void handle();
+      return () => { cancelled = true; };
+    }, [mailto, navigate, searchStr]);
+
+    return null;
+  },
+});
+
 const calendar = createRoute({
   getParentRoute: () => workspace,
   path: '/calendar',
@@ -125,6 +178,53 @@ const calendar = createRoute({
     return <CalendarPage pillar={pillars.find((pillar) => pillar.path === '/calendar')!}
       userID={calendar.useRouteContext().user.id} search={calendar.useSearch()}
       onNavigate={(search) => { void navigate({ search, resetScroll: false }); }} />;
+  },
+});
+
+const calendarSubscribe = createRoute({
+  getParentRoute: () => workspace,
+  path: WEBCAL_HANDLER_PATH,
+  validateSearch: (search: Record<string, unknown>): { url?: string } => ({
+    url: typeof search.url === 'string' ? search.url : undefined,
+  }),
+  component: function CalendarSubscribeRoute() {
+    const navigate = calendarSubscribe.useNavigate();
+    const { url } = calendarSubscribe.useSearch();
+    const searchStr = useLocation({ select: (location) => location.searchStr });
+    const handledRef = useRef<string | symbol>(Symbol('unhandled'));
+
+    useEffect(() => {
+      let cancelled = false;
+      const raw = extractRawWebcalParam(searchStr, url);
+      const key = raw ?? '';
+      const handle = async () => {
+        await Promise.resolve();
+        if (cancelled || handledRef.current === key) return;
+        handledRef.current = key;
+        if (raw !== undefined) {
+          const parsed = parseWebcal(raw);
+          if (parsed) {
+            const queued = queueWebcalSubscription(parsed);
+            if (!cancelled) {
+              void navigate({ to: '/settings/calendar-contacts', replace: true }).catch(() => {
+                clearPendingWebcalSubscription(queued.id);
+              });
+            }
+            return;
+          }
+          if (raw.trim() !== '') {
+            showToast({ message: 'That link is not a valid calendar link.' });
+          }
+        }
+        if (!cancelled) {
+          void navigate({ to: '/calendar', replace: true });
+        }
+      };
+      void handle();
+      return () => { cancelled = true; };
+    }, [navigate, searchStr, url]);
+
+    return null;
   },
 });
 
@@ -519,7 +619,7 @@ const uiKitSection = createRoute({
 
 const routeTree = root.addChildren([
   workspace.addChildren([
-    home, mail, drive, calendar, contacts, notes.addChildren([notesIndex, noteDetail]),
+    home, mail, mailCompose, drive, calendar, calendarSubscribe, contacts, notes.addChildren([notesIndex, noteDetail]),
     settings.addChildren([appearance, profileSettings, storageSettings, mailSettings, mailAccountSettings, calendarSettings, notesSettings, notificationSettings, syncDAVRedirect, syncDAV, syncConnection, security, securityActivity, shortcutSettings]),
     uiKit.addChildren([uiKitSection]),
     admin.addChildren([adminIndex, adminUsers, adminUser, ...adminRedirectRoutes, adminSystem, adminJobs, adminLogs, adminAudit, adminBackups, adminGeneral, adminSignIn, adminConnectedAccounts, adminStorage, adminEmail]),

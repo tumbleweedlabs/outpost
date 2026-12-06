@@ -18,7 +18,7 @@ import {
   toggleOperatorToken,
 } from '../shell/search-operators';
 import type { DriveRouteView } from './browser';
-import { DriveEntryCheckbox, DriveEntryContextMenu, driveEntrySelectionProps, DriveRowMenu, type DriveEntrySelection } from './entries';
+import { DriveEntryContextMenu, DriveRowMenu, type DriveEntrySelection } from './entries';
 import { isIndexing } from './listing';
 import { useDriveUploads } from './uploads';
 import { folderPath, formatSize, listTime } from './views';
@@ -288,7 +288,7 @@ export function useDriveSearchResults(userID: string, params: DriveSearchParams,
 
 export function DriveSearchResults({ results, selection, contextActions, renderName, onSortChange, scope, compact = false, releaseAfterMenu }: {
   results: ReturnType<typeof useDriveSearchResults>;
-  /** Phone rows: the name over the folder it is in, and a ⋯ button; checkboxes only while selecting. */
+  /** Phone rows: the name over the folder it is in, and a ⋯ button. */
   compact?: boolean;
   /** Lets a row its ⋯ menu selected go again when the menu closes (see DriveRowMenu). */
   releaseAfterMenu?: (id: string) => void;
@@ -440,7 +440,7 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
       {hit.hidden && <span className="drive-badge">Hidden</span>}
     </div>
   );
-  const selecting = compact && !!selection && selection.selected.size > 0;
+  const selecting = Boolean(selection?.touchMode);
 
   const table = compact ? (
     <div className="drive-table-scroll" role="region" aria-label="Drive search results" tabIndex={0}>
@@ -448,7 +448,6 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
         <caption className="sr-only">Drive search results</caption>
         <thead className="drive-compact-head">
           <tr>
-            <th scope="col"><span className="sr-only">Select</span></th>
             <th scope="col">Name</th>
             <th scope="col"><span className="sr-only">Actions</span></th>
           </tr>
@@ -457,14 +456,21 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
           {hits.map((hit) => {
             const interaction = hit.in_trash ? undefined : selection;
             return (
-              <tr key={hit.id} {...(interaction && driveEntrySelectionProps(hit, interaction, selecting))}>
-                <td className="drive-check-cell">{interaction && <DriveEntryCheckbox item={hit} {...interaction} />}</td>
+              <tr key={hit.id} {...(interaction ? { 'data-drive-item': hit.id, ...interaction.getItemProps(hit) } : undefined)}>
                 <th scope="row" className="drive-compact-cell">
                   {nameCell(hit, hitName(hit))}
                   <span className="drive-row-meta drive-search-path">{pathLink(hit)}</span>
                 </th>
                 <td className="drive-compact-end">
-                  {interaction && <DriveRowMenu item={hit} selected={interaction.selected} select={interaction.select} actions={contextActions} release={releaseAfterMenu} />}
+                  {interaction && (
+                    <DriveRowMenu
+                      item={hit}
+                      selectedIds={interaction.selectedIds}
+                      setSingle={interaction.setSingle}
+                      actions={contextActions}
+                      release={releaseAfterMenu}
+                    />
+                  )}
                 </td>
               </tr>
             );
@@ -478,7 +484,6 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
         <caption className="sr-only">Drive search results</caption>
         <thead>
           <tr>
-            {selection && <th scope="col"><span className="sr-only">Select</span></th>}
             <th scope="col">Name</th>
             <th scope="col">Folder</th>
             <th scope="col">Kind</th>
@@ -490,8 +495,7 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
           {hits.map((hit) => {
             const interaction = hit.in_trash ? undefined : selection;
             return (
-              <tr key={hit.id} {...(interaction && driveEntrySelectionProps(hit, interaction))}>
-                {selection && <td>{interaction && <DriveEntryCheckbox item={hit} {...interaction} />}</td>}
+              <tr key={hit.id} {...(interaction ? { 'data-drive-item': hit.id, ...interaction.getItemProps(hit) } : undefined)}>
                 <th scope="row">
                   {nameCell(hit, hitName(hit))}
                   {hit.body_snippet && (
@@ -584,7 +588,16 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
       )}
 
       {query.isSuccess && hits.length > 0 && (selection
-        ? <DriveEntryContextMenu {...selection} actions={contextActions}>{table}</DriveEntryContextMenu>
+        ? (
+          <DriveEntryContextMenu
+            selectedIds={selection.selectedIds}
+            setSingle={selection.setSingle}
+            actions={contextActions}
+            suppressTouch={compact}
+          >
+            {table}
+          </DriveEntryContextMenu>
+        )
         : table)}
 
       {query.isFetchNextPageError && <p role="status">Could not load more results.</p>}

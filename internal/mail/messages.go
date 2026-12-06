@@ -22,6 +22,13 @@ import (
 
 const (
 	maxSourceDisplayBytes = 2 << 20 // 2 MiB JSON cap for the original-source viewer
+
+	// SortDefault puts pinned mail first in Inbox and All Inboxes, then newest first.
+	SortDefault = "default"
+	// SortNewest orders strictly newest first by (sort_at, id), ignoring pins.
+	SortNewest = "newest"
+
+	pinnedCursorPrefix = "p\x00"
 )
 
 var (
@@ -67,6 +74,8 @@ type MailMessageSummary struct {
 	SnoozedUntil   string        `json:"snoozed_until,omitempty" doc:"When its snoozed conversation comes back to the Inbox. Set on messages in a Snoozed folder."`
 	IsRead         bool          `json:"is_read"`
 	IsFlagged      bool          `json:"is_flagged"`
+	IsPinned       bool          `json:"is_pinned"`
+	PinnedAt       string        `json:"pinned_at,omitempty" doc:"When the message was pinned inside Outpost (empty when not pinned)."`
 	IsAnswered     bool          `json:"is_answered"`
 	IsDraft        bool          `json:"is_draft"`
 	HasAttachments bool          `json:"has_attachments"`
@@ -105,6 +114,7 @@ type ListMessagesParams struct {
 	AccountID string
 	FolderID  string
 	View      string
+	Sort      string
 	Cursor    string
 	Limit     int
 }
@@ -146,7 +156,7 @@ func (s *Service) ListMessages(ctx context.Context, workspaceID string, params L
 		return pagination.Page[MailMessageSummary]{}, fmt.Errorf("%w: %v", ErrInvalidMessage, err)
 	}
 
-	f, err := s.resolveMessageFilter(ctx, workspaceID, params.AccountID, params.FolderID, params.View, params.Cursor)
+	f, err := s.resolveMessageFilter(ctx, workspaceID, params.AccountID, params.FolderID, params.View, params.Sort, params.Cursor)
 	if err != nil {
 		return pagination.Page[MailMessageSummary]{}, err
 	}
@@ -174,26 +184,55 @@ func (s *Service) ListMessages(ctx context.Context, workspaceID string, params L
 		}
 	}
 	return pagination.BuildPage(items, normLimit, func(m MailMessageSummary) pagination.Cursor {
-		return pagination.Cursor{Timestamp: m.SortAt, ID: m.ID}
+		return encodeMailCursor(f.pinnedFirst(), m.PinnedAt, m.SortAt, m.ID)
 	})
 }
 
 // messageFilter is a checked folder or view for a message or conversation list.
 type messageFilter struct {
-	accountID, folderID, view string
+	accountID, folderID, view, sort string
 	// folderRole is the role of folderID, empty for a view.
-	folderRole             string
-	cursorSortAt, cursorID string
+	folderRole                             string
+	hasCursor                              bool
+	cursorPinnedAt, cursorSortAt, cursorID string
 }
 
-// resolveMessageFilter checks the account, folder, view and cursor of a list
-// request against workspaceID. With neither a folder nor a view it lists All
-// Inboxes; with a folder, the view is ignored.
-func (s *Service) resolveMessageFilter(ctx context.Context, workspaceID, accountID, folderID, view, cursor string) (messageFilter, error) {
+// pinnedFirst reports whether this list sorts pinned mail to the top before
+// paging: true for an account's Inbox and All Inboxes unless sort=newest.
+func (f messageFilter) pinnedFirst() bool {
+	if f.sort == SortNewest {
+		return false
+	}
+	if f.folderID != "" {
+		return f.folderRole == RoleInbox
+	}
+	return f.view == ViewAllInboxes
+}
+
+func encodeMailCursor(pinnedFirst bool, pinnedAt, sortAt, msgID string) pagination.Cursor {
+	if pinnedFirst {
+		return pagination.Cursor{
+			Timestamp: pinnedCursorPrefix + pinnedAt + "\x00" + sortAt,
+			ID:        msgID,
+		}
+	}
+	return pagination.Cursor{Timestamp: sortAt, ID: msgID}
+}
+
+// resolveMessageFilter checks the account, folder, view, sort and cursor of a
+// list request against workspaceID. With neither a folder nor a view it lists
+// All Inboxes; with a folder, the view is ignored.
+func (s *Service) resolveMessageFilter(ctx context.Context, workspaceID, accountID, folderID, view, sortMode, cursor string) (messageFilter, error) {
 	f := messageFilter{
 		accountID: strings.TrimSpace(accountID),
 		folderID:  strings.TrimSpace(folderID),
 		view:      strings.TrimSpace(view),
+		sort:      strings.TrimSpace(sortMode),
+	}
+	switch f.sort {
+	case "", SortDefault, SortNewest:
+	default:
+		return messageFilter{}, fmt.Errorf("%w: unsupported mail sort %q", ErrInvalidMessage, f.sort)
 	}
 	if f.accountID != "" {
 		if _, err := s.GetAccount(ctx, workspaceID, f.accountID); err != nil {
@@ -232,7 +271,24 @@ func (s *Service) resolveMessageFilter(ctx context.Context, workspaceID, account
 		if err != nil || !id.IsValid(id.PrefixMessage, c.ID) {
 			return messageFilter{}, fmt.Errorf("%w: invalid pagination cursor", ErrInvalidMessage)
 		}
-		f.cursorSortAt = c.Timestamp
+		if f.pinnedFirst() {
+			rest, ok := strings.CutPrefix(c.Timestamp, pinnedCursorPrefix)
+			if !ok {
+				return messageFilter{}, fmt.Errorf("%w: invalid pagination cursor", ErrInvalidMessage)
+			}
+			pinnedAt, sortAt, ok := strings.Cut(rest, "\x00")
+			if !ok || sortAt == "" {
+				return messageFilter{}, fmt.Errorf("%w: invalid pagination cursor", ErrInvalidMessage)
+			}
+			f.cursorPinnedAt = pinnedAt
+			f.cursorSortAt = sortAt
+		} else {
+			if strings.HasPrefix(c.Timestamp, pinnedCursorPrefix) {
+				return messageFilter{}, fmt.Errorf("%w: invalid pagination cursor", ErrInvalidMessage)
+			}
+			f.cursorSortAt = c.Timestamp
+		}
+		f.hasCursor = true
 		f.cursorID = c.ID
 	}
 	return f, nil
@@ -486,6 +542,8 @@ func messageSummaryFromRow(r sqlcgen.MailMessage) MailMessageSummary {
 		ResurfacedAt:   r.ResurfacedAt,
 		IsRead:         r.IsRead != 0,
 		IsFlagged:      r.IsFlagged != 0,
+		IsPinned:       r.PinnedAt != "",
+		PinnedAt:       r.PinnedAt,
 		IsAnswered:     r.IsAnswered != 0,
 		IsDraft:        r.IsDraft != 0,
 		HasAttachments: r.HasAttachments != 0,

@@ -18,7 +18,8 @@ import {
   type PillarShortcutScope,
   type ShortcutDefinition,
 } from '../shortcuts/registry';
-import { useShortcutCardGuard } from '../shortcuts/use-shortcuts';
+import { dispatchFixedKeys } from '../shortcuts/fixed-keys';
+import { isEditingTarget, useShortcutCardGuard } from '../shortcuts/use-shortcuts';
 import { shellNavigationProps } from './chrome';
 import { useShellState } from './state';
 import './shortcut-card.css';
@@ -75,7 +76,6 @@ export function ShortcutCard({
   const openerRef = useRef<HTMLElement | null>(null);
   const restoreFocusRef = useRef(true);
   const initialPath = useRef(path);
-  const railPinned = useShellState((s) => s.railPinned);
   const activePillar = pillarScopeForPath(path);
   const groups = useMemo(() => contextualShortcutGroups(shortcuts, activePillar), [shortcuts, activePillar]);
   const pillarGroup = groups.find((group) => group.key === 'pillar');
@@ -88,7 +88,10 @@ export function ShortcutCard({
 
   // Focus the card container on open and return focus when explicitly dismissed.
   useEffect(() => {
-    openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    openerRef.current = active?.closest('[role="menu"]')
+      ? document.querySelector<HTMLElement>('[data-testid="profile-menu"]')
+      : active;
     cardRef.current?.focus({ preventScroll: true });
     return () => {
       if (!restoreFocusRef.current) return;
@@ -123,14 +126,37 @@ export function ShortcutCard({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [close]);
 
+  // Forward a Pillar list's own fixed keys (Ctrl/⌘+A, arrows, Space, Enter, F2, x)
+  // while the card holds focus, after Escape, destructive guards, and global shortcuts.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      if (['Control', 'Meta', 'Alt', 'Shift'].includes(event.key)) return;
+      if (isEditingTarget(event.composedPath()[0])) return;
+      if (document.querySelector('.dialog[data-open], dialog[open]:not([data-draft-editor]), [role="menu"]')) return;
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      const onCardControl = Boolean(
+        target && target !== cardRef.current && cardRef.current?.contains(target) && target.closest('a[href], button'),
+      );
+      if (onCardControl && (event.key === 'Enter' || event.key === ' ')) return;
+      const opener = openerRef.current && openerRef.current.isConnected ? openerRef.current : null;
+      const result = dispatchFixedKeys(activePillar, event, { opener });
+      if (result === 'restore-focus') {
+        close();
+      } else if (result === 'keep-focus') {
+        closeWithoutRestore();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activePillar, close, closeWithoutRestore]);
+
   // Light-dismiss on pointerdown outside the card while keeping the page interactive.
   useEffect(() => {
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target instanceof Element ? event.target : null;
       if (!target) return;
       if (cardRef.current?.contains(target)) return;
-      // Let the Rail `?` button toggle closed via its own click handler.
-      if (target.closest('[data-testid="rail-shortcuts"]')) return;
       closeWithoutRestore();
     };
     window.addEventListener('pointerdown', onPointerDown, true);
@@ -147,7 +173,6 @@ export function ShortcutCard({
       tabIndex={-1}
       className="shortcut-card"
       data-testid="shortcut-guide"
-      data-rail-pinned={railPinned}
       data-has-pillar={Boolean(pillarGroup)}
       {...shellNavigationProps}
     >

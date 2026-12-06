@@ -42,6 +42,7 @@ type listMailMessagesInput struct {
 	AccountID string `query:"account_id" maxLength:"64" required:"false" doc:"Optional Mail Account identifier (mac_...)."`
 	FolderID  string `query:"folder_id" maxLength:"64" required:"false" doc:"Optional Mail Folder identifier (mfl_...)."`
 	View      string `query:"view" enum:"all_inboxes,flagged,drafts,sent,all_mail,snoozed" required:"false" doc:"Unified view filter when folder_id is omitted (default all_inboxes)."`
+	Sort      string `query:"sort" enum:"default,newest" required:"false" doc:"Ordering for the list. default puts pinned mail first in Inbox and All Inboxes; newest sorts strictly by date, ignoring pins."`
 	Cursor    string `query:"cursor" maxLength:"256" required:"false" doc:"Opaque keyset pagination cursor from the previous page."`
 	Limit     int    `query:"limit" minimum:"1" maximum:"200" default:"50" doc:"Maximum messages per page (default 50, max 200)."`
 }
@@ -132,6 +133,7 @@ func registerMessageRoutes(deps RouteDeps) {
 			AccountID: in.AccountID,
 			FolderID:  in.FolderID,
 			View:      in.View,
+			Sort:      in.Sort,
 			Cursor:    in.Cursor,
 			Limit:     in.Limit,
 		})

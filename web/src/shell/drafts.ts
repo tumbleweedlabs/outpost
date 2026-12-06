@@ -13,6 +13,7 @@
 import { hasCalendarDraftForUser, useCalendarEventDraft } from '../calendar/event-draft-store';
 import { hasContactDraftForUser, useContactDraft } from '../contacts/contact-draft-store';
 import { useCompose } from '../mail/compose/store';
+import { clearMailSessionViews } from '../mail/unified-nav';
 import { hasNotesDraftForUser, useNotesDraft } from '../notes/note-draft-store';
 import { useUnloadBlocker } from './unload-guard';
 
@@ -42,4 +43,5 @@ export function clearAllDraftsForUser(userID: string) {
   useContactDraft.getState().clear(userID);
   useNotesDraft.getState().clear(userID);
   useCompose.getState().reset();
+  clearMailSessionViews(userID);
 }

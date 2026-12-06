@@ -24,6 +24,9 @@ func TestMailPreferencesHTTP(t *testing.T) {
 		if prefs.MailLayout != "right_split" {
 			t.Errorf("MailLayout = %q, want right_split", prefs.MailLayout)
 		}
+		if prefs.MailDensity != "compact" {
+			t.Errorf("MailDensity = %q, want compact", prefs.MailDensity)
+		}
 		if !prefs.MailConversationGrouping {
 			t.Errorf("MailConversationGrouping = false, want true")
 		}
@@ -42,8 +45,14 @@ func TestMailPreferencesHTTP(t *testing.T) {
 		if prefs.MailDesktopNotifications {
 			t.Errorf("MailDesktopNotifications = true, want false")
 		}
+		if prefs.CalendarDefaultID != "" {
+			t.Errorf("CalendarDefaultID = %q, want empty", prefs.CalendarDefaultID)
+		}
 		if prefs.MailInviteCalendarID != "" {
 			t.Errorf("MailInviteCalendarID = %q, want empty", prefs.MailInviteCalendarID)
+		}
+		if prefs.MailStartupAccountID != "" {
+			t.Errorf("MailStartupAccountID = %q, want empty", prefs.MailStartupAccountID)
 		}
 	}
 
@@ -59,52 +68,73 @@ func TestMailPreferencesHTTP(t *testing.T) {
 	prefs = getPrefs(f.aliceCookie)
 	assertDefaults(t, prefs)
 
-	// Create a Calendar for Alice so we can save mail_invite_calendar_id.
+	// Create a Calendar and a Mail Account for Alice so we can save mail_invite_calendar_id and mail_startup_account_id.
 	cal := createCalendarHTTP(t, f)
+	acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
+		"name":          "Alice Personal",
+		"email":         "alice@example.test",
+		"imap_host":     "imap.example.test",
+		"imap_port":     993,
+		"imap_security": "tls",
+		"imap_username": "alice@example.test",
+		"imap_password": "alice-secret-password",
+	})
 
 	// Update every Mail preference, including falsy/zero overrides (false, 0) that must not revert to defaults.
 	headers["If-Match"] = prefs.ETag
 	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
 		"mail_layout":                "bottom_split",
+		"mail_density":               "comfortable",
 		"mail_conversation_grouping": false,
 		"mail_mark_read_delay":       "immediate",
 		"mail_undo_send_seconds":     0,
 		"mail_badge_mode":            "dot",
 		"mail_tab_title_count":       true,
 		"mail_desktop_notifications": true,
+		"calendar_default_id":        cal.ID,
 		"mail_invite_calendar_id":    cal.ID,
+		"mail_startup_account_id":    acct.ID,
 	}, f.aliceCookie, headers)
 	assertAccountStatus(t, resp, body, 200, "")
 
 	updated := getPrefs(f.aliceCookie)
 	if updated.MailLayout != "bottom_split" ||
+		updated.MailDensity != "comfortable" ||
 		updated.MailConversationGrouping ||
 		updated.MailMarkReadDelay != "immediate" ||
 		updated.MailUndoSendSeconds != 0 ||
 		updated.MailBadgeMode != "dot" ||
 		!updated.MailTabTitleCount ||
 		!updated.MailDesktopNotifications ||
-		updated.MailInviteCalendarID != cal.ID {
+		updated.CalendarDefaultID != cal.ID ||
+		updated.MailInviteCalendarID != cal.ID ||
+		updated.MailStartupAccountID != acct.ID {
 		t.Fatalf("Mail preferences did not persist: %+v", updated)
 	}
 
-	// Exercise remaining valid enum values and clearing mail_invite_calendar_id.
+	// Exercise remaining valid enum values and clearing calendar_default_id, mail_invite_calendar_id, and mail_startup_account_id.
 	headers["If-Match"] = updated.ETag
 	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
 		"mail_layout":             "list",
+		"mail_density":            "compact",
 		"mail_mark_read_delay":    "manual",
 		"mail_undo_send_seconds":  30,
 		"mail_badge_mode":         "off",
+		"calendar_default_id":     "",
 		"mail_invite_calendar_id": "",
+		"mail_startup_account_id": "",
 	}, f.aliceCookie, headers)
 	assertAccountStatus(t, resp, body, 200, "")
 
 	updated = getPrefs(f.aliceCookie)
 	if updated.MailLayout != "list" ||
+		updated.MailDensity != "compact" ||
 		updated.MailMarkReadDelay != "manual" ||
 		updated.MailUndoSendSeconds != 30 ||
 		updated.MailBadgeMode != "off" ||
-		updated.MailInviteCalendarID != "" {
+		updated.CalendarDefaultID != "" ||
+		updated.MailInviteCalendarID != "" ||
+		updated.MailStartupAccountID != "" {
 		t.Fatalf("second Mail preferences patch did not persist: %+v", updated)
 	}
 
@@ -121,6 +151,7 @@ func TestMailPreferencesHTTP(t *testing.T) {
 	// Invalid enum / undo values are rejected with 422.
 	for name, payload := range map[string]map[string]any{
 		"bad layout":     {"mail_layout": "three_column"},
+		"bad density":    {"mail_density": "spacious"},
 		"bad read delay": {"mail_mark_read_delay": "5s"},
 		"bad undo delay": {"mail_undo_send_seconds": 15},
 		"bad badge mode": {"mail_badge_mode": "number"},
@@ -144,10 +175,45 @@ func TestMailPreferencesHTTP(t *testing.T) {
 	if resp.StatusCode != http.StatusUnprocessableEntity {
 		t.Fatalf("read-only calendar status = %d, want 422; body=%s", resp.StatusCode, body)
 	}
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
+		"calendar_default_id": roCal.ID,
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("read-only default calendar status = %d, want 422; body=%s", resp.StatusCode, body)
+	}
+	if got := getPrefs(f.aliceCookie).CalendarDefaultID; got != "" {
+		t.Fatalf("Alice saved read-only default Calendar ID: %q", got)
+	}
 
-	// Isolation: Bob and Admin still have defaults, and Bob cannot reference Alice's Calendar.
+	// Unknown Calendar ID is rejected with 404 for calendar_default_id.
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
+		"calendar_default_id": "cal_nonexistent",
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusNotFound, "not_found")
+	if got := getPrefs(f.aliceCookie).CalendarDefaultID; got != "" {
+		t.Fatalf("Alice saved unknown default Calendar ID: %q", got)
+	}
+
+	// Unknown startup Mail Account ID is rejected with 404.
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
+		"mail_startup_account_id": "mac_nonexistent",
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusNotFound, "not_found")
+	if got := getPrefs(f.aliceCookie).MailStartupAccountID; got != "" {
+		t.Fatalf("Alice saved unknown startup account ID: %q", got)
+	}
+
+	// Isolation: Bob and Admin still have defaults, and Bob cannot reference Alice's Calendar or Mail Account.
 	assertDefaults(t, getPrefs(f.bobCookie))
 	assertDefaults(t, getPrefs(f.adminCookie))
+
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
+		"calendar_default_id": cal.ID,
+	}, f.bobCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusNotFound, "not_found")
+	if got := getPrefs(f.bobCookie).CalendarDefaultID; got != "" {
+		t.Fatalf("Bob saved Alice's default Calendar ID: %q", got)
+	}
 
 	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
 		"mail_invite_calendar_id": cal.ID,
@@ -155,5 +221,13 @@ func TestMailPreferencesHTTP(t *testing.T) {
 	assertAccountStatus(t, resp, body, http.StatusNotFound, "not_found")
 	if got := getPrefs(f.bobCookie).MailInviteCalendarID; got != "" {
 		t.Fatalf("Bob saved Alice's Calendar ID: %q", got)
+	}
+
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
+		"mail_startup_account_id": acct.ID,
+	}, f.bobCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusNotFound, "not_found")
+	if got := getPrefs(f.bobCookie).MailStartupAccountID; got != "" {
+		t.Fatalf("Bob saved Alice's Mail Account ID: %q", got)
 	}
 }

@@ -20,12 +20,18 @@ const (
 	KindPruneIdempotencyKeys = "maintenance.prune_idempotency_keys"
 	// KindPruneAuditLogs prunes audit_logs past the configured retention window (default 90d).
 	KindPruneAuditLogs = "maintenance.prune_audit_logs"
+	// KindPruneJobs prunes succeeded jobs 30 days after they finished and cleared
+	// failed jobs 30 days after they were cleared, skipping jobs still referenced
+	// by other records.
+	KindPruneJobs = "maintenance.prune_jobs"
 
 	DailyPruningInterval = 24 * time.Hour
+	JobRetentionDays     = 30
+	JobRetentionWindow   = JobRetentionDays * 24 * time.Hour
 )
 
 // RegisterMaintenanceJobs registers and schedules the real daily pruning jobs
-// for workspace_changes, idempotency_keys, and audit_logs on PoolMaintenance.
+// for workspace_changes, idempotency_keys, audit_logs, and jobs on PoolMaintenance.
 func RegisterMaintenanceJobs(
 	mgr *Manager,
 	store *db.Store,
@@ -92,10 +98,25 @@ func RegisterMaintenanceJobs(
 		return err
 	}
 
+	if err := mgr.Register(KindPruneJobs, PoolMaintenance, func(ctx context.Context, _ RunContext) error {
+		cutoffStr := clk.Now().UTC().Add(-JobRetentionWindow).Format(TimestampFormat)
+		pruned, err := store.WriteQueries().PruneExpiredJobs(ctx, cutoffStr)
+		if err != nil {
+			return fmt.Errorf("prune jobs: %w", err)
+		}
+		if pruned > 0 {
+			logger.InfoContext(ctx, "pruned expired jobs", "deleted", pruned, "retention_days", JobRetentionDays)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+
 	for _, kind := range []string{
 		KindPruneWorkspaceChanges,
 		KindPruneIdempotencyKeys,
 		KindPruneAuditLogs,
+		KindPruneJobs,
 	} {
 		if err := mgr.SchedulePeriodic(PeriodicSpec{
 			Kind:        kind,

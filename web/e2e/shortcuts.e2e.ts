@@ -163,7 +163,7 @@ test.describe('keyboard shortcuts', () => {
     await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
     const reports = page.getByRole('table', { name: 'Reports list' });
     await expect(reports.getByRole('cell', { name: 'Budget [draft].txt', exact: true })).toBeVisible();
-    await reports.getByRole('checkbox', { name: 'Select Budget [draft].txt', exact: true }).check();
+    await reports.getByRole('row').filter({ has: page.getByRole('link', { name: 'Budget [draft].txt', exact: true }) }).getByRole('cell').nth(1).click();
 
     const details = page.getByRole('complementary', { name: 'Details', exact: true });
     await expect(details).toHaveCount(0);
@@ -282,7 +282,7 @@ test.describe('keyboard shortcuts', () => {
 });
 
 test.describe('contextual ? shortcuts card', () => {
-  test('bottom-of-rail ? button, contextual Mail/Calendar/Notes/Settings card, live safe shortcuts, and blocked # / e mutations', async ({ page, context, origin, fakeMail }) => {
+  test('no rail ? button; User menu and ? open the top-right contextual card with live safe shortcuts and blocked # / e mutations', async ({ page, context, origin, fakeMail }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await post(context, origin, '/auth/setup', admin);
     await fakeMail.deliverMessage({
@@ -299,41 +299,27 @@ test.describe('contextual ? shortcuts card', () => {
     await listPane.getByRole('button', { name: /Shortcut safety check/ }).click();
     await expect(reading.getByRole('heading', { name: 'Shortcut safety check', exact: true })).toBeVisible();
 
-    // Subtle ? button sits at the bottom of the desktop Navigation Rail with hover and focus tooltips.
-    const railShortcuts = page.getByTestId('rail-shortcuts');
-    await expect(railShortcuts).toBeVisible();
-    const contactsNavBox = (await page.getByTestId('nav-contacts').boundingBox())!;
-    const railShortcutsBox = (await railShortcuts.boundingBox())!;
-    expect(railShortcutsBox.y).toBeGreaterThan(contactsNavBox.y + contactsNavBox.height);
+    // The ? trigger is gone from the Navigation Rail.
+    await expect(page.getByTestId('rail-shortcuts')).toHaveCount(0);
 
-    await railShortcuts.hover();
-    const hoverTip = page.locator('.ui-tooltip').filter({ hasText: 'Keyboard shortcuts' });
-    await expect(hoverTip).toBeVisible();
-    await expect(hoverTip.locator('kbd')).toHaveText(['?']);
-
-    await page.mouse.move(700, 450);
-    await expect(hoverTip).toHaveCount(0);
-    await page.keyboard.press('Tab');
-    await railShortcuts.focus();
-    const focusTip = page.locator('.ui-tooltip').filter({ hasText: 'Keyboard shortcuts' });
-    await expect(focusTip).toBeVisible();
-    await expect(focusTip.locator('kbd')).toHaveText(['?']);
-
-    // Clicking the ? button opens the non-modal contextual card for Mail + Global/Navigation only.
-    await railShortcuts.click();
+    // Opening from the User menu anchors the non-modal card top-right under the User menu.
+    const menu = await openUserMenu(page);
+    await menu.getByRole('menuitem', { name: /Keyboard shortcuts/ }).click();
     const card = page.getByTestId('shortcut-guide');
     await expect(card).toBeVisible();
-    await expect(railShortcuts).toHaveAttribute('aria-expanded', 'true');
-    // Clicking the ? button again toggles it closed cleanly.
-    await railShortcuts.click();
-    await expect(card).toHaveCount(0);
-    await expect(railShortcuts).toHaveAttribute('aria-expanded', 'false');
-
-    await railShortcuts.click();
-    await expect(card).toBeVisible();
+    await expect(card).toBeFocused();
     await expect(card).toHaveAttribute('role', 'dialog');
     await expect(card).toHaveAttribute('aria-modal', 'false');
     await expect(page.locator('.dialog-backdrop')).toHaveCount(0);
+
+    const headerBox = (await page.getByTestId('workspace-header').boundingBox())!;
+    const userMenuBox = (await page.getByTestId('profile-menu').boundingBox())!;
+    const cardBox = (await card.boundingBox())!;
+    expect(cardBox.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height);
+    expect(cardBox.y).toBeLessThanOrEqual(headerBox.y + headerBox.height + 16);
+    expect(1440 - (cardBox.x + cardBox.width)).toBeLessThanOrEqual(16);
+    expect(cardBox.x + cardBox.width).toBeGreaterThanOrEqual(userMenuBox.x);
+
     await expect(card.getByRole('heading', { level: 3 })).toHaveText(['Mail', 'Global', 'Navigation']);
     await expect(card.getByText('Archive', { exact: true })).toBeVisible();
     await expect(card.getByText('Move to Trash', { exact: true })).toBeVisible();
@@ -395,6 +381,77 @@ test.describe('contextual ? shortcuts card', () => {
     await expect(card).toHaveCount(0);
   });
 
+  test('Unified Search lists Pillars in rail order and integrates cleanly with the top-right ? card', async ({ page, context, origin }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await post(context, origin, '/auth/setup', admin);
+
+    await page.goto('/calendar');
+    await expect(page.getByRole('button', { name: 'Today', exact: true })).toBeVisible();
+
+    const searchInput = page.getByTestId('header-search-input');
+    const dropdown = page.getByTestId('header-search-dropdown');
+    const card = page.getByTestId('shortcut-guide');
+
+    // Quick links in Unified Search follow the Mail, Calendar, Contacts, Drive, Notes order.
+    await page.keyboard.press('ControlOrMeta+k');
+    await expect(dropdown).toBeVisible();
+    const quickLinks = dropdown.getByRole('group', { name: 'Quick links', exact: true });
+    await expect(quickLinks.getByRole('option')).toHaveText([
+      'Mail',
+      'Calendar',
+      'Contacts',
+      'Drive',
+      'Notes',
+      'User Settings',
+      'Admin',
+    ]);
+    await expect(quickLinks.getByRole('option', { name: 'Notes', exact: true }).locator('svg').first()).toHaveClass(/lucide-notebook-pen\b/);
+
+    // Running > Keyboard shortcuts from Unified Search closes search and opens the card top-right.
+    await searchInput.fill('>shortcuts');
+    await dropdown.getByRole('group', { name: 'Commands', exact: true }).getByRole('option', { name: 'Keyboard shortcuts' }).click();
+    await expect(dropdown).toHaveCount(0);
+    await expect(card).toBeVisible();
+    await expect(card.getByRole('heading', { level: 3 })).toHaveText(['Calendar', 'Global', 'Navigation']);
+    const headerBox = (await page.getByTestId('workspace-header').boundingBox())!;
+    const cardBox = (await card.boundingBox())!;
+    expect(cardBox.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height);
+    expect(cardBox.y).toBeLessThanOrEqual(headerBox.y + headerBox.height + 16);
+    expect(1440 - (cardBox.x + cardBox.width)).toBeLessThanOrEqual(16);
+
+    // Pressing Ctrl/Cmd+K while the ? card is open closes the card and focuses Unified Search.
+    await page.keyboard.press('ControlOrMeta+k');
+    await expect(card).toHaveCount(0);
+    await expect(dropdown).toBeVisible();
+    await expect(searchInput).toBeFocused();
+
+    // Pressing ? while a non-input control in Unified Search has focus opens the card above the dropdown.
+    const mailChip = dropdown.getByTestId('header-search-scope-mail');
+    await mailChip.focus();
+    await expect(mailChip).toBeFocused();
+    await page.keyboard.press('?');
+    await expect(card).toBeVisible();
+    const cardZ = await card.evaluate((el) => Number(getComputedStyle(el).zIndex));
+    const searchZ = await dropdown.locator('..').evaluate((el) => Number(getComputedStyle(el).zIndex));
+    expect(cardZ).toBeGreaterThan(searchZ);
+
+    // Escape dismisses the ? card first, then closes Unified Search cleanly.
+    await page.keyboard.press('Escape');
+    await expect(card).toHaveCount(0);
+    await searchInput.focus();
+    await searchInput.press('Escape');
+    await expect(dropdown).toHaveCount(0);
+
+    // Pressing / while the ? card is open closes the card and opens pre-scoped Unified Search.
+    await page.keyboard.press('?');
+    await expect(card).toBeVisible();
+    await page.keyboard.press('/');
+    await expect(card).toHaveCount(0);
+    await expect(dropdown).toBeVisible();
+    await expect(searchInput).toBeFocused();
+    await expect(page.getByTestId('header-search-scope')).toContainText('In: Calendar');
+  });
+
   test.describe('in Drive', () => {
     test.use({ driveSeed: admin });
 
@@ -408,7 +465,7 @@ test.describe('contextual ? shortcuts card', () => {
       const reports = page.getByRole('table', { name: 'Reports list' });
       const fileCell = reports.getByRole('cell', { name: 'Budget [draft].txt', exact: true });
       await expect(fileCell).toBeVisible();
-      await reports.getByRole('checkbox', { name: 'Select Budget [draft].txt', exact: true }).check();
+      await reports.getByRole('row').filter({ has: page.getByRole('link', { name: 'Budget [draft].txt', exact: true }) }).getByRole('cell').nth(1).click();
 
       // Open the ? card and press Delete: the selected file must not be trashed.
       await page.keyboard.press('?');
@@ -428,18 +485,183 @@ test.describe('contextual ? shortcuts card', () => {
       await page.keyboard.press('i');
       await expect(card).toHaveCount(0);
       await expect(details.getByRole('heading', { name: 'Details' })).toBeVisible();
+      await page.keyboard.press('i');
+      await expect(details).toHaveCount(0);
+
+      // Fixed Drive keys work through the ? card instead of falling through to the browser,
+      // and focus returns to the row when the card closes.
+      const budgetLink = reports.getByRole('link', { name: 'Budget [draft].txt', exact: true });
+      await budgetLink.focus();
+      await expect(budgetLink).toBeFocused();
+      await page.keyboard.press('?');
+      await expect(card).toBeVisible();
+      await expect(card).toBeFocused();
+
+      // Escape dismisses the card and returns focus to the Drive row without clearing selection.
+      await page.keyboard.press('Escape');
+      await expect(card).toHaveCount(0);
+      await expect(budgetLink).toBeFocused();
+
+      // Ctrl/Cmd+A while ? is open selects all items in Drive (not page text), closes the card, and restores focus.
+      await page.keyboard.press('?');
+      await expect(card).toBeVisible();
+      await page.keyboard.press('ControlOrMeta+a');
+      await expect(card).toHaveCount(0);
+      await expect(budgetLink).toBeFocused();
+      await expect(page.getByRole('status').filter({ hasText: '2 selected' })).toBeVisible();
+      const pageSelectedText = await page.evaluate(() => window.getSelection()?.toString() ?? '');
+      expect(pageSelectedText).toBe('');
+
+      // ArrowDown through ? moves focus and selection to the next Drive item and closes the card.
+      const firstRowLink = reports.locator('[data-drive-item] .drive-item-name').first();
+      await firstRowLink.focus();
+      await page.keyboard.press('?');
+      await expect(card).toBeVisible();
+      await page.keyboard.press('ArrowDown');
+      await expect(card).toHaveCount(0);
+      await expect(firstRowLink).not.toBeFocused();
+      await expect(reports.locator('[data-drive-item] .drive-item-name').nth(1)).toBeFocused();
+
+      // Space through ? opens preview for the focused file and closes the card.
+      await budgetLink.focus();
+      await page.keyboard.press('?');
+      await expect(card).toBeVisible();
+      await page.keyboard.press('Space');
+      await expect(card).toHaveCount(0);
+      const preview = page.getByRole('dialog', { name: 'Budget [draft].txt' });
+      await expect(preview).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(preview).toHaveCount(0);
+
+      // F2 through ? starts inline rename for the single selected item and closes the card.
+      await reports.getByRole('row').filter({ has: page.getByRole('link', { name: 'Budget [draft].txt', exact: true }) }).getByRole('cell').nth(1).click();
+      await budgetLink.focus();
+      await page.keyboard.press('?');
+      await expect(card).toBeVisible();
+      await page.keyboard.press('F2');
+      await expect(card).toHaveCount(0);
+      const renameField = reports.getByRole('textbox', { name: 'Rename Budget [draft].txt' });
+      await expect(renameField).toBeVisible();
+      await expect(renameField).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(renameField).toHaveCount(0);
     });
   });
 
-  test('on phones (< 768px), omits the rail ? button while Keyboard shortcuts stays in the User menu', async ({ page, context, origin }) => {
+  test.describe('in Notes', () => {
+    test.use({ driveSeed: admin });
+
+    test('passes fixed list keys through the ? card and blocks Delete while open', async ({ page, context, origin }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+      await post(context, origin, '/notes', { name: 'FirstNote.md', content: '# FirstNote\n\nAlpha\n' });
+      await post(context, origin, '/notes', { name: 'SecondNote.md', content: '# SecondNote\n\nBeta\n' });
+
+      await page.goto('/notes');
+      const list = page.getByRole('navigation', { name: 'Notes list' });
+      await expect(list.getByRole('link')).toHaveCount(2);
+      const firstLink = list.locator('[data-note-id] .notes-list-link').first();
+      const secondLink = list.locator('[data-note-id] .notes-list-link').nth(1);
+
+      // Delete while ? is open is blocked.
+      await firstLink.focus();
+      await page.keyboard.press('?');
+      const card = page.getByTestId('shortcut-guide');
+      await expect(card).toBeVisible();
+      await page.keyboard.press('Delete');
+      await expect(card).toBeVisible();
+      await expect(list.getByRole('link')).toHaveCount(2);
+
+      // Ctrl/Cmd+A through ? selects all notes (not page text), closes ?, and restores focus.
+      await page.keyboard.press('ControlOrMeta+a');
+      await expect(card).toHaveCount(0);
+      await expect(firstLink).toBeFocused();
+      await expect(page.getByTestId('notes-bulk-bar').getByRole('status')).toHaveText('2 selected');
+      const pageSelectedText = await page.evaluate(() => window.getSelection()?.toString() ?? '');
+      expect(pageSelectedText).toBe('');
+
+      // ArrowDown through ? moves focus and selection to the second note and closes ?.
+      await page.keyboard.press('?');
+      await expect(card).toBeVisible();
+      await page.keyboard.press('ArrowDown');
+      await expect(card).toHaveCount(0);
+      await expect(secondLink).toBeFocused();
+
+      // x through ? toggles the focused note and closes ?.
+      await page.keyboard.press('?');
+      await expect(card).toBeVisible();
+      await page.keyboard.press('x');
+      await expect(card).toHaveCount(0);
+      await expect(secondLink).toBeFocused();
+    });
+  });
+
+  test.describe('in Contacts', () => {
+    test('passes fixed list keys through the ? card and blocks Delete while open', async ({ page, context, origin }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await post(context, origin, '/auth/setup', admin);
+      const listed = await context.request.get(origin + '/api/v1/address-books');
+      await expect(listed).toBeOK();
+      const [book] = (await listed.json() as { items: { id: string }[] }).items;
+      await post(context, origin, '/address-books/' + book!.id + '/contacts', { first_name: 'Ada', last_name: 'Lovelace' });
+      await post(context, origin, '/address-books/' + book!.id + '/contacts', { first_name: 'Grace', last_name: 'Hopper' });
+
+      await page.goto('/contacts');
+      const list = page.locator('.contacts-list-scroll');
+      const firstRow = list.getByRole('button', { name: 'Ada Lovelace', exact: true });
+      const secondRow = list.getByRole('button', { name: 'Grace Hopper', exact: true });
+      await expect(firstRow).toBeVisible();
+      await expect(secondRow).toBeVisible();
+
+      // Delete while ? is open is blocked.
+      await firstRow.focus();
+      await page.keyboard.press('?');
+      const card = page.getByTestId('shortcut-guide');
+      await expect(card).toBeVisible();
+      await expect(card.getByRole('heading', { level: 3 })).toHaveText(['Contacts', 'Global', 'Navigation']);
+      await page.keyboard.press('Delete');
+      await expect(card).toBeVisible();
+      await expect(firstRow).toBeVisible();
+      await expect(secondRow).toBeVisible();
+      await expect(page.getByTestId('toast')).toHaveCount(0);
+
+      // Ctrl/Cmd+A through ? selects all contacts (not page text), closes ?, and restores focus.
+      await page.keyboard.press('ControlOrMeta+a');
+      await expect(card).toHaveCount(0);
+      await expect(firstRow).toBeFocused();
+      await expect(page.getByTestId('contacts-bulk-bar').getByRole('status')).toHaveText('2 selected');
+      const pageSelectedText = await page.evaluate(() => window.getSelection()?.toString() ?? '');
+      expect(pageSelectedText).toBe('');
+
+      // ArrowDown through ? moves focus and selection to the second contact and closes ?.
+      await page.keyboard.press('?');
+      await expect(card).toBeVisible();
+      await page.keyboard.press('ArrowDown');
+      await expect(card).toHaveCount(0);
+      await expect(secondRow).toBeFocused();
+      await expect(page.getByRole('heading', { name: 'Grace Hopper', exact: true })).toBeVisible();
+
+      // x through ? toggles the focused contact and closes ?.
+      await page.keyboard.press('?');
+      await expect(card).toBeVisible();
+      await page.keyboard.press('x');
+      await expect(card).toHaveCount(0);
+      await expect(secondRow).toBeFocused();
+      await expect(list.locator('li[data-contact-id]', {
+        has: page.locator('.contact-list-name', { hasText: /^Grace Hopper$/ }),
+      })).not.toHaveAttribute('data-selected', 'true');
+    });
+  });
+
+  test('on phones (< 768px), Keyboard shortcuts opens cleanly from the User menu', async ({ page, context, origin }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await post(context, origin, '/auth/setup', admin);
 
     await page.goto('/contacts');
     await expect(page.getByRole('region', { name: 'Contact list' })).toBeVisible();
 
-    // Desktop rail ? button is omitted on phones.
-    await expect(page.getByTestId('rail-shortcuts')).toBeHidden();
+    // No rail ? button exists.
+    await expect(page.getByTestId('rail-shortcuts')).toHaveCount(0);
 
     // Keyboard shortcuts remains accessible from the User menu and opens the contextual card cleanly.
     const menu = await openUserMenu(page);

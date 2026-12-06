@@ -153,6 +153,7 @@ export function useInlineReplyFor(threadID: string) {
 export function InlineReply({ userID, threadID }: { userID: string; threadID: string }) {
   const undock = useCompose((s) => s.undock);
   const session = useCompose((s) => s.session);
+  const view = useCompose((s) => s.view);
   useEffect(() => {
     // Children's effects run before their parent's, so this slot counts as a
     // host itself before asking for the reply back.
@@ -160,6 +161,9 @@ export function InlineReply({ userID, threadID }: { userID: string; threadID: st
     undock(threadID);
     return release;
   }, [threadID, undock]);
+  useEffect(() => {
+    if (view !== 'minimized') undock(threadID);
+  }, [threadID, undock, view]);
   if (session?.placement !== 'inline' || session.seed.reply?.threadID !== threadID) return null;
   return <ComposeSheet key={session.key} userID={userID} session={session} mode="inline" />;
 }

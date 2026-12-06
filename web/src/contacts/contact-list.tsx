@@ -1,7 +1,7 @@
-import { useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from 'react';
+import { useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type ReactNode, type Ref } from 'react';
 import type { components } from '../api/schema';
+import type { SelectionController, SelectionItemProps } from '../components/selection';
 import { ContactAvatar } from './contact-photo';
-import { groupSelectionLimit } from './contact-groups';
 
 type Summary = components['schemas']['ContactSummary'];
 export type ContactSort = 'first' | 'last';
@@ -101,19 +101,33 @@ function firstAt(entries: Entry[], offset: number) {
   return low;
 }
 
-/** Lets a page shortcut step through the list as the arrow keys on a row do. */
-export type ContactListHandle = { step: (by: 1 | -1) => void; focus: (id: string) => void };
+/** Lets page shortcuts and fixed keys step through the virtualized list. */
+export type ContactListHandle = {
+  step: (by: 1 | -1, options?: { extend?: boolean; fromID?: string }) => void;
+  jump: (edge: 'start' | 'end', options?: { extend?: boolean; fromID?: string }) => void;
+  focus: (id: string) => void;
+  focusedID: () => string | undefined;
+};
 
-export function ContactList({ rows, sort, selected, disabled, selection, selecting, onToggle, onSelect, handle, pageScroll = false }: {
+export type ContactListSelection = Pick<
+  SelectionController<Summary, unknown>,
+  'anchor' | 'touchMode' | 'bulkActive' | 'select' | 'setSingle' | 'getItemProps'
+>;
+
+export function ContactList({ rows, sort, selected, disabled, selection, assignmentMode = false, canDrag = false, draggingIDs, onDragStart, onDragEnd, wrapList, handle, pageScroll = false }: {
   rows: Summary[];
   sort: ContactSort;
   selected: string;
   disabled: boolean;
-  selection: string[];
-  /** A click on a row selects it. Every checkbox shows in this mode, and whenever a row is checked. */
-  selecting: boolean;
-  onToggle: (row: Summary) => void;
-  onSelect: (id: string) => void;
+  selection: ContactListSelection;
+  /** While picking members for a Contact Group, plain clicks toggle selection instead of opening. */
+  assignmentMode?: boolean;
+  canDrag?: boolean;
+  draggingIDs?: ReadonlySet<string>;
+  onDragStart?: (event: DragEvent, row: Summary) => void;
+  onDragEnd?: () => void;
+  /** Optional wrapper around the virtualized list element (e.g. a shared ContextMenu). */
+  wrapList?: (listNode: ReactNode) => ReactNode;
   handle?: Ref<ContactListHandle>;
   /** On a phone the list scrolls with the page instead of in a box of its own. */
   pageScroll?: boolean;
@@ -122,6 +136,7 @@ export function ContactList({ rows, sort, selected, disabled, selection, selecti
   const list = useRef<HTMLUListElement>(null);
   const [bounds, setBounds] = useState({ offset: 0, height: 480 });
   const [focused, setFocused] = useState(-1);
+  const lastFocusedIDRef = useRef('');
   const focusNext = useRef<number | null>(null);
   const { entries, rowTops, letters, height } = useMemo(() => layout(rows, sort), [rows, sort]);
   useLayoutEffect(() => {
@@ -172,28 +187,68 @@ export function ContactList({ rows, sort, selected, disabled, selection, selecti
   const pinned = letters[current];
   const next = letters[current + 1];
   const push = next ? Math.min(0, next.top - bounds.offset - letterHeight) : 0;
-  // move focuses a row and, outside selection mode, opens it, so the card follows the arrow keys.
-  function move(target: number) {
+
+  function resolveFromIndex(fromID?: string) {
+    if (fromID) {
+      const explicit = rows.findIndex((row) => row.id === fromID);
+      if (explicit >= 0) return explicit;
+    }
+    if (focused >= 0 && focused < rows.length) return focused;
+    if (lastFocusedIDRef.current) {
+      const remembered = rows.findIndex((row) => row.id === lastFocusedIDRef.current);
+      if (remembered >= 0) return remembered;
+    }
+    if (selected) {
+      const openIndex = rows.findIndex((row) => row.id === selected);
+      if (openIndex >= 0) return openIndex;
+    }
+    if (selection.anchor) {
+      const anchorIndex = rows.findIndex((row) => row.id === selection.anchor);
+      if (anchorIndex >= 0) return anchorIndex;
+    }
+    return -1;
+  }
+
+  // move focuses a row and either extends the selection range (Shift+arrow) or,
+  // outside touch/assignment mode, selects and opens it so the card follows arrow keys.
+  function move(target: number, options?: { extend?: boolean; fromIndex?: number }) {
     const node = viewport.current;
     if (target < 0 || target >= rows.length || !node || disabled) return;
     focusNext.current = target;
-    if (pageScroll) {
-      // The row draws, then focus scrolls it into view (its scroll margins
-      // keep it clear of the pinned letter and the tab bar).
-      setFocused(target);
-    } else {
+    setFocused(target);
+    lastFocusedIDRef.current = rows[target]!.id;
+    if (!pageScroll) {
       const top = rowTops[target] ?? 0;
       // The pinned letter covers the top of the list.
       if (top - letterHeight < node.scrollTop) scrollTo(Math.max(0, top - letterHeight));
       else if (top + rowHeight > node.scrollTop + node.clientHeight) scrollTo(top + rowHeight - node.clientHeight);
       else setBounds(measure());
     }
-    if (!selecting) onSelect(rows[target]!.id);
+    if (options?.extend) {
+      const fromIndex = options.fromIndex ?? -1;
+      if (!selection.anchor && fromIndex >= 0 && rows[fromIndex]) {
+        selection.setSingle(rows[fromIndex]!.id);
+      }
+      selection.select(rows[target]!.id, 'range');
+    } else if (!selection.touchMode && !assignmentMode) {
+      selection.select(rows[target]!.id, 'replace');
+    }
   }
+
   useImperativeHandle(handle, () => ({
-    step: (by) => {
-      const from = focused >= 0 ? focused : rows.findIndex(({ id }) => id === selected);
-      move(from < 0 ? (by > 0 ? 0 : rows.length - 1) : from + by);
+    step: (by, options) => {
+      if (rows.length === 0) return;
+      const from = resolveFromIndex(options?.fromID);
+      const target = from < 0
+        ? (by > 0 ? 0 : rows.length - 1)
+        : Math.max(0, Math.min(rows.length - 1, from + by));
+      move(target, { extend: options?.extend, fromIndex: from });
+    },
+    jump: (edge, options) => {
+      if (rows.length === 0) return;
+      const from = resolveFromIndex(options?.fromID);
+      const target = edge === 'start' ? 0 : rows.length - 1;
+      move(target, { extend: options?.extend, fromIndex: from });
     },
     // focus draws the row if it is out of view, then focuses it.
     focus: (id) => {
@@ -201,8 +256,11 @@ export function ContactList({ rows, sort, selected, disabled, selection, selecti
       if (index < 0) return;
       focusNext.current = index;
       setFocused(index);
+      lastFocusedIDRef.current = id;
     },
+    focusedID: () => (focused >= 0 ? rows[focused]?.id : undefined) || lastFocusedIDRef.current || undefined,
   }));
+
   function scrollTo(top: number) {
     const node = viewport.current;
     if (!node) return;
@@ -210,25 +268,48 @@ export function ContactList({ rows, sort, selected, disabled, selection, selecti
     else node.scrollTop = top;
     setBounds(measure());
   }
+
+  const listNode = (
+    <ul ref={list} style={{ height }}>
+      {visible.map((entry) => entry.kind === 'letter'
+        ? <li key={'letter-' + entry.top} className="contacts-letter" aria-hidden="true" style={{ top: entry.top, height: letterHeight }}>{entry.letter}</li>
+        : <ContactRow key={entry.row.id} row={entry.row} index={entry.index} top={entry.top} count={rows.length}
+          current={selected === entry.row.id} disabled={disabled} itemProps={selection.getItemProps(entry.row)}
+          assignmentMode={assignmentMode} touchMode={selection.touchMode}
+          canDrag={canDrag && !disabled && !assignmentMode}
+          dragging={Boolean(draggingIDs?.has(entry.row.id))}
+          onDragStart={onDragStart}
+          onDragEnd={onDragEnd}
+          onFocus={() => {
+            setFocused(entry.index);
+            lastFocusedIDRef.current = entry.row.id;
+          }}
+          onBlur={(relatedTarget) => {
+            setFocused(-1);
+            if (!(relatedTarget instanceof Element && relatedTarget.closest('#shortcut-guide'))) {
+              lastFocusedIDRef.current = '';
+            }
+          }}
+          onKeyboardActivate={() => {
+            if (assignmentMode || selection.touchMode) selection.select(entry.row.id, 'toggle');
+            else selection.select(entry.row.id, 'replace');
+          }}
+          onArrow={(step, extend) => move(entry.index + step, { extend, fromIndex: entry.index })}
+          onJump={(edge, extend) => move(edge === 'start' ? 0 : rows.length - 1, { extend, fromIndex: entry.index })} />)}
+    </ul>
+  );
+
   return (
     <div className="contacts-list-frame">
-      <div className="contacts-list-scroll" ref={viewport} data-selecting={selecting || selection.length > 0 || undefined}
+      <div className="contacts-list-scroll" ref={viewport}
+        data-selecting={selection.bulkActive || selection.touchMode || assignmentMode || undefined}
         data-page-scroll={pageScroll || undefined} onScroll={pageScroll ? undefined : () => setBounds(measure())}>
         {pinned && bounds.offset > 0 && (
           <div className="contacts-letter contacts-letter-pinned" aria-hidden="true" style={{ translate: `0 ${push}px` }}>
             {pinned.letter}
           </div>
         )}
-        <ul ref={list} style={{ height }}>
-          {visible.map((entry) => entry.kind === 'letter'
-            ? <li key={'letter-' + entry.top} className="contacts-letter" aria-hidden="true" style={{ top: entry.top, height: letterHeight }}>{entry.letter}</li>
-            : <ContactRow key={entry.row.id} row={entry.row} index={entry.index} top={entry.top} count={rows.length}
-              current={selected === entry.row.id} checked={selection.includes(entry.row.id)} selecting={selecting}
-              disabled={disabled} full={selection.length >= groupSelectionLimit}
-              onFocus={() => setFocused(entry.index)} onBlur={() => setFocused(-1)}
-              onToggle={() => onToggle(entry.row)} onSelect={() => onSelect(entry.row.id)}
-              onArrow={(step) => move(entry.index + step)} />)}
-        </ul>
+        {wrapList ? wrapList(listNode) : listNode}
       </div>
       {letters.length > 1 && (
         <nav className="contacts-letter-index" aria-label="Jump to letter"
@@ -248,32 +329,68 @@ export function ContactList({ rows, sort, selected, disabled, selection, selecti
   );
 }
 
-function ContactRow({ row, index, top, count, current, checked, selecting, disabled, full, onFocus, onBlur, onToggle, onSelect, onArrow }: {
+function ContactRow({ row, index, top, count, current, disabled, itemProps, assignmentMode, touchMode, canDrag, dragging, onDragStart, onDragEnd, onFocus, onBlur, onKeyboardActivate, onArrow, onJump }: {
   row: Summary; index: number; top: number; count: number;
-  current: boolean; checked: boolean; selecting: boolean; disabled: boolean; full: boolean;
-  onFocus: () => void; onBlur: () => void; onToggle: () => void; onSelect: () => void; onArrow: (step: 1 | -1) => void;
+  current: boolean; disabled: boolean; itemProps: SelectionItemProps;
+  assignmentMode: boolean; touchMode: boolean;
+  canDrag: boolean; dragging: boolean;
+  onDragStart?: (event: DragEvent, row: Summary) => void;
+  onDragEnd?: () => void;
+  onFocus: () => void; onBlur: (relatedTarget: EventTarget | null) => void;
+  onKeyboardActivate: () => void;
+  onArrow: (step: 1 | -1, extend: boolean) => void;
+  onJump: (edge: 'start' | 'end', extend: boolean) => void;
 }) {
   const name = displayName(row);
   const detail = secondLine(row, name);
+  const { onClickCapture, ...restItemProps } = itemProps;
+  const selected = itemProps['data-selected'] === 'true';
   return (
-    <li aria-posinset={index + 1} aria-setsize={count} style={{ top, height: rowHeight }} data-checked={checked || undefined}
-      onFocus={onFocus} onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) onBlur();
-      }}>
-      <label className="contact-checkbox">
-        <input type="checkbox" aria-label={'Select ' + name} checked={checked}
-          aria-describedby={detail ? 'contact-detail-' + row.id : undefined}
-          disabled={disabled || (full && !checked)} onChange={onToggle} />
-      </label>
-      <button data-contact-index={index} type="button" disabled={disabled} aria-current={current ? 'true' : undefined}
-        aria-pressed={selecting ? checked : undefined}
-        aria-labelledby={'contact-name-' + row.id} aria-describedby={detail ? 'contact-detail-' + row.id : undefined}
-        onKeyDown={(event) => {
-          if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+    <li
+      aria-posinset={index + 1}
+      aria-setsize={count}
+      style={{ top, height: rowHeight }}
+      data-contact-id={row.id}
+      data-dragging={dragging ? 'true' : undefined}
+      draggable={canDrag}
+      onDragStart={canDrag && onDragStart ? (event) => onDragStart(event, row) : undefined}
+      onDragEnd={onDragEnd}
+      {...restItemProps}
+      onClickCapture={(event) => {
+        if (assignmentMode && event.detail > 0 && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
           event.preventDefault();
-          onArrow(event.key === 'ArrowDown' ? 1 : -1);
+          event.stopPropagation();
+          onKeyboardActivate();
+          return;
+        }
+        onClickCapture(event);
+      }}
+      onFocus={onFocus}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) onBlur(event.relatedTarget);
+      }}
+    >
+      <button
+        data-contact-index={index}
+        data-selection-row=""
+        type="button"
+        disabled={disabled}
+        aria-current={current ? 'true' : undefined}
+        aria-pressed={touchMode || assignmentMode ? selected : undefined}
+        aria-labelledby={'contact-name-' + row.id}
+        aria-describedby={detail ? 'contact-detail-' + row.id : undefined}
+        onKeyDown={(event) => {
+          if (event.altKey || event.ctrlKey || event.metaKey) return;
+          if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+            event.preventDefault();
+            onArrow(event.key === 'ArrowDown' ? 1 : -1, event.shiftKey);
+          } else if (event.key === 'Home' || event.key === 'End') {
+            event.preventDefault();
+            onJump(event.key === 'Home' ? 'start' : 'end', event.shiftKey);
+          }
         }}
-        onClick={selecting ? onToggle : onSelect}>
+        onClick={onKeyboardActivate}
+      >
         <ContactAvatar src={row.photo_url} size={36} {...avatarLook(row.id, name)} />
         <span className="contact-list-text">
           <span className="contact-list-name" id={'contact-name-' + row.id}>{name}</span>

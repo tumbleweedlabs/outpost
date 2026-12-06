@@ -498,7 +498,7 @@ test('adapts the reader toolbar priority overflow when resizing the split pane',
   };
 
   // Wide reader pane: every action renders inline in fixed priority order with no overflow menu.
-  const fullOrder = ['Archive', 'Trash', 'Move to folder', 'Snooze', 'Flag', 'Mark read', 'Spam', 'Print', 'View source'];
+  const fullOrder = ['Archive', 'Trash', 'Move to folder', 'Snooze', 'Pin', 'Flag', 'Mark read', 'Spam', 'Print', 'View source'];
   await expect.poll(buttonNames).toEqual(fullOrder);
   await expect(bar).toHaveAttribute('data-labelled', 'true');
   await expect(bar.getByRole('button', { name: 'More actions' })).toHaveCount(0);
@@ -540,9 +540,9 @@ test('adapts the reader toolbar priority overflow when resizing the split pane',
     'Trash',
     'Move to folder',
     'Snooze',
+    'Pin',
     'Flag',
     'Mark read',
-    'Spam',
     'More actions',
   ]);
   await expectSingleRowNoClip();

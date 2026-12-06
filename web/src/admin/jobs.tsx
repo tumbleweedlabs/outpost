@@ -1,11 +1,13 @@
 import { type InfiniteData, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronRight, RefreshCw } from 'lucide-react';
+import { ChevronDown, ChevronRight, Download, RefreshCw } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActionError, SelectField } from '../account/controls';
 import { DateTime } from '../account/pagination';
 import { apiClient } from '../api/client';
-import { APIError, requireData } from '../api/result';
+import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
+import { ConfirmDialog } from '../components/ui/confirm-dialog';
+import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
 import type { ConnectionStatus } from '../realtime/events';
 import { startAdminEventStream } from './events';
 import { isRecurringJob, jobName } from './job-names';
@@ -69,9 +71,44 @@ function isAdminJobUpdatedEvent(value: unknown): value is AdminJobUpdatedEvent {
 }
 
 function jobMatchesFilters(job: AdminJob, stateFilter: StateFilter, queueFilter: QueueFilter): boolean {
+  if (stateFilter === 'failed' && job.cleared_at) return false;
   if (stateFilter !== 'all' && job.status !== stateFilter) return false;
   if (queueFilter !== 'all' && job.queue !== queueFilter) return false;
   return true;
+}
+
+function applyBulkClearToPages(
+  current: InfiniteData<AdminJobsPage> | undefined,
+  clearedAt: string | undefined,
+  queues: AdminJobQueueCounts[] | null | undefined,
+  stateFilter: StateFilter,
+): InfiniteData<AdminJobsPage> | undefined {
+  if (!current || current.pages.length === 0) return current;
+  if (stateFilter === 'failed') {
+    const first = current.pages[0];
+    if (!first) return current;
+    const nextQueues = queues && queues.length > 0 ? queues : first.queues;
+    return {
+      pageParams: current.pageParams.slice(0, 1),
+      pages: [{ ...first, queues: nextQueues, items: [], next_cursor: null, has_more: false }],
+    };
+  }
+  const pages = current.pages.map((page) => {
+    const nextQueues = queues && queues.length > 0 ? queues : page.queues;
+    if (stateFilter === 'all' && clearedAt) {
+      const nextItems = page.items.map((item) => (
+        item.status === 'failed' && !item.cleared_at
+          ? { ...item, cleared_at: clearedAt }
+          : item
+      ));
+      return { ...page, queues: nextQueues, items: nextItems };
+    }
+    if (nextQueues !== page.queues) {
+      return { ...page, queues: nextQueues };
+    }
+    return page;
+  });
+  return { ...current, pages };
 }
 
 function applyJobUpdateToPages(
@@ -116,12 +153,22 @@ function streamStatusLabel(status: ConnectionStatus): string {
   }
 }
 
+function buildFailedJobsExportURL(format: 'json' | 'csv', check = false): string {
+  const params = new URLSearchParams({ format });
+  if (check) params.set('check', 'true');
+  return `/api/v1/admin/jobs/export?${params.toString()}`;
+}
+
 export function AdminJobs({ userID }: { userID: string }) {
   const queryClient = useQueryClient();
   const [stateFilter, setStateFilter] = useState<StateFilter>('failed');
   const [queueFilter, setQueueFilter] = useState<QueueFilter>('all');
   const [streamStatus, setStreamStatus] = useState<ConnectionStatus>('connecting');
-  const [pendingJobs, setPendingJobs] = useState<Record<string, 'retry' | 'cancel'>>({});
+  const [pendingJobs, setPendingJobs] = useState<Record<string, 'retry' | 'cancel' | 'clear'>>({});
+  const [clearingAll, setClearingAll] = useState(false);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<'json' | 'csv' | null>(null);
+  const exportRequest = useRef<AbortController | null>(null);
   const [reindexApp, setReindexApp] = useState<ReindexApp>('all');
   const listRef = useRef<HTMLElement>(null);
   const [reindexing, setReindexing] = useState(false);
@@ -130,6 +177,8 @@ export function AdminJobs({ userID }: { userID: string }) {
   const [actionError, setActionError] = useState<Error | null>(null);
   const [statusMessage, setStatusMessage] = useState('');
   const lastStatusRef = useRef('');
+
+  useEffect(() => () => exportRequest.current?.abort(), []);
 
   const announceStatus = useCallback((message: string) => {
     let next = message;
@@ -173,6 +222,20 @@ export function AdminJobs({ userID }: { userID: string }) {
           return;
         }
         if (!isAdminJobUpdatedEvent(parsed)) return;
+        if (parsed.cleared_all_failed) {
+          for (const [key] of queryClient.getQueriesData<InfiniteData<AdminJobsPage>>({
+            queryKey: ['admin', 'jobs', userID],
+          })) {
+            const keyState = key[3] as StateFilter | undefined;
+            if (!keyState) continue;
+            queryClient.setQueryData<InfiniteData<AdminJobsPage>>(
+              key,
+              (current) => applyBulkClearToPages(current, parsed.cleared_at, parsed.queues, keyState),
+            );
+          }
+          void queryClient.invalidateQueries({ queryKey: ['admin', 'jobs', userID] });
+          return;
+        }
         for (const [key] of queryClient.getQueriesData<InfiniteData<AdminJobsPage>>({
           queryKey: ['admin', 'jobs', userID],
         })) {
@@ -213,6 +276,7 @@ export function AdminJobs({ userID }: { userID: string }) {
   }, [query.data]);
 
   const queueOptions = useMemo(() => queues.map((q) => q.queue), [queues]);
+  const totalFailed = useMemo(() => queues.reduce((sum, q) => sum + q.failed, 0), [queues]);
 
   /** A count opens the jobs it counts; choosing the same count again shows every job. */
   function showCount(queue: string, state: CountState) {
@@ -223,7 +287,7 @@ export function AdminJobs({ userID }: { userID: string }) {
   }
 
   async function retryJob(job: AdminJob) {
-    if (pendingJobs[job.id]) return;
+    if (pendingJobs[job.id] || clearingAll) return;
     setActionError(null);
     setPendingJobs((prev) => ({ ...prev, [job.id]: 'retry' }));
     const idempotencyKey = crypto.randomUUID();
@@ -279,6 +343,98 @@ export function AdminJobs({ userID }: { userID: string }) {
         delete next[job.id];
         return next;
       });
+    }
+  }
+
+  async function clearJob(job: AdminJob) {
+    if (pendingJobs[job.id] || clearingAll) return;
+    setActionError(null);
+    setPendingJobs((prev) => ({ ...prev, [job.id]: 'clear' }));
+    try {
+      const cleared = requireData(await apiClient.POST('/api/v1/admin/jobs/{id}/clear', {
+        params: {
+          path: { id: job.id },
+        },
+      }));
+      queryClient.setQueryData<InfiniteData<AdminJobsPage>>(
+        ['admin', 'jobs', userID, stateFilter, queueFilter],
+        (current) => applyJobUpdateToPages(current, cleared, undefined, stateFilter, queueFilter),
+      );
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'jobs', userID] });
+      announceStatus(`Cleared ${jobName(job.kind)} (${job.id}).`);
+    } catch (error) {
+      setActionError(error instanceof Error ? error : new Error('Could not clear the job.'));
+    } finally {
+      setPendingJobs((prev) => {
+        const next = { ...prev };
+        delete next[job.id];
+        return next;
+      });
+    }
+  }
+
+  async function clearAllFailedJobs() {
+    if (clearingAll) return;
+    setActionError(null);
+    setClearingAll(true);
+    try {
+      const result = requireData(await apiClient.POST('/api/v1/admin/jobs/clear-failed'));
+      for (const [key] of queryClient.getQueriesData<InfiniteData<AdminJobsPage>>({
+        queryKey: ['admin', 'jobs', userID],
+      })) {
+        const keyState = key[3] as StateFilter | undefined;
+        if (!keyState) continue;
+        queryClient.setQueryData<InfiniteData<AdminJobsPage>>(
+          key,
+          (current) => applyBulkClearToPages(current, result.cleared_at, result.queues, keyState),
+        );
+      }
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'jobs', userID] });
+      announceStatus(
+        result.cleared_count === 0
+          ? 'No failed jobs left to clear.'
+          : `Cleared ${result.cleared_count} failed ${result.cleared_count === 1 ? 'job' : 'jobs'}.`,
+      );
+    } finally {
+      setClearingAll(false);
+    }
+  }
+
+  async function exportFailedJobs(format: 'json' | 'csv') {
+    if (exportRequest.current || clearingAll) return;
+    const controller = new AbortController();
+    exportRequest.current = controller;
+    setExportingFormat(format);
+    setActionError(null);
+    try {
+      const response = await fetch(buildFailedJobsExportURL(format, true), {
+        credentials: 'same-origin',
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        checkResponse({ response, error: await response.json().catch(() => undefined) });
+      }
+      if (response.status !== 204) {
+        await response.body?.cancel();
+        throw new Error('Unexpected export check response');
+      }
+      controller.signal.throwIfAborted();
+
+      // Hand the transfer to the browser so large exports stream straight to disk.
+      const link = document.createElement('a');
+      link.href = buildFailedJobsExportURL(format);
+      link.download = `outpost-failed-jobs.${format}`;
+      link.click();
+      announceStatus(`Started failed jobs export as ${format.toUpperCase()}.`);
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setActionError(error instanceof APIError ? error : new Error('Could not start the failed jobs export. Try again.'));
+      }
+    } finally {
+      if (exportRequest.current === controller) {
+        exportRequest.current = null;
+        setExportingFormat(null);
+      }
     }
   }
 
@@ -417,32 +573,68 @@ export function AdminJobs({ userID }: { userID: string }) {
           <span className="muted">Updates as jobs change</span>
         </div>
 
-        <search aria-label="Filter jobs">
-          <div className="admin-jobs-filters">
-            <SelectField
-              label="State"
-              name="job_state"
-              value={stateFilter}
-              onChange={(event) => setStateFilter(event.currentTarget.value as StateFilter)}
-            >
-              <option value="all">All states</option>
-              <option value="queued">Queued</option>
-              <option value="running">Running</option>
-              <option value="failed">Failed</option>
-              <option value="cancelled">Cancelled</option>
-              <option value="succeeded">Succeeded</option>
-            </SelectField>
-            <SelectField
-              label="Queue"
-              name="job_queue"
-              value={queueFilter}
-              onChange={(event) => setQueueFilter(event.currentTarget.value as QueueFilter)}
-            >
-              <option value="all">All queues</option>
-              {queueOptions.map((queue) => <option key={queue} value={queue}>{queueName(queue)}</option>)}
-            </SelectField>
-          </div>
-        </search>
+        <div className="admin-jobs-toolbar">
+          <search aria-label="Filter jobs">
+            <div className="admin-jobs-filters">
+              <SelectField
+                label="State"
+                name="job_state"
+                value={stateFilter}
+                onChange={(event) => setStateFilter(event.currentTarget.value as StateFilter)}
+              >
+                <option value="all">All states</option>
+                <option value="queued">Queued</option>
+                <option value="running">Running</option>
+                <option value="failed">Failed</option>
+                <option value="cancelled">Cancelled</option>
+                <option value="succeeded">Succeeded</option>
+              </SelectField>
+              <SelectField
+                label="Queue"
+                name="job_queue"
+                value={queueFilter}
+                onChange={(event) => setQueueFilter(event.currentTarget.value as QueueFilter)}
+              >
+                <option value="all">All queues</option>
+                {queueOptions.map((queue) => <option key={queue} value={queue}>{queueName(queue)}</option>)}
+              </SelectField>
+            </div>
+          </search>
+          {totalFailed > 0 && (
+            <div className="admin-jobs-bulk-actions">
+              <Menu
+                side="bottom"
+                align="end"
+                label="Export failed jobs"
+                trigger={(
+                  <MenuTrigger
+                    className="secondary-button admin-jobs-export-button"
+                    disabled={exportingFormat !== null || clearingAll}
+                  >
+                    <Download size={14} aria-hidden="true" />
+                    {exportingFormat ? `Exporting ${exportingFormat.toUpperCase()}…` : 'Export failed'}
+                    <ChevronDown size={14} aria-hidden="true" />
+                  </MenuTrigger>
+                )}
+              >
+                <MenuItem className="menu-item" onClick={() => void exportFailedJobs('json')}>
+                  Export as JSON
+                </MenuItem>
+                <MenuItem className="menu-item" onClick={() => void exportFailedJobs('csv')}>
+                  Export as CSV
+                </MenuItem>
+              </Menu>
+              <button
+                type="button"
+                className="secondary-button"
+                disabled={clearingAll || exportingFormat !== null}
+                onClick={() => setConfirmClearAll(true)}
+              >
+                {clearingAll ? 'Clearing…' : 'Clear all failed'}
+              </button>
+            </div>
+          )}
+        </div>
 
         <ActionError error={query.error} />
         <ActionError error={actionError} />
@@ -484,9 +676,12 @@ export function AdminJobs({ userID }: { userID: string }) {
                 </tr>
               ) : items.map((job) => {
                 const pending = pendingJobs[job.id];
+                const cleared = Boolean(job.cleared_at);
                 const cancelling = job.status === 'running' && job.cancel_requested;
-                const canRetry = job.status === 'failed';
+                const canRetry = job.status === 'failed' && !cleared;
+                const canClear = job.status === 'failed' && !cleared;
                 const canCancel = (job.status === 'queued' || job.status === 'running') && !isRecurringJob(job.kind);
+                const badgeState = cleared ? 'cleared' : cancelling ? 'cancelling' : job.status;
                 const name = jobName(job.kind);
                 return (
                   <tr key={job.id}>
@@ -496,8 +691,8 @@ export function AdminJobs({ userID }: { userID: string }) {
                     </th>
                     <td data-label="Queue">{queueName(job.queue)}</td>
                     <td data-label="State">
-                      <span className="admin-jobs-badge" data-state={cancelling ? 'cancelling' : job.status}>
-                        {cancelling ? 'cancelling' : job.status}
+                      <span className="admin-jobs-badge" data-state={badgeState}>
+                        {badgeState}
                       </span>
                     </td>
                     <td data-label="Attempts">{job.attempts} / {job.max_attempts}</td>
@@ -508,21 +703,37 @@ export function AdminJobs({ userID }: { userID: string }) {
                           Runs <DateTime value={job.run_at} />
                         </span>
                       )}
+                      {job.cleared_at && (
+                        <span className="admin-jobs-run-at">
+                          Cleared <DateTime value={job.cleared_at} />
+                        </span>
+                      )}
                     </td>
                     <td data-label="What went wrong" className="admin-jobs-summary" data-empty={job.error_summary ? undefined : ''}>
                       {job.error_summary || '—'}
                     </td>
-                    <td data-label="Actions" data-empty={canRetry || canCancel ? undefined : ''}>
+                    <td data-label="Actions" data-empty={canRetry || canClear || canCancel ? undefined : ''}>
                       <div className="admin-jobs-row-actions">
                         {canRetry && (
                           <button
                             type="button"
                             className="secondary-button"
-                            disabled={pending !== undefined}
+                            disabled={pending !== undefined || clearingAll}
                             aria-label={`Retry ${name} ${job.id}`}
                             onClick={() => void retryJob(job)}
                           >
                             {pending === 'retry' ? 'Retrying…' : 'Retry'}
+                          </button>
+                        )}
+                        {canClear && (
+                          <button
+                            type="button"
+                            className="secondary-button"
+                            disabled={pending !== undefined || clearingAll}
+                            aria-label={`Clear ${name} ${job.id}`}
+                            onClick={() => void clearJob(job)}
+                          >
+                            {pending === 'clear' ? 'Clearing…' : 'Clear'}
                           </button>
                         )}
                         {canCancel && (
@@ -563,6 +774,18 @@ export function AdminJobs({ userID }: { userID: string }) {
 
         <p role="status" className={statusMessage ? 'muted' : 'sr-only'}>{statusMessage}</p>
       </section>
+
+      {confirmClearAll && (
+        <ConfirmDialog
+          title={`Clear all ${totalFailed} failed ${totalFailed === 1 ? 'job' : 'jobs'}?`}
+          message="Cleared jobs leave the Failed view and count, and can no longer be retried."
+          confirmLabel="Clear all failed"
+          destructive
+          onConfirm={clearAllFailedJobs}
+          close={() => setConfirmClearAll(false)}
+          testID="admin-jobs-clear-all-dialog"
+        />
+      )}
     </div>
   );
 }

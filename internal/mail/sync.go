@@ -492,6 +492,7 @@ type stagedMessage struct {
 	bodyFetched     bool
 	release         func() // lets eviction see the blob once committed
 	parsed          ParsedMIME
+	auth            TrustedAuthResult
 	flags           []string
 	isRead          bool
 	isFlagged       bool
@@ -593,12 +594,13 @@ func (s *Service) syncAccountMailbox(
 
 		_ = conn.SetDeadline(time.Now().Add(defaultIMAPBatchTimeout))
 		cutoff := localCopyCutoff(acct.LocalCopyWindow, s.clock.Now().UTC())
-		staged, err := s.fetchMessageBatch(client, bs, acct.WorkspaceID, uidValidity, batchUIDs, cutoff)
+		authserv := AuthservMatcherForAccount(acct.Provider, acct.ImapHost)
+		staged, err := s.fetchMessageBatch(client, bs, acct.WorkspaceID, uidValidity, batchUIDs, cutoff, authserv)
 		if err != nil {
 			return res, err
 		}
 
-		if err := s.commitMessageBatch(ctx, acct.WorkspaceID, acct.ID, folder.ID, uidValidityChanged, staged); err != nil {
+		if _, err := s.commitMessageBatch(ctx, acct.WorkspaceID, acct.ID, folder.ID, uidValidityChanged, false, time.Time{}, staged); err != nil {
 			return res, err
 		}
 		res.progressMade = true
@@ -710,6 +712,7 @@ func (s *Service) fetchMessageBatch(
 	uidValidity int64,
 	uids []imap.UID,
 	cutoff time.Time,
+	authserv AuthservMatcher,
 ) ([]stagedMessage, error) {
 	var uidSet imap.UIDSet
 	for _, u := range uids {
@@ -786,6 +789,7 @@ func (s *Service) fetchMessageBatch(
 	type fetchedBlob struct {
 		meta    BlobMeta
 		parsed  ParsedMIME
+		auth    TrustedAuthResult
 		release func()
 	}
 	bodies := map[imap.UID]fetchedBlob{}
@@ -810,7 +814,8 @@ func (s *Service) fetchMessageBatch(
 				prev.release()
 			}
 			parsed, _ := ParseMIME(raw)
-			bodies[uid] = fetchedBlob{meta: meta, parsed: parsed, release: release}
+			auth := ParseTrustedAuthResults(raw, authserv)
+			bodies[uid] = fetchedBlob{meta: meta, parsed: parsed, auth: auth, release: release}
 			return nil
 		})
 		if err != nil {
@@ -830,15 +835,17 @@ func (s *Service) fetchMessageBatch(
 		var (
 			blobMeta    BlobMeta
 			parsed      ParsedMIME
+			auth        TrustedAuthResult
 			bodyFetched bool
 			release     func()
 		)
 		if b, ok := bodies[m.uid]; ok {
-			blobMeta, parsed, bodyFetched, release = b.meta, b.parsed, true, b.release
+			blobMeta, parsed, auth, bodyFetched, release = b.meta, b.parsed, b.auth, true, b.release
 		} else {
 			parsed, _ = ParseMIME(m.header)
 			parsed.TextBody, parsed.Snippet = "", ""
 			parsed.Attachments, parsed.HasHTML = headersOnlyParts(m.bodyStruct)
+			auth = ParseTrustedAuthResults(m.header, authserv)
 		}
 
 		flagStrs, isRead, isFlagged, isAnswered, isDraft := flagFields(m.flags)
@@ -874,6 +881,7 @@ func (s *Service) fetchMessageBatch(
 			bodyFetched:    bodyFetched,
 			release:        release,
 			parsed:         parsed,
+			auth:           auth,
 			flags:          flagStrs,
 			isRead:         isRead,
 			isFlagged:      isFlagged,
@@ -910,14 +918,21 @@ func releaseStaged(batch []stagedMessage) {
 	}
 }
 
+type stagedArrival struct {
+	uid     int64
+	arrival NewMailArrival
+}
+
 func (s *Service) commitMessageBatch(
 	ctx context.Context,
 	workspaceID, accountID, folderID string,
 	uidValidityChanged bool,
+	notifyArrivals bool,
+	arrivalFloor time.Time,
 	batch []stagedMessage,
-) error {
+) ([]stagedArrival, error) {
 	if len(batch) == 0 {
-		return nil
+		return nil, nil
 	}
 	defer releaseStaged(batch)
 	nowStr := db.FormatTime(s.clock.Now().UTC())
@@ -925,10 +940,12 @@ func (s *Service) commitMessageBatch(
 	var changed bool
 	var skipped bool
 	var storedCount int64
+	var arrivals []stagedArrival
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		skipped = false
 		changed = false
 		storedCount = 0
+		arrivals = arrivals[:0]
 		acct, err := q.GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{
 			WorkspaceID: workspaceID,
 			ID:          accountID,
@@ -962,6 +979,16 @@ func (s *Service) commitMessageBatch(
 			return err
 		}
 		isDrafts := folder.Role == RoleDrafts
+		emitEligible := notifyArrivals && !uidValidityChanged && folder.Role == RoleInbox && acct.IncludeInAllInboxes
+		var ownAddrs map[string]bool
+		var seenInBatch map[string]bool
+		if emitEligible {
+			ownAddrs, err = ownAddressesTx(ctx, q, workspaceID, acct.Email)
+			if err != nil {
+				return err
+			}
+			seenInBatch = make(map[string]bool, len(batch))
+		}
 		moving, err := pendingMoveSourcesTx(ctx, q, workspaceID)
 		if err != nil {
 			return err
@@ -1016,7 +1043,7 @@ func (s *Service) commitMessageBatch(
 			msgIDHeader := firstNonEmpty(m.parsed.MessageID, m.envelopeMsgID)
 			inReplyTo := firstNonEmpty(m.parsed.InReplyTo, m.envelopeInReply)
 
-			var stableID, threadID string
+			var stableID, threadID, preservedPinnedAt string
 			if uidValidityChanged && msgIDHeader != "" {
 				var foundID string
 				var findErr error
@@ -1055,15 +1082,17 @@ func (s *Service) commitMessageBatch(
 					})
 				}
 				if findErr == nil && foundID != "" {
-					// The new row keeps the old one's conversation.
-					old, err := q.ListMailThreadingRowsByIDs(ctx, sqlcgen.ListMailThreadingRowsByIDsParams{
-						WorkspaceID: workspaceID, MailAccountID: accountID, Ids: []string{foundID},
+					// The new row in the same folder keeps the old one's
+					// conversation and Workspace-local pin across a UIDVALIDITY reset.
+					oldMsg, err := q.GetMailMessage(ctx, sqlcgen.GetMailMessageParams{
+						WorkspaceID: workspaceID, ID: foundID,
 					})
-					if err != nil {
+					if err != nil && !errors.Is(err, sql.ErrNoRows) {
 						return err
 					}
-					if len(old) == 1 {
-						threadID = old[0].ThreadID
+					if err == nil {
+						threadID = oldMsg.ThreadID
+						preservedPinnedAt = oldMsg.PinnedAt
 					}
 					// Remove the old-UIDVALIDITY row in this transaction so the
 					// new (folder_id, uidvalidity, uid) row reuses the stable msg_ ID
@@ -1111,6 +1140,34 @@ func (s *Service) commitMessageBatch(
 				flags = []string{}
 			}
 
+			isNewArrival := false
+			if emitEligible && !m.isRead && !m.isDraft && !isOwnSender(fromAddr, ownAddrs) && !isOlderThanArrivalFloor(m.receivedAt, arrivalFloor) {
+				dedupeKey := arrivalDedupeKey(msgIDHeader, m.blob.SHA256)
+				if dedupeKey == "" || !seenInBatch[dedupeKey] {
+					hasPriorBlobRef := false
+					if msgIDHeader == "" && m.bodyFetched && m.blob.SHA256 != "" {
+						refs, rerr := q.CountMailBlobReferences(ctx, sqlcgen.CountMailBlobReferencesParams{
+							WorkspaceID: workspaceID,
+							Sha256:      m.blob.SHA256,
+						})
+						if rerr != nil {
+							return rerr
+						}
+						hasPriorBlobRef = refs > 0
+					}
+					alreadyKnown, aerr := messageAlreadyInAccountTx(ctx, q, workspaceID, accountID, acct.Provider, msgIDHeader, stableID, hasPriorBlobRef)
+					if aerr != nil {
+						return aerr
+					}
+					if !alreadyKnown {
+						isNewArrival = true
+						if dedupeKey != "" {
+							seenInBatch[dedupeKey] = true
+						}
+					}
+				}
+			}
+
 			row, err := q.UpsertMailMessage(ctx, sqlcgen.UpsertMailMessageParams{
 				ID:                stableID,
 				WorkspaceID:       workspaceID,
@@ -1146,16 +1203,42 @@ func (s *Service) commitMessageBatch(
 				HasHtml:           boolToInt64(m.parsed.HasHTML),
 				RawBlobSha256:     m.blob.SHA256,
 				BodyFetched:       boolToInt64(m.bodyFetched),
+				AuthDmarcPass:     boolToInt64(m.auth.DMARCPass),
+				AuthBimiSelector:  m.auth.BIMISelector,
 				CreatedAt:         nowStr,
 				UpdatedAt:         nowStr,
 			})
 			if err != nil {
 				return err
 			}
+			if preservedPinnedAt != "" {
+				row, err = q.UpdateMailMessagePinnedAt(ctx, sqlcgen.UpdateMailMessagePinnedAtParams{
+					PinnedAt:    preservedPinnedAt,
+					UpdatedAt:   nowStr,
+					WorkspaceID: workspaceID,
+					ID:          row.ID,
+				})
+				if err != nil {
+					return err
+				}
+			}
 			if m.bodyFetched {
 				if err := s.onMessageBodyStoredTx(ctx, q, workspaceID, row.ID, m.parsed); err != nil {
 					return err
 				}
+			}
+			if isNewArrival && row.ID == stableID && row.Version == 1 {
+				arrivals = append(arrivals, stagedArrival{
+					uid: m.uid,
+					arrival: NewMailArrival{
+						WorkspaceID: workspaceID,
+						AccountID:   accountID,
+						FolderID:    folderID,
+						MessageID:   row.ID,
+						FromAddress: fromAddr,
+						Subject:     subject,
+					},
+				})
 			}
 			stored = append(stored, row.ID)
 		}
@@ -1200,7 +1283,7 @@ func (s *Service) commitMessageBatch(
 				}
 			}
 		}
-		return err
+		return nil, err
 	}
 	if changed {
 		if storedCount > 0 {
@@ -1212,7 +1295,10 @@ func (s *Service) commitMessageBatch(
 	}
 	releaseStaged(batch)
 	s.enforceCacheLimitLogged(ctx, workspaceID)
-	return nil
+	if !changed {
+		return nil, nil
+	}
+	return arrivals, nil
 }
 
 func (s *Service) lockMessageFlagSync(messageID string) func() {

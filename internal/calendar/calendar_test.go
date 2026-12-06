@@ -634,3 +634,72 @@ func TestCalendarDuplicateHTTP(t *testing.T) {
 		t.Fatalf("duplicate changed the source: %s", body)
 	}
 }
+func TestCalendarConferenceFieldsHTTP(t *testing.T) {
+	t.Parallel()
+	f := newCalendarFixture(t)
+	cal := createCalendarHTTP(t, f)
+
+	raw := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN",
+		"BEGIN:VEVENT",
+		"UID:conf-http@example.test", "DTSTAMP:20260101T000000Z",
+		"DTSTART:20270314T150000Z", "DTEND:20270314T160000Z",
+		"SUMMARY:Product review",
+		"LOCATION:Room 4 https://maps.example.test/r4",
+		"URL:https://example.test/agenda",
+		"DESCRIPTION:Read https://docs.example.test/brief",
+		"CONFERENCE;VALUE=URI;FEATURE=VIDEO:https://video.example.test/review",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	created := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "icalendar": raw}, "")
+	if created.ConferenceURL != "https://video.example.test/review" ||
+		created.URL != "https://example.test/agenda" ||
+		created.Description != "Read https://docs.example.test/brief" ||
+		created.Location != "Room 4 https://maps.example.test/r4" {
+		t.Fatalf("created event details = %+v", created.Details)
+	}
+	if created.ICalendar != raw {
+		t.Fatalf("raw iCalendar was modified:\n%s", created.ICalendar)
+	}
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, calendarEventsPath+"/"+created.ID, nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
+	fetched := apiclient.Decode[httpapi.CalendarEventDocument](t, body)
+	if fetched.ConferenceURL != "https://video.example.test/review" || fetched.ICalendar != raw {
+		t.Fatalf("GET event conference_url = %q", fetched.ConferenceURL)
+	}
+
+	recurringRaw := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN",
+		"BEGIN:VEVENT",
+		"UID:conf-recurring@example.test", "DTSTAMP:20260101T000000Z",
+		"DTSTART:20270315T150000Z", "DTEND:20270315T160000Z",
+		"RRULE:FREQ=DAILY;COUNT=2",
+		"SUMMARY:Daily standup",
+		"X-GOOGLE-CONFERENCE:https://meet.google.com/abc-defg-hij",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	recurring := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "icalendar": recurringRaw}, "")
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodGet, "/api/v1/calendar/occurrences?start=2027-03-15&end=2027-03-17&timezone=UTC", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
+	occPage := apiclient.Decode[httpapi.CalendarOccurrencePage](t, body)
+	found := 0
+	for _, item := range occPage.Items {
+		if item.ID != recurring.ID {
+			continue
+		}
+		found++
+		if item.OccurrenceDetails == nil || item.OccurrenceDetails.ConferenceURL != "https://meet.google.com/abc-defg-hij" {
+			t.Fatalf("occurrence details missing conference_url: %+v", item.OccurrenceDetails)
+		}
+	}
+	if found != 2 {
+		t.Fatalf("found %d recurring occurrences, want 2", found)
+	}
+
+	unsafeRaw := strings.Replace(raw, "UID:conf-http@example.test", "UID:conf-unsafe@example.test", 1)
+	unsafeRaw = strings.Replace(unsafeRaw, "https://video.example.test/review", "javascript:alert(1)", 1)
+	unsafe := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "icalendar": unsafeRaw}, "")
+	if unsafe.ConferenceURL != "" {
+		t.Fatalf("unsafe conference_url leaked: %q", unsafe.ConferenceURL)
+	}
+}

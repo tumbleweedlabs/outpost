@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
 import { admin, driveMenuItem, expect, post, test } from './instance';
@@ -112,8 +112,11 @@ test.describe('Drive sidebar folder tree', () => {
     await expect(projectsTreeLink).toBeVisible();
 
     const filesTable = page.getByRole('table', { name: 'Files list' });
-    await filesTable.getByRole('checkbox', { name: 'Select Projects', exact: true }).check();
-    await (await driveMenuItem(page, 'More', 'Rename')).click();
+    await filesTable.getByRole('row').filter({ has: page.getByRole('link', { name: 'Projects', exact: true }) }).getByRole('cell').nth(1).click();
+    const selectionActions = page.getByRole('group', { name: 'Selection actions' });
+    await expect(selectionActions).toBeVisible();
+    await selectionActions.getByRole('button', { name: 'More', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Rename', exact: true }).click();
     const renameInput = filesTable.getByRole('textbox', { name: 'Rename Projects', exact: true });
     await renameInput.fill('Roadmap');
     await page.keyboard.press('Enter');
@@ -122,7 +125,7 @@ test.describe('Drive sidebar folder tree', () => {
     const roadmapTreeLink = tree.getByRole('link', { name: 'Roadmap', exact: true });
     await expect(roadmapTreeLink).toBeVisible();
 
-    await filesTable.getByRole('checkbox', { name: 'Select Roadmap', exact: true }).check();
+    await filesTable.getByRole('row').filter({ has: page.getByRole('link', { name: 'Roadmap', exact: true }) }).getByRole('cell').nth(1).click();
     await page.getByRole('group', { name: 'Selection actions' }).getByRole('button', { name: 'Move to Trash', exact: true }).click();
     await expect(roadmapTreeLink).toHaveCount(0);
 
@@ -240,5 +243,276 @@ test.describe('Drive sidebar folder tree', () => {
 
     await page.getByRole('navigation', { name: 'Drive views' }).getByRole('link', { name: 'All files', exact: true }).click();
     await expect(rootTable.getByRole('link', { name: 'Summary.txt', exact: true })).toBeVisible();
+  });
+
+  test('hides chevrons on folders without subfolders, updates chevrons live, and toggles branches on double-click', async ({ page, context, origin, dataDir }) => {
+    const rootDir = join(dataDir, 'storage', 'users', 'drive-smoke');
+    await mkdir(join(rootDir, 'Files', 'Reports', 'Sub'), { recursive: true });
+    await writeFile(join(rootDir, 'Files', 'Reports', 'Sub', 'doc.txt'), 'doc');
+    await mkdir(join(rootDir, 'Files', 'OnlyFiles'), { recursive: true });
+    await writeFile(join(rootDir, 'Files', 'OnlyFiles', 'readme.txt'), 'only a file');
+    await mkdir(join(rootDir, 'Files', 'HiddenOnly', '.secret-sub'), { recursive: true });
+    await writeFile(join(rootDir, 'Files', 'HiddenOnly', '.secret-sub', 'inside.txt'), 'secret');
+    await writeFile(join(rootDir, 'Files', 'HiddenOnly', 'plain.txt'), 'visible file');
+
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await page.goto('/drive');
+
+    const tree = page.getByTestId('drive-folder-tree');
+    await expect(tree).toBeVisible();
+    const filesLink = tree.getByRole('link', { name: 'Files', exact: true });
+    await expect(filesLink).toBeVisible();
+
+    // Before expanding anything: Files has subfolders (chevron visible), while
+    // Music holds files only and has no expand chevron.
+    await expect(tree.getByRole('button', { name: 'Expand Files', exact: true })).toBeVisible();
+    await expect(tree.getByRole('link', { name: 'Music', exact: true })).toBeVisible();
+    await expect(tree.getByRole('button', { name: 'Expand Music', exact: true })).toHaveCount(0);
+    await expect(tree.getByRole('button', { name: 'Collapse Music', exact: true })).toHaveCount(0);
+
+    // Double-clicking a folder with subfolders opens and expands it.
+    await filesLink.dblclick();
+    await expect(page.getByRole('table', { name: 'Files list' })).toBeVisible();
+    await expect(tree.getByRole('button', { name: 'Collapse Files', exact: true })).toHaveAttribute('aria-expanded', 'true');
+    const reportsLink = tree.getByRole('link', { name: 'Reports', exact: true });
+    const onlyFilesLink = tree.getByRole('link', { name: 'OnlyFiles', exact: true });
+    const hiddenOnlyLink = tree.getByRole('link', { name: 'HiddenOnly', exact: true });
+    await expect(reportsLink).toBeVisible();
+    await expect(onlyFilesLink).toBeVisible();
+    await expect(hiddenOnlyLink).toBeVisible();
+
+    // Before opening any child folder: Reports has a subfolder -> chevron;
+    // OnlyFiles (files only) and HiddenOnly (only a hidden subfolder) -> no chevron.
+    await expect(tree.getByRole('button', { name: 'Expand Reports', exact: true })).toBeVisible();
+    await expect(tree.getByRole('button', { name: 'Expand OnlyFiles', exact: true })).toHaveCount(0);
+    await expect(tree.getByRole('button', { name: 'Expand HiddenOnly', exact: true })).toHaveCount(0);
+
+    // Single click still opens a folder without expanding/collapsing it.
+    await reportsLink.click();
+    await expect(page.getByRole('table', { name: 'Reports list' })).toBeVisible();
+    await expect(tree.getByRole('button', { name: 'Expand Reports', exact: true })).toBeVisible();
+    await expect(tree.getByRole('link', { name: 'Sub', exact: true })).toHaveCount(0);
+
+    // Double-clicking an expanded folder collapses it; double-clicking again expands it.
+    await filesLink.dblclick();
+    await expect(page.getByRole('table', { name: 'Files list' })).toBeVisible();
+    await expect(tree.getByRole('button', { name: 'Expand Files', exact: true })).toHaveAttribute('aria-expanded', 'false');
+    await expect(reportsLink).toHaveCount(0);
+    await filesLink.dblclick();
+    await expect(tree.getByRole('button', { name: 'Collapse Files', exact: true })).toHaveAttribute('aria-expanded', 'true');
+    await expect(onlyFilesLink).toBeVisible();
+
+    // Toggling Show hidden files updates chevrons immediately for hidden-only subfolders.
+    await page.getByRole('button', { name: 'View', exact: true }).click();
+    await page.getByRole('menuitemcheckbox', { name: 'Show hidden files' }).click();
+    await expect(tree.getByRole('button', { name: 'Expand HiddenOnly', exact: true })).toBeVisible();
+    await hiddenOnlyLink.dblclick();
+    await expect(tree.getByRole('link', { name: '.secret-sub', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'View', exact: true }).click();
+    await page.getByRole('menuitemcheckbox', { name: 'Show hidden files' }).click();
+    await expect(tree.getByRole('button', { name: 'Expand HiddenOnly', exact: true })).toHaveCount(0);
+    await expect(tree.getByRole('button', { name: 'Collapse HiddenOnly', exact: true })).toHaveCount(0);
+    await expect(tree.getByRole('link', { name: '.secret-sub', exact: true })).toHaveCount(0);
+
+    // Creating the first subfolder makes the chevron appear; trashing the last
+    // subfolder removes it; Undo brings it back.
+    await onlyFilesLink.click();
+    const onlyFilesTable = page.getByRole('table', { name: 'OnlyFiles list' });
+    await expect(onlyFilesTable.getByRole('link', { name: 'readme.txt', exact: true })).toBeVisible();
+    await expect(tree.getByRole('button', { name: 'Expand OnlyFiles', exact: true })).toHaveCount(0);
+
+    await (await driveMenuItem(page, 'New', 'New folder')).click();
+    const newFolderInput = page.getByRole('textbox', { name: 'New folder name', exact: true });
+    await newFolderInput.fill('FirstSub');
+    await page.keyboard.press('Enter');
+    await expect(newFolderInput).toBeHidden();
+    await expect(tree.getByRole('button', { name: 'Expand OnlyFiles', exact: true })).toBeVisible();
+
+    await onlyFilesLink.dblclick();
+    await expect(tree.getByRole('link', { name: 'FirstSub', exact: true })).toBeVisible();
+
+    await onlyFilesTable.getByRole('row').filter({ has: page.getByRole('link', { name: 'FirstSub', exact: true }) }).getByRole('cell').nth(1).click();
+    await page.getByRole('group', { name: 'Selection actions' }).getByRole('button', { name: 'Move to Trash', exact: true }).click();
+    await expect(tree.getByRole('link', { name: 'FirstSub', exact: true })).toHaveCount(0);
+    await expect(tree.getByRole('button', { name: 'Expand OnlyFiles', exact: true })).toHaveCount(0);
+    await expect(tree.getByRole('button', { name: 'Collapse OnlyFiles', exact: true })).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await expect(tree.getByRole('button', { name: 'Expand OnlyFiles', exact: true })).toBeVisible();
+  });
+
+  test('runs actions from the Drive sidebar folder right-click menu with Shift+right-click escape hatch', async ({ page, context, origin, dataDir }) => {
+    const rootDir = join(dataDir, 'storage', 'users', 'drive-smoke');
+    await mkdir(join(rootDir, 'Files', 'Alpha'), { recursive: true });
+    await writeFile(join(rootDir, 'Files', 'Alpha', 'hello.txt'), 'hello alpha');
+    await mkdir(join(rootDir, 'Files', 'Beta'), { recursive: true });
+    await writeFile(join(rootDir, 'Files', 'Beta', 'world.txt'), 'hello beta');
+
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await page.goto('/drive');
+
+    const tree = page.getByTestId('drive-folder-tree');
+    await tree.getByRole('button', { name: 'Expand Files', exact: true }).click();
+    const alphaLink = tree.getByRole('link', { name: 'Alpha', exact: true });
+    await expect(alphaLink).toBeVisible();
+
+    // Shift+right-click lets the browser's native context menu through without opening Outpost's menu.
+    await alphaLink.click({ button: 'right', modifiers: ['Shift'] });
+    await expect(page.getByRole('menu', { name: 'Actions for Alpha' })).toHaveCount(0);
+    expect(await alphaLink.evaluate((el) => el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, shiftKey: true })))).toBe(true);
+
+    // Right-clicking a sidebar folder opens its actions menu; Escape closes it and restores focus.
+    await alphaLink.click({ button: 'right' });
+    const alphaMenu = page.getByRole('menu', { name: 'Actions for Alpha' });
+    await expect(alphaMenu).toBeVisible();
+    for (const label of ['Open', 'Star', 'Rename', 'Move to…', 'Download folder', 'Share', 'Move to Trash']) {
+      await expect(alphaMenu.getByRole('menuitem', { name: label, exact: true })).toBeEnabled();
+    }
+    await page.keyboard.press('Escape');
+    await expect(alphaMenu).toHaveCount(0);
+    await expect(alphaLink).toBeFocused();
+
+    // Open navigates to the folder.
+    await alphaLink.click({ button: 'right' });
+    await alphaMenu.getByRole('menuitem', { name: 'Open', exact: true }).click();
+    await expect(page.getByRole('table', { name: 'Alpha list' }).getByRole('link', { name: 'hello.txt', exact: true })).toBeVisible();
+
+    // Star / Unstar toggles folder star state (wait for the updated Starred view and refreshed tree listing).
+    const starRefresh = page.waitForResponse((res) => {
+      const url = new URL(res.url());
+      return res.request().method() === 'GET' && url.pathname === '/api/v1/drive/items'
+        && url.searchParams.get('folders_only') === 'true' && url.searchParams.has('parent_id') && res.ok();
+    });
+    await alphaLink.click({ button: 'right' });
+    await alphaMenu.getByRole('menuitem', { name: 'Star', exact: true }).click();
+    await starRefresh;
+    await page.getByRole('navigation', { name: 'Drive views' }).getByRole('link', { name: 'Starred', exact: true }).click();
+    await expect(page.getByRole('table', { name: 'Starred list' }).getByRole('link', { name: 'Alpha', exact: true })).toBeVisible();
+    await alphaLink.click({ button: 'right' });
+    await expect(alphaMenu.getByRole('menuitem', { name: 'Unstar', exact: true })).toBeVisible();
+    await alphaMenu.getByRole('menuitem', { name: 'Unstar', exact: true }).click();
+    await expect(page.getByText('No starred items yet.', { exact: true })).toBeVisible();
+
+    // Navigate back to All files so Alpha is not in the main list, then Rename from the sidebar.
+    await page.getByRole('navigation', { name: 'Drive views' }).getByRole('link', { name: 'All files', exact: true }).click();
+    await expect(page.getByRole('table', { name: 'All files list' })).toBeVisible();
+    await alphaLink.click({ button: 'right' });
+    await alphaMenu.getByRole('menuitem', { name: 'Rename', exact: true }).click();
+    const renameDialog = page.getByTestId('drive-name');
+    await expect(renameDialog).toBeVisible();
+    const renameInput = renameDialog.getByRole('textbox', { name: 'Name', exact: true });
+    await renameInput.fill('AlphaRenamed');
+    await renameDialog.getByRole('button', { name: 'Rename', exact: true }).click();
+    await expect(renameDialog).toHaveCount(0);
+    const renamedLink = tree.getByRole('link', { name: 'AlphaRenamed', exact: true });
+    await expect(renamedLink).toBeVisible();
+    await expect(alphaLink).toHaveCount(0);
+
+    // Download folder from sidebar context menu produces a ZIP with its contents.
+    await renamedLink.click({ button: 'right' });
+    const renamedMenu = page.getByRole('menu', { name: 'Actions for AlphaRenamed' });
+    const downloadPromise = page.waitForEvent('download');
+    await renamedMenu.getByRole('menuitem', { name: 'Download folder', exact: true }).click();
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toBe('AlphaRenamed.zip');
+    const zip = await readFile(await download.path());
+    expect(zip.includes('hello.txt')).toBe(true);
+
+    // Share opens the share dialog for the sidebar folder.
+    await renamedLink.click({ button: 'right' });
+    await renamedMenu.getByRole('menuitem', { name: 'Share', exact: true }).click();
+    const shareDialog = page.getByRole('dialog');
+    await expect(shareDialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(shareDialog).toHaveCount(0);
+
+    // Move to… moves the sidebar folder into Beta and gives Beta an expand chevron.
+    await expect(tree.getByRole('button', { name: 'Expand Beta', exact: true })).toHaveCount(0);
+    await renamedLink.click({ button: 'right' });
+    await renamedMenu.getByRole('menuitem', { name: 'Move to…', exact: true }).click();
+    const destDialog = page.getByTestId('drive-destination');
+    await expect(destDialog).toBeVisible();
+    await destDialog.getByRole('button', { name: 'Files', exact: true }).click();
+    await destDialog.getByRole('button', { name: 'Beta', exact: true }).click();
+    await destDialog.getByRole('button', { name: 'Move here', exact: true }).click();
+    await expect(destDialog).toHaveCount(0);
+    await expect(tree.getByRole('button', { name: 'Expand Beta', exact: true })).toBeVisible();
+
+    // Open AlphaRenamed, then Move to Trash from the sidebar: leaves the trashed
+    // folder cleanly to Beta and removes Beta's chevron.
+    await tree.getByRole('button', { name: 'Expand Beta', exact: true }).click();
+    await expect(renamedLink).toBeVisible();
+    await renamedLink.click();
+    await expect(page.getByRole('table', { name: 'AlphaRenamed list' })).toBeVisible();
+    await renamedLink.click({ button: 'right' });
+    await renamedMenu.getByRole('menuitem', { name: 'Move to Trash', exact: true }).click();
+    await expect(renamedLink).toHaveCount(0);
+    await expect(tree.getByRole('button', { name: 'Expand Beta', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('table', { name: 'Beta list' })).toBeVisible();
+  });
+
+  test('enforces Notes root, hidden-folder, and read-only guards on the Drive sidebar folder right-click menu', async ({ page, context, origin, dataDir }) => {
+    const rootDir = join(dataDir, 'storage', 'users', 'drive-smoke');
+    await mkdir(join(rootDir, 'Files', '.hidden-dir'), { recursive: true });
+
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await page.goto('/drive');
+
+    const tree = page.getByTestId('drive-folder-tree');
+
+    // Protected Notes root folder disables Rename, Move to…, and Move to Trash.
+    const notesLink = tree.getByRole('link', { name: 'Notes', exact: true });
+    await expect(notesLink).toBeVisible();
+    await notesLink.click({ button: 'right' });
+    const notesMenu = page.getByRole('menu', { name: 'Actions for Notes' });
+    await expect(notesMenu.getByRole('menuitem', { name: 'Open', exact: true })).toBeEnabled();
+    await expect(notesMenu.getByRole('menuitem', { name: 'Download folder', exact: true })).toBeEnabled();
+    await expect(notesMenu.getByRole('menuitem', { name: 'Share', exact: true })).toBeEnabled();
+    await expect(notesMenu.getByRole('menuitem', { name: 'Rename', exact: true })).toBeDisabled();
+    await expect(notesMenu.getByRole('menuitem', { name: 'Move to…', exact: true })).toBeDisabled();
+    await expect(notesMenu.getByRole('menuitem', { name: 'Move to Trash', exact: true })).toBeDisabled();
+    await page.keyboard.press('Escape');
+
+    // Hidden folder disables mutating, download, and share actions while keeping Open enabled.
+    await page.getByRole('button', { name: 'View', exact: true }).click();
+    await page.getByRole('menuitemcheckbox', { name: 'Show hidden files' }).click();
+    await tree.getByRole('button', { name: 'Expand Files', exact: true }).click();
+    const hiddenDirLink = tree.getByRole('link', { name: '.hidden-dir', exact: true });
+    await expect(hiddenDirLink).toBeVisible();
+    await hiddenDirLink.click({ button: 'right' });
+    const hiddenMenu = page.getByRole('menu', { name: 'Actions for .hidden-dir' });
+    await expect(hiddenMenu.getByRole('menuitem', { name: 'Open', exact: true })).toBeEnabled();
+    await expect(hiddenMenu.getByRole('menuitem', { name: 'Rename', exact: true })).toBeDisabled();
+    await expect(hiddenMenu.getByRole('menuitem', { name: 'Move to…', exact: true })).toBeDisabled();
+    await expect(hiddenMenu.getByRole('menuitem', { name: 'Download folder', exact: true })).toBeDisabled();
+    await expect(hiddenMenu.getByRole('menuitem', { name: 'Share', exact: true })).toBeDisabled();
+    await expect(hiddenMenu.getByRole('menuitem', { name: 'Move to Trash', exact: true })).toBeDisabled();
+    await page.keyboard.press('Escape');
+
+    // Read-only / no-delete storage omits Rename, Move to…, and Move to Trash while keeping read actions enabled.
+    await page.route('**/api/v1/me/capabilities', async (route) => {
+      const response = await route.fetch();
+      const body = (await response.json()) as {
+        features: { drive_write: boolean };
+        drive: { read_only: boolean; can_delete: boolean };
+      };
+      body.features.drive_write = false;
+      body.drive.read_only = true;
+      body.drive.can_delete = false;
+      await route.fulfill({ response, json: body });
+    });
+    await page.reload();
+    await expect(page.getByTestId('drive-readonly')).toBeVisible();
+    const readOnlyFilesLink = tree.getByRole('link', { name: 'Files', exact: true });
+    await expect(readOnlyFilesLink).toBeVisible();
+    await readOnlyFilesLink.click({ button: 'right' });
+    const readOnlyMenu = page.getByRole('menu', { name: 'Actions for Files' });
+    await expect(readOnlyMenu.getByRole('menuitem', { name: 'Open', exact: true })).toBeEnabled();
+    await expect(readOnlyMenu.getByRole('menuitem', { name: 'Star', exact: true })).toBeEnabled();
+    await expect(readOnlyMenu.getByRole('menuitem', { name: 'Download folder', exact: true })).toBeEnabled();
+    await expect(readOnlyMenu.getByRole('menuitem', { name: 'Share', exact: true })).toBeEnabled();
+    await expect(readOnlyMenu.getByRole('menuitem', { name: 'Rename', exact: true })).toHaveCount(0);
+    await expect(readOnlyMenu.getByRole('menuitem', { name: 'Move to…', exact: true })).toHaveCount(0);
+    await expect(readOnlyMenu.getByRole('menuitem', { name: 'Move to Trash', exact: true })).toHaveCount(0);
   });
 });

@@ -1184,6 +1184,9 @@ func (s *Service) Logout(ctx context.Context, userID, workspaceID, sessionID, cl
 		if err != nil {
 			return err
 		}
+		if err := deletePushSubscriptionsForSessionTx(ctx, q, userID, sessionID); err != nil {
+			return err
+		}
 		return insertAuditLog(ctx, q, nowStr, auditEntry{
 			WorkspaceID: workspaceID,
 			ActorType:   "user",
@@ -1400,6 +1403,9 @@ func (s *Service) ChangePassword(ctx context.Context, in ChangePasswordInput) er
 				ID:        in.SessionID,
 			}); rerr != nil {
 				return rerr
+			}
+			if perr := deleteOtherPushSubscriptionsTx(ctx, q, in.UserID, in.SessionID); perr != nil {
+				return perr
 			}
 		}
 
@@ -1691,6 +1697,9 @@ func (s *Service) RevokeSession(ctx context.Context, userID, workspaceID, sessio
 		var err error
 		families, err = q.DeleteOAuthFamiliesForSession(ctx, sqlcgen.DeleteOAuthFamiliesForSessionParams{SessionID: sessionID, UserID: userID})
 		if err != nil {
+			return err
+		}
+		if err := deletePushSubscriptionsForSessionTx(ctx, q, userID, sessionID); err != nil {
 			return err
 		}
 		return insertAuditLog(ctx, q, nowStr, auditEntry{

@@ -28,14 +28,22 @@ import (
 // start, or that most tests touch while they add data (the job queue, sign-in).
 // A missing entry shows up as "no such column" in every upgrade test.
 var startupColumns = []startupColumn{
-	// Every job query reads it.
+	// Every job query reads these.
 	{table: "jobs", column: "cancel_requested_at", definition: "TEXT",
 		tableFrom: "crypto_jobs_sync_audit", columnFrom: "admin_jobs"},
-	// Mail sync reads both.
+	{table: "jobs", column: "cleared_at", definition: "TEXT",
+		tableFrom: "crypto_jobs_sync_audit", columnFrom: "admin_jobs_cleared_at"},
+	// Mail sync and list queries read these.
 	{table: "mail_messages", column: "pre_move_modseq", definition: "INTEGER NOT NULL DEFAULT 0",
 		tableFrom: "mail_messages", columnFrom: "mail_message_move_modseq"},
 	{table: "mail_messages", column: "move_modseq_json", definition: "TEXT NOT NULL DEFAULT ''",
 		tableFrom: "mail_messages", columnFrom: "mail_message_move_modseq"},
+	{table: "mail_messages", column: "pinned_at", definition: "TEXT NOT NULL DEFAULT ''",
+		tableFrom: "mail_messages", columnFrom: "mail_pin"},
+	{table: "mail_messages", column: "auth_dmarc_pass", definition: "INTEGER NOT NULL DEFAULT 0 CHECK (auth_dmarc_pass IN (0, 1))",
+		tableFrom: "mail_messages", columnFrom: "mail_auth_results"},
+	{table: "mail_messages", column: "auth_bimi_selector", definition: "TEXT NOT NULL DEFAULT ''",
+		tableFrom: "mail_messages", columnFrom: "mail_auth_results"},
 	// Every Contact read sorts or returns by them. A plain stand-in is
 	// enough while an older schema is populated; the real keys come with
 	// the upgrade.
@@ -43,6 +51,12 @@ var startupColumns = []startupColumn{
 		tableFrom: "local_contacts", columnFrom: "contact_sort_keys"},
 	{table: "contacts", column: "sort_last", definition: "TEXT COLLATE NOCASE GENERATED ALWAYS AS (coalesce(nullif(last_name, ''), nullif(first_name, ''), organization)) VIRTUAL",
 		tableFrom: "local_contacts", columnFrom: "contact_sort_keys"},
+	// Mail Account listing and creation read and write the per-Workspace sort order.
+	{table: "mail_accounts", column: "sort_position", definition: "INTEGER NOT NULL DEFAULT 0",
+		tableFrom: "mail_accounts", columnFrom: "mail_account_order"},
+	// Web Push subscription reads and writes read this browser time-zone column.
+	{table: "push_subscriptions", column: "timezone", definition: "TEXT NOT NULL DEFAULT ''",
+		tableFrom: "web_push", columnFrom: "calendar_reminder_pushes"},
 }
 
 // startupTables is the same loan for whole tables. Creating an account gives
@@ -57,6 +71,8 @@ var startupTables = []startupTable{
 		definition: "(id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, slug TEXT NOT NULL, name TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, UNIQUE (workspace_id, slug))"},
 	{table: "address_books", from: "local_contacts", resourceType: "address_book",
 		definition: "(id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, name TEXT NOT NULL, slug TEXT NOT NULL, UNIQUE (workspace_id, slug))"},
+	{table: "push_subscriptions", from: "web_push",
+		definition: "(id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, session_id TEXT NOT NULL DEFAULT '', endpoint TEXT NOT NULL, keys_cipher TEXT NOT NULL, device_label TEXT NOT NULL DEFAULT '', timezone TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, last_used_at TEXT, UNIQUE(workspace_id, endpoint))"},
 }
 
 type startupTable struct {

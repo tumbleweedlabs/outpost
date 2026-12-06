@@ -1,18 +1,20 @@
 import { ExternalLink, Maximize2, Minimize2, Minus, Trash2, X } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { apiClient } from '../../api/client';
 import { preferencesQuery, useCapabilities } from '../../api/queries';
+import { requireData } from '../../api/result';
 import type { Item } from '../../drive/listing';
 import type { ShareLink } from '../../drive/shares';
 import { formatSize } from '../../drive/views';
 import { useMailAccounts } from '../../settings/mail';
 import { undoAndReopen } from '../outbox/outbox';
 import { AttachButton, AttachmentChips, encodedSize, messageLimit, SizeWarning, useFileDrop, type PendingUpload } from './attachments';
-import { attachFromDrive, attachmentFromDraft, isBlank, sendDraft, uploadAttachment, type ComposeFields, type DraftRef, type DriveAttachOutcome } from './drafts';
+import { attachFromDrive, attachmentFromDraft, isBlank, isUntouchedNewCompose, sendDraft, uploadAttachment, type ComposeFields, type DraftRef, type DriveAttachOutcome } from './drafts';
 import { ComposeDriveActions } from './drive-attach';
 import { SaveConflict, SaveStatus, useAutosave, useDraft } from './autosave';
 import { ComposeEditor } from './editor';
-import { chosenIdentity, FromPicker, type FromChoice } from './from-picker';
+import { chosenIdentity, defaultFromAccountID, FromPicker, type FromChoice } from './from-picker';
 import { cannotSendReason, useMailIdentities, useOwnName } from '../identities';
 import { pinCursor } from './inline-image';
 import { hasFormatting, htmlToPlainText, plainTextToHTML, PlainTextBody, PlainTextSwitch, PlainTextWarning } from './plain-text';
@@ -28,9 +30,15 @@ import {
   announceSent, openCompose, takeUndoRequest, useCompose,
   type ComposeSeed, type ComposeSession, type ReplyKind, type ReplyOrigin,
 } from './store';
+import { composeSeedFromMailto, type ParsedMailto } from '../mailto';
 import './compose.css';
 
 export type { ComposeFields } from './drafts';
+
+// Opens the docked composer pre-filled from a parsed RFC 6068 mailto: URI.
+export function openMailtoCompose(parsed: ParsedMailto): Promise<boolean> {
+  return openCompose(composeSeedFromMailto(parsed));
+}
 
 function initialFields(session: ComposeSession): ComposeFields {
   const { seed } = session;
@@ -93,6 +101,7 @@ export function ComposeSheet({
   const view = mode === 'docked' ? storedView : mode;
   const done = useCallback(() => (onDone ? onDone() : closeSession(session.key)), [onDone, closeSession, session.key]);
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const toInputRef = useRef<HTMLInputElement>(null);
   const titleID = useId();
   const bodyLabelID = useId();
   const accounts = useMailAccounts(userID).data;
@@ -125,7 +134,9 @@ export function ComposeSheet({
   }, []);
   const capabilities = useCapabilities(userID).data;
   const queryClient = useQueryClient();
-  const prefs = useQuery(preferencesQuery(userID)).data;
+  const prefsQuery = useQuery(preferencesQuery(userID));
+  const prefs = prefsQuery.data;
+  const prefsSettled = prefsQuery.isSuccess || prefsQuery.isError;
   const zone = userTimeZone(prefs?.calendar_timezone);
   const maxFileBytes = capabilities?.limits.max_simple_upload_bytes ?? 0;
   // Set while the User is asked to confirm that plain text drops formatting.
@@ -141,7 +152,9 @@ export function ComposeSheet({
   const missingAccount = accounts !== undefined && fields.accountID !== '' && !accounts.some(({ id }) => id === fields.accountID);
   const accountID = fields.accountID !== ''
     ? fields.accountID
-    : sendable.find((option) => cannotSendReason(option) === '')?.id ?? sendable[0]?.id ?? '';
+    : prefsSettled
+      ? defaultFromAccountID(accounts, prefs?.mail_startup_account_id, identities)
+      : '';
   const chosenAccount = (accounts ?? []).find(({ id }) => id === accountID);
   const account = chosenAccount && cannotSendReason(chosenAccount) === '' ? chosenAccount : undefined;
   // Until the User switches, a message starts in its account's default.
@@ -184,9 +197,28 @@ export function ComposeSheet({
   // sending again.
   const sendKey = useRef<{ key: string; snapshot: string } | null>(null);
 
-  useEffect(() => {
+  // Remember what opened a fresh docked composer so closing an untouched draft
+  // on Escape returns focus there instead of dropping it on document.body.
+  const openerRef = useRef<HTMLElement | null>(
+    mode === 'docked' && !session.movedFromInline && document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null,
+  );
+  // Focus To on a fresh open unless a reply with recipients is going straight
+  // to the body; never steal focus when an inline reply/forward docks on
+  // navigation or restores into a minimised bar.
+  const focusToOnMount = useRef(
+    !session.movedFromInline &&
+    view !== 'minimized' &&
+    !(session.seed.reply !== undefined && fields.to.length > 0),
+  );
+  useLayoutEffect(() => {
     const dialog = dialogRef.current;
     if (dialog && !dialog.matches(':popover-open')) dialog.showPopover();
+  }, []);
+  useEffect(() => {
+    if (!focusToOnMount.current) return;
+    toInputRef.current?.focus();
   }, []);
 
   useEffect(() => {
@@ -250,23 +282,40 @@ export function ComposeSheet({
     setStatus((value) => (value?.error ? null : value));
   }, []);
 
-  // A new message starts with its identity's signature, once the identities
-  // are known. A reply's comes from the server, and a reopened draft keeps
-  // what it holds.
+  // Pin the resolved default account once accounts, identities and preferences
+  // are known, and insert its signature for a new message. Keeping the chosen
+  // account in fields prevents sidebar reordering or background preference
+  // refreshes from silently changing From mid-composition. A reply's signature
+  // comes from the server, and a reopened draft keeps what it holds.
   const signed = useRef(session.seed.draft !== undefined || session.seed.reply !== undefined);
   useEffect(() => {
     if (signed.current || identities === undefined || accounts === undefined) return;
+    if (fields.accountID === '' && !prefsSettled) return;
     signed.current = true;
-    const value = latest.current;
-    const signature = signatureOf(chosenIdentity(identities, value), false);
-    if (!signature) return;
-    setFields((current) => ({
-      ...current,
-      bodyHTML: swapSignatureHTML(current.bodyHTML, undefined, signature),
-      bodyText: swapSignatureText(current.bodyText, undefined, signature),
-    }));
-    setEditorKey((key) => key + 1);
-  }, [identities, accounts]);
+    const resolvedAccountID = fields.accountID !== ''
+      ? fields.accountID
+      : defaultFromAccountID(accounts, prefs?.mail_startup_account_id, identities);
+    const signature = resolvedAccountID
+      ? signatureOf(chosenIdentity(identities, { accountID: resolvedAccountID, identityID: fields.identityID }), false)
+      : undefined;
+    if (!resolvedAccountID && !signature) return;
+    setFields((current) => {
+      if (fields.accountID === '' && current.accountID !== '') return current;
+      const nextAccountID = current.accountID !== '' ? current.accountID : resolvedAccountID;
+      if (nextAccountID === current.accountID && !signature) return current;
+      return {
+        ...current,
+        accountID: nextAccountID,
+        ...(signature
+          ? {
+              bodyHTML: swapSignatureHTML(current.bodyHTML, undefined, signature),
+              bodyText: swapSignatureText(current.bodyText, undefined, signature),
+            }
+          : {}),
+      };
+    });
+    if (signature) setEditorKey((key) => key + 1);
+  }, [identities, accounts, fields.accountID, fields.identityID, prefsSettled, prefs?.mail_startup_account_id]);
 
   // Changing From keeps everything typed and the plain/HTML mode, and swaps
   // the old identity's signature for the new one's while the User has not
@@ -423,11 +472,55 @@ export function ComposeSheet({
     }
   }, [done, draft, session.key]);
 
+  function handleEscape(root: HTMLElement | null): boolean {
+    // Nested popovers or modal dialogs (Schedule send, Drive picker) own their Escape.
+    if (root?.querySelector(':popover-open, dialog[open]')) return false;
+    if (plainWarning) {
+      setPlainWarning(null);
+      return true;
+    }
+    if (mode === 'window' || minimized) return false;
+    if (mode === 'inline') {
+      void draft.save(latest.current).catch(() => undefined);
+      dock(session.key, seedFromFields(latest.current, session), 'minimized');
+      return true;
+    }
+    const hasUncommittedRecipients = Array.from(
+      root?.querySelectorAll<HTMLInputElement>('.compose-chip-input input') ?? [],
+    ).some((input) => input.value.trim().length > 0);
+    const untouched = isUntouchedNewCompose({
+      isReopenedDraft: session.seed.draft !== undefined,
+      isReplyOrForward: session.seed.reply !== undefined || latest.current.source !== null,
+      hasSavedDraft: draft.hasStoredOrSaving(),
+      fields: latest.current,
+      signature: activeSignature,
+      hasUncommittedRecipients,
+      hasUploads: uploads.length > 0 || uploading.current > 0,
+    });
+    if (untouched) {
+      const opener = openerRef.current;
+      done();
+      if (opener && opener !== document.body && opener.isConnected) {
+        opener.focus({ preventScroll: true });
+      }
+    } else {
+      changeView('minimized');
+    }
+    return true;
+  }
+
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
-    if (event.defaultPrevented) return;
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return;
     if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
       void send();
+      return;
+    }
+    if (event.key === 'Escape' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      if (handleEscape(event.currentTarget)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
     }
   }
 
@@ -646,7 +739,8 @@ export function ComposeSheet({
         label="To"
         values={fields.to}
         onChange={(to) => update({ to })}
-        autoFocus={fields.to.length === 0}
+        autoFocus={focusToOnMount.current}
+        inputRef={toInputRef}
         trailing={(
           <span className="compose-copy-toggles">
             {!showCc && <button type="button" className="compose-copy-toggle" onClick={() => setShowCc(true)}>Cc</button>}
@@ -688,11 +782,16 @@ export function ComposeSheet({
       {plain ? (
         <PlainTextBody value={fields.bodyText} labelledBy={bodyLabelID}
           autoFocus={replyKind !== undefined && fields.to.length > 0}
-          onChange={(bodyText) => update({ bodyText })} onSubmit={() => void send()} />
+          onChange={(bodyText) => update(latest.current.plainText === null && latest.current.bodyHTML !== ''
+            ? { bodyText, bodyHTML: '' }
+            : { bodyText })} onSubmit={() => void send()} />
       ) : (
         <ComposeEditor key={editorKey} initialHTML={fields.bodyHTML} labelledBy={bodyLabelID}
           autoFocus={replyKind !== undefined && fields.to.length > 0}
-          onChange={(bodyHTML) => update({ bodyHTML })} onSubmit={() => void send()}
+          onChange={(bodyHTML) => update(latest.current.plainText === null && latest.current.bodyText !== ''
+            ? { bodyHTML, bodyText: '' }
+            : { bodyHTML })} onSubmit={() => void send()}
+          onEscape={() => handleEscape(mode === 'inline' ? inlineRef.current : dialogRef.current)}
           onImages={addImages} onReady={(editor) => { editorRef.current = editor; }} />
       )}
       {fields.quoteHTML && (
@@ -704,8 +803,14 @@ export function ComposeSheet({
       <SizeWarning messageBytes={messageBytes} limitBytes={limitBytes} />
       <footer className="compose-footer">
         <div className="compose-send-split">
-          <button type="button" className="primary-button" disabled={!account || busy || draft.state.kind === 'conflict'} onClick={() => void send()}>
-            Send <kbd className="compose-kbd">{navigator.platform.startsWith('Mac') ? '⌘↵' : 'Ctrl+↵'}</kbd>
+          <button
+            type="button"
+            className="primary-button"
+            title={`Send (${/Mac|iPhone|iPad/u.test(navigator.platform) ? '⌘↵' : 'Ctrl+Enter'})`}
+            disabled={!account || busy || draft.state.kind === 'conflict'}
+            onClick={() => void send()}
+          >
+            Send
           </button>
           <ScheduleMenu
             variant="split"
@@ -758,6 +863,7 @@ export function ComposeSheet({
     <dialog
       ref={dialogRef}
       popover="manual"
+      tabIndex={-1}
       className="compose-sheet"
       data-view={view}
       data-testid="compose-sheet"

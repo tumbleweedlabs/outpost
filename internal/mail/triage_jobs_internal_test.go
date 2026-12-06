@@ -3,7 +3,9 @@ package mail
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -572,5 +574,167 @@ func TestMoveMessagesRetryKeepsPreMoveModSeq(t *testing.T) {
 	}
 	if !moveHistoryModified(item, settled) {
 		t.Fatalf("moveHistoryModified = false after retried MOVE (history=%s), want true", settled.MoveModseqJson)
+	}
+}
+
+// TestDeleteMessagesRetryAfterDisconnectAndSettle verifies that an interrupted
+// permanent-delete job retries the exact same snapshot after a dropped
+// connection, leaves mail arriving after the snapshot untouched on the server,
+// and cleans up any snapshot rows re-imported locally with accurate folder counts.
+func TestDeleteMessagesRetryAfterDisconnectAndSettle(t *testing.T) {
+	t.Parallel()
+	fake, err := fakemail.Start(fakemail.Options{DisableIdle: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = fake.Close() })
+	serverAcct, err := fake.AddAccount("alice@example.test", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := serverAcct.CreateMailbox("Trash", imap.MailboxAttrTrash); err != nil {
+		t.Fatal(err)
+	}
+	uid1, err := serverAcct.DeliverMessage("Trash", fakemail.SeedMessage{
+		From: "Samira <samira@studio.example>", To: []string{"alice@example.test"},
+		Subject: "Snap 1", Body: "First",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid2, err := serverAcct.DeliverMessage("Trash", fakemail.SeedMessage{
+		From: "Samira <samira@studio.example>", To: []string{"alice@example.test"},
+		Subject: "Snap 2", Body: "Second",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c, err := imapclient.DialInsecure(fake.PlainAddr(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	if err := c.Login("alice@example.test", "secret").Wait(); err != nil {
+		t.Fatal(err)
+	}
+	sel, err := c.Select("Trash", nil).Wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1 := int64(sel.UIDValidity)
+
+	f := newThreadFixture(t)
+	host, portStr, err := net.SplitHostPort(fake.PlainAddr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ring, err := crypto.LoadKeyRing("", "", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	crypt, err := crypto.NewService(f.store, ring, f.svc.clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(crypt.Close)
+	f.svc.crypto = crypt
+	var userID string
+	if err := f.store.Reader().QueryRowContext(t.Context(), `SELECT user_id FROM workspaces WHERE id = ?`, f.ws).Scan(&userID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.WriteTx(t.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+		return crypt.EnsureUserDEKTx(ctx, q, userID)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	acctID := f.account(f.ws)
+	cipher, err := f.svc.SealAccountCredentials(t.Context(), userID, acctID, AccountCredentials{IMAPPassword: "secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exec(`UPDATE mail_accounts SET imap_host = ?, imap_port = ?, imap_security = ?, imap_username = ?, credential_cipher = ?, state = 'ready' WHERE id = ?`,
+		host, port, SecurityLocalBridge, "alice@example.test", cipher, acctID)
+
+	trashID := f.folder(f.ws, acctID, "Trash", RoleTrash)
+	f.exec(`UPDATE mail_folders SET uidvalidity = ? WHERE id = ?`, v1, trashID)
+
+	payload := deleteJobPayload{
+		AccountID:   acctID,
+		FolderID:    trashID,
+		UIDValidity: v1,
+		Items: []deleteJobItem{
+			{MessageID: "msg_snap1", UID: int64(uid1)},
+			{MessageID: "msg_snap2", UID: int64(uid2)},
+		},
+	}
+
+	// Attempt 1 drops the connection during the read-only UID SEARCH before
+	// any STORE or EXPUNGE is sent, so both snapshot messages stay on the server.
+	attempt1Ctx, cancel1 := context.WithCancel(t.Context())
+	defer cancel1()
+	fake.SetBeforeCommand(func(cmd, _, _ string) {
+		if cmd == "SEARCH" {
+			cancel1()
+		}
+	})
+	if err := f.svc.deleteMessages(attempt1Ctx, f.ws, payload, nil); err == nil {
+		t.Fatal("attempt 1 succeeded unexpectedly; want error when cancelled during SEARCH")
+	}
+	fake.SetBeforeCommand(nil)
+
+	afterAttempt1, err := serverAcct.Messages("Trash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterAttempt1) != 2 {
+		t.Fatalf("server Trash after interrupted attempt 1 = %d messages, want both snapshot messages still present", len(afterAttempt1))
+	}
+
+	// New mail arrives on the server AFTER the snapshot, and suppose a sync
+	// re-imported one snapshot message plus the new arrival locally.
+	uid3, err := serverAcct.DeliverMessage("Trash", fakemail.SeedMessage{
+		From: "Samira <samira@studio.example>", To: []string{"alice@example.test"},
+		Subject: "Arrived later", Body: "Must survive",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reimportedID := f.insert(f.ws, acctID, trashID, seedMsg{subject: "Snap 1"})[0]
+	f.exec(`UPDATE mail_messages SET uidvalidity = ?, uid = ? WHERE id = ?`, v1, int64(uid1), reimportedID)
+	laterID := f.insert(f.ws, acctID, trashID, seedMsg{subject: "Arrived later"})[0]
+	f.exec(`UPDATE mail_messages SET uidvalidity = ?, uid = ? WHERE id = ?`, v1, int64(uid3), laterID)
+	f.exec(`UPDATE mail_folders SET total_count = 2, unread_count = 2 WHERE id = ?`, trashID)
+
+	// Attempt 2 retries the exact same snapshot and settles cleanly.
+	if err := f.svc.deleteMessages(t.Context(), f.ws, payload, nil); err != nil {
+		t.Fatalf("attempt 2 deleteMessages: %v", err)
+	}
+
+	// Server holds only "Arrived later".
+	serverMsgs, err := serverAcct.Messages("Trash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(serverMsgs) != 1 || serverMsgs[0].UID != uid3 {
+		t.Fatalf("server Trash after retry = %+v, want only uid %d", serverMsgs, uid3)
+	}
+	// Re-imported snapshot row was removed, later row stays, counts are 1/1.
+	if _, err := f.store.Queries().GetMailMessage(t.Context(), sqlcgen.GetMailMessageParams{WorkspaceID: f.ws, ID: reimportedID}); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("re-imported snapshot row still exists: err=%v", err)
+	}
+	if _, err := f.store.Queries().GetMailMessage(t.Context(), sqlcgen.GetMailMessageParams{WorkspaceID: f.ws, ID: laterID}); err != nil {
+		t.Fatalf("later message missing locally: %v", err)
+	}
+	gotFolder, err := f.store.Queries().GetMailFolder(t.Context(), sqlcgen.GetMailFolderParams{WorkspaceID: f.ws, ID: trashID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotFolder.TotalCount != 1 || gotFolder.UnreadCount != 1 {
+		t.Fatalf("Trash counts after settle = %d/%d, want 1/1", gotFolder.TotalCount, gotFolder.UnreadCount)
 	}
 }

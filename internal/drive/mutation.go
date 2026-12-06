@@ -176,8 +176,12 @@ func (s *Service) commitMutation(ctx context.Context, m *storageMutation) ([]Ite
 			}
 		}
 		if refreshNotes {
-			if refreshErr := s.refreshLocalNoteMetadata(ctx, m.root, m.workspaceID); refreshErr != nil {
-				s.logger.WarnContext(ctx, "could not refresh Notes after Drive move", "error", refreshErr)
+			if m.root != nil {
+				if refreshErr := s.refreshLocalNoteMetadata(ctx, m.root, m.workspaceID); refreshErr != nil {
+					s.logger.WarnContext(ctx, "could not refresh Notes after Drive move", "error", refreshErr)
+				}
+			} else if m.s3 != nil && s.noteMetadataEnabled {
+				s.queueS3Scan(m.workspaceID)
 			}
 		}
 	}
@@ -304,7 +308,7 @@ func (m *storageMutation) commitStagedAt(ctx context.Context, staging *os.Root, 
 
 func (m *storageMutation) prepareStagedNoteProjection(ctx context.Context, staging *os.Root, stage, parent, name string) (*noteProjection, error) {
 	rel := itemPath(parent, name)
-	if (!m.noteProjections.search && !m.noteProjections.links) || !IsMarkdownName(name) || s3Class(rel, false) != visible {
+	if !m.noteProjections.metadata || !IsMarkdownName(name) || s3Class(rel, false) != visible {
 		return nil, nil
 	}
 	folders, err := m.queries.ListRegisteredNoteFolders(ctx, m.workspaceID)

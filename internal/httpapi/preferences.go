@@ -48,6 +48,7 @@ type capabilityOutput struct {
 			SoftQuota             bool `json:"soft_quota"`
 			CalendarSubscriptions bool `json:"calendar_subscriptions"`
 			Mail                  bool `json:"mail" doc:"True when Email, including Email search, is available."`
+			WebPush               bool `json:"web_push" doc:"True when background desktop notifications (Web Push) are enabled on this Instance."`
 		} `json:"features"`
 		Drive struct {
 			Backend      string                         `json:"backend" enum:"local,s3"`
@@ -114,13 +115,16 @@ func registerPreferences(api huma.API, deps Dependencies) {
 			}
 		}
 		sharesEnabled := true
+		webPushEnabled := true
 		if deps.Config != nil {
 			if cfg := deps.Config(); cfg != nil {
 				sharesEnabled = cfg.SharesEnabled
+				webPushEnabled = cfg.WebPushEnabled
 				out.Body.Limits.ShareMaxLifetimeHours = cfg.SharesMaxLifetimeHours
 			}
 		}
 		out.Body.Features.ShareLinks = out.Body.Features.Drive && deps.Shares != nil && deps.Shares() != nil && sharesEnabled
+		out.Body.Features.WebPush = deps.WebPush != nil && deps.WebPush() != nil && webPushEnabled
 		return out, nil
 	})
 }

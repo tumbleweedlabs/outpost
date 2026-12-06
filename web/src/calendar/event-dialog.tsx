@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { Ellipsis, MapPin, Pencil, Trash2, Video, X } from 'lucide-react';
+import { Ellipsis, Link2, MapPin, Pencil, Trash2, X } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { apiClient } from '../api/client';
 import { checkResponse, requireData } from '../api/result';
@@ -23,8 +23,20 @@ import type { PendingDelete } from './pending-deletes';
 import { AlarmEditor, type AlarmDraft } from './alarm-editor';
 import { AttendeeField } from './attendee-field';
 import { addAttendees, splitAddresses } from './attendees';
+import { EventUrlText, JoinMeetingButton, LinkedText } from './event-links';
+import { safeHttpURL } from './links';
+import {
+  canDeleteEventImmediately,
+  canStartEventAction,
+  duplicateActionLabel,
+  getCalendarEventActionRules,
+  getDefaultCalendarID,
+  getWritableCalendars,
+  type EventStartAction,
+} from './event-actions';
 import { RecurrenceEditor, type RecurrenceRule } from './recurrence-editor';
 import { ComposeLink, ComposeLinks } from '../mail/people/compose-link';
+import { calendarNotificationTarget, useReportOpenNotificationTarget } from '../notifications/web-push';
 import { defaultSender, invitationPlan, InvitationStep, NoSenderNotice, planIsEmpty, planRecipients, useInvitationSenders, type InvitationPlan } from './invitation-step';
 import { isShellNavigationEvent } from '../shell/chrome';
 import {
@@ -116,16 +128,6 @@ function normalizeWall(value: string) {
   return value.length === 16 ? value + ':00' : value;
 }
 
-function meetingHref(value?: string) {
-  if (!value) return undefined;
-  try {
-    const url = new URL(value);
-    if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) return url.href;
-  } catch {
-    // Imported events can have non-web or malformed URLs.
-  }
-}
-
 function detailTime(value: string, format: TimeFormat, zone?: string) {
   const day = formatDate(value.slice(0, 10), { dateStyle: 'medium' });
   if (value.length === 10) return day;
@@ -158,13 +160,13 @@ function InvitationResponse({ event, pending, respond }: { event: EventDocument;
   </div>;
 }
 
-export function EventDialog({ selection, createTime, createDetails, timeChange, anchor, startAction, restoredDraft, seedTitle, userID, calendars, date, timezone, timeZones,
+export function EventDialog({ selection, createTime, createDetails, timeChange, anchor, startAction, restoredDraft, seedTitle, userID, calendars, defaultCalendarID, preferencesSettled = true, date, timezone, timeZones,
   format, pending, error, onClose, onDraftEditorOpenChange, onSaved, onDelete, save, retryKey }: {
   selection: CalendarEvent | 'new';
   /** The event card or row it opened from; its popover sits beside it. */
   anchor?: HTMLElement | null;
-  /** Opens straight into editing (a double-click) or deleting (the Delete key). */
-  startAction?: 'edit' | 'delete';
+  /** Opens straight into editing (a double-click), duplicating, or deleting (the Delete key or context menu). */
+  startAction?: EventStartAction;
   createTime?: GridCreateTime;
   createDetails?: CreateDetails;
   timeChange?: GridTimeChange;
@@ -174,6 +176,10 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   seedTitle?: string;
   userID: string;
   calendars: CalendarResource[];
+  /** Saved User preference (`calendar_default_id`) for new events and read-only copies. */
+  defaultCalendarID?: string;
+  /** True once User preferences have resolved or errored, so late preference arrival can sync an untouched new draft. */
+  preferencesSettled?: boolean;
   date: string;
   timezone: string;
   timeZones: string[];
@@ -198,15 +204,17 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   const deleteButton = useRef<HTMLButtonElement>(null);
   const cancelledAction = useRef<'edit' | 'delete' | null>(null);
   const errorMessage = useRef<HTMLParagraphElement>(null);
-  const writable = calendars.filter((calendar) => !calendar.read_only);
-  const defaultCalendar = writable.find((calendar) => !calendar.hidden)?.id ?? writable[0]?.id ?? '';
-  const [newBaseline] = useState<Draft>(() => (
+  const writable = getWritableCalendars(calendars);
+  const defaultCalendar = getDefaultCalendarID(calendars, defaultCalendarID);
+  const [newBaseline, setNewBaseline] = useState<Draft>(() => (
     restoredDraft?.baseline ?? {
       ...initialDraft(date, defaultCalendar, timezone),
       ...createTime,
       ...(createDetails ? { calendar_id: createDetails.calendar_id || defaultCalendar, allDay: createDetails.allDay } : {}),
     }
   ));
+  const userPickedCalendar = useRef(false);
+  const appliedDefaultOnSettle = useRef(preferencesSettled);
   const [mode, setMode] = useState<Mode>(() => (
     restoredDraft && restoredDraft.mode !== 'quickCreate'
       ? restoredDraft.mode
@@ -231,6 +239,9 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   const [senderID, setSenderID] = useState('');
   const sendButton = useRef<HTMLButtonElement>(null);
   const eventID = selection === 'new' ? '' : selection.id;
+  useReportOpenNotificationTarget(
+    selection === 'new' ? null : calendarNotificationTarget(selection.id, selection.recurrence_id),
+  );
   const details = useQuery({
     queryKey: ['calendar', userID, 'event', eventID],
     enabled: !!eventID,
@@ -248,9 +259,18 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   const timingLocked = !!advancedSummary && !draft.recurrence;
   const full = mode === 'create' || mode === 'edit';
   const staleSelection = !!recurrenceID && selection !== 'new' && !!event && selection.etag !== event.etag;
-  const readOnly = selection !== 'new' && !writable.some(({ id }) => id === (event?.calendar_id ?? selection.calendar_id));
   // Edits to a synced Calendar go to the provider account too.
   const eventCalendarID = selection === 'new' ? '' : event?.calendar_id ?? selection.calendar_id;
+  const actionRules = selection === 'new'
+    ? undefined
+    : getCalendarEventActionRules({
+      event: { calendar_id: eventCalendarID, recurring },
+      calendars,
+      stale: staleSelection,
+      pending,
+      linkSources: shown,
+    });
+  const readOnly = actionRules?.readOnly ?? false;
   const targetCalendarID = full || mode === 'duplicate' ? draft.calendar_id : eventCalendarID;
   const providerSynced = !!writable.find(({ id }) => id === targetCalendarID)?.sync_connection_id;
   // A grid change can apply to the series only when shifting the master is
@@ -271,10 +291,9 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   const title = mode === 'invite' ? 'Email the attendees?' : mode === 'details'
     ? (shown ?? (selection === 'new' ? undefined : selection))?.summary || 'Untitled event'
     : mode === 'editScope' ? 'Edit recurring event'
-      : mode === 'duplicate' && readOnly ? (snapshot?.recurring ? 'Copy series to Calendar' : 'Copy to Calendar')
-        : mode === 'duplicate' && snapshot?.recurring ? 'Duplicate series'
-          : mode === 'delete' && scoped ? 'Delete recurring event?'
-            : mode === 'edit' && wholeSeries ? 'Edit series' : editorTitles[mode];
+      : mode === 'duplicate' ? duplicateActionLabel({ readOnly, recurring: !!snapshot?.recurring }, 'dialog')
+        : mode === 'delete' && scoped ? 'Delete recurring event?'
+          : mode === 'edit' && wholeSeries ? 'Edit series' : editorTitles[mode];
 
   // Reading and quick edits sit in a popover beside the event; editing modes
   // stay workspace-scoped so the Workspace Header (+ New, Search, Bell) and
@@ -326,7 +345,22 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     if (error) errorMessage.current?.focus();
   }, [error]);
 
+  useEffect(() => {
+    if (selection !== 'new' || !defaultCalendar) return;
+    const calendarValid = writable.some(({ id: candidateID }) => candidateID === draft.calendar_id);
+    const shouldApplySettledDefault =
+      !restoredDraft && !createDetails && preferencesSettled && !appliedDefaultOnSettle.current && !userPickedCalendar.current;
+    if (shouldApplySettledDefault) {
+      appliedDefaultOnSettle.current = true;
+    }
+    if ((shouldApplySettledDefault || !calendarValid) && draft.calendar_id !== defaultCalendar) {
+      setNewBaseline((current) => ({ ...current, calendar_id: defaultCalendar }));
+      setDraft((current) => ({ ...current, calendar_id: defaultCalendar }));
+    }
+  }, [selection, restoredDraft, createDetails, preferencesSettled, writable, draft.calendar_id, defaultCalendar]);
+
   function update<K extends keyof Draft>(key: K, value: Draft[K]) {
+    if (key === 'calendar_id') userPickedCalendar.current = true;
     setDraft((current) => ({ ...current, [key]: value }));
   }
 
@@ -373,12 +407,12 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     else prepareEdit(event);
   }
 
-  function openAction(next: 'edit' | 'duplicate' | 'delete') {
-    if (!event || (readOnly && next !== 'duplicate')) return;
+  function openAction(next: EventStartAction) {
+    if (!event || !actionRules || !canStartEventAction(next, actionRules)) return;
     setSnapshot(event);
     setScope(recurrenceID ? 'occurrence' : 'series');
     // A plain event with nobody to tell goes at once; Undo brings it back.
-    if (next === 'delete' && !event.recurring && !event.attendees?.length) {
+    if (next === 'delete' && canDeleteEventImmediately(event)) {
       onDelete({ id: event.id, etag: event.etag });
       return;
     }
@@ -625,7 +659,9 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     </select></label>
   );
   const dateType = draft.allDay ? 'date' : 'datetime-local';
-  const join = meetingHref(shown?.url);
+  const join = actionRules?.meetingLink;
+  const urlHref = safeHttpURL(shown?.url);
+  const showUrl = Boolean(shown?.url) && (!join || urlHref !== join.href);
   const importedZone = snapshot?.timezone;
   const zoneOptions = importedZone && !timeZones.includes(importedZone) ? [importedZone, ...timeZones] : timeZones;
 
@@ -636,11 +672,12 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   const otherZone = !!sourceZone && sourceZone !== timezone && !['UTC', 'Etc/UTC'].includes(sourceZone) && !!shown?.wall_start;
   const zoneRange = otherZone && shown ? eventRange(shown.wall_start, shown.wall_end ?? '', format) : undefined;
   const calendar = calendars.find((item) => item.id === (shown?.calendar_id ?? (selection === 'new' ? '' : selection.calendar_id)));
-  const moveTargets = writable.filter(({ id: value }) => value !== eventCalendarID);
-  const duplicateLabel = readOnly ? (recurring ? 'Copy series to Calendar' : 'Copy to Calendar') : (recurring ? 'Duplicate series' : 'Duplicate event');
+  const moveTargets = actionRules?.moveTargets ?? [];
+  const duplicateLabel = actionRules?.duplicateLabel ?? duplicateActionLabel({ readOnly, recurring }, 'dialog');
+  const exportLabel = actionRules?.exportLabel ?? (recurring ? 'Export series' : 'Export event');
 
-  // A Delete key press waits unseen for the event, then deletes or asks.
-  if (startAction === 'delete' && mode === 'details' && !details.isError && !staleSelection) return null;
+  // A Delete key press or right-click Delete/Duplicate waits unseen for the event, then acts or asks.
+  if ((startAction === 'delete' || startAction === 'duplicate') && mode === 'details' && !details.isError && !staleSelection) return null;
 
   const quickForm = mode === 'quickEdit' && quick ? (
     <QuickEventForm label={title} titleRef={titleInput} draft={quick.draft} calendars={writable} format={format}
@@ -654,14 +691,14 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   ) : undefined;
   const readActions = (
     <div className="calendar-event-popover-actions">
-      {event && !readOnly && <IconButton icon={Pencil} label="Edit event" ref={editButton} disabled={staleSelection || pending}
+      {event && !readOnly && <IconButton icon={Pencil} label="Edit event" ref={editButton} disabled={!actionRules?.canEdit}
         onClick={() => openAction('edit')} />}
-      {event && !readOnly && <IconButton icon={Trash2} label="Delete event" tone="danger" ref={deleteButton} disabled={staleSelection || pending}
+      {event && !readOnly && <IconButton icon={Trash2} label="Delete event" tone="danger" ref={deleteButton} disabled={!actionRules?.canDelete}
         onClick={() => openAction('delete')} />}
       {event && <Menu side="bottom" finalFocus={narrow ? undefined : heading} trigger={<MenuTrigger render={<IconButton icon={Ellipsis} label="More event actions" disabled={pending} />} />}>
-        {!!writable.length && <MenuItem className="menu-item" onClick={() => openAction('duplicate')}>{duplicateLabel}</MenuItem>}
+        {actionRules?.hasWritableCalendar && <MenuItem className="menu-item" onClick={() => openAction('duplicate')}>{duplicateLabel}</MenuItem>}
         <MenuLinkItem className="menu-item" href={`/api/v1/calendar/events/${event.id}/export`} download>
-          {recurring ? 'Export series' : 'Export event'}
+          {exportLabel}
         </MenuLinkItem>
         {!readOnly && !staleSelection && moveTargets.length > 0 && <>
           <MenuSeparator className="menu-separator" />
@@ -688,10 +725,10 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       <span className="calendar-swatch" style={calendarColor(calendar.color)} aria-hidden="true" />
       <span>{calendar.name}{readOnly && ' · Read only'}</span>
     </p>}
-    {shown?.location && <p className="calendar-event-line"><MapPin size={16} strokeWidth={1.5} aria-hidden="true" /><span>{shown.location}</span></p>}
-    {join && <p className="calendar-event-line"><Video size={16} strokeWidth={1.5} aria-hidden="true" />
-      <a href={join} target="_blank" rel="noopener noreferrer">Join meeting</a></p>}
-    {shown?.description && <p className="calendar-event-description">{shown.description}</p>}
+    {shown?.location && <p className="calendar-event-line"><MapPin size={16} strokeWidth={1.5} aria-hidden="true" /><span><LinkedText text={shown.location} /></span></p>}
+    {join && <p className="calendar-event-join"><JoinMeetingButton href={join.href} /></p>}
+    {showUrl && shown?.url && <p className="calendar-event-line"><Link2 size={16} strokeWidth={1.5} aria-hidden="true" /><span><EventUrlText value={shown.url} /></span></p>}
+    {shown?.description && <p className="calendar-event-description"><LinkedText text={shown.description} /></p>}
     {shown && <dl className="calendar-event-details">
       {shown.availability === 'free' && <><dt>Availability</dt><dd>Free</dd></>}
       {shown.organizer && <><dt>Organizer</dt><dd><ComposeLink address={shown.organizer} onOpen={onClose} /></dd></>}

@@ -510,6 +510,33 @@
         ],
         "type": "object"
       },
+      "AdminClearFailedJobsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "cleared_at": {
+            "description": "Timestamp when the failed jobs were cleared (UTC RFC 3339), omitted when cleared_count is 0.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "cleared_count": {
+            "description": "Number of failed jobs cleared by this request.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "queues": {
+            "description": "Updated per-queue background job counts across the Instance.",
+            "items": {
+              "$ref": "#/components/schemas/AdminJobQueueCounts"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "cleared_count",
+          "queues"
+        ],
+        "type": "object"
+      },
       "AdminEventEnvelope": {
         "description": "Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, system.overview, system.reading, job.updated, backup.updated, auth.expired).",
         "oneOf": [
@@ -545,6 +572,11 @@
           },
           "cancel_requested_at": {
             "description": "Timestamp when cancellation was requested for a running job (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "cleared_at": {
+            "description": "Timestamp when an Admin cleared (acknowledged) this failed job (UTC RFC 3339).",
             "format": "date-time",
             "type": "string"
           },
@@ -672,9 +704,23 @@
       "AdminJobUpdatedEvent": {
         "additionalProperties": false,
         "properties": {
+          "cleared_all_failed": {
+            "description": "True when an Admin cleared all failed jobs in bulk.",
+            "type": "boolean"
+          },
+          "cleared_at": {
+            "description": "Timestamp when all failed jobs were cleared (UTC RFC 3339), set when cleared_all_failed is true.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "cleared_count": {
+            "description": "Number of failed jobs cleared when cleared_all_failed is true.",
+            "format": "int64",
+            "type": "integer"
+          },
           "job": {
             "$ref": "#/components/schemas/AdminJob",
-            "description": "Updated privacy-safe job summary."
+            "description": "Updated privacy-safe job summary (for bulk clear, one of the newly cleared failed jobs)."
           },
           "queues": {
             "description": "Updated per-queue job counts across the Instance.",
@@ -1284,6 +1330,10 @@
             "type": "string"
           },
           "calendar_id": {
+            "type": "string"
+          },
+          "conference_url": {
+            "description": "HTTP or HTTPS meeting URL from CONFERENCE or X-GOOGLE-CONFERENCE.",
             "type": "string"
           },
           "description": {
@@ -2819,6 +2869,40 @@
         },
         "type": "object"
       },
+      "CreatePushSubscriptionInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "auth": {
+            "description": "Base64url-encoded 16-byte client authentication secret.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "device_label": {
+            "description": "Optional human-readable browser label shown in Settings.",
+            "maxLength": 128,
+            "type": "string"
+          },
+          "endpoint": {
+            "description": "HTTPS push service endpoint URL from PushManager.subscribe().",
+            "maxLength": 2048,
+            "minLength": 1,
+            "type": "string"
+          },
+          "p256dh": {
+            "description": "Base64url-encoded 65-byte uncompressed P-256 client public key.",
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "endpoint",
+          "p256dh",
+          "auth"
+        ],
+        "type": "object"
+      },
       "CreateResetLinkInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -3119,6 +3203,10 @@
               "busy",
               "free"
             ],
+            "type": "string"
+          },
+          "conference_url": {
+            "description": "HTTP or HTTPS meeting URL from CONFERENCE or X-GOOGLE-CONFERENCE.",
             "type": "string"
           },
           "description": {
@@ -3475,6 +3563,10 @@
           "etag": {
             "type": "string"
           },
+          "has_subfolders": {
+            "description": "Whether a folder directly contains at least one subfolder, counted with the listing's hidden-file setting. Present on folders in Drive listings only.",
+            "type": "boolean"
+          },
           "hidden": {
             "description": "Item is shown only when hidden files are included.",
             "type": "boolean"
@@ -3678,6 +3770,25 @@
         },
         "type": "object"
       },
+      "EmptyMailFolderResult": {
+        "additionalProperties": false,
+        "properties": {
+          "deleted_count": {
+            "description": "How many messages were removed from the folder.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "folder": {
+            "$ref": "#/components/schemas/MailFolderResource",
+            "description": "The folder with its updated counts."
+          }
+        },
+        "required": [
+          "folder",
+          "deleted_count"
+        ],
+        "type": "object"
+      },
       "ExportContactSelectionInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -3737,6 +3848,10 @@
           },
           "uploads": {
             "type": "boolean"
+          },
+          "web_push": {
+            "description": "True when background desktop notifications (Web Push) are enabled on this Instance.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -3751,7 +3866,8 @@
           "share_links",
           "soft_quota",
           "calendar_subscriptions",
-          "mail"
+          "mail",
+          "web_push"
         ],
         "type": "object"
       },
@@ -3938,6 +4054,10 @@
           "storage_local_root": {
             "maxLength": 4096,
             "type": "string"
+          },
+          "web_push_enabled": {
+            "description": "Send desktop notifications through browser push services when no Outpost tab is open.",
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -4354,6 +4474,10 @@
       "Item": {
         "additionalProperties": false,
         "properties": {
+          "has_subfolders": {
+            "description": "Whether a folder directly contains at least one subfolder, counted with the listing's hidden-file setting. Present on folders in Drive listings only.",
+            "type": "boolean"
+          },
           "hidden": {
             "description": "Item is shown only when hidden files are included.",
             "type": "boolean"
@@ -4541,6 +4665,24 @@
           "items": {
             "items": {
               "$ref": "#/components/schemas/MailFolderResource"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ListPushSubscriptionsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Subscription"
             },
             "type": [
               "array",
@@ -4842,11 +4984,71 @@
         ],
         "type": "object"
       },
+      "LookupSenderPhotosBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "description": "Resolved sender photos for the requested addresses and messages. Contact photos always take precedence over BIMI; unmatched entries are omitted.",
+            "items": {
+              "$ref": "#/components/schemas/SenderPhoto"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "LookupSenderPhotosInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "addresses": {
+            "description": "Sender email addresses to look up in the caller's Workspace Contacts.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "message_ids": {
+            "description": "Optional Mail Message identifiers (msg_...) to evaluate for verified BIMI brand logos when no Outpost Contact photo matches.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "MailAccountOrderResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "description": "Connected Mail Accounts in their saved display order.",
+            "items": {
+              "$ref": "#/components/schemas/MailAccountResource"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "MailAccountPOP3": {
         "additionalProperties": false,
         "properties": {
           "delete_on_empty_trash": {
-            "description": "True when deleting a message for good in Outpost (emptying Trash) also deletes it from the server. Off by default.",
+            "description": "True when deleting a message for good in Outpost (emptying Trash or Spam) also deletes it from the server. Off by default.",
             "type": "boolean"
           },
           "retention": {
@@ -5193,8 +5395,15 @@
           "is_flagged": {
             "type": "boolean"
           },
+          "is_pinned": {
+            "type": "boolean"
+          },
           "is_read": {
             "type": "boolean"
+          },
+          "pinned_at": {
+            "description": "When the message was pinned inside Outpost (empty when not pinned).",
+            "type": "string"
           },
           "received_at": {
             "type": "string"
@@ -5256,6 +5465,7 @@
           "sort_at",
           "is_read",
           "is_flagged",
+          "is_pinned",
           "is_answered",
           "is_draft",
           "has_attachments",
@@ -5284,6 +5494,9 @@
           "is_flagged": {
             "type": "boolean"
           },
+          "is_pinned": {
+            "type": "boolean"
+          },
           "is_read": {
             "description": "True when no message in the conversation is unread.",
             "type": "boolean"
@@ -5310,6 +5523,10 @@
               "array",
               "null"
             ]
+          },
+          "pinned_at": {
+            "description": "When the conversation was last pinned inside Outpost (empty when not pinned).",
+            "type": "string"
           },
           "resurfaced_at": {
             "description": "When the conversation last came back from Snooze.",
@@ -5346,6 +5563,7 @@
           "unread_count",
           "is_read",
           "is_flagged",
+          "is_pinned",
           "has_attachments",
           "latest_at",
           "latest_message_id",
@@ -5993,6 +6211,13 @@
               "null"
             ]
           },
+          "conference_url": {
+            "description": "HTTP or HTTPS meeting URL from CONFERENCE or X-GOOGLE-CONFERENCE.",
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
           "end": {
             "type": "string"
           },
@@ -6060,6 +6285,9 @@
             "type": "boolean"
           },
           "uid": {
+            "type": "string"
+          },
+          "url": {
             "type": "string"
           }
         },
@@ -6166,7 +6394,7 @@
         "additionalProperties": false,
         "properties": {
           "action": {
-            "description": "What to do. delete removes the messages for good and is allowed only in Trash and Spam. move needs destination_folder_id.",
+            "description": "What to do. delete removes the messages for good and is allowed only in Trash and Spam. move needs destination_folder_id. pin and unpin are Workspace-local and never reach IMAP.",
             "enum": [
               "archive",
               "trash",
@@ -6177,12 +6405,14 @@
               "mark_read",
               "mark_unread",
               "flag",
-              "unflag"
+              "unflag",
+              "pin",
+              "unpin"
             ],
             "type": "string"
           },
           "conversation_ids": {
-            "description": "Conversations to act on (thr_...). Moves and deletes take only the conversation's messages in folder_id or view; mark and flag take every copy.",
+            "description": "Conversations to act on (thr_...). Moves and deletes take only the conversation's messages in folder_id or view; mark and flag take every copy; pin pins the newest message in scope and unpin clears every message.",
             "items": {
               "type": "string"
             },
@@ -6345,10 +6575,17 @@
           "is_flagged": {
             "type": "boolean"
           },
+          "is_pinned": {
+            "type": "boolean"
+          },
           "is_read": {
             "type": "boolean"
           },
           "message_id": {
+            "type": "string"
+          },
+          "pinned_at": {
+            "description": "When the message was pinned inside Outpost (empty when not pinned).",
             "type": "string"
           },
           "received_at": {
@@ -6440,6 +6677,7 @@
           "sort_at",
           "is_read",
           "is_flagged",
+          "is_pinned",
           "is_answered",
           "is_draft",
           "has_attachments",
@@ -6583,8 +6821,15 @@
           "is_flagged": {
             "type": "boolean"
           },
+          "is_pinned": {
+            "type": "boolean"
+          },
           "is_read": {
             "type": "boolean"
+          },
+          "pinned_at": {
+            "description": "When the message was pinned inside Outpost (empty when not pinned).",
+            "type": "string"
           },
           "received_at": {
             "type": "string"
@@ -6645,6 +6890,7 @@
           "sort_at",
           "is_read",
           "is_flagged",
+          "is_pinned",
           "is_answered",
           "is_draft",
           "has_attachments",
@@ -7066,8 +7312,15 @@
           "is_flagged": {
             "type": "boolean"
           },
+          "is_pinned": {
+            "type": "boolean"
+          },
           "is_read": {
             "type": "boolean"
+          },
+          "pinned_at": {
+            "description": "When the message was pinned inside Outpost (empty when not pinned).",
+            "type": "string"
           },
           "received_at": {
             "type": "string"
@@ -7134,6 +7387,7 @@
           "sort_at",
           "is_read",
           "is_flagged",
+          "is_pinned",
           "is_answered",
           "is_draft",
           "has_attachments",
@@ -7622,6 +7876,10 @@
       "NoteAttachment": {
         "additionalProperties": false,
         "properties": {
+          "has_subfolders": {
+            "description": "Whether a folder directly contains at least one subfolder, counted with the listing's hidden-file setting. Present on folders in Drive listings only.",
+            "type": "boolean"
+          },
           "hidden": {
             "description": "Item is shown only when hidden files are included.",
             "type": "boolean"
@@ -9095,6 +9353,11 @@
           "calendar_birthdays_hidden": {
             "type": "boolean"
           },
+          "calendar_default_id": {
+            "description": "Default Calendar ID for new events and email invitations. An empty string restores automatic selection.",
+            "maxLength": 64,
+            "type": "string"
+          },
           "calendar_desktop_notifications": {
             "type": "boolean"
           },
@@ -9143,6 +9406,13 @@
           "mail_conversation_grouping": {
             "type": "boolean"
           },
+          "mail_density": {
+            "enum": [
+              "compact",
+              "comfortable"
+            ],
+            "type": "string"
+          },
           "mail_desktop_notifications": {
             "type": "boolean"
           },
@@ -9165,6 +9435,11 @@
               "immediate",
               "manual"
             ],
+            "type": "string"
+          },
+          "mail_startup_account_id": {
+            "description": "Mail Account ID for startup inbox and default From address. An empty string restores All Inboxes.",
+            "maxLength": 64,
             "type": "string"
           },
           "mail_tab_title_count": {
@@ -9251,7 +9526,13 @@
               "evergreen",
               "tokyo-night",
               "catppuccin",
-              "nordic"
+              "nordic",
+              "starship",
+              "retro-82",
+              "lumon",
+              "jade-horse",
+              "hackerman",
+              "ethereal"
             ],
             "type": "string"
           }
@@ -9264,6 +9545,10 @@
           "calendar_birthdays_hidden": {
             "description": "Hide the local read-only Birthdays Calendar.",
             "type": "boolean"
+          },
+          "calendar_default_id": {
+            "description": "Default Calendar ID for new events and email invitations. Empty uses the first writable Calendar.",
+            "type": "string"
           },
           "calendar_desktop_notifications": {
             "description": "Allow desktop Calendar reminders while an Outpost tab is open and browser permission is granted.",
@@ -9320,6 +9605,14 @@
             "description": "Group replies into conversations in Email.",
             "type": "boolean"
           },
+          "mail_density": {
+            "description": "Email message list row density.",
+            "enum": [
+              "compact",
+              "comfortable"
+            ],
+            "type": "string"
+          },
           "mail_desktop_notifications": {
             "description": "Allow desktop Email notifications while an Outpost tab is open and browser permission is granted.",
             "type": "boolean"
@@ -9344,6 +9637,10 @@
               "immediate",
               "manual"
             ],
+            "type": "string"
+          },
+          "mail_startup_account_id": {
+            "description": "Mail Account ID whose Inbox opens on fresh arrival in Email, and whose default identity is used for new messages. Empty means All Inboxes.",
             "type": "string"
           },
           "mail_tab_title_count": {
@@ -9442,6 +9739,7 @@
           "calendar_birthdays_hidden",
           "calendar_desktop_notifications",
           "mail_layout",
+          "mail_density",
           "mail_conversation_grouping",
           "mail_mark_read_delay",
           "mail_undo_send_seconds",
@@ -9981,6 +10279,49 @@
         ],
         "type": "object"
       },
+      "PushNotificationDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "tag": {
+            "description": "Stable notification tag for deduplication.",
+            "type": "string"
+          },
+          "target_id": {
+            "description": "Conversation/message ID or event ID opened on click.",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "mail",
+              "calendar_reminder"
+            ],
+            "type": "string"
+          },
+          "url": {
+            "description": "App-relative URL to open or focus when the notification is clicked.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "id",
+          "target_id",
+          "title",
+          "body",
+          "url",
+          "tag"
+        ],
+        "type": "object"
+      },
       "ReauthorizeSyncConnectionRequest": {
         "additionalProperties": false,
         "properties": {
@@ -10341,6 +10682,10 @@
       "RenameResult": {
         "additionalProperties": false,
         "properties": {
+          "has_subfolders": {
+            "description": "Whether a folder directly contains at least one subfolder, counted with the listing's hidden-file setting. Present on folders in Drive listings only.",
+            "type": "boolean"
+          },
           "hidden": {
             "description": "Item is shown only when hidden files are included.",
             "type": "boolean"
@@ -10396,6 +10741,27 @@
           "path",
           "starred",
           "hidden"
+        ],
+        "type": "object"
+      },
+      "ReorderMailAccountsInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "account_ids": {
+            "description": "Complete ordered list of Mail Account IDs in the Workspace.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "account_ids"
         ],
         "type": "object"
       },
@@ -11242,6 +11608,41 @@
         },
         "type": "object"
       },
+      "SenderPhoto": {
+        "additionalProperties": false,
+        "properties": {
+          "contact_id": {
+            "description": "Matched Contact identifier when source is contact.",
+            "type": "string"
+          },
+          "email": {
+            "description": "Normalized (trimmed, lowercased) sender email address.",
+            "type": "string"
+          },
+          "message_id": {
+            "description": "Matched message identifier when the image is scoped to a specific message.",
+            "type": "string"
+          },
+          "photo_url": {
+            "description": "Same-origin URL for the sender's image.",
+            "type": "string"
+          },
+          "source": {
+            "description": "Where the image came from: contact for a saved Outpost Contact photo, or bimi for a verified brand logo.",
+            "enum": [
+              "contact",
+              "bimi"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "source",
+          "photo_url"
+        ],
+        "type": "object"
+      },
       "SessionResponse": {
         "additionalProperties": false,
         "properties": {
@@ -11985,6 +12386,44 @@
           "status",
           "total_bytes",
           "categories"
+        ],
+        "type": "object"
+      },
+      "Subscription": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "current": {
+            "type": "boolean"
+          },
+          "device_label": {
+            "type": "string"
+          },
+          "endpoint_hash": {
+            "description": "SHA-256 hex digest of the push endpoint URL for matching this browser after session re-sign-in without exposing the endpoint token.",
+            "type": "string"
+          },
+          "endpoint_host": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_used_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "device_label",
+          "endpoint_host",
+          "endpoint_hash",
+          "current",
+          "created_at"
         ],
         "type": "object"
       },
@@ -14047,6 +14486,23 @@
         },
         "required": [
           "threshold_bytes"
+        ],
+        "type": "object"
+      },
+      "VapidKeyOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "description": "True when Web Push notifications are enabled on this Instance.",
+            "type": "boolean"
+          },
+          "public_key": {
+            "description": "Base64url-encoded P-256 VAPID application server public key, omitted when Web Push is off.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled"
         ],
         "type": "object"
       },
@@ -17064,6 +17520,213 @@
         ]
       }
     },
+    "/api/v1/admin/jobs/clear-failed": {
+      "post": {
+        "description": "Clears (acknowledges) every uncleared failed background job across all queues so they leave the Failed view and count and can no longer be retried, broadcasts the update on the Admin stream, and writes an audit entry.",
+        "operationId": "clearFailedAdminJobs",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminClearFailedJobsResponse"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Clear all failed background jobs",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/jobs/export": {
+      "get": {
+        "description": "Streams every uncleared failed background job across all queues (newest updated first) in the redacted AdminJob shape as a JSON array or CSV attachment.",
+        "operationId": "exportAdminFailedJobs",
+        "parameters": [
+          {
+            "description": "Export file format (json or csv). Defaults to json.",
+            "in": "query",
+            "name": "format",
+            "schema": {
+              "default": "json",
+              "enum": [
+                "json",
+                "csv"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Validate authorization, availability, and format, returning 204 without streaming the export.",
+            "in": "query",
+            "name": "check",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AdminJob"
+                  },
+                  "type": "array"
+                }
+              },
+              "text/csv": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Streamed JSON or CSV export of all uncleared failed background jobs.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always no-store.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "description": "Attachment filename for the requested format.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "description": "Always nosniff.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "Export pre-flight check succeeded (when check=true). No export body was streamed.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always no-store.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "description": "Always nosniff.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid export format (RFC 9457 Problem Details)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Authentication required (RFC 9457 Problem Details)."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Admin role required (RFC 9457 Problem Details)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Job runner unavailable (RFC 9457 Problem Details)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Export every uncleared failed background job as JSON or CSV",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
     "/api/v1/admin/jobs/queues": {
       "get": {
         "description": "Returns per-queue background job counts grouped by lifecycle state (queued, running, failed, cancelled, succeeded).",
@@ -17323,6 +17986,115 @@
           }
         ],
         "summary": "Cancel a queued or running background job",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/jobs/{id}/clear": {
+      "post": {
+        "description": "Clears (acknowledges) a failed background job so it leaves the Failed view and count and can no longer be retried, broadcasts the update on the Admin stream, and writes an audit entry.",
+        "operationId": "clearAdminJob",
+        "parameters": [
+          {
+            "description": "Background job ID (job_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Background job ID (job_...).",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminJob"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Clear a failed background job",
         "tags": [
           "Administration"
         ]
@@ -31103,6 +31875,152 @@
         ]
       }
     },
+    "/api/v1/mail/accounts/order": {
+      "put": {
+        "operationId": "reorderMailAccounts",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReorderMailAccountsInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailAccountOrderResponse"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Set the display order of Mail Accounts in the authenticated Workspace",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
     "/api/v1/mail/accounts/test": {
       "post": {
         "operationId": "testMailAccountConnection",
@@ -35487,6 +36405,155 @@
         ]
       }
     },
+    "/api/v1/mail/folders/{id}/empty": {
+      "post": {
+        "description": "Snapshots the messages currently in a Trash or Spam folder, removes them locally, and permanently deletes that snapshot on the mail server in the background so mail arriving later stays. Empty Spam deletes permanently and never moves mail to Trash. For POP3 accounts, follows delete_on_empty_trash for both Trash and Spam and keeps downloaded message IDs so deleted mail never downloads again. Folders without the trash or spam role answer 422 folder_cannot_empty; folders with messages still moving in answer 409 mail_message_moving.",
+        "operationId": "emptyMailFolder",
+        "parameters": [
+          {
+            "description": "Mail folder identifier (mfl_...). Must hold the trash or spam role.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Mail folder identifier (mfl_...). Must hold the trash or spam role.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmptyMailFolderResult"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Permanently delete every message in a Trash or Spam folder",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
     "/api/v1/mail/identities": {
       "get": {
         "operationId": "listMailIdentities",
@@ -36140,6 +37207,20 @@
                 "sent",
                 "all_mail",
                 "snoozed"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Ordering for the list. default puts pinned mail first in Inbox and All Inboxes; newest sorts strictly by date, ignoring pins.",
+            "explode": false,
+            "in": "query",
+            "name": "sort",
+            "schema": {
+              "description": "Ordering for the list. default puts pinned mail first in Inbox and All Inboxes; newest sorts strictly by date, ignoring pins.",
+              "enum": [
+                "default",
+                "newest"
               ],
               "type": "string"
             }
@@ -37065,6 +38146,142 @@
           }
         ],
         "summary": "Save every attachment of a mail message to Drive",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/messages/{id}/bimi-logo": {
+      "get": {
+        "description": "Serves the sender's VMC/CMC-verified BIMI SVG Tiny P/S brand logo from Outpost's own origin with a strict sandboxing Content-Security-Policy. Re-verifies Workspace ownership, the message's stored trusted DMARC pass, and the Workspace's remote-image allowlist on every request, even when the domain logo is cached. This route evaluates the message directly; list views call lookupMailSenderPhotos so Outpost Contact photos take precedence over BIMI. Returns 404 when the message does not exist, did not pass trusted DMARC, its sender is not allowed to load remote images, or no valid certificate-backed BIMI logo exists.",
+        "operationId": "getMailMessageBIMILogo",
+        "parameters": [
+          {
+            "description": "Mail Message identifier (msg_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional cache-busting logo fingerprint.",
+            "in": "query",
+            "name": "v",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/svg+xml": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The verified BIMI SVG brand logo.",
+            "headers": {
+              "Cache-Control": {
+                "description": "private, no-store.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "description": "inline.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Length": {
+                "description": "Size of the SVG logo in bytes.",
+                "schema": {
+                  "format": "int64",
+                  "type": "integer"
+                }
+              },
+              "Content-Security-Policy": {
+                "description": "default-src 'none'; sandbox.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cross-Origin-Resource-Policy": {
+                "description": "same-origin.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Referrer-Policy": {
+                "description": "no-referrer.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "description": "nosniff.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Get a mail message's verified BIMI brand logo",
         "tags": [
           "Mail"
         ]
@@ -41727,6 +42944,153 @@
           }
         ],
         "summary": "Search the mail servers and copy older matching mail into the authenticated Workspace",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/sender-photos": {
+      "post": {
+        "description": "Resolves Outpost Contact photos for addresses, and verified BIMI brand logos for message_ids whose sender has no Contact photo. A message qualifies for BIMI only when its stored trusted Authentication-Results passed DMARC, its sender is on the Workspace's remote-image allowlist, and the brand logo matches a valid VMC or CMC certificate.",
+        "operationId": "lookupMailSenderPhotos",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LookupSenderPhotosInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LookupSenderPhotosBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Look up avatar photos and verified BIMI logos for a batch of email senders in the authenticated Workspace",
         "tags": [
           "Mail"
         ]
@@ -48885,6 +50249,337 @@
         "summary": "Unlock a password-protected Share Link",
         "tags": [
           "Public Shares"
+        ]
+      }
+    },
+    "/api/v1/push/notifications/{id}": {
+      "get": {
+        "description": "Called by the service worker with the browser's signed-in session after receiving a zero-content push ping. Returns sender/subject or event title for the authenticated Workspace, or 404 for unknown or cross-Workspace IDs.",
+        "operationId": "getPushNotificationDetail",
+        "parameters": [
+          {
+            "description": "Opaque Outpost resource ID from the push payload (msg_... or evt_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Opaque Outpost resource ID from the push payload (msg_... or evt_...).",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional event type hint from the push payload.",
+            "explode": false,
+            "in": "query",
+            "name": "type",
+            "schema": {
+              "description": "Optional event type hint from the push payload.",
+              "enum": [
+                "mail",
+                "calendar_reminder"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional recurrence identifier for recurring Calendar reminders.",
+            "explode": false,
+            "in": "query",
+            "name": "occurrence",
+            "schema": {
+              "description": "Optional recurrence identifier for recurring Calendar reminders.",
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushNotificationDetail"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Fetch notification details for a zero-content push",
+        "tags": [
+          "Push"
+        ]
+      }
+    },
+    "/api/v1/push/subscriptions": {
+      "get": {
+        "operationId": "listPushSubscriptions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListPushSubscriptionsOutputBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "List browsers signed up for Web Push notifications",
+        "tags": [
+          "Push"
+        ]
+      },
+      "post": {
+        "operationId": "createPushSubscription",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePushSubscriptionInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Subscription"
+                }
+              }
+            },
+            "description": "Created",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Register a browser for Web Push notifications",
+        "tags": [
+          "Push"
+        ]
+      }
+    },
+    "/api/v1/push/subscriptions/{id}": {
+      "delete": {
+        "operationId": "deletePushSubscription",
+        "parameters": [
+          {
+            "description": "Type-prefixed push subscription identifier (psb_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Type-prefixed push subscription identifier (psb_...).",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Remove a browser's Web Push sign-up",
+        "tags": [
+          "Push"
+        ]
+      }
+    },
+    "/api/v1/push/vapid-key": {
+      "get": {
+        "operationId": "getWebPushVAPIDKey",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VapidKeyOutputBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Get the Instance VAPID public key for Web Push",
+        "tags": [
+          "Push"
         ]
       }
     },

@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { BrowserContext, Page } from '@playwright/test';
 import type { components } from '../src/api/schema';
 import { admin, connectLocalBridgeMailAccount, expect, post, test, type FakeMailServer } from './instance';
@@ -166,4 +168,190 @@ test('explains why an invitation cannot be answered when the account cannot send
   await expect(accept).toHaveAttribute('aria-disabled', 'true');
   await expect(card).toContainText(`Set up sending for ${me} in Mail settings to answer invitations.`);
   expect(await fakeMail.smtpMessages()).toEqual([]);
+});
+
+test('shows clickable links and a Join meeting button on the invite card', async ({ page, context, origin, fakeMail }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setTimezone(context, origin, 'UTC');
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal', smtp_host: fakeMail.smtpHost, smtp_port: fakeMail.smtpPort, smtp_security: 'local_bridge',
+  });
+
+  const withConference = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
+    'BEGIN:VEVENT',
+    'UID:invite-links-1@example.com',
+    'SEQUENCE:0',
+    'DTSTAMP:20291201T120000Z',
+    'DTSTART:20300116T150000Z',
+    'DTEND:20300116T160000Z',
+    'SUMMARY:Quarterly sync',
+    'LOCATION:Room 2 https://maps.example.test/r2',
+    'URL:https://docs.example.test/q1',
+    'DESCRIPTION:Agenda: https://wiki.example.test/q1 and ignore javascript:alert(1) or mailto:skip@example.test.',
+    'X-GOOGLE-CONFERENCE:https://meet.google.com/abc-defg-hij',
+    'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
+    `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${me}`,
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+
+  const withPlainURL = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
+    'BEGIN:VEVENT',
+    'UID:invite-links-2@example.com',
+    'SEQUENCE:0',
+    'DTSTAMP:20291202T120000Z',
+    'DTSTART:20300117T150000Z',
+    'DTEND:20300117T160000Z',
+    'SUMMARY:Design walkthrough',
+    'LOCATION:Studio B',
+    'URL:https://example.test/walkthrough',
+    'DESCRIPTION:Dial in: https://us02web.zoom.us/j/998877665',
+    'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
+    `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${me}`,
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+
+  await deliver(
+    context, origin, fakeMail, account.id,
+    'Invitation: Quarterly sync',
+    message('Invitation: Quarterly sync', 'invite-links-1', 'REQUEST', withConference),
+  );
+  await deliver(
+    context, origin, fakeMail, account.id,
+    'Invitation: Design walkthrough',
+    message('Invitation: Design walkthrough', 'invite-links-2', 'REQUEST', withPlainURL),
+  );
+
+  await page.goto('/mail');
+
+  const card1 = await open(page, 'Invitation: Quarterly sync');
+  await expect(card1.getByRole('heading', { name: 'Quarterly sync' })).toBeVisible();
+  const join1 = card1.getByRole('link', { name: 'Join meeting', exact: true });
+  await expect(join1).toHaveAttribute('href', 'https://meet.google.com/abc-defg-hij');
+  await expect(join1).toHaveAttribute('target', '_blank');
+  await expect(join1).toHaveAttribute('rel', 'noopener noreferrer');
+  await expect(join1).toHaveAccessibleDescription('meet.google.com');
+  await expect(card1.getByText('meet.google.com', { exact: true })).toBeVisible();
+
+  for (const href of [
+    'https://maps.example.test/r2',
+    'https://docs.example.test/q1',
+    'https://wiki.example.test/q1',
+  ]) {
+    const link = card1.getByRole('link', { name: href, exact: true });
+    await expect(link).toHaveAttribute('href', href);
+    await expect(link).toHaveAttribute('target', '_blank');
+    await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  }
+  await expect(card1).toContainText('javascript:alert(1)');
+  await expect(card1).toContainText('mailto:skip@example.test');
+  await expect(card1.locator('a[href^="javascript:"], a[href^="mailto:"]')).toHaveCount(0);
+
+  const card2 = await open(page, 'Invitation: Design walkthrough');
+  await expect(card2.getByRole('heading', { name: 'Design walkthrough' })).toBeVisible();
+  await expect(card2.getByRole('link', { name: 'Join meeting', exact: true })).toHaveAttribute('href', 'https://us02web.zoom.us/j/998877665');
+  const plainLink = card2.getByRole('link', { name: 'https://example.test/walkthrough', exact: true });
+  await expect(plainLink).toHaveAttribute('href', 'https://example.test/walkthrough');
+  await expect(plainLink).toHaveAttribute('target', '_blank');
+  await expect(plainLink).toHaveAttribute('rel', 'noopener noreferrer');
+});
+
+test('uses Default Calendar for email invites, keeps default on one-off picks, and falls back to last picked', async ({ page, context, origin, fakeMail, dataDir }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setTimezone(context, origin, 'UTC');
+  const personal = await post<components['schemas']['CalendarResource']>(context, origin, '/calendars', { name: 'Personal' });
+  const work = await post<components['schemas']['CalendarResource']>(context, origin, '/calendars', { name: 'Work' });
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal', smtp_host: fakeMail.smtpHost, smtp_port: fakeMail.smtpPort, smtp_security: 'local_bridge',
+  });
+
+  const makeInvite = (uid: string, summary: string, day: string) =>
+    [
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
+      'BEGIN:VEVENT',
+      `UID:${uid}@example.com`,
+      'SEQUENCE:0',
+      'DTSTAMP:20291201T120000Z',
+      `DTSTART:${day}T150000Z`,
+      `DTEND:${day}T160000Z`,
+      `SUMMARY:${summary}`,
+      'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
+      `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${me}`,
+      'END:VEVENT', 'END:VCALENDAR', '',
+    ].join('\r\n');
+
+  await deliver(context, origin, fakeMail, account.id, 'Invite: Sprint 1', message('Invite: Sprint 1', 'def-1', 'REQUEST', makeInvite('def-1', 'Sprint 1', '20300201')));
+  await deliver(context, origin, fakeMail, account.id, 'Invite: Sprint 2', message('Invite: Sprint 2', 'def-2', 'REQUEST', makeInvite('def-2', 'Sprint 2', '20300202')));
+  await deliver(context, origin, fakeMail, account.id, 'Invite: Sprint 3', message('Invite: Sprint 3', 'def-3', 'REQUEST', makeInvite('def-3', 'Sprint 3', '20300203')));
+  await deliver(context, origin, fakeMail, account.id, 'Invite: Sprint 4', message('Invite: Sprint 4', 'def-4', 'REQUEST', makeInvite('def-4', 'Sprint 4', '20300204')));
+
+  // 1) Without a Default Calendar, picking Personal remembers Personal as last picked.
+  await page.goto('/mail');
+  const card1 = await open(page, 'Invite: Sprint 1');
+  const saveTo1 = card1.getByRole('combobox', { name: 'Save to' });
+  await saveTo1.selectOption(personal.id);
+  await card1.getByRole('button', { name: 'Accept', exact: true }).click();
+  await expect(card1.getByRole('button', { name: 'Accept', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(saveTo1).toHaveCount(0);
+
+  // 2) Setting Default Calendar = Work pre-selects Work even though Personal was last picked.
+  const prefsURL = origin + '/api/v1/me/preferences';
+  const curPrefs = await context.request.get(prefsURL);
+  await expect(await context.request.patch(prefsURL, {
+    headers: { Origin: origin, 'If-Match': curPrefs.headers().etag ?? '*' },
+    data: { calendar_default_id: work.id },
+  })).toBeOK();
+
+  await page.reload();
+  const card2 = await open(page, 'Invite: Sprint 2');
+  const saveTo2 = card2.getByRole('combobox', { name: 'Save to' });
+  await expect(saveTo2).toHaveValue(work.id);
+
+  // Picking Personal for one invite updates mail_invite_calendar_id and NEVER changes calendar_default_id.
+  await saveTo2.selectOption(personal.id);
+  const resp2 = page.waitForResponse((r) => r.url().endsWith('/invitation/response') && r.request().method() === 'POST' && r.ok());
+  await card2.getByRole('button', { name: 'Accept', exact: true }).click();
+  const body2 = (await (await resp2).json()) as { invitation: components['schemas']['MailInvitation'] };
+  expect(body2.invitation.saved?.calendar_id).toBe(personal.id);
+  await expect(saveTo2).toHaveCount(0);
+
+  const afterOneOff = (await (await context.request.get(prefsURL)).json()) as components['schemas']['Preferences'];
+  expect(afterOneOff.mail_invite_calendar_id).toBe(personal.id);
+  expect(afterOneOff.calendar_default_id).toBe(work.id);
+
+  // 3) Next invite still pre-selects Default Calendar (Work), and accepting without changing it
+  // saves into Work while preserving mail_invite_calendar_id (Personal) as the last-picked fallback.
+  const card3 = await open(page, 'Invite: Sprint 3');
+  const saveTo3 = card3.getByRole('combobox', { name: 'Save to' });
+  await expect(saveTo3).toHaveValue(work.id);
+  const resp3 = page.waitForResponse((r) => r.url().endsWith('/invitation/response') && r.request().method() === 'POST' && r.ok());
+  await card3.getByRole('button', { name: 'Accept', exact: true }).click();
+  const body3 = (await (await resp3).json()) as { invitation: components['schemas']['MailInvitation'] };
+  expect(body3.invitation.saved?.calendar_id).toBe(work.id);
+  await expect(saveTo3).toHaveCount(0);
+
+  const afterDefaultAccept = (await (await context.request.get(prefsURL)).json()) as components['schemas']['Preferences'];
+  expect(afterDefaultAccept.calendar_default_id).toBe(work.id);
+  expect(afterDefaultAccept.mail_invite_calendar_id).toBe(personal.id);
+
+  // 4) Removing the Default Calendar falls back quietly to last picked (Personal).
+  const database = new DatabaseSync(join(dataDir, 'outpost.db'));
+  try {
+    database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+    database.prepare('DELETE FROM calendars WHERE id = ?').run(work.id);
+    database.exec('COMMIT');
+  } finally {
+    database.close();
+  }
+
+  await page.reload();
+  const card4 = await open(page, 'Invite: Sprint 4');
+  const saveTo4 = card4.getByRole('combobox', { name: 'Save to' });
+  await expect(saveTo4).toHaveValue(personal.id);
+  const resp4 = page.waitForResponse((r) => r.url().endsWith('/invitation/response') && r.request().method() === 'POST' && r.ok());
+  await card4.getByRole('button', { name: 'Accept', exact: true }).click();
+  const body4 = (await (await resp4).json()) as { invitation: components['schemas']['MailInvitation'] };
+  expect(body4.invitation.saved?.calendar_id).toBe(personal.id);
+  await expect(saveTo4).toHaveCount(0);
 });

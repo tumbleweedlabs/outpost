@@ -4,21 +4,156 @@ import { useId, useMemo, useState } from 'react';
 import { apiClient } from '../api/client';
 import { preferencesQuery } from '../api/queries';
 import type { components } from '../api/schema';
+import { calendarsQuery as userCalendarsQuery } from '../calendar/calendars-query';
 import type { TimeFormat, WeekStart } from '../calendar/dates';
+import { getDefaultCalendarID, getWritableCalendars } from '../calendar/event-actions';
 import { calendarTimeZones } from '../calendar/time-zones';
+import { webcalHandlerTemplate } from '../calendar/webcal';
 import { SettingName, SwitchRow, useSavedMarks } from '../components/ui/switch-row';
 import { savePreferences } from './save-preferences';
 import './calendar.css';
+import './settings.css';
 
 type CalendarPreferencePatch = Pick<
   components['schemas']['PreferencePatch'],
-  'calendar_week_start' | 'calendar_time_format' | 'calendar_timezone' | 'calendar_birthdays_hidden'
+  'calendar_week_start' | 'calendar_time_format' | 'calendar_timezone' | 'calendar_birthdays_hidden' | 'calendar_default_id'
 >;
+
+const WEBCAL_HANDLER_STORAGE_KEY = 'outpost.protocolHandler.webcal';
+
+type NavigatorWithUnregister = Navigator & {
+  unregisterProtocolHandler?: (scheme: string, url: string) => void;
+};
+
+type WebcalHandlerState = 'idle' | 'remembered' | 'requested' | 'removed' | 'blocked' | 'unregister_failed';
+
+function readWebcalHandlerStored(): boolean {
+  try {
+    return window.localStorage.getItem(WEBCAL_HANDLER_STORAGE_KEY) === 'requested';
+  } catch {
+    return false;
+  }
+}
+
+function writeWebcalHandlerStored(requested: boolean): void {
+  try {
+    if (requested) window.localStorage.setItem(WEBCAL_HANDLER_STORAGE_KEY, 'requested');
+    else window.localStorage.removeItem(WEBCAL_HANDLER_STORAGE_KEY);
+  } catch {
+    // Storage may be unavailable in restricted contexts.
+  }
+}
+
+function WebcalHandlerSetting() {
+  const isSecure = typeof window !== 'undefined' && window.isSecureContext;
+  const hasRegister = typeof navigator !== 'undefined' && typeof navigator.registerProtocolHandler === 'function';
+  const supported = isSecure && hasRegister;
+  const canUnregister = supported && typeof (navigator as NavigatorWithUnregister).unregisterProtocolHandler === 'function';
+
+  const [state, setState] = useState<WebcalHandlerState>(() => (readWebcalHandlerStored() ? 'remembered' : 'idle'));
+
+  function registerHandler() {
+    if (!supported) return;
+    try {
+      navigator.registerProtocolHandler('webcal', webcalHandlerTemplate(window.location.origin));
+      writeWebcalHandlerStored(true);
+      setState('requested');
+    } catch {
+      setState('blocked');
+    }
+  }
+
+  function unregisterHandler() {
+    const unregister = (navigator as NavigatorWithUnregister).unregisterProtocolHandler;
+    if (!supported || typeof unregister !== 'function') return;
+    try {
+      unregister.call(navigator, 'webcal', webcalHandlerTemplate(window.location.origin));
+      writeWebcalHandlerStored(false);
+      setState('removed');
+    } catch {
+      setState('unregister_failed');
+    }
+  }
+
+  let statusText = '';
+  let errorText = '';
+  if (!supported) {
+    statusText = !isSecure
+      ? 'Registering a calendar link handler requires HTTPS. Open Outpost over HTTPS, or pick your default calendar app in your browser’s settings.'
+      : 'This browser does not let websites register as calendar link handlers. Pick your default calendar app in your browser’s or system’s settings.';
+  } else if (state === 'blocked') {
+    errorText =
+      'Your browser blocked registering Outpost for calendar links. Open Protocol handlers in your browser’s settings (chrome://settings/handlers in Chromium browsers) to allow it.';
+  } else if (state === 'unregister_failed') {
+    errorText =
+      'Could not remove the handler from here. Open Protocol handlers in your browser’s settings (chrome://settings/handlers in Chromium browsers) and remove Outpost.';
+  } else if (state === 'requested') {
+    statusText =
+      'Browser confirmation requested. Allow the prompt if it appeared — if nothing popped up, Outpost may already be set or blocked in your browser’s protocol handler settings.';
+  } else if (state === 'remembered') {
+    statusText =
+      'You requested this in this browser. Browsers do not tell websites whether a handler is still active — check your browser’s protocol handler settings if calendar links do not open in Outpost.';
+  } else if (state === 'removed') {
+    statusText = 'Removed Outpost as this browser’s handler for calendar links.';
+  } else {
+    statusText =
+      'Browsers do not tell websites whether Outpost is already your default calendar link handler. Select the button above and allow the browser prompt.';
+  }
+
+  return (
+    <section
+      id="webcal-handler"
+      className="settings-group"
+      aria-labelledby="calendar-handler-title"
+      data-testid="calendar-handler-setting"
+    >
+      <h2 id="calendar-handler-title">Default calendar link handler</h2>
+      <p className="muted settings-help">
+        Open <code>webcal:</code> links in this browser with Outpost Calendar subscriptions.
+      </p>
+      <div className="account-actions">
+        <button
+          type="button"
+          className="secondary-button"
+          data-testid="calendar-handler-register"
+          disabled={!supported}
+          onClick={registerHandler}
+        >
+          Use Outpost for calendar links
+        </button>
+        {canUnregister && (state === 'requested' || state === 'remembered') && (
+          <button
+            type="button"
+            className="secondary-button"
+            data-testid="calendar-handler-unregister"
+            onClick={unregisterHandler}
+          >
+            Remove handler
+          </button>
+        )}
+      </div>
+      {errorText ? (
+        <p role="alert" className="inline-error settings-help" data-testid="calendar-handler-status">
+          {errorText}
+        </p>
+      ) : (
+        <p role="status" className="muted settings-help" data-testid="calendar-handler-status">
+          {statusText}
+        </p>
+      )}
+      <p className="muted settings-help" data-testid="calendar-handler-undo">
+        To undo, open <code>chrome://settings/handlers</code> (or search for “Protocol handlers” in your browser’s
+        settings) and remove Outpost.
+      </p>
+    </section>
+  );
+}
 
 export function CalendarSettings({ userID }: { userID: string }) {
   const client = useQueryClient();
   const options = preferencesQuery(userID);
   const { data: prefs, isError } = useQuery(options);
+  const calendarsQuery = useQuery(userCalendarsQuery(userID));
   const marks = useSavedMarks();
   // Show each pick immediately while sequential mutations commit with the latest ETag.
   const [draft, setDraft] = useState<CalendarPreferencePatch>({});
@@ -59,9 +194,24 @@ export function CalendarSettings({ userID }: { userID: string }) {
   const timeZone = draft.calendar_timezone ?? savedZone;
   const birthdaysHidden = draft.calendar_birthdays_hidden ?? prefs?.calendar_birthdays_hidden ?? false;
 
+  const writableCalendars = useMemo(() => getWritableCalendars(calendarsQuery.data ?? []), [calendarsQuery.data]);
+  const fallbackCalendarID = useMemo(() => getDefaultCalendarID(calendarsQuery.data ?? []), [calendarsQuery.data]);
+  const fallbackCalendarName = writableCalendars.find((calendar) => calendar.id === fallbackCalendarID)?.name;
+  const savedDefaultID = prefs?.calendar_default_id ?? '';
+  const validSavedDefault = savedDefaultID !== '' && writableCalendars.some((calendar) => calendar.id === savedDefaultID)
+    ? savedDefaultID
+    : '';
+  const defaultCalendarID = draft.calendar_default_id ?? validSavedDefault;
+
   const weekStartID = useId();
   const timeFormatID = useId();
   const timeZoneID = useId();
+  const defaultCalendarFieldID = useId();
+
+  const calendarsSectionError = Boolean(
+    change.error && change.variables && ('calendar_default_id' in change.variables || 'calendar_birthdays_hidden' in change.variables),
+  );
+  const displaySectionError = Boolean(change.error && !calendarsSectionError);
 
   function save(patch: CalendarPreferencePatch) {
     setDraft((current) => ({ ...current, ...patch }));
@@ -111,20 +261,46 @@ export function CalendarSettings({ userID }: { userID: string }) {
             </select>
           </div>
         </div>
-        {change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
+        {displaySectionError && change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
       </section>
 
-      <section id="calendar-birthdays" className="settings-group" aria-labelledby="settings-calendar-calendars">
+      <section className="settings-group" aria-labelledby="settings-calendar-calendars">
         <h2 id="settings-calendar-calendars">Calendars</h2>
-        <SwitchRow
-          label="Show Birthdays calendar"
-          description="Display birthdays from your Contacts as a read-only calendar."
-          checked={!birthdaysHidden}
-          disabled={!prefs}
-          saved={marks.count('calendar_birthdays_hidden')}
-          onChange={(on) => save({ calendar_birthdays_hidden: !on })}
-        />
+        <div id="calendar-default" className="account-field">
+          <SettingName htmlFor={defaultCalendarFieldID} saved={marks.count('calendar_default_id')}>Default calendar</SettingName>
+          <select
+            id={defaultCalendarFieldID}
+            data-testid="calendar-default-select"
+            value={defaultCalendarID}
+            disabled={!prefs || calendarsQuery.isPending || calendarsQuery.isError}
+            onChange={(event) => save({ calendar_default_id: event.currentTarget.value })}
+          >
+            <option value="">Automatic</option>
+            {writableCalendars.map((calendar) => (
+              <option key={calendar.id} value={calendar.id}>{calendar.name}</option>
+            ))}
+          </select>
+          <p className="muted settings-help">
+            {fallbackCalendarName
+              ? `Used for new events (currently ${fallbackCalendarName} when Automatic). Email invites you answer save here too when it is a local calendar; otherwise they use the calendar you last picked.`
+              : 'Used for new events. Email invites you answer save here too when it is a local calendar; otherwise they use the calendar you last picked.'}
+          </p>
+          {calendarsQuery.isError && <p role="alert" className="inline-error">Could not load calendars.</p>}
+        </div>
+        <div id="calendar-birthdays">
+          <SwitchRow
+            label="Show Birthdays calendar"
+            description="Display birthdays from your Contacts as a read-only calendar."
+            checked={!birthdaysHidden}
+            disabled={!prefs}
+            saved={marks.count('calendar_birthdays_hidden')}
+            onChange={(on) => save({ calendar_birthdays_hidden: !on })}
+          />
+        </div>
+        {calendarsSectionError && change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
       </section>
+
+      <WebcalHandlerSetting />
 
       <p className="muted settings-help calendar-settings-links">
         Manage synced accounts, subscriptions, and CalDAV in <Link to="/settings/calendar-contacts">Calendar &amp; Contacts</Link>,

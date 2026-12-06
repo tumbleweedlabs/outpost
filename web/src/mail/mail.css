@@ -101,24 +101,76 @@
     list-style: none;
   }
 
+  .mail-folder-tree-root,
+  .mail-folder-tree-context {
+    min-inline-size: 0;
+  }
+
   .mail-folder-branch {
-    margin-inline-start: 0.75rem;
+    margin-inline-start: 0.8125rem;
     padding-inline-start: 0.5rem;
     border-inline-start: 1px solid var(--border-hairline);
   }
 
   .mail-folder-row {
-    @apply flex min-w-0 items-center gap-0.5;
+    @apply flex min-w-0 items-center rounded-md;
+    color: var(--text-secondary);
+  }
+
+  .mail-folder-row:not([data-active="true"]):not([data-drop]):is(:hover, [data-menu-target]) {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .mail-folder-row[data-active="true"] {
+    background: var(--selection-bg);
+    color: var(--accent-text);
+    font-weight: 600;
+  }
+
+  .mail-folder-row[data-active="true"] .mail-folder-disclosure {
+    color: currentColor;
   }
 
   .mail-folder-disclosure {
-    @apply grid size-7 shrink-0 place-items-center rounded-md;
+    @apply grid shrink-0 place-items-center rounded;
+    inline-size: 1.625rem;
+    block-size: 1.75rem;
     color: var(--text-muted);
   }
 
   .mail-folder-disclosure:hover {
-    background: var(--bg-hover);
     color: var(--text-primary);
+  }
+
+  .mail-folder-spacer {
+    @apply shrink-0;
+    inline-size: 1.625rem;
+    block-size: 1.75rem;
+  }
+
+  .mail-folder-row .mail-nav-item {
+    @apply flex-1 pe-1.5;
+    padding-inline-start: 0.125rem;
+    color: inherit;
+    background: none;
+    user-select: none;
+  }
+
+  .mail-folder-row .mail-nav-item:hover,
+  .mail-folder-row .mail-nav-item[aria-current="page"] {
+    background: none;
+    color: inherit;
+  }
+
+  .mail-folder-row:has(> .mail-nav-item-static):not([data-menu-target]):hover {
+    background: none;
+    color: var(--text-muted);
+  }
+
+  .mail-folder-disclosure:focus-visible,
+  .mail-folder-row .mail-nav-item:focus-visible {
+    outline-offset: -2px;
   }
 
   .mail-nav-item-static,
@@ -130,6 +182,18 @@
 
   .mail-folder-branch[hidden] {
     display: none;
+  }
+
+  @media (pointer: coarse) {
+    .mail-folder-row .mail-nav-item {
+      min-block-size: var(--control-size);
+    }
+
+    .mail-folder-disclosure,
+    .mail-folder-spacer {
+      min-block-size: var(--control-size);
+      min-inline-size: 2.25rem;
+    }
   }
 
   .mail-nav-item {
@@ -157,6 +221,45 @@
     color: currentColor;
   }
 
+  /* Sidebar drop targets (folders, Spam, Trash, Flagged) while dragging mail. */
+  .mail-folder-row[data-drop="true"],
+  .mail-nav-item[data-drop="true"] {
+    background: var(--selection-bg);
+    color: var(--accent-text);
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+
+  .mail-folder-row[data-drop="true"] svg,
+  .mail-nav-item[data-drop="true"] svg {
+    color: currentColor;
+  }
+
+  .mail-folder-row[data-drop="invalid"],
+  .mail-nav-item[data-drop="invalid"] {
+    background: color-mix(in oklch, var(--status-err) 10%, transparent);
+    color: var(--status-err);
+    box-shadow: inset 0 0 0 1.5px var(--status-err);
+  }
+
+  .mail-folder-row[data-drop="invalid"] svg,
+  .mail-nav-item[data-drop="invalid"] svg {
+    color: currentColor;
+  }
+
+  @media (forced-colors: active) {
+    .mail-folder-row[data-drop="true"],
+    .mail-nav-item[data-drop="true"] {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
+
+    .mail-folder-row[data-drop="invalid"],
+    .mail-nav-item[data-drop="invalid"] {
+      outline: 2px dashed GrayText;
+      outline-offset: -2px;
+    }
+  }
+
   .mail-nav-label {
     @apply min-w-0 flex-1 truncate;
   }
@@ -166,9 +269,72 @@
     color: var(--text-muted);
   }
 
+  .mail-account-group {
+    position: relative;
+  }
+
+  .mail-account-group[data-account-dragging="true"] {
+    opacity: 0.45;
+  }
+
+  .mail-account-group[data-account-drop="before"]::before,
+  .mail-account-group[data-account-drop="after"]::after {
+    content: '';
+    position: absolute;
+    inset-inline: 0.25rem;
+    block-size: 2px;
+    border-radius: 999px;
+    background: var(--accent);
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  .mail-account-group[data-account-drop="before"]::before {
+    inset-block-start: -0.1875rem;
+  }
+
+  .mail-account-group[data-account-drop="after"]::after {
+    inset-block-end: -0.1875rem;
+  }
+
+  @media (forced-colors: active) {
+    .mail-account-group[data-account-drop="before"]::before,
+    .mail-account-group[data-account-drop="after"]::after {
+      background: Highlight;
+    }
+  }
+
   .mail-account-toggle {
     @apply flex min-h-9 w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-start text-sm font-medium;
     color: var(--text-primary);
+  }
+
+  .mail-account-toggle[data-reorderable="true"] {
+    cursor: grab;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  .mail-account-toggle[data-reorderable="true"]:active {
+    cursor: grabbing;
+  }
+
+  .mail-account-grip {
+    @apply shrink-0;
+    color: var(--text-muted);
+    opacity: 0;
+    transition: opacity 120ms ease;
+  }
+
+  .mail-account-toggle:is(:hover, :focus-visible) .mail-account-grip,
+  .mail-account-group[data-account-dragging="true"] .mail-account-grip {
+    opacity: 0.8;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .mail-account-grip {
+      transition: none;
+    }
   }
 
   .mail-account-toggle:hover {
@@ -238,6 +404,10 @@
     color: var(--text-muted);
   }
 
+  .mail-list-context {
+    @apply flex min-h-0 flex-1 flex-col;
+  }
+
   .mail-message-list-scroll {
     @apply flex-1 overflow-y-auto;
     overscroll-behavior: contain;
@@ -266,6 +436,22 @@
     background: var(--status-warn-soft, var(--bg-subtle));
     border-block-end: 1px solid var(--border-hairline);
     color: var(--text-primary);
+  }
+
+  .mail-empty-folder-bar {
+    @apply flex items-center justify-between gap-2 px-3.5 py-2 text-xs;
+    background: var(--bg-subtle);
+    border-block-end: 1px solid var(--border-hairline);
+    color: var(--text-secondary);
+  }
+
+  .mail-empty-folder-summary {
+    @apply min-w-0 truncate tabular-nums;
+  }
+
+  .mail-empty-folder-button {
+    @apply shrink-0 px-2.5 py-1 text-xs font-medium;
+    color: var(--status-err);
   }
 
   .mail-sync-banner a {
@@ -302,21 +488,39 @@
     }
   }
 
+  .mail-density-picker {
+    position: relative;
+  }
+
   .mail-message-list > li {
     border-block-end: 1px solid var(--border-hairline);
   }
 
+  .mail-row-item[data-dragging="true"] {
+    opacity: 0.5;
+  }
+
   .mail-message-row {
-    @apply grid w-full min-w-0 gap-1 px-3.5 py-3 text-start;
+    @apply relative grid w-full min-w-0 gap-1 px-3.5 py-3 text-start;
+    background: transparent;
     color: var(--text-secondary);
   }
 
-  .mail-message-row:hover {
-    background: var(--bg-hover);
+  /* Mixed-view account colour bar at the row's leading edge (All Inboxes, Flagged, All Mail). */
+  .mail-account-tag {
+    position: absolute;
+    inset-block: 0.25rem;
+    inset-inline-start: 0;
+    inline-size: 3px;
+    border-start-end-radius: 2px;
+    border-end-end-radius: 2px;
+    background: var(--mail-account-color);
+    forced-color-adjust: none;
   }
 
-  .mail-message-row[aria-current="true"] {
-    background: var(--selection-bg);
+  .mail-message-row:focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: -2px;
   }
 
   .mail-row-top {
@@ -348,15 +552,22 @@
   .mail-unread-dot {
     @apply size-2 shrink-0 rounded-full;
     background: transparent;
+    visibility: hidden;
   }
 
   .mail-message-row[data-unread="true"] .mail-unread-dot {
     background: var(--accent);
+    visibility: visible;
   }
 
   .mail-row-meta {
     @apply flex shrink-0 items-center gap-1.5 tabular-nums;
     color: var(--text-muted);
+  }
+
+  .mail-pin-icon {
+    color: var(--accent-text);
+    fill: currentColor;
   }
 
   .mail-flag-icon {
@@ -373,6 +584,76 @@
     @apply truncate text-xs;
     padding-inline-start: 0.875rem;
     color: var(--text-muted);
+  }
+
+  /* Comfortable row density: spacious padding and a round sender avatar. */
+  .mail-message-list[data-density="comfortable"] .mail-message-row {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    column-gap: 0.75rem;
+    row-gap: 0;
+    padding-block: 0.875rem;
+  }
+
+  .mail-row-lead {
+    @apply inline-flex shrink-0 items-center gap-2;
+    padding-block-start: 0.125rem;
+  }
+
+  .mail-row-body {
+    @apply grid min-w-0 gap-1;
+  }
+
+  .mail-row-body .mail-row-subject,
+  .mail-row-body .mail-row-snippet,
+  .mail-row-body .mail-search-folder {
+    padding-inline-start: 0;
+  }
+
+  .mail-row-avatar {
+    @apply inline-grid shrink-0 place-items-center overflow-hidden rounded-full text-xs font-semibold;
+    inline-size: 2.25rem;
+    block-size: 2.25rem;
+    line-height: 1;
+    background: var(--bg-hover);
+    user-select: none;
+  }
+
+  .mail-row-avatar img {
+    inline-size: 100%;
+    block-size: 100%;
+    object-fit: cover;
+  }
+
+  .mail-row-avatar[data-avatar-source="bimi"] {
+    background: #fff;
+    box-shadow: inset 0 0 0 1px var(--border-hairline);
+  }
+
+  .mail-row-avatar[data-avatar-source="bimi"] img {
+    object-fit: contain;
+  }
+
+  .mail-row-avatar[data-initials] {
+    background: light-dark(
+      oklch(0.92 0.045 var(--avatar-hue, 250)),
+      oklch(0.34 0.07 var(--avatar-hue, 250))
+    );
+    color: light-dark(
+      oklch(0.36 0.11 var(--avatar-hue, 250)),
+      oklch(0.93 0.04 var(--avatar-hue, 250))
+    );
+  }
+
+  @media (forced-colors: active) {
+    .mail-message-row[data-unread="true"] .mail-unread-dot {
+      background: Highlight;
+      border: 1px solid Highlight;
+    }
+
+    .mail-row-avatar {
+      border: 1px solid CanvasText;
+    }
   }
 
   /* Reading pane. */
@@ -619,7 +900,7 @@
   .mail-list-header .mail-list-title {
     flex: 1 1 auto;
     min-inline-size: 0;
-    padding-inline-start: 0.25rem;
+    padding-inline-start: 0;
   }
 
   .mail-list-heading {
@@ -631,36 +912,8 @@
   }
 
   @media (width >= 768px) {
-    /* Select all sits in the rows' checkbox column without taking room in
-       the row, and shows on hover or while selecting (see triage.css). The
-       name lines up with the senders below it. */
-    .mail-list-header {
-      position: relative;
-    }
-
-    .mail-list-header:not(:has(> .pillar-bar-lead)) .mail-row-check.mail-select-all {
-      position: absolute;
-      inset-block: 0;
-      inset-inline-start: 0;
-      padding-inline-start: 0.625rem;
-    }
-
     .mail-list-header:has(> .pillar-bar-lead) {
       padding-inline-start: 0.5rem;
-    }
-
-    .mail-list-header:has(> .pillar-bar-lead) .mail-row-check.mail-select-all {
-      position: static;
-      min-inline-size: auto;
-      padding-inline-start: 0;
-    }
-
-    .mail-list-header:not(:has(> .pillar-bar-lead)) .mail-list-title {
-      padding-inline-start: 1.375rem;
-    }
-
-    .mail-list-header:has(> .pillar-bar-lead) .mail-list-title {
-      padding-inline-start: 0;
     }
   }
 
@@ -775,7 +1028,6 @@
       display: none;
     }
 
-    .mail-list-header:not([data-selecting]) .mail-select-all,
     .mail-list-header .mail-layout-picker,
     .mail-list-header[data-selecting] .mail-mailboxes-button {
       display: none;

@@ -31,8 +31,10 @@ type MailConversationSummary struct {
 	Participants []MailAddress `json:"participants" doc:"Distinct senders, oldest first, at most four."`
 	MessageCount int64         `json:"message_count" doc:"Messages in the conversation; copies of one message in several folders count once."`
 	UnreadCount  int64         `json:"unread_count"`
-	IsRead       bool          `json:"is_read" doc:"True when no message in the conversation is unread."`
-	IsFlagged    bool          `json:"is_flagged"`
+	IsRead         bool   `json:"is_read" doc:"True when no message in the conversation is unread."`
+	IsFlagged      bool   `json:"is_flagged"`
+	IsPinned       bool   `json:"is_pinned"`
+	PinnedAt       string `json:"pinned_at,omitempty" doc:"When the conversation was last pinned inside Outpost (empty when not pinned)."`
 	// HasAttachments is true when any message has an attachment.
 	HasAttachments bool   `json:"has_attachments"`
 	LatestAt       string `json:"latest_at" doc:"When the newest message in the folder or view arrived."`
@@ -76,38 +78,48 @@ func (s *Service) ListConversations(ctx context.Context, workspaceID string, par
 	if err != nil {
 		return pagination.Page[MailConversationSummary]{}, errors.Join(ErrInvalidMessage, err)
 	}
-	f, err := s.resolveMessageFilter(ctx, workspaceID, params.AccountID, params.FolderID, params.View, params.Cursor)
+	f, err := s.resolveMessageFilter(ctx, workspaceID, params.AccountID, params.FolderID, params.View, "", params.Cursor)
 	if err != nil {
 		return pagination.Page[MailConversationSummary]{}, err
 	}
-	q := s.store.Queries()
-	heads, err := s.listConversationHeadRows(ctx, workspaceID, f, int64(limit+1))
-	if err != nil {
-		return pagination.Page[MailConversationSummary]{}, err
-	}
-	threadIDs := make([]string, 0, len(heads))
-	for _, h := range heads {
-		if h.ThreadID != "" {
-			threadIDs = append(threadIDs, h.ThreadID)
-		}
-	}
-	byThread := map[string][]sqlcgen.ListMailConversationStatsRow{}
-	for _, chunk := range chunks(threadIDs) {
-		rows, err := q.ListMailConversationStats(ctx, sqlcgen.ListMailConversationStatsParams{
-			WorkspaceID:   workspaceID,
-			ThreadIds:     chunk,
-			IncludeHidden: boolToInt64(showsHidden(f.folderRole)),
-		})
+	var (
+		heads     []conversationHead
+		threadIDs []string
+		byThread  = map[string][]sqlcgen.ListMailConversationStatsRow{}
+	)
+	err = s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		var err error
+		heads, err = s.listConversationHeadRows(ctx, q, workspaceID, f, int64(limit+1))
 		if err != nil {
-			return pagination.Page[MailConversationSummary]{}, err
+			return err
 		}
-		for _, r := range rows {
-			byThread[r.ThreadID] = append(byThread[r.ThreadID], r)
+		threadIDs = make([]string, 0, len(heads))
+		for _, h := range heads {
+			if h.row.ThreadID != "" {
+				threadIDs = append(threadIDs, h.row.ThreadID)
+			}
 		}
+		for _, chunk := range chunks(threadIDs) {
+			rows, err := q.ListMailConversationStats(ctx, sqlcgen.ListMailConversationStatsParams{
+				WorkspaceID:   workspaceID,
+				ThreadIds:     chunk,
+				IncludeHidden: boolToInt64(showsHidden(f.folderRole)),
+			})
+			if err != nil {
+				return err
+			}
+			for _, r := range rows {
+				byThread[r.ThreadID] = append(byThread[r.ThreadID], r)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return pagination.Page[MailConversationSummary]{}, err
 	}
 	items := make([]MailConversationSummary, 0, len(heads))
 	for _, h := range heads {
-		items = append(items, conversationSummary(h, byThread[h.ThreadID]))
+		items = append(items, conversationSummary(h.row, byThread[h.row.ThreadID]))
 	}
 	if f.listsSnoozed() {
 		until, err := s.snoozedUntil(ctx, workspaceID, threadIDs)
@@ -119,7 +131,7 @@ func (s *Service) ListConversations(ctx context.Context, workspaceID string, par
 		}
 	}
 	return pagination.BuildPage(items, limit, func(c MailConversationSummary) pagination.Cursor {
-		return pagination.Cursor{Timestamp: c.SortAt, ID: c.LatestID}
+		return encodeMailCursor(f.pinnedFirst(), c.PinnedAt, c.SortAt, c.LatestID)
 	})
 }
 
@@ -171,6 +183,7 @@ func (s *Service) GetConversation(ctx context.Context, workspaceID, threadID str
 		copies   []string
 		unread   bool
 		flagged  bool
+		pinnedAt string
 	}
 	var order []string
 	groups := map[string]*group{}
@@ -189,6 +202,9 @@ func (s *Service) GetConversation(ctx context.Context, workspaceID, threadID str
 		g.copies = append(g.copies, m.ID)
 		g.unread = g.unread || m.IsRead == 0
 		g.flagged = g.flagged || m.IsFlagged != 0
+		if m.PinnedAt > g.pinnedAt {
+			g.pinnedAt = m.PinnedAt
+		}
 	}
 	// Newest first by the copy each message shows, so the time on screen and
 	// the order agree even when a newer copy sits in another folder.
@@ -209,6 +225,8 @@ func (s *Service) GetConversation(ctx context.Context, workspaceID, threadID str
 		sum := messageSummaryFromRow(g.best)
 		sum.IsRead = !g.unread
 		sum.IsFlagged = g.flagged
+		sum.PinnedAt = g.pinnedAt
+		sum.IsPinned = g.pinnedAt != ""
 		conv.Messages = append(conv.Messages, MailConversationMessage{MailMessageSummary: sum, CopyIDs: g.copies})
 	}
 	conv.Subject = conv.Messages[len(conv.Messages)-1].Subject
@@ -225,6 +243,8 @@ func conversationSummary(head sqlcgen.MailMessage, stats []sqlcgen.ListMailConve
 		From:           headSum.From,
 		Participants:   []MailAddress{},
 		IsFlagged:      head.IsFlagged != 0,
+		IsPinned:       head.PinnedAt != "",
+		PinnedAt:       head.PinnedAt,
 		HasAttachments: head.HasAttachments != 0,
 		LatestAt:       head.ReceivedAt,
 		LatestID:       head.ID,
@@ -257,6 +277,9 @@ func conversationSummary(head sqlcgen.MailMessage, stats []sqlcgen.ListMailConve
 			unread[key] = true
 		}
 		c.IsFlagged = c.IsFlagged || r.IsFlagged != 0
+		if r.PinnedAt > c.PinnedAt {
+			c.PinnedAt = r.PinnedAt
+		}
 		c.HasAttachments = c.HasAttachments || r.HasAttachments != 0
 		sender := strings.ToLower(r.FromAddress)
 		if sender == "" {
@@ -267,6 +290,7 @@ func conversationSummary(head sqlcgen.MailMessage, stats []sqlcgen.ListMailConve
 			c.Participants = append(c.Participants, MailAddress{Name: r.FromName, Address: r.FromAddress})
 		}
 	}
+	c.IsPinned = c.PinnedAt != ""
 	c.MessageCount = int64(len(unread))
 	for _, u := range unread {
 		if u {

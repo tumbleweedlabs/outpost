@@ -89,6 +89,13 @@ export function ScheduleMenu({
   };
 
   const onMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+      triggerRef.current?.focus();
+      return;
+    }
     const list = items();
     if (list.length === 0) return;
     const at = list.indexOf(document.activeElement as HTMLButtonElement);
@@ -125,6 +132,12 @@ export function ScheduleMenu({
           if (disabled) event.preventDefault();
         }}
         onKeyDown={(event) => {
+          if (event.key === 'Escape' && menuRef.current?.matches(':popover-open')) {
+            event.preventDefault();
+            event.stopPropagation();
+            close();
+            return;
+          }
           if (event.key === 'ArrowDown') {
             event.preventDefault();
             openFromKeyboard();
@@ -194,6 +207,9 @@ export function ScheduleMenu({
         ref={dialogRef}
         className="mail-schedule-dialog"
         aria-labelledby={`${menuID}-custom`}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') event.stopPropagation();
+        }}
         onClose={() => triggerRef.current?.focus()}
       >
         <form

@@ -309,6 +309,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/jobs/clear-failed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Clear all failed background jobs
+         * @description Clears (acknowledges) every uncleared failed background job across all queues so they leave the Failed view and count and can no longer be retried, broadcasts the update on the Admin stream, and writes an audit entry.
+         */
+        post: operations["clearFailedAdminJobs"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/jobs/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export every uncleared failed background job as JSON or CSV
+         * @description Streams every uncleared failed background job across all queues (newest updated first) in the redacted AdminJob shape as a JSON array or CSV attachment.
+         */
+        get: operations["exportAdminFailedJobs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/jobs/queues": {
         parameters: {
             query?: never;
@@ -363,6 +403,26 @@ export interface paths {
          * @description Cancels a queued job immediately or marks a running job to stop at its next cooperative checkpoint, and writes an audit entry.
          */
         post: operations["cancelAdminJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/jobs/{id}/clear": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Clear a failed background job
+         * @description Clears (acknowledges) a failed background job so it leaves the Failed view and count and can no longer be retried, broadcasts the update on the Admin stream, and writes an audit entry.
+         */
+        post: operations["clearAdminJob"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1939,6 +1999,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mail/accounts/order": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set the display order of Mail Accounts in the authenticated Workspace */
+        put: operations["reorderMailAccounts"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mail/accounts/test": {
         parameters: {
             query?: never;
@@ -2294,6 +2371,26 @@ export interface paths {
         patch: operations["renameMailFolder"];
         trace?: never;
     };
+    "/api/v1/mail/folders/{id}/empty": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Permanently delete every message in a Trash or Spam folder
+         * @description Snapshots the messages currently in a Trash or Spam folder, removes them locally, and permanently deletes that snapshot on the mail server in the background so mail arriving later stays. Empty Spam deletes permanently and never moves mail to Trash. For POP3 accounts, follows delete_on_empty_trash for both Trash and Spam and keeps downloaded message IDs so deleted mail never downloads again. Folders without the trash or spam role answer 422 folder_cannot_empty; folders with messages still moving in answer 409 mail_message_moving.
+         */
+        post: operations["emptyMailFolder"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mail/identities": {
         parameters: {
             query?: never;
@@ -2416,6 +2513,26 @@ export interface paths {
          * @description The decoded bytes are copied from the mail cache into the Workspace's Drive, through the same staging, indexing and change feed as an upload. A name already in the folder is kept, and the saved file gets a numbered name such as "report (1).pdf". File names lose any folder and characters Drive refuses. When the message body is not stored on the Instance it is downloaded first, without marking the message read. Returns 404 when the folder is not a folder of this Workspace. With an Idempotency-Key, a retry within 24 hours answers with the files the first request saved instead of saving them again. Names that would collide within the message are numbered the same way as Download all. A retry after a failure part way through saves only the attachments the first request did not.
          */
         post: operations["saveMailMessageAttachmentsToDrive"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/messages/{id}/bimi-logo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a mail message's verified BIMI brand logo
+         * @description Serves the sender's VMC/CMC-verified BIMI SVG Tiny P/S brand logo from Outpost's own origin with a strict sandboxing Content-Security-Policy. Re-verifies Workspace ownership, the message's stored trusted DMARC pass, and the Workspace's remote-image allowlist on every request, even when the domain logo is cached. This route evaluates the message directly; list views call lookupMailSenderPhotos so Outpost Contact photos take precedence over BIMI. Returns 404 when the message does not exist, did not pass trusted DMARC, its sender is not allowed to load remote images, or no valid certificate-backed BIMI logo exists.
+         */
+        get: operations["getMailMessageBIMILogo"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2884,6 +3001,26 @@ export interface paths {
         put?: never;
         /** Search the mail servers and copy older matching mail into the authenticated Workspace */
         post: operations["searchMailRemote"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/sender-photos": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Look up avatar photos and verified BIMI logos for a batch of email senders in the authenticated Workspace
+         * @description Resolves Outpost Contact photos for addresses, and verified BIMI brand logos for message_ids whose sender has no Contact photo. A message qualifies for BIMI only when its stored trusted Authentication-Results passed DMARC, its sender is on the Workspace's remote-image allowlist, and the brand logo matches a valid VMC or CMC certificate.
+         */
+        post: operations["lookupMailSenderPhotos"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3805,6 +3942,78 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/push/notifications/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Fetch notification details for a zero-content push
+         * @description Called by the service worker with the browser's signed-in session after receiving a zero-content push ping. Returns sender/subject or event title for the authenticated Workspace, or 404 for unknown or cross-Workspace IDs.
+         */
+        get: operations["getPushNotificationDetail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/push/subscriptions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List browsers signed up for Web Push notifications */
+        get: operations["listPushSubscriptions"];
+        put?: never;
+        /** Register a browser for Web Push notifications */
+        post: operations["createPushSubscription"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/push/subscriptions/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove a browser's Web Push sign-up */
+        delete: operations["deletePushSubscription"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/push/vapid-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get the Instance VAPID public key for Web Push */
+        get: operations["getWebPushVAPIDKey"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/search": {
         parameters: {
             query?: never;
@@ -4663,6 +4872,20 @@ export interface components {
             /** @description Read-only infrastructure backup schedule, retention settings, and last scheduled run state. */
             schedule: components["schemas"]["AdminBackupSchedule"];
         };
+        AdminClearFailedJobsResponse: {
+            /**
+             * Format: date-time
+             * @description Timestamp when the failed jobs were cleared (UTC RFC 3339), omitted when cleared_count is 0.
+             */
+            cleared_at?: string;
+            /**
+             * Format: int64
+             * @description Number of failed jobs cleared by this request.
+             */
+            cleared_count: number;
+            /** @description Updated per-queue background job counts across the Instance. */
+            queues: components["schemas"]["AdminJobQueueCounts"][];
+        };
         /**
          * AdminEventEnvelope
          * @description Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, system.overview, system.reading, job.updated, backup.updated, auth.expired).
@@ -4681,6 +4904,11 @@ export interface components {
              * @description Timestamp when cancellation was requested for a running job (UTC RFC 3339).
              */
             cancel_requested_at?: string;
+            /**
+             * Format: date-time
+             * @description Timestamp when an Admin cleared (acknowledged) this failed job (UTC RFC 3339).
+             */
+            cleared_at?: string;
             /**
              * Format: date-time
              * @description Creation timestamp (UTC RFC 3339).
@@ -4749,7 +4977,19 @@ export interface components {
             queues: components["schemas"]["AdminJobQueueCounts"][];
         };
         AdminJobUpdatedEvent: {
-            /** @description Updated privacy-safe job summary. */
+            /** @description True when an Admin cleared all failed jobs in bulk. */
+            cleared_all_failed?: boolean;
+            /**
+             * Format: date-time
+             * @description Timestamp when all failed jobs were cleared (UTC RFC 3339), set when cleared_all_failed is true.
+             */
+            cleared_at?: string;
+            /**
+             * Format: int64
+             * @description Number of failed jobs cleared when cleared_all_failed is true.
+             */
+            cleared_count?: number;
+            /** @description Updated privacy-safe job summary (for bulk clear, one of the newly cleared failed jobs). */
             job: components["schemas"]["AdminJob"];
             /** @description Updated per-queue job counts across the Instance. */
             queues?: components["schemas"]["AdminJobQueueCounts"][] | null;
@@ -4947,6 +5187,8 @@ export interface components {
             /** @enum {string} */
             availability: "busy" | "free";
             calendar_id: string;
+            /** @description HTTP or HTTPS meeting URL from CONFERENCE or X-GOOGLE-CONFERENCE. */
+            conference_url?: string;
             description?: string;
             editable_start: boolean;
             /** @description Exclusive end as an all-day date, floating wall time, or RFC3339 UTC instant. For a timed event without a duration, equals start. */
@@ -5416,6 +5658,16 @@ export interface components {
             /** @description IANA time zone for template placeholders. Defaults to UTC. */
             time_zone?: string;
         };
+        CreatePushSubscriptionInputBody: {
+            /** @description Base64url-encoded 16-byte client authentication secret. */
+            auth: string;
+            /** @description Optional human-readable browser label shown in Settings. */
+            device_label?: string;
+            /** @description HTTPS push service endpoint URL from PushManager.subscribe(). */
+            endpoint: string;
+            /** @description Base64url-encoded 65-byte uncompressed P-256 client public key. */
+            p256dh: string;
+        };
         CreateResetLinkInputBody: {
             /** @enum {string} */
             kind: "password" | "totp";
@@ -5511,6 +5763,8 @@ export interface components {
             attendees: string[] | null;
             /** @enum {string} */
             availability: "busy" | "free";
+            /** @description HTTP or HTTPS meeting URL from CONFERENCE or X-GOOGLE-CONFERENCE. */
+            conference_url?: string;
             description?: string;
             end_timezone?: string;
             location?: string;
@@ -5636,6 +5890,8 @@ export interface components {
         };
         DriveUploadResult: {
             etag: string;
+            /** @description Whether a folder directly contains at least one subfolder, counted with the listing's hidden-file setting. Present on folders in Drive listings only. */
+            has_subfolders?: boolean;
             /** @description Item is shown only when hidden files are included. */
             hidden: boolean;
             /** @description Stable type-prefixed Drive item ID. */
@@ -5707,6 +5963,15 @@ export interface components {
             /** @description HTTP or HTTPS meeting URL. */
             url?: string;
         };
+        EmptyMailFolderResult: {
+            /**
+             * Format: int64
+             * @description How many messages were removed from the folder.
+             */
+            deleted_count: number;
+            /** @description The folder with its updated counts. */
+            folder: components["schemas"]["MailFolderResource"];
+        };
         ExportContactSelectionInputBody: {
             contact_ids: string[] | null;
         };
@@ -5724,6 +5989,8 @@ export interface components {
             share_links: boolean;
             soft_quota: boolean;
             uploads: boolean;
+            /** @description True when background desktop notifications (Web Push) are enabled on this Instance. */
+            web_push: boolean;
         };
         FeedTestOutputBody: {
             /**
@@ -5787,6 +6054,8 @@ export interface components {
              */
             shares_max_lifetime_hours?: number;
             storage_local_root?: string;
+            /** @description Send desktop notifications through browser push services when no Outpost tab is open. */
+            web_push_enabled?: boolean;
         };
         GoogleAccountInput: {
             /** @description Completed Google sign-in from the shared OAuth flow. */
@@ -5911,6 +6180,8 @@ export interface components {
             used_at: string | null;
         };
         Item: {
+            /** @description Whether a folder directly contains at least one subfolder, counted with the listing's hidden-file setting. Present on folders in Drive listings only. */
+            has_subfolders?: boolean;
             /** @description Item is shown only when hidden files are included. */
             hidden: boolean;
             /** @description Stable type-prefixed Drive item ID. */
@@ -6005,6 +6276,9 @@ export interface components {
         };
         ListMailFoldersOutputBody: {
             items: components["schemas"]["MailFolderResource"][] | null;
+        };
+        ListPushSubscriptionsOutputBody: {
+            items: components["schemas"]["Subscription"][] | null;
         };
         ListSyncOAuthApplicationsResponse: {
             items: components["schemas"]["SyncOAuthApplication"][] | null;
@@ -6119,8 +6393,22 @@ export interface components {
             session?: components["schemas"]["SessionResponse"];
             user?: components["schemas"]["UserProfileResponse"];
         };
+        LookupSenderPhotosBody: {
+            /** @description Resolved sender photos for the requested addresses and messages. Contact photos always take precedence over BIMI; unmatched entries are omitted. */
+            items: components["schemas"]["SenderPhoto"][];
+        };
+        LookupSenderPhotosInputBody: {
+            /** @description Sender email addresses to look up in the caller's Workspace Contacts. */
+            addresses?: string[] | null;
+            /** @description Optional Mail Message identifiers (msg_...) to evaluate for verified BIMI brand logos when no Outpost Contact photo matches. */
+            message_ids?: string[] | null;
+        };
+        MailAccountOrderResponse: {
+            /** @description Connected Mail Accounts in their saved display order. */
+            items: components["schemas"]["MailAccountResource"][];
+        };
         MailAccountPOP3: {
-            /** @description True when deleting a message for good in Outpost (emptying Trash) also deletes it from the server. Off by default. */
+            /** @description True when deleting a message for good in Outpost (emptying Trash or Spam) also deletes it from the server. Off by default. */
             delete_on_empty_trash: boolean;
             /**
              * @description keep leaves mail on the server (the default); days deletes it retention_days after Outpost downloads it; immediate deletes it once it is saved in Outpost.
@@ -6238,7 +6526,10 @@ export interface components {
             is_answered: boolean;
             is_draft: boolean;
             is_flagged: boolean;
+            is_pinned: boolean;
             is_read: boolean;
+            /** @description When the message was pinned inside Outpost (empty when not pinned). */
+            pinned_at?: string;
             received_at: string;
             /** @description When the message last came back from Snooze. */
             resurfaced_at?: string;
@@ -6264,6 +6555,7 @@ export interface components {
             /** @description Conversation identifier (thr_...). */
             id: string;
             is_flagged: boolean;
+            is_pinned: boolean;
             /** @description True when no message in the conversation is unread. */
             is_read: boolean;
             /** @description When the newest message in the folder or view arrived. */
@@ -6277,6 +6569,8 @@ export interface components {
             message_count: number;
             /** @description Distinct senders, oldest first, at most four. */
             participants: components["schemas"]["MailAddress"][] | null;
+            /** @description When the conversation was last pinned inside Outpost (empty when not pinned). */
+            pinned_at?: string;
             /** @description When the conversation last came back from Snooze. */
             resurfaced_at?: string;
             /** @description Preview of the newest message in the folder or view. */
@@ -6486,6 +6780,9 @@ export interface components {
             /** @description For an update: what differs from the saved copy (remote is this message, local the saved copy). */
             changes: components["schemas"]["FieldChange"][] | null;
             clashes: components["schemas"]["MailInvitationClash"][] | null;
+            /** @description HTTP or HTTPS meeting URL from CONFERENCE or X-GOOGLE-CONFERENCE. */
+            conference_url?: string;
+            description?: string;
             end: string;
             location?: string;
             /** @enum {string} */
@@ -6514,6 +6811,7 @@ export interface components {
             /** @description The message comes from the organizer (or, for a reply, from the attendee who answered). */
             trusted: boolean;
             uid: string;
+            url?: string;
         };
         MailInvitationClash: {
             all_day: boolean;
@@ -6542,11 +6840,11 @@ export interface components {
         };
         MailMessageActionRequest: {
             /**
-             * @description What to do. delete removes the messages for good and is allowed only in Trash and Spam. move needs destination_folder_id.
+             * @description What to do. delete removes the messages for good and is allowed only in Trash and Spam. move needs destination_folder_id. pin and unpin are Workspace-local and never reach IMAP.
              * @enum {string}
              */
-            action: "archive" | "trash" | "delete" | "spam" | "not_spam" | "move" | "mark_read" | "mark_unread" | "flag" | "unflag";
-            /** @description Conversations to act on (thr_...). Moves and deletes take only the conversation's messages in folder_id or view; mark and flag take every copy. */
+            action: "archive" | "trash" | "delete" | "spam" | "not_spam" | "move" | "mark_read" | "mark_unread" | "flag" | "unflag" | "pin" | "unpin";
+            /** @description Conversations to act on (thr_...). Moves and deletes take only the conversation's messages in folder_id or view; mark and flag take every copy; pin pins the newest message in scope and unpin clears every message. */
             conversation_ids?: string[] | null;
             /** @description Target folder for move (mfl_...), in the same Mail Account as each message. */
             destination_folder_id?: string;
@@ -6584,8 +6882,11 @@ export interface components {
             is_answered: boolean;
             is_draft: boolean;
             is_flagged: boolean;
+            is_pinned: boolean;
             is_read: boolean;
             message_id?: string;
+            /** @description When the message was pinned inside Outpost (empty when not pinned). */
+            pinned_at?: string;
             received_at: string;
             references: string[] | null;
             reply_to: components["schemas"]["MailAddress"][] | null;
@@ -6654,7 +6955,10 @@ export interface components {
             is_answered: boolean;
             is_draft: boolean;
             is_flagged: boolean;
+            is_pinned: boolean;
             is_read: boolean;
+            /** @description When the message was pinned inside Outpost (empty when not pinned). */
+            pinned_at?: string;
             received_at: string;
             /** @description When the message last came back from Snooze. */
             resurfaced_at?: string;
@@ -6819,7 +7123,10 @@ export interface components {
             is_answered: boolean;
             is_draft: boolean;
             is_flagged: boolean;
+            is_pinned: boolean;
             is_read: boolean;
+            /** @description When the message was pinned inside Outpost (empty when not pinned). */
+            pinned_at?: string;
             received_at: string;
             /** @description When the message last came back from Snooze. */
             resurfaced_at?: string;
@@ -6988,6 +7295,8 @@ export interface components {
             username?: string;
         };
         NoteAttachment: {
+            /** @description Whether a folder directly contains at least one subfolder, counted with the listing's hidden-file setting. Present on folders in Drive listings only. */
+            has_subfolders?: boolean;
             /** @description Item is shown only when hidden files are included. */
             hidden: boolean;
             /** @description Stable type-prefixed Drive item ID. */
@@ -7417,6 +7726,8 @@ export interface components {
         };
         PreferencePatch: {
             calendar_birthdays_hidden?: boolean;
+            /** @description Default Calendar ID for new events and email invitations. An empty string restores automatic selection. */
+            calendar_default_id?: string;
             calendar_desktop_notifications?: boolean;
             /** @enum {string} */
             calendar_time_format?: "12h" | "24h";
@@ -7431,6 +7742,8 @@ export interface components {
             /** @enum {string} */
             mail_badge_mode?: "count" | "dot" | "off";
             mail_conversation_grouping?: boolean;
+            /** @enum {string} */
+            mail_density?: "compact" | "comfortable";
             mail_desktop_notifications?: boolean;
             /** @description Calendar ID for email invitations. An empty string clears the saved choice. */
             mail_invite_calendar_id?: string;
@@ -7438,6 +7751,8 @@ export interface components {
             mail_layout?: "right_split" | "bottom_split" | "list";
             /** @enum {string} */
             mail_mark_read_delay?: "short_pause" | "immediate" | "manual";
+            /** @description Mail Account ID for startup inbox and default From address. An empty string restores All Inboxes. */
+            mail_startup_account_id?: string;
             mail_tab_title_count?: boolean;
             /**
              * Format: int64
@@ -7464,11 +7779,13 @@ export interface components {
             /** @enum {string} */
             surface?: "inset" | "hybrid" | "flat";
             /** @enum {string} */
-            theme?: "graphite" | "cobalt" | "crimson" | "stone" | "evergreen" | "tokyo-night" | "catppuccin" | "nordic";
+            theme?: "graphite" | "cobalt" | "crimson" | "stone" | "evergreen" | "tokyo-night" | "catppuccin" | "nordic" | "starship" | "retro-82" | "lumon" | "jade-horse" | "hackerman" | "ethereal";
         };
         Preferences: {
             /** @description Hide the local read-only Birthdays Calendar. */
             calendar_birthdays_hidden: boolean;
+            /** @description Default Calendar ID for new events and email invitations. Empty uses the first writable Calendar. */
+            calendar_default_id?: string;
             /** @description Allow desktop Calendar reminders while an Outpost tab is open and browser permission is granted. */
             calendar_desktop_notifications: boolean;
             /** @enum {string} */
@@ -7495,6 +7812,11 @@ export interface components {
             mail_badge_mode: "count" | "dot" | "off";
             /** @description Group replies into conversations in Email. */
             mail_conversation_grouping: boolean;
+            /**
+             * @description Email message list row density.
+             * @enum {string}
+             */
+            mail_density: "compact" | "comfortable";
             /** @description Allow desktop Email notifications while an Outpost tab is open and browser permission is granted. */
             mail_desktop_notifications: boolean;
             /** @description Last Calendar chosen when answering an email invitation. */
@@ -7509,6 +7831,8 @@ export interface components {
              * @enum {string}
              */
             mail_mark_read_delay: "short_pause" | "immediate" | "manual";
+            /** @description Mail Account ID whose Inbox opens on fresh arrival in Email, and whose default identity is used for new messages. Empty means All Inboxes. */
+            mail_startup_account_id?: string;
             /** @description Show the Unified Inbox unread count in the browser tab title. */
             mail_tab_title_count: boolean;
             /**
@@ -7765,6 +8089,19 @@ export interface components {
             /** @description Resolved file path relative to the shared folder. */
             path: string;
         };
+        PushNotificationDetail: {
+            body: string;
+            id: string;
+            /** @description Stable notification tag for deduplication. */
+            tag: string;
+            /** @description Conversation/message ID or event ID opened on click. */
+            target_id: string;
+            title: string;
+            /** @enum {string} */
+            type: "mail" | "calendar_reminder";
+            /** @description App-relative URL to open or focus when the notification is clicked. */
+            url: string;
+        };
         ReauthorizeSyncConnectionRequest: {
             password: string;
             username: string;
@@ -7873,6 +8210,8 @@ export interface components {
             name: string;
         };
         RenameResult: {
+            /** @description Whether a folder directly contains at least one subfolder, counted with the listing's hidden-file setting. Present on folders in Drive listings only. */
+            has_subfolders?: boolean;
             /** @description Item is shown only when hidden files are included. */
             hidden: boolean;
             /** @description Stable type-prefixed Drive item ID. */
@@ -7898,6 +8237,10 @@ export interface components {
             /** Format: int64 */
             size_bytes: number;
             starred: boolean;
+        };
+        ReorderMailAccountsInputBody: {
+            /** @description Complete ordered list of Mail Account IDs in the Workspace. */
+            account_ids: string[] | null;
         };
         ReplaceShortcutsInputBody: {
             shortcuts: {
@@ -8211,6 +8554,21 @@ export interface components {
              */
             deliver_at?: string;
         };
+        SenderPhoto: {
+            /** @description Matched Contact identifier when source is contact. */
+            contact_id?: string;
+            /** @description Normalized (trimmed, lowercased) sender email address. */
+            email: string;
+            /** @description Matched message identifier when the image is scoped to a specific message. */
+            message_id?: string;
+            /** @description Same-origin URL for the sender's image. */
+            photo_url: string;
+            /**
+             * @description Where the image came from: contact for a saved Outpost Contact photo, or bimi for a verified brand logo.
+             * @enum {string}
+             */
+            source: "contact" | "bimi";
+        };
         SessionResponse: {
             /**
              * Format: date-time
@@ -8502,6 +8860,18 @@ export interface components {
             threshold_bytes: number;
             /** Format: int64 */
             total_bytes: number;
+        };
+        Subscription: {
+            /** Format: date-time */
+            created_at: string;
+            current: boolean;
+            device_label: string;
+            /** @description SHA-256 hex digest of the push endpoint URL for matching this browser after session re-sign-in without exposing the endpoint token. */
+            endpoint_hash: string;
+            endpoint_host: string;
+            id: string;
+            /** Format: date-time */
+            last_used_at?: string;
         };
         SuggestMailRecipientsBody: {
             /** @description Saved Contacts first, then recent correspondents. Each address appears once. */
@@ -9394,6 +9764,12 @@ export interface components {
              * @description Use -1 to inherit the Instance default or zero for unlimited.
              */
             threshold_bytes: number;
+        };
+        VapidKeyOutputBody: {
+            /** @description True when Web Push notifications are enabled on this Instance. */
+            enabled: boolean;
+            /** @description Base64url-encoded P-256 VAPID application server public key, omitted when Web Push is off. */
+            public_key?: string;
         };
         VideoPreviewMetadata: {
             audio_codec?: string;
@@ -11258,6 +11634,133 @@ export interface operations {
             };
         };
     };
+    clearFailedAdminJobs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminClearFailedJobsResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    exportAdminFailedJobs: {
+        parameters: {
+            query?: {
+                /** @description Export file format (json or csv). Defaults to json. */
+                format?: "json" | "csv";
+                /** @description Validate authorization, availability, and format, returning 204 without streaming the export. */
+                check?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Streamed JSON or CSV export of all uncleared failed background jobs. */
+            200: {
+                headers: {
+                    /** @description Always no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Attachment filename for the requested format. */
+                    "Content-Disposition"?: string;
+                    /** @description Always nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminJob"][];
+                    "text/csv": string;
+                };
+            };
+            /** @description Export pre-flight check succeeded (when check=true). No export body was streamed. */
+            204: {
+                headers: {
+                    /** @description Always no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Always nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid export format (RFC 9457 Problem Details). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Authentication required (RFC 9457 Problem Details). */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Admin role required (RFC 9457 Problem Details). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Job runner unavailable (RFC 9457 Problem Details). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     getAdminJobQueues: {
         parameters: {
             query?: never;
@@ -11362,6 +11865,84 @@ export interface operations {
         };
     };
     cancelAdminJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Background job ID (job_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminJob"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    clearAdminJob: {
         parameters: {
             query?: never;
             header?: never;
@@ -20605,6 +21186,121 @@ export interface operations {
             };
         };
     };
+    reorderMailAccounts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReorderMailAccountsInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailAccountOrderResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     testMailAccountConnection: {
         parameters: {
             query?: never;
@@ -23778,6 +24474,120 @@ export interface operations {
             };
         };
     };
+    emptyMailFolder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Mail folder identifier (mfl_...). Must hold the trash or spam role. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmptyMailFolderResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     listMailIdentities: {
         parameters: {
             query?: never;
@@ -24260,6 +25070,8 @@ export interface operations {
                 folder_id?: string;
                 /** @description Unified view filter when folder_id is omitted (default all_inboxes). */
                 view?: "all_inboxes" | "flagged" | "drafts" | "sent" | "all_mail" | "snoozed";
+                /** @description Ordering for the list. default puts pinned mail first in Inbox and All Inboxes; newest sorts strictly by date, ignoring pins. */
+                sort?: "default" | "newest";
                 /** @description Opaque keyset pagination cursor from the previous page. */
                 cursor?: string;
                 /** @description Maximum messages per page (default 50, max 200). */
@@ -24905,6 +25717,82 @@ export interface operations {
             };
             /** @description Too Many Requests */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getMailMessageBIMILogo: {
+        parameters: {
+            query?: {
+                /** @description Optional cache-busting logo fingerprint. */
+                v?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Mail Message identifier (msg_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The verified BIMI SVG brand logo. */
+            200: {
+                headers: {
+                    /** @description private, no-store. */
+                    "Cache-Control"?: string;
+                    /** @description inline. */
+                    "Content-Disposition"?: string;
+                    /** @description Size of the SVG logo in bytes. */
+                    "Content-Length"?: number;
+                    /** @description default-src 'none'; sandbox. */
+                    "Content-Security-Policy"?: string;
+                    /** @description same-origin. */
+                    "Cross-Origin-Resource-Policy"?: string;
+                    /** @description no-referrer. */
+                    "Referrer-Policy"?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/svg+xml": string;
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -28083,6 +28971,121 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MailRemoteSearchResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    lookupMailSenderPhotos: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LookupSenderPhotosInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LookupSenderPhotosBody"];
                 };
             };
             /** @description Bad Request */
@@ -32547,6 +33550,222 @@ export interface operations {
             };
             /** @description Internal Server Error */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getPushNotificationDetail: {
+        parameters: {
+            query?: {
+                /** @description Optional event type hint from the push payload. */
+                type?: "mail" | "calendar_reminder";
+                /** @description Optional recurrence identifier for recurring Calendar reminders. */
+                occurrence?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Opaque Outpost resource ID from the push payload (msg_... or evt_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushNotificationDetail"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listPushSubscriptions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListPushSubscriptionsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createPushSubscription: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreatePushSubscriptionInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Subscription"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deletePushSubscription: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Type-prefixed push subscription identifier (psb_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getWebPushVAPIDKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VapidKeyOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -30,6 +30,90 @@ func (q *Queries) CountMailFolderPlaceholders(ctx context.Context, arg CountMail
 	return count, err
 }
 
+const listMailMessagesInFolderForEmpty = `-- name: ListMailMessagesInFolderForEmpty :many
+SELECT id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at, modseq, resurfaced_at, sort_at, pre_move_modseq, move_modseq_json, auth_dmarc_pass, auth_bimi_selector, pinned_at
+FROM mail_messages
+WHERE workspace_id = ?1
+  AND folder_id = ?2
+ORDER BY uidvalidity ASC, uid ASC, id ASC
+`
+
+type ListMailMessagesInFolderForEmptyParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	FolderID    string `json:"folder_id"`
+}
+
+// Every message currently in a folder, ordered by UID generation and UID,
+// so emptying Trash or Spam snapshots them deterministically.
+func (q *Queries) ListMailMessagesInFolderForEmpty(ctx context.Context, arg ListMailMessagesInFolderForEmptyParams) ([]MailMessage, error) {
+	rows, err := q.db.QueryContext(ctx, listMailMessagesInFolderForEmpty, arg.WorkspaceID, arg.FolderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MailMessage{}
+	for rows.Next() {
+		var i MailMessage
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.MailAccountID,
+			&i.FolderID,
+			&i.Uidvalidity,
+			&i.Uid,
+			&i.ThreadID,
+			&i.MessageIDHeader,
+			&i.InReplyTo,
+			&i.ReferencesJson,
+			&i.Subject,
+			&i.FromName,
+			&i.FromAddress,
+			&i.FromJson,
+			&i.ToJson,
+			&i.CcJson,
+			&i.BccJson,
+			&i.ReplyToJson,
+			&i.SentAt,
+			&i.ReceivedAt,
+			&i.SizeBytes,
+			&i.FlagsJson,
+			&i.IsRead,
+			&i.IsFlagged,
+			&i.IsAnswered,
+			&i.IsDraft,
+			&i.HasAttachments,
+			&i.BodyStructureJson,
+			&i.AttachmentsJson,
+			&i.Snippet,
+			&i.TextBody,
+			&i.HasHtml,
+			&i.RawBlobSha256,
+			&i.BodyFetched,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Modseq,
+			&i.ResurfacedAt,
+			&i.SortAt,
+			&i.PreMoveModseq,
+			&i.MoveModseqJson,
+			&i.AuthDmarcPass,
+			&i.AuthBimiSelector,
+			&i.PinnedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const renameMailFolder = `-- name: RenameMailFolder :exec
 
 UPDATE mail_folders

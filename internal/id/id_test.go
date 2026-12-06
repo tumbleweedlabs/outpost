@@ -14,8 +14,8 @@ func TestAllCanonicalPrefixesGenerateAndParse(t *testing.T) {
 	t.Parallel()
 
 	prefixes := id.KnownPrefixes()
-	if len(prefixes) != 31 {
-		t.Fatalf("expected 31 canonical prefixes, got %d", len(prefixes))
+	if len(prefixes) != 32 {
+		t.Fatalf("expected 32 canonical prefixes, got %d", len(prefixes))
 	}
 
 	mailPrefixes := []id.Prefix{

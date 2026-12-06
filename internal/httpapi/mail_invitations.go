@@ -48,6 +48,9 @@ type MailInvitation struct {
 	End               string                 `json:"end"`
 	AllDay            bool                   `json:"all_day"`
 	Location          string                 `json:"location,omitempty"`
+	Description       string                 `json:"description,omitempty"`
+	URL               string                 `json:"url,omitempty"`
+	ConferenceURL     string                 `json:"conference_url,omitempty" doc:"HTTP or HTTPS meeting URL from CONFERENCE or X-GOOGLE-CONFERENCE."`
 	RecurrenceSummary string                 `json:"recurrence_summary,omitempty"`
 	Occurrence        bool                   `json:"occurrence" doc:"The message is about one occurrence of a recurring event."`
 	Organizer         MailInvitationParty    `json:"organizer"`
@@ -151,6 +154,9 @@ func mailInvitationFromView(v calendar.EmailInvitationView) MailInvitation {
 		End:               v.End,
 		AllDay:            v.AllDay,
 		Location:          v.Location,
+		Description:       v.Description,
+		URL:               v.URL,
+		ConferenceURL:     v.ConferenceURL,
 		RecurrenceSummary: v.RecurrenceSummary,
 		Occurrence:        v.Occurrence,
 		Organizer: MailInvitationParty{

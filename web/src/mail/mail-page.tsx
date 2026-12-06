@@ -5,17 +5,20 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  GripVertical,
   Mail,
   Paperclip,
+  Pin,
   RefreshCw,
   Star,
 } from 'lucide-react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent } from 'react';
 import { preferencesQuery } from '../api/queries';
+import { useSelectionController } from '../components/selection';
+import { ContextMenu, ContextMenuActionList } from '../components/ui/context-menu';
 import { useMailAccounts } from '../settings/mail';
 import { AccountReconnectHint } from './account-reconnect-hint';
-import { openDraft, setComposeAccount, useCompose } from './compose/store';
-import { cannotSendReason } from './identities';
+import { openDraft, useCompose, type ReplyKind } from './compose/store';
 import { PillarBar, PillarBarLead, PillarLayout } from '../shell/pillar-frame';
 import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
 import { pillars } from '../shell/pillars';
@@ -24,17 +27,33 @@ import {
   useMailFolders,
   useMailMessage,
   useMailMessages,
+  useReorderMailAccounts,
   useSyncMailAccount,
   useUpdateMailMessageRead,
   type MailAccount,
+  type MailAddress,
   type MailConversationSummary,
   type MailFolder,
   type MailMessageSummary,
 } from './api';
+import {
+  MAIL_ACCOUNT_DRAG_TYPE,
+  computeAccountReorder,
+  isMailAccountDrag,
+  moveAccountByStep,
+  type AccountDropPlacement,
+} from './account-order';
 import { ConversationReader } from './conversation-reader';
 import { formatAddressDisplay, formatShortDate, senderInitial } from './format';
 import { MailFolderTree, folderLabel } from './folder-tree';
 import { FolderDialog, MAIL_ROWS_DRAG_TYPE, MoveFolderPicker, type FolderDialogState } from './folder-manage';
+import {
+  evaluateFolderDrop,
+  evaluateUnifiedDrop,
+  resolveDraggedMailRows,
+  type MailDragContext,
+  type MailDropVerdict,
+} from './mail-drag';
 import { MailAttachments } from './attachments';
 import { MailListEnd } from './list-end';
 import { MailHTMLBody } from './html-body';
@@ -50,11 +69,13 @@ import {
   type MailPhoneScreen,
   type MailSearchLink,
 } from './search';
-import { MailLayoutPicker, useMailLayout } from './reading-layout';
+import { MailDensityMenu, MailLayoutPicker, useMailDensity, useMailLayout } from './reading-layout';
+import { MailSenderAvatar, resolveSenderPhoto, useMailSenderPhotos } from './sender-avatar';
+import { useFixedKeys, type FixedKeyResult } from '../shortcuts/fixed-keys';
 import { configuredShortcuts, type ShortcutActionId } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { useShellState } from '../shell/state';
-import { availableActions, checkOnClick, keepTextOnShift, MailBulkBar, RowCheckbox, SelectAllCheckbox, useRowSelection } from './triage';
+import { availableActions, MailBulkBar, mailMessageContextActions, type MailContextMenuActions } from './triage';
 import { MailBackButton } from './back-button';
 import { MessageRecipients, MessageSender } from './message-header';
 import { MailThreadBar, printReader, type ShortcutBindings } from './thread-bar';
@@ -69,15 +90,19 @@ import { DraftsView } from './drafts/drafts-view';
 import { useDraftsView } from './drafts/drafts';
 import { isStackedViewport, MailReadingSplit, useStackedViewport } from './reading-split';
 import { useRowGestures } from './row-gestures';
-import { InlineReply, MessageReplyButtons, ReplyShortcuts, type ReplySource } from './compose/reply';
+import { InlineReply, MessageReplyButtons, openReply, ReplyShortcuts, type ReplySource } from './compose/reply';
 import {
   allInboxesUnread as countAllInboxesUnread,
   defaultMailSelection,
+  getSavedMailView,
+  getSessionMailSelection,
   MailUnifiedNav,
+  rememberMailView,
+  setSessionMailSelection,
   unifiedViewLabel,
   type MailSelection,
 } from './unified-nav';
-import { SnoozeMenu, type SnoozeMenuHandle } from './snooze/snooze-menu';
+import { SnoozeMenu, SnoozePickerDialog, type SnoozeMenuHandle } from './snooze/snooze-menu';
 import { snoozeAllowed, useMailSnooze, useMailUnsnooze, useSnoozedCount } from './snooze/snooze-api';
 import { SnoozedUntil } from './snooze/snoozed-until';
 import { ScheduledView } from './scheduled/scheduled-view';
@@ -99,11 +124,13 @@ interface ListRow {
   folderRole?: string;
   senders: string;
   senderAddresses: string;
+  primarySender: MailAddress | null;
   subject: string;
   snippet: string;
   receivedAt: string;
   isRead: boolean;
   isFlagged: boolean;
+  isPinned: boolean;
   hasAttachments: boolean;
   count: number;
   /** When a snoozed row comes back. */
@@ -124,23 +151,56 @@ function conversationRow(c: MailConversationSummary): ListRow {
     accountID: c.account_id,
     senders: people.length ? people.map((p) => formatAddressDisplay(p)).join(', ') : formatAddressDisplay(null),
     senderAddresses: people.map((p) => p.address ?? '').join(' '),
+    primarySender: c.from ?? people[0] ?? null,
     subject: c.subject,
     snippet: c.snippet,
     receivedAt: c.latest_at,
     isRead: c.is_read,
     isFlagged: c.is_flagged,
+    isPinned: c.is_pinned,
     hasAttachments: c.has_attachments,
     count: c.message_count,
     snoozedUntil: c.snoozed_until || undefined,
   };
 }
 
-/** What Undo puts back besides the mail: the open message and the checked rows. */
+/** What Undo puts back besides the mail: the open message and the selected rows. */
 interface UndoPoint {
   scopeKey: string;
   /** The open message, when the action took it away. */
   open: string | null;
-  checked: string[];
+  selected: string[];
+  touchMode: boolean;
+}
+
+const MAIL_KEY_BLOCK_SELECTOR = [
+  'input',
+  'textarea',
+  'select',
+  '[contenteditable]:not([contenteditable="false"])',
+  '[role="textbox"]',
+  '[role="combobox"]',
+  '[role="listbox"]',
+  '[role="menu"]',
+  '[role="dialog"]',
+  'dialog[open]',
+  '[popover]:popover-open',
+  '.compose-sheet',
+  '.mail-composer-mount',
+  '.mail-reading-pane',
+].join(', ');
+
+function isMailListKeyContext(target: EventTarget | null): boolean {
+  if (!target || !(target instanceof Element)) return true;
+  return !target.closest(MAIL_KEY_BLOCK_SELECTOR);
+}
+
+function hasOpenOverlay(): boolean {
+  if (document.querySelector('[popover]:popover-open, dialog[open]')) return true;
+  for (const el of document.querySelectorAll<HTMLElement>('[role="menu"], [role="listbox"]')) {
+    if (el.checkVisibility()) return true;
+  }
+  return false;
 }
 
 /** What the rows are called in a notice. */
@@ -157,34 +217,17 @@ function messageRow(m: MailMessageSummary): ListRow {
     accountID: m.account_id,
     senders: formatAddressDisplay(m.from),
     senderAddresses: m.from?.address ?? '',
+    primarySender: m.from ?? null,
     subject: m.subject,
     snippet: m.snippet,
     receivedAt: m.received_at,
     isRead: m.is_read,
     isFlagged: m.is_flagged,
+    isPinned: m.is_pinned,
     hasAttachments: m.has_attachments,
     count: 1,
     snoozedUntil: m.snoozed_until || undefined,
   };
-}
-
-interface SavedMailView {
-  selection: MailSelection | null;
-  selectedMessageID: string | null;
-  outboxOpen: boolean;
-}
-
-// Preserves the active folder/view and open message per browser history entry so
-// navigating to Mail settings and hitting Back returns to the exact same view.
-const savedMailViews = new Map<string, SavedMailView>();
-
-function rememberMailView(key: string, view: SavedMailView) {
-  savedMailViews.delete(key);
-  savedMailViews.set(key, view);
-  if (savedMailViews.size > 20) {
-    const oldest = savedMailViews.keys().next().value;
-    if (oldest !== undefined) savedMailViews.delete(oldest);
-  }
 }
 
 export function MailPage({
@@ -205,12 +248,16 @@ export function MailPage({
   const location = useLocation();
   const historyKey = location.state.__TSR_key ?? location.state.key ?? 'default';
   const viewCacheKey = `${userID}:${historyKey}`;
-  const restored = savedMailViews.get(viewCacheKey);
+  const restored = getSavedMailView(viewCacheKey);
 
   // Below 768px Mail shows one screen at a time: mailboxes, list, message.
   const phone = useStackedViewport();
-  // null until the User picks a view, so Mail opens on the default one.
-  const [pickedSelection, setSelection] = useState<MailSelection | null>(() => restored?.selection ?? null);
+  // null until the User picks a view in this session, so fresh arrivals open
+  // on the configured startup inbox while returning within the session keeps
+  // what the User picked.
+  const [pickedSelection, setSelection] = useState<MailSelection | null>(
+    () => (restored !== undefined ? restored.selection : getSessionMailSelection(userID)),
+  );
   const [selectedMessageID, setSelectedMessageID] = useState<string | null>(() => restored?.selectedMessageID ?? null);
   // A message opened from search or a link stays open when it leaves the
   // results, as when reading it takes it out of is:unread.
@@ -231,8 +278,11 @@ export function MailPage({
   const foldersQuery = useMailFolders(userID);
   const prefsQuery = useQuery(preferencesQuery(userID));
   const syncAccount = useSyncMailAccount(userID);
+  const reorderAccounts = useReorderMailAccounts(userID);
   const updateRead = useUpdateMailMessageRead(userID);
   const readingLayout = useMailLayout(userID);
+  const rowDensity = useMailDensity(userID);
+  const density = rowDensity.density;
 
   const accounts = accountsQuery.data ?? [];
   const folders = foldersQuery.data ?? [];
@@ -241,11 +291,19 @@ export function MailPage({
   // preference so the list doesn't load twice.
   const prefsSettled = prefsQuery.isSuccess || prefsQuery.isError;
   const foldersSettled = foldersQuery.isSuccess || foldersQuery.isError;
-  const selection = pickedSelection ?? defaultMailSelection(accounts, folders);
+  const startupAccountID = prefsQuery.data?.mail_startup_account_id ?? '';
+  const validPickedSelection =
+    pickedSelection &&
+    pickedSelection.kind === 'folder' &&
+    foldersSettled &&
+    !folders.some((f) => f.id === pickedSelection.id)
+      ? null
+      : pickedSelection;
+  const selection = validPickedSelection ?? defaultMailSelection(accounts, folders, startupAccountID);
   // The default view can change by itself, as when a single account's Inbox
   // appears after its first sync. Keep what the User is reading open across
   // that switch, so the reader and a reply being written there stay put.
-  const defaultViewKey = pickedSelection ? null : selection.kind === 'scheduled' ? 'scheduled' : `${selection.kind}:${selection.id}`;
+  const defaultViewKey = validPickedSelection ? null : selection.kind === 'scheduled' ? 'scheduled' : `${selection.kind}:${selection.id}`;
   const [shownDefaultView, setShownDefaultView] = useState(defaultViewKey);
   if (defaultViewKey !== shownDefaultView) {
     setShownDefaultView(defaultViewKey);
@@ -402,18 +460,34 @@ export function MailPage({
     : selection.kind === 'unified' && selection.id === 'all_inboxes' ? allInboxesUnread : 0;
 
   // Trash and Spam show the messages there; other places leave them out of conversations.
-  const selectedFolderRole =
-    selection.kind === 'folder' ? folders.find((f) => f.id === selection.id)?.role : undefined;
+  const selectedFolder =
+    selection.kind === 'folder' ? folders.find((f) => f.id === selection.id) : undefined;
+  const selectedFolderRole = selectedFolder?.role;
   const includeTrash = selectedFolderRole === 'trash' || selectedFolderRole === 'spam';
+  const canEmptySelectedFolder =
+    !search.active &&
+    !!selectedFolder &&
+    selectedFolder.selectable &&
+    (selectedFolder.role === 'trash' || selectedFolder.role === 'spam') &&
+    selectedFolder.total_count > 0;
   // Drafts, unified or one account's, list Outpost's drafts beside the
   // provider's and open in the composer.
   const draftsOpen = !search.active && (selectedFolderRole === 'drafts' || (selection.kind === 'unified' && selection.id === 'drafts'));
   const scheduledOpen = !search.active && selection.kind === 'scheduled';
+  const senderPhotoTargets = useMemo(
+    () => visibleRows.map((row) => ({ email: row.primarySender?.address, messageID: row.messageID })),
+    [visibleRows],
+  );
+  const senderPhotos = useMailSenderPhotos(
+    userID,
+    senderPhotoTargets,
+    density === 'comfortable' && !outboxOpen && !scheduledOpen && !draftsOpen,
+  );
   const draftsCount = useDraftsView(userID).data?.pages[0]?.total_count ?? 0;
   const snoozedCount = useSnoozedCount(userID, folders, grouping);
   const scheduledCount = useScheduledMessages(userID).data?.pages[0]?.total_count ?? 0;
 
-  // Triage: checked rows, the actions this folder or view offers, and the action runner.
+  // Triage: shared selection controller, the actions this folder or view offers, and the action runner.
   const actionScopeRole = search.active || selection.kind === 'scheduled'
     ? undefined
     : selection.kind === 'folder'
@@ -424,27 +498,83 @@ export function MailPage({
           ? selection.id
           : undefined;
   const actions = useMemo(() => availableActions(actionScopeRole), [actionScopeRole]);
-  const rowIDs = useMemo(() => visibleRows.map((row) => row.id), [visibleRows]);
-  const checked = useRowSelection(
-    rowIDs,
-    search.active
-      ? `search:${filter.trim()}`
-      : selection.kind === 'scheduled'
-        ? 'scheduled'
-        : `${selection.kind}:${selection.id}:${grouping}`,
+  const selectionViewKey = validPickedSelection === null
+    ? 'default'
+    : validPickedSelection.kind === 'scheduled'
+      ? 'scheduled'
+      : `${validPickedSelection.kind}:${validPickedSelection.id}`;
+  const selectionScopeKey = search.active
+    ? `search:${filtersOnList ? `${selectionViewKey}:` : ''}${filter.trim()}`
+    : selection.kind === 'scheduled'
+      ? 'scheduled'
+      : `${selectionViewKey}:${grouping}`;
+  const selectableRows = useMemo(
+    () => visibleRows.filter((row) => !row.id.startsWith('drf_')),
+    [visibleRows],
   );
+  const selectableRowsByID = useMemo(
+    () => new Map(selectableRows.map((row) => [row.id, row])),
+    [selectableRows],
+  );
+  const listPaneRef = useRef<HTMLElement>(null);
+  const selectedMessageIDRef = useRef(selectedMessageID);
+  selectedMessageIDRef.current = selectedMessageID;
+
+  function openRowFromList(row: ListRow) {
+    if (row.id.startsWith('drf_')) {
+      void openDraft(row.id).catch(() => undefined);
+      return;
+    }
+    handleSelectMessage(row.id);
+    if (search.active) setPinnedMessageID(row.id);
+  }
+
+  const rowSelection = useSelectionController<ListRow>({
+    items: selectableRows,
+    getKey: (row) => row.id,
+    resetKey: selectionScopeKey,
+    enabled: !outboxOpen && !scheduledOpen && !draftsOpen,
+    onPlainSelect: openRowFromList,
+    onOpen: openRowFromList,
+    focusSelector: '.mail-message-row',
+    // Touch long-press is coordinated by useRowGestures so swipes and scroll-cancel share one gesture tracker.
+    longPress: false,
+  });
+
+  // Sync restored or ?message=-opened single item into the shared selection highlight.
+  const syncedInitialRef = useRef(false);
+  useEffect(() => {
+    if (syncedInitialRef.current) return;
+    syncedInitialRef.current = true;
+    if (restored?.selectedMessageID) rowSelection.setSingle(restored.selectedMessageID);
+  }, [restored?.selectedMessageID, rowSelection]);
+  useEffect(() => {
+    if (openMessageID) rowSelection.setSingle(openMessageID);
+  }, [openMessageID, rowSelection]);
+
   const mailAction = useMailAction(userID);
   const queryClient = useQueryClient();
   const [confirmDelete, setConfirmDelete] = useState<{ rows: ListRow[]; allowed: ReadonlySet<MailMessageAction> } | null>(null);
-  // The list on screen now, so an Undo that comes later restores the checks
+  // The list on screen now, so an Undo that comes later restores the selection
   // and the open message only to the list they were in.
-  const scopeKeyRef = useRef(checked.scopeKey);
-  scopeKeyRef.current = checked.scopeKey;
+  const scopeKeyRef = useRef(selectionScopeKey);
+  scopeKeyRef.current = selectionScopeKey;
   const [folderDialog, setFolderDialog] = useState<FolderDialogState | null>(null);
   const [moveRows, setMoveRows] = useState<ListRow[] | null>(null);
+  const [snoozeRows, setSnoozeRows] = useState<ListRow[] | null>(null);
   const [dragRows, setDragRows] = useState<ListRow[] | null>(null);
-  const dragAccountIDs = useMemo(() => [...new Set((dragRows ?? []).map((row) => row.accountID))], [dragRows]);
+  const dragRowsRef = useRef<ListRow[] | null>(null);
+  const dragRowIDs = useMemo(() => new Set((dragRows ?? []).map((row) => row.id)), [dragRows]);
+  const [dragAccountID, setDragAccountID] = useState<string | null>(null);
+  const dragAccountIDRef = useRef<string | null>(null);
+  const [accountDropTarget, setAccountDropTarget] = useState<{ accountID: string; placement: AccountDropPlacement } | null>(null);
+  const accountDropTargetRef = useRef<{ accountID: string; placement: AccountDropPlacement } | null>(null);
+  const accountDropDepthRef = useRef({ accountID: '', depth: 0 });
+  const [accountOrderAnnouncement, setAccountOrderAnnouncement] = useState('');
+  const accountIDs = useMemo(() => accounts.map((account) => account.id), [accounts]);
+  const canReorderAccounts = !phone && accounts.length > 1;
   const conversationToggleReadRef = useRef<(() => void) | null>(null);
+  const skipContextFinalFocusRef = useRef(false);
 
   const selectedRow = useMemo(
     () => visibleRows.find((row) => row.id === selectedMessageID) ?? null,
@@ -465,31 +595,35 @@ export function MailPage({
     const role = activeMessageFolderRole ?? selectedRow?.folderRole ?? actionScopeRole;
     return availableActions(role);
   }, [readingConversation, actions, activeMessageFolderRole, selectedRow?.folderRole, actionScopeRole]);
-  const bulkActions = useMemo(() => {
-    if (!search.active) return actions;
-    const checkedRows = visibleRows.filter((row) => checked.has(row.id));
-    if (checkedRows.length === 0) return actions;
-    const roles = new Set(checkedRows.map((row) => row.folderRole ?? ''));
+
+  const selectedRows = rowSelection.selectedItems;
+  const selectedAccountIDs = useMemo(() => [...new Set(selectedRows.map((row) => row.accountID))], [selectedRows]);
+  const selecting = rowSelection.bulkActive;
+
+  function allowedActionsForRows(rows: ListRow[]): ReadonlySet<MailMessageAction> {
+    if (!search.active || rows.length === 0) return actions;
+    const roles = new Set(rows.map((row) => row.folderRole ?? ''));
     if (roles.size === 1) {
       const [onlyRole] = roles;
       if (onlyRole === 'trash' || onlyRole === 'spam' || onlyRole === 'archive' || onlyRole === 'sent' || onlyRole === 'drafts') {
         return availableActions(onlyRole);
       }
     }
-    if (checkedRows.every((row) => row.folderRole === 'trash' || row.folderRole === 'spam')) {
-      return new Set<MailMessageAction>(['mark_read', 'mark_unread', 'flag', 'unflag', 'trash', 'delete']);
+    if (rows.every((row) => row.folderRole === 'trash' || row.folderRole === 'spam')) {
+      return new Set<MailMessageAction>(['mark_read', 'mark_unread', 'flag', 'unflag', 'pin', 'unpin', 'trash', 'delete']);
     }
     return actions;
-  }, [search.active, actions, visibleRows, checked]);
+  }
 
-  // The checked rows, which a folder's menu can move into it when they share
-  // one account.
-  const checkedRows = useMemo(() => visibleRows.filter((row) => checked.has(row.id)), [visibleRows, checked]);
-  const checkedAccountIDs = useMemo(() => [...new Set(checkedRows.map((row) => row.accountID))], [checkedRows]);
+  const bulkActions = useMemo(
+    () => allowedActionsForRows(selectedRows),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [search.active, actions, selectedRows],
+  );
 
-  /** The checked rows, or the open row when nothing is checked. */
+  /** The selected rows, or the open row when nothing is selected. */
   function actionTargets(): ListRow[] {
-    if (checked.ids.size > 0) return visibleRows.filter((row) => checked.has(row.id));
+    if (selectedRows.length > 0) return selectedRows;
     if (selectedRow) return [selectedRow];
     if (selectedSummary && activeMessage && activeMessage.id === selectedSummary.id) {
       return [messageRow(activeMessage)];
@@ -500,7 +634,9 @@ export function MailPage({
   function runAction(
     action: MailMessageAction,
     rows: ListRow[] = actionTargets(),
-    allowed: ReadonlySet<MailMessageAction> = checked.ids.size > 0 ? bulkActions : readerActions,
+    allowed: ReadonlySet<MailMessageAction> = rows.length === 1 && rows[0]?.id === selectedSummary?.id && !selecting
+      ? readerActions
+      : allowedActionsForRows(rows),
     destinationFolderID?: string,
     confirmed = false,
   ) {
@@ -530,9 +666,10 @@ export function MailPage({
 
   function undoPoint(ids: string[]): UndoPoint {
     return {
-      scopeKey: checked.scopeKey,
+      scopeKey: selectionScopeKey,
       open: selectedMessageID && ids.includes(selectedMessageID) ? selectedMessageID : null,
-      checked: [...checked.ids],
+      selected: selectedRows.map((row) => row.id),
+      touchMode: rowSelection.touchMode,
     };
   }
 
@@ -578,7 +715,16 @@ export function MailPage({
     }
     closeToast(pending);
     if (before.scopeKey !== scopeKeyRef.current) return;
-    checked.restore(before.scopeKey, before.checked);
+    if (before.selected.length >= 2 || (before.touchMode && before.selected.length > 0)) {
+      rowSelection.clear();
+      if (before.touchMode) {
+        for (const id of before.selected) rowSelection.enterTouchMode(id);
+      } else {
+        for (const id of before.selected) rowSelection.select(id, 'toggle');
+      }
+    } else if (before.open && !isStackedViewport()) {
+      rowSelection.setSingle(before.open);
+    }
     // The message comes back open, but unread until the User reads it.
     if (before.open && !isStackedViewport()) {
       setSelectedMessageID(before.open);
@@ -594,18 +740,27 @@ export function MailPage({
    * list instead: nothing opens there by itself.
    */
   function leaveRows(ids: string[]) {
-    if (selectedMessageID && ids.includes(selectedMessageID)) {
-      const gone = new Set(ids);
+    const gone = new Set(ids);
+    let nextID: string | null = null;
+    if (selectedMessageID && gone.has(selectedMessageID)) {
       const index = visibleRows.findIndex((row) => row.id === selectedMessageID);
       const next = isStackedViewport()
         ? undefined
         : visibleRows.slice(index + 1).find((row) => !gone.has(row.id)) ??
           visibleRows.slice(0, Math.max(index, 0)).reverse().find((row) => !gone.has(row.id));
-      setSelectedMessageID(next?.id ?? null);
+      nextID = next?.id ?? null;
+      setSelectedMessageID(nextID);
       if (pinnedMessageID && gone.has(pinnedMessageID)) setPinnedMessageID(null);
       setSelectionSeq((n) => n + 1);
       setOpenedPassively(true);
       setSourceOpen(false);
+    }
+    const remainingSelected = selectedRows.filter((row) => !gone.has(row.id));
+    if (remainingSelected.length === 0) {
+      if (nextID) rowSelection.setSingle(nextID);
+      else rowSelection.clear();
+    } else {
+      for (const id of ids) rowSelection.deselect(id);
     }
   }
 
@@ -668,16 +823,230 @@ export function MailPage({
     if (rows.length > 0) setMoveRows(rows);
   }
 
+  function startMailDrag(e: DragEvent, row: ListRow) {
+    const rows = resolveDraggedMailRows(row, rowSelection.isSelected(row.id), selectedRows);
+    e.dataTransfer.effectAllowed = 'copyMove';
+    e.dataTransfer.setData(MAIL_ROWS_DRAG_TYPE, rows.map((r) => r.id).join(','));
+    e.dataTransfer.setData('text/plain', rows.length === 1 ? row.subject || '(No subject)' : `${rows.length} messages`);
+    dragRowsRef.current = rows;
+    setDragRows(rows);
+  }
+
+  function clearMailDrag() {
+    dragRowsRef.current = null;
+    setDragRows(null);
+  }
+
+  function updateAccountDropTarget(next: { accountID: string; placement: AccountDropPlacement } | null) {
+    accountDropTargetRef.current = next;
+    setAccountDropTarget((cur) => {
+      if (cur === null && next === null) return cur;
+      if (cur && next && cur.accountID === next.accountID && cur.placement === next.placement) return cur;
+      return next;
+    });
+  }
+
+  function startAccountDrag(e: DragEvent, account: MailAccount) {
+    if (!canReorderAccounts) return;
+    e.stopPropagation();
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData(MAIL_ACCOUNT_DRAG_TYPE, account.id);
+    e.dataTransfer.setData('text/plain', account.name);
+    dragAccountIDRef.current = account.id;
+    setDragAccountID(account.id);
+  }
+
+  function clearAccountDrag() {
+    dragAccountIDRef.current = null;
+    accountDropDepthRef.current = { accountID: '', depth: 0 };
+    setDragAccountID(null);
+    updateAccountDropTarget(null);
+  }
+
+  function commitAccountOrder(nextOrder: string[], movedAccountID: string) {
+    const movedAccount = accountsByID.get(movedAccountID);
+    if (movedAccount) {
+      const position = nextOrder.indexOf(movedAccountID) + 1;
+      setAccountOrderAnnouncement(`Moved ${movedAccount.name} to position ${position} of ${nextOrder.length}`);
+    }
+    reorderAccounts.mutate(nextOrder);
+  }
+
+  function allowedActionsForDrag(rows: ListRow[]): ReadonlySet<MailMessageAction> {
+    if (rows.length === 1 && rows[0]?.id === selectedSummary?.id && !selecting && !readingConversation) {
+      return readerActions;
+    }
+    return allowedActionsForRows(rows);
+  }
+
+  function currentDragContext(): MailDragContext {
+    const rows = dragRowsRef.current ?? dragRows ?? [];
+    return {
+      rows,
+      fromFolderID: !search.active && selection.kind === 'folder' ? selection.id : undefined,
+      fromUnifiedView: !search.active
+        ? selection.kind === 'scheduled'
+          ? 'scheduled'
+          : selection.kind === 'unified'
+            ? selection.id
+            : undefined
+        : undefined,
+      fromSearch: search.active,
+      allowedActions: allowedActionsForDrag(rows),
+    };
+  }
+
+  function applyDropVerdict(verdict: MailDropVerdict) {
+    const rows = dragRowsRef.current ?? dragRows;
+    clearMailDrag();
+    if (!rows || rows.length === 0 || verdict.status === 'noop') return;
+    if (verdict.status === 'invalid') {
+      showToast({ tone: 'error', message: verdict.message, detail: verdict.detail });
+      return;
+    }
+    if (verdict.action === 'move') {
+      runAction('move', rows, undefined, verdict.folder.id);
+    } else {
+      runAction(verdict.action, rows, allowedActionsForDrag(rows));
+    }
+  }
+
+  function focusListRow(id: string) {
+    const rowEl = listPaneRef.current?.querySelector<HTMLElement>(`[data-row-id="${CSS.escape(id)}"]`);
+    if (!rowEl) return;
+    rowEl.querySelector<HTMLElement>('.mail-message-row')?.focus({ preventScroll: true });
+    rowEl.scrollIntoView({ block: 'nearest' });
+  }
+
   function moveOpenRow(step: 1 | -1) {
     if (visibleRows.length === 0) return;
     const index = visibleRows.findIndex((row) => row.id === selectedMessageID);
     const target = index < 0 ? visibleRows[0] : visibleRows[index + step];
     if (!target) return;
     handleSelectMessage(target.id, true);
-    requestAnimationFrame(() =>
-      document.querySelector(`[data-row-id="${CSS.escape(target.id)}"]`)?.scrollIntoView({ block: 'nearest' }),
-    );
+    if (!selecting && !target.id.startsWith('drf_')) rowSelection.setSingle(target.id);
+    requestAnimationFrame(() => focusListRow(target.id));
   }
+
+  const listKeyActive =
+    accounts.length > 0 &&
+    !outboxOpen &&
+    !scheduledOpen &&
+    !draftsOpen &&
+    folderDialog === null &&
+    moveRows === null &&
+    snoozeRows === null &&
+    confirmDelete === null &&
+    !sourceOpen;
+
+  function handleMailListKey(
+    event: KeyboardEvent,
+    targetEl: HTMLElement | null,
+    fromShortcutCard = false,
+  ): FixedKeyResult {
+    if (!listKeyActive || visibleRows.length === 0) return false;
+    if (!isMailListKeyContext(targetEl)) return false;
+
+    if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault();
+      const focusedID = targetEl?.closest<HTMLElement>('[data-row-id]')?.dataset.rowId;
+      const currentID = focusedID ?? selectedMessageID ?? rowSelection.anchor;
+      const currentIndex = currentID ? visibleRows.findIndex((row) => row.id === currentID) : -1;
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      const nextIndex =
+        currentIndex < 0 ? 0 : Math.max(0, Math.min(visibleRows.length - 1, currentIndex + step));
+      const targetRow = visibleRows[nextIndex];
+      if (!targetRow) return 'keep-focus';
+
+      if (event.shiftKey) {
+        if (!targetRow.id.startsWith('drf_')) rowSelection.select(targetRow.id, 'range');
+      } else if (targetRow.id.startsWith('drf_')) {
+        openRowFromList(targetRow);
+      } else if (
+        targetRow.id !== selectedMessageID ||
+        !rowSelection.isSelected(targetRow.id) ||
+        rowSelection.count !== 1
+      ) {
+        rowSelection.select(targetRow.id, 'replace');
+      }
+      focusListRow(targetRow.id);
+      return 'keep-focus';
+    }
+
+    if (
+      event.key.toLowerCase() === 'a' &&
+      (event.ctrlKey || event.metaKey) &&
+      !event.altKey &&
+      !event.shiftKey
+    ) {
+      if (selectableRows.length === 0) return false;
+      event.preventDefault();
+      rowSelection.selectAll(true);
+      return 'restore-focus';
+    }
+
+    if (
+      fromShortcutCard &&
+      event.key === 'Enter' &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey
+    ) {
+      const focusedID = targetEl?.closest<HTMLElement>('[data-row-id]')?.dataset.rowId;
+      const targetRow =
+        (focusedID ? visibleRows.find((row) => row.id === focusedID) : undefined) ??
+        selectedRows[0] ??
+        selectedRow ??
+        visibleRows[0];
+      if (!targetRow) return false;
+      event.preventDefault();
+      if (targetRow.id.startsWith('drf_')) openRowFromList(targetRow);
+      else rowSelection.select(targetRow.id, 'replace');
+      focusListRow(targetRow.id);
+      return 'keep-focus';
+    }
+
+    return false;
+  }
+
+  useFixedKeys('Email', (event, { opener }) => handleMailListKey(event, opener, true), listKeyActive);
+
+  const listKeyHandlerRef = useRef({
+    handleMailListKey,
+    clearSelection: rowSelection.clear,
+    canClearOnEscape: rowSelection.bulkActive || rowSelection.touchMode,
+  });
+  listKeyHandlerRef.current = {
+    handleMailListKey,
+    clearSelection: rowSelection.clear,
+    canClearOnEscape: rowSelection.bulkActive || rowSelection.touchMode,
+  };
+
+  useEffect(() => {
+    if (!listKeyActive) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing) return;
+      const targetEl = event.target instanceof HTMLElement ? event.target : null;
+      if (
+        event.key === 'Escape' &&
+        !event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.shiftKey &&
+        listKeyHandlerRef.current.canClearOnEscape &&
+        isMailListKeyContext(targetEl) &&
+        !hasOpenOverlay()
+      ) {
+        event.preventDefault();
+        listKeyHandlerRef.current.clearSelection();
+        return;
+      }
+      listKeyHandlerRef.current.handleMailListKey(event, targetEl, false);
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [listKeyActive]);
 
   const triageShortcutIDs = useMemo(
     () => new Set<ShortcutActionId>(['mail.next', 'mail.previous', 'mail.archive', 'mail.trash', 'mail.flag', 'mail.toggleRead', 'mail.select', 'mail.move', 'mail.snooze']),
@@ -699,20 +1068,39 @@ export function MailPage({
       case 'mail.archive': runAction('archive', rows); break;
       case 'mail.trash': runAction('trash', rows); break;
       case 'mail.flag': runAction(rows.every((row) => row.isFlagged) ? 'unflag' : 'flag', rows); break;
-      case 'mail.toggleRead':
-        if (checked.ids.size === 0 && readingConversation && conversationToggleReadRef.current) conversationToggleReadRef.current();
-        else if ((!grouping || search.active) && checked.ids.size === 0 && activeMessage) handleToggleRead();
+      case 'mail.toggleRead': {
+        const isOpenSingle =
+          !selecting &&
+          (selectedRows.length === 0 || (selectedRows.length === 1 && selectedRows[0]?.id === selectedSummary?.id));
+        if (isOpenSingle && readingConversation && conversationToggleReadRef.current) conversationToggleReadRef.current();
+        else if (isOpenSingle && (!grouping || search.active) && activeMessage) handleToggleRead();
         else runAction(rows.some((row) => !row.isRead) ? 'mark_read' : 'mark_unread', rows);
         break;
-      case 'mail.select': if (selectedRow) checked.toggle(selectedRow.id, false); break;
+      }
+      case 'mail.select': {
+        const focusedID = document.activeElement instanceof Element
+          ? document.activeElement.closest<HTMLElement>('[data-row-id]')?.dataset.rowId
+          : undefined;
+        const targetID = focusedID ?? selectedRow?.id ?? rowSelection.anchor;
+        if (targetID && selectableRowsByID.has(targetID)) rowSelection.select(targetID, 'toggle');
+        break;
+      }
       case 'mail.move': openMovePicker(); break;
-      case 'mail.snooze': (checked.ids.size > 0 ? bulkSnoozeRef : readerSnoozeRef).current?.open(); break;
+      case 'mail.snooze':
+        if (selecting) bulkSnoozeRef.current?.open();
+        else if (readerSnoozeRef.current && (selectedRows.length === 0 || selectedRows[0]?.id === selectedSummary?.id)) {
+          readerSnoozeRef.current.open();
+        } else if (canSnooze(rows)) {
+          setSnoozeRows(rows);
+        }
+        break;
     }
-  }, outboxOpen || scheduledOpen || folderDialog !== null || moveRows !== null, emailShortcuts);
+  }, outboxOpen || scheduledOpen || draftsOpen || folderDialog !== null || moveRows !== null || snoozeRows !== null, emailShortcuts);
 
   function selectView(next: MailSelection) {
     leavePhoneScreen('mailboxes');
     setOutboxOpen(false);
+    setSessionMailSelection(userID, next);
     setSelection(next);
     setSelectedMessageID(null);
     setSelectionSeq((n) => n + 1);
@@ -760,17 +1148,15 @@ export function MailPage({
     }
   }
 
-  // A new message starts from the account whose folder is open. A view across
-  // accounts (All Inboxes) starts from the primary account (ADR-0015).
-  const viewedAccount = accountsByID.get(
-    (selection.kind === 'folder' ? folders.find(({ id }) => id === selection.id)?.account_id : undefined) ?? '');
-  const composeAccountID = viewedAccount && cannotSendReason(viewedAccount) === '' ? viewedAccount.id : '';
-  useEffect(() => {
-    setComposeAccount(composeAccountID);
-    return () => setComposeAccount('');
-  }, [composeAccountID]);
-
   const showMultipleAccounts = accounts.length > 1;
+  const allInboxesAccountCount = useMemo(
+    () => accounts.filter((account) => account.include_in_all_inboxes).length,
+    [accounts],
+  );
+  const showAccountTag =
+    selection.kind === 'unified' &&
+    ((selection.id === 'all_inboxes' && allInboxesAccountCount > 1) ||
+      ((selection.id === 'flagged' || selection.id === 'all_mail') && showMultipleAccounts));
   const activeAccount = activeMessage ? accountsByID.get(activeMessage.account_id) : undefined;
   const isReading = selectedSummary !== null;
 
@@ -853,16 +1239,65 @@ export function MailPage({
     </button>
   );
 
-  // On a phone, a swipe archives a row and a long press starts selecting.
+  // Touch gestures on message rows: swipe left to archive on phones, long-press to enter touch multi-select mode.
   const rowGestures = useRowGestures({
-    enabled: phone,
+    enabled: !outboxOpen && !scheduledOpen && !draftsOpen,
     onSwipe: (id) => {
       const row = visibleRows.find((r) => r.id === id);
       if (row) runAction('archive', [row], availableActions(row.folderRole ?? actionScopeRole));
     },
-    onLongPress: (id) => checked.toggle(id, false),
+    onLongPress: (id) => rowSelection.enterTouchMode(id),
   });
-  const selecting = checked.ids.size > 0;
+  const canSend = accounts.some((account) => account.has_smtp);
+  function startContextReply(row: ListRow, kind: ReplyKind) {
+    skipContextFinalFocusRef.current = true;
+    void openReply({ id: row.messageID }, kind, row.id, () => selectedMessageIDRef.current === row.id)
+      .catch(() => showToast({ message: 'Could not start the reply. Try again.', tone: 'error' }));
+  }
+  function buildContextMenuTarget(row: ListRow, count: number): MailContextMenuActions {
+    const rows = count > 1 && selectedRows.length > 0 ? selectedRows : [row];
+    const allowed = allowedActionsForRows(rows);
+    const role = row.folderRole ?? actionScopeRole;
+    const isOpenSingle = rows.length === 1 && rows[0]?.id === selectedSummary?.id;
+    return {
+      canSend,
+      canReply: rows.length === 1 && !row.id.startsWith('drf_') && role !== 'drafts',
+      allPinned: rows.every((entry) => entry.isPinned),
+      allFlagged: rows.every((entry) => entry.isFlagged),
+      anyUnread: rows.some((entry) => !entry.isRead),
+      allowed,
+      canSnooze: canSnooze(rows),
+      pending: mailAction.isPending || mailSnooze.isPending || mailUnsnooze.isPending,
+      onReply: () => startContextReply(row, 'reply'),
+      onReplyAll: () => startContextReply(row, 'reply_all'),
+      onForward: () => startContextReply(row, 'forward'),
+      onPin: () => runAction(rows.every((entry) => entry.isPinned) ? 'unpin' : 'pin', rows, allowed),
+      onFlag: () => runAction(rows.every((entry) => entry.isFlagged) ? 'unflag' : 'flag', rows, allowed),
+      onToggleRead: () => {
+        if (isOpenSingle && readingConversation && conversationToggleReadRef.current) {
+          conversationToggleReadRef.current();
+        } else if (isOpenSingle && (!grouping || search.active) && activeMessage) {
+          handleToggleRead();
+        } else {
+          runAction(rows.some((entry) => !entry.isRead) ? 'mark_read' : 'mark_unread', rows, allowed);
+        }
+      },
+      onSnooze: () => {
+        skipContextFinalFocusRef.current = true;
+        setSnoozeRows(rows);
+      },
+      onMove: () => {
+        skipContextFinalFocusRef.current = true;
+        setMoveRows(rows);
+      },
+      onSpam: () => runAction(allowed.has('not_spam') ? 'not_spam' : 'spam', rows, allowed),
+      onTrash: () => runAction('trash', rows, allowed),
+      onDelete: () => {
+        skipContextFinalFocusRef.current = true;
+        runAction('delete', rows, allowed);
+      },
+    };
+  }
   const readerSolePane = readingLayout.layout === 'list' && isReading;
   const readerBarReplaced = selecting && readingLayout.layout === 'right_split' && !phone;
   const phoneBar = (messages: readonly ReplySource[]) =>
@@ -892,20 +1327,107 @@ export function MailPage({
             onSelect={(id) =>
               selectView(id === 'scheduled' ? { kind: 'scheduled' } : { kind: 'unified', id })
             }
+            drop={{
+              dragging: dragRows !== null,
+              evaluate: (view) => evaluateUnifiedDrop(currentDragContext(), view),
+              onDrop: (view) => applyDropVerdict(evaluateUnifiedDrop(currentDragContext(), view)),
+            }}
           />
 
           {accounts.length > 0 && (
             <nav className="mail-nav-section" aria-label="Mail Accounts">
               <h2 className="mail-nav-heading">Accounts</h2>
+              <span className="sr-only" role="status" aria-live="polite">
+                {accountOrderAnnouncement}
+              </span>
               {accounts.map((account) => {
                 const expanded = !collapsedAccounts[account.id];
                 const acctFolders = foldersByAccount.get(account.id) ?? [];
+                const isAccountDragging = dragAccountID === account.id;
+                const dropPlacement = accountDropTarget?.accountID === account.id ? accountDropTarget.placement : undefined;
                 return (
-                  <div key={account.id} className="mail-account-group">
+                  <div
+                    key={account.id}
+                    className="mail-account-group"
+                    data-account-id={account.id}
+                    data-account-dragging={isAccountDragging ? 'true' : undefined}
+                    data-account-drop={dropPlacement}
+                    onDragEnter={(e) => {
+                      if (!canReorderAccounts || !isMailAccountDrag(e)) return;
+                      const d = accountDropDepthRef.current;
+                      accountDropDepthRef.current = {
+                        accountID: account.id,
+                        depth: d.accountID === account.id ? d.depth + 1 : 1,
+                      };
+                    }}
+                    onDragOver={(e) => {
+                      if (!canReorderAccounts || !isMailAccountDrag(e)) return;
+                      const sourceID = dragAccountIDRef.current ?? dragAccountID ?? e.dataTransfer.getData(MAIL_ACCOUNT_DRAG_TYPE);
+                      if (!sourceID) return;
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const placement: AccountDropPlacement = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                      const next = computeAccountReorder(accountIDs, sourceID, account.id, placement);
+                      if (!next) {
+                        if (accountDropTargetRef.current?.accountID === account.id) updateAccountDropTarget(null);
+                        return;
+                      }
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      updateAccountDropTarget({ accountID: account.id, placement });
+                    }}
+                    onDragLeave={(e) => {
+                      if (!isMailAccountDrag(e)) return;
+                      if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+                      const d = accountDropDepthRef.current;
+                      if (d.accountID === account.id && d.depth > 1) {
+                        d.depth -= 1;
+                        return;
+                      }
+                      if (d.accountID === account.id) accountDropDepthRef.current = { accountID: '', depth: 0 };
+                      if (accountDropTargetRef.current?.accountID === account.id) updateAccountDropTarget(null);
+                    }}
+                    onDrop={(e) => {
+                      if (!canReorderAccounts || !isMailAccountDrag(e)) return;
+                      const sourceID = dragAccountIDRef.current ?? dragAccountID ?? e.dataTransfer.getData(MAIL_ACCOUNT_DRAG_TYPE);
+                      const remembered = accountDropTargetRef.current?.accountID === account.id ? accountDropTargetRef.current.placement : undefined;
+                      clearAccountDrag();
+                      if (!sourceID) return;
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const placement: AccountDropPlacement =
+                        e.clientY === 0 && remembered
+                          ? remembered
+                          : e.clientY < rect.top + rect.height / 2
+                            ? 'before'
+                            : 'after';
+                      const next = computeAccountReorder(accountIDs, sourceID, account.id, placement);
+                      if (!next) return;
+                      e.preventDefault();
+                      commitAccountOrder(next, sourceID);
+                    }}
+                  >
                     <button
                       type="button"
                       className="mail-account-toggle"
                       aria-expanded={expanded}
+                      draggable={canReorderAccounts}
+                      data-reorderable={canReorderAccounts ? 'true' : undefined}
+                      onDragStart={(e) => startAccountDrag(e, account)}
+                      onDragEnd={clearAccountDrag}
+                      onKeyDown={(e) => {
+                        if (accounts.length < 2 || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+                        if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+                        const next = moveAccountByStep(accountIDs, account.id, e.key === 'ArrowUp' ? -1 : 1);
+                        if (!next) return;
+                        e.preventDefault();
+                        commitAccountOrder(next, account.id);
+                        requestAnimationFrame(() => {
+                          const toggle = document.querySelector<HTMLElement>(
+                            `.mail-account-group[data-account-id="${CSS.escape(account.id)}"] > .mail-account-toggle`,
+                          );
+                          toggle?.closest('.mail-account-group')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                          toggle?.focus({ preventScroll: true });
+                        });
+                      }}
                       onClick={() =>
                         setCollapsedAccounts((prev) => ({
                           ...prev,
@@ -931,6 +1453,9 @@ export function MailPage({
                           aria-label={account.last_error || 'Sync error'}
                         />
                       )}
+                      {canReorderAccounts && (
+                        <GripVertical size={13} strokeWidth={1.75} className="mail-account-grip" aria-hidden="true" />
+                      )}
                     </button>
                     <AccountReconnectHint account={account} />
                     {expanded && (
@@ -948,15 +1473,21 @@ export function MailPage({
                               onNewFolder: (parent) => setFolderDialog({ kind: 'create', accountID: account.id, parent }),
                               onRename: (folder) => setFolderDialog({ kind: 'rename', folder }),
                               onDelete: (folder) => setFolderDialog({ kind: 'delete', folder }),
-                              dragAccountID: dragAccountIDs.length === 1 ? dragAccountIDs[0]! : null,
+                              onEmpty: (folder) => setFolderDialog({ kind: 'empty', folder }),
+                              dragging: dragRows !== null,
                               dragFromFolderID: !search.active && selection.kind === 'folder' ? selection.id : undefined,
-                              onDropRows: (folder) => {
-                                if (dragRows) runAction('move', dragRows, undefined, folder.id);
-                                setDragRows(null);
+                              evaluateDrop: (folder) => evaluateFolderDrop(currentDragContext(), folder, folders, accountsByID),
+                              onDropRows: (folder) => applyDropVerdict(evaluateFolderDrop(currentDragContext(), folder, folders, accountsByID)),
+                              checkedCount: selectedAccountIDs.length === 1 ? selectedRows.length : 0,
+                              checkedAccountID: selectedAccountIDs.length === 1 ? selectedAccountIDs[0]! : null,
+                              onMoveChecked: (folder) => {
+                                const allowed = allowedActionsForRows(selectedRows);
+                                if ((folder.role === 'spam' || folder.role === 'trash') && allowed.has(folder.role)) {
+                                  runAction(folder.role, selectedRows, allowed);
+                                } else {
+                                  runAction('move', selectedRows, undefined, folder.id);
+                                }
                               },
-                              checkedCount: checkedAccountIDs.length === 1 ? checkedRows.length : 0,
-                              checkedAccountID: checkedAccountIDs.length === 1 ? checkedAccountIDs[0]! : null,
-                              onMoveChecked: (folder) => runAction('move', checkedRows, undefined, folder.id),
                             }}
                           />
                         )}
@@ -1011,46 +1542,32 @@ export function MailPage({
           <>
             {selecting && (!phone || screen === 'list') && (
               <MailBulkBar
-                count={checked.ids.size}
-                leading={
-                  <>
-                    <PillarBarLead hideOnPhone />
-                    <SelectAllCheckbox
-                      selected={checked.ids.size}
-                      total={visibleRows.length}
-                      onSelectAll={checked.selectAll}
-                      onClear={checked.clear}
-                    />
-                  </>
-                }
+                count={selectedRows.length}
+                touchMode={rowSelection.touchMode}
+                leading={<PillarBarLead hideOnPhone />}
                 available={bulkActions}
-                flagged={checkedRows.every((row) => row.isFlagged)}
-                unread={checkedRows.some((row) => !row.isRead)}
+                pinned={selectedRows.every((row) => row.isPinned)}
+                flagged={selectedRows.every((row) => row.isFlagged)}
+                unread={selectedRows.some((row) => !row.isRead)}
                 pending={mailAction.isPending}
                 shortcuts={shortcutBindings}
-                onAction={(action) => runAction(action, actionTargets(), bulkActions)}
-                onClear={checked.clear}
+                onAction={(action) => runAction(action, selectedRows, bulkActions)}
+                onClear={rowSelection.clear}
                 onMove={openMovePicker}
-                snooze={snoozeMenu('icon', actionTargets())}
+                snooze={snoozeMenu('icon', selectedRows)}
               />
             )}
             <MailReadingSplit
               layout={readingLayout.layout}
               reading={isReading}
               list={
-                <section className="mail-list-pane" aria-label="Message list" data-testid="mail-list-pane">
+                <section ref={listPaneRef} tabIndex={-1} className="mail-list-pane" aria-label="Message list" data-testid="mail-list-pane">
                   <PillarBar
                     className="mail-list-header"
                     replaced={selecting}
                   >
                     {!readerSolePane && !selecting && <PillarBarLead hideOnPhone />}
                     {mailboxesButton}
-                    <SelectAllCheckbox
-                      selected={checked.ids.size}
-                      total={visibleRows.length}
-                      onSelectAll={checked.selectAll}
-                      onClear={checked.clear}
-                    />
                     <div className="mail-list-title">
                       <h2 className="mail-list-heading">{listTitle}</h2>
                       {(!search.active || filtersOnList) && headingUnread > 0 && (
@@ -1068,6 +1585,7 @@ export function MailPage({
                         }
                       }}
                     />
+                    <MailDensityMenu prefs={rowDensity} />
                     <IconButton
                       icon={RefreshCw}
                       label="Sync now"
@@ -1077,6 +1595,23 @@ export function MailPage({
                     />
                   </PillarBar>
                   <MailActiveFilters value={filter} onChange={setFilter} />
+
+                  {canEmptySelectedFolder && selectedFolder && (
+                    <div className="mail-empty-folder-bar" data-testid="mail-empty-folder-bar">
+                      <span className="mail-empty-folder-summary">
+                        {selectedFolder.total_count === 1
+                          ? `1 message in ${selectedFolder.role === 'spam' ? 'Spam' : 'Trash'}`
+                          : `${selectedFolder.total_count} messages in ${selectedFolder.role === 'spam' ? 'Spam' : 'Trash'}`}
+                      </span>
+                      <button
+                        type="button"
+                        className="secondary-button mail-empty-folder-button"
+                        onClick={() => setFolderDialog({ kind: 'empty', folder: selectedFolder })}
+                      >
+                        {selectedFolder.role === 'spam' ? 'Empty Spam' : 'Empty Trash'}
+                      </button>
+                    </div>
+                  )}
 
                   {(mailAction.error ?? mailSnooze.error ?? mailUnsnooze.error) && (
                     <div className="mail-sync-banner" role="alert" data-testid="mail-action-error">
@@ -1095,122 +1630,213 @@ export function MailPage({
                     </div>
                   )}
 
-                  {search.active ? (
-                    <MailSearchResults
-                      search={search}
-                      scope={filtersOnList ? 'list' : filterOnly ? 'all mail' : 'all'}
-                      selectedID={selectedSummary?.id ?? null}
-                      checked={checked}
-                      onSelect={(id) => {
-                        // A hit on an Outpost draft opens it in the composer:
-                        // the reader only shows synced messages.
-                        if (id.startsWith('drf_')) {
-                          void openDraft(id).catch(() => undefined);
-                          return;
-                        }
-                        handleSelectMessage(id);
-                        setPinnedMessageID(id);
-                      }}
-                    />
-                  ) : listQuery.isPending ? (
-                    <div className="mail-list-empty" role="status">
-                      <p>Loading messages…</p>
-                    </div>
-                  ) : listQuery.isError && !listQuery.data ? (
-                    // Only with nothing loaded: when a later page fails, the
-                    // rows stay and the end of the list offers Try again.
-                    <div className="mail-list-empty" role="alert">
-                      <p>Could not load messages.</p>
-                    </div>
-                  ) : visibleRows.length === 0 ? (
-                    <div className="mail-list-empty" role="status">
-                      <p>No messages in this folder yet.</p>
-                    </div>
-                  ) : (
-                    <div className="mail-message-list-scroll">
-                      <ul className="mail-message-list" role="list" data-selecting={selecting ? '' : undefined}>
-                        {visibleRows.map((row) => {
-                          const isSelected = selectedSummary?.id === row.id;
-                          const msgAccount = accountsByID.get(row.accountID);
-                          return (
-                            <li
-                              key={row.id}
-                              className="mail-row-item"
-                              data-row-id={row.id}
-                              data-selected={checked.has(row.id) ? 'true' : undefined}
-                              {...rowGestures(row.id, availableActions(row.folderRole ?? actionScopeRole).has('archive'))}
-                              draggable={!phone}
-                              onDragStart={(e) => {
-                                // The row item is what drags: Chromium starts no drag from a
-                                // button. Dragging a checked row moves every checked row.
-                                const rows = checked.has(row.id) ? visibleRows.filter((r) => checked.has(r.id)) : [row];
-                                e.dataTransfer.effectAllowed = 'move';
-                                e.dataTransfer.setData(MAIL_ROWS_DRAG_TYPE, rows.map((r) => r.id).join(','));
-                                e.dataTransfer.setData('text/plain', rows.length === 1 ? row.subject || '(No subject)' : `${rows.length} messages`);
-                                setDragRows(rows);
-                              }}
-                              onDragEnd={() => setDragRows(null)}
-                            >
-                              <RowCheckbox
-                                checked={checked.has(row.id)}
-                                label={`Select ${row.subject || '(No subject)'}`}
-                                unread={!row.isRead}
-                                onToggle={(range) => checked.toggle(row.id, range)}
-                              />
-                              <button
-                                type="button"
-                                className="mail-message-row"
-                                data-message-id={row.messageID}
-                                data-conversation-id={grouping ? row.id : undefined}
-                                data-unread={row.isRead ? 'false' : 'true'}
-                                aria-current={isSelected ? 'true' : undefined}
-                                onMouseDown={keepTextOnShift}
-                                onClick={(event) => {
-                                  if (checkOnClick(event, row.id, checked, selectedSummary?.id ?? null)) return;
-                                  // While selecting on a phone, a tap checks the row.
-                                  if (phone && selecting) checked.toggle(row.id, false);
-                                  else handleSelectMessage(row.id);
+                  <ContextMenu<ListRow>
+                    selection={{ selectedIds: rowSelection.selectedIds, setSingle: rowSelection.setSingle }}
+                    triggerClassName="mail-list-context"
+                    popupClassName="mail-context-menu"
+                    markTarget
+                    suppressTouch={phone}
+                    label={(state) => {
+                      if (!state) return 'Message actions';
+                      return state.count > 1
+                        ? `Actions for ${state.count} selected messages`
+                        : `Actions for ${state.target.subject || '(No subject)'}`;
+                    }}
+                    resolveTarget={(event) => {
+                      const target = event.target;
+                      const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+                      const rowEl = el?.closest<HTMLElement>('li.mail-row-item[data-row-id]') ?? null;
+                      const id = rowEl?.dataset.rowId;
+                      if (!rowEl || !id || id.startsWith('drf_')) return null;
+                      const row = selectableRowsByID.get(id);
+                      return row ? { id, element: rowEl, target: row } : null;
+                    }}
+                    finalFocus={(state) => {
+                      if (skipContextFinalFocusRef.current) {
+                        skipContextFinalFocusRef.current = false;
+                        return false;
+                      }
+                      const button = state?.element.querySelector<HTMLElement>('.mail-message-row');
+                      return button?.isConnected ? button : true;
+                    }}
+                    renderMenu={(state) => (
+                      <ContextMenuActionList
+                        entries={mailMessageContextActions}
+                        context={{ target: buildContextMenuTarget(state.target, state.count), count: state.count }}
+                      />
+                    )}
+                  >
+                    {search.active ? (
+                      <MailSearchResults
+                        search={search}
+                        scope={filtersOnList ? 'list' : filterOnly ? 'all mail' : 'all'}
+                        selectedID={selectedSummary?.id ?? null}
+                        selecting={selecting}
+                        density={density}
+                        showAccountTag={filtersOnList && showAccountTag}
+                        accountsByID={accountsByID}
+                        senderPhotos={senderPhotos}
+                        getRowProps={(hit) => {
+                          const row = selectableRowsByID.get(hit.id);
+                          if (!row) return {};
+                          const canSwipe =
+                            phone &&
+                            !rowSelection.touchMode &&
+                            availableActions(row.folderRole ?? actionScopeRole).has('archive');
+                          return {
+                            ...rowSelection.getItemProps(row),
+                            ...rowGestures(row.id, canSwipe),
+                            'data-dragging': dragRowIDs.has(row.id) ? 'true' : undefined,
+                            draggable: !phone,
+                            onDragStart: (e) => startMailDrag(e, row),
+                            onDragEnd: clearMailDrag,
+                          };
+                        }}
+                        onSelect={(id) => {
+                          // Keyboard Enter/Space (detail === 0) or Outpost drafts (drf_).
+                          if (id.startsWith('drf_')) {
+                            void openDraft(id).catch(() => undefined);
+                            return;
+                          }
+                          if (rowSelection.touchMode) rowSelection.select(id, 'toggle');
+                          else rowSelection.select(id, 'replace');
+                        }}
+                      />
+                    ) : listQuery.isPending ? (
+                      <div className="mail-list-empty" role="status">
+                        <p>Loading messages…</p>
+                      </div>
+                    ) : listQuery.isError && !listQuery.data ? (
+                      // Only with nothing loaded: when a later page fails, the
+                      // rows stay and the end of the list offers Try again.
+                      <div className="mail-list-empty" role="alert">
+                        <p>Could not load messages.</p>
+                      </div>
+                    ) : visibleRows.length === 0 ? (
+                      <div className="mail-list-empty" role="status">
+                        <p>No messages in this folder yet.</p>
+                      </div>
+                    ) : (
+                      <div className="mail-message-list-scroll">
+                        <ul
+                          className="mail-message-list"
+                          role="list"
+                          data-density={density}
+                          data-selecting={selecting ? '' : undefined}
+                        >
+                          {visibleRows.map((row) => {
+                            const isCurrent = selectedSummary?.id === row.id;
+                            const msgAccount = accountsByID.get(row.accountID);
+                            const senderPhoto =
+                              density === 'comfortable'
+                                ? resolveSenderPhoto(senderPhotos, row.primarySender?.address, row.messageID)
+                                : undefined;
+                            const canSwipe =
+                              phone &&
+                              !rowSelection.touchMode &&
+                              availableActions(row.folderRole ?? actionScopeRole).has('archive');
+                            const rowMeta = (
+                              <span className="mail-row-meta">
+                                {row.isPinned && <Pin size={13} strokeWidth={1.75} className="mail-pin-icon" aria-label="Pinned" />}
+                                {row.isFlagged && <Star size={13} strokeWidth={1.75} className="mail-flag-icon" aria-label="Flagged" />}
+                                {row.hasAttachments && <Paperclip size={13} strokeWidth={1.75} aria-label="Has attachment" />}
+                                {row.snoozedUntil && <SnoozedUntil at={row.snoozedUntil} zone={zone} />}
+                                <time dateTime={row.receivedAt}>{formatShortDate(row.receivedAt)}</time>
+                              </span>
+                            );
+                            const rowCount = row.count > 1 && (
+                              <span className="mail-row-count" title={`${row.count} messages`}>
+                                {row.count}
+                              </span>
+                            );
+                            return (
+                              <li
+                                key={row.id}
+                                className="mail-row-item"
+                                data-row-id={row.id}
+                                data-dragging={dragRowIDs.has(row.id) ? 'true' : undefined}
+                                {...rowSelection.getItemProps(row)}
+                                {...rowGestures(row.id, canSwipe)}
+                                draggable={!phone}
+                                onDragStart={(e) => {
+                                  // The row item is what drags: Chromium starts no drag from a
+                                  // button. Dragging a selected row moves every selected row.
+                                  startMailDrag(e, row);
                                 }}
+                                onDragEnd={clearMailDrag}
                               >
-                                <span className="mail-row-top">
-                                  <span className="mail-row-sender">
-                                    <span className="mail-unread-dot" aria-hidden="true" />
-                                    {showMultipleAccounts && msgAccount && (
+                                <button
+                                  type="button"
+                                  className="mail-message-row"
+                                  data-selection-row=""
+                                  data-message-id={row.messageID}
+                                  data-conversation-id={grouping ? row.id : undefined}
+                                  data-unread={row.isRead ? 'false' : 'true'}
+                                  data-pinned={row.isPinned ? 'true' : undefined}
+                                  aria-current={isCurrent ? 'true' : undefined}
+                                  onClick={() => {
+                                    // Mouse and touch clicks are handled in capture by rowSelection.getItemProps;
+                                    // keyboard Enter/Space arrives here with detail === 0.
+                                    if (rowSelection.touchMode) rowSelection.select(row.id, 'toggle');
+                                    else rowSelection.select(row.id, 'replace');
+                                  }}
+                                >
+                                  {showAccountTag && msgAccount && (
+                                    <>
                                       <span
-                                        className="mail-account-dot"
-                                        style={{ background: msgAccount.color }}
+                                        className="mail-account-tag"
+                                        style={{ '--mail-account-color': msgAccount.color } as CSSProperties}
                                         title={msgAccount.name}
                                         aria-hidden="true"
                                       />
-                                    )}
-                                    <span className="mail-row-senders">{row.senders}</span>
-                                    {row.count > 1 && (
-                                      <span className="mail-row-count" title={`${row.count} messages`}>
-                                        {row.count}
+                                      <span className="sr-only">{msgAccount.name}, </span>
+                                    </>
+                                  )}
+                                  {density === 'comfortable' ? (
+                                    <>
+                                      <span className="mail-row-lead">
+                                        <span className="mail-unread-dot" aria-hidden="true" />
+                                        <MailSenderAvatar sender={row.primarySender} photo={senderPhoto} />
                                       </span>
-                                    )}
-                                  </span>
-                                  <span className="mail-row-meta">
-                                    {row.isFlagged && <Star size={13} strokeWidth={1.75} className="mail-flag-icon" aria-label="Flagged" />}
-                                    {row.hasAttachments && <Paperclip size={13} strokeWidth={1.75} aria-label="Has attachment" />}
-                                    {row.snoozedUntil && <SnoozedUntil at={row.snoozedUntil} zone={zone} />}
-                                    <time dateTime={row.receivedAt}>{formatShortDate(row.receivedAt)}</time>
-                                  </span>
-                                </span>
-                                <span className="mail-row-subject">{row.subject || '(No subject)'}</span>
-                                {row.snippet && <span className="mail-row-snippet">{row.snippet}</span>}
-                              </button>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                      <MailListEnd
-                        list={listQuery}
-                        loading="Loading older mail…"
-                        end={(listQuery.data?.pages.length ?? 0) > 1 ? 'No more mail' : undefined}
-                      />
-                    </div>
-                  )}
+                                      <span className="mail-row-body">
+                                        <span className="mail-row-top">
+                                          <span className="mail-row-sender">
+                                            <span className="mail-row-senders">{row.senders}</span>
+                                            {rowCount}
+                                          </span>
+                                          {rowMeta}
+                                        </span>
+                                        <span className="mail-row-subject">{row.subject || '(No subject)'}</span>
+                                        {row.snippet && <span className="mail-row-snippet">{row.snippet}</span>}
+                                      </span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <span className="mail-row-top">
+                                        <span className="mail-row-sender">
+                                          <span className="mail-unread-dot" aria-hidden="true" />
+                                          <span className="mail-row-senders">{row.senders}</span>
+                                          {rowCount}
+                                        </span>
+                                        {rowMeta}
+                                      </span>
+                                      <span className="mail-row-subject">{row.subject || '(No subject)'}</span>
+                                      {row.snippet && <span className="mail-row-snippet">{row.snippet}</span>}
+                                    </>
+                                  )}
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                        <MailListEnd
+                          list={listQuery}
+                          loading="Loading older mail…"
+                          end={(listQuery.data?.pages.length ?? 0) > 1 ? 'No more mail' : undefined}
+                        />
+                      </div>
+                    )}
+                  </ContextMenu>
                 </section>
               }
               reader={
@@ -1241,6 +1867,7 @@ export function MailPage({
                           phone={phoneBar(reader.messages)}
                           label="Conversation actions"
                           available={selectedRow ? readerActions : new Set()}
+                          pinned={reader.pinned ?? selectedRow?.isPinned ?? false}
                           flagged={selectedRow?.isFlagged ?? false}
                           unread={reader.unread}
                           pending={mailAction.isPending}
@@ -1274,6 +1901,7 @@ export function MailPage({
                           phone={phoneBar(activeMessage ? [activeMessage] : [])}
                           label="Message actions"
                           available={selectedRow || activeMessage ? readerActions : new Set()}
+                          pinned={activeMessage?.is_pinned ?? selectedRow?.isPinned ?? false}
                           flagged={activeMessage?.is_flagged ?? selectedRow?.isFlagged ?? false}
                           unread={activeMessage ? !activeMessage.is_read : false}
                           pending={mailAction.isPending || updateRead.isPending}
@@ -1381,7 +2009,37 @@ export function MailPage({
           onClose={() => setSourceOpen(false)}
         />
       )}
-      {folderDialog && <FolderDialog userID={userID} state={folderDialog} onClose={() => setFolderDialog(null)} />}
+      {folderDialog && (
+        <FolderDialog
+          userID={userID}
+          state={folderDialog}
+          folders={folders}
+          onEmptied={(emptied) => {
+            if (selection.kind === 'folder' && selection.id === emptied.id) {
+              rowSelection.clear();
+              setSelectedMessageID(null);
+              setSourceOpen(false);
+              // When the in-view Empty button unmounts, return focus to the
+              // active folder item (or the list pane on compact screens) so
+              // focus does not drop to <body>.
+              requestAnimationFrame(() => {
+                const active = document.activeElement;
+                if (!active || active === document.body) {
+                  const folderBtn = document.querySelector<HTMLElement>(
+                    `.mail-folder-row[data-folder-id="${CSS.escape(emptied.id)}"] button.mail-nav-item`,
+                  );
+                  if (folderBtn && folderBtn.offsetParent !== null) {
+                    folderBtn.focus();
+                  } else {
+                    listPaneRef.current?.focus();
+                  }
+                }
+              });
+            }
+          }}
+          onClose={() => setFolderDialog(null)}
+        />
+      )}
       {moveRows && (
         <MoveFolderPicker
           userID={userID}
@@ -1392,6 +2050,22 @@ export function MailPage({
           excludeRole={sharedFolderRole(moveRows)}
           onMove={(folder) => runAction('move', moveRows, undefined, folder.id)}
           onClose={() => setMoveRows(null)}
+        />
+      )}
+      {snoozeRows && (
+        <SnoozePickerDialog
+          zone={zone}
+          snoozedUntil={snoozeRows.length === 1 ? snoozeRows[0]?.snoozedUntil : undefined}
+          canUnsnooze={inSnoozed}
+          onSnooze={(wakeAt) => {
+            runSnooze(snoozeRows, wakeAt);
+            setSnoozeRows(null);
+          }}
+          onUnsnooze={() => {
+            runUnsnooze(snoozeRows);
+            setSnoozeRows(null);
+          }}
+          onClose={() => setSnoozeRows(null)}
         />
       )}
       {confirmDelete && (

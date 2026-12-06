@@ -112,12 +112,6 @@
     color: var(--text-muted);
   }
 
-  @media (hover: hover) {
-    .mail-row-item .mail-search-folder {
-      padding-inline-start: 0;
-    }
-  }
-
   @media (forced-colors: active) {
     .mail-filter-trigger[data-active],
     .mail-filter-chip {

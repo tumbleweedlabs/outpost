@@ -10,6 +10,7 @@ import (
 	"fmt"
 	netmail "net/mail"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -464,7 +465,8 @@ func (s *Service) createAccountWithIdempotency(
 	return resource, nil
 }
 
-// ListAccounts returns a keyset-paginated list of Mail Accounts for workspaceID.
+// ListAccounts returns a keyset-paginated list of Mail Accounts for workspaceID
+// in their saved display order (sort_position ASC, id ASC).
 func (s *Service) ListAccounts(ctx context.Context, workspaceID, after string, limit int) (pagination.Page[MailAccountResource], error) {
 	if limit <= 0 {
 		limit = 50
@@ -472,31 +474,153 @@ func (s *Service) ListAccounts(ctx context.Context, workspaceID, after string, l
 	if limit > 200 {
 		limit = 200
 	}
-	var afterID string
+	var (
+		afterID           string
+		afterSortPosition int64
+	)
 	if after != "" {
-		cursor, err := pagination.DecodeCursor(after)
-		if err != nil || !id.IsValid(id.PrefixMailAccount, cursor.ID) {
-			return pagination.Page[MailAccountResource]{}, fmt.Errorf("%w: invalid pagination cursor", ErrInvalidAccount)
+		pos, idVal, err := decodeMailAccountCursor(after)
+		if err != nil {
+			return pagination.Page[MailAccountResource]{}, err
 		}
-		afterID = cursor.ID
+		afterSortPosition = pos
+		afterID = idVal
 	}
 
 	rows, err := s.store.Queries().ListMailAccounts(ctx, sqlcgen.ListMailAccountsParams{
-		WorkspaceID: workspaceID,
-		AfterID:     afterID,
-		PageSize:    int64(limit + 1),
+		WorkspaceID:       workspaceID,
+		AfterID:           afterID,
+		AfterSortPosition: afterSortPosition,
+		PageSize:          int64(limit + 1),
 	})
 	if err != nil {
 		return pagination.Page[MailAccountResource]{}, err
 	}
 
-	items := make([]MailAccountResource, 0, len(rows))
-	for _, r := range rows {
+	page, err := pagination.BuildPage(rows, limit, func(r sqlcgen.MailAccount) pagination.Cursor {
+		return encodeMailAccountCursor(r.SortPosition, r.ID)
+	})
+	if err != nil {
+		return pagination.Page[MailAccountResource]{}, err
+	}
+	items := make([]MailAccountResource, 0, len(page.Items))
+	for _, r := range page.Items {
 		items = append(items, accountFromRow(r))
 	}
-	return pagination.BuildPage(items, limit, func(a MailAccountResource) pagination.Cursor {
-		return pagination.Cursor{Timestamp: a.CreatedAt, ID: a.ID}
+	return pagination.Page[MailAccountResource]{
+		Items:      items,
+		NextCursor: page.NextCursor,
+		HasMore:    page.HasMore,
+	}, nil
+}
+
+func encodeMailAccountCursor(sortPosition int64, accountID string) pagination.Cursor {
+	return pagination.Cursor{
+		Timestamp: "pos:" + strconv.FormatInt(sortPosition, 10),
+		ID:        accountID,
+	}
+}
+
+func decodeMailAccountCursor(raw string) (int64, string, error) {
+	cursor, err := pagination.DecodeCursor(raw)
+	if err != nil || !id.IsValid(id.PrefixMailAccount, cursor.ID) {
+		return 0, "", fmt.Errorf("%w: invalid pagination cursor", ErrInvalidAccount)
+	}
+	posText, ok := strings.CutPrefix(cursor.Timestamp, "pos:")
+	if !ok {
+		return 0, "", fmt.Errorf("%w: invalid pagination cursor", ErrInvalidAccount)
+	}
+	pos, err := strconv.ParseInt(posText, 10, 64)
+	if err != nil || pos < 0 {
+		return 0, "", fmt.Errorf("%w: invalid pagination cursor", ErrInvalidAccount)
+	}
+	return pos, cursor.ID, nil
+}
+
+// ReorderAccounts persists a new display order for every Mail Account in
+// workspaceID in one atomic transaction. accountIDs must contain every Mail
+// Account belonging to workspaceID exactly once; unknown or cross-Workspace
+// IDs return ErrAccountNotFound without mutating any Workspace.
+func (s *Service) ReorderAccounts(ctx context.Context, workspaceID, userID string, accountIDs []string) ([]MailAccountResource, error) {
+	if len(accountIDs) == 0 {
+		return nil, fmt.Errorf("%w: provide at least one Mail Account ID", ErrInvalidAccount)
+	}
+	seen := make(map[string]struct{}, len(accountIDs))
+	for _, aid := range accountIDs {
+		if _, dup := seen[aid]; dup {
+			return nil, fmt.Errorf("%w: account_ids must not contain duplicates", ErrInvalidAccount)
+		}
+		seen[aid] = struct{}{}
+	}
+
+	var (
+		resources []MailAccountResource
+		changes   []wsync.Change
+	)
+	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := ensureActiveWorkspaceTx(ctx, q, userID, workspaceID); err != nil {
+			return err
+		}
+		existingRows, err := q.ListAllMailAccounts(ctx, workspaceID)
+		if err != nil {
+			return err
+		}
+		existingByID := make(map[string]sqlcgen.MailAccount, len(existingRows))
+		for _, row := range existingRows {
+			existingByID[row.ID] = row
+		}
+		for _, aid := range accountIDs {
+			if _, ok := existingByID[aid]; !ok {
+				return ErrAccountNotFound
+			}
+		}
+		if len(accountIDs) != len(existingRows) {
+			return fmt.Errorf("%w: account_ids must include every Mail Account in the Workspace", ErrInvalidAccount)
+		}
+
+		nowStr := db.FormatTime(s.clock.Now().UTC())
+		resources = make([]MailAccountResource, 0, len(accountIDs))
+		for pos, aid := range accountIDs {
+			cur := existingByID[aid]
+			if cur.SortPosition == int64(pos) {
+				resources = append(resources, accountFromRow(cur))
+				continue
+			}
+			updated, err := q.UpdateMailAccountSortPosition(ctx, sqlcgen.UpdateMailAccountSortPositionParams{
+				SortPosition: int64(pos),
+				UpdatedAt:    nowStr,
+				WorkspaceID:  workspaceID,
+				ID:           aid,
+			})
+			if err != nil {
+				return err
+			}
+			res := accountFromRow(updated)
+			resources = append(resources, res)
+			ch, err := wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
+				WorkspaceID:  workspaceID,
+				Pillar:       "mail",
+				ResourceType: "mail_account",
+				ResourceID:   updated.ID,
+				Op:           wsync.OpUpsert,
+				ETag:         res.ETag,
+			})
+			if err != nil {
+				return err
+			}
+			changes = append(changes, ch)
+		}
+		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	if s.syncSvc != nil {
+		for _, ch := range changes {
+			s.syncSvc.NotifyChange(ch)
+		}
+	}
+	return resources, nil
 }
 
 // GetAccount loads one Mail Account belonging to workspaceID.

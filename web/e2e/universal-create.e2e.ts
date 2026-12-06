@@ -203,9 +203,14 @@ test.describe('Universal Create (Split + New)', () => {
         });
         await expect(picker).toHaveCount(0);
         const tray = page.getByRole('complementary', { name: 'Activity and uploads' });
-        await expect(tray.getByRole('listitem').filter({ hasText: 'FromRecent.txt' }).getByText('Uploaded', { exact: true })).toBeVisible();
-        expect(await readFile(join(dataDir, 'storage', 'users', 'drive-smoke', 'Files', 'Reports', 'FromRecent.txt'), 'utf8'))
-          .toBe('uploaded from recent view');
+        await expect.poll(async () => {
+          try {
+            return await readFile(join(dataDir, 'storage', 'users', 'drive-smoke', 'Files', 'Reports', 'FromRecent.txt'), 'utf8');
+          } catch {
+            return '';
+          }
+        }).toBe('uploaded from recent view');
+        await expect(tray.getByRole('listitem')).toHaveCount(0);
       } else {
         await picker.getByRole('button', { name: 'Cancel', exact: true }).click();
         await expect(picker).toHaveCount(0);

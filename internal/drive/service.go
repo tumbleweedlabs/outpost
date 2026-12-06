@@ -71,6 +71,7 @@ type Service struct {
 	logger         *slog.Logger
 
 	noteMetadataEnabled   bool
+	notePreviewEnabled    bool
 	noteSearchEnabled     bool
 	notePropertiesEnabled bool
 	noteLinksEnabled      bool
@@ -206,6 +207,7 @@ func OpenWithOptions(ctx context.Context, opts Options) (*Service, error) {
 	s.SetNoteAutoUpdateLinks(opts.NoteAutoUpdateLinks)
 	s.searchEnabled = detectDriveSearchTables(ctx, opts.Store)
 	s.noteMetadataEnabled = detectNoteMetadata(ctx, opts.Store)
+	s.notePreviewEnabled = detectNotePreview(ctx, opts.Store)
 	s.noteSearchEnabled = detectNoteSearch(ctx, opts.Store)
 	s.notePropertiesEnabled = detectNoteProperties(ctx, opts.Store)
 	s.noteLinksEnabled = detectNoteLinks(ctx, opts.Store)
