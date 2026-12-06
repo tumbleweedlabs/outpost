@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { apiClient } from '../api/client';
 import { preferencesQuery } from '../api/queries';
 import { requireData } from '../api/result';
+import { useHasActiveWebPush } from '../notifications/web-push';
 import { useMailAccounts } from '../settings/mail';
 import { type MailMessageSummary, useMailFolders } from './api';
 import { useMailShellSlots } from './shell-slots';
@@ -47,12 +48,14 @@ export function MailLiveHost({ userID }: { userID: string }) {
     });
   }, [unread, badgeMode, hasAuthWarning, prefs?.mail_tab_title_count]);
 
+  const hasActiveWebPush = useHasActiveWebPush(userID, 'mail');
+
   useNewMailNotifications({
     userID,
     ready: unread !== undefined,
     revision: foldersQuery.dataUpdatedAt,
     scope: allInboxesAccounts,
-    enabled: prefs?.mail_desktop_notifications === true,
+    enabled: prefs?.mail_desktop_notifications === true && !hasActiveWebPush,
     grouping: prefs?.mail_conversation_grouping ?? true,
   });
   return null;

@@ -30,7 +30,7 @@ import {
 import type { NoteMenuActions } from './note-actions';
 import { NotesFolderPane } from './folder-pane';
 import { RecentlyDeletedList } from './recently-deleted';
-import { moveNotesWithUndo, moveNoteWithUndo, NoteMoveDialog, type MovableNote } from './move-dialog';
+import { moveFolderWithUndo, moveNotesWithUndo, NoteMoveDialog, type MovableFolder, type MovableNote } from './move-dialog';
 import { NoteRows, type FolderNavigation, type NotesView } from './navigation';
 import { NoteEditorPane, type NoteEditorHandle } from './note-editor-pane';
 import { NotesViewMenu, useNotesPreferences } from './preferences';
@@ -72,7 +72,12 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const [templateParent, setTemplateParent] = useState<string>();
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [newFolderSeed, setNewFolderSeed] = useState('');
-  const draggedNote = useRef<ListedNote>(null);
+  const dragged = useRef<
+    | { kind: 'notes'; items: readonly ListedNote[] }
+    | { kind: 'folder'; folder: MovableFolder }
+    | null
+  >(null);
+  const [dropTargetID, setDropTargetID] = useState<string>();
 
   const foldersQuery = useNoteFolderStatus(userID);
   const prefs = useNotesPreferences(userID);
@@ -447,8 +452,39 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   });
 
   const dropMove = useMutation({
-    mutationFn: ({ note, folder }: { note: ListedNote; folder: NoteFolder }) =>
-      moveNoteWithUndo({ note, destination: folder.id, destinationName: folder.name, after: refresh }),
+    mutationFn: async (
+      task:
+        | { kind: 'notes'; notes: readonly ListedNote[]; folder: NoteFolder }
+        | { kind: 'folder'; source: MovableFolder; folder: NoteFolder },
+    ) => {
+      if (task.kind === 'notes') {
+        const includesOpen = Boolean(noteID && task.notes.some((note) => note.id === noteID));
+        if (includesOpen && editor.current && !(await editor.current.flush())) {
+          throw new Error('Finish saving the note before moving it.');
+        }
+        await moveNotesWithUndo({
+          notes: task.notes,
+          destination: task.folder.id,
+          destinationName: task.folder.name,
+          after: refresh,
+        });
+        if (task.notes.length > 1 || task.notes.some((note) => selection.isSelected(note.id))) {
+          selection.clear();
+        }
+        return;
+      }
+      const holdsOpenNote = Boolean(noteID) && openedNote?.id === noteID && Boolean(openedNote?.path.startsWith(task.source.path + '/'));
+      if (holdsOpenNote && editor.current && !(await editor.current.flush())) {
+        throw new Error('Finish saving the note before moving its folder.');
+      }
+      await moveFolderWithUndo({
+        folder: task.source,
+        destination: task.folder.id,
+        destinationName: task.folder.name,
+        after: refresh,
+      });
+      setOpenFolders((previous) => ({ ...previous, [task.folder.id]: true }));
+    },
   });
 
   const dropBlank = useCallback((made: { id: string; name: string }) => {
@@ -758,30 +794,75 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     if (note.parent_id) setOpenedNote({ id: note.id, parent: note.parent_id, path: note.path });
   }, []);
 
+  function canDropDraggedOn(folder: NoteFolder, targetAncestors: readonly string[]): boolean {
+    const payload = dragged.current;
+    if (!payload || !canDelete || dropMove.isPending) return false;
+    if (payload.kind === 'notes') {
+      return canTransferTo(payload.items, folder.id, targetAncestors, 'move');
+    }
+    return canTransferTo(
+      [{ id: payload.folder.id, kind: 'folder', path: payload.folder.path, parent_id: payload.folder.parent_id }],
+      folder.id,
+      targetAncestors,
+      'move',
+    );
+  }
+
+  function clearDrag() {
+    dragged.current = null;
+    setDropTargetID(undefined);
+  }
+
   const folderNav: FolderNavigation = {
     userID, selectedID: selectedFolder?.id, ancestors, open: openFolders, counts,
+    canDrag: canDelete,
+    dropTargetID,
     select: (folder) => {
       setOpenFolders((previous) => ({ ...previous, [folder.id]: true }));
       showView(folder.id);
     },
     toggle: (folder, expanded) => setOpenFolders((previous) => ({ ...previous, [folder.id]: expanded })),
-    dragOver: (event, folder) => {
-      const note = draggedNote.current;
-      if (!note || !canTransferTo([note], folder.id, [])) return;
+    startFolderDrag: (event, folder, top) => {
+      if (!canDelete || dropMove.isPending || top || folder.path === 'Notes') {
+        event.preventDefault();
+        return;
+      }
+      dragged.current = { kind: 'folder', folder };
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', folder.name);
+    },
+    endDrag: clearDrag,
+    dragOver: (event, folder, targetAncestors) => {
+      if (!canDropDraggedOn(folder, targetAncestors)) {
+        if (dropTargetID === folder.id) setDropTargetID(undefined);
+        return;
+      }
       event.preventDefault();
       event.dataTransfer.dropEffect = 'move';
+      if (dropTargetID !== folder.id) setDropTargetID(folder.id);
+    },
+    dragLeave: (event, folder) => {
+      if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+      if (dropTargetID === folder.id) setDropTargetID(undefined);
     },
     rename: canDelete ? async (folder, name) => {
       requireData(await apiClient.PATCH('/api/v1/drive/items/{id}', { params: { path: { id: folder.id } }, body: { name } }));
       await refresh();
     } : undefined,
     remove: canDelete ? (folder) => void removeFolder(folder) : undefined,
-    drop: (event, folder) => {
-      const note = draggedNote.current;
-      if (!note || !canTransferTo([note], folder.id, [])) return;
+    drop: (event, folder, targetAncestors) => {
+      const payload = dragged.current;
+      if (!payload || !canDropDraggedOn(folder, targetAncestors)) {
+        clearDrag();
+        return;
+      }
       event.preventDefault();
-      draggedNote.current = null;
-      dropMove.mutate({ note, folder });
+      clearDrag();
+      if (payload.kind === 'notes') {
+        dropMove.mutate({ kind: 'notes', notes: payload.items, folder });
+      } else {
+        dropMove.mutate({ kind: 'folder', source: payload.folder, folder });
+      }
     },
   };
 
@@ -914,20 +995,23 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
             selection={selection}
             view={view}
             comfortable={prefs.layout === 'comfortable'}
-            noteID={noteID}
+            canDrag={canDelete}
             linkIn={linkIn}
             pin={(note) => pin.mutate(note)}
             pinPending={pin.isPending || batchPin.isPending}
             startDrag={(event, note) => {
-              if (!canDelete || dropMove.isPending || note.id === noteID) {
+              if (!canDelete || dropMove.isPending) {
                 event.preventDefault();
                 return;
               }
-              draggedNote.current = note;
+              const items = selection.isSelected(note.id) && selection.selectedItems.length > 1
+                ? [...selection.selectedItems]
+                : [note];
+              dragged.current = { kind: 'notes', items };
               event.dataTransfer.effectAllowed = 'move';
-              event.dataTransfer.setData('text/plain', note.title);
+              event.dataTransfer.setData('text/plain', items.length === 1 ? items[0]!.title : `${items.length} notes`);
             }}
-            endDrag={() => { draggedNote.current = null; }}
+            endDrag={clearDrag}
             actions={(note) => menuFor(note, note.pinned, true)}
             batchActions={batchMenuFor}
             batchRemove={canDelete ? (selected) => void removeNotes(selected, true) : undefined}
