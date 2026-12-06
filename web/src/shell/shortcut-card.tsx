@@ -18,7 +18,8 @@ import {
   type PillarShortcutScope,
   type ShortcutDefinition,
 } from '../shortcuts/registry';
-import { useShortcutCardGuard } from '../shortcuts/use-shortcuts';
+import { dispatchFixedKeys } from '../shortcuts/fixed-keys';
+import { isEditingTarget, useShortcutCardGuard } from '../shortcuts/use-shortcuts';
 import './shortcut-card.css';
 
 interface FixedShortcut {
@@ -122,6 +123,31 @@ export function ShortcutCard({
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [close]);
+
+  // Forward a Pillar list's own fixed keys (Ctrl/⌘+A, arrows, Space, Enter, F2, x)
+  // while the card holds focus, after Escape, destructive guards, and global shortcuts.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      if (['Control', 'Meta', 'Alt', 'Shift'].includes(event.key)) return;
+      if (isEditingTarget(event.composedPath()[0])) return;
+      if (document.querySelector('.dialog[data-open], dialog[open]:not([data-draft-editor]), [role="menu"]')) return;
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      const onCardControl = Boolean(
+        target && target !== cardRef.current && cardRef.current?.contains(target) && target.closest('a[href], button'),
+      );
+      if (onCardControl && (event.key === 'Enter' || event.key === ' ')) return;
+      const opener = openerRef.current && openerRef.current.isConnected ? openerRef.current : null;
+      const result = dispatchFixedKeys(activePillar, event, { opener });
+      if (result === 'restore-focus') {
+        close();
+      } else if (result === 'keep-focus') {
+        closeWithoutRestore();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activePillar, close, closeWithoutRestore]);
 
   // Light-dismiss on pointerdown outside the card while keeping the page interactive.
   useEffect(() => {
