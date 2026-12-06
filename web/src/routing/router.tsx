@@ -292,7 +292,7 @@ const drive = createRoute({
     if (!out.folder && (search.view === 'recent' || search.view === 'starred' || search.view === 'trash' || search.view === 'shared')) {
       out.view = search.view;
     }
-    // A search result's path opens its folder with that item selected.
+    // A search result's path or Notes' Show in Drive opens the folder with that item selected.
     if (typeof search.select === 'string' && search.select && !out.view) out.select = search.select;
     if (typeof search.q === 'string' && search.q.trim()) out.q = search.q;
     if (typeof search.type === 'string' && search.type.trim()) out.type = search.type.trim();
