@@ -1,4 +1,4 @@
-package app_test
+package calendar_test
 
 import (
 	"context"
@@ -15,9 +15,8 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
-
-const calendarSearchPath = "/api/v1/calendar/search"
 
 type calendarSearchHit struct {
 	ID, Calendar, Start string
@@ -32,17 +31,17 @@ type calendarSearchPage struct {
 	Incomplete bool
 }
 
-func searchCalendarHTTP(t *testing.T, f isolationFixture, query url.Values) calendarSearchPage {
+func searchCalendarHTTP(t *testing.T, f calendarFixture, query url.Values) calendarSearchPage {
 	t.Helper()
-	res, body := doJSONReq(t, f.ti, http.MethodGet, calendarSearchPath+"?"+query.Encode(), nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, body, 200, "")
+	res, body := apiclient.DoJSON(t, f.TI, http.MethodGet, calendarSearchPath+"?"+query.Encode(), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, body, 200, "")
 	if got := res.Header.Get("Cache-Control"); got != "private, no-store" {
 		t.Fatalf("search cache policy: %q", got)
 	}
-	return decodeIsolation[calendarSearchPage](t, body)
+	return apiclient.Decode[calendarSearchPage](t, body)
 }
 
-func calendarSearchHits(t *testing.T, f isolationFixture, query string, count int) []calendarSearchHit {
+func calendarSearchHits(t *testing.T, f calendarFixture, query string, count int) []calendarSearchHit {
 	t.Helper()
 	hits := searchCalendarHTTP(t, f, url.Values{"q": {query}}).Items
 	if len(hits) != count {
@@ -53,7 +52,7 @@ func calendarSearchHits(t *testing.T, f isolationFixture, query string, count in
 
 func TestCalendarSearchLiveFields(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	event := createCalendarEventHTTP(t, f, map[string]any{
 		"calendar_id": cal.ID, "start": "2027-03-14", "summary": "🌿 Café Check-in",
@@ -85,15 +84,15 @@ func TestCalendarSearchLiveFields(t *testing.T) {
 	}
 
 	path := calendarEventsPath + "/" + event.ID
-	headers := sameOriginHeaders(f.ti)
+	headers := apiclient.SameOriginHeaders(f.TI)
 	headers["If-Match"] = event.ETag
-	resp, body := doJSONReq(t, f.ti, http.MethodPatch, path, map[string]string{"location": "Basalt Hall"}, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, 200, "")
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodPatch, path, map[string]string{"location": "Basalt Hall"}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 200, "")
 	calendarSearchHits(t, f, "reunion", 0)
 	calendarSearchHits(t, f, "basalt", 1)
 	headers["If-Match"] = resp.Header.Get("ETag")
-	resp, body = doJSONReq(t, f.ti, http.MethodDelete, path, nil, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, 204, "")
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodDelete, path, nil, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 204, "")
 	calendarSearchHits(t, f, "basalt", 0)
 }
 
@@ -113,7 +112,7 @@ const searchSeries = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Outpost Test//
 
 func TestCalendarSearchOccurrencesAndCursor(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	event := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "icalendar": searchSeries}, "")
 	calendarSearchHits(t, f, "orchard", 3)
@@ -145,9 +144,9 @@ func TestCalendarSearchOccurrencesAndCursor(t *testing.T) {
 			}
 			hit := page.Items[0]
 			values := url.Values{"date": {hit.Start[:10]}, "recurrence_id": {hit.RecurrenceID}}
-			resp, body := doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath+"/"+hit.ID+"/occurrence?"+values.Encode(), nil, f.aliceCookie, nil)
-			assertAccountStatus(t, resp, body, 200, "")
-			got := decodeIsolation[httpapi.CalendarEventResource](t, body)
+			resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, calendarEventsPath+"/"+hit.ID+"/occurrence?"+values.Encode(), nil, f.AliceCookie, nil)
+			apiclient.AssertStatus(t, resp, body, 200, "")
+			got := apiclient.Decode[httpapi.CalendarEventResource](t, body)
 			if got.Start != tc.want || got.Summary != hit.SummaryHighlight.Text || got.OccurrenceDetails == nil {
 				t.Fatalf("deep link resolved to the wrong occurrence: %+v", got)
 			}
@@ -169,16 +168,16 @@ func TestCalendarSearchOccurrencesAndCursor(t *testing.T) {
 		}
 	}
 	query.Set("end", "2027-03-23")
-	resp, body := doJSONReq(t, f.ti, http.MethodGet, calendarSearchPath+"?"+query.Encode(), nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 422, "invalid_cursor")
-	resp, body = doJSONReq(t, f.ti, http.MethodGet, calendarSearchPath+"?start=2027-01-01", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 422, "invalid_calendar_range")
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, calendarSearchPath+"?"+query.Encode(), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 422, "invalid_cursor")
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodGet, calendarSearchPath+"?start=2027-01-01", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 422, "invalid_calendar_range")
 }
 
 func TestCalendarSearchWorkspaceIsolation(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
-	bob := isolationFixture{ti: f.ti, aliceCookie: f.bobCookie}
+	f := newCalendarFixture(t)
+	bob := calendarFixture{TI: f.TI, AliceCookie: f.BobCookie}
 	aliceCal, bobCal := createCalendarHTTP(t, f), createCalendarHTTP(t, bob)
 	aliceEvent := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": aliceCal.ID, "summary": "Private lilac Alice", "start": "2027-03-14"}, "")
 	bobEvent := createCalendarEventHTTP(t, bob, map[string]string{"calendar_id": bobCal.ID, "summary": "Private lilac Bob", "start": "2027-03-14"}, "")
@@ -188,41 +187,41 @@ func TestCalendarSearchWorkspaceIsolation(t *testing.T) {
 	if got := calendarSearchHits(t, bob, "lilac", 1)[0]; got.ID != bobEvent.ID {
 		t.Fatalf("Bob's result: %+v", got)
 	}
-	for _, cookie := range []*http.Cookie{f.aliceCookie, f.adminCookie} {
-		res, body := doJSONReq(t, f.ti, http.MethodGet, calendarSearchPath+"?q=lilac&calendar_id="+bobCal.ID, nil, cookie, nil)
-		assertAccountStatus(t, res, body, 404, "not_found")
+	for _, cookie := range []*http.Cookie{f.AliceCookie, f.AdminCookie} {
+		res, body := apiclient.DoJSON(t, f.TI, http.MethodGet, calendarSearchPath+"?q=lilac&calendar_id="+bobCal.ID, nil, cookie, nil)
+		apiclient.AssertStatus(t, res, body, 404, "not_found")
 	}
 	for _, path := range []string{calendarSearchPath, unifiedSearchPath} {
-		res, body := doJSONReq(t, f.ti, http.MethodGet, path+"?q=lilac", nil, nil, nil)
-		assertAccountStatus(t, res, body, 401, "unauthenticated")
+		res, body := apiclient.DoJSON(t, f.TI, http.MethodGet, path+"?q=lilac", nil, nil, nil)
+		apiclient.AssertStatus(t, res, body, 401, "unauthenticated")
 	}
 	share := createShareLinkForTest(t, f, successfulUpload(t, f, "", "Public.txt", nil, nil).ID, "Public")
-	res, body := doJSONReq(t, f.ti, http.MethodGet, calendarSearchPath+"?q=lilac", nil, nil, bearer(extractShareToken(t, share.URL)))
-	assertAccountStatus(t, res, body, 401, "unauthenticated")
+	res, body := apiclient.DoJSON(t, f.TI, http.MethodGet, calendarSearchPath+"?q=lilac", nil, nil, apiclient.BearerHeader(extractShareToken(t, share.URL)))
+	apiclient.AssertStatus(t, res, body, 401, "unauthenticated")
 
-	status, tokens := oauthPost(t, f.ti, "token", oauthCode(t, f.ti, f.bobCookie, "workspace:read"))
+	status, tokens := apiclient.OAuthPost(t, f.TI, "token", apiclient.OAuthCode(t, f.TI, f.BobCookie, "workspace:read"))
 	if status != 200 || tokens.Access == "" {
 		t.Fatalf("exchange workspace:read token: %d", status)
 	}
-	bearerResults := searchWorkspace(t, f, nil, bearer(tokens.Access), url.Values{"q": {"calendar:lilac"}})
+	bearerResults := searchWorkspace(t, f, nil, apiclient.BearerHeader(tokens.Access), url.Values{"q": {"calendar:lilac"}})
 	if len(bearerResults.Calendar) != 1 || bearerResults.Calendar[0].ID != bobEvent.ID {
 		t.Fatalf("OAuth Calendar scope: %+v", bearerResults)
 	}
-	adminResults := searchWorkspace(t, f, f.adminCookie, nil, url.Values{"q": {"calendar:lilac"}})
+	adminResults := searchWorkspace(t, f, f.AdminCookie, nil, url.Values{"q": {"calendar:lilac"}})
 	if len(adminResults.Calendar) != 0 {
 		t.Fatalf("Admin search crossed Workspace boundary: %+v", adminResults)
 	}
 
 	// Alice's canonical row has Bob's token. Bob's canonical row has Alice's.
 	// Each ownership check must reject one of these rows independently.
-	for _, row := range []struct{ id, workspace string }{{aliceEvent.ID, f.bob.WorkspaceID}, {bobEvent.ID, f.alice.WorkspaceID}} {
-		if _, err := f.ti.DB.Writer().ExecContext(t.Context(), "UPDATE calendar_fts SET ws_token = ? WHERE event_id = ?", fts.WorkspaceToken(row.workspace), row.id); err != nil {
+	for _, row := range []struct{ id, workspace string }{{aliceEvent.ID, f.Bob.WorkspaceID}, {bobEvent.ID, f.Alice.WorkspaceID}} {
+		if _, err := f.TI.DB.Writer().ExecContext(t.Context(), "UPDATE calendar_fts SET ws_token = ? WHERE event_id = ?", fts.WorkspaceToken(row.workspace), row.id); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, query := range []string{"lilac", `lilac OR {ws_token}:*`, "-missing"} {
 		calendarSearchHits(t, f, query, 0)
-		got := searchWorkspace(t, f, f.aliceCookie, nil, url.Values{"q": {"calendar:" + query}, "workspace_id": {f.bob.WorkspaceID}})
+		got := searchWorkspace(t, f, f.AliceCookie, nil, url.Values{"q": {"calendar:" + query}, "workspace_id": {f.Bob.WorkspaceID}})
 		if len(got.Calendar) != 0 {
 			t.Fatalf("unified search crossed Workspace boundary: %+v", got)
 		}
@@ -234,8 +233,8 @@ func TestCalendarSearchBackfillAndSharedBatch(t *testing.T) {
 	migrations := testutil.MigrationsBefore(t, "calendar_search")
 	dataDir := t.TempDir()
 	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
-	user, cookie := setupAdminHTTP(t, older, "calendar-upgrade@example.test", "calendar-upgrade", isolationPassword)
-	original := isolationFixture{ti: older, aliceCookie: cookie}
+	user, cookie := apiclient.SetupAdmin(t, older, "calendar-upgrade@example.test", "calendar-upgrade", testPassword)
+	original := calendarFixture{TI: older, AliceCookie: cookie}
 	cal := createCalendarHTTP(t, original)
 	// Seed the historical schema directly: today's write path expects tables
 	// that later migrations add.
@@ -248,8 +247,8 @@ VALUES (?, ?, ?, 'search-series', ?, 'Orchard regular', '2027-03-08T23:30:00Z', 
 	if err := older.Instance.Close(); err != nil {
 		t.Fatal(err)
 	}
-	f := isolationFixture{ti: testutil.NewTestInstance(t, testutil.WithDataDir(dataDir)), aliceCookie: cookie}
-	backups, err := filepath.Glob(filepath.Join(f.ti.DB.PreMigrationBackupDir(), "outpost-pre-migration-v*.db"))
+	f := calendarFixture{TI: testutil.NewTestInstance(t, testutil.WithDataDir(dataDir)), AliceCookie: cookie}
+	backups, err := filepath.Glob(filepath.Join(f.TI.DB.PreMigrationBackupDir(), "outpost-pre-migration-v*.db"))
 	if err != nil || len(backups) != 2 {
 		t.Fatalf("expected install and upgrade backups: %v (%v)", backups, err)
 	}
@@ -260,7 +259,7 @@ VALUES (?, ?, ?, 'search-series', ?, 'Orchard regular', '2027-03-08T23:30:00Z', 
 	newID := id.MustNew(id.PrefixEvent)
 	newPayload := strings.ReplaceAll(searchSeries, "search-series", "new-series")
 	mutate := func(finish error) error {
-		return f.ti.DB.WriteTx(t.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+		return f.TI.DB.WriteTx(t.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
 			for _, row := range []struct{ id, uid, raw string }{
 				{legacy.ID, "search-series", strings.ReplaceAll(searchSeries, "Orchard", "Firgrove")},
 				{newID, "new-series", strings.ReplaceAll(newPayload, "Orchard", "Firgrove")},
@@ -288,52 +287,52 @@ ON CONFLICT (id) DO UPDATE SET ical = excluded.ical, summary = excluded.summary
 	calendarSearchHits(t, f, "firgrove", 6)
 	calendarSearchHits(t, f, "orchard", 0)
 
-	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), "DELETE FROM calendars WHERE id = ?", cal.ID); err != nil {
+	if _, err := f.TI.DB.Writer().ExecContext(t.Context(), "DELETE FROM calendars WHERE id = ?", cal.ID); err != nil {
 		t.Fatal(err)
 	}
 	calendarSearchHits(t, f, "firgrove", 0)
 	var indexed int
-	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), "SELECT count(*) FROM calendar_fts").Scan(&indexed); err != nil || indexed != 0 {
+	if err := f.TI.DB.Reader().QueryRowContext(t.Context(), "SELECT count(*) FROM calendar_fts").Scan(&indexed); err != nil || indexed != 0 {
 		t.Fatalf("cascade left %d FTS documents: %v", indexed, err)
 	}
 }
 
 func TestCalendarSearchDAVWrites(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
-	setup := readDAVSetup(t, f.ti, f.aliceCookie)
+	setup := readDAVSetup(t, f.TI, f.AliceCookie)
 	principal, err := url.Parse(setup.ServerURL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	credential, _ := f.createAppPassword(t, f.aliceCookie, "Calendar search client", "")
+	credential, _ := createAppPassword(t, f, f.AliceCookie, "Calendar search client", "")
 	path := principal.Path + "calendars/" + cal.Slug + "/search-life.ics"
-	resp, body := davRequest(t, f.ti, http.MethodPut, path, gardenEvent, setup.Username, credential.Password, map[string]string{"If-None-Match": "*"})
+	resp, body := davRequest(t, f.TI, http.MethodPut, path, gardenEvent, setup.Username, credential.Password, map[string]string{"If-None-Match": "*"})
 	assertDAVStatus(t, resp, body, 201)
 	calendarSearchHits(t, f, "garden", 1)
 	edit := strings.Replace(gardenEvent, "SUMMARY:Garden day", "SUMMARY:Wildflower day", 1)
-	resp, body = davRequest(t, f.ti, http.MethodPut, path, edit, setup.Username, credential.Password, map[string]string{"If-Match": resp.Header.Get("ETag")})
+	resp, body = davRequest(t, f.TI, http.MethodPut, path, edit, setup.Username, credential.Password, map[string]string{"If-Match": resp.Header.Get("ETag")})
 	assertDAVStatus(t, resp, body, 204)
 	calendarSearchHits(t, f, "garden", 0)
 	calendarSearchHits(t, f, "wildflower", 1)
-	resp, body = davRequest(t, f.ti, http.MethodDelete, path, "", setup.Username, credential.Password, map[string]string{"If-Match": resp.Header.Get("ETag")})
+	resp, body = davRequest(t, f.TI, http.MethodDelete, path, "", setup.Username, credential.Password, map[string]string{"If-Match": resp.Header.Get("ETag")})
 	assertDAVStatus(t, resp, body, 204)
 	calendarSearchHits(t, f, "wildflower", 0)
 }
 
 func TestCalendarSearchFollowsScopedOccurrenceEdits(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	event := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "icalendar": scopedCalendarFixture(
 		"UID:search-scope@example.test", "DTSTART;VALUE=DATE:20270301", "RRULE:FREQ=DAILY;COUNT=6", "SUMMARY:Pottery class",
 	)}, "")
-	headers := sameOriginHeaders(f.ti)
+	headers := apiclient.SameOriginHeaders(f.TI)
 	headers["If-Match"] = event.ETag
-	resp, body := doJSONReq(t, f.ti, http.MethodPatch, scopedEventPath(event.ID, "occurrence", "2027-03-02"),
-		map[string]string{"location": "Kiln room"}, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, 200, "")
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodPatch, scopedEventPath(event.ID, "occurrence", "2027-03-02"),
+		map[string]string{"location": "Kiln room"}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 200, "")
 	if got := calendarSearchHits(t, f, "kiln", 1)[0]; got.ID != event.ID || got.RecurrenceID != "2027-03-02" {
 		t.Fatalf("a single-occurrence edit should be found as its exception: %+v", got)
 	}
@@ -341,10 +340,10 @@ func TestCalendarSearchFollowsScopedOccurrenceEdits(t *testing.T) {
 	calendarSearchHits(t, f, "pottery", 2)
 
 	headers["If-Match"] = resp.Header.Get("ETag")
-	resp, body = doJSONReq(t, f.ti, http.MethodPatch, scopedEventPath(event.ID, "following", "2027-03-04"),
-		map[string]string{"summary": "Glazing class"}, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, 200, "")
-	future := decodeIsolation[httpapi.CalendarEventDocument](t, body)
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPatch, scopedEventPath(event.ID, "following", "2027-03-04"),
+		map[string]string{"summary": "Glazing class"}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	future := apiclient.Decode[httpapi.CalendarEventDocument](t, body)
 	if got := calendarSearchHits(t, f, "glazing", 1)[0]; got.ID != future.ID || got.Start != "2027-03-04" {
 		t.Fatalf("the split-off series should be searchable at once: %+v", got)
 	}
@@ -362,19 +361,19 @@ func TestCalendarSearchFollowsScopedOccurrenceEdits(t *testing.T) {
 
 func TestCalendarOccurrenceLookupAcceptsViewerDay(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	series := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "icalendar": searchSeries}, "")
 	single := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "start": "2027-03-14", "summary": "Single"}, "")
 	lookup := func(event, recurrenceID, date string, status int) httpapi.CalendarEventResource {
 		t.Helper()
 		values := url.Values{"date": {date}, "recurrence_id": {recurrenceID}}
-		resp, body := doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath+"/"+event+"/occurrence?"+values.Encode(), nil, f.aliceCookie, nil)
-		assertAccountStatus(t, resp, body, status, map[int]string{404: "not_found"}[status])
+		resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, calendarEventsPath+"/"+event+"/occurrence?"+values.Encode(), nil, f.AliceCookie, nil)
+		apiclient.AssertStatus(t, resp, body, status, map[int]string{404: "not_found"}[status])
 		if status != 200 {
 			return httpapi.CalendarEventResource{}
 		}
-		return decodeIsolation[httpapi.CalendarEventResource](t, body)
+		return apiclient.Decode[httpapi.CalendarEventResource](t, body)
 	}
 	// 23:30 UTC on 8 March is already 9 March for a viewer in Tokyo.
 	for _, date := range []string{"2027-03-08", "2027-03-09"} {
@@ -391,7 +390,7 @@ func TestCalendarOccurrenceLookupAcceptsViewerDay(t *testing.T) {
 func TestCalendarSearchSeriesOpensNextOccurrenceAndIgnoresMovedCopies(t *testing.T) {
 	t.Parallel()
 	// The harness clock starts on 2026-11-26.
-	f := newIsolationFixture(t)
+	f := newCalendarFixture(t)
 	cal := createCalendarHTTP(t, f)
 	const standup = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Outpost Test//EN\r\n" +
 		"BEGIN:VEVENT\r\nUID:standup\r\nDTSTAMP:20260101T000000Z\r\nDTSTART;VALUE=DATE:20250106\r\n" +
