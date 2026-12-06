@@ -4984,6 +4984,39 @@
         ],
         "type": "object"
       },
+      "LookupSenderPhotosBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "description": "Resolved sender photos for the requested addresses. Unmatched addresses are omitted.",
+            "items": {
+              "$ref": "#/components/schemas/SenderPhoto"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "LookupSenderPhotosInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "addresses": {
+            "description": "Sender email addresses to look up in the caller's Workspace Contacts.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "MailAccountPOP3": {
         "additionalProperties": false,
         "properties": {
@@ -9341,6 +9374,13 @@
           "mail_conversation_grouping": {
             "type": "boolean"
           },
+          "mail_density": {
+            "enum": [
+              "compact",
+              "comfortable"
+            ],
+            "type": "string"
+          },
           "mail_desktop_notifications": {
             "type": "boolean"
           },
@@ -9524,6 +9564,14 @@
             "description": "Group replies into conversations in Email.",
             "type": "boolean"
           },
+          "mail_density": {
+            "description": "Email message list row density.",
+            "enum": [
+              "compact",
+              "comfortable"
+            ],
+            "type": "string"
+          },
           "mail_desktop_notifications": {
             "description": "Allow desktop Email notifications while an Outpost tab is open and browser permission is granted.",
             "type": "boolean"
@@ -9646,6 +9694,7 @@
           "calendar_birthdays_hidden",
           "calendar_desktop_notifications",
           "mail_layout",
+          "mail_density",
           "mail_conversation_grouping",
           "mail_mark_read_delay",
           "mail_undo_send_seconds",
@@ -11491,6 +11540,41 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "SenderPhoto": {
+        "additionalProperties": false,
+        "properties": {
+          "contact_id": {
+            "description": "Matched Contact identifier when source is contact.",
+            "type": "string"
+          },
+          "email": {
+            "description": "Normalized (trimmed, lowercased) sender email address.",
+            "type": "string"
+          },
+          "message_id": {
+            "description": "Matched message identifier when the image is scoped to a specific message.",
+            "type": "string"
+          },
+          "photo_url": {
+            "description": "Same-origin URL for the sender's image.",
+            "type": "string"
+          },
+          "source": {
+            "description": "Where the image came from: contact for a saved Outpost Contact photo, or bimi for a verified brand logo.",
+            "enum": [
+              "contact",
+              "bimi"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "source",
+          "photo_url"
+        ],
         "type": "object"
       },
       "SessionResponse": {
@@ -42512,6 +42596,152 @@
           }
         ],
         "summary": "Search the mail servers and copy older matching mail into the authenticated Workspace",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/sender-photos": {
+      "post": {
+        "operationId": "lookupMailSenderPhotos",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LookupSenderPhotosInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LookupSenderPhotosBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Look up avatar photos for a batch of email senders in the authenticated Workspace",
         "tags": [
           "Mail"
         ]
