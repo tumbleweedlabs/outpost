@@ -142,7 +142,9 @@ WITH candidates AS (
     -- newest time anywhere inside it (see withFolderSummary): the index keeps
     -- no folder size or time of its own. Both groupings run once per listing
     -- rather than once per place a value is used.
-    SELECT child.parent_id, COUNT(*) AS child_count
+    SELECT child.parent_id,
+        COUNT(*) AS child_count,
+        MAX(CASE child.kind WHEN 'folder' THEN 1 ELSE 0 END) AS has_subfolders
     FROM candidates JOIN drive_items AS child
         ON child.workspace_id = ?6 AND child.parent_id = candidates.id
     WHERE child.missing_since = 0 AND (child.classification = 'visible' OR
@@ -165,6 +167,7 @@ WITH candidates AS (
 ), summarized AS (
     SELECT i.id, i.kind, i.name, i.sort_key, i.size_bytes, i.modified_ns,
         CAST(CASE i.kind WHEN 'folder' THEN COALESCE(cs.child_count, 0) ELSE 0 END AS INTEGER) AS child_count,
+        CAST(CASE i.kind WHEN 'folder' THEN COALESCE(cs.has_subfolders, 0) ELSE 0 END AS INTEGER) AS has_subfolders,
         CAST(CASE i.kind WHEN 'folder' THEN COALESCE(ni.newest_ns, 0) ELSE 0 END AS INTEGER) AS child_modified_ns
     FROM drive_items AS i JOIN candidates ON candidates.id = i.id
     LEFT JOIN child_summary AS cs ON cs.parent_id = i.id
@@ -177,7 +180,7 @@ WITH candidates AS (
     SELECT s.id, CAST(?11 AS INTEGER) AS sort_desc,
         CASE s.kind WHEN 'folder' THEN 0 ELSE 1 END AS folder_rank,
         CAST(substr(s.sort_key, 2) AS TEXT) AS sort_name,
-        s.child_count, s.child_modified_ns,
+        s.child_count, s.has_subfolders, s.child_modified_ns,
         CAST(CASE CAST(?12 AS TEXT)
             -- A sign digit followed by the lower 63 bits preserves signed integer ordering as text.
             WHEN 'modified' THEN printf('%d%019d',
@@ -196,6 +199,7 @@ WITH candidates AS (
 SELECT drive_items.id, drive_items.workspace_id, drive_items.rel_path, drive_items.parent_id, drive_items.name, drive_items.kind, drive_items.size_bytes, drive_items.modified_ns, drive_items.classification, drive_items.scan_generation, drive_items.self_write, drive_items.sort_key, drive_items.local_identity, drive_items.local_version, drive_items.content_hash, drive_items.missing_since, ranked.folder_rank, ranked.sort_value, ranked.sort_name,
     EXISTS (SELECT 1 FROM drive_stars WHERE workspace_id = drive_items.workspace_id AND item_id = drive_items.id) AS starred,
     CAST(ranked.child_count AS INTEGER) AS child_count,
+    CAST(ranked.has_subfolders AS INTEGER) AS has_subfolders,
     CAST(ranked.child_modified_ns AS INTEGER) AS child_modified_ns
 FROM ranked JOIN drive_items ON drive_items.id = ranked.id
 WHERE ranked.folder_rank > CAST(?1 AS INTEGER)
@@ -234,6 +238,7 @@ type ListDriveViewItemsRow struct {
 	SortName        string    `json:"sort_name"`
 	Starred         bool      `json:"starred"`
 	ChildCount      int64     `json:"child_count"`
+	HasSubfolders   int64     `json:"has_subfolders"`
 	ChildModifiedNs int64     `json:"child_modified_ns"`
 }
 
@@ -281,6 +286,7 @@ func (q *Queries) ListDriveViewItems(ctx context.Context, arg ListDriveViewItems
 			&i.SortName,
 			&i.Starred,
 			&i.ChildCount,
+			&i.HasSubfolders,
 			&i.ChildModifiedNs,
 		); err != nil {
 			return nil, err
@@ -304,6 +310,12 @@ SELECT drive_items.id, drive_items.workspace_id, drive_items.rel_path, drive_ite
         WHERE child.workspace_id = drive_items.workspace_id AND child.parent_id = drive_items.id
         AND child.classification = 'visible' AND child.missing_since = 0
     ) ELSE 0 END AS INTEGER) AS child_count,
+    EXISTS (
+        SELECT 1 FROM drive_items AS child
+        WHERE drive_items.kind = 'folder'
+        AND child.workspace_id = drive_items.workspace_id AND child.parent_id = drive_items.id
+        AND child.sort_key < '1' AND child.classification = 'visible' AND child.missing_since = 0
+    ) AS has_subfolders,
     -- A folder's time is the newest file time anywhere inside it (folders keep
     -- no time of their own, see indexItemTx). Descendants share
     -- the folder's path prefix, so the rel_path index finds them as one range
@@ -334,6 +346,7 @@ type ListVisibleDriveViewChildrenRow struct {
 	DriveItem       DriveItem `json:"drive_item"`
 	Starred         bool      `json:"starred"`
 	ChildCount      int64     `json:"child_count"`
+	HasSubfolders   bool      `json:"has_subfolders"`
 	ChildModifiedNs int64     `json:"child_modified_ns"`
 }
 
@@ -372,6 +385,7 @@ func (q *Queries) ListVisibleDriveViewChildren(ctx context.Context, arg ListVisi
 			&i.DriveItem.MissingSince,
 			&i.Starred,
 			&i.ChildCount,
+			&i.HasSubfolders,
 			&i.ChildModifiedNs,
 		); err != nil {
 			return nil, err

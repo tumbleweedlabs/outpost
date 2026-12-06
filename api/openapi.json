@@ -3529,6 +3529,10 @@
           "etag": {
             "type": "string"
           },
+          "has_subfolders": {
+            "description": "Whether a folder directly contains at least one subfolder, counted with the listing's hidden-file setting. Present on folders in Drive listings only.",
+            "type": "boolean"
+          },
           "hidden": {
             "description": "Item is shown only when hidden files are included.",
             "type": "boolean"
@@ -4408,6 +4412,10 @@
       "Item": {
         "additionalProperties": false,
         "properties": {
+          "has_subfolders": {
+            "description": "Whether a folder directly contains at least one subfolder, counted with the listing's hidden-file setting. Present on folders in Drive listings only.",
+            "type": "boolean"
+          },
           "hidden": {
             "description": "Item is shown only when hidden files are included.",
             "type": "boolean"
@@ -7686,6 +7694,10 @@
       "NoteAttachment": {
         "additionalProperties": false,
         "properties": {
+          "has_subfolders": {
+            "description": "Whether a folder directly contains at least one subfolder, counted with the listing's hidden-file setting. Present on folders in Drive listings only.",
+            "type": "boolean"
+          },
           "hidden": {
             "description": "Item is shown only when hidden files are included.",
             "type": "boolean"
@@ -10411,6 +10423,10 @@
       "RenameResult": {
         "additionalProperties": false,
         "properties": {
+          "has_subfolders": {
+            "description": "Whether a folder directly contains at least one subfolder, counted with the listing's hidden-file setting. Present on folders in Drive listings only.",
+            "type": "boolean"
+          },
           "hidden": {
             "description": "Item is shown only when hidden files are included.",
             "type": "boolean"
