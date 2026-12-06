@@ -622,3 +622,247 @@ func TestCancelRunningJobAtCheckpointsAndExpiredLease(t *testing.T) {
 		t.Fatalf("OnFailed cause for expired cancelled job = %v, want ErrJobCancelled", c3)
 	}
 }
+
+func TestAdminClearFailedJobsAndRetryRefusal(t *testing.T) {
+	t.Parallel()
+
+	clk := clock.NewFake(time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC))
+	store, mgr := openTestJobsEnv(t, clk)
+
+	adminUpdates := make(chan jobs.Job, 32)
+	wsUpdates := make(chan jobs.Job, 32)
+	type bulkClearEvent struct {
+		sample    jobs.Job
+		count     int64
+		clearedAt time.Time
+	}
+	bulkClears := make(chan bulkClearEvent, 8)
+
+	mgr.SetOnAdminJobUpdated(func(j jobs.Job) {
+		adminUpdates <- j
+	})
+	mgr.SetOnJobUpdated(func(j jobs.Job) {
+		wsUpdates <- j
+	})
+	mgr.SetOnAdminJobsCleared(func(sample jobs.Job, count int64, clearedAt time.Time) {
+		bulkClears <- bulkClearEvent{sample: sample, count: count, clearedAt: clearedAt}
+	})
+
+	seedFailed := func(pool jobs.Pool, kind, workspaceID string) jobs.Job {
+		t.Helper()
+		clk.Advance(time.Second)
+		j, err := mgr.Enqueue(t.Context(), jobs.EnqueueInput{
+			WorkspaceID: workspaceID,
+			Pool:        pool,
+			Kind:        kind,
+			RunAt:       clk.Now().Add(time.Hour),
+		})
+		if err != nil {
+			t.Fatalf("Enqueue %s: %v", kind, err)
+		}
+		if _, err := store.Writer().ExecContext(
+			t.Context(),
+			`UPDATE jobs SET status = 'failed', attempts = 1, max_attempts = 1, last_error = 'boom' WHERE id = ?`,
+			j.ID,
+		); err != nil {
+			t.Fatalf("mark %s failed: %v", kind, err)
+		}
+		return j
+	}
+
+	f1 := seedFailed(jobs.PoolIO, "test.clear_one", "ws_clear_1")
+	f2 := seedFailed(jobs.PoolIO, "test.clear_bulk_io", "ws_clear_2")
+	f3 := seedFailed(jobs.PoolMaintenance, "test.clear_bulk_maint", "")
+	s3Failed := seedFailed(jobs.PoolIO, "drive.s3_mutation", "ws_clear_s3")
+
+	queued, err := mgr.Enqueue(t.Context(), jobs.EnqueueInput{
+		Pool:  jobs.PoolMaintenance,
+		Kind:  "test.queued_unclearable",
+		RunAt: clk.Now().Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("Enqueue queued: %v", err)
+	}
+
+	// Drain any enqueue callbacks before testing clear callbacks.
+	for len(adminUpdates) > 0 {
+		<-adminUpdates
+	}
+	for len(wsUpdates) > 0 {
+		<-wsUpdates
+	}
+
+	// Clearing a non-failed job or unknown ID fails with the expected sentinel errors.
+	if err := store.WriteTx(t.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+		_, cerr := mgr.ClearJobTx(ctx, q, queued.ID)
+		return cerr
+	}); !errors.Is(err, jobs.ErrJobNotClearable) {
+		t.Fatalf("ClearJobTx(queued) err = %v, want ErrJobNotClearable", err)
+	}
+	if err := store.WriteTx(t.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+		_, cerr := mgr.ClearJobTx(ctx, q, "not-a-job-id")
+		return cerr
+	}); !errors.Is(err, jobs.ErrJobNotFound) {
+		t.Fatalf("ClearJobTx(invalid) err = %v, want ErrJobNotFound", err)
+	}
+
+	// Clear a single failed job: sets ClearedAt, emits Admin callback only, leaves Failed list & count.
+	clk.Advance(time.Minute)
+	wantClearOneAt := clk.Now().UTC()
+	var clearedOne jobs.Job
+	if err := store.WriteTx(t.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+		var cerr error
+		clearedOne, cerr = mgr.ClearJobTx(ctx, q, f1.ID)
+		return cerr
+	}); err != nil {
+		t.Fatalf("ClearJobTx(f1): %v", err)
+	}
+	if clearedOne.ClearedAt == nil || !clearedOne.ClearedAt.Equal(wantClearOneAt) {
+		t.Fatalf("clearedOne.ClearedAt = %v, want %v", clearedOne.ClearedAt, wantClearOneAt)
+	}
+	if !clearedOne.UpdatedAt.Equal(f1.UpdatedAt) {
+		t.Fatalf("clearedOne.UpdatedAt = %v, want preserved %v", clearedOne.UpdatedAt, f1.UpdatedAt)
+	}
+	ev := <-adminUpdates
+	if ev.ID != f1.ID || ev.ClearedAt == nil || !ev.ClearedAt.Equal(wantClearOneAt) {
+		t.Fatalf("unexpected admin update after ClearJobTx: %+v", ev)
+	}
+	select {
+	case leaked := <-wsUpdates:
+		t.Fatalf("ClearJobTx must not fire Workspace onJobUpdated: %+v", leaked)
+	default:
+	}
+
+	// Clearing an already-cleared job fails with ErrJobNotClearable.
+	if err := store.WriteTx(t.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+		_, cerr := mgr.ClearJobTx(ctx, q, f1.ID)
+		return cerr
+	}); !errors.Is(err, jobs.ErrJobNotClearable) {
+		t.Fatalf("second ClearJobTx(f1) err = %v, want ErrJobNotClearable", err)
+	}
+
+	// Retrying a cleared job is refused with ErrJobCleared.
+	if err := store.WriteTx(t.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+		_, rerr := mgr.RetryJobTx(ctx, q, f1.ID)
+		return rerr
+	}); !errors.Is(err, jobs.ErrJobCleared) {
+		t.Fatalf("RetryJobTx(cleared f1) err = %v, want ErrJobCleared", err)
+	}
+
+	// Queue counts and Failed listings exclude f1, while All listing still includes f1 with ClearedAt.
+	counts, err := mgr.QueueCounts(t.Context())
+	if err != nil {
+		t.Fatalf("QueueCounts after clear one: %v", err)
+	}
+	if counts[0].Queue != jobs.PoolIO || counts[0].Failed != 2 || counts[1].Queue != jobs.PoolMaintenance || counts[1].Failed != 1 {
+		t.Fatalf("counts after clear one = %+v, want io.Failed=2 maint.Failed=1", counts)
+	}
+	failedList, err := mgr.ListAdminJobsTx(t.Context(), store.Queries(), jobs.AdminListFilter{Status: jobs.StatusFailed, Limit: 20})
+	if err != nil {
+		t.Fatalf("ListAdminJobsTx(failed): %v", err)
+	}
+	if len(failedList) != 3 {
+		t.Fatalf("failedList len = %d, want 3 (%+v)", len(failedList), failedList)
+	}
+	for _, item := range failedList {
+		if item.ID == f1.ID {
+			t.Fatalf("cleared job %s still present in Failed list", f1.ID)
+		}
+	}
+	allList, err := mgr.ListAdminJobsTx(t.Context(), store.Queries(), jobs.AdminListFilter{Limit: 20})
+	if err != nil {
+		t.Fatalf("ListAdminJobsTx(all): %v", err)
+	}
+	foundClearedInAll := false
+	for _, item := range allList {
+		if item.ID == f1.ID {
+			foundClearedInAll = true
+			if item.ClearedAt == nil || !item.ClearedAt.Equal(wantClearOneAt) {
+				t.Fatalf("f1 in All list has ClearedAt = %v, want %v", item.ClearedAt, wantClearOneAt)
+			}
+		}
+	}
+	if !foundClearedInAll {
+		t.Fatalf("cleared job %s missing from All list", f1.ID)
+	}
+
+	// Clear all remaining failed jobs (f2, f3, s3Failed).
+	clk.Advance(time.Minute)
+	wantBulkAt := clk.Now().UTC()
+	var clearedCount int64
+	var clearedAt time.Time
+	if err := store.WriteTx(t.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+		var cerr error
+		clearedCount, clearedAt, cerr = mgr.ClearAllFailedJobsTx(ctx, q)
+		return cerr
+	}); err != nil {
+		t.Fatalf("ClearAllFailedJobsTx: %v", err)
+	}
+	if clearedCount != 3 || !clearedAt.Equal(wantBulkAt) {
+		t.Fatalf("ClearAllFailedJobsTx = (%d, %v), want (3, %v)", clearedCount, clearedAt, wantBulkAt)
+	}
+	bulkEv := <-bulkClears
+	if bulkEv.count != 3 || !bulkEv.clearedAt.Equal(wantBulkAt) || bulkEv.sample.ID == "" || bulkEv.sample.ClearedAt == nil || !bulkEv.sample.ClearedAt.Equal(wantBulkAt) {
+		t.Fatalf("bulkClears event = %+v, want count=3 clearedAt=%v with cleared sample job", bulkEv, wantBulkAt)
+	}
+
+	// Clearing all failed again when none remain returns 0 and emits no callback.
+	if err := store.WriteTx(t.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+		var cerr error
+		clearedCount, _, cerr = mgr.ClearAllFailedJobsTx(ctx, q)
+		return cerr
+	}); err != nil {
+		t.Fatalf("second ClearAllFailedJobsTx: %v", err)
+	}
+	if clearedCount != 0 {
+		t.Fatalf("second ClearAllFailedJobsTx count = %d, want 0", clearedCount)
+	}
+	select {
+	case unexpected := <-bulkClears:
+		t.Fatalf("unexpected bulk clear callback when 0 jobs cleared: %+v", unexpected)
+	default:
+	}
+
+	// Failed counts and listings are now 0 across all queues.
+	counts, err = mgr.QueueCounts(t.Context())
+	if err != nil {
+		t.Fatalf("QueueCounts after clear all: %v", err)
+	}
+	if counts[0].Failed != 0 || counts[1].Failed != 0 {
+		t.Fatalf("counts after clear all = %+v, want 0 failed in all queues", counts)
+	}
+	for _, pool := range []jobs.Pool{"", jobs.PoolIO, jobs.PoolMaintenance} {
+		items, err := mgr.ListAdminJobsTx(t.Context(), store.Queries(), jobs.AdminListFilter{
+			Pool:   pool,
+			Status: jobs.StatusFailed,
+			Limit:  20,
+		})
+		if err != nil {
+			t.Fatalf("ListAdminJobsTx(pool=%q, failed): %v", pool, err)
+		}
+		if len(items) != 0 {
+			t.Fatalf("expected 0 failed jobs for pool=%q after clear all, got %+v", pool, items)
+		}
+	}
+
+	// Admin Retry refuses every bulk-cleared job, while Workspace Drive S3
+	// checkpoint retry keeps working for the Workspace user and clears cleared_at.
+	for _, id := range []string{f2.ID, f3.ID, s3Failed.ID} {
+		if err := store.WriteTx(t.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+			_, rerr := mgr.RetryJobTx(ctx, q, id)
+			return rerr
+		}); !errors.Is(err, jobs.ErrJobCleared) {
+			t.Fatalf("RetryJobTx(%s) err = %v, want ErrJobCleared", id, err)
+		}
+	}
+	if err := mgr.RequeueDriveS3Job(t.Context(), s3Failed); err != nil {
+		t.Fatalf("RequeueDriveS3Job(cleared) err = %v, want nil so Workspace user can still retry their Drive S3 checkpoint", err)
+	}
+	requeuedS3, err := store.Queries().GetJobByID(t.Context(), s3Failed.ID)
+	if err != nil {
+		t.Fatalf("GetJobByID(s3Failed): %v", err)
+	}
+	if requeuedS3.Status != string(jobs.StatusQueued) || requeuedS3.ClearedAt.Valid {
+		t.Fatalf("requeued S3 job = (status=%s cleared_at=%+v), want queued with NULL cleared_at", requeuedS3.Status, requeuedS3.ClearedAt)
+	}
+}
