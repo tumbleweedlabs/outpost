@@ -1607,6 +1607,25 @@ func (q *Queries) ListFailedS3RetentionItems(ctx context.Context, arg ListFailed
 	return items, nil
 }
 
+const pruneExpiredJobs = `-- name: PruneExpiredJobs :execrows
+DELETE FROM jobs
+WHERE (
+    (jobs.status = 'succeeded' AND jobs.updated_at < ?1)
+    OR (jobs.status = 'failed' AND jobs.cleared_at IS NOT NULL AND jobs.cleared_at < ?1)
+)
+  AND NOT EXISTS (SELECT 1 FROM sync_connections WHERE sync_connections.job_id = jobs.id)
+  AND NOT EXISTS (SELECT 1 FROM mail_account_sync_state WHERE mail_account_sync_state.job_id = jobs.id)
+  AND NOT EXISTS (SELECT 1 FROM backup_runs WHERE backup_runs.job_id = jobs.id)
+`
+
+func (q *Queries) PruneExpiredJobs(ctx context.Context, cutoff string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, pruneExpiredJobs, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const renewJobLease = `-- name: RenewJobLease :execrows
 UPDATE jobs
 SET lease_expires_at = ?,
