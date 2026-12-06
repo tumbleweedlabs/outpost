@@ -177,9 +177,12 @@ export function TaskReminderToasts({ userID, timezone, desktop }: {
   });
 
   // Surface externally deleted followed-event/birthday tasks in the Notification Bell's Tasks group.
+  // Stays stale-free across normal task edits & window focus; refreshed on Calendar/Contacts SSE,
+  // reconnects, and in-place when Keep/Delete resolves a notice.
   const eventDeletedTasksQuery = useQuery({
     queryKey: taskEventDeletedNoticesKey(userID, timezone),
-    refetchOnWindowFocus: 'always',
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
     queryFn: ({ signal }) => fetchActiveTasks(timezone, signal),
   });
 

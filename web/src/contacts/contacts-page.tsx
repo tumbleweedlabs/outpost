@@ -464,12 +464,8 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
         only.id,
       ]);
       const count = knownFollowingTaskCount ?? cached?.card.following_task_count;
-      if (count !== undefined) {
-        if (count > 0) {
-          setFollowingDeleteChoice({ contact: only, bookID, followingTaskCount: count });
-          return;
-        }
-        finishDeleteContacts(contacts, bookID);
+      if (count !== undefined && count > 0) {
+        setFollowingDeleteChoice({ contact: only, bookID, followingTaskCount: count });
         return;
       }
       void apiClient

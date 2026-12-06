@@ -790,9 +790,19 @@ export function TaskQuickAdd({
       );
       const effectiveDueDate = result.dueDate ?? prefilledDue?.dueDate;
       const effectiveDueTime = result.dueDate ? result.dueTime : prefilledDue?.dueTime;
+      const effectiveDismissedExtraChipIDs = result.dueDate
+        ? Array.from(
+            new Set([
+              ...dismissedExtraChipIDs,
+              ...(prefill?.extraChips ?? [])
+                .filter((chip) => chip.omitCreateExtras?.includes('follow'))
+                .map((chip) => chip.id),
+            ]),
+          )
+        : dismissedExtraChipIDs;
       const resolvedExtras = resolveQuickAddCreateExtras(
         prefill,
-        dismissedExtraChipIDs,
+        effectiveDismissedExtraChipIDs,
         selectedExtraChipOptions,
       );
       const ok = await onSubmit({
@@ -988,7 +998,9 @@ export function TaskQuickAdd({
       {(() => {
         const showPrefilledDue = Boolean(prefilledDue && !parsed.dueDate);
         const visibleExtraChips = (prefill?.extraChips ?? []).filter(
-          (chip) => !dismissedExtraChipIDs.includes(chip.id),
+          (chip) =>
+            !dismissedExtraChipIDs.includes(chip.id) &&
+            !(parsed.dueDate && chip.omitCreateExtras?.includes('follow')),
         );
         const hasAnyChips =
           previewChips.length > 0 ||

@@ -25,6 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { APIError } from '../api/result';
 import type { TimeFormat } from '../calendar/dates';
 import { useSelectionController, type SelectionController } from '../components/selection';
 import { Dialog } from '../components/ui/dialog';
@@ -1197,7 +1198,7 @@ export function TasksPage({
   );
 
   const undoTrashTargets = useCallback(
-    async (targets: readonly Pick<Task, 'id' | 'parent_id'>[]) => {
+    async (targets: readonly Pick<Task, 'id' | 'parent_id' | 'follow_event_deleted'>[]) => {
       const { parents, subtasks } = partitionUndoTargets(targets);
       const total = parents.length + subtasks.length;
       if (total === 0) return;
@@ -1210,6 +1211,9 @@ export function TasksPage({
         (taskID) => restoreTaskRequest(taskID, { skipIfMatch: true }),
       );
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+      if (targets.some((t) => t.follow_event_deleted)) {
+        void queryClient.invalidateQueries({ queryKey: ['task-event-deleted-notices', userID] });
+      }
       const failed = parentRes.failed + subRes.failed;
       if (failed > 0) {
         const firstErr = parentRes.firstError ?? subRes.firstError;
@@ -1769,6 +1773,16 @@ export function TasksPage({
           showToast({ message: `Kept ${task.ref}` });
         })
         .catch((err) => {
+          if (err instanceof APIError && err.status === 412) {
+            void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+            void queryClient.invalidateQueries({ queryKey: ['task-event-deleted-notices', userID] });
+            showToast({
+              message: `${task.ref} changed elsewhere`,
+              detail: 'Refreshed the latest task state.',
+              tone: 'error',
+            });
+            return;
+          }
           showToast({
             message: 'Could not keep task',
             detail: err instanceof Error ? err.message : undefined,
@@ -1776,7 +1790,7 @@ export function TasksPage({
           });
         });
     },
-    [keepAfterEventDeleted],
+    [keepAfterEventDeleted, queryClient, userID],
   );
 
   const actionExtensions = useMemo<TaskActionExtensions>(

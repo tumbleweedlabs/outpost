@@ -343,44 +343,67 @@ describe('WorkspaceEventDispatcher — coalescedRefresher cancel-and-rerun seman
     expect(invalidateSpy).not.toHaveBeenCalled();
   });
 
-  it('coalesces rapid tasks SSE bursts and cancels stale in-flight task refetches', async () => {
+  it('coalesces rapid tasks SSE bursts and scopes event-deleted notice refreshes to Calendar/Contacts or active notices', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
     const { userID, queryClient, transport, dispatcher } = setupDispatcher();
 
     const firstRefresh = createDeferred<string>();
     const secondRefresh = createDeferred<string>();
     const signals: AbortSignal[] = [];
-    let callCount = 0;
+    let taskListCalls = 0;
 
-    const observer = observeQuery(queryClient, ['tasks', userID, 'event-deleted-notices', 'UTC'], ({ signal }) => {
+    const observer = observeQuery(queryClient, ['tasks', userID, 'list', 'board', 'UTC'], ({ signal }) => {
       signals.push(signal);
-      callCount += 1;
-      if (callCount === 1) return Promise.resolve('initial');
-      if (callCount === 2) return firstRefresh.promise;
+      taskListCalls += 1;
+      if (taskListCalls === 1) return Promise.resolve('initial');
+      if (taskListCalls === 2) return firstRefresh.promise;
       return secondRefresh.promise;
     });
+
+    let noticeData: Array<{ id: string; follow_event_deleted?: boolean }> = [{ id: 't1', follow_event_deleted: false }];
+    const noticesFetch = vi.fn(async () => noticeData);
+    observeQuery(queryClient, ['task-event-deleted-notices', userID, 'UTC'], noticesFetch);
     await vi.advanceTimersByTimeAsync(0);
-    expect(callCount).toBe(1);
+    expect(taskListCalls).toBe(1);
+    expect(noticesFetch).toHaveBeenCalledTimes(1);
 
     dispatcher.start();
     const conn = transport.latest();
     conn.open();
     await vi.advanceTimersByTimeAsync(120);
-    expect(callCount).toBe(2);
+    expect(taskListCalls).toBe(2);
+    expect(noticesFetch).toHaveBeenCalledTimes(2);
+    noticesFetch.mockClear();
 
     // A second tasks SSE event arrives while the first refresh is still in flight.
+    // Because no task is currently flagged follow_event_deleted, noticesFetch must NOT run.
     conn.emit('item.changed', { pillar: 'tasks' });
     await vi.advanceTimersByTimeAsync(120);
-    // Must wait until firstRefresh finishes, then immediately re-run so the second change is never lost.
-    expect(callCount).toBe(2);
+    expect(taskListCalls).toBe(2);
+    expect(noticesFetch).not.toHaveBeenCalled();
 
     firstRefresh.resolve('only-first-delete');
     await vi.advanceTimersByTimeAsync(0);
-    expect(callCount).toBe(3);
+    expect(taskListCalls).toBe(3);
 
     secondRefresh.resolve('both-deletes');
     await vi.advanceTimersByTimeAsync(0);
     expect(observer.getCurrentResult().data).toBe('both-deletes');
+    expect(noticesFetch).not.toHaveBeenCalled();
+
+    // Calendar/Contacts SSE DOES coalesce-refresh event-deleted notices.
+    noticeData = [{ id: 't1', follow_event_deleted: true }];
+    conn.emit('item.changed', { pillar: 'calendar' });
+    conn.emit('item.changed', { pillar: 'contacts' });
+    await vi.advanceTimersByTimeAsync(120);
+    expect(noticesFetch).toHaveBeenCalledTimes(1);
+
+    // Once a flagged notice exists, a tasks SSE event refreshes notices so another tab's Keep/Delete clears it.
+    noticesFetch.mockClear();
+    noticeData = [{ id: 't1', follow_event_deleted: false }];
+    conn.emit('item.changed', { pillar: 'tasks' });
+    await vi.advanceTimersByTimeAsync(120);
+    expect(noticesFetch).toHaveBeenCalledTimes(1);
   });
 });
 

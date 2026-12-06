@@ -290,7 +290,7 @@ export const taskDetailKey = (userID: string, idOrRef: string) =>
 export const taskRemindersKey = (userID: string, timezone: string) =>
   ['tasks', userID, 'reminders', timezone] as const;
 export const taskEventDeletedNoticesKey = (userID: string, timezone: string) =>
-  ['tasks', userID, 'event-deleted-notices', timezone] as const;
+  ['task-event-deleted-notices', userID, timezone] as const;
 export const taskLinkedKey = (userID: string, kind: TaskLinkKind, targetID: string) =>
   ['tasks', userID, 'linked', kind, targetID] as const;
 
@@ -850,6 +850,10 @@ export function useDeleteTask(userID: string) {
     },
     onSuccess: (_result, vars) => {
       const target = 'task' in vars ? vars.task : vars;
+      queryClient.setQueriesData<Task[]>(
+        { queryKey: ['task-event-deleted-notices', userID] },
+        (prev) => prev?.filter((item) => item.id !== target.id),
+      );
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
       void queryClient.invalidateQueries({ queryKey: ['tags', userID] });
       if (target.follow?.kind === 'event') {
@@ -888,6 +892,10 @@ export function useArchiveTask(userID: string) {
       queryClient.setQueriesData<Task>(
         { queryKey: ['tasks', userID, 'detail'] },
         (prev) => (prev && prev.id === updated.id ? { ...updated, subtasks: updated.subtasks ?? prev.subtasks } : prev),
+      );
+      queryClient.setQueriesData<Task[]>(
+        { queryKey: ['task-event-deleted-notices', userID] },
+        (prev) => prev?.filter((item) => item.id !== updated.id),
       );
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
       void queryClient.invalidateQueries({ queryKey: ['tags', userID] });
@@ -946,6 +954,9 @@ export function useUnarchiveTask(userID: string) {
         { queryKey: ['tasks', userID, 'detail'] },
         (prev) => (prev && prev.id === updated.id ? { ...updated, subtasks: updated.subtasks ?? prev.subtasks } : prev),
       );
+      if (updated.follow_event_deleted) {
+        void queryClient.invalidateQueries({ queryKey: ['task-event-deleted-notices', userID] });
+      }
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
       void queryClient.invalidateQueries({ queryKey: ['tags', userID] });
     },
@@ -969,6 +980,9 @@ export function useRestoreTask(userID: string) {
         { queryKey: ['tasks', userID, 'detail'] },
         (prev) => (prev && prev.id === updated.id ? { ...updated, subtasks: updated.subtasks ?? prev.subtasks } : prev),
       );
+      if (updated.follow_event_deleted) {
+        void queryClient.invalidateQueries({ queryKey: ['task-event-deleted-notices', userID] });
+      }
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
       void queryClient.invalidateQueries({ queryKey: ['tags', userID] });
     },
@@ -1051,6 +1065,10 @@ export function useBulkTasks(userID: string) {
         if (result.action === 'archive' || result.action === 'delete') {
           queryClient.setQueriesData<Task[]>(
             { queryKey: ['tasks', userID, 'list'] },
+            (prev) => prev?.filter((item) => !updatedByID.has(item.id)),
+          );
+          queryClient.setQueriesData<Task[]>(
+            { queryKey: ['task-event-deleted-notices', userID] },
             (prev) => prev?.filter((item) => !updatedByID.has(item.id)),
           );
         } else {
@@ -1231,6 +1249,15 @@ export function useKeepTaskAfterEventDeleted(userID: string) {
           prev && prev.id === updated.id
             ? { ...updated, subtasks: updated.subtasks ?? prev.subtasks }
             : prev,
+      );
+      queryClient.setQueriesData<Task[]>(
+        { queryKey: ['task-event-deleted-notices', userID] },
+        (prev) =>
+          prev?.map((item) =>
+            item.id === updated.id
+              ? { ...updated, subtasks: updated.subtasks ?? item.subtasks }
+              : item,
+          ),
       );
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
     },
