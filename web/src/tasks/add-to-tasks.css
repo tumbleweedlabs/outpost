@@ -388,30 +388,4 @@
     font-size: 0.8rem;
     color: var(--text-muted);
   }
-
-  /* Mail conversation focus highlight when arriving from a task email link */
-  .mail-conversation-message[data-focused-message="true"] {
-    outline: 2px solid color-mix(in oklab, var(--accent) 55%, transparent);
-    outline-offset: -1px;
-    border-radius: 0.5rem;
-  }
-
-  .mail-thread-bar-tasks-slot {
-    display: inline-flex;
-    align-items: center;
-  }
-
-  .mail-thread-bar-tasks-parked {
-    position: fixed;
-    inset-block-start: -9999px;
-    inset-inline-start: -9999px;
-    pointer-events: none;
-    opacity: 0;
-  }
-
-  .mail-message-head-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.25rem;
-  }
 }

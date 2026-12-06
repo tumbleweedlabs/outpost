@@ -448,6 +448,17 @@ export function MailPage({
     setPinnedMessageID(activeMessage.thread_id);
   }, [activeMessage, focusedMessage, folders, grouping]);
 
+  // Clear focused link state as soon as the User moves to any other conversation or closes the reader.
+  useEffect(() => {
+    if (!focusedMessage) return;
+    if (
+      selectedMessageID !== focusedMessage.messageID &&
+      selectedMessageID !== focusedMessage.threadID
+    ) {
+      setFocusedMessage(null);
+    }
+  }, [focusedMessage, selectedMessageID]);
+
   const activeFocusMessageID =
     focusedMessage &&
     (selectedSummary?.id === focusedMessage.threadID || selectedSummary?.id === focusedMessage.messageID)

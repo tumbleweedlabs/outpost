@@ -708,6 +708,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
           testID="calendar-event-add-to-tasks"
           extraQuickAdd={addToTasksExtra}
           onBeforeNewTask={onClose}
+          onBeforeExistingPicker={onClose}
         />
       )}
       {event && !readOnly && <IconButton icon={Pencil} label="Edit event" ref={editButton} disabled={!actionRules?.canEdit}

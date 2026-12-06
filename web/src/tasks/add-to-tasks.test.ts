@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { RecentItem } from '../shell/recent-items';
 import type { Task } from './api';
-import { cleanPrefilledWaitingTitle } from './quick-add';
+import { cleanPrefilledWaitingTitle, resolveQuickAddCreateExtras } from './quick-add';
 import {
   appendTaskLink,
   buildAddToTasksPrefill,
   buildTaskPickerEmptyState,
+  isTaskPickerSearchSettled,
   removeTaskLink,
 } from './add-to-tasks';
 
@@ -167,5 +168,38 @@ describe('Add to Tasks prefill & picker helpers', () => {
       { kind: 'note', target_id: 'itm_1' },
       { kind: 'file', target_id: 'itm_file' },
     ]);
+  });
+
+  it('tracks whether the picker search input has settled to prevent stale Enter selection', () => {
+    expect(isTaskPickerSearchSettled('', '')).toBe(true);
+    expect(isTaskPickerSearchSettled('  ', '')).toBe(true);
+    expect(isTaskPickerSearchSettled('T-12', '')).toBe(false);
+    expect(isTaskPickerSearchSettled('T-12 ', 'T-12')).toBe(true);
+    expect(isTaskPickerSearchSettled('T-120', 'T-12')).toBe(false);
+  });
+
+  it('omits dismissed extra-chip payloads while retaining active extension fields (#602 slot)', () => {
+    const prefill = {
+      createExtras: { start_date: '2026-12-13', priority: 'high' as const },
+      extraChips: [
+        {
+          id: 'shows',
+          label: 'Shows 1 week before',
+          removable: true,
+          omitCreateExtras: ['start_date'] as const,
+          createExtras: { due_date: '2026-12-20' },
+        },
+      ],
+    };
+
+    expect(resolveQuickAddCreateExtras(prefill, [])).toEqual({
+      start_date: '2026-12-13',
+      priority: 'high',
+      due_date: '2026-12-20',
+    });
+
+    expect(resolveQuickAddCreateExtras(prefill, ['shows'])).toEqual({
+      priority: 'high',
+    });
   });
 });

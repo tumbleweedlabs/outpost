@@ -527,7 +527,7 @@ function MailDesktopBar({
 
       {/* Keep AddToTasksMenu mounted when folded into overflow so its menu and picker dialog stay live. */}
       {!addToTasksInline && addToTasks && (
-        <span ref={addToTasksHostRef} className="mail-thread-bar-tasks-parked">
+        <span ref={addToTasksHostRef} className="mail-thread-bar-tasks-parked" aria-hidden="true">
           {addToTasks}
         </span>
       )}

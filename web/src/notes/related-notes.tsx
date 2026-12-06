@@ -104,6 +104,7 @@ export function NoteLinkedTasks({
             variant="compact"
             testID="note-info-add-to-tasks"
             onBeforeNewTask={onClosePanel}
+            onBeforeExistingPicker={onClosePanel}
           />
         }
         onOpenTask={(task) => {
