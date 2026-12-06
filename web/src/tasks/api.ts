@@ -28,6 +28,8 @@ export type TaskSearchHit = components['schemas']['TaskSearchHit'];
 export type TaskSearchResults = components['schemas']['TaskSearchResults'];
 export type TaskRecurrence = components['schemas']['TaskRecurrence'];
 export type TaskRecurrenceInput = components['schemas']['TaskRecurrenceInput'];
+export type TaskFollow = components['schemas']['TaskFollow'];
+export type TaskFollowInput = components['schemas']['TaskFollowInput'];
 export type TaskReminder = components['schemas']['TaskReminder'];
 export type TaskReminderInput = components['schemas']['TaskReminderInput'];
 export type TaskReminderItem = components['schemas']['TaskReminderItem'];
@@ -287,8 +289,32 @@ export const taskDetailKey = (userID: string, idOrRef: string) =>
   ['tasks', userID, 'detail', idOrRef] as const;
 export const taskRemindersKey = (userID: string, timezone: string) =>
   ['tasks', userID, 'reminders', timezone] as const;
+export const taskEventDeletedNoticesKey = (userID: string, timezone: string) =>
+  ['tasks', userID, 'event-deleted-notices', timezone] as const;
 export const taskLinkedKey = (userID: string, kind: TaskLinkKind, targetID: string) =>
   ['tasks', userID, 'linked', kind, targetID] as const;
+
+export async function fetchActiveTasks(timezone?: string, signal?: AbortSignal): Promise<Task[]> {
+  const items: Task[] = [];
+  let after: string | undefined;
+  do {
+    const page = requireData(
+      await apiClient.GET('/api/v1/tasks', {
+        signal,
+        params: {
+          query: {
+            limit: 200,
+            ...(timezone ? { timezone } : {}),
+            ...(after ? { after } : {}),
+          },
+        },
+      }),
+    );
+    items.push(...(page.items ?? []));
+    after = page.has_more && page.next_cursor ? page.next_cursor : undefined;
+  } while (after);
+  return items;
+}
 
 export async function fetchTaskReminders(params: {
   from: string;
@@ -321,9 +347,10 @@ export async function fetchTaskReminders(params: {
 export function taskColumnsQuery(userID: string, timezone: string) {
   return queryOptions({
     queryKey: taskColumnsKey(userID, timezone),
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const data = requireData(
         await apiClient.GET('/api/v1/tasks/columns', {
+          signal,
           params: { query: { timezone } },
         }),
       );
@@ -335,9 +362,10 @@ export function taskColumnsQuery(userID: string, timezone: string) {
 export function taskCountsQuery(userID: string, timezone: string) {
   return queryOptions({
     queryKey: taskCountsKey(userID, timezone),
-    queryFn: async () =>
+    queryFn: async ({ signal }) =>
       requireData(
         await apiClient.GET('/api/v1/tasks/counts', {
+          signal,
           params: { query: { timezone } },
         }),
       ),
@@ -386,8 +414,8 @@ export function useSharedTags(
 export function taskTagsQuery(userID: string) {
   return queryOptions({
     queryKey: taskTagsKey(userID),
-    queryFn: async () => {
-      const data = requireData(await apiClient.GET('/api/v1/tasks/tags'));
+    queryFn: async ({ signal }) => {
+      const data = requireData(await apiClient.GET('/api/v1/tasks/tags', { signal }));
       return data.items ?? [];
     },
   });
@@ -410,12 +438,13 @@ export function taskListQuery(
   const tagFilter = tags && tags.length > 0 ? [...tags] : undefined;
   return queryOptions({
     queryKey: taskListKey(userID, view, timezone, tagFilter),
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const items: Task[] = [];
       let after: string | undefined;
       for (;;) {
         const page = requireData(
           await apiClient.GET('/api/v1/tasks', {
+            signal,
             params: {
               query: {
                 view: apiView,
@@ -441,9 +470,10 @@ export type TaskPatch = components['schemas']['UpdateTaskInputBody'];
 export function taskDetailQuery(userID: string, idOrRef: string, timezone?: string) {
   return queryOptions({
     queryKey: taskDetailKey(userID, idOrRef),
-    queryFn: async () =>
+    queryFn: async ({ signal }) =>
       requireData(
         await apiClient.GET('/api/v1/tasks/{id}', {
+          signal,
           params: {
             path: { id: idOrRef },
             ...(timezone ? { query: { timezone } } : {}),
@@ -501,9 +531,10 @@ export function usePagedTasksList(
     enabled: options?.enabled ?? true,
     initialPageParam: undefined,
     getNextPageParam: (page) => (page.has_more && page.next_cursor ? page.next_cursor : undefined),
-    queryFn: async ({ pageParam }) =>
+    queryFn: async ({ pageParam, signal }) =>
       requireData(
         await apiClient.GET('/api/v1/tasks', {
+          signal,
           params: {
             query: {
               view,
@@ -562,9 +593,14 @@ export function useCreateTask(userID: string) {
           body: input,
         }),
       ),
-    onSuccess: () => {
+    onSuccess: (_created, vars) => {
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
       void queryClient.invalidateQueries({ queryKey: ['tags', userID] });
+      if (vars.follow?.kind === 'event') {
+        void queryClient.invalidateQueries({ queryKey: ['calendar', userID] });
+      } else if (vars.follow?.kind === 'birthday') {
+        void queryClient.invalidateQueries({ queryKey: ['contacts', userID, 'card'] });
+      }
     },
   });
 }
@@ -812,9 +848,15 @@ export function useDeleteTask(userID: string) {
         }),
       );
     },
-    onSuccess: () => {
+    onSuccess: (_result, vars) => {
+      const target = 'task' in vars ? vars.task : vars;
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
       void queryClient.invalidateQueries({ queryKey: ['tags', userID] });
+      if (target.follow?.kind === 'event') {
+        void queryClient.invalidateQueries({ queryKey: ['calendar', userID] });
+      } else if (target.follow?.kind === 'birthday') {
+        void queryClient.invalidateQueries({ queryKey: ['contacts', userID, 'card'] });
+      }
     },
   });
 }
@@ -1131,6 +1173,64 @@ export function useShowTaskNow(userID: string) {
       queryClient.setQueriesData<Task>(
         { queryKey: ['tasks', userID, 'detail'] },
         (prev) => (prev && prev.id === updated.id ? { ...updated, subtasks: updated.subtasks ?? prev.subtasks } : prev),
+      );
+      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+    },
+  });
+}
+
+export async function keepTaskAfterEventDeletedRequest(
+  idOrRef: string,
+  options?: { etag?: string; skipIfMatch?: boolean; timezone?: string },
+): Promise<Task> {
+  return requireData(
+    await apiClient.POST('/api/v1/tasks/{id}/keep-after-event-deleted', {
+      params: {
+        path: { id: idOrRef },
+        ...(options?.timezone ? { query: { timezone: options.timezone } } : {}),
+        header: {
+          'Idempotency-Key': idempotencyKey(),
+          ...(!options?.skipIfMatch && options?.etag ? { 'If-Match': options.etag } : {}),
+        },
+      },
+    }),
+  );
+}
+
+export function useKeepTaskAfterEventDeleted(userID: string) {
+  const queryClient = useQueryClient();
+  const timezone = useTasksTimezone(userID);
+  return useMutation({
+    mutationFn: async ({
+      task,
+      etag,
+      skipIfMatch,
+    }: {
+      task: Pick<Task, 'id' | 'ref' | 'etag'>;
+      etag?: string;
+      skipIfMatch?: boolean;
+    }): Promise<Task> =>
+      keepTaskAfterEventDeletedRequest(task.id, {
+        etag: etag ?? task.etag,
+        skipIfMatch,
+        timezone,
+      }),
+    onSuccess: (updated) => {
+      queryClient.setQueriesData<Task[]>(
+        { queryKey: ['tasks', userID, 'list'] },
+        (prev) =>
+          prev?.map((item) =>
+            item.id === updated.id
+              ? { ...updated, subtasks: updated.subtasks ?? item.subtasks }
+              : item,
+          ),
+      );
+      queryClient.setQueriesData<Task>(
+        { queryKey: ['tasks', userID, 'detail'] },
+        (prev) =>
+          prev && prev.id === updated.id
+            ? { ...updated, subtasks: updated.subtasks ?? prev.subtasks }
+            : prev,
       );
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
     },

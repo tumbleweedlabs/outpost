@@ -26,6 +26,7 @@ export interface PillarEventContext {
   readonly queryClient: QueryClient;
   queueMailRefresh: () => void;
   queueBirthdayRefresh: () => void;
+  queueTasksRefresh: () => void;
   invalidateStorageUsage: () => void;
   notifyNoteRefresh: (signal: NoteRefreshSignal) => void;
 }
@@ -118,7 +119,7 @@ export function createDefaultPillarHandlers(): PillarEventHandlerRegistry {
       }
     },
     tasks(_eventName, _payload, context) {
-      void context.queryClient.invalidateQueries({ queryKey: ['tasks'] });
+      context.queueTasksRefresh();
       void context.queryClient.invalidateQueries({ queryKey: ['tags'] });
     },
   };
@@ -215,6 +216,7 @@ export function createWorkspaceEventDispatcher(
 
     const birthdays = coalescedRefresher(queryClient, ['calendar-birthdays', userID]);
     const mail = coalescedRefresher(queryClient, ['mail', userID]);
+    const tasks = coalescedRefresher(queryClient, ['tasks']);
     let searchRefresh: ReturnType<typeof setTimeout> | undefined;
     let usageRefresh: ReturnType<typeof setTimeout> | undefined;
     let active = true;
@@ -227,14 +229,17 @@ export function createWorkspaceEventDispatcher(
       usageRefresh = undefined;
       birthdays.stop();
       mail.stop();
+      tasks.stop();
     }
 
     function refreshAll() {
       birthdays.queue();
       mail.queue();
+      tasks.queue();
       void queryClient.invalidateQueries({
         refetchType: 'active',
-        predicate: ({ queryKey }) => queryKey[0] !== 'calendar-birthdays' && queryKey[0] !== 'mail',
+        predicate: ({ queryKey }) =>
+          queryKey[0] !== 'calendar-birthdays' && queryKey[0] !== 'mail' && queryKey[0] !== 'tasks',
       });
     }
 
@@ -253,6 +258,7 @@ export function createWorkspaceEventDispatcher(
       queryClient,
       queueMailRefresh: mail.queue,
       queueBirthdayRefresh: birthdays.queue,
+      queueTasksRefresh: tasks.queue,
       invalidateStorageUsage,
       notifyNoteRefresh,
     };
@@ -369,6 +375,7 @@ export function createWorkspaceEventDispatcher(
           // A query that already started may have missed a change before the stream opened.
           birthdays.queueIfStarted();
           mail.queueIfStarted();
+          tasks.queueIfStarted();
         }
         notifyNoteRefresh({ reconnect: reconnected });
       },

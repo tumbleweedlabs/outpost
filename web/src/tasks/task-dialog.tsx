@@ -37,9 +37,11 @@ import {
   isTaskEffectivelyDone,
   minutesToHHMM,
   patchTaskRequest,
+  restoreTaskRequest,
   toTaskLinkInputs,
   useCreateTask,
   useDeleteTask,
+  useKeepTaskAfterEventDeleted,
   useMoveTask,
   useResolveTaskLink,
   useShowTaskNow,
@@ -50,6 +52,7 @@ import {
   type TaskActionExtensions,
   type TaskColumn,
   type TaskDialogSlots,
+  type TaskFollow,
   type TaskLink,
   type TaskPatch,
   type TaskReminder,
@@ -59,6 +62,13 @@ import {
 } from './api';
 import { DueChip, TaskCheck } from './card';
 import { TaskActionMenuContent } from './context-menu';
+import {
+  eventDeletedBannerText,
+  FOLLOW_DIALOG_LEAD_OPTIONS,
+  followDetachPrompt,
+  formatFollowLead,
+  formatFollowSummary,
+} from './follow';
 import { linkKey, TaskLinksSection, type LinkCandidate } from './link-picker';
 import { TaskWaitingOnEditor } from './waiting-picker';
 import { formatRecurrenceHistory, RecurrencePicker, RecurringShowFromField } from './recurrence-picker';
@@ -281,7 +291,7 @@ export function TaskDialogHost({
     <dialog
       ref={setRef}
       className="task-dialog"
-      data-testid="task-dialog"
+      data-testid={isOpen ? 'task-dialog' : undefined}
       aria-label={label}
       onCancel={(event) => {
         if (event.target !== event.currentTarget) return;
@@ -438,6 +448,7 @@ function TaskDialogBody({
   const createTask = useCreateTask(userID);
   const moveTask = useMoveTask(userID);
   const deleteTask = useDeleteTask(userID);
+  const keepAfterEventDeleted = useKeepTaskAfterEventDeleted(userID);
   const resolveTaskLink = useResolveTaskLink(userID);
   const showTaskNow = useShowTaskNow(userID);
   const stopRepeating = useStopTaskRepeating(userID);
@@ -448,6 +459,11 @@ function TaskDialogBody({
     dueTime?: string;
     reminder?: TaskReminder | null;
   } | null>(null);
+  const [pendingDetach, setPendingDetach] = useState<{
+    follow: TaskFollow;
+    apply: () => void;
+  } | null>(null);
+  const [detachCancelSeq, setDetachCancelSeq] = useState(0);
   const [linksDraft, setLinksDraft] = useState<TaskLink[] | null>(null);
   const linksDraftRef = useRef<TaskLink[] | null>(null);
   const lastAddedLinkRef = useRef<{ kind: TaskLink['kind']; targetID: string } | null>(null);
@@ -792,7 +808,27 @@ function TaskDialogBody({
       }
       try {
         await deleteTask.mutateAsync({ task: snapshot, etag: snapshot.etag });
-        showToast({ message: `Moved ${snapshot.ref} to Trash` });
+        showToast({
+          id: 'tasks-trash',
+          message: `Moved ${snapshot.ref} to Trash`,
+          action: {
+            label: 'Undo',
+            run: () => {
+              void restoreTaskRequest(snapshot.id, { skipIfMatch: true })
+                .then(() => {
+                  void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+                  void queryClient.invalidateQueries({ queryKey: ['tags', userID] });
+                })
+                .catch((undoErr) => {
+                  showToast({
+                    message: 'Could not restore task',
+                    detail: undoErr instanceof Error ? undoErr.message : undefined,
+                    tone: 'error',
+                  });
+                });
+            },
+          },
+        });
         onClose(snapshot.parent_id ? snapshot : null);
       } catch (err) {
         deletedRef.current = false;
@@ -803,7 +839,34 @@ function TaskDialogBody({
         });
       }
     });
-  }, [actionExtensions, deleteTask, onClose, queueSerializedAction]);
+  }, [actionExtensions, deleteTask, onClose, queryClient, queueSerializedAction, userID]);
+
+  const handleKeepAfterEventDeleted = useCallback(() => {
+    if (!latestTaskRef.current.follow_event_deleted || latestTaskRef.current.deleted_at) return;
+    queueSerializedAction(async () => {
+      if (!latestTaskRef.current.follow_event_deleted || latestTaskRef.current.deleted_at) return;
+      try {
+        const updated = await keepAfterEventDeleted.mutateAsync({
+          task: latestTaskRef.current,
+          etag: latestEtagRef.current,
+        });
+        latestEtagRef.current = updated.etag;
+        updateCaches(updated);
+        showToast({ message: `Kept ${updated.ref}` });
+      } catch (err) {
+        if (err instanceof APIError && err.status === 412) {
+          conflictRef.current = true;
+          setConflict(true);
+          return;
+        }
+        showToast({
+          message: 'Could not keep task',
+          detail: err instanceof Error ? err.message : undefined,
+          tone: 'error',
+        });
+      }
+    });
+  }, [keepAfterEventDeleted, queueSerializedAction, updateCaches]);
 
   const focusWaitingInput = useCallback(() => {
     requestAnimationFrame(() => {
@@ -886,7 +949,7 @@ function TaskDialogBody({
   // Keyboard stepping (ArrowUp/ArrowDown + customized tasks.next/tasks.previous) and task actions while not typing.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (paused || menuOpen || event.defaultPrevented || isTypingTarget(event.target)) return;
+      if (paused || menuOpen || pendingDetach || event.defaultPrevented || isTypingTarget(event.target)) return;
       const openDialogs = document.querySelectorAll('dialog[open]');
       if (openDialogs.length > 0 && dialogEl && openDialogs[openDialogs.length - 1] !== dialogEl) {
         return;
@@ -952,6 +1015,7 @@ function TaskDialogBody({
     next,
     onNavigateTask,
     paused,
+    pendingDetach,
     prev,
     queueSerializedAction,
     settleTitleAndFlush,
@@ -1302,6 +1366,37 @@ function TaskDialogBody({
         </div>
       )}
 
+      {task.follow_event_deleted && !task.deleted_at && !task.archived_at && (
+        <div
+          className="task-dialog-event-deleted"
+          role="status"
+          data-testid="task-dialog-event-deleted-banner"
+        >
+          <span>{eventDeletedBannerText(task)}</span>
+          <div className="task-dialog-event-deleted-actions">
+            <button
+              type="button"
+              className="secondary-button tasks-row-action"
+              data-testid="task-dialog-event-deleted-keep"
+              disabled={keepAfterEventDeleted.isPending || conflict}
+              onClick={handleKeepAfterEventDeleted}
+            >
+              Keep
+            </button>
+            <button
+              type="button"
+              className="secondary-button tasks-row-action"
+              data-tone="danger"
+              data-testid="task-dialog-event-deleted-delete"
+              disabled={deleteTask.isPending || conflict}
+              onClick={handleDelete}
+            >
+              Delete
+            </button>
+          </div>
+        </div>
+      )}
+
       {conflict && (
         <div className="task-dialog-conflict" role="alert" data-testid="task-dialog-conflict">
           <span>This task changed elsewhere. Reload the latest version before editing.</span>
@@ -1504,39 +1599,58 @@ function TaskDialogBody({
                 weekStart={weekStart}
                 placeholder="No due date"
                 disabled={conflict}
-                allowClear={!task.has_recurrence}
+                allowClear={!task.has_recurrence || Boolean(task.follow)}
                 testID="task-dialog-due-date"
                 clearTestID="task-dialog-due-date-clear"
                 portalContainer={dialogEl}
                 onChange={(nextDate) => {
-                  if (!nextDate) {
-                    delete pendingPatchRef.current.reminder;
-                    setScheduleDraft({ dueDate: '', dueTime: '', reminder: null });
-                    queuePatch({ due_date: '', due_time: '' }, true);
-                  } else {
-                    if (!effectiveDueDate) {
+                  const applyDueDateChange = (detachFollow: boolean) => {
+                    const followPatch = detachFollow ? { follow: { kind: 'none' as const } } : {};
+                    if (!nextDate) {
                       delete pendingPatchRef.current.reminder;
-                      const def = selectValueToReminderInput(reminderDefaults.date);
-                      setScheduleDraft({
-                        dueDate: nextDate,
-                        dueTime: '',
-                        reminder: def.kind === 'none' ? null : def,
-                      });
+                      setScheduleDraft({ dueDate: '', dueTime: '', reminder: null });
+                      queuePatch({ ...followPatch, due_date: '', due_time: '' }, true);
                     } else {
-                      setScheduleDraft((prev) => ({ ...prev, dueDate: nextDate }));
+                      if (!effectiveDueDate) {
+                        delete pendingPatchRef.current.reminder;
+                        const def = selectValueToReminderInput(reminderDefaults.date);
+                        setScheduleDraft({
+                          dueDate: nextDate,
+                          dueTime: '',
+                          reminder: def.kind === 'none' ? null : def,
+                        });
+                      } else {
+                        setScheduleDraft((prev) => ({ ...prev, dueDate: nextDate }));
+                      }
+                      queuePatch({ ...followPatch, due_date: nextDate }, true);
                     }
-                    queuePatch({ due_date: nextDate }, true);
+                  };
+                  if (task.follow) {
+                    setPendingDetach({
+                      follow: task.follow,
+                      apply: () => applyDueDateChange(true),
+                    });
+                    return;
                   }
+                  applyDueDateChange(false);
                 }}
                 footer={
-                  task.scheduled_due_date && task.due_date && task.scheduled_due_date !== task.due_date ? (
-                    <span className="task-dialog-schedule-note" data-testid="task-dialog-scheduled-hint">
-                      Scheduled {formatDueDate(task.scheduled_due_date, today)}
-                    </span>
-                  ) : undefined
+                  <>
+                    {task.follow && (
+                      <span className="task-dialog-follow-summary" data-testid="task-dialog-follow-summary">
+                        {formatFollowSummary(task.follow)}
+                      </span>
+                    )}
+                    {task.scheduled_due_date && task.due_date && task.scheduled_due_date !== task.due_date && (
+                      <span className="task-dialog-schedule-note" data-testid="task-dialog-scheduled-hint">
+                        Scheduled {formatDueDate(task.scheduled_due_date, today)}
+                      </span>
+                    )}
+                  </>
                 }
               />
               <TaskQuickTimeField
+                key={`due-time-${detachCancelSeq}`}
                 label="Due time"
                 value={effectiveDueTime}
                 timeFormat={timeFormat}
@@ -1544,23 +1658,34 @@ function TaskDialogBody({
                 testID="task-dialog-due-time"
                 clearTestID="task-dialog-due-time-clear"
                 onChange={(nextTime) => {
-                  const hadTime = Boolean(effectiveDueTime);
-                  const willHaveTime = Boolean(nextTime);
-                  if (hadTime !== willHaveTime) {
-                    delete pendingPatchRef.current.reminder;
-                    const def = selectValueToReminderInput(
-                      willHaveTime ? reminderDefaults.timed : reminderDefaults.date,
-                    );
-                    setScheduleDraft((prev) => ({
-                      ...prev,
-                      dueDate: effectiveDueDate,
-                      dueTime: nextTime,
-                      reminder: def.kind === 'none' ? null : def,
-                    }));
-                  } else {
-                    setScheduleDraft((prev) => ({ ...prev, dueTime: nextTime }));
+                  const applyDueTimeChange = (detachFollow: boolean) => {
+                    const followPatch = detachFollow ? { follow: { kind: 'none' as const } } : {};
+                    const hadTime = Boolean(effectiveDueTime);
+                    const willHaveTime = Boolean(nextTime);
+                    if (hadTime !== willHaveTime) {
+                      delete pendingPatchRef.current.reminder;
+                      const def = selectValueToReminderInput(
+                        willHaveTime ? reminderDefaults.timed : reminderDefaults.date,
+                      );
+                      setScheduleDraft((prev) => ({
+                        ...prev,
+                        dueDate: effectiveDueDate,
+                        dueTime: nextTime,
+                        reminder: def.kind === 'none' ? null : def,
+                      }));
+                    } else {
+                      setScheduleDraft((prev) => ({ ...prev, dueTime: nextTime }));
+                    }
+                    queuePatch({ ...followPatch, due_time: nextTime }, true);
+                  };
+                  if (task.follow) {
+                    setPendingDetach({
+                      follow: task.follow,
+                      apply: () => applyDueTimeChange(true),
+                    });
+                    return;
                   }
-                  queuePatch({ due_time: nextTime }, true);
+                  applyDueTimeChange(false);
                 }}
               />
               <TaskReminderField
@@ -1578,7 +1703,91 @@ function TaskDialogBody({
                   queuePatch({ reminder: nextReminder }, true);
                 }}
               />
-              {!task.parent_id && task.has_recurrence && task.recurrence ? (
+              {task.follow ? (
+                <FollowLeadField
+                  follow={task.follow}
+                  disabled={conflict || Boolean(task.archived_at || task.deleted_at)}
+                  onChange={(nextDays) => {
+                    if (!task.follow) return;
+                    const followInput =
+                      task.follow.kind === 'birthday'
+                        ? {
+                            kind: 'birthday' as const,
+                            contact_id: task.follow.contact_id,
+                            show_days_before: nextDays,
+                          }
+                        : {
+                            kind: 'event' as const,
+                            event_id: task.follow.event_id,
+                            show_days_before: nextDays,
+                          };
+                    queuePatch({ follow: followInput }, true);
+                  }}
+                  footer={
+                    task.completed_at && task.return_date && task.return_date > today ? (
+                      <div className="task-dialog-upcoming-note" data-testid="task-dialog-upcoming-hint">
+                        <span>Back {formatDueDate(task.return_date, today)}</span>
+                        <button
+                          type="button"
+                          className="task-dialog-show-now"
+                          data-testid="task-dialog-show-now"
+                          disabled={showTaskNow.isPending || conflict}
+                          onClick={() => {
+                            queueSerializedAction(async () => {
+                              try {
+                                const updated = await showTaskNow.mutateAsync({
+                                  task: latestTaskRef.current,
+                                  etag: latestEtagRef.current,
+                                });
+                                latestEtagRef.current = updated.etag;
+                                showToast({ message: `Moved ${task.ref} to Board` });
+                              } catch (err) {
+                                showToast({
+                                  message: 'Could not show task on Board',
+                                  detail: err instanceof Error ? err.message : undefined,
+                                  tone: 'error',
+                                });
+                              }
+                            });
+                          }}
+                        >
+                          Show now
+                        </button>
+                      </div>
+                    ) : task.start_date && task.start_date > today && !task.completed_at ? (
+                      <div className="task-dialog-upcoming-note" data-testid="task-dialog-upcoming-hint">
+                        <span>In Upcoming until {formatDueDate(task.start_date, today)}</span>
+                        <button
+                          type="button"
+                          className="task-dialog-show-now"
+                          data-testid="task-dialog-show-now"
+                          disabled={showTaskNow.isPending || conflict}
+                          onClick={() => {
+                            queueSerializedAction(async () => {
+                              try {
+                                const updated = await showTaskNow.mutateAsync({
+                                  task: latestTaskRef.current,
+                                  etag: latestEtagRef.current,
+                                });
+                                latestEtagRef.current = updated.etag;
+                                showToast({ message: `Moved ${task.ref} to Board` });
+                              } catch (err) {
+                                showToast({
+                                  message: 'Could not show task on Board',
+                                  detail: err instanceof Error ? err.message : undefined,
+                                  tone: 'error',
+                                });
+                              }
+                            });
+                          }}
+                        >
+                          Show now
+                        </button>
+                      </div>
+                    ) : undefined
+                  }
+                />
+              ) : !task.parent_id && task.has_recurrence && task.recurrence ? (
                 <RecurringShowFromField
                   recurrence={task.recurrence}
                   disabled={conflict || Boolean(task.archived_at || task.deleted_at)}
@@ -1665,15 +1874,38 @@ function TaskDialogBody({
                 />
               )}
               {!task.parent_id && (
-                <RecurrencePicker
-                  recurrence={task.recurrence}
-                  hasDueDate={Boolean(task.due_date)}
-                  weekStart={weekStart}
-                  disabled={conflict || Boolean(task.archived_at || task.deleted_at)}
-                  stopping={stopRepeating.isPending}
-                  onChange={(nextRecurrence) => queuePatch({ recurrence: nextRecurrence }, true)}
-                  onStopRepeating={handleStopRepeating}
-                />
+                <>
+                  <RecurrencePicker
+                    key={`recurrence-${detachCancelSeq}`}
+                    recurrence={task.recurrence}
+                    hasDueDate={Boolean(task.due_date)}
+                    weekStart={weekStart}
+                    disabled={conflict || Boolean(task.archived_at || task.deleted_at)}
+                    stopping={stopRepeating.isPending}
+                    onChange={(nextRecurrence) => {
+                      if (task.follow) {
+                        setPendingDetach({
+                          follow: task.follow,
+                          apply: () =>
+                            queuePatch(
+                              { follow: { kind: 'none' }, recurrence: nextRecurrence },
+                              true,
+                            ),
+                        });
+                        return;
+                      }
+                      queuePatch({ recurrence: nextRecurrence }, true);
+                    }}
+                    onStopRepeating={handleStopRepeating}
+                  />
+                  {task.follow?.repeating && (
+                    <span className="task-dialog-schedule-note" data-testid="task-dialog-follow-repeat-note">
+                      {task.follow.kind === 'birthday'
+                        ? 'Repeats yearly with birthday'
+                        : 'Repeats with event schedule'}
+                    </span>
+                  )}
+                </>
               )}
             </>
           )}
@@ -1751,7 +1983,141 @@ function TaskDialogBody({
             </span>
           ))}
       </footer>
+
+      {pendingDetach && (
+        <FollowDetachConfirmDialog
+          follow={pendingDetach.follow}
+          onCancel={() => {
+            setPendingDetach(null);
+            setDetachCancelSeq((n) => n + 1);
+          }}
+          onProceed={() => {
+            const action = pendingDetach.apply;
+            setPendingDetach(null);
+            action();
+          }}
+        />
+      )}
     </div>
+  );
+}
+
+function FollowLeadField({
+  follow,
+  disabled = false,
+  onChange,
+  footer,
+}: {
+  follow: TaskFollow;
+  disabled?: boolean;
+  onChange: (days: number) => void;
+  footer?: ReactNode;
+}) {
+  const selectID = useId();
+  const currentDays = follow.show_days_before ?? 0;
+  const hasCustom =
+    currentDays > 0 && !FOLLOW_DIALOG_LEAD_OPTIONS.some((opt) => opt.days === currentDays);
+
+  return (
+    <div className="task-field" data-testid="task-follow-lead-field">
+      <label className="task-field-label" htmlFor={selectID}>
+        Show on Board from
+      </label>
+      <select
+        id={selectID}
+        aria-label="Show on Board from"
+        data-testid="task-dialog-follow-lead"
+        disabled={disabled}
+        value={String(currentDays)}
+        onChange={(event) => {
+          const parsed = Number.parseInt(event.currentTarget.value, 10);
+          if (!Number.isNaN(parsed) && parsed >= 0 && parsed <= 365) {
+            onChange(parsed);
+          }
+        }}
+      >
+        {FOLLOW_DIALOG_LEAD_OPTIONS.map((opt) => (
+          <option key={opt.days} value={String(opt.days)}>
+            {opt.label}
+          </option>
+        ))}
+        {hasCustom && (
+          <option value={String(currentDays)}>{formatFollowLead(currentDays)}</option>
+        )}
+      </select>
+      {footer}
+    </div>
+  );
+}
+
+function FollowDetachConfirmDialog({
+  follow,
+  onCancel,
+  onProceed,
+}: {
+  follow: TaskFollow;
+  onCancel: () => void;
+  onProceed: () => void;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const titleID = useId();
+  const bodyID = useId();
+  const prompt = followDetachPrompt(follow);
+  const targetKindWord = follow.kind === 'birthday' ? 'birthday' : 'event';
+
+  useLayoutEffect(() => {
+    const el = dialogRef.current;
+    if (!el) return;
+    if (!el.open) el.showModal();
+    cancelRef.current?.focus();
+    return () => {
+      if (el.open) el.close();
+    };
+  }, []);
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="task-follow-detach-dialog"
+      data-testid="task-follow-detach-dialog"
+      aria-labelledby={titleID}
+      aria-describedby={bodyID}
+      onCancel={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        onCancel();
+      }}
+      onClose={(event) => {
+        event.stopPropagation();
+      }}
+    >
+      <h2 id={titleID} className="task-follow-detach-title">
+        {prompt}
+      </h2>
+      <p id={bodyID} className="task-follow-detach-message">
+        This task will use your date and won’t move if the {targetKindWord} changes. The {targetKindWord} itself won’t be changed.
+      </p>
+      <div className="task-follow-detach-actions">
+        <button
+          ref={cancelRef}
+          type="button"
+          className="secondary-button"
+          data-testid="task-follow-detach-cancel"
+          onClick={onCancel}
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          className="primary-button"
+          data-testid="task-follow-detach-proceed"
+          onClick={onProceed}
+        >
+          Proceed
+        </button>
+      </div>
+    </dialog>
   );
 }
 
