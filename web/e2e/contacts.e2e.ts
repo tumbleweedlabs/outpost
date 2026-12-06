@@ -1,5 +1,7 @@
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { admin, expect, post, searchIn, test } from './instance';
-import type { BrowserContext } from '@playwright/test';
+import type { BrowserContext, Locator, Page } from '@playwright/test';
 
 // Every new Workspace starts with one Address Book, and Contacts opens on it.
 // A scenario that calls it something else renames it, as its User may.
@@ -1776,4 +1778,256 @@ test.describe('touch multi-select on phone', () => {
     await expect(bulkBar).toHaveCount(0);
     await expect(rowOf('Ada')).not.toHaveAttribute('data-selected', 'true');
   });
+});
+
+async function expectContactDropState(page: Page, source: Locator, target: Locator, expected: 'true' | 'invalid' | null) {
+  const transfer = await page.evaluateHandle(() => new DataTransfer());
+  try {
+    await source.dispatchEvent('dragstart', { dataTransfer: transfer });
+    await expect(source).toHaveAttribute('data-dragging', 'true');
+    await target.dispatchEvent('dragover', { dataTransfer: transfer });
+    if (expected === null) {
+      await expect(target).not.toHaveAttribute('data-drop');
+    } else {
+      await expect(target).toHaveAttribute('data-drop', expected);
+    }
+    await target.dispatchEvent('dragleave', { dataTransfer: transfer });
+    await source.dispatchEvent('dragend', { dataTransfer: transfer });
+    await expect(source).not.toHaveAttribute('data-dragging');
+    await expect(target).not.toHaveAttribute('data-drop');
+  } finally {
+    await transfer.dispose();
+  }
+}
+
+test('drags single and multi-selected contacts onto Contact Groups and refuses cross-book drops', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const personal = await startingAddressBook(context, origin, 'Personal');
+  const work = await post<{ id: string }>(context, origin, '/address-books', { name: 'Work' });
+  for (const [first_name, last_name] of [
+    ['Ada', 'Lovelace'],
+    ['Alan', 'Turing'],
+    ['Grace', 'Hopper'],
+    ['Hedy', 'Lamarr'],
+  ]) {
+    await post(context, origin, '/address-books/' + personal.id + '/contacts', { first_name, last_name });
+  }
+  await post(context, origin, '/address-books/' + work.id + '/contacts', { first_name: 'Pat', last_name: 'Smith' });
+  await post(context, origin, '/address-books/' + personal.id + '/groups', { name: 'Neighbors' });
+  await post(context, origin, '/address-books/' + personal.id + '/groups', { name: 'VIPs' });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/contacts');
+
+  const list = page.locator('.contacts-list-scroll');
+  const sidebar = page.getByTestId('pillar-sidebar');
+  const rowOf = (name: string) => list.locator('li[data-contact-id]', {
+    has: page.locator('.contact-list-name', { hasText: new RegExp(`^${name}$`) }),
+  });
+  const btnOf = (name: string) => list.getByRole('button', { name, exact: true });
+  const bookRow = (name: string) => sidebar.locator('.contacts-nav-row[data-book-id]', {
+    has: page.getByRole('button', { name, exact: true }),
+  });
+  const groupRow = (name: string) => sidebar.locator('.contacts-nav-row[data-group-id]', {
+    has: page.getByRole('button', { name, exact: true }),
+  });
+
+  await expect(btnOf('Ada Lovelace')).toBeVisible();
+  await expect(groupRow('Neighbors')).toBeVisible();
+
+  // Valid same-book group lights up as valid; own Address Book stays non-droppable.
+  await expectContactDropState(page, rowOf('Ada Lovelace'), groupRow('Neighbors'), 'true');
+  await expectContactDropState(page, rowOf('Ada Lovelace'), bookRow('Personal'), null);
+
+  // Dragging a single unselected contact onto a Contact Group adds it.
+  await rowOf('Ada Lovelace').dragTo(groupRow('Neighbors'));
+  await expect(page.getByTestId('toast').filter({ hasText: 'Added 1 contact to Neighbors' })).toBeVisible();
+  await expect(sidebar.getByRole('button', { name: 'Neighbors', exact: true })).toHaveAccessibleDescription('1 member');
+
+  // Viewing that group shows the added contact, and dropping onto the active group is a no-op.
+  await sidebar.getByRole('button', { name: 'Neighbors', exact: true }).click();
+  await expect(btnOf('Ada Lovelace')).toBeVisible();
+  await expect(btnOf('Alan Turing')).toHaveCount(0);
+  await expectContactDropState(page, rowOf('Ada Lovelace'), groupRow('Neighbors'), null);
+
+  // Dragging a selected contact from a multi-selection adds all selected contacts to the group.
+  await sidebar.getByRole('button', { name: 'Personal', exact: true }).click();
+  await btnOf('Alan Turing').click();
+  await btnOf('Grace Hopper').click({ modifiers: ['ControlOrMeta'] });
+  await expect(page.getByTestId('contacts-bulk-bar').getByRole('status')).toHaveText('2 selected');
+  await rowOf('Alan Turing').dragTo(groupRow('Neighbors'));
+  await expect(page.getByTestId('toast').filter({ hasText: 'Added 2 contacts to Neighbors' })).toBeVisible();
+  await expect(sidebar.getByRole('button', { name: 'Neighbors', exact: true })).toHaveAccessibleDescription('3 members');
+  await expect(page.getByTestId('contacts-bulk-bar')).toHaveCount(0);
+
+  // Dragging an unselected row while other rows are selected drags only that unselected contact.
+  await btnOf('Ada Lovelace').click();
+  await btnOf('Alan Turing').click({ modifiers: ['ControlOrMeta'] });
+  await expect(page.getByTestId('contacts-bulk-bar').getByRole('status')).toHaveText('2 selected');
+  await rowOf('Hedy Lamarr').dragTo(groupRow('VIPs'));
+  await expect(page.getByTestId('toast').filter({ hasText: 'Added 1 contact to VIPs' })).toBeVisible();
+  await expect(sidebar.getByRole('button', { name: 'VIPs', exact: true })).toHaveAccessibleDescription('1 member');
+  await sidebar.getByRole('button', { name: 'VIPs', exact: true }).click();
+  await expect(btnOf('Hedy Lamarr')).toBeVisible();
+  await expect(btnOf('Ada Lovelace')).toHaveCount(0);
+  await expect(btnOf('Alan Turing')).toHaveCount(0);
+
+  // Dragging a contact from another Address Book (via All Address Books search) onto a Contact Group is refused with a short explanation.
+  await sidebar.getByRole('button', { name: 'Personal', exact: true }).click();
+  const search = await searchIn(page, 'contacts', 'Pat');
+  const contactsSearch = page.getByRole('search', { name: 'Search Contacts' });
+  await contactsSearch.getByLabel('Address Book').selectOption({ label: 'All Address Books' });
+  const patHit = contactsSearch.locator('li[data-contact-id]', {
+    has: page.getByRole('button', { name: /Pat Smith/ }),
+  });
+  await expect(patHit).toBeVisible();
+  await expectContactDropState(page, patHit, groupRow('Neighbors'), 'invalid');
+  await patHit.dragTo(groupRow('Neighbors'));
+  await expect(page.getByTestId('toast').filter({ hasText: "Can't add to Neighbors" })).toContainText('Groups only hold contacts from Personal.');
+  await expect(sidebar.getByRole('button', { name: 'Neighbors', exact: true })).toHaveAccessibleDescription('3 members');
+
+  // Dragging that same search hit from Work onto Personal opens Copy/Move and fetches its ETag cleanly.
+  await expectContactDropState(page, patHit, bookRow('Personal'), 'true');
+  await patHit.dragTo(bookRow('Personal'));
+  const searchTransfer = page.getByTestId('contact-drop-transfer-dialog');
+  await expect(searchTransfer).toBeVisible();
+  await expect(searchTransfer).toContainText('Copy or move to Personal?');
+  await expect(searchTransfer.getByRole('button', { name: 'Copy', exact: true })).toBeEnabled();
+  await searchTransfer.getByRole('button', { name: 'Copy', exact: true }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Copied 1 Contact to Personal.' })).toBeVisible();
+  await expect(sidebar.getByRole('button', { name: 'Personal', exact: true })).toHaveAccessibleDescription('5 contacts');
+  await expect(sidebar.getByRole('button', { name: 'Work', exact: true })).toHaveAccessibleDescription('1 contact');
+  await search.press('Escape');
+});
+
+test('drags contacts onto another writable Address Book for Copy or Move with version checks and read-only guards', async ({ page, context, origin, dataDir }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const personal = await startingAddressBook(context, origin, 'Personal');
+  await post<{ id: string }>(context, origin, '/address-books', { name: 'Work' });
+  const directory = await post<{ id: string }>(context, origin, '/address-books', { name: 'Directory' });
+
+  const personalCards = '/address-books/' + personal.id + '/contacts';
+  await post(context, origin, personalCards, { first_name: 'Ada', last_name: 'Lovelace' });
+  const alan = await post<{ id: string }>(context, origin, personalCards, { first_name: 'Alan', last_name: 'Turing' });
+  await post(context, origin, personalCards, { first_name: 'Grace', last_name: 'Hopper' });
+  await post(context, origin, '/address-books/' + directory.id + '/contacts', { first_name: 'Sam', last_name: 'Reader' });
+  await post(context, origin, '/address-books/' + directory.id + '/groups', { name: 'Staff' });
+
+  // Mark Directory as read-only directly in SQLite so both UI and server enforce read-only rules.
+  const database = new DatabaseSync(join(dataDir, 'outpost.db'));
+  try {
+    database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+    database.prepare('UPDATE address_books SET read_only = TRUE WHERE id = ?').run(directory.id);
+    database.exec('COMMIT');
+  } finally {
+    database.close();
+  }
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/contacts');
+
+  const list = page.locator('.contacts-list-scroll');
+  const sidebar = page.getByTestId('pillar-sidebar');
+  const rowOf = (name: string) => list.locator('li[data-contact-id]', {
+    has: page.locator('.contact-list-name', { hasText: new RegExp(`^${name}$`) }),
+  });
+  const btnOf = (name: string) => list.getByRole('button', { name, exact: true });
+  const bookRow = (name: string) => sidebar.locator('.contacts-nav-row[data-book-id]', {
+    has: page.getByRole('button', { name, exact: true }),
+  });
+  const groupRow = (name: string) => sidebar.locator('.contacts-nav-row[data-group-id]', {
+    has: page.getByRole('button', { name, exact: true }),
+  });
+
+  await expect(btnOf('Ada Lovelace')).toBeVisible();
+  await expect(bookRow('Directory · Read only')).toBeVisible();
+
+  // Dropping onto the contacts' own Address Book is ignored (no highlight, no dialog).
+  await expectContactDropState(page, rowOf('Ada Lovelace'), bookRow('Personal'), null);
+  await rowOf('Ada Lovelace').dragTo(bookRow('Personal'));
+  await expect(page.getByTestId('contact-drop-transfer-dialog')).toHaveCount(0);
+
+  // Dropping onto a read-only Address Book shows invalid state and refuses with an explanation.
+  await expectContactDropState(page, rowOf('Ada Lovelace'), bookRow('Directory · Read only'), 'invalid');
+  await rowOf('Ada Lovelace').dragTo(bookRow('Directory · Read only'));
+  await expect(page.getByTestId('contact-drop-transfer-dialog')).toHaveCount(0);
+  await expect(page.getByTestId('toast').filter({ hasText: 'Directory is read only' })).toContainText("can't be copied or moved into a read-only address book");
+  await expect(sidebar.getByRole('button', { name: 'Directory · Read only', exact: true })).toHaveAccessibleDescription('1 contact');
+
+  // Dropping onto another writable Address Book opens Copy or Move (focusing the safer Copy button); Escape cancels without changing anything.
+  await expectContactDropState(page, rowOf('Ada Lovelace'), bookRow('Work'), 'true');
+  await rowOf('Ada Lovelace').dragTo(bookRow('Work'));
+  const dialog = page.getByTestId('contact-drop-transfer-dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('Copy or move to Work?');
+  await expect(dialog.getByRole('button', { name: 'Copy', exact: true })).toBeFocused();
+  await expect(dialog.getByRole('button', { name: 'Move', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(sidebar.getByRole('button', { name: 'Work', exact: true })).toHaveAccessibleDescription('0 contacts');
+
+  // Choosing Copy keeps the original in Personal and creates a copy in Work.
+  await rowOf('Ada Lovelace').dragTo(bookRow('Work'));
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Copy', exact: true }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Copied 1 Contact to Work.' })).toBeVisible();
+  await expect(sidebar.getByRole('button', { name: 'Personal', exact: true })).toHaveAccessibleDescription('3 contacts');
+  await expect(sidebar.getByRole('button', { name: 'Work', exact: true })).toHaveAccessibleDescription('1 contact');
+
+  // Version check (412): select Alan + Grace, modify Alan via API, drag onto Work and choose Move.
+  await btnOf('Alan Turing').click();
+  await btnOf('Grace Hopper').click({ modifiers: ['ControlOrMeta'] });
+  await expect(page.getByTestId('contacts-bulk-bar').getByRole('status')).toHaveText('2 selected');
+  const alanURL = origin + '/api/v1/contacts/' + alan.id;
+  const current = await context.request.get(alanURL);
+  await expect(current).toBeOK();
+  await expect(await context.request.patch(alanURL, {
+    headers: { Origin: origin, 'If-Match': current.headers().etag! },
+    data: { first_name: 'Alan Updated' },
+  })).toBeOK();
+
+  const listRegion = page.getByRole('region', { name: 'Contact list' });
+  const alanRow = list.locator(`li[data-contact-id="${alan.id}"]`);
+  await expect(alanRow).toContainText('Alan Updated Turing');
+  await expect(alanRow).toHaveAttribute('draggable', 'true');
+  await alanRow.dragTo(bookRow('Work'));
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('2 Contacts');
+  await dialog.getByRole('button', { name: 'Move', exact: true }).click();
+  await expect(listRegion.getByRole('alert')).toContainText('No Contacts were moved. Alan Turing:');
+  await expect(listRegion.getByRole('alert')).toContainText('Clear the selection and choose the current Contacts before trying again.');
+  await expect(sidebar.getByRole('button', { name: 'Personal', exact: true })).toHaveAccessibleDescription('3 contacts');
+  await expect(sidebar.getByRole('button', { name: 'Work', exact: true })).toHaveAccessibleDescription('1 contact');
+
+  // Re-selecting the refreshed rows and dragging onto Work -> Move succeeds.
+  await page.getByTestId('contacts-bulk-bar').getByRole('button', { name: 'Clear selection' }).click();
+  await expect(btnOf('Alan Updated Turing')).toBeVisible();
+  await btnOf('Alan Updated Turing').click();
+  await btnOf('Grace Hopper').click({ modifiers: ['ControlOrMeta'] });
+  await rowOf('Alan Updated Turing').dragTo(bookRow('Work'));
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Move', exact: true }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Moved 2 Contacts to Work.' })).toBeVisible();
+  await expect(sidebar.getByRole('button', { name: 'Personal', exact: true })).toHaveAccessibleDescription('1 contact');
+  await expect(sidebar.getByRole('button', { name: 'Work', exact: true })).toHaveAccessibleDescription('3 contacts');
+
+  // Read-only source Address Book: dropping onto its own group is refused, while dropping onto a writable book offers Copy only.
+  await sidebar.getByRole('button', { name: 'Directory · Read only', exact: true }).click();
+  await expect(btnOf('Sam Reader')).toBeVisible();
+  await expect(groupRow('Staff')).toBeVisible();
+  await expectContactDropState(page, rowOf('Sam Reader'), groupRow('Staff'), 'invalid');
+  await rowOf('Sam Reader').dragTo(groupRow('Staff'));
+  await expect(page.getByTestId('toast').filter({ hasText: "can't change groups in a read-only address book" })).toContainText('Directory is read only');
+  await expect(sidebar.getByRole('button', { name: 'Staff', exact: true })).toHaveAccessibleDescription('0 members');
+
+  await expectContactDropState(page, rowOf('Sam Reader'), bookRow('Work'), 'true');
+  await rowOf('Sam Reader').dragTo(bookRow('Work'));
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('Copy to Work?');
+  await expect(dialog.getByRole('button', { name: 'Copy', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Move', exact: true })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Copy', exact: true }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Copied 1 Contact to Work.' })).toBeVisible();
+  await expect(sidebar.getByRole('button', { name: 'Directory · Read only', exact: true })).toHaveAccessibleDescription('1 contact');
+  await expect(sidebar.getByRole('button', { name: 'Work', exact: true })).toHaveAccessibleDescription('4 contacts');
 });

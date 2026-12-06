@@ -775,7 +775,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
           if (item) setMoving([item]);
         }
       } : undefined,
-      showInDrive: () => void navigate({ to: '/drive', search: { folder: note.parent_id || undefined, preview: note.id } }),
+      showInDrive: () => void navigate({ to: '/drive', search: { folder: note.parent_id || undefined, select: note.id } }),
       remove: canDelete ? () => void removeNote(note, fromList) : undefined,
     };
   }
