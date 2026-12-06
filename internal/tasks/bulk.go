@@ -125,7 +125,7 @@ func (s *Service) BulkTasksTx(ctx context.Context, q *sqlcgen.Queries, workspace
 		if err != nil {
 			return BulkTasksResult{}, err
 		}
-		if row.DeletedAt.Valid {
+		if row.DeletedAt.Valid || row.ArchivedAt.Valid {
 			return BulkTasksResult{}, ErrNotFound
 		}
 		if _, dup := seen[row.ID]; dup {
@@ -175,11 +175,7 @@ func (s *Service) bulkMoveTx(
 	lastPlacedID := ""
 
 	for _, row := range rows {
-		oldCol := colByID[row.ColumnID]
-		sameColumn := row.ColumnID == destCol.ID
-		doneStateAligned := (destCol.Role == ColumnRoleDone && row.CompletedAt.Valid) ||
-			(destCol.Role != ColumnRoleDone && !row.CompletedAt.Valid)
-		if sameColumn && doneStateAligned {
+		if row.ColumnID == destCol.ID {
 			res, err := taskResourceFromRow(row)
 			if err != nil {
 				return BulkTasksResult{}, err
@@ -188,27 +184,23 @@ func (s *Service) bulkMoveTx(
 			continue
 		}
 
-		position := row.Position
-		if !sameColumn {
-			position, err = s.computePositionTx(ctx, q, workspaceID, destCol.ID, "", row.ID, "", lastPlacedID, "top")
-			if err != nil {
-				return BulkTasksResult{}, err
-			}
+		oldCol := colByID[row.ColumnID]
+		position, err := s.computePositionTx(ctx, q, workspaceID, destCol.ID, "", row.ID, "", lastPlacedID, "top")
+		if err != nil {
+			return BulkTasksResult{}, err
 		}
 
 		previousColumnID := row.PreviousColumnID
 		completedAt := row.CompletedAt
 		movedIntoDone := false
+		// Mirror MoveTaskTx: only toggle completion when crossing into or out of Done.
 		if destCol.Role == ColumnRoleDone && oldCol.Role != ColumnRoleDone {
 			movedIntoDone = true
 			previousColumnID = sql.NullString{String: oldCol.ID, Valid: true}
 			if !completedAt.Valid {
 				completedAt = sql.NullString{String: nowStr, Valid: true}
 			}
-		} else if destCol.Role == ColumnRoleDone && !completedAt.Valid {
-			movedIntoDone = true
-			completedAt = sql.NullString{String: nowStr, Valid: true}
-		} else if destCol.Role != ColumnRoleDone && (oldCol.Role == ColumnRoleDone || completedAt.Valid) {
+		} else if destCol.Role != ColumnRoleDone && oldCol.Role == ColumnRoleDone {
 			previousColumnID = sql.NullString{}
 			completedAt = sql.NullString{}
 		}
@@ -233,9 +225,8 @@ func (s *Service) bulkMoveTx(
 		if err != nil {
 			return BulkTasksResult{}, fmt.Errorf("tasks: bulk move task %s: %w", row.ID, err)
 		}
-		if err := s.indexTaskTx(ctx, q, updated); err != nil {
-			return BulkTasksResult{}, err
-		}
+		// Move does not change any FTS-indexed text field (title, description, tags, waiting_on);
+		// skip indexTaskTx so tags/Waiting On indexed by later slices are never overwritten.
 		res, err := taskResourceFromRow(updated)
 		if err != nil {
 			return BulkTasksResult{}, err
@@ -250,12 +241,10 @@ func (s *Service) bulkMoveTx(
 			}
 			out.CascadedSubtaskIDs = append(out.CascadedSubtaskIDs, cascaded...)
 		}
-		if !sameColumn {
-			if err := s.syncSubtaskColumnsTx(ctx, q, workspaceID, row.ID, destCol.ID, nowStr); err != nil {
-				return BulkTasksResult{}, err
-			}
-			lastPlacedID = updated.ID
+		if err := s.syncSubtaskColumnsTx(ctx, q, workspaceID, row.ID, destCol.ID, nowStr); err != nil {
+			return BulkTasksResult{}, err
 		}
+		lastPlacedID = updated.ID
 		out.UpdatedCount++
 		out.Tasks = append(out.Tasks, res)
 	}
@@ -302,9 +291,6 @@ func (s *Service) bulkPriorityTx(
 		})
 		if err != nil {
 			return BulkTasksResult{}, fmt.Errorf("tasks: bulk priority task %s: %w", row.ID, err)
-		}
-		if err := s.indexTaskTx(ctx, q, updated); err != nil {
-			return BulkTasksResult{}, err
 		}
 		res, err := taskResourceFromRow(updated)
 		if err != nil {
@@ -377,9 +363,6 @@ func (s *Service) bulkDueDateTx(
 		})
 		if err != nil {
 			return BulkTasksResult{}, fmt.Errorf("tasks: bulk due_date task %s: %w", row.ID, err)
-		}
-		if err := s.indexTaskTx(ctx, q, updated); err != nil {
-			return BulkTasksResult{}, err
 		}
 		res, err := taskResourceFromRow(updated)
 		if err != nil {

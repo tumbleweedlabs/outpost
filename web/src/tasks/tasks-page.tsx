@@ -656,17 +656,22 @@ export function TasksPage({
             return;
           }
           case 'tasks.complete': {
+            if (selection.count > 1) {
+              const doneCol = columns.find((c) => c.role === 'done');
+              const openSelected = selection.selectedItems.filter((t) => !t.parent_id && !t.completed_at);
+              if (doneCol && openSelected.length > 0) {
+                handleMoveTasks(openSelected, doneCol);
+              }
+              return;
+            }
             if (!activeTask) return;
             handleToggleDone(activeTask, !Boolean(activeTask.completed_at), { keepFocus: true });
             return;
           }
           case 'tasks.trash': {
+            // Wire Delete/# shortcut once Archive & Trash (#585) provides Trash view + Undo restore.
             if (actionExtensions?.onDelete && selection.selectedItems.length > 0) {
               actionExtensions.onDelete(selection.selectedItems);
-              return;
-            }
-            if (selection.count === 1 && activeTask) {
-              handleDeleteTask(activeTask);
             }
             return;
           }
@@ -694,8 +699,9 @@ export function TasksPage({
         actionExtensions,
         activeID,
         activeTask,
+        columns,
         focusInboxQuickAdd,
-        handleDeleteTask,
+        handleMoveTasks,
         handleToggleDone,
         keyGroups,
         selection,
@@ -1913,7 +1919,6 @@ function TaskRow({
       data-testid={`tasks-row-${task.ref}`}
       data-done={done || undefined}
       data-selected={selected ? 'true' : undefined}
-      aria-selected={selected || undefined}
       tabIndex={tabbable ? 0 : -1}
       {...(selectionProps ?? {
         onClick: () => {

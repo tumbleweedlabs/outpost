@@ -250,4 +250,19 @@ func TestTasksBulkValidationAndAtomicity(t *testing.T) {
 	if got := getTaskHTTP(t, f, f.aliceCookie, parent.ID); got.Priority != "none" {
 		t.Fatalf("atomic rollback failed: parent priority = %q, want none", got.Priority)
 	}
+
+	// Archived task in batch returns 404 and rolls back atomically without breaking sibling ordering.
+	archived := createTaskHTTP(t, f, f.aliceCookie, map[string]any{"title": "Archived task", "column_id": inboxID})
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `UPDATE tasks SET archived_at = '2026-12-06T12:00:00Z' WHERE id = ?`, archived.ID); err != nil {
+		t.Fatalf("archive task directly: %v", err)
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/bulk", map[string]any{
+		"action":    "move",
+		"task_ids":  []string{archived.ID, parent.ID},
+		"column_id": todoID,
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusNotFound, "not_found")
+	if got := getTaskHTTP(t, f, f.aliceCookie, parent.ID); got.ColumnID != inboxID {
+		t.Fatalf("atomic rollback on archived task failed: parent moved to %q", got.ColumnID)
+	}
 }

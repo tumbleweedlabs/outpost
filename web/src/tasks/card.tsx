@@ -96,7 +96,6 @@ export function Card({
         data-testid={`task-card-${task.ref}`}
         data-done={done || undefined}
         data-selected={selected ? 'true' : undefined}
-        aria-selected={selected || undefined}
         tabIndex={tabbable ? 0 : -1}
         {...(selectionProps ?? {
           onClick: () => onSelect?.(task.id),
