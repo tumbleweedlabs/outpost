@@ -274,10 +274,21 @@ export function readTaskNotificationsSnapshot(userID: string): TaskNotifications
   return taskNoticeSnapshotCache.get(userID) ?? emptyTaskNoticesSnapshot;
 }
 
+function normalizeTaskNoticeID(sourceID: string, rawID: string): string {
+  const fullPrefix = `tasks:${sourceID}:`;
+  if (rawID.startsWith(fullPrefix)) return rawID;
+  const sourcePrefix = `${sourceID}:`;
+  if (rawID.startsWith(sourcePrefix)) return `tasks:${rawID}`;
+  if (rawID.startsWith('tasks:')) return `${fullPrefix}${rawID.slice('tasks:'.length)}`;
+  return `${fullPrefix}${rawID}`;
+}
+
 /**
  * Publishes extensible non-reminder entries into the Bell's Tasks group under
- * `sourceID` (for example, `'event-deleted'` in #602 / T11b-ui). Publishing an
- * empty list keeps `sourceID` marked loaded so stale dismissals prune cleanly.
+ * `sourceID` (for example, `'event-deleted'` in #602 / T11b-ui). Normalizes
+ * every entry's ID to `tasks:${sourceID}:...` so dismissals prune automatically
+ * when the source clears. Publishing an empty list keeps `sourceID` marked
+ * loaded so stale dismissals prune cleanly.
  */
 export function publishTaskNotifications(
   userID: string,
@@ -289,7 +300,11 @@ export function publishTaskNotifications(
     bySource = new Map();
     taskNoticeSourcesByUser.set(userID, bySource);
   }
-  bySource.set(sourceID, notices);
+  const normalized = notices.map((notice) => ({
+    ...notice,
+    id: normalizeTaskNoticeID(sourceID, notice.id),
+  }));
+  bySource.set(sourceID, normalized);
   rebuildTaskNotificationsSnapshot(userID);
   taskNoticeListeners.forEach((listener) => listener());
 }

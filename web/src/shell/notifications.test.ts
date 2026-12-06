@@ -320,19 +320,33 @@ describe('workspace notification builders', () => {
 
     publishTaskNotifications(userID, 'event-deleted', [
       {
-        id: 'event-deleted:tsk_22',
+        id: 'tsk_22',
         revision: '2',
         taskID: 'tsk_22',
         taskRef: 'T-22',
         title: 'Buy flowers',
         detail: 'Its event was deleted',
       },
+      {
+        id: 'event-deleted:tsk_23',
+        revision: '1',
+        taskID: 'tsk_23',
+        taskRef: 'T-23',
+        title: 'Book venue',
+        detail: 'Its event was deleted',
+      },
     ]);
-    expect(readTaskNotificationsSnapshot(userID)).toEqual({
+    const snapshot = readTaskNotificationsSnapshot(userID);
+    expect(snapshot).toEqual({
       notices: [
         expect.objectContaining({
-          id: 'event-deleted:tsk_22',
+          id: 'tasks:event-deleted:tsk_22',
           taskRef: 'T-22',
+          detail: 'Its event was deleted',
+        }),
+        expect.objectContaining({
+          id: 'tasks:event-deleted:tsk_23',
+          taskRef: 'T-23',
           detail: 'Its event was deleted',
         }),
       ],
@@ -341,10 +355,18 @@ describe('workspace notification builders', () => {
 
     // Publishing empty list keeps the source marked loaded so stale dismissals prune.
     publishTaskNotifications(userID, 'event-deleted', []);
-    expect(readTaskNotificationsSnapshot(userID)).toEqual({
+    const afterClear = readTaskNotificationsSnapshot(userID);
+    expect(afterClear).toEqual({
       notices: [],
       loadedPrefixes: ['tasks:event-deleted:'],
     });
+    expect(
+      pruneDismissedForLoadedSources(
+        { 'tasks:event-deleted:tsk_22': '2', 'admin:insecure-http': 'insecure-http' },
+        afterClear.loadedPrefixes,
+        [],
+      ),
+    ).toEqual({ 'admin:insecure-http': 'insecure-http' });
 
     clearTaskNotifications(userID, 'event-deleted');
     expect(readTaskNotificationsSnapshot(userID)).toEqual({ notices: [], loadedPrefixes: [] });
