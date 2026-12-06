@@ -10,6 +10,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
+	"github.com/tumbleweedlabs/outpost/internal/dav"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
@@ -85,7 +86,7 @@ func davObjectFor(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.Da
 	}
 	// A new event keeps the member name a native client chose, so a phone and
 	// the provider agree on its URL.
-	return strings.TrimSuffix(collection.Href, "/") + "/" + davMemberSegment(davEventName(event.ID, event.DavName)), "", nil
+	return strings.TrimSuffix(collection.Href, "/") + "/" + dav.MemberSegment(calendar.DAVEventName(event.ID, event.DavName)), "", nil
 }
 
 // noteDAVPut records, in the transaction of a local change, that the event
