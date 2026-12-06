@@ -236,7 +236,7 @@ func TestS3LargeUploadSwitchesToLockedCompareWhenCompletionIgnoresConditions(t *
 			check := &s3WriteCheck{}
 			check.store(s3VerifiedWrite)
 			client.mode = &check.verified
-			m := &s3Mutation{target: s3WorkspaceTarget{permissions: permissions, cfg: config.S3Settings{Bucket: "bucket"}, prefix: "ws"}, client: client}
+			m := &s3StorageBackend{target: s3WorkspaceTarget{permissions: permissions, cfg: config.S3Settings{Bucket: "bucket"}, prefix: "ws"}, client: client}
 			ctx := t.Context()
 			upload, err := m.largeUploadClient(ctx)
 			if err != nil {
@@ -286,7 +286,7 @@ func TestS3LargeUploadKeepsConditionsWhenCompletionHonorsThem(t *testing.T) {
 	t.Parallel()
 	mem, client := quirkyS3(t, memS3Quirks{}, nil)
 	client.mode = new(atomic.Uint32)
-	m := &s3Mutation{target: s3WorkspaceTarget{permissions: s3Delete, prefix: "ws"}, client: client}
+	m := &s3StorageBackend{target: s3WorkspaceTarget{permissions: s3Delete, prefix: "ws"}, client: client}
 	upload, err := m.largeUploadClient(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -310,7 +310,7 @@ func TestS3LargeUploadKeepsTheLockedCompareThroughALaterWriteCheck(t *testing.T)
 	check := &s3WriteCheck{}
 	check.store(s3VerifiedWrite | s3NoConditionalWrites)
 	client.mode = &check.verified
-	m := &s3Mutation{target: s3WorkspaceTarget{permissions: s3Write, prefix: "ws"}, client: client}
+	m := &s3StorageBackend{target: s3WorkspaceTarget{permissions: s3Write, prefix: "ws"}, client: client}
 	ctx := t.Context()
 	upload, err := m.largeUploadClient(ctx)
 	if err != nil {

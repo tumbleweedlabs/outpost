@@ -3,7 +3,6 @@ package httpapi
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -11,9 +10,9 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
 	"github.com/tumbleweedlabs/outpost/internal/notemeta"
 )
@@ -188,7 +187,7 @@ func registerNotes(api huma.API, deps Dependencies) {
 		}
 		var key string
 		if input.IdempotencyKey != "" {
-			parsed, valid := idempotencyKey([]string{input.IdempotencyKey})
+			parsed, valid := httpx.ParseIdempotencyKey([]string{input.IdempotencyKey})
 			if !valid {
 				p := NewProblem(http.StatusUnprocessableEntity, "invalid_idempotency_key", "Supply one Idempotency-Key in UUID format.")
 				p.RequestID = logging.RequestIDFromContext(ctx)
@@ -218,9 +217,13 @@ func registerNotes(api huma.API, deps Dependencies) {
 			if err != nil {
 				return nil, mapNoteError(ctx, deps, err)
 			}
-			prefs, err := accounts.Preferences(ctx, principal.WorkspaceID)
+			settingsSvc, err := availableSettings(deps)
 			if err != nil {
-				return nil, mapAuthError(ctx, deps.Logger, err)
+				return nil, err
+			}
+			prefs, err := settingsSvc.Preferences(ctx, principal.WorkspaceID)
+			if err != nil {
+				return nil, mapSettingsError(ctx, deps.Logger, err)
 			}
 			options.Template = drive.NoteTemplate{ID: input.Body.TemplateID, FolderID: prefs.NotesTemplatesFolderID, At: now}
 		}
@@ -228,7 +231,7 @@ func registerNotes(api huma.API, deps Dependencies) {
 			rawReq, _ := json.Marshal(input.Body)
 			sum := sha256.Sum256(rawReq)
 			hash := hex.EncodeToString(sum[:])
-			cacheKey := sqlcgen.GetIdempotencyKeyParams{
+			cacheKey := httpx.IdempotencyKey{
 				WorkspaceID: principal.WorkspaceID, Method: http.MethodPost, Path: notesBasePath, Key: key,
 			}
 			authorize := options.Before
@@ -312,11 +315,7 @@ func registerNotes(api huma.API, deps Dependencies) {
 			p.RequestID = logging.RequestIDFromContext(ctx)
 			return nil, p
 		}
-		prefs, err := accounts.Preferences(ctx, principal.WorkspaceID)
-		if err != nil {
-			return nil, mapAuthError(ctx, deps.Logger, err)
-		}
-		result, err := svc.RenameNote(ctx, principal.WorkspaceID, input.ID, input.Body.Name, input.IfMatch, prefs.NotesAutoUpdateLinks,
+		result, err := svc.RenameNote(ctx, principal.WorkspaceID, input.ID, input.Body.Name, input.IfMatch,
 			func(ctx context.Context, q *sqlcgen.Queries) error {
 				return accounts.AuthorizeMutation(ctx, q, principal, false, false)
 			})
@@ -390,47 +389,33 @@ func mapNoteError(ctx context.Context, deps Dependencies, err error) error {
 	}
 }
 
-func replayNoteCreate(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, userID string, cacheKey sqlcgen.GetIdempotencyKeyParams, hash string) (*drive.NoteDocument, error) {
-	row, err := q.GetIdempotencyKey(ctx, cacheKey)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && row.ExpiresAt <= db.FormatTime(deps.Clock.Now()) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if row.RequestHash != hash {
-		return nil, NewProblem(http.StatusUnprocessableEntity, "idempotency_key_reused", "Idempotency-Key was already used with a different note request.")
-	}
-	body, err := deps.Crypto().DecryptForUser(ctx, userID, retryRecordID(cacheKey), retryResponsePurpose, string(row.ResponseBody))
-	if err != nil {
+func replayNoteCreate(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, userID string, cacheKey httpx.IdempotencyKey, hash string) (*drive.NoteDocument, error) {
+	replay, err := idempotencyEngine(deps).LoadReplay(ctx, q, httpx.ReplayRequest{
+		UserID:      userID,
+		Key:         cacheKey,
+		RequestHash: hash,
+		ReuseDetail: "Idempotency-Key was already used with a different note request.",
+	})
+	if err != nil || replay == nil {
 		return nil, err
 	}
 	var doc drive.NoteDocument
-	if err := json.Unmarshal(body, &doc); err != nil {
+	if err := json.Unmarshal(replay.Body, &doc); err != nil {
 		return nil, err
 	}
 	return &doc, nil
 }
 
-func rememberNoteCreate(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, cacheKey sqlcgen.GetIdempotencyKeyParams, userID, hash string, doc drive.NoteDocument) error {
-	now := deps.Clock.Now()
-	nowStr := db.FormatTime(now)
+func rememberNoteCreate(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, cacheKey httpx.IdempotencyKey, userID, hash string, doc drive.NoteDocument) error {
 	raw, err := json.Marshal(doc)
 	if err != nil {
 		return err
 	}
-	body, err := deps.Crypto().EncryptWithExistingUserDEK(ctx, userID, retryRecordID(cacheKey), retryResponsePurpose, raw)
-	if err != nil {
-		return err
-	}
-	if err := q.DeleteExpiredIdempotencyKey(ctx, sqlcgen.DeleteExpiredIdempotencyKeyParams{
-		WorkspaceID: cacheKey.WorkspaceID, Method: cacheKey.Method, Path: cacheKey.Path, Key: cacheKey.Key, ExpiresAt: nowStr,
-	}); err != nil {
-		return err
-	}
-	return q.InsertIdempotencyKey(ctx, sqlcgen.InsertIdempotencyKeyParams{
-		WorkspaceID: cacheKey.WorkspaceID, Method: cacheKey.Method, Path: cacheKey.Path, Key: cacheKey.Key, RequestHash: hash,
-		ResponseStatus: http.StatusCreated, ResponseHeadersJson: "{}", ResponseBody: []byte(body),
-		CreatedAt: nowStr, ExpiresAt: db.FormatTime(now.Add(idempotencyTTL)),
+	return idempotencyEngine(deps).Remember(ctx, q, httpx.RememberRequest{
+		UserID:      userID,
+		Key:         cacheKey,
+		RequestHash: hash,
+		Status:      http.StatusCreated,
+		Body:        raw,
 	})
 }

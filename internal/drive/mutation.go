@@ -4,15 +4,32 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
+
+// MutationOutcome is the discriminated result of a Drive storage mutation.
+// Local storage operations complete synchronously with Immediate populated and
+// JobID empty; S3 storage operations leave Immediate zero and set JobID
+// (Queued() == true).
+type MutationOutcome[T any] struct {
+	Immediate T
+	JobID     string
+}
+
+// Queued reports whether the mutation was accepted as a background storage job
+// rather than completing synchronously.
+func (o MutationOutcome[T]) Queued() bool {
+	return o.JobID != ""
+}
 
 // Lock the Workspace from filesystem inspection through index commit so a
 // scan cannot index the storage half of a write before the commit records it.
@@ -43,17 +60,19 @@ func (s *Service) lockWorkspace(workspaceID string) func() {
 }
 
 type storageMutation struct {
-	root             *os.Root
-	s3               *s3Mutation
-	workspaceID      string
-	noteProjections  noteProjectionOptions
-	queries          *sqlcgen.Queries
-	applied          []appliedMutation
-	needsScan        bool
-	linkUpdates      []incomingLinkUpdate
-	linkResultItemID string
-	linkReport       *moveLinkReport
-	finalize         func(context.Context, *sqlcgen.Queries, []Item) error
+	backend            storageBackend
+	root               *os.Root
+	s3                 *s3StorageBackend
+	workspaceID        string
+	noteProjections    noteProjectionOptions
+	queries            *sqlcgen.Queries
+	applied            []appliedMutation
+	createdFolderToken string
+	needsScan          bool
+	linkUpdates        []incomingLinkUpdate
+	linkResultItemID   string
+	linkReport         *moveLinkReport
+	finalize           func(context.Context, *sqlcgen.Queries, []Item) error
 }
 
 type appliedMutation struct {
@@ -204,7 +223,7 @@ func (s *Service) openMutation(ctx context.Context, q *sqlcgen.Queries, workspac
 		if err := s.RequireIdleS3StorageTx(ctx, q, workspaceID); err != nil {
 			return nil, err
 		}
-		return &storageMutation{workspaceID: workspaceID, noteProjections: s.noteProjectionOptions(), queries: q, s3: &s3Mutation{target: target, client: s.s3WriteClient(target)}}, nil
+		return s.newS3Mutation(workspaceID, target, q), nil
 	}
 	root, err := s.openWorkspace(workspaceID, slug)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -213,13 +232,120 @@ func (s *Service) openMutation(ctx context.Context, q *sqlcgen.Queries, workspac
 	if err != nil {
 		return nil, err
 	}
-	return &storageMutation{root: root, workspaceID: workspaceID, queries: q}, nil
+	return &storageMutation{
+		backend:     newLocalStorageBackend(root, workspaceID, true),
+		root:        root,
+		workspaceID: workspaceID,
+		queries:     q,
+	}, nil
+}
+
+func (s *Service) newS3Mutation(workspaceID string, target s3WorkspaceTarget, q *sqlcgen.Queries) *storageMutation {
+	remote := s.newS3WriteBackend(target)
+	return &storageMutation{
+		backend:         remote,
+		s3:              remote,
+		workspaceID:     workspaceID,
+		noteProjections: s.noteProjectionOptions(),
+		queries:         q,
+	}
 }
 
 func (m *storageMutation) close() {
+	if m.backend != nil {
+		_ = m.backend.Close()
+		return
+	}
 	if m.root != nil {
 		_ = m.root.Close()
 	}
+}
+
+func (m *storageMutation) commitStagedAt(ctx context.Context, staging *os.Root, stage, sibling, parentPath, name string, options FileCommitOptions) (string, error) {
+	var projection *noteProjection
+	if m.backend.Kind() == StorageBackendS3 {
+		var err error
+		projection, err = m.prepareStagedNoteProjection(ctx, staging, stage, parentPath, name)
+		if err != nil {
+			return "", err
+		}
+	}
+	res, err := m.backend.WriteStaged(ctx, storageStagedWrite{
+		Staging:        staging,
+		Stage:          stage,
+		Sibling:        sibling,
+		ParentPath:     parentPath,
+		Name:           name,
+		KeepBoth:       options.KeepBoth,
+		IfMatch:        options.IfMatch,
+		ExactName:      options.exactName,
+		PreserveMode:   options.preserveMode,
+		NoteProjection: projection,
+	})
+	if res.Partial {
+		m.needsScan = true
+	}
+	if res.WriteETag == "" {
+		return "", err
+	}
+	if options.IfMatch != "" {
+		row, rowErr := m.queries.GetDriveItemByPath(ctx, sqlcgen.GetDriveItemByPathParams{
+			WorkspaceID: m.workspaceID, RelPath: res.Found.relPath,
+		})
+		if rowErr != nil && !errors.Is(rowErr, sql.ErrNoRows) {
+			m.needsScan = true
+			return "", rowErr
+		}
+		res.Found.preserveIdentity = row.Kind == "file"
+	}
+	m.applied = append(m.applied, appliedMutation{entries: []foundItem{res.Found}, uploaded: !options.skipThumbnail})
+	return res.WriteETag, err
+}
+
+func (m *storageMutation) prepareStagedNoteProjection(ctx context.Context, staging *os.Root, stage, parent, name string) (*noteProjection, error) {
+	rel := itemPath(parent, name)
+	if (!m.noteProjections.search && !m.noteProjections.links) || !IsMarkdownName(name) || s3Class(rel, false) != visible {
+		return nil, nil
+	}
+	folders, err := m.queries.ListRegisteredNoteFolders(ctx, m.workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := owningNoteFolder(rel, folders); !ok {
+		return nil, nil
+	}
+	file, err := staging.Open(stage)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	parsed, err := readNoteMetadata(io.NewSectionReader(file, 0, info.Size()), info.Size(), m.noteProjections)
+	if err != nil {
+		return nil, err
+	}
+	return &parsed, nil
+}
+
+func (m *storageMutation) rollbackCreatedFolder(ctx context.Context) error {
+	if len(m.applied) == 0 {
+		return nil
+	}
+	created := m.applied[0].entries[0]
+	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	err := m.backend.DeleteEntry(rollbackCtx, created.relPath, storageDeleteOptions{
+		IsDir:         true,
+		ExpectedInfo:  created.info,
+		MutationToken: m.createdFolderToken,
+	})
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	return err
 }
 
 func (m *storageMutation) folderPath(ctx context.Context, folderID string) (string, error) {

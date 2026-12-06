@@ -1,0 +1,412 @@
+import type { QueryClient } from '@tanstack/react-query';
+import type { EventSourceMessage } from 'eventsource-parser/stream';
+import { applyMailCounts, mailFoldersKey, type MailFolder } from '../mail/api';
+import { connectEvents, startEventStream, type ConnectionStatus, type EventStreamConnect } from './events';
+
+export interface NoteRefreshSignal {
+  readonly itemID?: string;
+  readonly reconnect: boolean;
+}
+
+export type NoteRefreshSubscribe = (
+  itemID: string,
+  onRefresh: (reconnect: boolean) => void,
+) => () => void;
+
+export type PillarChangeEventName = 'item.changed' | 'sync.status';
+
+export interface PillarChangePayload {
+  readonly pillar: string;
+  readonly resource_type?: unknown;
+  readonly resource_id?: unknown;
+}
+
+export interface PillarEventContext {
+  readonly userID: string;
+  readonly queryClient: QueryClient;
+  queueMailRefresh: () => void;
+  queueBirthdayRefresh: () => void;
+  invalidateStorageUsage: () => void;
+  notifyNoteRefresh: (signal: NoteRefreshSignal) => void;
+}
+
+export type PillarChangeHandler = (
+  eventName: PillarChangeEventName,
+  payload: PillarChangePayload,
+  context: PillarEventContext,
+) => void;
+
+export type PillarEventHandlerRegistry = Record<string, PillarChangeHandler>;
+
+export interface WorkspaceEventDispatcherOptions {
+  userID: string;
+  queryClient: QueryClient;
+  connect?: EventStreamConnect;
+  onSessionEnded?: () => void;
+  pillarHandlers?: PillarEventHandlerRegistry;
+}
+
+export interface WorkspaceEventDispatcher {
+  readonly userID: string;
+  getStatus: () => ConnectionStatus;
+  subscribeStatus: (listener: () => void) => () => void;
+  subscribeNoteRefresh: NoteRefreshSubscribe;
+  start: () => void;
+  stop: () => void;
+}
+
+interface CoalescedRefresher {
+  queue: () => void;
+  queueIfStarted: () => void;
+  stop: () => void;
+}
+
+const coalescedRefreshDelayMs = 120;
+const searchRefreshDelayMs = 100;
+const storageUsageRefreshDelayMs = 200;
+
+function parseJSONObject(data: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(data);
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function createDefaultPillarHandlers(): PillarEventHandlerRegistry {
+  return {
+    mail(_eventName, _payload, context) {
+      context.queueMailRefresh();
+    },
+    calendar(_eventName, _payload, context) {
+      void context.queryClient.invalidateQueries({ queryKey: ['calendar'] });
+    },
+    contacts(_eventName, _payload, context) {
+      void context.queryClient.invalidateQueries({ queryKey: ['contacts'] });
+      context.queueBirthdayRefresh();
+    },
+    drive(eventName, payload, context) {
+      void context.queryClient.invalidateQueries({ queryKey: ['drive'] });
+      // Drive mutations (moves, renames, deletes, uploads) affect Notes backed by Drive items.
+      void context.queryClient.invalidateQueries({ queryKey: ['notes'] });
+      if (eventName !== 'item.changed') return;
+
+      context.invalidateStorageUsage();
+      void context.queryClient.invalidateQueries({
+        queryKey: ['note-attachments', context.userID],
+        // A note's own autosave does not change the files it links to.
+        predicate: ({ queryKey }) => queryKey[2] !== payload.resource_id,
+      });
+      if (payload.resource_type === 'storage') {
+        void context.queryClient.invalidateQueries({ queryKey: ['capabilities'] });
+        context.notifyNoteRefresh({ reconnect: true });
+      } else if (payload.resource_type === 'item' && typeof payload.resource_id === 'string') {
+        context.notifyNoteRefresh({ itemID: payload.resource_id, reconnect: false });
+      }
+    },
+    notes(eventName, payload, context) {
+      void context.queryClient.invalidateQueries({ queryKey: ['notes'] });
+      // Note edits and folder changes are backed by Drive files and folders.
+      void context.queryClient.invalidateQueries({ queryKey: ['drive'] });
+      if (eventName === 'item.changed' && payload.resource_type === 'note_folder') {
+        context.notifyNoteRefresh({ reconnect: false });
+      }
+    },
+  };
+}
+
+// A refetch started before a change can answer with data from before it, and TanStack
+// reuses such an in-flight request instead of starting another one. These refreshers
+// cancel it, refetch once the burst of events settles, and run again if more arrived.
+function coalescedRefresher(queryClient: QueryClient, queryKey: readonly unknown[]): CoalescedRefresher {
+  const filters = { queryKey };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let needed = false;
+  let refreshing = false;
+  let stopped = false;
+
+  async function run() {
+    if (refreshing || !needed || stopped) return;
+    needed = false;
+    refreshing = true;
+    try {
+      await queryClient.cancelQueries({ ...filters, type: 'active' });
+      if (stopped) return;
+      await queryClient.invalidateQueries(filters, { cancelRefetch: false });
+    } finally {
+      refreshing = false;
+      if (!stopped && timer === undefined && needed) void run();
+    }
+  }
+
+  function queue() {
+    if (stopped) return;
+    needed = true;
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = undefined;
+      void run();
+    }, coalescedRefreshDelayMs);
+  }
+
+  return {
+    queue,
+    queueIfStarted() {
+      if (stopped) return;
+      const started = queryClient
+        .getQueryCache()
+        .findAll({ ...filters, type: 'active' })
+        .some(({ state }) => state.fetchStatus === 'fetching' || state.dataUpdatedAt > 0);
+      if (started) queue();
+    },
+    stop() {
+      stopped = true;
+      needed = false;
+      clearTimeout(timer);
+      timer = undefined;
+    },
+  };
+}
+
+export function createWorkspaceEventDispatcher(
+  options: WorkspaceEventDispatcherOptions,
+): WorkspaceEventDispatcher {
+  const {
+    userID,
+    queryClient,
+    connect = connectEvents,
+    onSessionEnded,
+    pillarHandlers = createDefaultPillarHandlers(),
+  } = options;
+
+  let status: ConnectionStatus = 'connecting';
+  const statusListeners = new Set<() => void>();
+  const noteRefreshListeners = new Set<{ itemID: string; onRefresh: (reconnect: boolean) => void }>();
+  let stopActiveRun: (() => void) | null = null;
+
+  function setStatus(next: ConnectionStatus) {
+    if (status === next) return;
+    status = next;
+    for (const listener of [...statusListeners]) {
+      if (statusListeners.has(listener)) listener();
+    }
+  }
+
+  function notifyNoteRefresh(signal: NoteRefreshSignal) {
+    for (const subscriber of [...noteRefreshListeners]) {
+      if (!noteRefreshListeners.has(subscriber)) continue;
+      if (signal.itemID === undefined || signal.itemID === subscriber.itemID) {
+        subscriber.onRefresh(signal.reconnect);
+      }
+    }
+  }
+
+  function start() {
+    if (stopActiveRun !== null) return;
+
+    const birthdays = coalescedRefresher(queryClient, ['calendar-birthdays', userID]);
+    const mail = coalescedRefresher(queryClient, ['mail', userID]);
+    let searchRefresh: ReturnType<typeof setTimeout> | undefined;
+    let usageRefresh: ReturnType<typeof setTimeout> | undefined;
+    let active = true;
+
+    function cleanupResources() {
+      active = false;
+      clearTimeout(searchRefresh);
+      searchRefresh = undefined;
+      clearTimeout(usageRefresh);
+      usageRefresh = undefined;
+      birthdays.stop();
+      mail.stop();
+    }
+
+    function refreshAll() {
+      birthdays.queue();
+      mail.queue();
+      void queryClient.invalidateQueries({
+        refetchType: 'active',
+        predicate: ({ queryKey }) => queryKey[0] !== 'calendar-birthdays' && queryKey[0] !== 'mail',
+      });
+    }
+
+    function invalidateStorageUsage() {
+      if (!active) return;
+      // Reconciliation and folder operations can emit batches of item changes.
+      usageRefresh ??= setTimeout(() => {
+        usageRefresh = undefined;
+        if (!active) return;
+        void queryClient.invalidateQueries({ queryKey: ['storage-usage', userID] });
+      }, storageUsageRefreshDelayMs);
+    }
+
+    const pillarContext: PillarEventContext = {
+      userID,
+      queryClient,
+      queueMailRefresh: mail.queue,
+      queueBirthdayRefresh: birthdays.queue,
+      invalidateStorageUsage,
+      notifyNoteRefresh,
+    };
+
+    function handleJobUpdated(data: string) {
+      void queryClient.invalidateQueries({ queryKey: ['jobs'] });
+      const job = parseJSONObject(data);
+      if (!job) return;
+      if (job.kind === 'sync.calendar_feed') {
+        void queryClient.invalidateQueries({ queryKey: ['calendar', userID, 'sync-connections'] });
+      }
+      if (
+        job.status === 'succeeded'
+        && (job.kind === 'drive.search.extract' || job.kind === 'drive.search.rebuild')
+      ) {
+        clearTimeout(searchRefresh);
+        searchRefresh = setTimeout(() => {
+          searchRefresh = undefined;
+          if (!active) return;
+          void queryClient.invalidateQueries({ queryKey: ['drive', userID, 'search'] });
+        }, searchRefreshDelayMs);
+      }
+    }
+
+    function handlePreviewReady(data: string) {
+      const preview = parseJSONObject(data);
+      if (!preview || typeof preview.item_id !== 'string') return;
+      const variant = preview.variant === 'thumb'
+        ? (preview.display_preview ? 'preview' : 'thumbnail')
+        : undefined;
+      if (variant) {
+        void queryClient.invalidateQueries({
+          queryKey: ['drive', variant, userID, preview.item_id],
+          predicate: ({ state }) =>
+            !!state.data && typeof state.data === 'object' && 'retryAfter' in state.data,
+        });
+      }
+      if (variant === 'thumbnail') {
+        void queryClient.invalidateQueries({
+          queryKey: ['drive', 'preview-metadata', userID, preview.item_id],
+          predicate: ({ state }) =>
+            !!state.data
+            && typeof state.data === 'object'
+            && 'video_metadata_pending' in state.data
+            && (state.data as { video_metadata_pending?: unknown }).video_metadata_pending === true,
+        });
+      }
+    }
+
+    function handleMailCountsUpdated(data: string) {
+      const update = parseJSONObject(data);
+      if (!update || !Array.isArray(update.folders)) return;
+      try {
+        queryClient.setQueryData<MailFolder[]>(mailFoldersKey(userID), (folders) =>
+          applyMailCounts(
+            folders,
+            update as Parameters<typeof applyMailCounts>[1],
+          ),
+        );
+      } catch {
+        // The next folder refetch carries the counts.
+      }
+    }
+
+    function handlePillarChange(eventName: PillarChangeEventName, data: string) {
+      const payload = parseJSONObject(data);
+      if (!payload || typeof payload.pillar !== 'string') return;
+      const pillar = payload.pillar;
+      if (Object.hasOwn(pillarHandlers, pillar)) {
+        pillarHandlers[pillar]!(
+          eventName,
+          { pillar, resource_type: payload.resource_type, resource_id: payload.resource_id },
+          pillarContext,
+        );
+      } else {
+        void queryClient.invalidateQueries({ queryKey: [pillar] });
+      }
+    }
+
+    function handleEvent({ event, data }: EventSourceMessage) {
+      if (!active) return;
+      switch (event) {
+        case 'resync.required':
+          refreshAll();
+          notifyNoteRefresh({ reconnect: true });
+          break;
+        case 'job.updated':
+          handleJobUpdated(data);
+          break;
+        case 'preview.ready':
+          handlePreviewReady(data);
+          break;
+        case 'mail.counts_updated':
+          handleMailCountsUpdated(data);
+          break;
+        case 'item.changed':
+        case 'sync.status':
+          handlePillarChange(event, data);
+          break;
+      }
+    }
+
+    setStatus('connecting');
+    const stopStream = startEventStream(connect, {
+      status(next) {
+        if (!active) return;
+        setStatus(next);
+      },
+      opened(reconnected) {
+        if (!active) return;
+        if (reconnected) {
+          refreshAll();
+        } else {
+          // A query that already started may have missed a change before the stream opened.
+          birthdays.queueIfStarted();
+          mail.queueIfStarted();
+        }
+        notifyNoteRefresh({ reconnect: reconnected });
+      },
+      event: handleEvent,
+      ended() {
+        if (!active) return;
+        cleanupResources();
+        stopActiveRun = null;
+        onSessionEnded?.();
+      },
+    });
+
+    if (active) {
+      stopActiveRun = () => {
+        cleanupResources();
+        stopStream();
+      };
+    }
+  }
+
+  function stop() {
+    if (stopActiveRun === null) return;
+    const stopCurrent = stopActiveRun;
+    stopActiveRun = null;
+    stopCurrent();
+  }
+
+  return {
+    userID,
+    getStatus: () => status,
+    subscribeStatus(listener) {
+      statusListeners.add(listener);
+      return () => {
+        statusListeners.delete(listener);
+      };
+    },
+    subscribeNoteRefresh(itemID, onRefresh) {
+      const entry = { itemID, onRefresh };
+      noteRefreshListeners.add(entry);
+      return () => {
+        noteRefreshListeners.delete(entry);
+      };
+    },
+    start,
+    stop,
+  };
+}

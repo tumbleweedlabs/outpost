@@ -94,7 +94,7 @@ func (s *Service) InspectPreview(ctx context.Context, workspaceID, itemID string
 		return PreviewMetadata{}, err
 	}
 	_ = content.Reader.Close()
-	s.inspectPreviewRepresentations(ctx, thumbnailItem{workspaceID: workspaceID, itemID: itemID, showHidden: showHidden}, &meta)
+	s.previews.InspectRepresentations(ctx, thumbnailItem{workspaceID: workspaceID, itemID: itemID, showHidden: showHidden}, &meta)
 	return meta, nil
 }
 
@@ -104,33 +104,8 @@ func (s *Service) InspectSharedPreview(ctx context.Context, loc SharedLocation) 
 		return PreviewMetadata{}, err
 	}
 	_ = content.Reader.Close()
-	s.inspectPreviewRepresentations(ctx, thumbnailItem{workspaceID: loc.WorkspaceID, itemID: content.ID, shared: loc}, &meta)
+	s.previews.InspectRepresentations(ctx, thumbnailItem{workspaceID: loc.WorkspaceID, itemID: content.ID, shared: loc}, &meta)
 	return meta, nil
-}
-
-func (s *Service) inspectPreviewRepresentations(ctx context.Context, item thumbnailItem, meta *PreviewMetadata) {
-	caps := s.PreviewToolCapabilities()
-	switch meta.MediaType {
-	case "image/heic", "image/tiff":
-		meta.ThumbnailSupported = caps.HEICTIFF && meta.SizeBytes <= maxThumbnailBytes
-		meta.DisplayPreviewSupported = meta.ThumbnailSupported
-	case "application/pdf":
-		meta.ThumbnailSupported = caps.PDFCover && meta.SizeBytes <= maxThumbnailBytes
-	}
-	if meta.Handler == "video" {
-		meta.ThumbnailSupported = caps.VideoPoster
-		if caps.VideoMetadata || caps.VideoPoster {
-			item.variant = ThumbnailVariant
-			result, err := s.openDerivedPreview(ctx, item, meta.ETag)
-			pending := result == nil && (err == nil || errors.Is(err, ErrThumbnailBusy))
-			meta.VideoMetadataPending = caps.VideoMetadata && pending
-			meta.ThumbnailSupported = caps.VideoPoster && pending
-			if result != nil {
-				meta.Video = result.video
-				meta.ThumbnailSupported = len(result.Bytes) > 0
-			}
-		}
-	}
 }
 
 // OpenPreviewContent opens a live file once, inspects its leading bytes on the

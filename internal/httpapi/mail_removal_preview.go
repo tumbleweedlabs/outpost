@@ -2,23 +2,19 @@ package httpapi
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"net/http"
-	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/tumbleweedlabs/outpost/internal/calendar"
-	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
 )
 
-// The removal-preview route lives in httpapi, alongside mail_invitations.go and
-// calendar_organizer.go, because it spans Mail Accounts/Identities and Calendar
-// events and reuses calendar_organizer.go's address matching without reversing
-// the httpapi -> mail dependency.
+// The removal-preview route lives in httpapi, alongside mail_invitations.go,
+// because it spans Mail Accounts/Identities and Calendar events without
+// coupling internal/mail to internal/calendar.
 const mailAccountRemovalPreviewPath = "/api/v1/mail/accounts/{id}/removal-preview"
 
 // MailAccountRemovalPreview summarizes what removing a Mail Account affects
@@ -59,58 +55,19 @@ func registerMailAccountRemovalPreview(api huma.API, deps Dependencies) {
 }
 
 func countUpcomingOrganizedEventsForAccount(ctx context.Context, deps Dependencies, accountID string) (int, error) {
-	store, p, err := calendarStore(ctx, deps)
+	calSvc, p, err := calendarService(ctx, deps)
 	if err != nil {
 		return 0, err
 	}
 	if !id.IsValid(id.PrefixMailAccount, accountID) {
 		return 0, NewProblem(http.StatusNotFound, "not_found", mail.ErrAccountNotFound.Error())
 	}
-	now := deps.Clock.Now().UTC()
-	var (
-		lost     map[string]bool
-		payloads []string
-	)
-	err = store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		if _, err := q.GetMailAccount(ctx, sqlcgen.GetMailAccountParams{
-			WorkspaceID: p.WorkspaceID,
-			ID:          accountID,
-		}); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return NewProblem(http.StatusNotFound, "not_found", mail.ErrAccountNotFound.Error())
-			}
-			return err
-		}
-		identities, err := q.ListMailIdentities(ctx, p.WorkspaceID)
-		if err != nil {
-			return err
-		}
-		lost = lostIdentityAddressKeys(identities, accountID)
-		if len(lost) == 0 {
-			return nil
-		}
-		payloads, err = q.ListUpcomingLocalCalendarEventPayloads(ctx, sqlcgen.ListUpcomingLocalCalendarEventPayloadsParams{
-			WorkspaceID: p.WorkspaceID,
-			EarliestEnd: now.AddDate(0, 0, -2).Format(time.DateOnly),
-		})
-		return err
-	})
+	count, err := calSvc.CountUpcomingOrganizedEventsForMailAccount(ctx, p.WorkspaceID, accountID)
+	if errors.Is(err, calendar.ErrAccountNotFound) {
+		return 0, NewProblem(http.StatusNotFound, "not_found", mail.ErrAccountNotFound.Error())
+	}
 	if err != nil {
 		return 0, calendarError(ctx, deps, err)
-	}
-	count := 0
-	for _, raw := range payloads {
-		key := organizerAddressKey(raw)
-		if key == "" || !lost[key] || !calendar.HasGuests(raw) {
-			continue
-		}
-		upcoming, err := calendar.HasUpcomingOccurrence(ctx, raw, now)
-		if err != nil {
-			return 0, calendarError(ctx, deps, err)
-		}
-		if upcoming {
-			count++
-		}
 	}
 	return count, nil
 }

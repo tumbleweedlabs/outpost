@@ -2,24 +2,19 @@ package httpapi
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/json"
-	"fmt"
 	"net/http"
 
-	"github.com/danielgtaylor/huma/v2/adapters/humachi"
-
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
+	"github.com/tumbleweedlabs/outpost/internal/settings"
 )
 
 func accountOperation(id, method, path, summary, tag string) huma.Operation {
-	return huma.Operation{
-		OperationID: id, Method: method, Path: path, Summary: summary,
-		Tags: []string{tag}, Security: authenticatedSecurity, MaxBodyBytes: 64 << 10,
-	}
+	return httpx.AuthenticatedOperation(id, method, path, summary, tag)
 }
 
 func accountService(ctx context.Context, deps Dependencies) (*auth.Service, *authctx.Principal, error) {
@@ -40,6 +35,24 @@ func availableAuth(deps Dependencies) (*auth.Service, error) {
 	return nil, NewProblem(http.StatusServiceUnavailable, "service_unavailable", "auth service unavailable")
 }
 
+func settingsService(ctx context.Context, deps Dependencies) (*settings.Service, *authctx.Principal, error) {
+	p, err := requirePrincipal(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	svc, err := availableSettings(deps)
+	return svc, p, err
+}
+
+func availableSettings(deps Dependencies) (*settings.Service, error) {
+	if deps.Settings != nil {
+		if svc := deps.Settings(); svc != nil {
+			return svc, nil
+		}
+	}
+	return nil, NewProblem(http.StatusServiceUnavailable, "service_unavailable", "settings service unavailable")
+}
+
 func adminMiddleware(ctx huma.Context, next func(huma.Context)) {
 	p, ok := authctx.FromContext(ctx.Context())
 	if !ok || !p.IsAdmin {
@@ -53,7 +66,5 @@ func adminMiddleware(ctx huma.Context, next func(huma.Context)) {
 // resourceETag fingerprints the public representation before adding its ETag.
 // Callers use this with JSON-safe API response types.
 func resourceETag(value any) string {
-	encoded, _ := json.Marshal(value)
-	sum := sha256.Sum256(encoded)
-	return fmt.Sprintf("\"%x\"", sum)
+	return httpx.ResourceETag(value)
 }

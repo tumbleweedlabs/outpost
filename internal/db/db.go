@@ -1,3 +1,10 @@
+// Package db owns the SQLite database Store, schema migrations, and search
+// index helpers.
+//
+// Binaries and tests that write Calendar or Contacts rows must link
+// internal/calendar and internal/contacts (directly or via blank imports) so
+// their init hooks register the outpost_calendar_search_documents and
+// outpost_contact_search_fields SQLite FTS scalar functions.
 package db
 
 import (

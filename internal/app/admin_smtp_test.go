@@ -17,6 +17,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
+	"github.com/tumbleweedlabs/outpost/internal/settings"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
@@ -54,7 +55,7 @@ func TestAdminSMTPSettingsStepUpEncryptionAuditAndTestEmail(t *testing.T) {
 	// 1. Default state: unconfigured, unlocked, password never exposed.
 	resp, body := doJSONReq(t, f.ti, http.MethodGet, adminSMTPPath, nil, f.adminCookie, nil)
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	view := decodeIsolation[auth.SMTPSettingsView](t, body)
+	view := decodeIsolation[settings.SMTPSettingsView](t, body)
 	if view.Configured || view.Host != "" || view.Port != 587 || view.Security != config.SMTPSecurityStartTLS ||
 		view.PasswordSet || len(view.ManagedFields) != 0 {
 		t.Fatalf("unexpected initial SMTP view: %+v", view)
@@ -90,7 +91,7 @@ func TestAdminSMTPSettingsStepUpEncryptionAuditAndTestEmail(t *testing.T) {
 	if strings.Contains(string(body), smtpPassword) {
 		t.Fatal("PATCH SMTP response leaked password")
 	}
-	view = decodeIsolation[auth.SMTPSettingsView](t, body)
+	view = decodeIsolation[settings.SMTPSettingsView](t, body)
 	if !view.Configured || !view.PasswordSet || view.Host != "smtp.example.test" || view.Port != 587 ||
 		view.Security != config.SMTPSecurityStartTLS || view.Username != smtpUser || view.FromAddress != "outpost@example.test" {
 		t.Fatalf("unexpected saved SMTP view: %+v", view)
@@ -268,7 +269,7 @@ func TestAdminSMTPSettingsStepUpEncryptionAuditAndTestEmail(t *testing.T) {
 		"password": "",
 	}, adminCookie, restartHeaders)
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	view = decodeIsolation[auth.SMTPSettingsView](t, body)
+	view = decodeIsolation[settings.SMTPSettingsView](t, body)
 	if !view.Configured || view.PasswordSet || view.Username != "" || view.Security != config.SMTPSecurityLocalBridge {
 		t.Fatalf("unexpected local_bridge view: %+v", view)
 	}
@@ -354,7 +355,7 @@ port = 587
 	if strings.Contains(string(body), smtpPass) {
 		t.Fatal("GET SMTP response leaked env password")
 	}
-	view := decodeIsolation[auth.SMTPSettingsView](t, body)
+	view := decodeIsolation[settings.SMTPSettingsView](t, body)
 	if view.Configured || !view.PasswordSet || view.Host != "smtp.example.test" || view.FromAddress != "" {
 		t.Fatalf("unexpected managed SMTP view: %+v", view)
 	}

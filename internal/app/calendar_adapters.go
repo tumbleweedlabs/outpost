@@ -1,0 +1,138 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+
+	"github.com/tumbleweedlabs/outpost/internal/authctx"
+	"github.com/tumbleweedlabs/outpost/internal/calendar"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/mail"
+	"github.com/tumbleweedlabs/outpost/internal/outbound"
+	"github.com/tumbleweedlabs/outpost/internal/providersync"
+)
+
+// mailInvitationAdapter bridges calendar.InvitationMailer onto mail.Service so
+// internal/calendar never imports internal/mail.
+type mailInvitationAdapter struct {
+	mailFn func() *mail.Service
+}
+
+func (a mailInvitationAdapter) SenderTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, userID, identityID string) (calendar.InvitationSender, error) {
+	sender, err := mail.CalendarSenderTx(ctx, q, workspaceID, userID, identityID)
+	if err != nil {
+		switch {
+		case errors.Is(err, mail.ErrUnauthenticated):
+			return calendar.InvitationSender{}, authctx.ErrUnauthenticated
+		case errors.Is(err, mail.ErrIdentityNotFound):
+			return calendar.InvitationSender{}, calendar.ErrSenderNotFound
+		case errors.Is(err, mail.ErrSMTPNotConfigured):
+			return calendar.InvitationSender{}, calendar.ErrSMTPNotConfigured
+		}
+		return calendar.InvitationSender{}, err
+	}
+	replyTo := make([]calendar.Party, len(sender.ReplyTo))
+	for i, addr := range sender.ReplyTo {
+		replyTo[i] = calendar.Party{Name: addr.Name, Address: addr.Address}
+	}
+	return calendar.InvitationSender{
+		IdentityID: sender.IdentityID,
+		AccountID:  sender.AccountID,
+		From:       calendar.Party{Name: sender.From.Name, Address: sender.From.Address},
+		ReplyTo:    replyTo,
+	}, nil
+}
+
+func (a mailInvitationAdapter) QueueOrganizerMessageTx(ctx context.Context, q *sqlcgen.Queries, msg calendar.OrganizerMessage) error {
+	svc := (*mail.Service)(nil)
+	if a.mailFn != nil {
+		svc = a.mailFn()
+	}
+	if svc == nil {
+		return calendar.ErrMailUnavailable
+	}
+	to := make([]mail.MailAddress, len(msg.To))
+	for i, addr := range msg.To {
+		to[i] = mail.MailAddress{Address: addr}
+	}
+	replyTo := make([]mail.MailAddress, len(msg.Sender.ReplyTo))
+	for i, addr := range msg.Sender.ReplyTo {
+		replyTo[i] = mail.MailAddress{Name: addr.Name, Address: addr.Address}
+	}
+	_, err := svc.QueueCalendarMessageTx(ctx, q, mail.CalendarMessage{
+		WorkspaceID: msg.WorkspaceID,
+		Sender: mail.CalendarSender{
+			IdentityID: msg.Sender.IdentityID,
+			AccountID:  msg.Sender.AccountID,
+			From:       mail.MailAddress{Name: msg.Sender.From.Name, Address: msg.Sender.From.Address},
+			ReplyTo:    replyTo,
+		},
+		To:             to,
+		Subject:        msg.Subject,
+		Intro:          msg.Intro,
+		Calendar:       msg.Calendar,
+		Method:         msg.Method,
+		IdempotencyKey: msg.IdempotencyKey,
+	})
+	if errors.Is(err, mail.ErrInvalidCompose) {
+		return calendar.InvalidRecipientError{Detail: err.Error()}
+	}
+	return err
+}
+
+func (a mailInvitationAdapter) QueueInvitationReplyTx(ctx context.Context, q *sqlcgen.Queries, msg calendar.InvitationReplyMessage) error {
+	svc := (*mail.Service)(nil)
+	if a.mailFn != nil {
+		svc = a.mailFn()
+	}
+	if svc == nil {
+		return calendar.ErrMailUnavailable
+	}
+	_, err := svc.QueueInvitationReplyTx(ctx, q, mail.InvitationReply{
+		WorkspaceID:    msg.WorkspaceID,
+		UserID:         msg.UserID,
+		AccountID:      msg.AccountID,
+		To:             mail.MailAddress{Name: msg.To.Name, Address: msg.To.Address},
+		Status:         msg.Status,
+		Summary:        msg.Summary,
+		Calendar:       msg.Calendar,
+		InReplyTo:      msg.InReplyTo,
+		References:     msg.References,
+		IdempotencyKey: msg.IdempotencyKey,
+	})
+	switch {
+	case errors.Is(err, mail.ErrAccountNotFound):
+		return calendar.ErrAccountNotFound
+	case errors.Is(err, mail.ErrSMTPNotConfigured):
+		return calendar.ErrSMTPNotConfigured
+	case errors.Is(err, mail.ErrInvalidCompose):
+		return calendar.InvalidRecipientError{Detail: err.Error()}
+	}
+	return err
+}
+
+// providerFeedFetcher adapts providersync.FetchFeed to calendar.FeedFetcher so
+// internal/calendar never imports internal/providersync.
+type providerFeedFetcher struct{}
+
+func (providerFeedFetcher) FetchFeed(ctx context.Context, policy outbound.Policy, source *url.URL, previous calendar.FeedValidators) (calendar.Feed, error) {
+	feed, err := providersync.FetchFeed(ctx, policy, source, providersync.Validators{
+		URLHash:      previous.URLHash,
+		ETag:         previous.ETag,
+		LastModified: previous.LastModified,
+	})
+	if err != nil {
+		return calendar.Feed{}, fmt.Errorf("%w", err)
+	}
+	return calendar.Feed{
+		Events: feed.Events,
+		Validators: calendar.FeedValidators{
+			URLHash:      feed.Validators.URLHash,
+			ETag:         feed.Validators.ETag,
+			LastModified: feed.Validators.LastModified,
+		},
+		Unchanged: feed.Unchanged,
+	}, nil
+}

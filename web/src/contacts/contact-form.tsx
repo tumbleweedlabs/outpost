@@ -1,15 +1,20 @@
 import { Check, Plus, X } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react';
+import { newIdempotencyKey } from '../api/idempotency';
 import type { components } from '../api/schema';
 import { IconButton, Tip } from '../components/ui/icon-button';
 import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
 import { Sheet } from '../components/ui/sheet';
 import { PillarBar } from '../shell/pillar-frame';
-import { newIdempotencyKey } from '../notes/api';
 import { addressFields, detailName } from './contact-card';
 import {
   buildContactChanges,
+  contactGrowingKinds,
+  contactLabelChoices,
   createContactDraftFields,
+  ensureBlankGrowingRows,
+  isBlankGrowingRow,
+  nextLabelForKind,
   type ContactDraftFields,
   type ContactDraftRow,
   type ContactDraftSession,
@@ -37,28 +42,6 @@ const moreNames = [
   ['department', 'Department', 'off'],
 ] as const;
 
-// Email and Phone always keep one empty row at the bottom to type into.
-const growing = ['EMAIL', 'TEL'] as const;
-const labelChoices: Partial<Record<Detail['kind'], string[]>> = {
-  EMAIL: ['Home', 'Work', 'Other'],
-  TEL: ['Mobile', 'Home', 'Work', 'Main', 'Other'],
-  ADR: ['Home', 'Work', 'Other'],
-  URL: ['Home', 'Work', 'Blog', 'Other'],
-};
-// A new row starts with the label most rows get, so it is not left saying "Label".
-const defaultLabels: Partial<Record<Detail['kind'], string>> = { EMAIL: 'Home', TEL: 'Mobile', ADR: 'Home' };
-// nextLabel gives a new row the first label its kind has not used yet, the
-// usual one first, so a second email reads Work rather than another Home.
-function nextLabel(kind: Detail['kind'], rows: Row[]) {
-  const usual = defaultLabels[kind];
-  const choices = [...(usual ? [usual] : []), ...(labelChoices[kind] ?? []).filter((choice) => choice !== usual)];
-  if (!choices.length) return '';
-  // The empty Email or Phone row waiting at the bottom is not a use.
-  const waiting = (row: Row) => (growing as readonly string[]).includes(row.kind) && blank(row);
-  const used = new Set(rows.filter((row) => row.kind === kind && !row.removed && !waiting(row))
-    .map((row) => row.label.trim().toLowerCase()));
-  return choices.find((choice) => !used.has(choice.toLowerCase())) ?? choices.at(-1)!;
-}
 const inputTypes: Partial<Record<Detail['kind'], string>> = { EMAIL: 'email', TEL: 'tel', URL: 'url', 'X-SOCIALPROFILE': 'url' };
 const autocomplete: Partial<Record<Detail['kind'], string>> = { EMAIL: 'email', TEL: 'tel', URL: 'url' };
 // The rarer fields, behind "Add…".
@@ -85,21 +68,6 @@ function subscribePhone(change: () => void) {
   return () => media.removeEventListener('change', change);
 }
 export const usePhone = () => useSyncExternalStore(subscribePhone, () => matchMedia(phoneQuery).matches);
-
-const blank = (row: Row) => row.line < 0 && !row.value && !row.removed;
-
-// withBlankRows keeps one empty Email and Phone row at the bottom. Its label
-// follows the other rows until someone types one (picked holds those keys).
-function withBlankRows(rows: Row[], nextKey: () => number, picked: Set<number>) {
-  let out = rows.map((row) => (growing as readonly string[]).includes(row.kind) && blank(row) && !picked.has(row.key)
-    ? { ...row, label: nextLabel(row.kind, rows) } : row);
-  for (const kind of growing) {
-    if (!out.some((row) => row.kind === kind && blank(row))) {
-      out = [...out, { kind, line: -1, label: nextLabel(kind, out), value: '', key: nextKey(), removed: false }];
-    }
-  }
-  return out;
-}
 
 export function ContactForm({ card, etag, pending, changed, photos, save, cancel, onDirty, restoredDraft, onDraftChange, initial, extra, asSheet = false, barReplaced, detailRef, staleNotice }: {
   card?: Card; etag: string; pending: boolean; changed: boolean; photos: boolean;
@@ -153,13 +121,13 @@ export function ContactForm({ card, etag, pending, changed, photos, save, cancel
   }
   function update(key: number, patch: Partial<Row>) {
     if (patch.label !== undefined) pickedLabels.current.add(key);
-    setRows((all) => withBlankRows(all.map((row) => row.key === key ? { ...row, ...patch } : row), newKey, pickedLabels.current));
+    setRows((all) => ensureBlankGrowingRows(all.map((row) => row.key === key ? { ...row, ...patch } : row), newKey, pickedLabels.current));
   }
   function add(kind: Detail['kind'], other?: boolean) {
     const key = newKey();
     const row: Row = { kind, line: -1, label: '', value: '', key, removed: false };
     if (other) row.other_date = true;
-    setRows((all) => [...all, { ...row, label: nextLabel(kind, all) }]);
+    setRows((all) => [...all, { ...row, label: nextLabelForKind(kind, all) }]);
     setFocusKey(key);
   }
   function saveShortcut(event: KeyboardEvent<HTMLFormElement>) {
@@ -168,7 +136,7 @@ export function ContactForm({ card, etag, pending, changed, photos, save, cancel
     event.currentTarget.requestSubmit();
   }
   const live = rows.filter((row) => !row.removed);
-  const rest = live.filter((row) => !(growing as readonly string[]).includes(row.kind));
+  const rest = live.filter((row) => !(contactGrowingKinds as readonly string[]).includes(row.kind));
   const name = [names.first_name, names.last_name].filter(Boolean).join(' ') || names.organization;
   const moreOpen = moreNames.some(([field]) => !!card?.[field] || !!names[field]);
   const hasBirthday = live.some((row) => row.kind === 'BDAY');
@@ -213,12 +181,12 @@ export function ContactForm({ card, etag, pending, changed, photos, save, cancel
           </details>
         </div>
       </div>
-      {growing.map((kind) => (
+      {contactGrowingKinds.map((kind) => (
         <div key={kind} className="contact-edit-rows" role="group" aria-label={kind === 'EMAIL' ? 'Email addresses' : 'Phone numbers'}>
           <span className="contact-edit-group-name" aria-hidden="true">{kind === 'EMAIL' ? 'Email' : 'Phone'}</span>
           {live.filter((row) => row.kind === kind).map((row) => (
             <DetailRow key={row.key} row={row} focus={row.key === focusKey} update={update}
-              remove={blank(row) ? undefined : () => removeRow(row)} />
+              remove={isBlankGrowingRow(row) ? undefined : () => removeRow(row)} />
           ))}
         </div>
       ))}
@@ -267,7 +235,7 @@ export function ContactForm({ card, etag, pending, changed, photos, save, cancel
   );
 
   function removeRow(row: Row) {
-    if (row.line < 0) setRows((all) => withBlankRows(all.filter((item) => item.key !== row.key), newKey, pickedLabels.current));
+    if (row.line < 0) setRows((all) => ensureBlankGrowingRows(all.filter((item) => item.key !== row.key), newKey, pickedLabels.current));
     else update(row.key, { removed: true });
   }
 }
@@ -288,7 +256,7 @@ function DetailRow({ row, focus, update, remove }: {
   row: Row; focus: boolean; update: (key: number, patch: Partial<Row>) => void; remove?: () => void;
 }) {
   const name = detailName(row);
-  const choices = labelChoices[row.kind];
+  const choices = contactLabelChoices[row.kind];
   const listID = choices ? 'contact-labels-' + row.kind : undefined;
   const id = 'contact-value-' + row.key;
   return (
@@ -314,7 +282,7 @@ function DetailRow({ row, focus, update, remove }: {
       ) : (
         <input id={id} type={inputTypes[row.kind] ?? 'text'} autoComplete={autocomplete[row.kind] ?? 'off'} value={row.value}
           maxLength={4000} autoFocus={focus}
-          placeholder={row.kind === 'BDAY' || row.kind === 'ANNIVERSARY' ? 'YYYY-MM-DD' : (growing as readonly string[]).includes(row.kind) ? name : undefined}
+          placeholder={row.kind === 'BDAY' || row.kind === 'ANNIVERSARY' ? 'YYYY-MM-DD' : (contactGrowingKinds as readonly string[]).includes(row.kind) ? name : undefined}
           onChange={(event) => update(row.key, { value: event.target.value })} />
       )}
       {remove

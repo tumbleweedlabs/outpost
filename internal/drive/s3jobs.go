@@ -33,7 +33,7 @@ const (
 	S3Empty   S3Action = "empty"
 )
 
-type S3MutationRequest struct {
+type s3MutationRequest struct {
 	Action        S3Action
 	ItemIDs       []string
 	DestinationID string
@@ -95,6 +95,10 @@ type S3JobActivity struct {
 }
 
 func (s *Service) RegisterS3Jobs(manager *jobs.Manager) error {
+	if manager == nil {
+		return nil
+	}
+	s.jobs = manager
 	if err := manager.Register(s3MutationJobKind, jobs.PoolIO, s.runS3Mutation); err != nil {
 		return err
 	}
@@ -154,9 +158,9 @@ func (s *Service) canRunS3Action(ctx context.Context, target s3WorkspaceTarget, 
 	return s.s3Deletable(ctx, target)
 }
 
-// QueueS3Mutation validates scoped IDs and the destination before accepting a
-// durable operation. A blank job ID delegates to the existing local operation.
-func (s *Service) QueueS3Mutation(ctx context.Context, workspaceID string, req S3MutationRequest) (string, error) {
+// queueS3Mutation validates scoped IDs and the destination before accepting a
+// durable operation. A blank job ID delegates to the local operation.
+func (s *Service) queueS3Mutation(ctx context.Context, workspaceID string, req s3MutationRequest) (string, error) {
 	unlock := s.lockWorkspace(workspaceID)
 	defer unlock()
 	target, remote, err := s.resolveS3WorkspaceForRead(ctx, workspaceID)
@@ -169,9 +173,7 @@ func (s *Service) QueueS3Mutation(ctx context.Context, workspaceID string, req S
 	if !s.canRunS3Action(ctx, target, req.Action) {
 		return "", ErrReadOnly
 	}
-	m := &storageMutation{workspaceID: workspaceID, queries: s.store.Queries(), s3: &s3Mutation{
-		target: target, client: s.s3WriteClient(target),
-	}}
+	m := s.newS3Mutation(workspaceID, target, s.store.Queries())
 	plans, err := s.planS3Mutation(ctx, m, req)
 	if err != nil {
 		return "", err
@@ -214,7 +216,7 @@ func (s *Service) enqueueS3Mutation(ctx context.Context, workspaceID string, tar
 	return job.ID, err
 }
 
-func (s *Service) planS3Mutation(ctx context.Context, m *storageMutation, req S3MutationRequest) ([]s3MutationPlan, error) {
+func (s *Service) planS3Mutation(ctx context.Context, m *storageMutation, req s3MutationRequest) ([]s3MutationPlan, error) {
 	if req.Action == S3Empty {
 		rows, err := m.queries.ListDriveTrashForEmpty(ctx, m.workspaceID)
 		if err != nil {
@@ -241,7 +243,7 @@ func (s *Service) planS3Mutation(ctx context.Context, m *storageMutation, req S3
 		if err != nil {
 			return nil, err
 		}
-		if err := m.s3.requireFolder(ctx, dest); err != nil {
+		if err := m.backend.RequireFolder(ctx, dest); err != nil {
 			return nil, err
 		}
 	}
@@ -281,11 +283,11 @@ func (s *Service) planS3Mutation(ctx context.Context, m *storageMutation, req S3
 			}
 			return nil, &TransferNameError{Path: row.RelPath, Cause: err}
 		}
-		child, err := m.s3.equivalentChild(ctx, parent, name, except)
+		child, err := m.backend.LookupEquivalentChild(ctx, parent, name, except)
 		if err != nil {
 			return nil, err
 		}
-		if child.name != "" || names[equivalentName(name)] {
+		if child.Name != "" || names[equivalentName(name)] {
 			return nil, ErrNameTaken
 		}
 		names[equivalentName(name)] = true
@@ -315,7 +317,7 @@ func s3PurgePlans(rows []sqlcgen.DriveTrashItem) []s3MutationPlan {
 	return plans
 }
 
-func (m *s3Mutation) restoreParents(ctx context.Context, desired string) (string, []string, error) {
+func (m *s3StorageBackend) restoreParents(ctx context.Context, desired string) (string, []string, error) {
 	parent := "."
 	var parents []string
 	if desired == "." {

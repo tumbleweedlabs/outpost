@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
 	"github.com/tumbleweedlabs/outpost/internal/mail/imageproxy"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
@@ -155,12 +156,12 @@ func serveRemoteImage(w http.ResponseWriter, r *http.Request, deps RouteDeps) {
 		svc = deps.Service()
 	}
 	if svc == nil || svc.crypto == nil {
-		writeRawProblem(w, newProblem(ctx, http.StatusServiceUnavailable, "service_unavailable", "mail service unavailable"))
+		writeRawProblem(w, r, newProblem(ctx, http.StatusServiceUnavailable, "service_unavailable", "mail service unavailable"))
 		return
 	}
 	img, release, err := svc.FetchRemoteImage(ctx, r.URL.Query())
 	if err != nil {
-		writeRawProblem(w, mapRemoteImageError(ctx, deps, err))
+		writeRawProblem(w, r, mapRemoteImageError(ctx, deps, err))
 		return
 	}
 	defer release()
@@ -222,7 +223,7 @@ func documentRemoteImageRoute(api huma.API) {
 		"image/avif": binary, "image/bmp": binary, "image/gif": binary,
 		"image/jpeg": binary, "image/png": binary, "image/webp": binary,
 	}
-	problem := map[string]*huma.MediaType{problemContentType: {Schema: &huma.Schema{Ref: "#/components/schemas/Problem"}}}
+	problem := map[string]*huma.MediaType{httpx.ProblemContentType: {Schema: &huma.Schema{Ref: "#/components/schemas/Problem"}}}
 	op := huma.Operation{
 		OperationID: "getMailRemoteImage",
 		Method:      http.MethodGet,

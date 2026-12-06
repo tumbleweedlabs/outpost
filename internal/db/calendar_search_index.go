@@ -2,17 +2,41 @@ package db
 
 import (
 	"database/sql/driver"
-	"encoding/json"
+	"errors"
+	"sync/atomic"
 
-	"github.com/tumbleweedlabs/outpost/internal/calendar"
 	"modernc.org/sqlite"
 )
+
+// CalendarSearchDocumentsFunc projects canonical iCalendar text to the JSON
+// array expected by the calendar_search_updates trigger.
+type CalendarSearchDocumentsFunc func(raw string) (string, error)
+
+var calendarSearchDocumentsFn atomic.Pointer[CalendarSearchDocumentsFunc]
+
+// RegisterCalendarSearchDocuments installs the iCalendar FTS projection used by
+// the outpost_calendar_search_documents SQLite scalar function. It is called
+// from internal/calendar's init so internal/db does not import
+// internal/calendar. Any binary or test that writes Calendar rows (or runs
+// migrations/triggers touching calendar_search_updates) must link
+// internal/calendar so this callback is registered before SQLite invokes the
+// scalar function.
+func RegisterCalendarSearchDocuments(fn CalendarSearchDocumentsFunc) {
+	if fn == nil {
+		calendarSearchDocumentsFn.Store(nil)
+		return
+	}
+	calendarSearchDocumentsFn.Store(&fn)
+}
 
 func init() {
 	sqlite.MustRegisterDeterministicScalarFunction("outpost_calendar_search_documents", 1,
 		func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+			fn := calendarSearchDocumentsFn.Load()
+			if fn == nil {
+				return nil, errors.New("db: calendar search documents function not registered; import internal/calendar")
+			}
 			raw, _ := args[0].(string)
-			docs, err := json.Marshal(calendar.SearchDocuments(raw))
-			return string(docs), err
+			return (*fn)(raw)
 		})
 }

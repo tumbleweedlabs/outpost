@@ -1816,4 +1816,91 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(separator).toBeHidden();
   });
+
+  test('OIDC logout with an unsaved Note triggers no browser leave prompt while reload and in-app navigation stay guarded', async ({ page, context, origin, dataDir }) => {
+    const notesRoot = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    await mkdir(notesRoot, { recursive: true });
+    await writeFile(join(notesRoot, 'Unsaved.md'), '# Unsaved\n\nOriginal text.\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    // Present the Instance as OIDC-enabled so sign-out uses the browser form navigation path.
+    await page.route('**/api/v1/meta', async (route) => {
+      const response = await route.fetch();
+      const body = await response.json() as components['schemas']['MetaResponseBody'];
+      await route.fulfill({
+        response,
+        json: { ...body, oidc: { ...body.oidc, available: true, button_label: 'Example ID' } },
+      });
+    });
+
+    // Reject note PUT saves so the edited Note deterministically remains dirty.
+    await page.route('**/api/v1/notes/*', async (route) => {
+      if (route.request().method() === 'PUT') {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/problem+json',
+          body: JSON.stringify({ title: 'Storage unavailable', detail: 'Disk temporarily unavailable.' }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/notes');
+    await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Unsaved/ }).click();
+    const editor = page.locator('.cm-content');
+    await expect(editor).toContainText('Original text.');
+
+    // Make an edit and wait for the dirty indicator.
+    await editor.click();
+    await page.keyboard.press('ControlOrMeta+End');
+    await page.keyboard.insertText('\nUnsaved OIDC logout check.');
+    await expect(page.getByTestId('nav-notes-draft-dot')).toBeVisible();
+
+    // 1. Browser reload IS blocked by the Shell unload-guard registry while the Note is dirty.
+    const reloadDialogPromise = page.waitForEvent('dialog');
+    const reloadPromise = page.evaluate(() => { window.location.reload(); });
+    const reloadDialog = await reloadDialogPromise;
+    expect(reloadDialog.type()).toBe('beforeunload');
+    await reloadDialog.dismiss();
+    await reloadPromise;
+
+    // 2. In-app TanStack Router navigation STILL blocks with the unsaved-changes dialog.
+    await page.getByTestId('nav-drive').click();
+    const leaveDialog = page.getByTestId('leave-unsaved-dialog');
+    await expect(leaveDialog).toBeVisible();
+    await leaveDialog.getByRole('button', { name: 'Stay on note' }).click();
+    await expect(leaveDialog).toBeHidden();
+    await expect(page).toHaveURL(/\/notes\//);
+
+    // 3. OIDC sign-out form navigation suppresses the unload guard: no browser prompt appears.
+    await page.route('**/api/v1/auth/logout', async (route) => {
+      if (route.request().method() === 'POST') {
+        await route.fetch();
+        await route.fulfill({
+          status: 303,
+          headers: { location: origin + '/login?oidc_logout=1' },
+        });
+        return;
+      }
+      await route.continue();
+    });
+
+    let sawUnexpectedDialog = false;
+    const onDialog = async (dialog: import('@playwright/test').Dialog) => {
+      sawUnexpectedDialog = true;
+      await dialog.accept();
+    };
+    page.on('dialog', onDialog);
+    try {
+      const userMenu = await openUserMenu(page);
+      await userMenu.getByRole('menuitem', { name: 'Sign out' }).click();
+      await expect(page).toHaveURL(/\/login\?oidc_logout=1/);
+      expect(sawUnexpectedDialog).toBe(false);
+    } finally {
+      page.off('dialog', onDialog);
+    }
+  });
 });

@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/tumbleweedlabs/outpost/internal/drive"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 )
 
 const attachmentsZipPath = mailMessagesPath + "/{id}/attachments.zip"
@@ -69,13 +70,13 @@ func serveAttachmentsZip(w http.ResponseWriter, r *http.Request, deps RouteDeps)
 	h.Set("Cache-Control", privateNoStore)
 	svc, principal, err := requireMailService(ctx, deps)
 	if err != nil {
-		writeRawProblem(w, err)
+		writeRawProblem(w, r, err)
 		return
 	}
 	messageID := chi.URLParam(r, "id")
 	if r.URL.Query().Get("check") == "true" {
 		if err := svc.CheckAttachmentsArchive(ctx, principal.WorkspaceID, messageID); err != nil {
-			writeRawProblem(w, mapAttachmentError(ctx, deps, err))
+			writeRawProblem(w, r, mapAttachmentError(ctx, deps, err))
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -83,7 +84,7 @@ func serveAttachmentsZip(w http.ResponseWriter, r *http.Request, deps RouteDeps)
 	}
 	archive, err := svc.OpenAttachmentsArchive(ctx, principal.WorkspaceID, messageID)
 	if err != nil {
-		writeRawProblem(w, mapAttachmentError(ctx, deps, err))
+		writeRawProblem(w, r, mapAttachmentError(ctx, deps, err))
 		return
 	}
 	defer func() { _ = archive.Close() }()
@@ -114,7 +115,7 @@ func documentAttachmentsZipRoute(api huma.API) {
 	header := func(description string) *huma.Header {
 		return &huma.Header{Description: description, Schema: stringSchema}
 	}
-	problem := map[string]*huma.MediaType{problemContentType: {Schema: &huma.Schema{Ref: "#/components/schemas/Problem"}}}
+	problem := map[string]*huma.MediaType{httpx.ProblemContentType: {Schema: &huma.Schema{Ref: "#/components/schemas/Problem"}}}
 	op := mailOperation("getMailMessageAttachmentsZip", http.MethodGet, attachmentsZipPath,
 		"Download every attachment of a mail message as a .zip")
 	op.Description = "Streams a .zip of every attachment the message's attachments list names, decoded. " +

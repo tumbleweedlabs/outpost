@@ -1,6 +1,7 @@
 import { Fragment } from 'react';
+import type { HighlightedSegment } from '../components/ui/highlighted-text';
+import '../components/ui/highlighted-text.css';
 
-type Segment = { text: string; highlighted: boolean };
 /** Which side of a highlight the middle cut runs through, so its two pieces draw as one. */
 type Cut = 'start' | 'end';
 
@@ -27,9 +28,9 @@ export function nameKeepIndex(name: string, kind: 'file' | 'folder' | string) {
   return index;
 }
 
-function splitSegments(segments: Segment[], index: number): [Segment[], Segment[]] {
-  const head: Segment[] = [];
-  const tail: Segment[] = [];
+function splitSegments(segments: HighlightedSegment[], index: number): [HighlightedSegment[], HighlightedSegment[]] {
+  const head: HighlightedSegment[] = [];
+  const tail: HighlightedSegment[] = [];
   let at = 0;
   for (const segment of segments) {
     const chars = Array.from(segment.text);
@@ -41,9 +42,9 @@ function splitSegments(segments: Segment[], index: number): [Segment[], Segment[
   return [head, tail];
 }
 
-function render(segments: Segment[], cut?: { index: number; side: Cut }) {
+function render(segments: HighlightedSegment[], cut?: { index: number; side: Cut }) {
   return segments.map((segment, index) => segment.highlighted
-    ? <mark key={index} className="drive-search-mark" data-cut={cut?.index === index ? cut.side : undefined}>{segment.text}</mark>
+    ? <mark key={index} className="search-highlight-mark" data-cut={cut?.index === index ? cut.side : undefined}>{segment.text}</mark>
     : <Fragment key={index}>{segment.text}</Fragment>);
 }
 
@@ -54,7 +55,7 @@ function render(segments: Segment[], cut?: { index: number; side: Cut }) {
  * two words to assistive technology, so a link around it takes the full name
  * as its label.
  */
-export function ItemName({ name, kind, segments }: { name: string; kind: string; segments?: Segment[] }) {
+export function ItemName({ name, kind, segments }: { name: string; kind: string; segments?: HighlightedSegment[] }) {
   const [head, tail] = splitSegments(segments ?? [{ text: name, highlighted: false }], nameKeepIndex(name, kind));
   // A match the cut runs through is drawn as one piece across the two parts.
   const markCut = head.at(-1)?.highlighted && tail[0]?.highlighted;

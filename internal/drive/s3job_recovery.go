@@ -21,7 +21,7 @@ func (s *Service) reconcileFailedS3Copies(ctx context.Context, workspaceID strin
 	if len(rows) == 0 {
 		return seen, nil
 	}
-	m := &s3Mutation{target: target, client: s.s3WriteClient(target)}
+	m := &s3StorageBackend{target: target, client: s.s3WriteClient(target)}
 	for _, row := range rows {
 		var payload s3MutationPayload
 		if err := json.Unmarshal([]byte(row.PayloadJson), &payload); err != nil {
@@ -57,7 +57,7 @@ func (s *Service) reconcileFailedS3Copies(ctx context.Context, workspaceID strin
 	return seen, nil
 }
 
-func (m *s3Mutation) rollbackS3Copy(ctx context.Context, plan s3MutationPlan, token string) (map[string]bool, error) {
+func (m *s3StorageBackend) rollbackS3Copy(ctx context.Context, plan s3MutationPlan, token string) (map[string]bool, error) {
 	removed := make(map[string]bool)
 	for _, obj := range plan.Objects {
 		key := m.target.objectKey(obj.Target)

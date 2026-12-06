@@ -5,41 +5,28 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"net/http"
-	"strconv"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 	"github.com/emersion/go-smtp"
-	"golang.org/x/oauth2"
 
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/provideroauth"
 )
 
 const (
 	// OAuthCallbackPath is the one redirect URI an Admin registers for an
 	// OAuth application. Calendar and Contacts sign-ins and Mail Account
 	// sign-ins share it.
-	OAuthCallbackPath = "/api/v1/sync/oauth/callback"
+	OAuthCallbackPath = provideroauth.CallbackPath
 	// OAuthProviderGoogle is the OAuth application provider for Gmail.
-	OAuthProviderGoogle = "google"
+	OAuthProviderGoogle = provideroauth.ProviderGoogle
 	// OAuthProviderMicrosoft365 is the OAuth application provider for
 	// Microsoft 365 and Outlook.com mail.
-	OAuthProviderMicrosoft365 = "microsoft365"
+	OAuthProviderMicrosoft365 = provideroauth.ProviderMicrosoft365
 
 	authKindOAuth = "oauth"
-
-	// oauthClientSecretPurpose binds an OAuth application's sealed client
-	// secret to its record; the Admin settings seal it.
-	oauthClientSecretPurpose = "sync_oauth_client_secret"
-	// oauthRenewMargin refreshes a token this long before it expires, so a
-	// connection never signs in with one about to lapse.
-	oauthRenewMargin = time.Minute
-	// oauthTokenTimeout bounds one call to the provider's token endpoint.
-	oauthTokenTimeout = 10 * time.Second
 )
 
 // Mail scopes each provider's sign-in asks for. Gmail's one scope covers IMAP
@@ -75,89 +62,13 @@ var errOAuthRevoked = errors.New("the provider no longer accepts Outpost's acces
 
 // OAuthToken is the provider token an OAuth Mail Account signs in with. It
 // is sealed with the account's other credentials and never leaves the server.
-type OAuthToken struct {
-	AccessToken  string    `json:"access_token"`
-	RefreshToken string    `json:"refresh_token,omitempty"`
-	TokenType    string    `json:"token_type,omitempty"`
-	Expiry       time.Time `json:"expiry,omitzero"`
-	Scope        string    `json:"scope,omitempty"`
-}
-
-// expiresSoon reports whether the token must be refreshed before use.
-func (t *OAuthToken) expiresSoon(now time.Time) bool {
-	return t.AccessToken == "" || (!t.Expiry.IsZero() && !now.Add(oauthRenewMargin).Before(t.Expiry))
-}
-
-// oauthTokenFrom builds the stored token from a provider response, timing
-// its expiry on the Instance clock.
-func oauthTokenFrom(token *oauth2.Token, requested []string, now time.Time) OAuthToken {
-	scope, _ := token.Extra("scope").(string)
-	if strings.TrimSpace(scope) == "" {
-		scope = strings.Join(requested, " ")
-	}
-	expiry, seconds := token.Expiry, token.ExpiresIn
-	if seconds == 0 {
-		// A form-encoded response leaves ExpiresIn unset.
-		seconds, _ = strconv.ParseInt(fmt.Sprint(token.Extra("expires_in")), 10, 64)
-	}
-	if seconds > 0 {
-		expiry = now.Add(time.Duration(seconds) * time.Second)
-	}
-	return OAuthToken{AccessToken: token.AccessToken, RefreshToken: token.RefreshToken, TokenType: token.Type(), Expiry: expiry, Scope: scope}
-}
-
-// oauthConfig builds the OAuth client for an Admin's OAuth application,
-// asking for scopes.
-func (s *Service) oauthConfig(ctx context.Context, app sqlcgen.SyncOauthApplication, scopes []string) (*oauth2.Config, error) {
-	cfg := &oauth2.Config{
-		ClientID: app.ClientID,
-		Endpoint: oauth2.Endpoint{AuthURL: app.AuthorizationUrl, TokenURL: app.TokenUrl, AuthStyle: oauth2.AuthStyleInParams},
-		Scopes:   scopes,
-	}
-	if current := s.Config(); current != nil {
-		cfg.RedirectURL = strings.TrimRight(current.PublicURL, "/") + OAuthCallbackPath
-	}
-	if app.ClientSecretCipher != "" {
-		secret, err := s.crypto.DecryptForInstance(ctx, app.ID, oauthClientSecretPurpose, app.ClientSecretCipher)
-		if err != nil {
-			return nil, errors.New("the OAuth application's secret could not be read; ask an Admin to enter it again")
-		}
-		cfg.ClientSecret = string(secret)
-		clear(secret)
-	}
-	return cfg, nil
-}
-
-// oauthContext sends token requests through the Instance outbound policy.
-func (s *Service) oauthContext(ctx context.Context) (context.Context, error) {
-	policy, err := s.OutboundPolicy(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return context.WithValue(ctx, oauth2.HTTPClient, policy.Client()), nil
-}
-
-// oauthRefreshLocks holds one lock per Mail Account, so two connections that
-// find the token expired refresh it once: the second waits, then signs in
-// with the token the first saved.
-var oauthRefreshLocks sync.Map // account ID → chan struct{}
-
-func lockOAuthRefresh(ctx context.Context, accountID string) (func(), error) {
-	v, _ := oauthRefreshLocks.LoadOrStore(accountID, make(chan struct{}, 1))
-	ch := v.(chan struct{})
-	select {
-	case ch <- struct{}{}:
-		return func() { <-ch }, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-}
+type OAuthToken = provideroauth.Token
 
 // oauthAccessToken returns an access token creds can sign in with,
-// refreshing it first when it expires within oauthRenewMargin. When refused is
-// set, the server just refused that token, so it is refreshed even though it
-// has not expired. creds is updated in place, including the sealed cipher a
-// later pause compares against.
+// refreshing it first when it expires within provideroauth.DefaultRenewMargin.
+// When refused is set, the server just refused that token, so it is refreshed
+// even though it has not expired. creds is updated in place, including the
+// sealed cipher a later pause compares against.
 //
 // It fails with an error wrapping errOAuthRevoked when the provider refuses
 // the refresh token, and with a temporary connection error when the token
@@ -172,10 +83,10 @@ func (s *Service) oauthAccessToken(ctx context.Context, creds *AccountCredential
 		return tok.AccessToken, nil
 	}
 	now := s.clock.Now()
-	if refused == "" && !tok.expiresSoon(now) {
+	if refused == "" && !tok.ExpiresSoon(now, provideroauth.DefaultRenewMargin) {
 		return tok.AccessToken, nil
 	}
-	unlock, err := lockOAuthRefresh(ctx, creds.accountID)
+	unlock, err := s.providerOAuth.LockRefresh(ctx, creds.accountID)
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", ErrMailConnectionFailed, err)
 	}
@@ -201,7 +112,7 @@ func (s *Service) oauthAccessToken(ctx context.Context, creds *AccountCredential
 		if creds.OAuth == nil {
 			return "", ErrMailAuthFailed
 		}
-		if !creds.OAuth.expiresSoon(s.clock.Now()) && creds.OAuth.AccessToken != refused {
+		if !creds.OAuth.ExpiresSoon(s.clock.Now(), provideroauth.DefaultRenewMargin) && creds.OAuth.AccessToken != refused {
 			return creds.OAuth.AccessToken, nil
 		}
 	}
@@ -216,48 +127,36 @@ func (s *Service) refreshOAuthToken(ctx context.Context, row sqlcgen.MailAccount
 	if tok.RefreshToken == "" || !row.OauthApplicationID.Valid {
 		return "", errOAuthRevoked
 	}
-	app, err := s.store.Queries().GetSyncOAuthApplication(ctx, row.OauthApplicationID.String)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", errOAuthRevoked
-	}
-	if err != nil {
-		return "", err
-	}
-	cfg, err := s.oauthConfig(ctx, app, nil)
-	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrMailConnectionFailed, err)
-	}
 	// A provider that rotates refresh tokens retires the old one as soon as it
 	// answers, so the exchange and the save finish even when the caller gives
-	// up; oauthTokenTimeout still bounds them.
-	refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), oauthTokenTimeout)
+	// up; DefaultTokenTimeout still bounds them.
+	refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), provideroauth.DefaultTokenTimeout)
 	defer cancel()
-	httpCtx, err := s.oauthContext(refreshCtx)
+
+	renewed, err := s.providerOAuth.RefreshToken(refreshCtx, provideroauth.RefreshRequest{
+		Purpose:       provideroauth.PurposeMail,
+		ApplicationID: row.OauthApplicationID.String,
+		Token:         tok,
+	})
 	if err != nil {
-		return "", err
-	}
-	expired := &oauth2.Token{AccessToken: tok.AccessToken, RefreshToken: tok.RefreshToken, TokenType: tok.TokenType, Expiry: time.Unix(1, 0)}
-	fresh, err := cfg.TokenSource(httpCtx, expired).Token()
-	if err != nil {
-		var retrieve *oauth2.RetrieveError
-		if errors.As(err, &retrieve) && retrieve.ErrorCode == "invalid_grant" && grantRefusal(retrieve) {
-			s.logger.Info("mail: provider refused the account's refresh token", "account_id", row.ID)
+		switch {
+		case errors.Is(err, provideroauth.ErrGrantRevoked):
+			if !errors.Is(err, provideroauth.ErrApplicationNotFound) {
+				s.logger.Info("mail: provider refused the account's refresh token", "account_id", row.ID)
+			}
 			return "", errOAuthRevoked
+		case errors.Is(err, provideroauth.ErrSecretUnreadable):
+			return "", fmt.Errorf("%w: the OAuth application's secret could not be read; ask an Admin to enter it again", ErrMailConnectionFailed)
+		case errors.Is(err, provideroauth.ErrEmptyAccessToken):
+			return "", fmt.Errorf("%w: the sign-in provider returned no access token. Outpost will try again", ErrMailConnectionFailed)
+		case errors.Is(err, provideroauth.ErrTokenRefreshFailed):
+			// The provider is down, slow or misconfigured: the next sign-in
+			// tries again. The response body may echo secrets, so it is not logged.
+			s.logger.Warn("mail: could not refresh the account's access token", "account_id", row.ID)
+			return "", fmt.Errorf("%w: could not reach the sign-in provider to renew access. Outpost will try again", ErrMailConnectionFailed)
+		default:
+			return "", err
 		}
-		// The provider is down, slow or misconfigured: the next sign-in
-		// tries again. The response body may echo secrets, so it is not logged.
-		s.logger.Warn("mail: could not refresh the account's access token", "account_id", row.ID)
-		return "", fmt.Errorf("%w: could not reach the sign-in provider to renew access. Outpost will try again", ErrMailConnectionFailed)
-	}
-	if fresh.AccessToken == "" {
-		return "", fmt.Errorf("%w: the sign-in provider returned no access token. Outpost will try again", ErrMailConnectionFailed)
-	}
-	renewed := oauthTokenFrom(fresh, nil, s.clock.Now())
-	if renewed.RefreshToken == "" {
-		renewed.RefreshToken = tok.RefreshToken // Google keeps the refresh token.
-	}
-	if _, reported := fresh.Extra("scope").(string); !reported {
-		renewed.Scope = tok.Scope
 	}
 	next := *creds
 	next.OAuth = &renewed
@@ -331,17 +230,6 @@ func (s *Service) imapLogin(ctx context.Context, client *imapclient.Client, user
 		return fmt.Errorf("%w: the mail server refused a freshly renewed access token. Outpost will try again", ErrMailConnectionFailed)
 	}
 	return err
-}
-
-// grantRefusal reports whether a token endpoint's invalid_grant answer means
-// the grant is gone. A rate limit or server error that happens to carry the
-// code is temporary.
-func grantRefusal(retrieve *oauth2.RetrieveError) bool {
-	if retrieve.Response == nil {
-		return true
-	}
-	code := retrieve.Response.StatusCode
-	return code >= 400 && code < 500 && code != http.StatusTooManyRequests
 }
 
 // imapAuthenticate runs one AUTHENTICATE with an access token. A server that
