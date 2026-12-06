@@ -1,6 +1,6 @@
 import { X } from 'lucide-react';
 import { flushSync } from 'react-dom';
-import { useId, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { useId, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import {
   formatRecipient, RecipientSuggestions, suggestionOptionID, useRecipientSuggestions, type RecipientSuggestion,
 } from './recipient-suggestions';
@@ -49,6 +49,7 @@ export function RecipientField({
   values,
   onChange,
   autoFocus,
+  inputRef,
   trailing,
 }: {
   userID: string;
@@ -56,6 +57,7 @@ export function RecipientField({
   values: string[];
   onChange: (values: string[]) => void;
   autoFocus?: boolean;
+  inputRef?: Ref<HTMLInputElement>;
   trailing?: ReactNode;
 }) {
   const inputID = useId();
@@ -174,6 +176,7 @@ export function RecipientField({
         })}
         <li className="compose-chip-input">
           <input
+            ref={inputRef}
             id={inputID}
             type="text"
             inputMode="email"

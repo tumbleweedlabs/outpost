@@ -1,12 +1,13 @@
 @reference "../../styles.css";
 
 @layer components.mail.scheduled {
-  /* Split Send + Schedule send control in the composer footer. */
+  /* Split Send + Schedule send control in the composer footer, matching + New. */
   .compose-send-split {
     @apply inline-flex shrink-0 items-stretch;
+    border-radius: 0.375rem;
   }
 
-  .compose-send-split > .primary-button {
+  .compose-send-split > .primary-button:not(.compose-send-split-toggle) {
     border-start-end-radius: 0;
     border-end-end-radius: 0;
   }
@@ -15,7 +16,14 @@
     @apply inline-grid place-items-center px-2;
     border-start-start-radius: 0;
     border-end-start-radius: 0;
+    border-start-end-radius: 0.375rem;
+    border-end-end-radius: 0.375rem;
     border-inline-start: 1px solid color-mix(in oklab, var(--accent-fg) 22%, transparent);
+  }
+
+  .compose-send-split > .primary-button:focus-visible {
+    position: relative;
+    z-index: 1;
   }
 
   /* Popover menu for picking a schedule time (composer and Scheduled view). */
