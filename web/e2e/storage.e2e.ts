@@ -244,7 +244,7 @@ test.describe('S3-compatible storage', () => {
         .getByRole('link', { name: 'Quarterly.txt', exact: true })).toBeVisible();
       await search.press('Escape');
 
-      await reports.getByRole('checkbox', { name: 'Select Quarterly.txt', exact: true }).check();
+      await reports.getByRole('row').filter({ has: userPage.getByRole('link', { name: 'Quarterly.txt', exact: true }) }).getByRole('cell').nth(1).click();
       const selection = userPage.getByRole('group', { name: 'Selection actions' });
       // Stream file download strictly through Outpost origin (never direct S3).
       const downloadPromise = userPage.waitForEvent('download');
@@ -276,7 +276,7 @@ test.describe('S3-compatible storage', () => {
       expect(s3.get('ws/Reports/Attachment.bin')).toEqual(Buffer.from([0, 9, 255, 128]));
 
       await userPage.getByTestId('nav-drive').click();
-      await rootTable.getByRole('checkbox', { name: 'Select Reports', exact: true }).check();
+      await rootTable.getByRole('row').filter({ has: userPage.getByRole('link', { name: 'Reports', exact: true }) }).getByRole('cell').nth(1).click();
       await userPage.getByRole('group', { name: 'Selection actions' }).getByRole('button', { name: 'Move to…', exact: true }).click();
       const picker = userPage.getByRole('dialog', { name: 'Move to folder' });
       await picker.getByRole('button', { name: 'EmptyDir', exact: true }).click();

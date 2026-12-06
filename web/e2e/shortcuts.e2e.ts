@@ -163,7 +163,7 @@ test.describe('keyboard shortcuts', () => {
     await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
     const reports = page.getByRole('table', { name: 'Reports list' });
     await expect(reports.getByRole('cell', { name: 'Budget [draft].txt', exact: true })).toBeVisible();
-    await reports.getByRole('checkbox', { name: 'Select Budget [draft].txt', exact: true }).check();
+    await reports.getByRole('row').filter({ has: page.getByRole('link', { name: 'Budget [draft].txt', exact: true }) }).getByRole('cell').nth(1).click();
 
     const details = page.getByRole('complementary', { name: 'Details', exact: true });
     await expect(details).toHaveCount(0);
@@ -465,7 +465,7 @@ test.describe('contextual ? shortcuts card', () => {
       const reports = page.getByRole('table', { name: 'Reports list' });
       const fileCell = reports.getByRole('cell', { name: 'Budget [draft].txt', exact: true });
       await expect(fileCell).toBeVisible();
-      await reports.getByRole('checkbox', { name: 'Select Budget [draft].txt', exact: true }).check();
+      await reports.getByRole('row').filter({ has: page.getByRole('link', { name: 'Budget [draft].txt', exact: true }) }).getByRole('cell').nth(1).click();
 
       // Open the ? card and press Delete: the selected file must not be trashed.
       await page.keyboard.press('?');
