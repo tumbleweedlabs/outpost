@@ -83,6 +83,8 @@ var startupTables = []startupTable{
 		definition: "(workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE, next_number INTEGER NOT NULL DEFAULT 1)"},
 	{table: "task_columns", from: "tasks_core", resourceType: "column",
 		definition: "(id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, name TEXT NOT NULL, role TEXT NOT NULL DEFAULT '', position TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"},
+	{table: "tasks", from: "tasks_core", resourceType: "task",
+		definition: "(id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, task_number INTEGER NOT NULL, parent_id TEXT, column_id TEXT NOT NULL, previous_column_id TEXT, position TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', priority TEXT NOT NULL DEFAULT 'none', due_date TEXT, due_time TEXT, scheduled_due_date TEXT, scheduled_due_time TEXT, start_date TEXT, recurrence_freq TEXT, recurrence_interval INTEGER NOT NULL DEFAULT 1, recurrence_weekdays TEXT NOT NULL DEFAULT '', show_days_before_due INTEGER, return_date TEXT, reminder_kind TEXT NOT NULL DEFAULT 'none', reminder_offset_minutes INTEGER, reminder_time TEXT, follow_kind TEXT NOT NULL DEFAULT '', follow_event_id TEXT, follow_event_uid TEXT, follow_contact_id TEXT, follow_show_days_before INTEGER, follow_event_deleted INTEGER NOT NULL DEFAULT 0, completed_at TEXT, archived_at TEXT, deleted_at TEXT, version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, recurrence_anchor_date TEXT, follow_timezone TEXT NOT NULL DEFAULT '', UNIQUE (workspace_id, task_number))"},
 }
 
 type startupTable struct {

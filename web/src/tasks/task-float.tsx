@@ -126,7 +126,7 @@ type FloatChannelMessage =
 
 const FLOAT_CHANNEL_NAME = 'outpost-tasks-float';
 const PHONE_MEDIA_QUERY = '(max-width: 767px)';
-const NARROW_COMPOSE_MEDIA_QUERY = '(max-width: 74.99rem)';
+const NARROW_COMPOSE_MEDIA_QUERY = '(max-width: 84.99rem)';
 const FLASH_DURATION_MS = 5000;
 
 const floatChannel =
