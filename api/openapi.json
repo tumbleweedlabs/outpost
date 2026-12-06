@@ -2211,6 +2211,16 @@
             "description": "Type-prefixed UUIDv7 task identifier (tsk_...).",
             "type": "string"
           },
+          "links": {
+            "description": "Structured cross-Pillar links attached to this Task, resolved against live targets.",
+            "items": {
+              "$ref": "#/components/schemas/TaskLinkResource"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "parent_id": {
             "description": "Parent task ID when this row is a Subtask.",
             "type": "string"
@@ -3390,6 +3400,17 @@
             "description": "Optional floating local time (HH:MM); requires due_date.",
             "maxLength": 5,
             "type": "string"
+          },
+          "links": {
+            "description": "Optional structured cross-Pillar links to attach to the new Task.",
+            "items": {
+              "$ref": "#/components/schemas/TaskLinkInput"
+            },
+            "maxItems": 100,
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "parent_id": {
             "description": "Optional parent task ID to create a 1-level Subtask.",
@@ -5153,6 +5174,25 @@
         "required": [
           "updated",
           "skipped"
+        ],
+        "type": "object"
+      },
+      "LinkedTasksResult": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "description": "Active (non-archived, non-trashed) Tasks linked to the target item in the authenticated Workspace.",
+            "items": {
+              "$ref": "#/components/schemas/TaskResource"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
         ],
         "type": "object"
       },
@@ -11521,6 +11561,52 @@
         ],
         "type": "object"
       },
+      "ResolveTaskLinkInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "description": "Target Pillar kind of the link to resolve.",
+            "enum": [
+              "email",
+              "event",
+              "note",
+              "file",
+              "contact",
+              "task"
+            ],
+            "type": "string"
+          },
+          "target_id": {
+            "description": "Stored or currently resolved target ID of the link on this Task.",
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "target_id"
+        ],
+        "type": "object"
+      },
+      "ResolveTaskLinkResult": {
+        "additionalProperties": false,
+        "properties": {
+          "healed": {
+            "description": "True when the stored link row was updated to point at a moved or re-added copy.",
+            "type": "boolean"
+          },
+          "link": {
+            "$ref": "#/components/schemas/TaskLinkResource",
+            "description": "Resolved link with current status, target_id, title, and navigation metadata."
+          }
+        },
+        "required": [
+          "link",
+          "healed"
+        ],
+        "type": "object"
+      },
       "RespondToCalendarEventRequest": {
         "additionalProperties": false,
         "properties": {
@@ -14503,6 +14589,115 @@
         ],
         "type": "object"
       },
+      "TaskLinkInput": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "description": "Target Pillar kind (email, event, note, file, contact, or task).",
+            "enum": [
+              "email",
+              "event",
+              "note",
+              "file",
+              "contact",
+              "task"
+            ],
+            "type": "string"
+          },
+          "target_id": {
+            "description": "Target resource ID (msg_, evt_, itm_, cnt_, or tsk_/T- ref).",
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "target_id"
+        ],
+        "type": "object"
+      },
+      "TaskLinkResource": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "description": "Resolved or stored Mail Account ID (email links).",
+            "type": "string"
+          },
+          "calendar_id": {
+            "description": "Resolved Calendar ID for navigation (live event links).",
+            "type": "string"
+          },
+          "date": {
+            "description": "Email sent/received RFC3339 date snapshot (email links only).",
+            "type": "string"
+          },
+          "event_uid": {
+            "description": "iCalendar UID (event links only, when present).",
+            "type": "string"
+          },
+          "folder_id": {
+            "description": "Resolved Mail Folder ID (live or in_trash email links).",
+            "type": "string"
+          },
+          "kind": {
+            "description": "Target Pillar kind.",
+            "enum": [
+              "email",
+              "event",
+              "note",
+              "file",
+              "contact",
+              "task"
+            ],
+            "type": "string"
+          },
+          "message_id": {
+            "description": "Normalized RFC Message-ID header without angle brackets (email links only, when present).",
+            "type": "string"
+          },
+          "rel_path": {
+            "description": "Resolved Drive relative path (live note or file links).",
+            "type": "string"
+          },
+          "sender": {
+            "description": "Email sender display name or address snapshot (email links only).",
+            "type": "string"
+          },
+          "status": {
+            "description": "Live resolution status of the target (live, in_trash, or deleted).",
+            "enum": [
+              "live",
+              "in_trash",
+              "deleted"
+            ],
+            "type": "string"
+          },
+          "target_id": {
+            "description": "Current resolved target ID (or last stored target ID when deleted).",
+            "type": "string"
+          },
+          "task_ref": {
+            "description": "Formatted T- reference when kind is task.",
+            "type": "string"
+          },
+          "thread_id": {
+            "description": "Resolved email conversation/thread ID for navigation (live or in_trash email links).",
+            "type": "string"
+          },
+          "title": {
+            "description": "Current live title (or last-known title snapshot when in Trash or deleted).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "target_id",
+          "status",
+          "title"
+        ],
+        "type": "object"
+      },
       "TaskResource": {
         "additionalProperties": false,
         "properties": {
@@ -14552,6 +14747,16 @@
           "id": {
             "description": "Type-prefixed UUIDv7 task identifier (tsk_...).",
             "type": "string"
+          },
+          "links": {
+            "description": "Structured cross-Pillar links attached to this Task, resolved against live targets.",
+            "items": {
+              "$ref": "#/components/schemas/TaskLinkResource"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "parent_id": {
             "description": "Parent task ID when this row is a Subtask.",
@@ -15379,6 +15584,17 @@
             "description": "HH:MM, or empty string to clear.",
             "maxLength": 5,
             "type": "string"
+          },
+          "links": {
+            "description": "Whole-list replacement of structured cross-Pillar links; omit to leave unchanged, pass an empty array to clear.",
+            "items": {
+              "$ref": "#/components/schemas/TaskLinkInput"
+            },
+            "maxItems": 100,
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "priority": {
             "enum": [
@@ -58717,6 +58933,176 @@
         ]
       }
     },
+    "/api/v1/tasks/linked": {
+      "get": {
+        "operationId": "listLinkedTasks",
+        "parameters": [
+          {
+            "description": "Target Pillar kind (email, event, note, file, contact, or task).",
+            "explode": false,
+            "in": "query",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "description": "Target Pillar kind (email, event, note, file, contact, or task).",
+              "enum": [
+                "email",
+                "event",
+                "note",
+                "file",
+                "contact",
+                "task"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Target resource ID in the authenticated Workspace.",
+            "explode": false,
+            "in": "query",
+            "name": "target_id",
+            "required": true,
+            "schema": {
+              "description": "Target resource ID in the authenticated Workspace.",
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkedTasksResult"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "List active Tasks linked to an item in the authenticated Workspace",
+        "tags": [
+          "Tasks"
+        ]
+      }
+    },
     "/api/v1/tasks/search": {
       "get": {
         "description": "Searches active Tasks and Subtasks (including Upcoming) via tasks_fts, pinning exact T- references and bare task numbers first and ranking remaining hits by field-weighted BM25 (title highest, then tags). Archive and Trash are excluded unless in:archive or in:trash is supplied.",
@@ -60186,6 +60572,173 @@
           }
         ],
         "summary": "Permanently delete a trashed Task (and Subtasks trashed with it)",
+        "tags": [
+          "Tasks"
+        ]
+      }
+    },
+    "/api/v1/tasks/{id}/resolve-link": {
+      "post": {
+        "operationId": "resolveTaskLink",
+        "parameters": [
+          {
+            "description": "Task ID (tsk_...) or T- reference.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Task ID (tsk_...) or T- reference.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional UUID retry key retained for 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "description": "Optional UUID retry key retained for 24 hours.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveTaskLinkInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResolveTaskLinkResult"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Re-resolve a Task link against live Pillar targets and heal stored target_id when moved",
         "tags": [
           "Tasks"
         ]
