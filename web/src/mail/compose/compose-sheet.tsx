@@ -30,9 +30,15 @@ import {
   announceSent, openCompose, takeUndoRequest, useCompose,
   type ComposeSeed, type ComposeSession, type ReplyKind, type ReplyOrigin,
 } from './store';
+import { composeSeedFromMailto, type ParsedMailto } from '../mailto';
 import './compose.css';
 
 export type { ComposeFields } from './drafts';
+
+// Opens the docked composer pre-filled from a parsed RFC 6068 mailto: URI.
+export function openMailtoCompose(parsed: ParsedMailto): Promise<boolean> {
+  return openCompose(composeSeedFromMailto(parsed));
+}
 
 function initialFields(session: ComposeSession): ComposeFields {
   const { seed } = session;
@@ -758,11 +764,15 @@ export function ComposeSheet({
       {plain ? (
         <PlainTextBody value={fields.bodyText} labelledBy={bodyLabelID}
           autoFocus={replyKind !== undefined && fields.to.length > 0}
-          onChange={(bodyText) => update({ bodyText })} onSubmit={() => void send()} />
+          onChange={(bodyText) => update(latest.current.plainText === null && latest.current.bodyHTML !== ''
+            ? { bodyText, bodyHTML: '' }
+            : { bodyText })} onSubmit={() => void send()} />
       ) : (
         <ComposeEditor key={editorKey} initialHTML={fields.bodyHTML} labelledBy={bodyLabelID}
           autoFocus={replyKind !== undefined && fields.to.length > 0}
-          onChange={(bodyHTML) => update({ bodyHTML })} onSubmit={() => void send()}
+          onChange={(bodyHTML) => update(latest.current.plainText === null && latest.current.bodyText !== ''
+            ? { bodyHTML, bodyText: '' }
+            : { bodyHTML })} onSubmit={() => void send()}
           onEscape={() => handleEscape(mode === 'inline' ? inlineRef.current : dialogRef.current)}
           onImages={addImages} onReady={(editor) => { editorRef.current = editor; }} />
       )}
