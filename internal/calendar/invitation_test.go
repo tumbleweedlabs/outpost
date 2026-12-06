@@ -309,3 +309,63 @@ func TestSavedInvitation(t *testing.T) {
 		t.Fatal("an event with no organizer read as an invitation")
 	}
 }
+
+func TestParseInvitationConferenceAndLinks(t *testing.T) {
+	t.Parallel()
+	seriesRaw := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REQUEST",
+		"BEGIN:VEVENT",
+		"UID:conf-invite@example.com",
+		"DTSTAMP:20261201T120000Z",
+		"DTSTART:20261203T170000Z",
+		"DTEND:20261203T180000Z",
+		"SUMMARY:Architecture review",
+		"LOCATION:Room 4 https://maps.example.test/r4",
+		"DESCRIPTION:Read https://docs.example.test/spec",
+		"URL:https://example.test/event",
+		"CONFERENCE;VALUE=URI;FEATURE=PHONE:tel:+15550100",
+		"CONFERENCE;VALUE=URI;FEATURE=AUDIO,VIDEO:https://video.example.test/arch",
+		"ORGANIZER;CN=Ada:mailto:ada@example.com",
+		"ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:alice@example.test",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	inv, err := ParseInvitation([]byte(seriesRaw))
+	if err != nil {
+		t.Fatalf("ParseInvitation(series): %v", err)
+	}
+	if inv.Event.ConferenceURL != "https://video.example.test/arch" ||
+		inv.Event.URL != "https://example.test/event" ||
+		inv.Event.Description != "Read https://docs.example.test/spec" ||
+		inv.Event.Location != "Room 4 https://maps.example.test/r4" {
+		t.Fatalf("series invitation details = %+v", inv.Event.Details)
+	}
+	if !strings.Contains(inv.Stored, "https://video.example.test/arch") {
+		t.Fatalf("stored invitation dropped CONFERENCE:\n%s", inv.Stored)
+	}
+
+	occurrenceRaw := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REQUEST",
+		"BEGIN:VEVENT",
+		"UID:conf-invite@example.com",
+		"RECURRENCE-ID:20261210T170000Z",
+		"DTSTAMP:20261202T120000Z",
+		"DTSTART:20261210T170000Z",
+		"DTEND:20261210T180000Z",
+		"SUMMARY:Architecture review (occurrence)",
+		"DESCRIPTION:Backup notes",
+		"URL:https://example.test/occurrence",
+		"X-GOOGLE-CONFERENCE:https://meet.google.com/abc-defg-hij",
+		"ORGANIZER;CN=Ada:mailto:ada@example.com",
+		"ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:alice@example.test",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	occ, err := ParseInvitation([]byte(occurrenceRaw))
+	if err != nil {
+		t.Fatalf("ParseInvitation(occurrence): %v", err)
+	}
+	if occ.Event.ConferenceURL != "https://meet.google.com/abc-defg-hij" ||
+		occ.Event.URL != "https://example.test/occurrence" ||
+		occ.Event.Description != "Backup notes" {
+		t.Fatalf("occurrence invitation details = %+v", occ.Event.Details)
+	}
+}
