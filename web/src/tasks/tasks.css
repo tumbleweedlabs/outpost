@@ -1385,6 +1385,199 @@
     font-size: 0.75rem;
   }
 
+  /* ------------------------------------------------------------ Tags tree, filter chips & quick-add autocomplete */
+  .tasks-tag-tree {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .tasks-tag-tree .tasks-tag-tree {
+    padding-inline-start: 0.75rem;
+  }
+
+  .tasks-side-tag {
+    inline-size: 100%;
+    justify-content: space-between;
+  }
+
+  .tasks-side-tag bdi {
+    flex: 1;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .tasks-side-tag[aria-pressed="true"] {
+    background: var(--bg-active);
+    color: var(--text-primary);
+    font-weight: 550;
+  }
+
+  .tasks-tag-filter-chips {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+  }
+
+  .task-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    font-size: 0.75rem;
+    padding: 0.12rem 0.3rem 0.12rem 0.5rem;
+    border-radius: 999px;
+    background: var(--badge-bg);
+    color: var(--badge-text);
+    max-inline-size: 100%;
+  }
+
+  .task-chip > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .task-chip[data-removing] {
+    opacity: 0.55;
+    text-decoration: line-through;
+  }
+
+  .task-chip-remove {
+    display: grid;
+    place-items: center;
+    inline-size: 1.05rem;
+    block-size: 1.05rem;
+    border-radius: 999px;
+    color: inherit;
+    opacity: 0.75;
+    flex: none;
+  }
+
+  .task-chip-remove:hover {
+    opacity: 1;
+    background: var(--bg-hover);
+  }
+
+  .tasks-quick-add-field,
+  .task-tag-input-wrap {
+    position: relative;
+  }
+
+  .tasks-quick-add-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+    margin-block-start: 0.35rem;
+  }
+
+  .tasks-quick-add-chip[data-kind="due"] {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+
+  .tasks-quick-add-hint {
+    margin: 0.3rem 0 0;
+    font-size: 0.72rem;
+    color: var(--status-warn);
+  }
+
+  .tasks-tag-suggest-list {
+    position: absolute;
+    inset-block-start: calc(100% + 0.25rem);
+    inset-inline: 0;
+    z-index: 40;
+    list-style: none;
+    margin: 0;
+    padding: 0.25rem;
+    border-radius: 0.5rem;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-overlay);
+    max-block-size: 15rem;
+    overflow-y: auto;
+  }
+
+  .tasks-tag-suggest-list-inline {
+    position: static;
+    margin-block-start: 0.35rem;
+    box-shadow: none;
+    border-color: var(--border-hairline);
+  }
+
+  .tasks-tag-suggest-option {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.35rem 0.5rem;
+    border-radius: 0.35rem;
+    font-size: 0.8125rem;
+    color: var(--text-primary);
+    cursor: pointer;
+  }
+
+  .tasks-tag-suggest-option[data-active],
+  .tasks-tag-suggest-option:hover {
+    background: var(--bg-hover);
+  }
+
+  .tasks-tag-suggest-option[data-create] {
+    color: var(--accent-text);
+  }
+
+  .tasks-tag-suggest-label {
+    flex: 1;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .tasks-tag-suggest-count {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .task-tag-editor {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+
+  .task-tag-input {
+    inline-size: 100%;
+    padding: 0.3rem 0.45rem;
+    border-radius: 0.35rem;
+    font-size: 0.8125rem;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-hairline);
+    color: var(--text-primary);
+  }
+
+  .task-tag-input:focus {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+  }
+
+  .tasks-tag-dialog-form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+    padding: 0 1.25rem 1.25rem;
+  }
+
+  .tasks-tag-dialog-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+
   @media (width < 768px) {
     .task-dialog {
       margin: 0;

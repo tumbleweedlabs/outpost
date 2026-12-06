@@ -19,9 +19,9 @@ const (
 	RecurrenceMonthly = "monthly"
 	RecurrenceYearly  = "yearly"
 
-	maxRecurrenceInterval     = 999
-	maxShowDaysBeforeDue      = 365
-	defaultCalendarWeekStart  = "sunday"
+	maxRecurrenceInterval    = 999
+	maxShowDaysBeforeDue     = 365
+	defaultCalendarWeekStart = "sunday"
 )
 
 // TaskRecurrence is the normalized schedule-based repeat rule returned on a TaskResource.
@@ -777,9 +777,12 @@ func (s *Service) attachCompletionSummariesTx(ctx context.Context, q *sqlcgen.Qu
 	return nil
 }
 
-// enrichTaskResourcesTx attaches both cross-Pillar links and completion history
+// enrichTaskResourcesTx attaches tags, cross-Pillar links, and completion history
 // summaries in batch to avoid N+1 queries.
 func (s *Service) enrichTaskResourcesTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, targets ...*TaskResource) error {
+	if err := s.attachTaskTagsTx(ctx, q, workspaceID, targets...); err != nil {
+		return err
+	}
 	if err := s.attachTaskLinksTx(ctx, q, workspaceID, targets...); err != nil {
 		return err
 	}

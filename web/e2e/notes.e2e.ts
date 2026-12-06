@@ -2445,4 +2445,52 @@ test.describe('Notes and standalone Drive Markdown', () => {
       page.off('dialog', onDialog);
     }
   });
+
+  test('autocompletes # tags in the Notes editor from merged Notes and Tasks tags while keeping the Notes sidebar Notes-only', async ({
+    page,
+    context,
+    origin,
+    dataDir,
+  }) => {
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    await mkdir(root, { recursive: true });
+    await writeFile(join(root, 'Field Notes.md'), '# Field Notes\n\nTagged #note-only.\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    // Seed a Task with a nested tag that does not exist in any Note yet.
+    await post(context, origin, '/tasks', {
+      title: 'Deploy shared tags',
+      tags: ['project/outpost'],
+    });
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/notes');
+    await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Field Notes/ }).click();
+    const editor = page.locator('.cm-content');
+    await expect(editor).toContainText('Tagged #note-only.');
+
+    // Notes sidebar Tags tree stays strictly Notes-only (no task-only tag #project/outpost).
+    const tagBrowser = page.locator('.notes-tag-browser');
+    await tagBrowser.locator('summary').click();
+    await expect(tagBrowser).toContainText('#note-only');
+    await expect(tagBrowser).not.toContainText('#project/outpost');
+
+    // Typing '#out' in the Notes editor suggests '#project/outpost' via GET /api/v1/tags (nested-segment match).
+    await editor.click();
+    await page.keyboard.press('ControlOrMeta+End');
+    await page.keyboard.type('\nShared tag #out');
+    const completionPopup = page.locator('.cm-tooltip-autocomplete');
+    await expect(completionPopup).toBeVisible();
+    await expect(completionPopup).toContainText('#project/outpost');
+    await completionPopup.getByRole('option', { name: /#project\/outpost/ }).click();
+    await expect(editor).toContainText('Shared tag #project/outpost');
+
+    // Typing a new tag prefix offers 'Create #brandnew'.
+    await page.keyboard.type(' #brandnew');
+    await expect(completionPopup).toBeVisible();
+    await expect(completionPopup).toContainText('Create #brandnew');
+    await page.keyboard.press('Escape');
+    await expect(completionPopup).toHaveCount(0);
+  });
 });

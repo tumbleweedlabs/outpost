@@ -24,6 +24,8 @@ export type BulkTasksInput = components['schemas']['BulkTasksInputBody'];
 export type BulkTasksResult = components['schemas']['BulkTasksResult'];
 export type TaskColumn = components['schemas']['ColumnResource'];
 export type TaskCounts = components['schemas']['CountsResource'];
+export type SharedTag = components['schemas']['SharedTag'];
+export type TaskTagCount = components['schemas']['TaskTagCount'];
 export type TasksView = 'board' | 'list' | 'today' | 'upcoming' | 'archive' | 'trash';
 
 export interface TaskCardSlotContext {
@@ -248,8 +250,18 @@ export function msUntilNextMidnight(timeZone: string, now: Date = new Date()): n
 // automatically invalidates Columns, Boards, Lists, and Rail counts.
 export const taskColumnsKey = (userID: string, timezone: string) => ['tasks', userID, 'columns', timezone] as const;
 export const taskCountsKey = (userID: string, timezone: string) => ['tasks', userID, 'counts', timezone] as const;
-export const taskListKey = (userID: string, view: TasksView, timezone: string) =>
-  ['tasks', userID, 'list', view, timezone] as const;
+export const taskTagsKey = (userID: string) => ['tasks', userID, 'tags'] as const;
+export const sharedTagsKey = (userID: string, prefix: string, limit: number) =>
+  ['tags', userID, 'shared', prefix, limit] as const;
+export const taskListKey = (
+  userID: string,
+  view: TasksView,
+  timezone: string,
+  tags?: readonly string[],
+) =>
+  tags && tags.length > 0
+    ? (['tasks', userID, 'list', view, timezone, [...tags].sort().join(',')] as const)
+    : (['tasks', userID, 'list', view, timezone] as const);
 export const taskPagedListKey = (
   userID: string,
   view: 'archive' | 'trash',
@@ -285,10 +297,72 @@ export function taskCountsQuery(userID: string, timezone: string) {
   });
 }
 
-export function taskListQuery(userID: string, view: TasksView, timezone: string) {
-  const apiView = view === 'list' ? 'board' : view;
+export async function fetchSharedTags(
+  prefix = '',
+  limit = 8,
+  signal?: AbortSignal,
+): Promise<SharedTag[]> {
+  const data = requireData(
+    await apiClient.GET('/api/v1/tags', {
+      signal,
+      params: {
+        query: {
+          ...(prefix ? { prefix } : {}),
+          limit,
+        },
+      },
+    }),
+  );
+  return data.items ?? [];
+}
+
+export function sharedTagsQuery(userID: string, prefix = '', limit = 8) {
   return queryOptions({
-    queryKey: taskListKey(userID, view, timezone),
+    queryKey: sharedTagsKey(userID, prefix, limit),
+    staleTime: 10_000,
+    queryFn: ({ signal }) => fetchSharedTags(prefix, limit, signal),
+  });
+}
+
+export function useSharedTags(
+  userID: string,
+  prefix = '',
+  options?: { enabled?: boolean; limit?: number },
+) {
+  const limit = options?.limit ?? 8;
+  return useQuery({
+    ...sharedTagsQuery(userID, prefix, limit),
+    enabled: options?.enabled ?? true,
+  });
+}
+
+export function taskTagsQuery(userID: string) {
+  return queryOptions({
+    queryKey: taskTagsKey(userID),
+    queryFn: async () => {
+      const data = requireData(await apiClient.GET('/api/v1/tasks/tags'));
+      return data.items ?? [];
+    },
+  });
+}
+
+export function useTaskTags(userID: string, options?: { enabled?: boolean }) {
+  return useQuery({
+    ...taskTagsQuery(userID),
+    enabled: options?.enabled ?? true,
+  });
+}
+
+export function taskListQuery(
+  userID: string,
+  view: TasksView,
+  timezone: string,
+  tags?: readonly string[],
+) {
+  const apiView = view === 'list' ? 'board' : view;
+  const tagFilter = tags && tags.length > 0 ? [...tags] : undefined;
+  return queryOptions({
+    queryKey: taskListKey(userID, view, timezone, tagFilter),
     queryFn: async () => {
       const items: Task[] = [];
       let after: string | undefined;
@@ -300,6 +374,7 @@ export function taskListQuery(userID: string, view: TasksView, timezone: string)
                 view: apiView,
                 timezone,
                 limit: 200,
+                ...(tagFilter ? { tag: tagFilter } : {}),
                 ...(after ? { after } : {}),
               },
             },
@@ -349,10 +424,14 @@ export function useTaskCounts(userID: string) {
   return useQuery(taskCountsQuery(userID, timezone));
 }
 
-export function useTasksList(userID: string, view: TasksView, options?: { enabled?: boolean }) {
+export function useTasksList(
+  userID: string,
+  view: TasksView,
+  options?: { enabled?: boolean; tags?: readonly string[] },
+) {
   const timezone = useTasksTimezone(userID);
   return useQuery({
-    ...taskListQuery(userID, view, timezone),
+    ...taskListQuery(userID, view, timezone, options?.tags),
     enabled: options?.enabled ?? true,
   });
 }
@@ -439,6 +518,7 @@ export function useCreateTask(userID: string) {
       start_date?: string;
       recurrence?: TaskRecurrenceInput;
       priority?: 'none' | 'low' | 'medium' | 'high';
+      tags?: string[];
     }) =>
       requireData(
         await apiClient.POST('/api/v1/tasks', {
@@ -448,6 +528,7 @@ export function useCreateTask(userID: string) {
       ),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+      void queryClient.invalidateQueries({ queryKey: ['tags', userID] });
     },
   });
 }
@@ -697,6 +778,7 @@ export function useDeleteTask(userID: string) {
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+      void queryClient.invalidateQueries({ queryKey: ['tags', userID] });
     },
   });
 }
@@ -730,6 +812,7 @@ export function useArchiveTask(userID: string) {
         (prev) => (prev && prev.id === updated.id ? { ...updated, subtasks: updated.subtasks ?? prev.subtasks } : prev),
       );
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+      void queryClient.invalidateQueries({ queryKey: ['tags', userID] });
     },
   });
 }
@@ -786,6 +869,7 @@ export function useUnarchiveTask(userID: string) {
         (prev) => (prev && prev.id === updated.id ? { ...updated, subtasks: updated.subtasks ?? prev.subtasks } : prev),
       );
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+      void queryClient.invalidateQueries({ queryKey: ['tags', userID] });
     },
   });
 }
@@ -808,6 +892,7 @@ export function useRestoreTask(userID: string) {
         (prev) => (prev && prev.id === updated.id ? { ...updated, subtasks: updated.subtasks ?? prev.subtasks } : prev),
       );
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+      void queryClient.invalidateQueries({ queryKey: ['tags', userID] });
     },
   });
 }
@@ -909,6 +994,7 @@ export function useBulkTasks(userID: string) {
         );
       }
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+      void queryClient.invalidateQueries({ queryKey: ['tags', userID] });
     },
   });
 }

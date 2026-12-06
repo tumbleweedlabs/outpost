@@ -13,13 +13,28 @@ export type TasksSearchView = 'board' | 'list' | 'today' | 'upcoming' | 'archive
 
 export interface TasksSearchParams {
   view?: TasksSearchView;
+  tags?: string[];
 }
 
 const VALID_VIEWS: readonly TasksSearchView[] = ['board', 'list', 'today', 'upcoming', 'archive', 'trash'];
 
+function parseTagList(raw: unknown): string[] | undefined {
+  const parts = Array.isArray(raw) ? raw : typeof raw === 'string' ? [raw] : [];
+  const cleaned: string[] = [];
+  for (const item of parts) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim().replace(/^#/, '').toLowerCase();
+    if (trimmed && !cleaned.includes(trimmed)) cleaned.push(trimmed);
+  }
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
 export function validateTasksSearchParams(search: Record<string, unknown>): TasksSearchParams {
+  const view = VALID_VIEWS.includes(search.view as TasksSearchView) ? (search.view as TasksSearchView) : undefined;
+  const tags = parseTagList(search.tags);
   return {
-    view: VALID_VIEWS.includes(search.view as TasksSearchView) ? (search.view as TasksSearchView) : undefined,
+    ...(view ? { view } : {}),
+    ...(tags ? { tags } : {}),
   };
 }
 
