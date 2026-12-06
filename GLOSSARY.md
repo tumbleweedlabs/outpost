@@ -120,11 +120,19 @@ The persistent workspace-wide floating pop-up that can be dragged across Pillars
 _Avoid_: Quick tasks, task drawer, mini board
 
 **Tag**:
-A canonical `#tag` label shared across a Workspace's Notes and Tasks and auto-completed everywhere to prevent near-duplicates.
+A `#tag` label shared across a Workspace's Notes and Tasks and auto-completed everywhere to prevent near-duplicates. A Tag exists while any Note or Task uses it; there is no separate list to manage.
 _Avoid_: Category, badge, keyword
 
+**Upcoming**:
+Where a Task waits, off the Board, until its Start date. It keeps its Column and appears at the top of it on that date. A finished recurring Task is also listed here until it comes back.
+_Avoid_: Scheduled, later, someday
+
+**Archive**:
+The permanent section of the Board for finished Tasks, filled by hand or automatically 14 days after a Task is done. Archived Tasks can be unarchived and are left out of search unless `in:archive` is used. It is not a Column and can't be deleted.
+_Avoid_: History, completed list, closed
+
 **Waiting On**:
-A blocker recorded on a Task or Subtask — either a live dependency on another Task or Subtask that clears automatically on completion, a Contact (`@`), a Tag (`#`), or plain text.
+A blocker recorded on a Task or Subtask — either a live dependency on another Task or Subtask that clears automatically on completion, or a Contact (`@`), a Tag (`#`), or plain text that the User clears by hand.
 _Avoid_: Blocker note, dependency tag, hold reason
 
 **Snooze**:
