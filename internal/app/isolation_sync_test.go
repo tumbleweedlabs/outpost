@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
+	"github.com/tumbleweedlabs/outpost/internal/id"
 )
 
 // Cross-Workspace isolation cases for sync connections, collections,
@@ -140,4 +141,21 @@ func oauthAppIsolationTarget(t *testing.T, f isolationFixture) isolationTarget {
 	assertAccountStatus(t, resp, body, 201, "")
 	created := decodeIsolation[httpapi.SyncOAuthApplication](t, body)
 	return isolationTarget{id: created.ID, payload: app, headers: map[string]string{"If-Match": created.ETag}}
+}
+
+// syncConflictIsolationTarget stores a conflict on a connection Alice owns.
+func syncConflictIsolationTarget(t *testing.T, f isolationFixture) isolationTarget {
+	t.Helper()
+	connection := davCollectionIsolationTarget(t, f)
+	conflictID, err := id.New(id.PrefixSyncConflict)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `INSERT INTO sync_conflicts
+		(id, workspace_id, connection_id, collection_id, href, event_id, summary, reason, local_op, local_ical, created_at)
+		SELECT ?, workspace_id, connection_id, id, href || 'x.ics', 'evt_x', 'Conflict', 'rejected', 'put', ?, '2026-11-26T12:00:00.000000Z'
+		FROM dav_collections WHERE id = ?`, conflictID, providerEvent("conflict@provider", "Conflict", "20270401"), connection.id); err != nil {
+		t.Fatal(err)
+	}
+	return isolationTarget{id: conflictID}
 }

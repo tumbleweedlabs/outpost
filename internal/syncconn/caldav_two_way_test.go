@@ -1,4 +1,4 @@
-package app_test
+package syncconn_test
 
 import (
 	"crypto/rand"
@@ -12,11 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"runtime"
-
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
-	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
 const syncConflictsPath = "/api/v1/sync/conflicts"
@@ -43,7 +41,7 @@ func connectTwoWay(t *testing.T, f davConnectFixture) twoWayFixture {
 	f.provider.addCollection("home", "Home", "#AA3300")
 	f.provider.put("home", "garden.ics", providerMeeting("garden@provider", "Garden day", "20270314"))
 	f.provider.put("home", "dentist.ics", providerEvent("dentist@provider", "Dentist visit", "20270320"))
-	awaitSyncJob(t, f.isolationFixture, f.connect(t, f.account(davProviderPassword), f.discover(t, f.account(davProviderPassword))), "succeeded")
+	awaitSyncJob(t, f.syncFixture, f.connect(t, f.account(davProviderPassword), f.discover(t, f.account(davProviderPassword))), "succeeded")
 	home := f.collection(t, "Home")
 	cal := f.calendar(t, home.CalendarID)
 	if cal.ReadOnly || !home.Writable || home.ReadOnly || !home.RemoteWritable || cal.DAVExposed {
@@ -56,62 +54,54 @@ func connectTwoWay(t *testing.T, f davConnectFixture) twoWayFixture {
 // change due for upload. The ceiling only bounds a hang.
 func (f twoWayFixture) awaitIdle(t *testing.T) {
 	t.Helper()
-	deadline := time.Now().Add(time.Minute)
 	var status sql.NullString
 	var due int
-	for time.Now().Before(deadline) {
-		now := f.ti.Clock.Now().UTC().Format("2006-01-02T15:04:05.000000Z")
-		err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT j.status,
+	apiclient.EventuallyDesc(t, syncWaitLimit, func() string {
+		var jobError sql.NullString
+		_ = f.TI.DB.Reader().QueryRowContext(t.Context(), `SELECT j.last_error FROM sync_connections c
+			JOIN jobs j ON j.id = c.job_id WHERE c.id = ?`, f.connectionID).Scan(&jobError)
+		var pushes []string
+		rows, err := f.TI.DB.Reader().QueryContext(t.Context(), `SELECT href, op, attempts, error, next_attempt_at FROM dav_pushes WHERE connection_id = ?`, f.connectionID)
+		if err == nil {
+			for rows.Next() {
+				var href, op, pushErr, next string
+				var attempts int
+				if rows.Scan(&href, &op, &attempts, &pushErr, &next) == nil {
+					pushes = append(pushes, fmt.Sprintf("%s %s attempts=%d next=%s error=%q", op, href, attempts, next, pushErr))
+				}
+			}
+			_ = rows.Close()
+		}
+		return fmt.Sprintf("the connection never settled: job %v (%s), %d changes due: %v", status, jobError.String, due, pushes)
+	}, func() bool {
+		now := f.TI.Clock.Now().UTC().Format("2006-01-02T15:04:05.000000Z")
+		err := f.TI.DB.Reader().QueryRowContext(t.Context(), `SELECT j.status,
 			(SELECT count(*) FROM dav_pushes p WHERE p.connection_id = c.id AND p.next_attempt_at <= ?)
 			FROM sync_connections c LEFT JOIN jobs j ON j.id = c.job_id WHERE c.id = ?`, now, f.connectionID).Scan(&status, &due)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if due == 0 && (!status.Valid || status.String == "succeeded" || status.String == "failed" || status.String == "cancelled") {
-			return
-		}
-		runtime.Gosched()
-	}
-	var jobError sql.NullString
-	_ = f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT j.last_error FROM sync_connections c
-		JOIN jobs j ON j.id = c.job_id WHERE c.id = ?`, f.connectionID).Scan(&jobError)
-	var pushes []string
-	rows, err := f.ti.DB.Reader().QueryContext(t.Context(), `SELECT href, op, attempts, error, next_attempt_at FROM dav_pushes WHERE connection_id = ?`, f.connectionID)
-	if err == nil {
-		for rows.Next() {
-			var href, op, pushErr, next string
-			var attempts int
-			if rows.Scan(&href, &op, &attempts, &pushErr, &next) == nil {
-				pushes = append(pushes, fmt.Sprintf("%s %s attempts=%d next=%s error=%q", op, href, attempts, next, pushErr))
-			}
-		}
-		_ = rows.Close()
-	}
-	t.Fatalf("the connection never settled: job %v (%s), %d changes due: %v", status, jobError.String, due, pushes)
+		return due == 0 && (!status.Valid || status.String == "succeeded" || status.String == "failed" || status.String == "cancelled")
+	})
 }
 
 // awaitJobRow waits for a job to stop, reading the database so it also works
 // while the owner is suspended or the connection is gone.
 func (f twoWayFixture) awaitJobRow(t *testing.T, jobID string) {
 	t.Helper()
-	deadline := time.Now().Add(time.Minute)
-	for time.Now().Before(deadline) {
+	apiclient.Eventually(t, syncWaitLimit, "job "+jobID+" to finish", func() bool {
 		var status string
-		if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT status FROM jobs WHERE id = ?`, jobID).Scan(&status); err != nil {
+		if err := f.TI.DB.Reader().QueryRowContext(t.Context(), `SELECT status FROM jobs WHERE id = ?`, jobID).Scan(&status); err != nil {
 			t.Fatal(err)
 		}
-		if status == "succeeded" || status == "failed" || status == "cancelled" {
-			return
-		}
-		runtime.Gosched()
-	}
-	t.Fatalf("job %s did not finish", jobID)
+		return status == "succeeded" || status == "failed" || status == "cancelled"
+	})
 }
 
 func (f twoWayFixture) count(t *testing.T, query string, args ...any) int {
 	t.Helper()
 	var n int
-	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), query, args...).Scan(&n); err != nil {
+	if err := f.TI.DB.Reader().QueryRowContext(t.Context(), query, args...).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -119,18 +109,18 @@ func (f twoWayFixture) count(t *testing.T, query string, args ...any) int {
 
 func (f twoWayFixture) change(t *testing.T, method, path, etag string, body any, status int, code string) []byte {
 	t.Helper()
-	headers := sameOriginHeaders(f.ti)
+	headers := apiclient.SameOriginHeaders(f.TI)
 	if etag != "" {
 		headers["If-Match"] = etag
 	}
-	resp, raw := doJSONReq(t, f.ti, method, path, body, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, raw, status, code)
+	resp, raw := apiclient.DoJSON(t, f.TI, method, path, body, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, raw, status, code)
 	return raw
 }
 
 func (f twoWayFixture) edit(t *testing.T, event httpapi.CalendarEventResource, fields any) httpapi.CalendarEventDocument {
 	t.Helper()
-	return decodeIsolation[httpapi.CalendarEventDocument](t, f.change(t, http.MethodPatch, calendarEventsPath+"/"+event.ID, event.ETag, fields, 200, ""))
+	return apiclient.Decode[httpapi.CalendarEventDocument](t, f.change(t, http.MethodPatch, calendarEventsPath+"/"+event.ID, event.ETag, fields, 200, ""))
 }
 
 // writesTo lists what the provider received for one member, oldest first.
@@ -164,18 +154,18 @@ func (f twoWayFixture) providerETag(t *testing.T, member string) string {
 
 func (f twoWayFixture) conflicts(t *testing.T) []httpapi.SyncConflictResource {
 	t.Helper()
-	resp, body := doJSONReq(t, f.ti, http.MethodGet, connectionsPath+"/"+f.connectionID+"/conflicts", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	return decodeIsolation[struct {
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, connectionsPath+"/"+f.connectionID+"/conflicts", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	return apiclient.Decode[struct {
 		Items []httpapi.SyncConflictResource
 	}](t, body).Items
 }
 
 func (f twoWayFixture) conflict(t *testing.T, conflictID string) httpapi.SyncConflictDocument {
 	t.Helper()
-	resp, body := doJSONReq(t, f.ti, http.MethodGet, syncConflictsPath+"/"+conflictID, nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	return decodeIsolation[httpapi.SyncConflictDocument](t, body)
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, syncConflictsPath+"/"+conflictID, nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	return apiclient.Decode[httpapi.SyncConflictDocument](t, body)
 }
 
 func assertWrite(t *testing.T, got davProviderWrite, method, ifMatch, ifNoneMatch string, status int) {
@@ -204,10 +194,10 @@ func assertContains(t *testing.T, raw string, want ...string) {
 func TestCalDAVTwoWayPushHTTP(t *testing.T) {
 	t.Parallel()
 	f := newTwoWayFixture(t)
-	events := subscriptionEvents(t, f.isolationFixture)
+	events := subscriptionEvents(t, f.syncFixture)
 	garden, dentist := events["Garden day"], events["Dentist visit"]
 
-	created := createCalendarEventHTTP(t, f.isolationFixture, map[string]string{"calendar_id": f.cal.ID, "icalendar": scopedCalendarFixture(
+	created := createCalendarEventHTTP(t, f.syncFixture, map[string]string{"calendar_id": f.cal.ID, "icalendar": scopedCalendarFixture(
 		"UID:picnic@outpost", "DTSTART;VALUE=DATE:20270401", "SUMMARY:Picnic lunch",
 	)}, "")
 	f.awaitIdle(t)
@@ -253,7 +243,7 @@ func TestCalDAVTwoWayPushHTTP(t *testing.T) {
 	// Pulling again finds Outpost's own versions and changes nothing.
 	writes := len(f.provider.written())
 	f.syncNow(t, "succeeded")
-	after := subscriptionEvents(t, f.isolationFixture)
+	after := subscriptionEvents(t, f.syncFixture)
 	if len(after) != 2 || after["Garden party"].ID != garden.ID || after["Garden party"].ETag != edited.ETag ||
 		after["Picnic lunch"].ID != created.ID || after["Picnic lunch"].ETag != created.ETag || len(f.provider.written()) != writes {
 		t.Fatalf("the sync after uploading changed or duplicated events: %+v", after)
@@ -261,15 +251,15 @@ func TestCalDAVTwoWayPushHTTP(t *testing.T) {
 	if doc := f.event(t, garden.ID); doc.SyncState != "" {
 		t.Fatalf("an uploaded event still shows %q", doc.SyncState)
 	}
-	calendarSearchHits(t, f.isolationFixture, "picnic", 1)
-	calendarSearchHits(t, f.isolationFixture, "dentist", 0)
-	if hit := calendarSearchHits(t, f.isolationFixture, "party", 1)[0]; hit.ID != garden.ID {
+	calendarSearchHits(t, f.syncFixture, "picnic", 1)
+	calendarSearchHits(t, f.syncFixture, "dentist", 0)
+	if hit := calendarSearchHits(t, f.syncFixture, "party", 1)[0]; hit.ID != garden.ID {
 		t.Fatalf("search lost the edited event: %+v", hit)
 	}
 
-	resp, body := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/sync/changes?pillars=calendar&limit=200", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	deltas := decodeIsolation[httpapi.SyncChangesResponseBody](t, body)
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, "/api/v1/sync/changes?pillars=calendar&limit=200", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	deltas := apiclient.Decode[httpapi.SyncChangesResponseBody](t, body)
 	for _, item := range []struct{ id, op string }{
 		{created.ID, "upsert"}, {garden.ID, "upsert"}, {dentist.ID, "delete"}, {f.connectionID, "upsert"},
 	} {
@@ -288,7 +278,7 @@ func TestCalDAVTwoWayConflictsHTTP(t *testing.T) {
 	f.provider.put("home", "trip.ics", providerEvent("trip@provider", "Weekend trip", "20270401"))
 	f.provider.put("home", "book.ics", providerEvent("book@provider", "Book club", "20270402"))
 	f.syncNow(t, "succeeded")
-	events := subscriptionEvents(t, f.isolationFixture)
+	events := subscriptionEvents(t, f.syncFixture)
 	garden, dentist, trip, book := events["Garden day"], events["Dentist visit"], events["Weekend trip"], events["Book club"]
 
 	// The provider copy changes between Outpost reading it and uploading.
@@ -308,7 +298,7 @@ func TestCalDAVTwoWayConflictsHTTP(t *testing.T) {
 	if write := f.lastWrite(t, "garden.ics"); write.Status != 412 {
 		t.Fatalf("a raced upload was not refused: %+v", write)
 	}
-	live := subscriptionEvents(t, f.isolationFixture)
+	live := subscriptionEvents(t, f.syncFixture)
 	if live["Garden moved by phone"].ID != garden.ID || live["Local garden"].ID != "" {
 		t.Fatalf("the provider copy should be live: %+v", live)
 	}
@@ -323,8 +313,8 @@ func TestCalDAVTwoWayConflictsHTTP(t *testing.T) {
 	raced := f.conflict(t, listed[0].ID)
 	assertContains(t, raced.LocalICalendar, "SUMMARY:Local garden", "X-PROVIDER-NOTE:keep me")
 	assertContains(t, raced.RemoteICalendar, "SUMMARY:Garden moved by phone")
-	calendarSearchHits(t, f.isolationFixture, "local", 0)
-	if hit := calendarSearchHits(t, f.isolationFixture, "phone", 1)[0]; hit.ID != garden.ID {
+	calendarSearchHits(t, f.syncFixture, "local", 0)
+	if hit := calendarSearchHits(t, f.syncFixture, "phone", 1)[0]; hit.ID != garden.ID {
 		t.Fatalf("search does not show the provider copy: %+v", hit)
 	}
 
@@ -342,8 +332,8 @@ func TestCalDAVTwoWayConflictsHTTP(t *testing.T) {
 		{http.MethodPost, connectionsPath + "/" + f.connectionID + "/read-only"},
 		{http.MethodPost, syncCollectionsPath + "/" + listed[0].CollectionID + "/read-only"},
 	} {
-		resp, body := doJSONReq(t, f.ti, probe.method, probe.path, map[string]bool{"read_only": true}, f.bobCookie, sameOriginHeaders(f.ti))
-		assertAccountStatus(t, resp, body, 404, "not_found")
+		resp, body := apiclient.DoJSON(t, f.TI, probe.method, probe.path, map[string]bool{"read_only": true}, f.BobCookie, apiclient.SameOriginHeaders(f.TI))
+		apiclient.AssertStatus(t, resp, body, 404, "not_found")
 	}
 
 	// The provider deleted the event the User edited.
@@ -362,11 +352,11 @@ func TestCalDAVTwoWayConflictsHTTP(t *testing.T) {
 	f.change(t, http.MethodDelete, calendarEventsPath+"/"+trip.ID, trip.ETag, nil, 204, "")
 	f.awaitIdle(t)
 
-	live = subscriptionEvents(t, f.isolationFixture)
+	live = subscriptionEvents(t, f.syncFixture)
 	if live["Dentist moved"].ID != "" || live["Dentist visit"].ID != "" || live["Book club moved"].ID != book.ID || live["Weekend trip"].ID != "" {
 		t.Fatalf("conflicts did not keep the provider state: %+v", live)
 	}
-	calendarSearchHits(t, f.isolationFixture, "dentist", 0)
+	calendarSearchHits(t, f.syncFixture, "dentist", 0)
 	// A conflict points at the live event, so the one the provider deleted
 	// has none.
 	byEvent := map[string]httpapi.SyncConflictResource{}
@@ -383,7 +373,7 @@ func TestCalDAVTwoWayConflictsHTTP(t *testing.T) {
 	}
 
 	// The provider refuses a change outright.
-	live = subscriptionEvents(t, f.isolationFixture)
+	live = subscriptionEvents(t, f.syncFixture)
 	f.provider.failNext("garden.ics", http.StatusForbidden)
 	f.edit(t, live["Garden moved by phone"], map[string]string{"summary": "Refused edit"})
 	f.awaitIdle(t)
@@ -394,7 +384,7 @@ func TestCalDAVTwoWayConflictsHTTP(t *testing.T) {
 		}
 	}
 	if refused.EventID != garden.ID || !strings.Contains(refused.Detail, "does not allow") ||
-		subscriptionEvents(t, f.isolationFixture)["Garden moved by phone"].ID != garden.ID {
+		subscriptionEvents(t, f.syncFixture)["Garden moved by phone"].ID != garden.ID {
 		t.Fatalf("a refused change should keep the provider copy: %+v", refused)
 	}
 	if doc := f.conflict(t, refused.ID); !strings.Contains(doc.LocalICalendar, "SUMMARY:Refused edit\r\n") {
@@ -409,9 +399,9 @@ func TestCalDAVTwoWayConflictsHTTP(t *testing.T) {
 	if got := f.conflicts(t); len(got) != 0 || f.connection(t).Conflicts != 0 || len(f.provider.written()) != writes {
 		t.Fatalf("Keep remote left conflicts or wrote to the provider: %+v", got)
 	}
-	resp, body := doJSONReq(t, f.ti, http.MethodGet, syncConflictsPath+"/"+raced.ID, nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 404, "not_found")
-	if subscriptionEvents(t, f.isolationFixture)["Garden moved by phone"].ID != garden.ID {
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, syncConflictsPath+"/"+raced.ID, nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 404, "not_found")
+	if subscriptionEvents(t, f.syncFixture)["Garden moved by phone"].ID != garden.ID {
 		t.Fatal("Keep remote changed the live event")
 	}
 }
@@ -433,8 +423,8 @@ func TestCalDAVTwoWayRetryHTTP(t *testing.T) {
 	provider := newDAVProvider("alice@provider.test", davProviderPassword)
 	server, _, network := testFeed(t, provider.ServeHTTP)
 	env := testutil.WithEnv(map[string]string{"OUTPOST_MASTER_KEY": key})
-	f := connectTwoWay(t, davConnectFixture{isolationFixture: newIsolationFixture(t, network, env), provider: provider, server: server})
-	events := subscriptionEvents(t, f.isolationFixture)
+	f := connectTwoWay(t, davConnectFixture{syncFixture: newSyncFixture(t, network, env), provider: provider, server: server})
+	events := subscriptionEvents(t, f.syncFixture)
 	garden, dentist := events["Garden day"], events["Dentist visit"]
 	gardenTag, dentistTag := f.providerETag(t, "garden.ics"), f.providerETag(t, "dentist.ics")
 
@@ -463,13 +453,13 @@ func TestCalDAVTwoWayRetryHTTP(t *testing.T) {
 	}
 
 	// The waiting change survives a restart.
-	dataDir := f.ti.DataDir
-	if err := f.ti.Instance.Close(); err != nil {
+	dataDir := f.TI.DataDir
+	if err := f.TI.Instance.Close(); err != nil {
 		t.Fatal(err)
 	}
-	f.ti = testutil.NewTestInstance(t, network, testutil.WithDataDir(dataDir), env)
-	f.aliceCookie = loginAccount(t, f.ti, "alice", isolationPassword)
-	f.bobCookie = loginAccount(t, f.ti, "bob", isolationPassword)
+	f.TI = testutil.NewTestInstance(t, network, testutil.WithDataDir(dataDir), env)
+	f.AliceCookie = apiclient.Login(t, f.TI, "alice", isolationPassword)
+	f.BobCookie = apiclient.Login(t, f.TI, "bob", isolationPassword)
 	if connection = f.connection(t); connection.PendingChanges != 1 || connection.FailedChanges != 1 {
 		t.Fatalf("the restart lost the waiting change: %+v", connection)
 	}
@@ -497,7 +487,7 @@ func TestCalDAVTwoWayRetryHTTP(t *testing.T) {
 
 	// Sync now skips the remaining backoff.
 	f.provider.failNext("garden.ics", http.StatusServiceUnavailable)
-	f.edit(t, subscriptionEvents(t, f.isolationFixture)["Garden party"], map[string]string{"summary": "Garden picnic"})
+	f.edit(t, subscriptionEvents(t, f.syncFixture)["Garden party"], map[string]string{"summary": "Garden picnic"})
 	f.awaitIdle(t)
 	if f.connection(t).FailedChanges != 1 {
 		t.Fatal("the second failure was not recorded")
@@ -518,7 +508,7 @@ func TestCalDAVTwoWayRetryHTTP(t *testing.T) {
 func TestCalDAVTwoWayUnreachableBackoffHTTP(t *testing.T) {
 	t.Parallel()
 	f := newTwoWayFixture(t)
-	garden := subscriptionEvents(t, f.isolationFixture)["Garden day"]
+	garden := subscriptionEvents(t, f.syncFixture)["Garden day"]
 	gardenTag := f.providerETag(t, "garden.ics")
 	f.provider.redirectWrites(feedAddress(f.server, "alternate.example.test"))
 	f.edit(t, garden, map[string]string{"summary": "Garden behind a redirect"})
@@ -527,7 +517,7 @@ func TestCalDAVTwoWayUnreachableBackoffHTTP(t *testing.T) {
 	if connection.State != "error" || connection.PendingChanges != 1 || connection.FailedChanges != 1 {
 		t.Fatalf("the unreachable change is not waiting with an error: %+v", connection)
 	}
-	now := f.ti.Clock.Now().UTC().Format("2006-01-02T15:04:05.000000Z")
+	now := f.TI.Clock.Now().UTC().Format("2006-01-02T15:04:05.000000Z")
 	if n := f.count(t, "SELECT count(*) FROM dav_pushes WHERE connection_id = ? AND attempts = 1 AND next_attempt_at > ?", f.connectionID, now); n != 1 {
 		t.Fatal("the unreachable change was not backed off")
 	}
@@ -556,14 +546,14 @@ func TestCalDAVTwoWaySeriesAndImportHTTP(t *testing.T) {
 	f.provider.put("home", "run.ics", "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Provider//EN\r\nBEGIN:VEVENT\r\nUID:run@provider\r\n"+
 		"DTSTAMP:20260101T000000Z\r\nDTSTART;VALUE=DATE:20270301\r\nRRULE:FREQ=DAILY;COUNT=6\r\nSUMMARY:Morning run\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
 	f.syncNow(t, "succeeded")
-	series := subscriptionEvents(t, f.isolationFixture)["Morning run"]
+	series := subscriptionEvents(t, f.syncFixture)["Morning run"]
 	runTag := f.providerETag(t, "run.ics")
 
 	// Splitting the series edits the provider object and creates a new one.
 	// The edit of the past part fails at first.
 	f.provider.failNext("run.ics", http.StatusBadGateway)
 	raw := f.change(t, http.MethodPatch, scopedEventPath(series.ID, "following", "2027-03-04"), series.ETag, map[string]string{"summary": "Evening run"}, 200, "")
-	future := decodeIsolation[httpapi.CalendarEventDocument](t, raw)
+	future := apiclient.Decode[httpapi.CalendarEventDocument](t, raw)
 	f.awaitIdle(t)
 	created := f.lastWrite(t, future.ID+".ics")
 	assertWrite(t, created, http.MethodPut, "", "*", 201)
@@ -591,9 +581,9 @@ func TestCalDAVTwoWaySeriesAndImportHTTP(t *testing.T) {
 		"DTSTART;VALUE=DATE:20270320", "SUMMARY:Imported dentist",
 	)
 	resp, body := f.post(t, calendarImportsPath+"/preview", map[string]any{"calendar_id": f.cal.ID, "icalendar": file})
-	assertAccountStatus(t, resp, body, 200, "")
+	apiclient.AssertStatus(t, resp, body, 200, "")
 	expected := map[string]string{}
-	for _, collision := range decodeIsolation[importPreview](t, body).Collisions {
+	for _, collision := range apiclient.Decode[importPreview](t, body).Collisions {
 		expected[collision.UID] = collision.ETag
 	}
 	if len(expected) != 2 {
@@ -609,15 +599,15 @@ func TestCalDAVTwoWaySeriesAndImportHTTP(t *testing.T) {
 	resp, body = f.post(t, calendarImportsPath, map[string]any{
 		"calendar_id": f.cal.ID, "icalendar": file, "duplicate_policy": "update", "expected_etags": expected,
 	})
-	assertAccountStatus(t, resp, body, 202, "")
-	if got := awaitCalendarImport(t, f.isolationFixture, resp.Header.Get("Location")); got.Updated != 2 {
+	apiclient.AssertStatus(t, resp, body, 202, "")
+	if got := awaitCalendarImport(t, f.syncFixture, resp.Header.Get("Location")); got.Updated != 2 {
 		t.Fatalf("import did not update both events: %+v", got)
 	}
 	f.awaitIdle(t)
 	write := f.lastWrite(t, "garden.ics")
 	assertWrite(t, write, http.MethodPut, gardenTag, "", 204)
 	assertContains(t, write.Body, "SUMMARY:Imported garden", "ATTENDEE;PARTSTAT=TENTATIVE;CN=Carol:mailto:carol@example.test")
-	live := subscriptionEvents(t, f.isolationFixture)
+	live := subscriptionEvents(t, f.syncFixture)
 	conflicts := f.conflicts(t)
 	if live["Imported garden"].ID == "" || live["Dentist on the phone"].ID == "" || live["Imported dentist"].ID != "" ||
 		len(conflicts) != 1 || conflicts[0].Reason != "changed_remotely" {
@@ -626,7 +616,7 @@ func TestCalDAVTwoWaySeriesAndImportHTTP(t *testing.T) {
 	if doc := f.conflict(t, conflicts[0].ID); !strings.Contains(doc.LocalICalendar, "SUMMARY:Imported dentist\r\n") {
 		t.Fatalf("the imported version was not kept: %s", doc.LocalICalendar)
 	}
-	calendarSearchHits(t, f.isolationFixture, "imported", 1)
+	calendarSearchHits(t, f.syncFixture, "imported", 1)
 }
 
 // TestCalDAVTwoWayOccurrenceAndDetachHTTP sends an edit of one occurrence to
@@ -638,7 +628,7 @@ func TestCalDAVTwoWayOccurrenceAndDetachHTTP(t *testing.T) {
 	f.provider.put("home", "run.ics", "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Provider//EN\r\nBEGIN:VEVENT\r\nUID:run@provider\r\n"+
 		"DTSTAMP:20260101T000000Z\r\nDTSTART;VALUE=DATE:20270301\r\nRRULE:FREQ=DAILY;COUNT=4\r\nSUMMARY:Morning run\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
 	f.syncNow(t, "succeeded")
-	events := subscriptionEvents(t, f.isolationFixture)
+	events := subscriptionEvents(t, f.syncFixture)
 	series, garden, dentist := events["Morning run"], events["Garden day"], events["Dentist visit"]
 	runTag := f.providerETag(t, "run.ics")
 
@@ -651,7 +641,7 @@ func TestCalDAVTwoWayOccurrenceAndDetachHTTP(t *testing.T) {
 	if got := f.writesTo("run.ics"); len(got) != 1 {
 		t.Fatalf("the occurrence edit was sent more than once: %+v", got)
 	}
-	calendarSearchHits(t, f.isolationFixture, "rain", 1)
+	calendarSearchHits(t, f.syncFixture, "rain", 1)
 
 	// One change waits after a failure and another becomes a conflict.
 	f.provider.failNext("garden.ics", http.StatusServiceUnavailable)
@@ -666,11 +656,11 @@ func TestCalDAVTwoWayOccurrenceAndDetachHTTP(t *testing.T) {
 
 	// Stop following and keep the copies.
 	home := f.collection(t, "Home")
-	resp, body := doJSONReq(t, f.ti, http.MethodGet, syncCollectionsPath+"/"+home.ID+"/unfollow", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	count := decodeIsolation[struct{ Events int }](t, body).Events
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, syncCollectionsPath+"/"+home.ID+"/unfollow", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	count := apiclient.Decode[struct{ Events int }](t, body).Events
 	resp, body = f.post(t, syncCollectionsPath+"/"+home.ID+"/unfollow", map[string]any{"expected_events": count, "keep_copies": true})
-	assertAccountStatus(t, resp, body, 204, "")
+	apiclient.AssertStatus(t, resp, body, 204, "")
 	for _, query := range []string{
 		"SELECT count(*) FROM dav_pushes WHERE connection_id = ?",
 		"SELECT count(*) FROM sync_conflicts WHERE connection_id = ?",
@@ -683,7 +673,7 @@ func TestCalDAVTwoWayOccurrenceAndDetachHTTP(t *testing.T) {
 	if connection := f.connection(t); connection.PendingChanges != 0 || connection.FailedChanges != 0 || connection.Conflicts != 0 {
 		t.Fatalf("unfollowing left counts behind: %+v", connection)
 	}
-	kept := subscriptionEvents(t, f.isolationFixture)
+	kept := subscriptionEvents(t, f.syncFixture)
 	if kept["Garden while detaching"].ID != garden.ID || kept["Dentist moved"].ID == "" || kept["Morning run"].ID != series.ID {
 		t.Fatalf("the kept copies are not the live local versions: %+v", kept)
 	}
@@ -700,8 +690,8 @@ func TestCalDAVTwoWayOccurrenceAndDetachHTTP(t *testing.T) {
 	if object, _ := f.provider.object("home", "garden.ics"); !strings.Contains(object.data, "SUMMARY:Garden day\r\n") {
 		t.Fatalf("the provider copy changed after unfollowing:\n%s", object.data)
 	}
-	calendarSearchHits(t, f.isolationFixture, "kept locally", 1)
-	calendarSearchHits(t, f.isolationFixture, "detaching", 0)
+	calendarSearchHits(t, f.syncFixture, "kept locally", 1)
+	calendarSearchHits(t, f.syncFixture, "detaching", 0)
 }
 
 // TestCalDAVTwoWayFencingHTTP disconnects or suspends while an upload is in
@@ -731,18 +721,18 @@ func TestCalDAVTwoWayFencingHTTP(t *testing.T) {
 	t.Run("disconnect", func(t *testing.T) {
 		t.Parallel()
 		f := newTwoWayFixture(t)
-		garden := subscriptionEvents(t, f.isolationFixture)["Garden day"]
+		garden := subscriptionEvents(t, f.syncFixture)["Garden day"]
 		entered, release := block(f, "garden.ics")
 		f.edit(t, garden, map[string]string{"summary": "Edited before disconnect"})
 		wait(t, entered)
 		job := f.connectionJob(t, f.connectionID)
-		feedDisconnect(t, f.isolationFixture, f.connectionID, 2, false, 204)
+		feedDisconnect(t, f.syncFixture, f.connectionID, 2, false, 204)
 		close(release)
 		f.awaitJobRow(t, job)
-		if events := subscriptionEvents(t, f.isolationFixture); len(events) != 0 {
+		if events := subscriptionEvents(t, f.syncFixture); len(events) != 0 {
 			t.Fatalf("the in-flight upload brought events back: %+v", events)
 		}
-		calendarSearchHits(t, f.isolationFixture, "garden", 0)
+		calendarSearchHits(t, f.syncFixture, "garden", 0)
 		for _, table := range []string{"dav_pushes", "sync_conflicts", "dav_collections"} {
 			if n := f.count(t, "SELECT count(*) FROM "+table+" WHERE connection_id = ?", f.connectionID); n != 0 {
 				t.Fatalf("%d %s rows survived the disconnect", n, table)
@@ -753,15 +743,15 @@ func TestCalDAVTwoWayFencingHTTP(t *testing.T) {
 	t.Run("suspension", func(t *testing.T) {
 		t.Parallel()
 		f := newTwoWayFixture(t)
-		garden := subscriptionEvents(t, f.isolationFixture)["Garden day"]
+		garden := subscriptionEvents(t, f.syncFixture)["Garden day"]
 		gardenTag := f.providerETag(t, "garden.ics")
 		entered, release := block(f, "garden.ics")
 		f.edit(t, garden, map[string]string{"summary": "Edited before suspension"})
 		wait(t, entered)
 		job := f.connectionJob(t, f.connectionID)
-		stepUpAccount(t, f.ti, f.adminCookie, isolationPassword)
-		resp, body := doJSONReq(t, f.ti, http.MethodPatch, adminUserPath+"/"+f.alice.ID, map[string]string{"status": "suspended"}, f.adminCookie, sameOriginHeaders(f.ti))
-		assertAccountStatus(t, resp, body, 200, "")
+		apiclient.StepUp(t, f.TI, f.AdminCookie, isolationPassword)
+		resp, body := apiclient.DoJSON(t, f.TI, http.MethodPatch, adminUserPath+"/"+f.Alice.ID, map[string]string{"status": "suspended"}, f.AdminCookie, apiclient.SameOriginHeaders(f.TI))
+		apiclient.AssertStatus(t, resp, body, 200, "")
 		close(release)
 		f.awaitJobRow(t, job)
 		// The provider took the change, but the suspended User's job may not
@@ -773,9 +763,9 @@ func TestCalDAVTwoWayFencingHTTP(t *testing.T) {
 			t.Fatal("a suspended User's job recorded the upload")
 		}
 
-		resp, body = doJSONReq(t, f.ti, http.MethodPatch, adminUserPath+"/"+f.alice.ID, map[string]string{"status": "active"}, f.adminCookie, sameOriginHeaders(f.ti))
-		assertAccountStatus(t, resp, body, 200, "")
-		f.aliceCookie = loginAccount(t, f.ti, "alice", isolationPassword)
+		resp, body = apiclient.DoJSON(t, f.TI, http.MethodPatch, adminUserPath+"/"+f.Alice.ID, map[string]string{"status": "active"}, f.AdminCookie, apiclient.SameOriginHeaders(f.TI))
+		apiclient.AssertStatus(t, resp, body, 200, "")
+		f.AliceCookie = apiclient.Login(t, f.TI, "alice", isolationPassword)
 		f.syncNow(t, "succeeded")
 		writes := f.writesTo("garden.ics")
 		if len(writes) != 2 || writes[0].Status != 204 {
@@ -798,7 +788,7 @@ func TestCalDAVTwoWayFencingHTTP(t *testing.T) {
 func TestCalDAVTwoWayChangeDuringFetchHTTP(t *testing.T) {
 	t.Parallel()
 	f := newTwoWayFixture(t)
-	garden := subscriptionEvents(t, f.isolationFixture)["Garden day"]
+	garden := subscriptionEvents(t, f.syncFixture)["Garden day"]
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	letGo := func() { once.Do(func() { close(release) }) }
@@ -825,7 +815,7 @@ func TestCalDAVTwoWayChangeDuringFetchHTTP(t *testing.T) {
 	f.awaitJobRow(t, job)
 	var status string
 	var lastError sql.NullString
-	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT status, last_error FROM jobs WHERE id = ?`, job).Scan(&status, &lastError); err != nil {
+	if err := f.TI.DB.Reader().QueryRowContext(t.Context(), `SELECT status, last_error FROM jobs WHERE id = ?`, job).Scan(&status, &lastError); err != nil {
 		t.Fatal(err)
 	}
 	if status != "succeeded" {
@@ -852,12 +842,12 @@ func TestCalDAVTwoWayReadOnlyHTTP(t *testing.T) {
 	}
 	refused := func() {
 		t.Helper()
-		garden := subscriptionEvents(t, f.isolationFixture)["Garden day"]
+		garden := subscriptionEvents(t, f.syncFixture)["Garden day"]
 		f.change(t, http.MethodPatch, calendarEventsPath+"/"+garden.ID, garden.ETag, map[string]string{"summary": "Nope"}, 403, "read_only_calendar")
 		f.change(t, http.MethodDelete, calendarEventsPath+"/"+garden.ID, garden.ETag, nil, 403, "read_only_calendar")
 		resp, body := f.post(t, calendarEventsPath, map[string]string{"calendar_id": f.cal.ID, "icalendar": scopedCalendarFixture(
 			"UID:refused@outpost", "DTSTART;VALUE=DATE:20270401", "SUMMARY:Refused")})
-		assertAccountStatus(t, resp, body, 403, "read_only_calendar")
+		apiclient.AssertStatus(t, resp, body, 403, "read_only_calendar")
 		if !f.calendar(t, f.cal.ID).ReadOnly || f.collection(t, "Home").Writable {
 			t.Fatal("the Calendar should be read-only")
 		}
@@ -910,8 +900,8 @@ func TestCalDAVTwoWayForwardUpgradeHTTP(t *testing.T) {
 	t.Parallel()
 	previous := testutil.MigrationsBefore(t, "caldav_two_way_sync")
 	dir := t.TempDir()
-	f := newIsolationFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
-	ws := f.alice.WorkspaceID
+	f := newSyncFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
+	ws := f.Alice.WorkspaceID
 	const connection = "syc_00000000-0000-7000-8000-000000000001"
 	ids := map[bool]string{true: "cal_00000000-0000-7000-8000-000000000001", false: "cal_00000000-0000-7000-8000-000000000002"}
 	statements := []struct {
@@ -938,36 +928,19 @@ func TestCalDAVTwoWayForwardUpgradeHTTP(t *testing.T) {
 				[]any{"dco_" + calID[4:], connection, ws, "https://dav.example.test/" + slug + "/", slug, writable, calID}})
 	}
 	for _, statement := range statements {
-		if _, err := f.ti.DB.Writer().ExecContext(t.Context(), statement.query, statement.args...); err != nil {
+		if _, err := f.TI.DB.Writer().ExecContext(t.Context(), statement.query, statement.args...); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := f.ti.Instance.Close(); err != nil {
+	if err := f.TI.Instance.Close(); err != nil {
 		t.Fatal(err)
 	}
-	f.ti = testutil.NewTestInstance(t, testutil.WithDataDir(dir))
+	f.TI = testutil.NewTestInstance(t, testutil.WithDataDir(dir))
 	for writable, calID := range ids {
-		resp, body := doJSONReq(t, f.ti, http.MethodGet, calendarsPath+"/"+calID, nil, f.aliceCookie, nil)
-		assertAccountStatus(t, resp, body, 200, "")
-		if cal := decodeIsolation[httpapi.CalendarResource](t, body); cal.ReadOnly == writable || cal.DAVExposed {
+		resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, calendarsPath+"/"+calID, nil, f.AliceCookie, nil)
+		apiclient.AssertStatus(t, resp, body, 200, "")
+		if cal := apiclient.Decode[httpapi.CalendarResource](t, body); cal.ReadOnly == writable || cal.DAVExposed {
 			t.Fatalf("upgraded mirror (provider writable %t): %+v", writable, cal)
 		}
 	}
-}
-
-// syncConflictIsolationTarget stores a conflict on a connection Alice owns.
-func syncConflictIsolationTarget(t *testing.T, f isolationFixture) isolationTarget {
-	t.Helper()
-	connection := davCollectionIsolationTarget(t, f)
-	conflictID, err := id.New(id.PrefixSyncConflict)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `INSERT INTO sync_conflicts
-		(id, workspace_id, connection_id, collection_id, href, event_id, summary, reason, local_op, local_ical, created_at)
-		SELECT ?, workspace_id, connection_id, id, href || 'x.ics', 'evt_x', 'Conflict', 'rejected', 'put', ?, '2026-11-26T12:00:00.000000Z'
-		FROM dav_collections WHERE id = ?`, conflictID, providerEvent("conflict@provider", "Conflict", "20270401"), connection.id); err != nil {
-		t.Fatal(err)
-	}
-	return isolationTarget{id: conflictID}
 }
