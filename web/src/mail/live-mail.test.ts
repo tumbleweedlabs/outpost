@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { apiClient } from '../api/client';
+import { isOpenNotificationTarget, registerOpenNotificationTarget } from '../notifications/web-push';
 import { fetchNewestAllInboxes, NEWEST_MAIL_WINDOW } from './live-mail';
 
 describe('fetchNewestAllInboxes', () => {
@@ -45,5 +46,31 @@ describe('fetchNewestAllInboxes', () => {
     } finally {
       getSpy.mockRestore();
     }
+  });
+});
+
+describe('open notification target tracking', () => {
+  it('ref-counts open mail targets and releases cleanly on unmount', () => {
+    expect(isOpenNotificationTarget('msg_1', 'thr_1')).toBe(false);
+
+    const releaseThread = registerOpenNotificationTarget('thr_1');
+    const releaseDup = registerOpenNotificationTarget('thr_1');
+    const releaseMsg = registerOpenNotificationTarget('msg_1');
+
+    expect(isOpenNotificationTarget('msg_other', 'thr_1')).toBe(true);
+    expect(isOpenNotificationTarget('msg_1', 'thr_other')).toBe(true);
+    expect(isOpenNotificationTarget('msg_other', 'thr_other')).toBe(false);
+
+    releaseThread();
+    // Second registration of thr_1 keeps it open until released too.
+    expect(isOpenNotificationTarget('msg_other', 'thr_1')).toBe(true);
+
+    // Calling release twice is idempotent and does not underflow.
+    releaseThread();
+    expect(isOpenNotificationTarget('msg_other', 'thr_1')).toBe(true);
+
+    releaseDup();
+    releaseMsg();
+    expect(isOpenNotificationTarget('msg_1', 'thr_1')).toBe(false);
   });
 });

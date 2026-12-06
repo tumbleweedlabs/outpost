@@ -44,6 +44,23 @@ type Options struct {
 	// OnSyncActivity reports aggregate background mail sync throughput (items
 	// synced and sync error counts) for Instance monitoring.
 	OnSyncActivity func(items, errs int64)
+	// OnNewMail is called best-effort after IMAP or POP3 incremental sync
+	// commits genuinely new unread mail to an account's Inbox (never on
+	// initial sync, backfill, UIDVALIDITY resets, flag changes, or self-sent
+	// mail). Delivery is post-commit so a notification error never rolls back
+	// saved mail.
+	OnNewMail func(ctx context.Context, arrivals []NewMailArrival)
+}
+
+// NewMailArrival describes one newly arrived, unread message saved to an
+// account's Inbox included in All Inboxes during an incremental IMAP or POP3 sync.
+type NewMailArrival struct {
+	WorkspaceID string
+	AccountID   string
+	FolderID    string
+	MessageID   string
+	FromAddress string
+	Subject     string
 }
 
 // Service is the single runtime entry point for Email sync, sending, caching,
@@ -66,6 +83,7 @@ type Service struct {
 	// at once, across every reader.
 	imageSlots     chan struct{}
 	onSyncActivity func(items, errs int64)
+	onNewMail      func(ctx context.Context, arrivals []NewMailArrival)
 
 	mu           sync.Mutex
 	closed       bool
@@ -116,9 +134,22 @@ func NewService(opts Options) (*Service, error) {
 		remoteImageTimeout: opts.RemoteImageTimeout,
 		imageSlots:         make(chan struct{}, remoteImageSlots),
 		onSyncActivity:     opts.OnSyncActivity,
+		onNewMail:          opts.OnNewMail,
 	}
 	s.idle = newIdleCoordinator(s)
 	return s, nil
+}
+
+func (s *Service) emitNewMail(ctx context.Context, arrivals []NewMailArrival) {
+	if len(arrivals) == 0 {
+		return
+	}
+	s.mu.Lock()
+	fn := s.onNewMail
+	s.mu.Unlock()
+	if fn != nil {
+		fn(ctx, arrivals)
+	}
 }
 
 func (s *Service) recordSyncActivity(items, errs int64) {

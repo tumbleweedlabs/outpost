@@ -951,7 +951,7 @@ func (s *Service) hydrateRemoteMatches(
 		if err != nil {
 			return 0, false, err
 		}
-		if err := s.commitMessageBatch(ctx, acct.WorkspaceID, acct.ID, m.folder.ID, false, staged); err != nil {
+		if _, err := s.commitMessageBatch(ctx, acct.WorkspaceID, acct.ID, m.folder.ID, false, false, time.Time{}, staged); err != nil {
 			return 0, false, err
 		}
 	}

@@ -10,6 +10,7 @@ import {
 import { MailAttachments } from './attachments';
 import { MailBackButton } from './back-button';
 import { PillarBar } from '../shell/pillar-frame';
+import { useReportOpenNotificationTarget } from '../notifications/web-push';
 import { MessageRecipients, SenderAddress } from './message-header';
 import { InlineReply, MessageReplyButtons, ReplyShortcuts, useInlineHost, useInlineReplyFor, type ReplySource } from './compose/reply';
 import { formatAddressDisplay, formatFullDate, formatShortDate, senderInitial } from './format';
@@ -84,6 +85,7 @@ export function ConversationReader({
   backTo,
 }: ConversationReaderProps) {
   const conversationQuery = useMailConversation(userID, threadID, includeTrash);
+  useReportOpenNotificationTarget(threadID);
   const updateRead = useUpdateMailMessagesRead(userID);
   const [sourceOpen, setSourceOpen] = useState(false);
   const conversation = conversationQuery.data ?? null;

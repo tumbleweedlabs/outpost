@@ -106,8 +106,7 @@ async function handlePush(event) {
 
   // Chromium allows skipping showNotification when a focused client window is
   // already showing the target (ADR-0008 targets modern Chromium browsers).
-  const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-  if (windows.some((client) => isFocusedOnTarget(client, detail))) {
+  if (await hasFocusedClientOnTarget(detail)) {
     return;
   }
 
@@ -124,6 +123,66 @@ async function handlePush(event) {
       type: detail.type || type || 'mail',
       target_id: detail.target_id || id,
     },
+  });
+}
+
+async function hasFocusedClientOnTarget(detail) {
+  const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  if (detail.type === 'mail') {
+    const focused = windows.filter((client) => isFocusedSameOriginClient(client));
+    if (focused.length === 0) {
+      return false;
+    }
+    const checks = await Promise.all(focused.map(async (client) => {
+      const reply = await askClientIfTargetOpen(client, detail);
+      if (reply !== null) return reply;
+      return isFocusedOnTarget(client, detail);
+    }));
+    return checks.some(Boolean);
+  }
+  return windows.some((client) => isFocusedOnTarget(client, detail));
+}
+
+function isFocusedSameOriginClient(client) {
+  if (!client || !client.focused || !client.url) return false;
+  try {
+    return new URL(client.url).origin === self.location.origin;
+  } catch {
+    return false;
+  }
+}
+
+function askClientIfTargetOpen(client, detail) {
+  if (typeof MessageChannel === 'undefined' || typeof client.postMessage !== 'function') {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    let settled = false;
+    const done = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      channel.port1.onmessage = null;
+      try {
+        channel.port1.close();
+      } catch {
+        // Ignore close errors.
+      }
+      resolve(value);
+    };
+    const timer = setTimeout(() => done(null), 300);
+    channel.port1.onmessage = (event) => {
+      done(Boolean(event.data && event.data.open === true));
+    };
+    try {
+      client.postMessage(
+        { type: 'outpost:check-open-target', id: detail.id || '', target_id: detail.target_id || '' },
+        [channel.port2],
+      );
+    } catch {
+      done(null);
+    }
   });
 }
 

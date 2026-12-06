@@ -600,7 +600,7 @@ func (s *Service) syncAccountMailbox(
 			return res, err
 		}
 
-		if err := s.commitMessageBatch(ctx, acct.WorkspaceID, acct.ID, folder.ID, uidValidityChanged, staged); err != nil {
+		if _, err := s.commitMessageBatch(ctx, acct.WorkspaceID, acct.ID, folder.ID, uidValidityChanged, false, time.Time{}, staged); err != nil {
 			return res, err
 		}
 		res.progressMade = true
@@ -918,14 +918,21 @@ func releaseStaged(batch []stagedMessage) {
 	}
 }
 
+type stagedArrival struct {
+	uid     int64
+	arrival NewMailArrival
+}
+
 func (s *Service) commitMessageBatch(
 	ctx context.Context,
 	workspaceID, accountID, folderID string,
 	uidValidityChanged bool,
+	notifyArrivals bool,
+	arrivalFloor time.Time,
 	batch []stagedMessage,
-) error {
+) ([]stagedArrival, error) {
 	if len(batch) == 0 {
-		return nil
+		return nil, nil
 	}
 	defer releaseStaged(batch)
 	nowStr := db.FormatTime(s.clock.Now().UTC())
@@ -933,10 +940,12 @@ func (s *Service) commitMessageBatch(
 	var changed bool
 	var skipped bool
 	var storedCount int64
+	var arrivals []stagedArrival
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		skipped = false
 		changed = false
 		storedCount = 0
+		arrivals = arrivals[:0]
 		acct, err := q.GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{
 			WorkspaceID: workspaceID,
 			ID:          accountID,
@@ -970,6 +979,16 @@ func (s *Service) commitMessageBatch(
 			return err
 		}
 		isDrafts := folder.Role == RoleDrafts
+		emitEligible := notifyArrivals && !uidValidityChanged && folder.Role == RoleInbox && acct.IncludeInAllInboxes
+		var ownAddrs map[string]bool
+		var seenInBatch map[string]bool
+		if emitEligible {
+			ownAddrs, err = ownAddressesTx(ctx, q, workspaceID, acct.Email)
+			if err != nil {
+				return err
+			}
+			seenInBatch = make(map[string]bool, len(batch))
+		}
 		moving, err := pendingMoveSourcesTx(ctx, q, workspaceID)
 		if err != nil {
 			return err
@@ -1121,6 +1140,34 @@ func (s *Service) commitMessageBatch(
 				flags = []string{}
 			}
 
+			isNewArrival := false
+			if emitEligible && !m.isRead && !m.isDraft && !isOwnSender(fromAddr, ownAddrs) && !isOlderThanArrivalFloor(m.receivedAt, arrivalFloor) {
+				dedupeKey := arrivalDedupeKey(msgIDHeader, m.blob.SHA256)
+				if dedupeKey == "" || !seenInBatch[dedupeKey] {
+					hasPriorBlobRef := false
+					if msgIDHeader == "" && m.bodyFetched && m.blob.SHA256 != "" {
+						refs, rerr := q.CountMailBlobReferences(ctx, sqlcgen.CountMailBlobReferencesParams{
+							WorkspaceID: workspaceID,
+							Sha256:      m.blob.SHA256,
+						})
+						if rerr != nil {
+							return rerr
+						}
+						hasPriorBlobRef = refs > 0
+					}
+					alreadyKnown, aerr := messageAlreadyInAccountTx(ctx, q, workspaceID, accountID, acct.Provider, msgIDHeader, stableID, hasPriorBlobRef)
+					if aerr != nil {
+						return aerr
+					}
+					if !alreadyKnown {
+						isNewArrival = true
+						if dedupeKey != "" {
+							seenInBatch[dedupeKey] = true
+						}
+					}
+				}
+			}
+
 			row, err := q.UpsertMailMessage(ctx, sqlcgen.UpsertMailMessageParams{
 				ID:                stableID,
 				WorkspaceID:       workspaceID,
@@ -1180,6 +1227,19 @@ func (s *Service) commitMessageBatch(
 					return err
 				}
 			}
+			if isNewArrival && row.ID == stableID && row.Version == 1 {
+				arrivals = append(arrivals, stagedArrival{
+					uid: m.uid,
+					arrival: NewMailArrival{
+						WorkspaceID: workspaceID,
+						AccountID:   accountID,
+						FolderID:    folderID,
+						MessageID:   row.ID,
+						FromAddress: fromAddr,
+						Subject:     subject,
+					},
+				})
+			}
 			stored = append(stored, row.ID)
 		}
 		if err := s.threadMessagesTx(ctx, q, workspaceID, accountID, stored); err != nil {
@@ -1223,7 +1283,7 @@ func (s *Service) commitMessageBatch(
 				}
 			}
 		}
-		return err
+		return nil, err
 	}
 	if changed {
 		if storedCount > 0 {
@@ -1235,7 +1295,10 @@ func (s *Service) commitMessageBatch(
 	}
 	releaseStaged(batch)
 	s.enforceCacheLimitLogged(ctx, workspaceID)
-	return nil
+	if !changed {
+		return nil, nil
+	}
+	return arrivals, nil
 }
 
 func (s *Service) lockMessageFlagSync(messageID string) func() {

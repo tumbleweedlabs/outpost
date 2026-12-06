@@ -571,35 +571,6 @@ func (i *Instance) Start(ctx context.Context) error {
 		_ = i.Close()
 		return fmt.Errorf("app: schedule upload pruning job: %w", err)
 	}
-	mailSvc, err := mail.NewService(mail.Options{
-		Config:             i.Config,
-		Store:              store,
-		Crypto:             cryptoSvc,
-		Clock:              i.clock,
-		Logger:             logging.WithSubsystem(i.logger, "mail"),
-		Sync:               syncSvc,
-		Jobs:               jobsMgr,
-		SSE:                sseHub,
-		Drive:              driveSvc,
-		Shares:             sharesSvc,
-		ProviderNetwork:    i.opts.ProviderNetwork,
-		RemoteImageTimeout: i.opts.MailRemoteImageTimeout,
-		OnSyncActivity: func(items, errs int64) {
-			i.systemCounters.AddSyncItems(system.SyncPillarMail, items)
-			i.systemCounters.AddSyncErrors(errs)
-		},
-	})
-	if err != nil {
-		_ = i.Close()
-		return fmt.Errorf("app: init mail service: %w", err)
-	}
-	i.mu.Lock()
-	i.mailSvc = mailSvc
-	i.mu.Unlock()
-	if err := mailSvc.RegisterJobs(jobsMgr); err != nil {
-		_ = i.Close()
-		return fmt.Errorf("app: register mail jobs: %w", err)
-	}
 	webpushSvc, err := webpush.NewService(webpush.Options{
 		Store:           store,
 		Crypto:          cryptoSvc,
@@ -624,6 +595,64 @@ func (i *Instance) Start(ctx context.Context) error {
 	i.mu.Lock()
 	i.webpushSvc = webpushSvc
 	i.mu.Unlock()
+	mailSvc, err := mail.NewService(mail.Options{
+		Config:             i.Config,
+		Store:              store,
+		Crypto:             cryptoSvc,
+		Clock:              i.clock,
+		Logger:             logging.WithSubsystem(i.logger, "mail"),
+		Sync:               syncSvc,
+		Jobs:               jobsMgr,
+		SSE:                sseHub,
+		Drive:              driveSvc,
+		Shares:             sharesSvc,
+		ProviderNetwork:    i.opts.ProviderNetwork,
+		RemoteImageTimeout: i.opts.MailRemoteImageTimeout,
+		OnSyncActivity: func(items, errs int64) {
+			i.systemCounters.AddSyncItems(system.SyncPillarMail, items)
+			i.systemCounters.AddSyncErrors(errs)
+		},
+		OnNewMail: func(notifyCtx context.Context, arrivals []mail.NewMailArrival) {
+			if len(arrivals) == 0 || !webpushSvc.Enabled() {
+				return
+			}
+			byWorkspace := make(map[string][]string, 1)
+			wsOrder := make([]string, 0, 1)
+			for _, a := range arrivals {
+				if a.WorkspaceID == "" || a.MessageID == "" {
+					continue
+				}
+				if _, seen := byWorkspace[a.WorkspaceID]; !seen {
+					wsOrder = append(wsOrder, a.WorkspaceID)
+				}
+				byWorkspace[a.WorkspaceID] = append(byWorkspace[a.WorkspaceID], a.MessageID)
+			}
+			for _, wsID := range wsOrder {
+				prefs, perr := authSvc.Preferences(notifyCtx, wsID)
+				if perr != nil {
+					i.logger.WarnContext(notifyCtx, "webpush: load preferences for new mail", "workspace_id", wsID, "error", perr)
+					continue
+				}
+				if !prefs.MailDesktopNotifications {
+					continue
+				}
+				if _, nerr := webpushSvc.NotifyNewMail(notifyCtx, wsID, byWorkspace[wsID]); nerr != nil {
+					i.logger.WarnContext(notifyCtx, "webpush: enqueue new mail notifications", "workspace_id", wsID, "count", len(byWorkspace[wsID]), "error", nerr)
+				}
+			}
+		},
+	})
+	if err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: init mail service: %w", err)
+	}
+	i.mu.Lock()
+	i.mailSvc = mailSvc
+	i.mu.Unlock()
+	if err := mailSvc.RegisterJobs(jobsMgr); err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: register mail jobs: %w", err)
+	}
 	if i.opts.RegisterJobs != nil {
 		if err := i.opts.RegisterJobs(jobsMgr); err != nil {
 			_ = i.Close()

@@ -543,6 +543,34 @@ func (s *Service) syncFolderChanges(ctx context.Context, run *accountSyncRun, f 
 	if err != nil {
 		return res, err
 	}
+	var arrivalFloor time.Time
+	if len(delta.newUIDs) > 0 && f.Role == RoleInbox {
+		arrivalFloor, err = inboxArrivalFloor(ctx, s.store.Queries(), ws, f.ID)
+		if err != nil {
+			return res, err
+		}
+	}
+	var runArrivals []stagedArrival
+	defer func() {
+		if len(runArrivals) == 0 {
+			return
+		}
+		slices.SortFunc(runArrivals, func(a, b stagedArrival) int {
+			switch {
+			case a.uid < b.uid:
+				return -1
+			case a.uid > b.uid:
+				return 1
+			default:
+				return strings.Compare(a.arrival.MessageID, b.arrival.MessageID)
+			}
+		})
+		out := make([]NewMailArrival, len(runArrivals))
+		for i, a := range runArrivals {
+			out[i] = a.arrival
+		}
+		s.emitNewMail(ctx, out)
+	}()
 	for start := 0; start < len(delta.newUIDs); start += syncBatchSize {
 		if start > 0 && time.Since(run.start) >= defaultSyncRunBudget {
 			res.hasMore = true
@@ -559,9 +587,11 @@ func (s *Service) syncFolderChanges(ctx context.Context, run *accountSyncRun, f 
 		if err != nil {
 			return res, err
 		}
-		if err := s.commitMessageBatch(ctx, ws, run.acct.ID, f.ID, false, staged); err != nil {
+		batchArrivals, err := s.commitMessageBatch(ctx, ws, run.acct.ID, f.ID, false, true, arrivalFloor, staged)
+		if err != nil {
 			return res, err
 		}
+		runArrivals = append(runArrivals, batchArrivals...)
 		res.progressMade = true
 	}
 
