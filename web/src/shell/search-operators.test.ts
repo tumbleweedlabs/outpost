@@ -4,6 +4,7 @@ import {
   applyOperatorSuggestion,
   formatOperatorChipLabel,
   getOperatorSuggestions,
+  hasBarePositiveIntegerToken,
   lexSearchTokens,
   parseQueryOperators,
   removeOperatorToken,
@@ -11,7 +12,7 @@ import {
   toggleOperatorToken,
 } from './search-operators';
 
-const ALL_PILLARS: SearchPillar[] = ['mail', 'drive', 'notes', 'calendar', 'contacts'];
+const ALL_PILLARS: SearchPillar[] = ['mail', 'calendar', 'contacts', 'tasks', 'drive', 'notes'];
 
 describe('search-operators', () => {
   describe('lexSearchTokens', () => {
@@ -83,28 +84,61 @@ describe('search-operators', () => {
       expect(parsed.autoScope).toBe('drive');
     });
 
-    it('parses Notes tag: operator and auto-scopes to notes', () => {
+    it('parses shared tag: operator across Notes and Tasks', () => {
       const parsed = parseQueryOperators('tag:#field/wood -tag:archive roadmap', ALL_PILLARS);
       expect(parsed.operators).toHaveLength(2);
-      expect(parsed.operators[0]).toMatchObject({ key: 'tag', canonicalValue: 'field/wood', negated: false, exclusivePillar: 'notes' });
-      expect(parsed.operators[1]).toMatchObject({ key: 'tag', canonicalValue: 'archive', negated: true, exclusivePillar: 'notes' });
-      expect(parsed.autoScope).toBe('notes');
+      expect(parsed.operators[0]).toMatchObject({ key: 'tag', canonicalValue: 'field/wood', negated: false, pillars: ['notes', 'tasks'] });
+      expect(parsed.operators[1]).toMatchObject({ key: 'tag', canonicalValue: 'archive', negated: true, pillars: ['notes', 'tasks'] });
+      expect(parsed.allowedPillars).toEqual(['notes', 'tasks']);
+      expect(parsed.autoScope).toBeUndefined();
+      // When only Notes is enabled, tag: auto-scopes to notes.
+      expect(parseQueryOperators('tag:alpha', ['mail', 'drive', 'notes']).autoScope).toBe('notes');
     });
 
-    it('handles negation rules accurately across Mail and Drive', () => {
+    it('parses Tasks operators and auto-scopes to tasks', () => {
+      const parsed = parseQueryOperators(
+        'column:"In Progress" priority:high due:today due:2026-12-20 is:open is:recurring before:today after:2026-12-01 in:archive boiler',
+        ALL_PILLARS,
+      );
+      expect(parsed.operators.map((op) => `${op.key}:${op.canonicalValue}`)).toEqual([
+        'column:In Progress',
+        'priority:high',
+        'due:today',
+        'due:2026-12-20',
+        'is:open',
+        'is:recurring',
+        'before:today',
+        'after:2026-12-01',
+        'in:archive',
+      ]);
+      expect(parsed.autoScope).toBe('tasks');
+      expect(parsed.allowedPillars).toEqual(['tasks']);
+
+      // Tasks negations supported for column:, priority:, due:, is:open|done|blocked|recurring, in:archive|trash.
+      const taskNeg = parseQueryOperators(
+        '-column:Done -priority:none -due:overdue -is:done -is:blocked -in:archive',
+        ALL_PILLARS,
+      );
+      expect(taskNeg.operators).toHaveLength(6);
+      expect(taskNeg.operators.every((op) => op.negated && op.pillars.includes('tasks'))).toBe(true);
+      expect(taskNeg.autoScope).toBe('tasks');
+    });
+
+    it('handles negation rules accurately across Mail, Drive, and Tasks', () => {
       // Mail negations supported
       const mailNeg = parseQueryOperators('-from:bob -is:unread -has:attachment -before:2026-05-01 -in:sent', ALL_PILLARS);
       expect(mailNeg.operators).toHaveLength(5);
-      expect(mailNeg.operators.every((op) => op.negated && op.exclusivePillar === 'mail')).toBe(true);
+      expect(mailNeg.operators.every((op) => op.negated && op.pillars.includes('mail'))).toBe(true);
       expect(mailNeg.autoScope).toBe('mail');
 
       // -in:anywhere is NOT accepted by Mail backend
       expect(parseQueryOperators('-in:anywhere', ALL_PILLARS).operators).toEqual([]);
 
-      // -in:trash and -is:starred are Mail-only (Drive ignores negated in:/is:)
+      // -in:trash is supported by Mail and Tasks (Drive ignores negated in:/is:)
       const negTrash = parseQueryOperators('-in:trash', ALL_PILLARS);
-      expect(negTrash.operators[0]).toMatchObject({ key: 'in', canonicalValue: 'trash', negated: true, pillars: ['mail'] });
-      expect(negTrash.autoScope).toBe('mail');
+      expect(negTrash.operators[0]).toMatchObject({ key: 'in', canonicalValue: 'trash', negated: true, pillars: ['mail', 'tasks'] });
+      expect(negTrash.allowedPillars).toEqual(['mail', 'tasks']);
+      expect(negTrash.autoScope).toBeUndefined();
 
       const negStarred = parseQueryOperators('-is:starred', ALL_PILLARS);
       expect(negStarred.operators[0]).toMatchObject({ key: 'is', canonicalValue: 'starred', negated: true, pillars: ['mail'] });
@@ -123,7 +157,15 @@ describe('search-operators', () => {
     it('narrows allowedPillars for shared operators without forcing a single autoScope', () => {
       const trash = parseQueryOperators('in:trash invoice', ALL_PILLARS);
       expect(trash.autoScope).toBeUndefined();
-      expect(trash.allowedPillars).toEqual(['mail', 'drive']);
+      expect(trash.allowedPillars).toEqual(['mail', 'drive', 'tasks']);
+
+      const archive = parseQueryOperators('in:archive invoice', ALL_PILLARS);
+      expect(archive.autoScope).toBeUndefined();
+      expect(archive.allowedPillars).toEqual(['mail', 'tasks']);
+
+      const beforeDate = parseQueryOperators('before:2026-12-10', ALL_PILLARS);
+      expect(beforeDate.autoScope).toBeUndefined();
+      expect(beforeDate.allowedPillars).toEqual(['mail', 'tasks']);
 
       const folder = parseQueryOperators('folder:Reports', ALL_PILLARS);
       expect(folder.autoScope).toBeUndefined();
@@ -134,6 +176,10 @@ describe('search-operators', () => {
       expect(combined.autoScope).toBe('drive');
       expect(combined.allowedPillars).toEqual(['drive']);
 
+      const combinedTasks = parseQueryOperators('in:archive priority:high', ALL_PILLARS);
+      expect(combinedTasks.autoScope).toBe('tasks');
+      expect(combinedTasks.allowedPillars).toEqual(['tasks']);
+
       // If only one supporting pillar is enabled, shared operator auto-scopes to it.
       const driveOnly = parseQueryOperators('in:trash', ['drive', 'notes']);
       expect(driveOnly.autoScope).toBe('drive');
@@ -141,27 +187,32 @@ describe('search-operators', () => {
     });
 
     it('never parses quoted phrases as operators and ignores invalid values', () => {
-      const quoted = parseQueryOperators('"from:samira is:unread type:pdf"', ALL_PILLARS);
+      const quoted = parseQueryOperators('"from:samira is:unread type:pdf priority:high"', ALL_PILLARS);
       expect(quoted.operators).toEqual([]);
       expect(quoted.autoScope).toBeUndefined();
 
-      const invalid = parseQueryOperators('with:no-at-sign before:2026-02-31 has:nothing is:bogus unknown:foo', ALL_PILLARS);
+      const invalid = parseQueryOperators('with:no-at-sign before:2026-02-31 has:nothing is:bogus priority:urgent due:someday unknown:foo', ALL_PILLARS);
       expect(invalid.operators).toEqual([]);
       expect(invalid.autoScope).toBeUndefined();
     });
 
-    it('auto-scopes incomplete exclusive operator keys while typing (e.g. from:, has:, type:)', () => {
+    it('auto-scopes incomplete exclusive operator keys while typing (e.g. from:, type:, priority:, due:, column:)', () => {
       expect(parseQueryOperators('from:', ALL_PILLARS).autoScope).toBe('mail');
       expect(parseQueryOperators('has:', ALL_PILLARS).autoScope).toBe('mail');
-      expect(parseQueryOperators('before:', ALL_PILLARS).autoScope).toBe('mail');
       expect(parseQueryOperators('type:', ALL_PILLARS).autoScope).toBe('drive');
       expect(parseQueryOperators('ext:', ALL_PILLARS).autoScope).toBe('drive');
       expect(parseQueryOperators('include:', ALL_PILLARS).autoScope).toBe('drive');
-      expect(parseQueryOperators('tag:', ALL_PILLARS).autoScope).toBe('notes');
-      // Shared keys do not force a single autoScope
+      expect(parseQueryOperators('column:', ALL_PILLARS).autoScope).toBe('tasks');
+      expect(parseQueryOperators('priority:', ALL_PILLARS).autoScope).toBe('tasks');
+      expect(parseQueryOperators('due:', ALL_PILLARS).autoScope).toBe('tasks');
+      expect(parseQueryOperators('is:op', ALL_PILLARS).autoScope).toBe('tasks');
+      expect(parseQueryOperators('before:tod', ALL_PILLARS).autoScope).toBe('tasks');
+      // Shared keys do not force a single autoScope when multiple supporting pillars are enabled
       expect(parseQueryOperators('in:', ALL_PILLARS).autoScope).toBeUndefined();
       expect(parseQueryOperators('is:', ALL_PILLARS).autoScope).toBeUndefined();
       expect(parseQueryOperators('folder:', ALL_PILLARS).autoScope).toBeUndefined();
+      expect(parseQueryOperators('before:', ALL_PILLARS).autoScope).toBeUndefined();
+      expect(parseQueryOperators('tag:', ALL_PILLARS).autoScope).toBeUndefined();
     });
 
     it('returns undefined autoScope when conflicting exclusive operators appear together', () => {
@@ -216,6 +267,10 @@ describe('search-operators', () => {
         '-is:unread ',
         '-is:read ',
         '-is:flagged ',
+        '-is:open ',
+        '-is:done ',
+        '-is:blocked ',
+        '-is:recurring ',
       ]);
 
       const negIn = getOperatorSuggestions('-in:', { searchablePillars: ALL_PILLARS });
@@ -225,6 +280,33 @@ describe('search-operators', () => {
 
       const negInclude = getOperatorSuggestions('-include:', { searchablePillars: ALL_PILLARS });
       expect(negInclude.suggestions).toEqual([]);
+    });
+
+    it('suggests Tasks enum values for priority:, due:, and is: in Tasks scope', () => {
+      const prio = getOperatorSuggestions('priority:', { searchablePillars: ALL_PILLARS });
+      expect(prio.mode).toBe('value');
+      expect(prio.suggestions.map((s) => s.insertText)).toEqual([
+        'priority:high ',
+        'priority:medium ',
+        'priority:low ',
+        'priority:none ',
+      ]);
+
+      const due = getOperatorSuggestions('due:to', { searchablePillars: ALL_PILLARS });
+      expect(due.mode).toBe('value');
+      expect(due.suggestions.map((s) => s.insertText)).toEqual([
+        'due:today ',
+        'due:tomorrow ',
+      ]);
+
+      const taskIs = getOperatorSuggestions('is:', { searchablePillars: ALL_PILLARS, scope: 'tasks' });
+      expect(taskIs.mode).toBe('value');
+      expect(taskIs.suggestions.map((s) => s.insertText)).toEqual([
+        'is:open ',
+        'is:done ',
+        'is:blocked ',
+        'is:recurring ',
+      ]);
     });
 
     it('suggests operator keys for partial prefixes in key mode and inserts without trailing space for value keys', () => {
@@ -255,8 +337,28 @@ describe('search-operators', () => {
       expect(notesStarters.mode).toBe('starter');
       expect(notesStarters.suggestions.some((s) => s.insertText === 'tag:')).toBe(true);
 
+      const tasksStarters = getOperatorSuggestions('', { searchablePillars: ALL_PILLARS, scope: 'tasks' });
+      expect(tasksStarters.mode).toBe('starter');
+      expect(tasksStarters.suggestions.some((s) => s.insertText === 'due:today ')).toBe(true);
+      expect(tasksStarters.suggestions.some((s) => s.insertText === 'priority:high ')).toBe(true);
+      expect(tasksStarters.suggestions.some((s) => s.insertText === 'column:')).toBe(true);
+      expect(tasksStarters.suggestions.some((s) => s.insertText === 'in:archive ')).toBe(true);
+
       // Unscoped empty input does not emit starter suggestions (leaves room for Recent + Quick links).
       expect(getOperatorSuggestions('', { searchablePillars: ALL_PILLARS }).suggestions).toEqual([]);
+    });
+  });
+
+  describe('hasBarePositiveIntegerToken', () => {
+    it('detects unquoted, non-negated positive integers and ignores T- refs, quoted strings, and zero', () => {
+      expect(hasBarePositiveIntegerToken('12')).toBe(true);
+      expect(hasBarePositiveIntegerToken('01')).toBe(true);
+      expect(hasBarePositiveIntegerToken('plumber 12')).toBe(true);
+      expect(hasBarePositiveIntegerToken('T-12')).toBe(false);
+      expect(hasBarePositiveIntegerToken('"12"')).toBe(false);
+      expect(hasBarePositiveIntegerToken('-12')).toBe(false);
+      expect(hasBarePositiveIntegerToken('0')).toBe(false);
+      expect(hasBarePositiveIntegerToken('priority:high')).toBe(false);
     });
   });
 
@@ -311,6 +413,31 @@ describe('search-operators', () => {
         '#field/wood',
         'Not #archive',
         'Folder: Journal',
+      ]);
+
+      const taskOps = parseQueryOperators(
+        'column:"In Progress" -column:Done priority:high -priority:none due:today due:overdue due:week due:none due:2026-12-20 is:open -is:done is:blocked is:recurring in:archive in:trash before:2026-12-10 after:today tag:ops',
+        ALL_PILLARS,
+      ).operators;
+      expect(taskOps.map((op) => formatOperatorChipLabel(op, 'tasks'))).toEqual([
+        'Column: In Progress',
+        'Not column: Done',
+        'Priority: High',
+        'Not priority: None',
+        'Due: Today',
+        'Due: Overdue',
+        'Due: This week',
+        'No due date',
+        'Due: 2026-12-20',
+        'Open',
+        'Not done',
+        'Blocked',
+        'Recurring',
+        'In: Archive',
+        'In: Trash',
+        'Before: 2026-12-10',
+        'After: today',
+        '#ops',
       ]);
     });
   });
