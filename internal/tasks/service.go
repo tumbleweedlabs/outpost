@@ -67,6 +67,10 @@ func NewService(opts Options) (*Service, error) {
 		logger = slog.Default()
 	}
 	bgCtx := context.Background()
+	reminderPushesEnabled := detectTableOrView(bgCtx, opts.Store, "table", "task_reminder_pushes")
+	if !reminderPushesEnabled {
+		logger.InfoContext(bgCtx, "tasks: task_reminder_pushes table not present; reminder push clearing disabled until migrated")
+	}
 	return &Service{
 		store:                 opts.Store,
 		crypto:                opts.Crypto,
@@ -80,7 +84,7 @@ func NewService(opts Options) (*Service, error) {
 		ftsEnabled:            detectTasksSearch(bgCtx, opts.Store, logger),
 		taskTagsEnabled:       detectTableOrView(bgCtx, opts.Store, "table", "task_tag_paths"),
 		noteTagsEnabled:       detectTableOrView(bgCtx, opts.Store, "view", "indexed_note_metadata"),
-		reminderPushesEnabled: detectTableOrView(bgCtx, opts.Store, "table", "task_reminder_pushes"),
+		reminderPushesEnabled: reminderPushesEnabled,
 	}, nil
 }
 
@@ -1275,8 +1279,8 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 			reminderTime != row.ReminderTime
 		scheduleChanged := dueDate != row.DueDate ||
 			dueTime != row.DueTime ||
-			completedAt != row.CompletedAt ||
-			returnDate != row.ReturnDate
+			movedIntoDone ||
+			(!wasReturned && (completedAt != row.CompletedAt || returnDate != row.ReturnDate))
 
 		updated, err := q.UpdateTask(ctx, sqlcgen.UpdateTaskParams{
 			ColumnID:             columnID,
@@ -1844,7 +1848,8 @@ func (s *Service) MoveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 	if err != nil {
 		return CompleteTaskResource{}, fmt.Errorf("tasks: move task: %w", err)
 	}
-	if completedAt != row.CompletedAt || dueDate != row.DueDate || dueTime != row.DueTime || returnDate != row.ReturnDate {
+	if dueDate != row.DueDate || dueTime != row.DueTime || movedIntoDone ||
+		(!wasReturned && (completedAt != row.CompletedAt || returnDate != row.ReturnDate)) {
 		if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, row.ID); err != nil {
 			return CompleteTaskResource{}, err
 		}

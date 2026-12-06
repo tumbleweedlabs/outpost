@@ -313,7 +313,8 @@ func (s *Service) bulkMoveTx(
 		if err != nil {
 			return BulkTasksResult{}, fmt.Errorf("tasks: bulk move task %s: %w", row.ID, err)
 		}
-		if completedAt != row.CompletedAt || dueDate != row.DueDate || dueTime != row.DueTime || returnDate != row.ReturnDate {
+		if dueDate != row.DueDate || dueTime != row.DueTime || movedIntoDone ||
+			(!wasReturned && (completedAt != row.CompletedAt || returnDate != row.ReturnDate)) {
 			if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, row.ID); err != nil {
 				return BulkTasksResult{}, err
 			}
