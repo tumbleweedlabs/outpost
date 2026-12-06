@@ -6058,6 +6058,11 @@ export interface components {
             email?: string;
             etag: string;
             first_name: string;
+            /**
+             * Format: int64
+             * @description Number of active Tasks following this Contact's birthday.
+             */
+            following_task_count?: number;
             /** @description Whether the canonical vCard has a PHOTO property, including photos unavailable for display. */
             has_photo?: boolean;
             id: string;
@@ -18883,7 +18888,10 @@ export interface operations {
     };
     deleteContact: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description How to handle Tasks following this Contact's birthday on local delete: omit to detach and flag follow_event_deleted, keep to detach cleanly without flagging, or delete to move following Tasks to Trash. */
+                following_tasks_action?: "keep" | "delete";
+            };
             header?: {
                 "If-Match"?: string;
             };

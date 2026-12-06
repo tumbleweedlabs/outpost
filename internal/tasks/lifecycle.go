@@ -170,6 +170,10 @@ func (s *Service) UnarchiveTaskTx(ctx context.Context, q *sqlcgen.Queries, works
 	if err != nil {
 		return TaskResource{}, fmt.Errorf("tasks: unarchive task: %w", err)
 	}
+	updated, err = s.reconcileBirthdayFollowOnReactivateTx(ctx, q, workspaceID, updated, nowStr)
+	if err != nil {
+		return TaskResource{}, err
+	}
 	out, err := taskResourceFromRow(updated)
 	if err != nil {
 		return TaskResource{}, err
@@ -387,6 +391,10 @@ func (s *Service) RestoreTaskTx(ctx context.Context, q *sqlcgen.Queries, workspa
 	})
 	if err != nil {
 		return TaskResource{}, fmt.Errorf("tasks: restore task: %w", err)
+	}
+	updated, err = s.reconcileBirthdayFollowOnReactivateTx(ctx, q, workspaceID, updated, nowStr)
+	if err != nil {
+		return TaskResource{}, err
 	}
 	out, err := taskResourceFromRow(updated)
 	if err != nil {
