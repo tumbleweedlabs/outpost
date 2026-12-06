@@ -802,3 +802,82 @@ func TestInteropMailRemoteSearch(t *testing.T) {
 		}
 	}
 }
+
+// TestInteropMailAuthResults verifies trusted vs spoofed Authentication-Results
+// ingestion over both IMAP and POP3 against a real Dovecot container.
+func TestInteropMailAuthResults(t *testing.T) {
+	t.Parallel()
+
+	stack := mailinterop.StartStack(t, map[string]string{
+		interopAliceEmail: interopAlicePass,
+		interopBobEmail:   interopBobPass,
+	}, false)
+	d := stack.Dovecot
+
+	// IMAP mailbox (alice@example.test on imap.example.test).
+	d.AppendMessage(t, interopAliceEmail, "INBOX", rawAuthMessageHTTP(
+		"Brand <hello@brand.example>", interopAliceEmail, "Dovecot IMAP trusted", "Trusted IMAP body.", localCopyRecent,
+		"Authentication-Results: mx.example.test; dmarc=pass (p=REJECT) header.from=brand.example; bimi=pass header.d=brand.example header.selector=dovecotsel",
+	), localCopyRecent)
+	d.AppendMessage(t, interopAliceEmail, "INBOX", rawAuthMessageHTTP(
+		"Brand <hello@brand.example>", interopAliceEmail, "Dovecot IMAP spoofed", "Spoofed IMAP body.", localCopyRecent,
+		"Authentication-Results: evil.example; dmarc=pass header.from=brand.example; bimi=pass header.d=brand.example header.selector=evil",
+	), localCopyRecent)
+	d.AppendMessage(t, interopAliceEmail, "INBOX", rawAuthMessageHTTP(
+		"Brand <hello@brand.example>", interopAliceEmail, "Dovecot IMAP fail above spoof", "Spoofed lower header.", localCopyRecent,
+		"Authentication-Results: imap.example.test; dmarc=fail header.from=brand.example",
+		"Authentication-Results: imap.example.test; dmarc=pass header.from=brand.example; bimi=pass header.selector=forged",
+	), localCopyRecent)
+
+	// POP3 mailbox (bob@example.test on pop.example.test).
+	d.AppendMessage(t, interopBobEmail, "INBOX", rawAuthMessageHTTP(
+		"Brand <hello@brand.example>", interopBobEmail, "Dovecot POP3 trusted", "Trusted POP3 body.", localCopyRecent,
+		"Authentication-Results: pop.example.test; dmarc=pass header.from=brand.example",
+		"BIMI-Selector: v=BIMI1; s=popdovecot;",
+	), localCopyRecent)
+	d.AppendMessage(t, interopBobEmail, "INBOX", rawAuthMessageHTTP(
+		"Brand <hello@brand.example>", interopBobEmail, "Dovecot POP3 spoofed", "Spoofed POP3 body.", localCopyRecent,
+		"Authentication-Results: mx.google.com; dmarc=pass header.from=brand.example; bimi=pass header.selector=evil",
+	), localCopyRecent)
+
+	f := newIsolationFixture(t, testutil.WithProviderNetwork(stack.ProviderNetwork(true)))
+	stream := openMailSSE(t, f, f.aliceCookie)
+
+	imapAcct := createInteropIMAPAccount(t, f, false)
+	pop3Acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
+		"provider":      "pop3",
+		"name":          "Dovecot POP3 Auth",
+		"email":         interopBobEmail,
+		"imap_host":     mailinterop.DefaultPOP3Host,
+		"imap_port":     995,
+		"imap_security": mail.SecurityTLS,
+		"imap_username": interopBobEmail,
+		"imap_password": interopBobPass,
+	})
+
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, imapAcct.ID, "succeeded")
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, pop3Acct.ID, "succeeded")
+
+	gotIMAP := storedAuthResultsBySubject(t, f, imapAcct.ID)
+	wantIMAP := map[string]storedAuthResult{
+		"Dovecot IMAP trusted":          {1, "dovecotsel"},
+		"Dovecot IMAP spoofed":          {0, ""},
+		"Dovecot IMAP fail above spoof": {0, ""},
+	}
+	for subj, w := range wantIMAP {
+		if g, ok := gotIMAP[subj]; !ok || g != w {
+			t.Errorf("Dovecot IMAP %q = (%+v, ok=%v), want %+v", subj, g, ok, w)
+		}
+	}
+
+	gotPOP3 := storedAuthResultsBySubject(t, f, pop3Acct.ID)
+	wantPOP3 := map[string]storedAuthResult{
+		"Dovecot POP3 trusted": {1, "popdovecot"},
+		"Dovecot POP3 spoofed": {0, ""},
+	}
+	for subj, w := range wantPOP3 {
+		if g, ok := gotPOP3[subj]; !ok || g != w {
+			t.Errorf("Dovecot POP3 %q = (%+v, ok=%v), want %+v", subj, g, ok, w)
+		}
+	}
+}
