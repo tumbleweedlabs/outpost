@@ -354,6 +354,63 @@
     color: var(--text-secondary);
   }
   .drive-picker-open { @apply shrink-0; }
+  .drive-move-filter { @apply grid min-w-0 gap-2.5; }
+  .drive-move-filter-input {
+    @apply min-h-9 w-full rounded-md px-2.5 py-1.5 text-sm;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+  }
+  .drive-move-filter-input:focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: -1px;
+  }
+  .drive-move-filter-list {
+    @apply m-0 flex flex-col gap-0.5 overflow-y-auto p-0;
+    list-style: none;
+    max-block-size: min(20rem, 50dvh);
+    overscroll-behavior: contain;
+  }
+  .drive-move-filter-option {
+    @apply flex min-h-9 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm;
+    color: var(--text-primary);
+  }
+  .drive-move-filter-option > svg {
+    @apply shrink-0;
+    color: var(--text-muted);
+  }
+  .drive-move-filter-option:not([aria-disabled="true"]):hover { background: var(--bg-hover); }
+  .drive-move-filter-option[aria-selected="true"] {
+    background: var(--selection-bg);
+    color: var(--accent-text);
+  }
+  .drive-move-filter-option[aria-selected="true"] > svg { color: currentColor; }
+  .drive-move-filter-option[aria-disabled="true"] {
+    cursor: not-allowed;
+    color: var(--text-muted);
+    opacity: 0.72;
+  }
+  .drive-move-filter-text { @apply flex min-w-0 flex-1 flex-col; }
+  .drive-move-filter-name { @apply truncate font-medium; }
+  .drive-move-filter-path { @apply truncate text-xs; color: var(--text-secondary); }
+  .drive-move-filter-option[aria-selected="true"] .drive-move-filter-path { color: inherit; opacity: 0.85; }
+  .drive-move-filter-reason {
+    @apply shrink-0 rounded px-1.5 py-0.5 text-xs;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+    color: var(--text-muted);
+  }
+  .drive-move-filter-status { @apply text-sm; color: var(--text-secondary); }
+  .drive-move-filter-error { @apply grid justify-items-start gap-2; }
+  @media (pointer: coarse) {
+    .drive-move-filter-option { min-block-size: var(--control-size); }
+  }
+  @media (forced-colors: active) {
+    .drive-move-filter-option[aria-selected="true"] {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
+  }
   /* Every name reads the same at rest; the underline on hover says it opens. */
   .drive-item-name { @apply inline-flex max-w-full min-h-7 min-w-24 items-center gap-2 rounded-sm text-start; color: var(--text-primary); }
   .drive-item-name svg { color: var(--text-muted); }

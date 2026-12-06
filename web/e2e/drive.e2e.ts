@@ -1246,6 +1246,7 @@ test.describe('Drive', () => {
     await currentTable('All files').getByRole('link', { name: 'Files', exact: true }).click();
     await currentTable('Files').getByRole('link', { name: 'Reports', exact: true }).click();
     const reports = currentTable('Reports');
+    await expect(reports).toBeVisible();
     await (await driveMenuItem(page, 'New', 'New folder')).click();
     await expect(name).toBeFocused();
     await page.goBack();
@@ -2077,5 +2078,240 @@ test.describe('Drive', () => {
     await page.getByRole('navigation', { name: 'Drive breadcrumbs' }).getByRole('link', { name: 'Files', exact: true }).click();
     await expect(page.getByRole('table', { name: 'Files list' })).toBeVisible();
     await expect(selection).toHaveCount(0);
+  });
+
+  test('v opens a type-to-filter folder picker across Drive, moves with Undo, and refuses invalid destinations', async ({ page, context, origin, dataDir }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    const driveRoot = join(dataDir, 'storage', 'users', 'drive-smoke');
+    await mkdir(join(driveRoot, 'Archive', '2026', 'Q4', 'DeepVault'), { recursive: true });
+    await mkdir(join(driveRoot, 'Files', 'Nested', 'InnerLeaf'), { recursive: true });
+    await post(context, origin, '/drive/rescan');
+    await expect.poll(async () => {
+      const response = await context.request.get(origin + '/api/v1/drive/search', {
+        params: { type: 'folder', limit: '200' },
+      });
+      if (!response.ok()) return [];
+      const body = (await response.json()) as { items: { name: string }[] };
+      return body.items.map((item) => item.name);
+    }).toEqual(expect.arrayContaining(['DeepVault', 'InnerLeaf']));
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/drive');
+    const rootTable = page.getByRole('table', { name: 'All files list' });
+    await expect(rootTable.getByRole('link', { name: 'Files', exact: true })).toBeVisible();
+
+    const picker = page.getByTestId('drive-move-picker');
+    const filterInput = picker.getByRole('combobox', { name: 'Filter folders' });
+    const toast = page.getByTestId('toast');
+
+    // Pressing v with no selection does nothing.
+    await page.keyboard.press('v');
+    await expect(picker).toHaveCount(0);
+
+    // Navigate into Files -> Reports and select Summary.txt.
+    await rootTable.getByRole('link', { name: 'Files', exact: true }).click();
+    await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
+    const reports = page.getByRole('table', { name: 'Reports list' });
+    const rowOf = (name: string) => reports.getByRole('row').filter({ has: page.getByRole('link', { name, exact: true }) });
+    const summaryLink = reports.getByRole('link', { name: 'Summary.txt', exact: true });
+    const budgetLink = reports.getByRole('link', { name: 'Budget [draft].txt', exact: true });
+    await expect(summaryLink).toBeVisible();
+    await rowOf('Summary.txt').getByRole('cell').nth(1).click();
+
+    // Pressing v opens the type-to-filter folder picker focused on the filter input; Escape closes it.
+    await page.keyboard.press('v');
+    await expect(picker).toBeVisible();
+    await expect(picker.getByRole('heading', { name: 'Move to folder', exact: true })).toBeVisible();
+    await expect(filterInput).toBeFocused();
+    await expect(picker.getByRole('option', { name: 'All files', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await page.keyboard.press('Escape');
+    await expect(picker).toHaveCount(0);
+
+    // The contextual ? card lists Move to folder (V), and pressing v while ? is open runs it cleanly.
+    await page.keyboard.press('?');
+    const card = page.getByTestId('shortcut-guide');
+    await expect(card).toBeVisible();
+    await expect(card.getByText('Move to folder', { exact: true })).toBeVisible();
+    await page.keyboard.press('v');
+    await expect(card).toHaveCount(0);
+    await expect(picker).toBeVisible();
+    await expect(filterInput).toBeFocused();
+
+    // Current parent folder is marked disabled and refused on both Enter and click.
+    await filterInput.fill('Reports');
+    const reportsOption = picker.getByRole('option').filter({ hasText: 'Reports' }).first();
+    await expect(reportsOption).toBeVisible();
+    await expect(reportsOption).toBeDisabled();
+    await expect(reportsOption).toContainText('Current folder');
+    await filterInput.press('Enter');
+    await expect(picker).toBeVisible();
+    await expect(picker.getByRole('status')).toContainText('already in this folder');
+    await reportsOption.click({ force: true });
+    await expect(picker).toBeVisible();
+    await expect(toast).toHaveCount(0);
+
+    // Typing finds deeply nested folders never expanded in the sidebar, and Enter moves with Undo.
+    await filterInput.fill('DeepVault');
+    const deepOption = picker.getByRole('option').filter({ hasText: 'DeepVault' });
+    await expect(deepOption).toHaveCount(1);
+    await expect(deepOption).toContainText('All files › Archive › 2026 › Q4');
+    await expect(deepOption).toHaveAttribute('aria-selected', 'true');
+    await filterInput.press('Enter');
+    await expect(picker).toHaveCount(0);
+    const movedDeep = toast.filter({ hasText: 'Summary.txt moved to DeepVault' });
+    await expect(movedDeep).toBeVisible();
+    await expect(summaryLink).toHaveCount(0);
+    await movedDeep.getByRole('button', { name: 'Undo' }).click();
+    await expect(summaryLink).toBeVisible();
+
+    // Multi-selection + ArrowDown/ArrowUp + Enter moves both items to All files (root), with Undo.
+    await rowOf('Summary.txt').getByRole('cell').nth(1).click();
+    await budgetLink.click({ modifiers: ['ControlOrMeta'] });
+    await page.keyboard.press('v');
+    await expect(picker.getByRole('heading', { name: 'Move 2 items to folder', exact: true })).toBeVisible();
+    const allFilesOption = picker.getByRole('option', { name: 'All files', exact: true });
+    await expect(allFilesOption).toHaveAttribute('aria-selected', 'true');
+    await filterInput.press('ArrowDown');
+    await expect(allFilesOption).toHaveAttribute('aria-selected', 'false');
+    await filterInput.press('ArrowUp');
+    await expect(allFilesOption).toHaveAttribute('aria-selected', 'true');
+    await filterInput.press('Enter');
+    await expect(picker).toHaveCount(0);
+    const movedRoot = toast.filter({ hasText: '2 items moved to All files' });
+    await expect(movedRoot).toBeVisible();
+    await expect(summaryLink).toHaveCount(0);
+    await expect(budgetLink).toHaveCount(0);
+    await movedRoot.getByRole('button', { name: 'Undo' }).click();
+    await expect(summaryLink).toBeVisible();
+    await expect(budgetLink).toBeVisible();
+
+    // Clicking an enabled folder option in the picker also moves with Undo.
+    await rowOf('Summary.txt').getByRole('cell').nth(1).click();
+    await page.keyboard.press('v');
+    await filterInput.fill('Music');
+    const musicOption = picker.getByRole('option').filter({ hasText: 'Music' });
+    await expect(musicOption).toHaveCount(1);
+    await musicOption.click();
+    await expect(picker).toHaveCount(0);
+    const movedMusic = toast.filter({ hasText: 'Summary.txt moved to Music' });
+    await expect(movedMusic).toBeVisible();
+    await expect(summaryLink).toHaveCount(0);
+    await movedMusic.getByRole('button', { name: 'Undo' }).click();
+    await expect(summaryLink).toBeVisible();
+
+    // Selecting a folder at root refuses All files (absent), itself, and its descendants.
+    await page.getByRole('navigation', { name: 'Drive breadcrumbs' }).getByRole('link', { name: 'All files', exact: true }).click();
+    await expect(rootTable.getByRole('link', { name: 'Files', exact: true })).toBeVisible();
+    await rootTable.getByRole('row').filter({ has: page.getByRole('link', { name: 'Files', exact: true }) }).getByRole('cell').nth(1).click();
+    await page.keyboard.press('v');
+    await expect(picker).toBeVisible();
+    await expect(picker.getByRole('option', { name: 'All files', exact: true })).toHaveCount(0);
+
+    await filterInput.fill('Files');
+    const selfOption = picker.getByRole('option').filter({ hasText: 'Selected folder' });
+    await expect(selfOption).toBeVisible();
+    await expect(selfOption).toHaveAttribute('aria-disabled', 'true');
+    await filterInput.press('Enter');
+    await expect(picker).toBeVisible();
+    await expect(picker.getByRole('status')).toContainText('into itself');
+
+    await filterInput.fill('InnerLeaf');
+    const descendantOption = picker.getByRole('option').filter({ hasText: 'InnerLeaf' });
+    await expect(descendantOption).toBeVisible();
+    await expect(descendantOption).toHaveAttribute('aria-disabled', 'true');
+    await expect(descendantOption).toContainText('Inside selection');
+    await filterInput.press('Enter');
+    await expect(picker).toBeVisible();
+    await expect(picker.getByRole('status')).toContainText('subfolders');
+    await page.keyboard.press('Escape');
+    await expect(picker).toHaveCount(0);
+
+    // Trash view does not open the folder picker on v.
+    await page.getByRole('navigation', { name: 'Drive views' }).getByRole('link', { name: 'Trash', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Trash', exact: true })).toBeVisible();
+    await page.keyboard.press('v');
+    await expect(picker).toHaveCount(0);
+
+    // Read-only Drive does not open the folder picker on v.
+    await page.route('**/api/v1/me/capabilities', async (route) => {
+      const response = await route.fetch();
+      const body = (await response.json()) as {
+        features: { drive_write: boolean };
+        drive: { read_only: boolean; can_delete: boolean };
+      };
+      body.features.drive_write = false;
+      body.drive.read_only = true;
+      body.drive.can_delete = false;
+      await route.fulfill({ response, json: body });
+    });
+    await page.goto('/drive');
+    await expect(page.getByTestId('drive-readonly')).toBeVisible();
+    await rootTable.getByRole('row').filter({ has: page.getByRole('link', { name: 'Files', exact: true }) }).getByRole('cell').nth(1).click();
+    await page.keyboard.press('v');
+    await expect(picker).toHaveCount(0);
+  });
+
+  test('select route pages past the first page to reveal an item without preview and handles missing targets cleanly', async ({ page, context, origin, dataDir }) => {
+    const pagedDir = join(dataDir, 'storage', 'users', 'drive-smoke', 'Files', 'ManyItems');
+    await mkdir(pagedDir, { recursive: true });
+    for (let i = 1; i <= 55; i++) {
+      await writeFile(join(pagedDir, `Doc ${String(i).padStart(2, '0')}.txt`), `Document ${i}\n`);
+    }
+    await writeFile(join(pagedDir, 'Zebra Summary.txt'), 'Second-page reveal target.\n');
+
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    // Search for the second-page file and follow its folder path link (?folder=...&select=...).
+    await page.goto('/drive');
+    await searchIn(page, 'drive', 'Zebra Summary');
+    const results = page.getByRole('table', { name: 'Drive search results' });
+    await expect(results.getByRole('link', { name: 'Zebra Summary.txt', exact: true })).toBeVisible();
+    await results.getByRole('link', { name: 'Go to folder All files › Files › ManyItems', exact: true }).click();
+
+    const table = page.getByRole('table', { name: 'ManyItems list' });
+    const zebraLink = table.getByRole('link', { name: 'Zebra Summary.txt', exact: true });
+    const zebraRow = table.getByRole('row').filter({ has: page.getByRole('link', { name: 'Zebra Summary.txt', exact: true }) });
+    const selection = page.getByRole('group', { name: 'Selection actions' });
+
+    await expect(zebraRow).toHaveAttribute('data-selected', 'true');
+    await expect(selection.getByText('1 selected', { exact: true })).toBeVisible();
+    await expect(zebraLink).toBeFocused();
+    await expect(page.getByTestId('drive-lightbox')).toHaveCount(0);
+    await expect(page).not.toHaveURL(/select=|preview=/);
+
+    await expect.poll(async () => zebraRow.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      return box.top >= 90 && box.bottom <= window.innerHeight;
+    })).toBe(true);
+    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+
+    // Grab the folder ID from the clean URL, then test a missing target ID across all pages.
+    const folderID = new URL(page.url()).searchParams.get('folder');
+    expect(folderID).toBeTruthy();
+
+    let listRequests = 0;
+    const onRequest = (req: { url: () => string }) => {
+      const url = new URL(req.url());
+      if (
+        url.pathname === '/api/v1/drive/items'
+        && url.searchParams.get('parent_id') === folderID
+        && url.searchParams.get('folders_only') !== 'true'
+      ) {
+        listRequests += 1;
+      }
+    };
+    page.on('request', onRequest);
+    await page.goto(`/drive?folder=${encodeURIComponent(folderID!)}&select=itm_missing_target`);
+
+    // Pages through both pages, clears `select=` once exhausted, selects nothing, and stops fetching.
+    await expect(table.getByRole('link', { name: 'Zebra Summary.txt', exact: true })).toBeVisible();
+    await expect(page).not.toHaveURL(/select=/);
+    await expect(page.getByRole('button', { name: 'Load more', exact: true })).toHaveCount(0);
+    await expect(selection).toHaveCount(0);
+    await expect(page.getByTestId('drive-lightbox')).toHaveCount(0);
+    page.off('request', onRequest);
+    expect(listRequests).toBe(2);
   });
 });

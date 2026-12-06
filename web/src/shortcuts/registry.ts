@@ -29,6 +29,7 @@ export type ShortcutActionId =
   | 'notes.new'
   | 'drive.hiddenFiles'
   | 'drive.details'
+  | 'drive.move'
   | 'email.reply'
   | 'email.replyAll'
   | 'email.forward'
@@ -182,6 +183,7 @@ export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'notes.new', label: 'New note', scope: 'Notes', description: 'Create a note in the selected folder', binding: 'n' },
   { id: 'drive.hiddenFiles', label: 'Toggle hidden files', scope: 'Drive', description: 'Show or hide dotfiles in Drive', binding: 'mod+.' },
   { id: 'drive.details', label: 'Toggle Details', scope: 'Drive', description: 'Show or hide the Drive item inspector', binding: 'i' },
+  { id: 'drive.move', label: 'Move to folder', scope: 'Drive', description: 'Choose a folder to move the selected items to', binding: 'v' },
   { id: 'email.reply', label: 'Reply', scope: 'Email', description: 'Reply to the open conversation', binding: 'r' },
   { id: 'email.replyAll', label: 'Reply all', scope: 'Email', description: 'Reply to everyone in the open conversation', binding: 'a' },
   { id: 'email.forward', label: 'Forward', scope: 'Email', description: 'Forward the open conversation’s newest message', binding: 'f' },
