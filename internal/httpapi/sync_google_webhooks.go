@@ -22,6 +22,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/providersync"
+	"github.com/tumbleweedlabs/outpost/internal/syncconn"
 )
 
 // googleWebhookPath receives Google Calendar change notifications. It is not
@@ -119,7 +120,7 @@ func registerGoogleWebhooks(root chi.Router, deps Dependencies) {
 	})
 	root.Post(googleWebhookPath, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if deps.Store == nil || deps.Store() == nil || deps.Jobs == nil || deps.Jobs() == nil {
+		if deps.Store == nil || deps.Store() == nil || deps.SyncConn == nil || deps.SyncConn() == nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
@@ -160,7 +161,7 @@ func acceptGoogleNotification(ctx context.Context, deps Dependencies, header htt
 		return errUnknownGoogleChannel
 	}
 	store := deps.Store()
-	now := davNow(deps)
+	now := deps.Clock.Now().UTC().Format(db.TimestampFormat)
 	verify := func(ctx context.Context, q *sqlcgen.Queries) (sqlcgen.GoogleCalendarChannel, error) {
 		channel, err := q.GetGoogleChannel(ctx, channelID)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -206,7 +207,7 @@ func acceptGoogleNotification(ctx context.Context, deps Dependencies, header htt
 		if err != nil {
 			return err
 		}
-		if row.Kind != googleKind || row.UserStatus != "active" || row.CredentialCipher == "" || row.State == stateReauthorize {
+		if row.Kind != syncconn.KindGoogle || row.UserStatus != "active" || row.CredentialCipher == "" || row.State == syncconn.StateReauthorize {
 			return nil
 		}
 		if err := q.BumpGoogleWebhook(ctx, sqlcgen.BumpGoogleWebhookParams{
@@ -217,7 +218,7 @@ func acceptGoogleNotification(ctx context.Context, deps Dependencies, header htt
 		if row.LastAttemptAt > deps.Clock.Now().Add(-googleWebhookSpacing).UTC().Format(db.TimestampFormat) {
 			return nil // Synced moments ago: the poller runs it once the gap passes.
 		}
-		_, err = enqueueDAV(ctx, q, deps.Jobs(), channel.WorkspaceID, channel.ConnectionID)
+		_, err = deps.SyncConn().EnqueueSyncTx(ctx, q, channel.WorkspaceID, channel.ConnectionID)
 		return err
 	})
 }
@@ -230,7 +231,7 @@ func acceptGoogleNotification(ctx context.Context, deps Dependencies, header htt
 // the channels it opened or stopped. Every failure is recorded and left to
 // polling: nothing here fails the sync.
 func syncGoogleChannels(ctx context.Context, deps Dependencies, client *providersync.GoogleClient,
-	settings sqlcgen.SyncProviderSetting, row sqlcgen.GetDAVConnectionRow, fetched davFetch) {
+	settings sqlcgen.SyncProviderSetting, row sqlcgen.GetDAVConnectionRow, fetched syncconn.FetchResult) {
 	store := deps.Store()
 	existing, err := store.Queries().ListGoogleChannels(ctx, sqlcgen.ListGoogleChannelsParams{
 		WorkspaceID: row.WorkspaceID, ConnectionID: row.ID,
@@ -242,8 +243,8 @@ func syncGoogleChannels(ctx context.Context, deps Dependencies, client *provider
 	address, on := googleWebhooksOn(deps, settings)
 	wanted := make(map[string]bool)
 	if on {
-		for _, item := range fetched.collections {
-			wanted[item.collection.Href] = true
+		for _, item := range fetched.Collections {
+			wanted[item.Collection.Href] = true
 		}
 	}
 	now := deps.Clock.Now().UTC()
@@ -271,8 +272,8 @@ func syncGoogleChannels(ctx context.Context, deps Dependencies, client *provider
 		}
 		byHref[channel.CalendarHref] = append(byHref[channel.CalendarHref], channel)
 	}
-	for _, item := range fetched.collections {
-		href := item.collection.Href
+	for _, item := range fetched.Collections {
+		href := item.Collection.Href
 		if !wanted[href] {
 			continue
 		}
@@ -375,14 +376,14 @@ func stopGoogleChannelsOnDisconnect(ctx context.Context, deps Dependencies, q *s
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
-	if err != nil || row.Kind != googleKind {
+	if err != nil || row.Kind != syncconn.KindGoogle {
 		return err
 	}
 	channels, err := q.ListGoogleChannels(ctx, sqlcgen.ListGoogleChannelsParams{WorkspaceID: workspace, ConnectionID: connectionID})
 	if err != nil {
 		return err
 	}
-	now := davNow(deps)
+	now := deps.Clock.Now().UTC().Format(db.TimestampFormat)
 	var open []sqlcgen.GoogleCalendarChannel
 	for _, channel := range channels {
 		if channel.State == "active" && channel.ResourceID != "" && channel.ExpiresAt > now {
@@ -396,15 +397,19 @@ func stopGoogleChannelsOnDisconnect(ctx context.Context, deps Dependencies, q *s
 	if err != nil {
 		return err
 	}
+	svc := deps.SyncConn()
 	db.AfterCommit(ctx, func() {
+		if svc == nil {
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer cancel()
-		session, err := openDAVSession(ctx, deps, settings, row)
+		session, err := svc.OpenSession(ctx, settings, row)
 		if err != nil {
 			logGoogleChannelError(deps, connectionID, err)
 			return
 		}
-		logGoogleChannelError(deps, connectionID, session.doGoogle(ctx, func(client *providersync.GoogleClient) error {
+		logGoogleChannelError(deps, connectionID, session.DoGoogle(ctx, func(client *providersync.GoogleClient) error {
 			var first error
 			for _, channel := range open {
 				if err := client.Stop(ctx, channel.ID, channel.ResourceID); err != nil && first == nil {

@@ -37,6 +37,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/shares"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+	"github.com/tumbleweedlabs/outpost/internal/syncconn"
 	"github.com/tumbleweedlabs/outpost/internal/system"
 	"github.com/tumbleweedlabs/outpost/internal/version"
 	"github.com/tumbleweedlabs/outpost/web"
@@ -58,6 +59,7 @@ type Dependencies struct {
 	Calendar        func() *calendar.Service
 	Contacts        func() *contacts.Service
 	DAV             func() *dav.Handler
+	SyncConn        func() *syncconn.Service
 	Mail            func() *mail.Service
 	Shares          func() *shares.Service
 	Store           func() *db.Store

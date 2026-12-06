@@ -11,7 +11,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/providersync"
-	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+	"github.com/tumbleweedlabs/outpost/internal/syncconn"
 )
 
 type googleCalendarOutput struct {
@@ -36,7 +36,11 @@ func registerGoogleCalendarCreation(api huma.API, deps Dependencies) {
 		if name == "" {
 			return nil, NewProblem(422, "invalid_calendar", "Enter a Calendar name.")
 		}
-		store, p, err := calendarStore(ctx, deps)
+		svc, p, err := syncConnService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		store, _, err := calendarStore(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
@@ -54,14 +58,14 @@ func registerGoogleCalendarCreation(api huma.API, deps Dependencies) {
 			if err != nil {
 				return err
 			}
-			if kind != googleKind {
+			if kind != syncconn.KindGoogle {
 				return NewProblem(409, "unsupported_provider", "Only Google accounts can create Calendars from Outpost.")
 			}
 			if row, err = q.GetDAVConnection(ctx, sqlcgen.GetDAVConnectionParams{WorkspaceID: p.WorkspaceID, ID: in.ID}); err != nil {
 				return err
 			}
 			switch {
-			case row.CredentialCipher == "" || row.State == stateReauthorize:
+			case row.CredentialCipher == "" || row.State == syncconn.StateReauthorize:
 				return NewProblem(409, "reauthorization_required", "Reauthorize the connection before creating a Calendar.")
 			case row.GrantReadOnly:
 				return NewProblem(409, "read_only_provider", "Outpost can only read this Google account. Reauthorize it to create Calendars.")
@@ -74,15 +78,15 @@ func registerGoogleCalendarCreation(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
-		session, err := openDAVSession(ctx, deps, settings, row)
+		session, err := svc.OpenSession(ctx, settings, row)
 		if err != nil {
 			return nil, googleCalendarError(err)
 		}
-		if !providersync.GoogleGrantCalendars(session.credential.Scope) {
+		if !providersync.GoogleGrantCalendars(session.Credential.Scope) {
 			return nil, NewProblem(409, "read_only_provider", "This Google sign-in can change events but not create Calendars. Reauthorize it with full Calendar access.")
 		}
 		var created providersync.Collection
-		err = session.doGoogle(ctx, func(client *providersync.GoogleClient) error {
+		err = session.DoGoogle(ctx, func(client *providersync.GoogleClient) error {
 			c, err := client.InsertCalendar(ctx, name, "")
 			if err != nil {
 				return err
@@ -99,31 +103,11 @@ func registerGoogleCalendarCreation(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, googleCalendarError(err)
 		}
-		return calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (*googleCalendarOutput, error) {
-			collection, err := upsertDAVCollection(ctx, q, workspace, row.ID, created)
-			if err != nil {
-				return nil, err
-			}
-			if !davFollowed(collection) {
-				if err := followDAVCollection(ctx, deps, q, collection); err != nil {
-					return nil, err
-				}
-			}
-			if collection, err = q.GetDAVCollection(ctx, sqlcgen.GetDAVCollectionParams{WorkspaceID: workspace, ID: collection.ID}); err != nil {
-				return nil, err
-			}
-			if _, err := enqueueDAV(ctx, q, deps.Jobs(), workspace, row.ID); err != nil {
-				return nil, err
-			}
-			if err := recordCalendarChange(ctx, deps, q, workspace, "sync_connection", row.ID, "", "", wsync.OpUpsert); err != nil {
-				return nil, err
-			}
-			readOnly, err := q.GetDAVConnectionReadOnly(ctx, row.ID)
-			if err != nil {
-				return nil, err
-			}
-			return &googleCalendarOutput{CacheControl: privateCalendar, Body: collectionJSON(collection, readOnly)}, nil
-		})
+		col, err := svc.FollowCreatedCalendar(ctx, p, row.ID, created)
+		if err != nil {
+			return nil, calendarError(ctx, deps, err)
+		}
+		return &googleCalendarOutput{CacheControl: privateCalendar, Body: syncCollectionFromDomain(col)}, nil
 	})
 }
 

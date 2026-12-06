@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"net/http"
 	"net/url"
@@ -15,12 +14,13 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/provideroauth"
 	"github.com/tumbleweedlabs/outpost/internal/providersync"
+	"github.com/tumbleweedlabs/outpost/internal/syncconn"
 )
 
 const (
 	syncOAuthCallbackPath = provideroauth.CallbackPath
 	syncOAuthAppsPath     = "/api/v1/admin/sync/oauth-applications"
-	syncSettingsPage      = "/settings/sync-dav"
+	syncSettingsPage      = syncconn.SyncSettingsPage
 )
 
 type SyncOAuthApplication struct {
@@ -196,98 +196,7 @@ func registerSyncOAuthApplications(adminAPI, adminStepUpAPI huma.API, deps Depen
 	})
 }
 
-// RegisterSyncOAuthCompleter registers the Sync Connections callback completer
-// on svc for provideroauth.PurposeSync.
-func RegisterSyncOAuthCompleter(svc *provideroauth.Service, deps Dependencies) {
-	if svc == nil {
-		return
-	}
-	svc.RegisterCompleter(provideroauth.PurposeSync, syncOAuthCompleter{deps: deps})
-}
-
-type syncOAuthCompleter struct {
-	deps Dependencies
-}
-
-func (c syncOAuthCompleter) FailureRedirect(reason string) string {
-	return syncSettingsPage + "?" + url.Values{"oauth_error": {reason}}.Encode()
-}
-
-func (c syncOAuthCompleter) ExchangeScopes(_ provideroauth.Grant, app provideroauth.Application) ([]string, error) {
-	if !provideroauth.EligibleForPurpose(provideroauth.PurposeSync, app.Provider) {
-		return nil, provideroauth.ErrProviderIneligible
-	}
-	return strings.Fields(app.Scopes), nil
-}
-
-func (c syncOAuthCompleter) Complete(ctx context.Context, cb provideroauth.CompletedCallback) string {
-	back := func(params url.Values) string { return syncSettingsPage + "?" + params.Encode() }
-	fail := c.FailureRedirect
-
-	store := c.deps.Store()
-	authSvc := routeAuthService(c.deps)
-	oauthSvc, err := availableProviderOAuth(c.deps)
-	if store == nil || authSvc == nil || err != nil {
-		return fail("unavailable")
-	}
-
-	if cb.Grant.ConnectionID != "" && cb.Application.Provider == providersync.ProviderGoogle {
-		if reason := googleAccountChanged(ctx, c.deps, cb.Policy, cb.Application, cb.Grant, cb.Token.AccessToken); reason != "" {
-			return fail(reason)
-		}
-	}
-
-	credential := davCredentialFromToken(cb.Token)
-	reauthorized := false
-	err = store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		if err := authSvc.AuthorizeMutation(ctx, q, cb.Principal, false, false); err != nil {
-			return err
-		}
-		if cb.Grant.ConnectionID == "" {
-			return oauthSvc.CompleteGrantTx(ctx, q, provideroauth.PurposeSync, cb.Grant.WorkspaceID, cb.Principal.UserID, cb.Grant.ID, cb.Grant.StateHash, cb.Token)
-		}
-		if err := oauthSvc.ConsumePendingGrantTx(ctx, q, provideroauth.PurposeSync, cb.Grant.WorkspaceID, cb.Grant.ID, cb.Grant.StateHash); err != nil {
-			return err
-		}
-		row, err := q.GetDAVConnection(ctx, sqlcgen.GetDAVConnectionParams{WorkspaceID: cb.Grant.WorkspaceID, ID: cb.Grant.ConnectionID})
-		if err != nil {
-			return err
-		}
-		cipher, err := sealDAVCredential(ctx, c.deps, cb.Principal.UserID, row.ID, davCredentialPurpose, credential)
-		if err != nil {
-			return err
-		}
-		reauthorized = true
-		label := cb.Application.Name
-		if row.Kind == googleKind {
-			label = row.AccountLabel // The next sync confirms the Google account.
-		}
-		if _, err := reauthorizedDAV(ctx, c.deps, q, row, cipher, sql.NullString{String: cb.Application.ID, Valid: true}, label, googleGrantReadOnly(row.Kind, credential)); err != nil {
-			return err
-		}
-		if row.Kind != googleKind {
-			return nil
-		}
-		// A sign-in that asked for Contacts is taken as granted until the
-		// next sync, which it queues, says otherwise.
-		return q.SetDAVContactsScopeMissing(ctx, sqlcgen.SetDAVContactsScopeMissingParams{
-			ContactsScopeMissing: !googleAppAsksForContacts(cb.Application.Scopes), ConnectionID: row.ID,
-		})
-	})
-	if err != nil {
-		return fail("expired")
-	}
-	if reauthorized {
-		return back(url.Values{"reauthorized": {cb.Grant.ConnectionID}})
-	}
-	return back(url.Values{"oauth_grant": {cb.Grant.ID}, "provider": {cb.Application.Provider}})
-}
-
 func registerSyncOAuthFlow(root chi.Router, api huma.API, deps Dependencies) {
-	if deps.ProviderOAuth != nil && deps.ProviderOAuth() != nil {
-		RegisterSyncOAuthCompleter(deps.ProviderOAuth(), deps)
-	}
-
 	huma.Register(api, syncOperation("listSyncOAuthChoices", http.MethodGet, "/api/v1/sync/oauth-applications", "List the OAuth sign-in options an Admin configured"), func(ctx context.Context, _ *struct{}) (*struct {
 		CacheControl string `header:"Cache-Control"`
 		Body         struct {
@@ -331,55 +240,13 @@ func registerSyncOAuthFlow(root chi.Router, api huma.API, deps Dependencies) {
 			AuthorizationURL string `json:"authorization_url"`
 		}
 	}, error) {
-		oauthSvc, err := availableProviderOAuth(deps)
+		svc, p, err := syncConnService(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
-		var authURL string
-		_, err = calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (struct{}, error) {
-			p, _ := requirePrincipal(ctx)
-			app, err := oauthSvc.GetApplicationTx(ctx, q, in.Body.ApplicationID)
-			if errors.Is(err, provideroauth.ErrApplicationNotFound) || (err == nil && !provideroauth.EligibleForPurpose(provideroauth.PurposeSync, app.Provider)) {
-				return struct{}{}, NewProblem(422, "invalid_oauth_application", "Choose a configured sign-in option.")
-			}
-			if err != nil {
-				return struct{}{}, err
-			}
-			if in.Body.ConnectionID != "" {
-				row, err := q.GetDAVConnection(ctx, sqlcgen.GetDAVConnectionParams{WorkspaceID: workspace, ID: in.Body.ConnectionID})
-				if err != nil {
-					return struct{}{}, err
-				}
-				if row.AuthKind != authOAuth || row.Provider != app.Provider {
-					return struct{}{}, NewProblem(409, "reauthorize_with_password", "This connection signs in with an app password.")
-				}
-				// A token from this application must belong to the connection's server.
-				if server, err := oauthServer(app); err != nil || outbound.Origin(server) != row.Origin {
-					return struct{}{}, NewProblem(409, "oauth_application_mismatch", "This sign-in option belongs to a different server.")
-				}
-			}
-			res, err := oauthSvc.StartAuthorizationTx(ctx, q, provideroauth.StartRequest{
-				Purpose:       provideroauth.PurposeSync,
-				WorkspaceID:   workspace,
-				UserID:        p.UserID,
-				ApplicationID: app.ID,
-				ConnectionID:  in.Body.ConnectionID,
-			})
-			if err != nil {
-				switch {
-				case errors.Is(err, provideroauth.ErrApplicationNotFound), errors.Is(err, provideroauth.ErrProviderIneligible):
-					return struct{}{}, NewProblem(422, "invalid_oauth_application", "Choose a configured sign-in option.")
-				case errors.Is(err, provideroauth.ErrSecretUnreadable):
-					return struct{}{}, NewProblem(409, "oauth_application_unavailable", err.Error())
-				default:
-					return struct{}{}, err
-				}
-			}
-			authURL = res.AuthorizationURL
-			return struct{}{}, nil
-		})
+		authURL, err := svc.StartOAuth(ctx, p, in.Body.ApplicationID, in.Body.ConnectionID)
 		if err != nil {
-			return nil, err
+			return nil, calendarError(ctx, deps, err)
 		}
 		out := &struct {
 			CacheControl string `header:"Cache-Control"`
@@ -426,16 +293,17 @@ func registerSyncOAuthFlow(root chi.Router, api huma.API, deps Dependencies) {
 // to the account it already follows. Google's account chooser lets a User pick
 // another account, which would mix two accounts' Calendars in one connection.
 // The account is known once a sync has named it after the primary calendar.
+// Moves into internal/syncconn with the rest of Google sync in #501.
 func googleAccountChanged(ctx context.Context, deps Dependencies, policy outbound.Policy,
 	app provideroauth.Application, grant provideroauth.Grant, accessToken string) string {
 	row, err := deps.Store().Queries().GetDAVConnection(ctx, sqlcgen.GetDAVConnectionParams{WorkspaceID: grant.WorkspaceID, ID: grant.ConnectionID})
 	if err != nil {
 		return "expired"
 	}
-	if row.Kind != googleKind || row.LastSuccessAt == "" || !strings.Contains(row.AccountLabel, "@") {
+	if row.Kind != syncconn.KindGoogle || row.LastSuccessAt == "" || !strings.Contains(row.AccountLabel, "@") {
 		return ""
 	}
-	server, err := oauthServer(app)
+	server, err := syncconn.OAuthServer(app)
 	if err != nil {
 		return "unavailable"
 	}

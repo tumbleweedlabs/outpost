@@ -1,4 +1,4 @@
-package httpapi
+package syncconn
 
 import (
 	"context"
@@ -8,14 +8,10 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/providersync"
 )
-
-// A Sync Connection mirrors remote address books into Address Books, which
-// are writable when the provider and the User allow it. Every card goes through the same Contact and Contact Group writers
-// as browser edits, imports and native CardDAV, so search, the change log and
-// group membership stay consistent.
 
 func davFollowed(collection sqlcgen.DavCollection) bool {
 	return collection.CalendarID.Valid || collection.AddressBookID.Valid
@@ -25,18 +21,14 @@ func davContacts(collection sqlcgen.DavCollection) bool {
 	return collection.Pillar == string(providersync.PillarContacts)
 }
 
-// followDAVAddressBook creates the local mirror of a remote address book. It
+// followDAVAddressBookTx creates the local mirror of a remote address book. It
 // is read-only when the provider or the User does not allow changes.
-func followDAVAddressBook(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, collection sqlcgen.DavCollection) error {
-	svc, err := requireContactsService(deps)
-	if err != nil {
-		return err
-	}
+func (s *Service) followDAVAddressBookTx(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection) error {
 	bookID, err := id.New(id.PrefixAddressBook)
 	if err != nil {
 		return err
 	}
-	if _, err := svc.CreateAddressBookTx(ctx, q, contacts.OriginProviderMirror(), collection.WorkspaceID, bookID, collection.RemoteName); err != nil {
+	if _, err := s.contacts.CreateAddressBookTx(ctx, q, contacts.OriginProviderMirror(), collection.WorkspaceID, bookID, collection.RemoteName); err != nil {
 		return err
 	}
 	connectionReadOnly, err := q.GetDAVConnectionReadOnly(ctx, collection.ConnectionID)
@@ -59,16 +51,12 @@ func followDAVAddressBook(ctx context.Context, deps Dependencies, q *sqlcgen.Que
 	return err
 }
 
-// applyRemoteAddressBookName follows the provider's Address Book name.
-func applyRemoteAddressBookName(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, collection sqlcgen.DavCollection) error {
+// applyRemoteAddressBookNameTx follows the provider's Address Book name.
+func (s *Service) applyRemoteAddressBookNameTx(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection) error {
 	if !collection.AddressBookID.Valid || collection.NamePreference || collection.RemoteName == "" {
 		return nil
 	}
-	svc, err := requireContactsService(deps)
-	if err != nil {
-		return err
-	}
-	_, err = svc.RenameAddressBookTx(ctx, q, contacts.OriginProviderMirror(), collection.WorkspaceID, collection.AddressBookID.String, collection.RemoteName)
+	_, err := s.contacts.RenameAddressBookTx(ctx, q, contacts.OriginProviderMirror(), collection.WorkspaceID, collection.AddressBookID.String, collection.RemoteName)
 	return err
 }
 
@@ -83,13 +71,13 @@ func davCardLocalID(card sqlcgen.DavCard) string {
 	return ""
 }
 
-func applyFetchedAddressBook(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, collection sqlcgen.DavCollection, item fetchedCollection) (string, error) {
+func (s *Service) applyFetchedAddressBookTx(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, item FetchedCollection) (string, error) {
 	key := sqlcgen.SetDAVCollectionStateParams{WorkspaceID: collection.WorkspaceID, ID: collection.ID}
-	if item.err != nil {
-		key.State, key.Detail = "error", item.err.Error()
+	if item.Err != nil {
+		key.State, key.Detail = "error", item.Err.Error()
 		return key.State, q.SetDAVCollectionState(ctx, key)
 	}
-	if item.unchanged {
+	if item.Unchanged {
 		return collection.State, nil
 	}
 	bookID := collection.AddressBookID.String
@@ -110,9 +98,9 @@ func applyFetchedAddressBook(ctx context.Context, deps Dependencies, q *sqlcgen.
 		return "", err
 	}
 	var removed []string
-	if item.full {
-		present := make(map[string]bool, len(item.members))
-		for _, member := range item.members {
+	if item.Full {
+		present := make(map[string]bool, len(item.Members))
+		for _, member := range item.Members {
 			present[member.Href] = true
 		}
 		for href := range stored {
@@ -121,7 +109,7 @@ func applyFetchedAddressBook(ctx context.Context, deps Dependencies, q *sqlcgen.
 			}
 		}
 	} else {
-		for _, href := range item.removed {
+		for _, href := range item.Removed {
 			if _, ok := stored[href]; ok {
 				removed = append(removed, href)
 			}
@@ -135,17 +123,17 @@ func applyFetchedAddressBook(ctx context.Context, deps Dependencies, q *sqlcgen.
 			removedLive++
 		}
 	}
-	if live > 0 && removedLive == live && len(item.objects) == 0 && !collection.AllowEmpty {
-		key.State, key.Detail = stateEmptyGuard, "The provider unexpectedly reported this Address Book as empty. Local contacts were kept."
+	if live > 0 && removedLive == live && len(item.Objects) == 0 && !collection.AllowEmpty {
+		key.State, key.Detail = StateEmptyGuard, "The provider unexpectedly reported this Address Book as empty. Local contacts were kept."
 		return key.State, q.SetDAVCollectionState(ctx, key)
 	}
 
 	skipped := 0
 	attached := make(map[string]bool)
-	for _, object := range item.objects {
+	for _, object := range item.Objects {
 		// A provider change to a card with an unsent local change is a
 		// collision: the provider copy stays live and the local edit is kept.
-		if settled, err := settleIncoming(ctx, deps, q, collection, pending, object.Href, &object); settled || err != nil {
+		if settled, err := s.settleIncomingTx(ctx, q, collection, pending, object.Href, &object); settled || err != nil {
 			if err != nil {
 				return "", err
 			}
@@ -154,7 +142,7 @@ func applyFetchedAddressBook(ctx context.Context, deps Dependencies, q *sqlcgen.
 			}
 			continue
 		}
-		ok, err := applyRemoteCard(ctx, deps, q, collection, bookID, stored, object, attached)
+		ok, err := s.applyRemoteCardTx(ctx, q, collection, bookID, stored, object, attached, nil)
 		if err != nil {
 			return "", err
 		}
@@ -167,7 +155,7 @@ func applyFetchedAddressBook(ctx context.Context, deps Dependencies, q *sqlcgen.
 	}
 	for _, href := range removed {
 		card := stored[href]
-		if settled, err := settleIncoming(ctx, deps, q, collection, pending, href, nil); settled || err != nil {
+		if settled, err := s.settleIncomingTx(ctx, q, collection, pending, href, nil); settled || err != nil {
 			if err != nil {
 				return "", err
 			}
@@ -183,7 +171,7 @@ func applyFetchedAddressBook(ctx context.Context, deps Dependencies, q *sqlcgen.
 		if local == "" || attached[local] {
 			continue // A renamed member kept its Contact or Contact Group.
 		}
-		if err := removeSyncedCard(ctx, deps, q, collection.WorkspaceID, card.Kind, local); err != nil {
+		if err := s.removeSyncedCardTx(ctx, q, collection.WorkspaceID, card.Kind, local); err != nil {
 			return "", err
 		}
 	}
@@ -191,13 +179,13 @@ func applyFetchedAddressBook(ctx context.Context, deps Dependencies, q *sqlcgen.
 	if skipped > 0 {
 		state, detail = "error", fmt.Sprintf("%d %s could not be imported and %s skipped.", skipped, plural(skipped, "card", "cards"), plural(skipped, "was", "were"))
 	}
-	if item.googleContacts != nil {
-		if err := applyGoogleContacts(ctx, q, collection.ID, *item.googleContacts); err != nil {
+	if item.AfterApplyTx != nil {
+		if err := item.AfterApplyTx(ctx, q); err != nil {
 			return "", err
 		}
 	}
 	return state, q.SaveDAVCollectionCursor(ctx, sqlcgen.SaveDAVCollectionCursorParams{
-		WorkspaceID: collection.WorkspaceID, ID: collection.ID, SyncToken: item.token, Ctag: item.ctag, State: state, Detail: detail,
+		WorkspaceID: collection.WorkspaceID, ID: collection.ID, SyncToken: item.Token, Ctag: item.CTag, State: state, Detail: detail,
 	})
 }
 
@@ -212,28 +200,28 @@ func refreshFetchedCardConflicts(ctx context.Context, q *sqlcgen.Queries, collec
 	return refreshConflicts(ctx, q, collectionID, object.Href, object.Data, object.ETag, davCardLocalID(mirror))
 }
 
-// removeSyncedCard deletes a mirrored Contact or Contact Group. Group cards
+// removeSyncedCardTx deletes a mirrored Contact or Contact Group. Group cards
 // are left as the provider sends them, so a removed Contact is not also
 // rewritten out of its groups here; the provider's group update follows.
-func removeSyncedCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspace, kind, localID string) error {
-	svc, err := requireContactsService(deps)
-	if err != nil {
-		return err
-	}
+func (s *Service) removeSyncedCardTx(ctx context.Context, q *sqlcgen.Queries, workspace, kind, localID string) error {
 	if kind == "group" {
-		return svc.DeleteContactGroupByIDTx(ctx, q, contacts.OriginProviderMirror(), workspace, localID)
+		return s.contacts.DeleteContactGroupByIDTx(ctx, q, contacts.OriginProviderMirror(), workspace, localID)
 	}
-	return svc.DeleteContactByIDTx(ctx, q, contacts.OriginProviderMirror(), workspace, localID)
+	return s.contacts.DeleteContactByIDTx(ctx, q, contacts.OriginProviderMirror(), workspace, localID)
 }
 
-// applyRemoteCard mirrors one fetched card. It returns false when the card
-// could not be used.
-func applyRemoteCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, collection sqlcgen.DavCollection, bookID string,
-	stored map[string]sqlcgen.DavCard, object providersync.Object, attached map[string]bool) (bool, error) {
-	svc, err := requireContactsService(deps)
-	if err != nil {
-		return false, err
+func newSyncedCardID(restored *davCard, kind string, prefix id.Prefix) (string, error) {
+	if restored != nil && restored.kind == kind && restored.id != "" {
+		return restored.id, nil
 	}
+	return id.New(prefix)
+}
+
+// applyRemoteCardTx mirrors one fetched card. It returns false when the card
+// could not be used. When restored is non-nil and matches the card's kind, a
+// newly inserted row reuses restored.id instead of minting a fresh ID.
+func (s *Service) applyRemoteCardTx(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, bookID string,
+	stored map[string]sqlcgen.DavCard, object providersync.Object, attached map[string]bool, restored *davCard) (bool, error) {
 	record := sqlcgen.UpsertDAVCardParams{CollectionID: collection.ID, Href: object.Href, Etag: object.ETag, Kind: "ignored"}
 	entry, err := contacts.InspectDAV(object.Data)
 	if err != nil {
@@ -278,7 +266,7 @@ func applyRemoteCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries,
 			return false, q.UpsertDAVCard(ctx, record) // Two members share a UID.
 		}
 		if previousID != "" && previousID != matched {
-			if err := removeSyncedCard(ctx, deps, q, workspace, previousKind, previousID); err != nil {
+			if err := s.removeSyncedCardTx(ctx, q, workspace, previousKind, previousID); err != nil {
 				return false, err
 			}
 		}
@@ -286,23 +274,23 @@ func applyRemoteCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries,
 	}
 	// A card that switched between a person and a group replaces the old row.
 	if entry.Group && person.ID != "" {
-		if err := svc.DeleteContactTx(ctx, q, contacts.OriginProviderMirror(), person); err != nil {
+		if err := s.contacts.DeleteContactTx(ctx, q, contacts.OriginProviderMirror(), person); err != nil {
 			return false, err
 		}
 		person = sqlcgen.Contact{}
 	}
 	if !entry.Group && group.ID != "" {
-		if err := svc.DeleteContactGroupTx(ctx, q, contacts.OriginProviderMirror(), group); err != nil {
+		if err := s.contacts.DeleteContactGroupTx(ctx, q, contacts.OriginProviderMirror(), group); err != nil {
 			return false, err
 		}
 		group = sqlcgen.ContactGroup{}
 	}
 	if entry.Group {
-		group, err = upsertSyncedGroup(ctx, svc, q, workspace, bookID, group, entry.Card, projected)
-		var problem *Problem
+		group, err = s.upsertSyncedGroupTx(ctx, q, workspace, bookID, group, entry.Card, projected, restored)
+		var problem *httpx.Problem
 		if errors.As(err, &problem) {
-			// Its UID clashes with another group. Imported groups may share
-			// a name (migration 00031), so the name is never the cause.
+			// Its UID clashes with another group. Imported groups may share a
+			// name (migration 00031), so the name is never the cause.
 			return false, q.UpsertDAVCard(ctx, record)
 		}
 		if err != nil {
@@ -313,23 +301,23 @@ func applyRemoteCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries,
 		return true, q.UpsertDAVCard(ctx, record)
 	}
 	if person.ID == "" {
-		contactID, err := newSyncedCardID(ctx, itemContact, id.PrefixContact)
+		contactID, err := newSyncedCardID(restored, ItemContact, id.PrefixContact)
 		if err != nil {
 			return false, err
 		}
-		person, err = svc.InsertContactTx(ctx, q, contacts.OriginProviderMirror(), workspace, bookID, contactID, entry.UID, "", entry.Card)
+		person, err = s.contacts.InsertContactTx(ctx, q, contacts.OriginProviderMirror(), workspace, bookID, contactID, entry.UID, "", entry.Card)
 		if err != nil {
 			return false, err
 		}
 	} else {
 		if providersync.GoogleCardResource(object.Data) != "" {
-			// Google has no field for some vCard properties; the Contact
-			// keeps its own.
+			// Google has no field for some vCard properties; the Contact keeps
+			// its own.
 			if kept, err := contacts.InspectDAV(providersync.KeepUnmappedProperties(entry.Card, person.Card)); err == nil {
 				entry = kept
 			}
 		}
-		if person, err = svc.ReplaceContactTx(ctx, q, contacts.OriginProviderMirror(), person, entry.Card); err != nil {
+		if person, err = s.contacts.ReplaceContactTx(ctx, q, contacts.OriginProviderMirror(), person, entry.Card); err != nil {
 			return false, err
 		}
 	}
@@ -338,14 +326,14 @@ func applyRemoteCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries,
 	return true, q.UpsertDAVCard(ctx, record)
 }
 
-func upsertSyncedGroup(ctx context.Context, svc *contacts.Service, q *sqlcgen.Queries, workspace, bookID string,
-	current sqlcgen.ContactGroup, card string, projected contacts.GroupCard) (sqlcgen.ContactGroup, error) {
+func (s *Service) upsertSyncedGroupTx(ctx context.Context, q *sqlcgen.Queries, workspace, bookID string,
+	current sqlcgen.ContactGroup, card string, projected contacts.GroupCard, restored *davCard) (sqlcgen.ContactGroup, error) {
 	if current.ID == "" {
-		groupID, err := newSyncedCardID(ctx, itemGroup, id.PrefixContactGroup)
+		groupID, err := newSyncedCardID(restored, ItemGroup, id.PrefixContactGroup)
 		if err != nil {
 			return current, err
 		}
-		return svc.InsertContactGroupTx(ctx, q, contacts.OriginProviderMirror(), workspace, bookID, groupID, "", card, projected)
+		return s.contacts.InsertContactGroupTx(ctx, q, contacts.OriginProviderMirror(), workspace, bookID, groupID, "", card, projected)
 	}
 	if current.Card == card {
 		return current, nil
@@ -354,22 +342,18 @@ func upsertSyncedGroup(ctx context.Context, svc *contacts.Service, q *sqlcgen.Qu
 	if err != nil {
 		before = contacts.GroupCard{}
 	}
-	return svc.UpdateContactGroupTx(ctx, q, contacts.OriginProviderMirror(), current, projected.Name, card,
+	return s.contacts.UpdateContactGroupTx(ctx, q, contacts.OriginProviderMirror(), current, projected.Name, card,
 		contacts.MemberDifference(projected.MemberUIDs, before.MemberUIDs), contacts.MemberDifference(before.MemberUIDs, projected.MemberUIDs))
 }
 
-// disconnectSyncedAddressBook keeps a mirrored Address Book as an ordinary
+// disconnectSyncedAddressBookTx keeps a mirrored Address Book as an ordinary
 // writable one, or removes it with its Contacts and Contact Groups.
-func disconnectSyncedAddressBook(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspace, bookID string, keep bool) error {
-	svc, err := requireContactsService(deps)
-	if err != nil {
-		return err
-	}
+func (s *Service) disconnectSyncedAddressBookTx(ctx context.Context, q *sqlcgen.Queries, workspace, bookID string, keep bool) error {
 	if keep {
 		// Only the book changes: it turns writable and visible to native
 		// CardDAV clients, which then read its Contacts as a new book. The
 		// Contacts and Contact Groups themselves are untouched.
-		return svc.DetachSyncedAddressBookTx(ctx, q, contacts.OriginProviderMirror(), workspace, bookID)
+		return s.contacts.DetachSyncedAddressBookTx(ctx, q, contacts.OriginProviderMirror(), workspace, bookID)
 	}
-	return svc.DeleteAddressBookTx(ctx, q, contacts.OriginProviderMirror(), workspace, bookID)
+	return s.contacts.DeleteAddressBookTx(ctx, q, contacts.OriginProviderMirror(), workspace, bookID)
 }
