@@ -110,17 +110,19 @@ export function buildTaskSnoozePresets({
     const localNow = localTimeParts(now, timezone);
     const localLater = localTimeParts(new Date(now.getTime() + 3 * 60 * 60 * 1000), timezone);
     const roundUp = localLater.minute > 0 || localLater.second > 0 ? 1 : 0;
-    let targetHour = localLater.hour + roundUp;
+    const baseHour = localLater.hour + roundUp;
     const sameDay = localLater.date === localNow.date && localNow.date === today;
+    const pastEveningCutoff = !sameDay || baseHour > LATER_TODAY_LAST_HOUR;
 
-    if (sameDay && taskDueDate === today) {
+    let targetHour = baseHour;
+    if (!pastEveningCutoff && taskDueDate === today) {
       const taskMins = hhmmToMinutes(taskDueTime);
       if (taskMins !== undefined && targetHour * 60 <= taskMins) {
         targetHour = Math.floor(taskMins / 60) + 1;
       }
     }
 
-    if (sameDay && targetHour <= LATER_TODAY_LAST_HOUR) {
+    if (!pastEveningCutoff && targetHour <= LATER_TODAY_LAST_HOUR) {
       const hhmm = minutesToHHMM(targetHour * 60);
       presets.push({
         id: 'later_today',
@@ -134,7 +136,9 @@ export function buildTaskSnoozePresets({
         id: 'later_today',
         label: 'Later today',
         dueDate: null,
-        hint: 'Not offered after 6 PM',
+        hint: pastEveningCutoff
+          ? `Not offered after ${formatTaskTime('18:00', timeFormat)}`
+          : 'Due late today',
         disabled: true,
       });
     }

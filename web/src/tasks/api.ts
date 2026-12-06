@@ -1,5 +1,5 @@
 import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { apiClient } from '../api/client';
 import { preferencesQuery } from '../api/queries';
 import { checkResponse, requireData } from '../api/result';
@@ -148,6 +148,33 @@ export function todayDateString(timeZone: string, now: Date = new Date()): strin
   } catch {
     return now.toISOString().slice(0, 10);
   }
+}
+
+/**
+ * Returns today's YYYY-MM-DD date in timeZone and schedules a local-midnight
+ * rollover timer so Today, Upcoming, and Board refresh cleanly across midnight.
+ */
+export function useLocalToday(userID: string, timeZone: string): string {
+  const queryClient = useQueryClient();
+  const [today, setToday] = useState(() => todayDateString(timeZone));
+
+  useEffect(() => {
+    setToday(todayDateString(timeZone));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      timer = setTimeout(() => {
+        setToday(todayDateString(timeZone));
+        void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+        schedule();
+      }, msUntilNextMidnight(timeZone));
+    };
+    schedule();
+    return () => {
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [queryClient, timeZone, userID]);
+
+  return today;
 }
 
 export function formatDueDate(isoDate: string, today: string): string {

@@ -111,17 +111,6 @@ func FreshArrivalDate(r sqlcgen.Task, today string, loc *time.Location) (bool, s
 	return false, ""
 }
 
-func validateTimezoneParam(raw string) error {
-	tz := strings.TrimSpace(raw)
-	if tz == "" {
-		return nil
-	}
-	if _, err := time.LoadLocation(tz); err != nil {
-		return fmt.Errorf("%w: unknown timezone %q", ErrValidation, tz)
-	}
-	return nil
-}
-
 // SnoozeTaskTx moves a task's current due_date (and optional due_time) inside
 // the caller's write transaction while keeping its Column, Start date,
 // reminder lead time, and scheduled_due_date/scheduled_due_time untouched.

@@ -114,9 +114,6 @@ func (s *Service) resolveToday(ctx context.Context, workspaceID, queryTZ string)
 // ListColumns returns all Board Columns for workspaceID in display order,
 // along with each Column's active Board task count.
 func (s *Service) ListColumns(ctx context.Context, workspaceID, queryTZ string) ([]ColumnResource, error) {
-	if err := validateTimezoneParam(queryTZ); err != nil {
-		return nil, err
-	}
 	today, _ := s.resolveToday(ctx, workspaceID, queryTZ)
 	var out []ColumnResource
 	err := s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
@@ -150,9 +147,6 @@ func (s *Service) ListColumns(ctx context.Context, workspaceID, queryTZ string) 
 
 // GetCounts returns the Today / Overdue / Upcoming task counts for the Rail badge and sidebar.
 func (s *Service) GetCounts(ctx context.Context, workspaceID, queryTZ string) (CountsResource, error) {
-	if err := validateTimezoneParam(queryTZ); err != nil {
-		return CountsResource{}, err
-	}
 	today, _ := s.resolveToday(ctx, workspaceID, queryTZ)
 	var out CountsResource
 	err := s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
@@ -255,10 +249,6 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 	case "", "board", "today", "upcoming", "archive", "trash":
 	default:
 		return pagination.Page[TaskResource]{}, fmt.Errorf("%w: unknown view %q", ErrValidation, params.View)
-	}
-
-	if err := validateTimezoneParam(params.Timezone); err != nil {
-		return pagination.Page[TaskResource]{}, err
 	}
 
 	var dueFrom, dueTo string
@@ -497,7 +487,7 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 			}
 			resources = append(resources, res)
 		}
-		if err := attachSubtasksAndParentTitles(rows, resources, view == "board" && filterParentID == ""); err != nil {
+		if err := attachSubtasksAndParentTitles(rows, resources, view == "board" && filterParentID == "", today); err != nil {
 			return err
 		}
 		// Resolve missing ParentTitle for Subtasks whose parent fell outside the query window
@@ -1341,12 +1331,14 @@ func (s *Service) computePositionTx(
 	}
 
 	var beforeID, afterID string
+	var beforeRow, afterRow sqlcgen.Task
 	if beforeRef != "" {
 		t, err := resolveTaskTx(ctx, q, workspaceID, beforeRef)
 		if err != nil {
 			return "", err
 		}
 		beforeID = t.ID
+		beforeRow = t
 	}
 	if afterRef != "" {
 		t, err := resolveTaskTx(ctx, q, workspaceID, afterRef)
@@ -1354,9 +1346,50 @@ func (s *Service) computePositionTx(
 			return "", err
 		}
 		afterID = t.ID
+		afterRow = t
 	}
 	if beforeID != "" && afterID != "" && beforeID == afterID {
 		return "", fmt.Errorf("%w: before_id and after_id cannot be the same task", ErrValidation)
+	}
+
+	// For top-level Column placement, align sibling ordering with the on-screen
+	// Board order so freshly arrived Start-date cards sit at the top and any move
+	// or insert relative to them materializes their top position permanently.
+	anyFreshArrival := false
+	freshByID := make(map[string]bool)
+	if parentID == "" && len(siblings) > 0 {
+		today, loc := s.resolveToday(ctx, workspaceID, "")
+		if beforeRow.StartDate.Valid && beforeRow.StartDate.String > today {
+			today = beforeRow.StartDate.String
+		}
+		if afterRow.StartDate.Valid && afterRow.StartDate.String > today {
+			today = afterRow.StartDate.String
+		}
+		for _, sib := range siblings {
+			if ok, _ := FreshArrivalDate(sib, today, loc); ok {
+				freshByID[sib.ID] = true
+				anyFreshArrival = true
+			}
+		}
+		if anyFreshArrival {
+			slices.SortFunc(siblings, func(a, b sqlcgen.Task) int {
+				aArr, aArrDate := FreshArrivalDate(a, today, loc)
+				bArr, bArrDate := FreshArrivalDate(b, today, loc)
+				if aArr != bArr {
+					if aArr {
+						return -1
+					}
+					return 1
+				}
+				if aArr && aArrDate != bArrDate {
+					return cmp.Compare(bArrDate, aArrDate)
+				}
+				if c := cmp.Compare(a.Position, b.Position); c != 0 {
+					return c
+				}
+				return cmp.Compare(a.ID, b.ID)
+			})
+		}
 	}
 
 	insertIdx := 0
@@ -1390,18 +1423,20 @@ func (s *Service) computePositionTx(
 		}
 	}
 
-	prevPos := ""
-	if insertIdx > 0 {
-		prevPos = siblings[insertIdx-1].Position
-	}
-	nextPos := ""
-	if insertIdx < len(siblings) {
-		nextPos = siblings[insertIdx].Position
-	}
+	if !anyFreshArrival {
+		prevPos := ""
+		if insertIdx > 0 {
+			prevPos = siblings[insertIdx-1].Position
+		}
+		nextPos := ""
+		if insertIdx < len(siblings) {
+			nextPos = siblings[insertIdx].Position
+		}
 
-	key, err := KeyBetween(prevPos, nextPos)
-	if err == nil && !NeedsRebalance(key) {
-		return key, nil
+		key, err := KeyBetween(prevPos, nextPos)
+		if err == nil && !NeedsRebalance(key) {
+			return key, nil
+		}
 	}
 
 	// Rebalance the sibling list cleanly inside the current transaction, bumping
@@ -1413,7 +1448,7 @@ func (s *Service) computePositionTx(
 		if i >= insertIdx {
 			slot = i + 1
 		}
-		if sib.Position == rebalanced[slot] {
+		if sib.Position == rebalanced[slot] && !freshByID[sib.ID] {
 			continue
 		}
 		upd, err := q.RebalanceTaskPosition(ctx, sqlcgen.RebalanceTaskPositionParams{

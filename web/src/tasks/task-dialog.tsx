@@ -146,6 +146,7 @@ export interface TaskDialogHostProps {
   columns: readonly TaskColumn[];
   contextTasks: readonly Task[];
   pendingToggle: boolean;
+  paused?: boolean;
   onNavigateTask: (nextRef: string) => void;
   onClose: (closedTask: Task | null) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
@@ -163,6 +164,7 @@ export function TaskDialogHost({
   columns,
   contextTasks,
   pendingToggle,
+  paused = false,
   onNavigateTask,
   onClose,
   onToggleDone,
@@ -300,6 +302,7 @@ export function TaskDialogHost({
           columns={columns}
           contextTasks={contextTasks}
           pendingToggle={pendingToggle}
+          paused={paused}
           dialogEl={dialogEl}
           flushRef={flushRef}
           stepFocusRef={stepFocusRef}
@@ -362,6 +365,7 @@ interface TaskDialogBodyProps {
   columns: readonly TaskColumn[];
   contextTasks: readonly Task[];
   pendingToggle: boolean;
+  paused: boolean;
   dialogEl: HTMLDialogElement | null;
   flushRef: MutableRefObject<() => void>;
   stepFocusRef: MutableRefObject<'prev' | 'next' | null>;
@@ -382,6 +386,7 @@ function TaskDialogBody({
   columns,
   contextTasks,
   pendingToggle,
+  paused,
   dialogEl,
   flushRef,
   stepFocusRef,
@@ -643,7 +648,11 @@ function TaskDialogBody({
   // Keyboard stepping (ArrowUp/ArrowDown + customized tasks.next/tasks.previous) and check-off while not typing.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (menuOpen || isTypingTarget(event.target)) return;
+      if (paused || menuOpen || event.defaultPrevented || isTypingTarget(event.target)) return;
+      const openDialogs = document.querySelectorAll('dialog[open]');
+      if (openDialogs.length > 0 && dialogEl && openDialogs[openDialogs.length - 1] !== dialogEl) {
+        return;
+      }
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (!event.shiftKey && event.key === 'ArrowDown' && next) {
         event.preventDefault();
@@ -673,19 +682,24 @@ function TaskDialogBody({
         handleToggleCurrentDone(latestTaskRef.current, !Boolean(latestTaskRef.current.completed_at));
       } else if (match.action === 'tasks.waitingOn' && actionExtensions?.onWaitingOn) {
         event.preventDefault();
-        actionExtensions.onWaitingOn(latestTaskRef.current);
+        queueSerializedAction(() => {
+          actionExtensions.onWaitingOn?.({ ...latestTaskRef.current, etag: latestEtagRef.current });
+        });
       } else if (match.action === 'tasks.snooze' && actionExtensions?.onSnooze) {
         event.preventDefault();
-        settleTitleAndFlush();
-        actionExtensions.onSnooze({ ...latestTaskRef.current, etag: latestEtagRef.current });
+        queueSerializedAction(() => {
+          actionExtensions.onSnooze?.({ ...latestTaskRef.current, etag: latestEtagRef.current });
+        });
       } else if (match.action === 'tasks.archive' && actionExtensions?.onArchive) {
         event.preventDefault();
-        actionExtensions.onArchive([latestTaskRef.current]);
+        queueSerializedAction(() => {
+          actionExtensions.onArchive?.([{ ...latestTaskRef.current, etag: latestEtagRef.current }]);
+        });
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [actionExtensions, dialogShortcutMatcher, handleToggleCurrentDone, menuOpen, next, onNavigateTask, prev, settleTitleAndFlush]);
+  }, [actionExtensions, dialogEl, dialogShortcutMatcher, handleToggleCurrentDone, menuOpen, next, onNavigateTask, paused, prev, queueSerializedAction, settleTitleAndFlush]);
 
   const column = columns.find((c) => c.id === task.column_id);
   const activeSubtasks = useMemo(
@@ -850,7 +864,13 @@ function TaskDialogBody({
           >
             <ChevronDown size={16} aria-hidden="true" />
           </button>
-          <BaseMenu.Root open={menuOpen} onOpenChange={setMenuOpen}>
+          <BaseMenu.Root
+            open={menuOpen}
+            onOpenChange={(open) => {
+              if (open) settleTitleAndFlush();
+              setMenuOpen(open);
+            }}
+          >
             <BaseMenu.Trigger
               className="icon-button"
               aria-label="Task actions"
@@ -1398,6 +1418,7 @@ function TaskDatePickerField({
 }) {
   const [open, setOpen] = useState(false);
   const labelID = useId();
+  const valueID = useId();
   const display = value ? formatDueDate(value, today) : placeholder;
 
   return (
@@ -1412,12 +1433,11 @@ function TaskDatePickerField({
             className="task-date-trigger"
             data-empty={!value || undefined}
             data-testid={testID}
-            aria-label={label}
-            aria-labelledby={labelID}
+            aria-labelledby={`${labelID} ${valueID}`}
             disabled={disabled}
           >
             <Calendar size={13} aria-hidden="true" />
-            <span>{display}</span>
+            <span id={valueID}>{display}</span>
           </BasePopover.Trigger>
           <BasePopover.Portal container={portalContainer ?? undefined}>
             <BasePopover.Positioner
@@ -1524,38 +1544,51 @@ function TaskQuickTimeField({
   onChange: (nextHHMM: string) => void;
 }) {
   const listID = useId();
+  const errorID = useId();
   const options = useMemo(() => startSuggestions(timeFormat), [timeFormat]);
   const optionSet = useMemo(() => new Set(options.map((o) => o.value)), [options]);
   const shown = value ? formatTaskTime(value, timeFormat) : '';
   const [draft, setDraft] = useState<string | undefined>(undefined);
+  const [error, setError] = useState('');
+  const lastCommittedRef = useRef(value);
 
   useEffect(() => {
+    lastCommittedRef.current = value;
     setDraft(undefined);
+    setError('');
   }, [value]);
 
   const commit = (raw: string) => {
     const trimmed = raw.trim();
     if (!trimmed) {
       setDraft(undefined);
-      if (value) onChange('');
+      setError('');
+      if (lastCommittedRef.current !== '') {
+        lastCommittedRef.current = '';
+        onChange('');
+      }
       return;
     }
     const mins = parseClockTime(trimmed);
     if (mins === undefined || mins >= 24 * 60) {
-      setDraft(undefined);
+      setDraft(raw);
+      setError('Enter a valid time (for example 5pm or 17:00).');
       return;
     }
     const hhmm = minutesToHHMM(mins);
     setDraft(undefined);
-    if (hhmm !== value) {
+    setError('');
+    if (hhmm !== lastCommittedRef.current) {
+      lastCommittedRef.current = hhmm;
       onChange(hhmm);
     }
   };
 
   const invalid =
-    draft !== undefined &&
-    draft.trim() !== '' &&
-    ((parseClockTime(draft) ?? 1440) >= 1440);
+    Boolean(error) ||
+    (draft !== undefined &&
+      draft.trim() !== '' &&
+      ((parseClockTime(draft) ?? 1440) >= 1440));
 
   return (
     <div className="task-field">
@@ -1572,6 +1605,7 @@ function TaskQuickTimeField({
           enterKeyHint="done"
           placeholder={disabled ? 'Set a due date first' : 'Add time (e.g. 5pm)'}
           aria-label={label}
+          aria-describedby={error ? errorID : undefined}
           data-testid={testID}
           disabled={disabled}
           value={draft ?? shown}
@@ -1579,12 +1613,16 @@ function TaskQuickTimeField({
           onChange={(event) => {
             const nextVal = event.currentTarget.value;
             setDraft(nextVal);
+            setError('');
             if (optionSet.has(nextVal)) {
               const mins = parseClockTime(nextVal);
               if (mins !== undefined && mins < 24 * 60) {
                 const hhmm = minutesToHHMM(mins);
                 setDraft(undefined);
-                if (hhmm !== value) onChange(hhmm);
+                if (hhmm !== lastCommittedRef.current) {
+                  lastCommittedRef.current = hhmm;
+                  onChange(hhmm);
+                }
               }
             }
           }}
@@ -1594,10 +1632,11 @@ function TaskQuickTimeField({
               event.preventDefault();
               commit(event.currentTarget.value);
               event.currentTarget.blur();
-            } else if (event.key === 'Escape' && draft !== undefined) {
+            } else if (event.key === 'Escape' && (draft !== undefined || error)) {
               event.preventDefault();
               event.stopPropagation();
               setDraft(undefined);
+              setError('');
             }
           }}
         />
@@ -1609,6 +1648,8 @@ function TaskQuickTimeField({
             data-testid={clearTestID}
             onClick={() => {
               setDraft(undefined);
+              setError('');
+              lastCommittedRef.current = '';
               onChange('');
             }}
           >
@@ -1616,6 +1657,11 @@ function TaskQuickTimeField({
           </button>
         )}
       </div>
+      {error && (
+        <p id={errorID} className="inline-error" role="alert" data-testid={`${testID}-error`}>
+          {error}
+        </p>
+      )}
       <datalist id={listID}>
         {options.map((opt) => (
           <option key={opt.value} value={opt.value} />

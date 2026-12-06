@@ -75,14 +75,14 @@ func TestTasksScheduleTimezoneAndFloatingClockTimes(t *testing.T) {
 		t.Fatalf("upcoming items with calendar_timezone=LA = %+v, want [%s]", upPage.Items, taskUTC.ID)
 	}
 
-	// 3. Invalid timezone query parameter returns 422 on tasks, counts, and columns.
+	// 3. Unknown browser timezone query parameter gracefully falls back instead of breaking Tasks reads.
 	for _, path := range []string{
 		tasksAPIPath + "?timezone=Mars/Olympus",
 		tasksAPIPath + "/counts?timezone=Mars/Olympus",
 		tasksAPIPath + "/columns?timezone=Mars/Olympus",
 	} {
 		resp, body = doJSONReq(t, f.ti, http.MethodGet, path, nil, f.aliceCookie, nil)
-		assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "validation_failed")
+		assertAccountStatus(t, resp, body, http.StatusOK, "")
 	}
 }
 
@@ -106,12 +106,23 @@ func TestTasksScheduleReadTimeUpcomingAndShowNow(t *testing.T) {
 		"column_id": todoID,
 	})
 
+	// Create a future-start Subtask under taskB: hidden from Board card's embedded subtasks until start_date arrives.
+	futureSub := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+		"title":      "Future subtask",
+		"parent_id":  taskB.ID,
+		"start_date": "2026-12-08",
+	})
+
 	// On 2026-12-06: task A is hidden from Board, visible in Upcoming, and excluded from To Do count.
+	// Future subtask is also hidden from taskB's embedded Board subtasks while it lives in Upcoming.
 	resp, body := doJSONReq(t, f.ti, http.MethodGet, tasksAPIPath+"?view=board&column_id="+todoID+"&timezone=UTC", nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
 	boardBefore := decodeIsolation[pagination.Page[tasks.TaskResource]](t, body)
 	if len(boardBefore.Items) != 1 || boardBefore.Items[0].ID != taskB.ID {
 		t.Fatalf("board before start_date = %+v, want only %s", boardBefore.Items, taskB.ID)
+	}
+	if len(boardBefore.Items[0].Subtasks) != 0 {
+		t.Fatalf("future-start subtask leaked onto Board card: %+v", boardBefore.Items[0].Subtasks)
 	}
 	colsBefore := listTaskColumnsHTTP(t, f, f.aliceCookie)
 	if colsBefore[1].TaskCount != 1 {
@@ -120,11 +131,12 @@ func TestTasksScheduleReadTimeUpcomingAndShowNow(t *testing.T) {
 	resp, body = doJSONReq(t, f.ti, http.MethodGet, tasksAPIPath+"?view=upcoming&timezone=UTC", nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
 	upBefore := decodeIsolation[pagination.Page[tasks.TaskResource]](t, body)
-	if len(upBefore.Items) != 1 || upBefore.Items[0].ID != taskA.ID {
-		t.Fatalf("upcoming before start_date = %+v, want [%s]", upBefore.Items, taskA.ID)
+	if len(upBefore.Items) != 2 {
+		t.Fatalf("upcoming before start_date = %+v, want 2 items (%s and %s)", upBefore.Items, taskA.ID, futureSub.ID)
 	}
 
-	// Advance clock to 2026-12-08 (no background job!): task A surfaces at the TOP of To Do.
+	// Advance clock to 2026-12-08 (no background job!): task A surfaces at the TOP of To Do,
+	// and futureSub appears embedded on taskB's Board card.
 	f.ti.Clock.Advance(48 * time.Hour)
 
 	resp, body = doJSONReq(t, f.ti, http.MethodGet, tasksAPIPath+"?view=board&column_id="+todoID+"&timezone=UTC", nil, f.aliceCookie, nil)
@@ -132,6 +144,9 @@ func TestTasksScheduleReadTimeUpcomingAndShowNow(t *testing.T) {
 	boardOnStart := decodeIsolation[pagination.Page[tasks.TaskResource]](t, body)
 	if len(boardOnStart.Items) != 2 || boardOnStart.Items[0].ID != taskA.ID || boardOnStart.Items[1].ID != taskB.ID {
 		t.Fatalf("board on start_date = %+v, want [%s, %s] (arrived at top)", boardOnStart.Items, taskA.ID, taskB.ID)
+	}
+	if len(boardOnStart.Items[1].Subtasks) != 1 || boardOnStart.Items[1].Subtasks[0].ID != futureSub.ID {
+		t.Fatalf("futureSub did not appear on Board card on start_date: %+v", boardOnStart.Items[1].Subtasks)
 	}
 	colsOnStart := listTaskColumnsHTTP(t, f, f.aliceCookie)
 	if colsOnStart[1].TaskCount != 2 {
@@ -144,17 +159,17 @@ func TestTasksScheduleReadTimeUpcomingAndShowNow(t *testing.T) {
 		t.Fatalf("upcoming on start_date = %+v, want empty", upOnStart.Items)
 	}
 
-	// Manually moving task A after task B persists manual order cleanly.
-	resp, body = doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/"+taskA.ID+"/move", map[string]any{
+	// Dropping ANOTHER card (task B) ABOVE the freshly arrived card (task A) puts task B at the very top.
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/"+taskB.ID+"/move", map[string]any{
 		"column_id": todoID,
-		"after_id":  taskB.ID,
+		"before_id": taskA.ID,
 	}, f.aliceCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
 	resp, body = doJSONReq(t, f.ti, http.MethodGet, tasksAPIPath+"?view=board&column_id="+todoID+"&timezone=UTC", nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	boardAfterMove := decodeIsolation[pagination.Page[tasks.TaskResource]](t, body)
-	if len(boardAfterMove.Items) != 2 || boardAfterMove.Items[0].ID != taskB.ID || boardAfterMove.Items[1].ID != taskA.ID {
-		t.Fatalf("board after manual reorder = %+v, want [%s, %s]", boardAfterMove.Items, taskB.ID, taskA.ID)
+	boardAfterDropAbove := decodeIsolation[pagination.Page[tasks.TaskResource]](t, body)
+	if len(boardAfterDropAbove.Items) != 2 || boardAfterDropAbove.Items[0].ID != taskB.ID || boardAfterDropAbove.Items[1].ID != taskA.ID {
+		t.Fatalf("board after dropping taskB above arrived taskA = %+v, want [%s, %s]", boardAfterDropAbove.Items, taskB.ID, taskA.ID)
 	}
 
 	// POST /tasks/{id}/show-now brings an Upcoming start_date task to the top of its Column immediately.
