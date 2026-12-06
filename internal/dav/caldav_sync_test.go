@@ -1,22 +1,16 @@
-package app_test
+package dav_test
 
 import (
-	"encoding/xml"
 	"net/http"
-	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
-
-const davReportProps = `<D:prop><D:getetag/><D:getcontenttype/><C:calendar-data/></D:prop>`
-const davSyncProps = `<D:prop><D:getcontenttype/><D:getetag/></D:prop>`
-const davFixtureNS = ` xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"`
 
 const seriesForDAV = `BEGIN:VCALENDAR
 VERSION:2.0
@@ -64,129 +58,9 @@ END:VEVENT
 END:VCALENDAR
 `
 
-type davFixtureClient struct {
-	ti                       *testutil.TestInstance
-	username, password, home string
-}
-
-func newDAVFixtureClient(t *testing.T, f isolationFixture, access string) davFixtureClient {
-	t.Helper()
-	return newDAVFixtureClientFor(t, f, f.aliceCookie, access)
-}
-
-func newDAVFixtureClientFor(t *testing.T, f isolationFixture, cookie *http.Cookie, access string) davFixtureClient {
-	t.Helper()
-	setup := readDAVSetup(t, f.ti, cookie)
-	principal, err := url.Parse(setup.ServerURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fields := map[string]string{"label": "Fixture client"}
-	if access != "" {
-		fields["access"] = access
-	}
-	resp, body := doJSONReq(t, f.ti, http.MethodPost, appPasswordPath, fields, cookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, resp, body, http.StatusCreated, "")
-	credential := decodeIsolation[auth.CreatedAppPassword](t, body)
-	return davFixtureClient{f.ti, setup.Username, credential.Password, principal.Path + "calendars/"}
-}
-
-func (c davFixtureClient) call(t *testing.T, method, path, raw string, headers map[string]string, want int) (*http.Response, string) {
-	t.Helper()
-	resp, body := davRequest(t, c.ti, method, path, raw, c.username, c.password, headers)
-	assertDAVStatus(t, resp, body, want)
-	return resp, body
-}
-
-type davFixtureProperties struct {
-	ETag      string `xml:"DAV: getetag"`
-	Content   string `xml:"DAV: getcontenttype"`
-	Raw       string `xml:"urn:ietf:params:xml:ns:caldav calendar-data"`
-	SyncToken string `xml:"DAV: sync-token"`
-	CTag      string `xml:"http://calendarserver.org/ns/ getctag"`
-	Color     string `xml:"http://apple.com/ns/ical/ calendar-color"`
-	Order     string `xml:"http://apple.com/ns/ical/ calendar-order"`
-	Name      string `xml:"DAV: displayname"`
-}
-
-type davFixtureResponse struct {
-	Href      string `xml:"DAV: href"`
-	Status    string `xml:"DAV: status"`
-	PropStats []struct {
-		Status string               `xml:"DAV: status"`
-		Prop   davFixtureProperties `xml:"DAV: prop"`
-	} `xml:"DAV: propstat"`
-}
-
-func (r davFixtureResponse) props(t *testing.T) davFixtureProperties {
-	t.Helper()
-	for _, stat := range r.PropStats {
-		if stat.Status == "HTTP/1.1 200 OK" {
-			return stat.Prop
-		}
-	}
-	t.Fatalf("no successful props on %+v", r)
-	return davFixtureProperties{}
-}
-
-type davFixtureMultistatus struct {
-	XMLName   xml.Name             `xml:"DAV: multistatus"`
-	Responses []davFixtureResponse `xml:"DAV: response"`
-	Token     string               `xml:"DAV: sync-token"`
-}
-
-func readDAVMultistatus(t *testing.T, body string) davFixtureMultistatus {
-	t.Helper()
-	var result davFixtureMultistatus
-	if err := xml.Unmarshal([]byte(body), &result); err != nil {
-		t.Fatalf("invalid multistatus: %v\n%s", err, body)
-	}
-	return result
-}
-
-func syncDAVReport(token, more string) string {
-	return `<D:sync-collection` + davFixtureNS + `><D:sync-token>` + token + `</D:sync-token><D:sync-level>1</D:sync-level>` + davSyncProps + more + `</D:sync-collection>`
-}
-
-func (c davFixtureClient) sync(t *testing.T, collection, token, more string) davFixtureMultistatus {
-	t.Helper()
-	_, raw := c.call(t, "REPORT", collection, syncDAVReport(token, more), nil, 207)
-	result := readDAVMultistatus(t, raw)
-	if result.Token == "" {
-		t.Fatalf("missing sync token: %s", raw)
-	}
-	return result
-}
-
-func (c davFixtureClient) collection(t *testing.T, href string) davFixtureProperties {
-	t.Helper()
-	_, raw := c.call(t, "PROPFIND", href,
-		`<D:propfind`+davFixtureNS+` xmlns:CS="http://calendarserver.org/ns/" xmlns:A="http://apple.com/ns/ical/"><D:prop><D:sync-token/><CS:getctag/><A:calendar-color/><A:calendar-order/><D:displayname/><D:getetag/></D:prop></D:propfind>`,
-		map[string]string{"Depth": "0"}, 207)
-	out := readDAVMultistatus(t, raw)
-	if len(out.Responses) != 1 || out.Responses[0].Href != href {
-		t.Fatalf("expected properties for %s: %s", href, raw)
-	}
-	return out.Responses[0].props(t)
-}
-
-func assertOneDAVChange(t *testing.T, got davFixtureMultistatus, href, status, etag string) {
-	t.Helper()
-	if len(got.Responses) != 1 || got.Responses[0].Href != href || got.Responses[0].Status != status {
-		t.Fatalf("expected only %s %s: %+v", status, href, got)
-	}
-	if status == "" {
-		if props := got.Responses[0].props(t); props.ETag != etag || props.Content != "text/calendar; charset=utf-8" {
-			t.Fatalf("unexpected object properties: %+v", props)
-		}
-	} else if len(got.Responses[0].PropStats) != 0 {
-		t.Fatalf("removed resource carried property statuses: %+v", got)
-	}
-}
-
 func TestCalDAVNativeReportsHTTP(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newDAVFixture(t)
 	cal := createCalendarHTTP(t, f)
 	dav := newDAVFixtureClient(t, f, "")
 	path := dav.home + cal.Slug + "/"
@@ -290,7 +164,7 @@ func TestCalDAVNativeReportsHTTP(t *testing.T) {
 	otherCal := createCalendarHTTP(t, f)
 	outside := dav.home + otherCal.Slug + "/outside.ics"
 	dav.call(t, http.MethodPut, outside, gardenEvent, nil, 201)
-	report := `<C:calendar-multiget` + davFixtureNS + `>` + davReportProps + `<D:href>` + f.ti.URL + href +
+	report := `<C:calendar-multiget` + davFixtureNS + `>` + davReportProps + `<D:href>` + f.TI.URL + href +
 		`</D:href><D:href>` + missing + `</D:href><D:href>` + outside + `</D:href></C:calendar-multiget>`
 	_, data := dav.call(t, "REPORT", path, report, nil, 207)
 	got := readDAVMultistatus(t, data).Responses
@@ -310,15 +184,15 @@ func TestCalDAVNativeReportsHTTP(t *testing.T) {
 	dav.call(t, http.MethodPut, href, raw, map[string]string{"If": "([" + etag + "])"}, 412)
 	dav.call(t, http.MethodDelete, href, "", nil, 428) // Thunderbird's explicit unconditional path.
 	dav.call(t, http.MethodDelete, href, "", map[string]string{"If": "(Not <urn:uuid:absent>)"}, 428)
-	dav.call(t, http.MethodDelete, href, "", map[string]string{"If": "<" + f.ti.URL + href + "> ([" + nextETag + "])"}, 204)
+	dav.call(t, http.MethodDelete, href, "", map[string]string{"If": "<" + f.TI.URL + href + "> ([" + nextETag + "])"}, 204)
 }
 
 func TestCalDAVCalendarQueryMetadataLimitHTTP(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newDAVFixture(t)
 	cal := createCalendarHTTP(t, f)
 	dav := newDAVFixtureClient(t, f, "")
-	_, err := f.ti.DB.Writer().ExecContext(t.Context(), `
+	_, err := f.TI.DB.Writer().ExecContext(t.Context(), `
 		WITH RECURSIVE items(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM items WHERE n < 520)
 		INSERT INTO calendar_events
 		    (id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone,
@@ -326,7 +200,7 @@ func TestCalDAVCalendarQueryMetadataLimitHTTP(t *testing.T) {
 		SELECT printf('evt_00000000-0000-7000-8000-%012d', n), ?, ?, printf('item-%d@example.test', n),
 		    replace(?, 'fixture@example.test', printf('item-%d@example.test', n)),
 		    'Fixture event', '2027-03-14', '', 0, 0, printf('item-%d.ics', n), 1
-		FROM items`, f.alice.WorkspaceID, cal.ID, gardenEvent)
+		FROM items`, f.Alice.WorkspaceID, cal.ID, gardenEvent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +223,7 @@ func TestCalDAVCalendarQueryMetadataLimitHTTP(t *testing.T) {
 
 func TestCalDAVIncrementalSyncHTTP(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newDAVFixture(t)
 	source, destination := createCalendarHTTP(t, f), createCalendarHTTP(t, f)
 	dav := newDAVFixtureClient(t, f, "")
 	a, b := dav.home+source.Slug+"/", dav.home+destination.Slug+"/"
@@ -371,9 +245,9 @@ func TestCalDAVIncrementalSyncHTTP(t *testing.T) {
 		t.Fatal("creating a member did not advance both collection validators")
 	}
 
-	resp, raw := doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath, nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, raw, 200, "")
-	event := decodeIsolation[struct {
+	resp, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, calendarEventsPath, nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, raw, 200, "")
+	event := apiclient.Decode[struct {
 		Items []httpapi.CalendarEventResource
 	}](t, raw).Items[0]
 	first := dav.sync(t, a, oldA, "")
@@ -389,12 +263,12 @@ func TestCalDAVIncrementalSyncHTTP(t *testing.T) {
 		t.Fatalf("failed write or repeated sync changed revision: %+v", got)
 	}
 
-	headers := sameOriginHeaders(f.ti)
+	headers := apiclient.SameOriginHeaders(f.TI)
 	headers["If-Match"] = event.ETag
-	resp, raw = doJSONReq(t, f.ti, http.MethodPatch, calendarEventsPath+"/"+event.ID,
-		map[string]string{"calendar_id": destination.ID}, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, raw, 200, "")
-	moved := decodeIsolation[httpapi.CalendarEventDocument](t, raw)
+	resp, raw = apiclient.DoJSON(t, f.TI, http.MethodPatch, calendarEventsPath+"/"+event.ID,
+		map[string]string{"calendar_id": destination.ID}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, raw, 200, "")
+	moved := apiclient.Decode[httpapi.CalendarEventDocument](t, raw)
 	from := dav.sync(t, a, first.Token, "")
 	to := dav.sync(t, b, oldB, "")
 	assertOneDAVChange(t, from, a+member, "HTTP/1.1 404 Not Found", "")
@@ -439,7 +313,7 @@ func TestCalDAVIncrementalSyncHTTP(t *testing.T) {
 	oldCTag := dav.collection(t, b).CTag
 	// Seed a collection removal directly in SQLite. Exercise recovery through
 	// HTTP when the browser creates a new Calendar at the same URL.
-	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), "DELETE FROM calendars WHERE id = ?", destination.ID); err != nil {
+	if _, err := f.TI.DB.Writer().ExecContext(t.Context(), "DELETE FROM calendars WHERE id = ?", destination.ID); err != nil {
 		t.Fatal(err)
 	}
 	dav.call(t, "REPORT", b, syncDAVReport(continued.Token, ""), nil, 404)
@@ -458,7 +332,7 @@ func TestCalDAVIncrementalSyncHTTP(t *testing.T) {
 
 func TestCalDAVCollectionPropertiesHTTP(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newDAVFixture(t)
 	cal := createCalendarHTTP(t, f)
 	dav := newDAVFixtureClient(t, f, "")
 	readonly := newDAVFixtureClient(t, f, "read_only")
@@ -473,7 +347,7 @@ func TestCalDAVCollectionPropertiesHTTP(t *testing.T) {
 	readonly.call(t, "PROPPATCH", path, updates, nil, 403)
 	dav.call(t, "PROPPATCH", path, updates, map[string]string{"If-Match": `"stale"`}, 412)
 	dav.call(t, "PROPPATCH", "/dav/another-principal/calendars/"+cal.Slug+"/", updates, nil, 404)
-	since := latestWorkspaceChange(t, f.ti, f.alice.WorkspaceID)
+	since := apiclient.LatestWorkspaceChange(t, f.TI, f.Alice.WorkspaceID)
 	_, raw := dav.call(t, "PROPPATCH", path, updates, map[string]string{"If-Match": before.ETag}, 207)
 	answer := readDAVMultistatus(t, raw)
 	if len(answer.Responses) != 1 || len(answer.Responses[0].PropStats) != 3 {
@@ -495,15 +369,15 @@ func TestCalDAVCollectionPropertiesHTTP(t *testing.T) {
 	}
 
 	deltaPath := "/api/v1/sync/changes?pillars=calendar&since=" + strconv.FormatInt(since, 10)
-	resp, jsonBody := doJSONReq(t, f.ti, http.MethodGet, deltaPath, nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, jsonBody, 200, "")
-	delta := decodeIsolation[httpapi.SyncChangesResponseBody](t, jsonBody)
+	resp, jsonBody := apiclient.DoJSON(t, f.TI, http.MethodGet, deltaPath, nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, jsonBody, 200, "")
+	delta := apiclient.Decode[httpapi.SyncChangesResponseBody](t, jsonBody)
 	if len(delta.Items) != 1 || delta.Items[0].ResourceID != cal.ID || delta.Items[0].Op != "upsert" {
 		t.Fatalf("DAV property patch did not notify the browser: %s", jsonBody)
 	}
-	resp, jsonBody = doJSONReq(t, f.ti, http.MethodGet, calendarsPath+"/"+cal.ID, nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, jsonBody, 200, "")
-	web := decodeIsolation[httpapi.CalendarResource](t, jsonBody)
+	resp, jsonBody = apiclient.DoJSON(t, f.TI, http.MethodGet, calendarsPath+"/"+cal.ID, nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, jsonBody, 200, "")
+	web := apiclient.Decode[httpapi.CalendarResource](t, jsonBody)
 	if web.Name != after.Name || web.Color != "#113355" || web.Order != -3 || web.Slug != cal.Slug {
 		t.Fatalf("browser state disagreed with DAV: %+v", web)
 	}
@@ -519,10 +393,10 @@ func TestCalDAVCollectionPropertiesHTTP(t *testing.T) {
 		t.Fatalf("failed property patch changed the collection: %+v", got)
 	}
 
-	headers := sameOriginHeaders(f.ti)
+	headers := apiclient.SameOriginHeaders(f.TI)
 	headers["If-Match"] = web.ETag
-	resp, jsonBody = doJSONReq(t, f.ti, http.MethodPatch, calendarsPath+"/"+cal.ID, map[string]bool{"hidden": true}, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, jsonBody, 200, "")
+	resp, jsonBody = apiclient.DoJSON(t, f.TI, http.MethodPatch, calendarsPath+"/"+cal.ID, map[string]bool{"hidden": true}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, jsonBody, 200, "")
 	if got := dav.collection(t, path); got.CTag != after.CTag || got.SyncToken != after.SyncToken || got.ETag != after.ETag {
 		t.Fatalf("browser-only visibility advanced DAV revision: %+v", got)
 	}
@@ -532,11 +406,11 @@ func TestCalDAVCollectionPropertiesHTTP(t *testing.T) {
 		t.Fatalf("Apple preset did not round-trip as one property: %s", raw)
 	}
 
-	resp, jsonBody = doJSONReq(t, f.ti, http.MethodGet, calendarsPath+"/"+cal.ID, nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, jsonBody, 200, "")
+	resp, jsonBody = apiclient.DoJSON(t, f.TI, http.MethodGet, calendarsPath+"/"+cal.ID, nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, jsonBody, 200, "")
 	headers["If-Match"] = resp.Header.Get("ETag")
-	resp, jsonBody = doJSONReq(t, f.ti, http.MethodPatch, calendarsPath+"/"+cal.ID, map[string]string{"color": "#abcdef"}, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, jsonBody, 200, "")
+	resp, jsonBody = apiclient.DoJSON(t, f.TI, http.MethodPatch, calendarsPath+"/"+cal.ID, map[string]string{"color": "#abcdef"}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, jsonBody, 200, "")
 	if got := dav.collection(t, path); got.Color != "#ABCDEFFF" || got.CTag == after.CTag {
 		t.Fatalf("browser color did not replace the Apple preset: %+v", got)
 	}
@@ -556,18 +430,18 @@ func TestCalDAVSyncForwardUpgradeHTTP(t *testing.T) {
 	previous := testutil.MigrationsBefore(t, "caldav_sync")
 	version := strconv.FormatInt(testutil.MigrationVersionBefore(t, "caldav_sync"), 10)
 	dir := t.TempDir()
-	fixture := newIsolationFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
+	fixture := newDAVFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
 	client := newDAVFixtureClient(t, fixture, "")
-	calID, browserID := seedLegacyCalendarEvent(t, fixture.ti, fixture.alice.WorkspaceID, gardenEvent)
+	calID, browserID := seedLegacyCalendarEvent(t, fixture.TI, fixture.Alice.WorkspaceID, gardenEvent)
 	const nativeID = "evt_00000000-0000-7000-8000-000000000002"
 	raw := strings.Replace(gardenEvent, "fixture@example.test", "native@example.test", 1)
-	_, err := fixture.ti.DB.Writer().ExecContext(t.Context(), `INSERT INTO calendar_events
+	_, err := fixture.TI.DB.Writer().ExecContext(t.Context(), `INSERT INTO calendar_events
 		(id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring, dav_name, version)
-		VALUES (?, ?, ?, 'native@example.test', ?, 'Native event', '2027-03-14', '', 0, 0, 'native event.ics', 3)`, nativeID, fixture.alice.WorkspaceID, calID, raw)
+		VALUES (?, ?, ?, 'native@example.test', ?, 'Native event', '2027-03-14', '', 0, 0, 'native event.ics', 3)`, nativeID, fixture.Alice.WorkspaceID, calID, raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := fixture.ti.Instance.Close(); err != nil {
+	if err := fixture.TI.Instance.Close(); err != nil {
 		t.Fatal(err)
 	}
 	client.ti = testutil.NewTestInstance(t, testutil.WithDataDir(dir))
@@ -590,13 +464,13 @@ func TestCalDAVSyncForwardUpgradeHTTP(t *testing.T) {
 
 func TestCalDAVSyncIsolationHTTP(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
-	alice := newDAVFixtureClientFor(t, f, f.aliceCookie, "")
-	bob := newDAVFixtureClientFor(t, f, f.bobCookie, "")
+	f := newDAVFixture(t)
+	alice := newDAVFixtureClientFor(t, f, f.AliceCookie, "")
+	bob := newDAVFixtureClientFor(t, f, f.BobCookie, "")
 	aliceCal := createCalendarHTTP(t, f)
-	resp, body := doJSONReq(t, f.ti, http.MethodPost, calendarsPath, map[string]any{"name": "Personal"}, f.bobCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, resp, body, 201, "")
-	bobCal := decodeIsolation[httpapi.CalendarResource](t, body)
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodPost, calendarsPath, map[string]any{"name": "Personal"}, f.BobCookie, apiclient.SameOriginHeaders(f.TI))
+	apiclient.AssertStatus(t, resp, body, 201, "")
+	bobCal := apiclient.Decode[httpapi.CalendarResource](t, body)
 	if aliceCal.Slug != bobCal.Slug {
 		t.Fatalf("expected matching slugs, got %q and %q", aliceCal.Slug, bobCal.Slug)
 	}
