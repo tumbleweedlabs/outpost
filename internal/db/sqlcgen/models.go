@@ -1180,6 +1180,7 @@ type Task struct {
 	CreatedAt             string         `json:"created_at"`
 	UpdatedAt             string         `json:"updated_at"`
 	RecurrenceAnchorDate  sql.NullString `json:"recurrence_anchor_date"`
+	FollowTimezone        string         `json:"follow_timezone"`
 }
 
 type TaskColumn struct {
