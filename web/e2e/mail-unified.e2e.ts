@@ -105,11 +105,13 @@ test('opens on All Inboxes with two accounts, marks each row with its account, a
   await workSwitch.uncheck();
   expect((await saved).ok()).toBe(true);
 
-  // Back in Mail, All Inboxes leaves Work's mail out; All Mail still lists it with its account tag.
+  // Back in Mail, All Inboxes leaves Work's mail out (so only Personal remains,
+  // with no mixed-view account tag); All Mail still lists both with account tags.
   await page.getByTestId('nav-mail').click();
   await expect(listPane.getByRole('heading', { name: 'All Inboxes', level: 2 })).toBeVisible();
   await expect(listPane.getByRole('button', { name: /Cabin weekend plan/ })).toBeVisible();
   await expect(listPane.getByRole('button', { name: /Quarterly numbers/ })).toHaveCount(0);
+  await expect(listPane.locator('.mail-account-tag')).toHaveCount(0);
   await unified.getByRole('button', { name: 'All Mail', exact: true }).click();
   const allMailWorkRow = listPane.getByRole('button', { name: /Quarterly numbers/ });
   await expect(allMailWorkRow).toBeVisible();

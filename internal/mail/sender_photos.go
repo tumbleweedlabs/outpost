@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/fts"
 )
 
@@ -119,7 +120,7 @@ func (s *Service) LookupSenderPhotos(ctx context.Context, workspaceID string, ad
 		out = append(out, SenderPhoto{
 			Email:     addr,
 			Source:    SenderPhotoSourceContact,
-			PhotoURL:  fmt.Sprintf("/api/v1/contacts/%s/photo?v=%d", hit.contactID, hit.photoVersion),
+			PhotoURL:  contacts.PhotoURL(hit.contactID, hit.photoVersion),
 			ContactID: hit.contactID,
 		})
 	}

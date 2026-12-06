@@ -3,6 +3,7 @@ import {
   chunkSenderAddresses,
   indexSenderPhotos,
   MAX_SENDER_PHOTO_BATCH,
+  mergePendingSenderPhotos,
   normalizeSenderEmail,
   resolveSenderPhoto,
   senderAvatarHue,
@@ -60,5 +61,37 @@ describe('sender-avatar helpers', () => {
     expect(resolveSenderPhoto(index, 'billing@brand.example', 'msg_2')?.source).toBe('bimi');
     // Unqualified message from same address does not get msg_2's BIMI logo.
     expect(resolveSenderPhoto(index, 'billing@brand.example', 'msg_3')).toBeUndefined();
+  });
+
+  it('retains previous photos while a refreshed batch is pending and replaces them once settled', () => {
+    const quinn: SenderPhoto = {
+      email: 'quinn@harper.example',
+      source: 'contact',
+      photo_url: '/api/v1/contacts/cnt_1/photo?v=1',
+      contact_id: 'cnt_1',
+    };
+    const dana: SenderPhoto = {
+      email: 'dana@corp.example',
+      source: 'contact',
+      photo_url: '/api/v1/contacts/cnt_2/photo?v=1',
+      contact_id: 'cnt_2',
+    };
+    const previous = indexSenderPhotos([quinn]);
+    const emptyFresh = indexSenderPhotos([]);
+    const partialFresh = indexSenderPhotos([dana]);
+
+    // While pending with no new data yet, previous photos stay intact (no flicker).
+    const pendingEmpty = mergePendingSenderPhotos(previous, emptyFresh, false);
+    expect(resolveSenderPhoto(pendingEmpty, 'quinn@harper.example')).toEqual(quinn);
+
+    // While pending with partial chunk data, both previous and fresh entries are available.
+    const pendingPartial = mergePendingSenderPhotos(previous, partialFresh, false);
+    expect(resolveSenderPhoto(pendingPartial, 'quinn@harper.example')).toEqual(quinn);
+    expect(resolveSenderPhoto(pendingPartial, 'dana@corp.example')).toEqual(dana);
+
+    // Once settled, the fresh map replaces previous entries cleanly.
+    const settled = mergePendingSenderPhotos(previous, partialFresh, true);
+    expect(resolveSenderPhoto(settled, 'quinn@harper.example')).toBeUndefined();
+    expect(resolveSenderPhoto(settled, 'dana@corp.example')).toEqual(dana);
   });
 });
