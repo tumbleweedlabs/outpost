@@ -309,6 +309,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/jobs/clear-failed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Clear all failed background jobs
+         * @description Clears (acknowledges) every uncleared failed background job across all queues so they leave the Failed view and count and can no longer be retried, broadcasts the update on the Admin stream, and writes an audit entry.
+         */
+        post: operations["clearFailedAdminJobs"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/jobs/queues": {
         parameters: {
             query?: never;
@@ -363,6 +383,26 @@ export interface paths {
          * @description Cancels a queued job immediately or marks a running job to stop at its next cooperative checkpoint, and writes an audit entry.
          */
         post: operations["cancelAdminJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/jobs/{id}/clear": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Clear a failed background job
+         * @description Clears (acknowledges) a failed background job so it leaves the Failed view and count and can no longer be retried, broadcasts the update on the Admin stream, and writes an audit entry.
+         */
+        post: operations["clearAdminJob"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4735,6 +4775,20 @@ export interface components {
             /** @description Read-only infrastructure backup schedule, retention settings, and last scheduled run state. */
             schedule: components["schemas"]["AdminBackupSchedule"];
         };
+        AdminClearFailedJobsResponse: {
+            /**
+             * Format: date-time
+             * @description Timestamp when the failed jobs were cleared (UTC RFC 3339), omitted when cleared_count is 0.
+             */
+            cleared_at?: string;
+            /**
+             * Format: int64
+             * @description Number of failed jobs cleared by this request.
+             */
+            cleared_count: number;
+            /** @description Updated per-queue background job counts across the Instance. */
+            queues: components["schemas"]["AdminJobQueueCounts"][];
+        };
         /**
          * AdminEventEnvelope
          * @description Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, system.overview, system.reading, job.updated, backup.updated, auth.expired).
@@ -4753,6 +4807,11 @@ export interface components {
              * @description Timestamp when cancellation was requested for a running job (UTC RFC 3339).
              */
             cancel_requested_at?: string;
+            /**
+             * Format: date-time
+             * @description Timestamp when an Admin cleared (acknowledged) this failed job (UTC RFC 3339).
+             */
+            cleared_at?: string;
             /**
              * Format: date-time
              * @description Creation timestamp (UTC RFC 3339).
@@ -4821,7 +4880,19 @@ export interface components {
             queues: components["schemas"]["AdminJobQueueCounts"][];
         };
         AdminJobUpdatedEvent: {
-            /** @description Updated privacy-safe job summary. */
+            /** @description True when an Admin cleared all failed jobs in bulk. */
+            cleared_all_failed?: boolean;
+            /**
+             * Format: date-time
+             * @description Timestamp when all failed jobs were cleared (UTC RFC 3339), set when cleared_all_failed is true.
+             */
+            cleared_at?: string;
+            /**
+             * Format: int64
+             * @description Number of failed jobs cleared when cleared_all_failed is true.
+             */
+            cleared_count?: number;
+            /** @description Updated privacy-safe job summary (for bulk clear, one of the newly cleared failed jobs). */
             job: components["schemas"]["AdminJob"];
             /** @description Updated per-queue job counts across the Instance. */
             queues?: components["schemas"]["AdminJobQueueCounts"][] | null;
@@ -11386,6 +11457,54 @@ export interface operations {
             };
         };
     };
+    clearFailedAdminJobs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminClearFailedJobsResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     getAdminJobQueues: {
         parameters: {
             query?: never;
@@ -11490,6 +11609,84 @@ export interface operations {
         };
     };
     cancelAdminJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Background job ID (job_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminJob"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    clearAdminJob: {
         parameters: {
             query?: never;
             header?: never;
