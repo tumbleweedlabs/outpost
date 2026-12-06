@@ -421,6 +421,20 @@
     @apply ms-auto flex shrink-0 items-center gap-0.5;
   }
 
+  .notes-bulk-bar {
+    @apply mx-2 flex min-w-0 items-center justify-between gap-2 rounded-lg px-2.5 py-1 text-sm;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+  }
+
+  .notes-bulk-actions {
+    @apply flex shrink-0 items-center gap-0.5;
+  }
+
+  .notes-bulk-delete {
+    color: var(--status-err);
+  }
+
   .notes-list-pane > .drive-search,
   .notes-list-pane > .drive-error {
     @apply mx-3;
@@ -480,7 +494,9 @@
   }
 
   .notes-list-row:has([aria-current="page"])::before,
-  .notes-list-row:has([aria-current="page"]) + .notes-list-row::before {
+  .notes-list-row:has([aria-current="page"]) + .notes-list-row::before,
+  .notes-list-row[data-selected="true"]::before,
+  .notes-list-row[data-selected="true"] + .notes-list-row::before {
     border-color: transparent;
   }
 
@@ -674,6 +690,14 @@
   .notes-list-link[aria-current="page"],
   .notes-list-link[aria-current="page"]:hover {
     background: color-mix(in srgb, var(--accent) 13%, transparent);
+  }
+
+  /* Selected rows use the shared --selection-bg full-row highlight without double-tinting the open note. */
+  .notes-list-row[data-selected="true"] > .notes-list-link,
+  .notes-list-row[data-selected="true"] > .notes-list-link:hover,
+  .notes-list-row[data-selected="true"] > .notes-list-link[aria-current="page"],
+  .notes-list-row[data-selected="true"] > .notes-list-link[aria-current="page"]:hover {
+    background: transparent;
   }
 
   /* The row a ⋯ or right-click menu acts on stays marked while the menu is
