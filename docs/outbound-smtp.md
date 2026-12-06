@@ -13,7 +13,7 @@ Email: those send through each User's own provider.
 
 ## Set it up in Admin
 
-1. Open Admin **Outbound SMTP**.
+1. Open Admin **Email delivery**.
 2. Fill in **SMTP host**, **Port**, **From address**, and the username and
    password your mail provider gave you for sending.
 3. Choose the **Connection security**:
@@ -50,7 +50,7 @@ Both a host and a From address are needed before Outpost sends anything.
 ## Storage warnings
 
 Each Workspace has a storage threshold: the Instance default from Admin
-**Storage**, or a per-User value set in Admin **Users**. With no threshold,
+**Storage**, or a per-User value set in Admin **Users & invites**. With no threshold,
 nothing is ever warned about. Details are in
 [Drive storage usage and thresholds](account-api.md#drive-storage-usage-and-thresholds).
 
@@ -68,4 +68,4 @@ Outpost (Obsidian, Syncthing or direct disk writes), so a threshold is a
 warning and not a limit.
 
 If a warning email fails to send, it shows as a failed job on the Admin
-**Jobs** screen. Fix the SMTP settings, then press **Retry** on the job.
+**Background jobs** screen. Fix the SMTP settings, then press **Retry** on the job.

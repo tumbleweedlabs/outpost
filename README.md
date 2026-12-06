@@ -6,12 +6,14 @@ A self-hosted personal cloud for individuals, families, and small teams. Outpost
 
 **[User Guide (GitHub Wiki)](https://github.com/tumbleweedlabs/outpost/wiki)** · **[Install](docs/install.md)** · **[Changelog](CHANGELOG.md)**
 
+> **Latest release:** [v1.0.0-rc.4](https://github.com/tumbleweedlabs/outpost/releases/tag/v1.0.0-rc.4) — see the [v1.0.0-rc.4 release notes](docs/releases/v1.0.0-rc.4.md) for what's new and upgrade steps.
+
 ![Outpost workspace showing Notes alongside Mail, Drive, Calendar, and Contacts](docs/images/outpost-workspace.png)
 
 ## Why Outpost
 
 - **You own your data — in plain files, with no lock-in.** Drive files and Notes are stored as ordinary files and Obsidian-compatible Markdown on your local disk or S3-compatible bucket, not locked inside a proprietary database blob. You can browse them directly, back them up with standard tools, or sync them alongside tools like Syncthing.
-- **Built for daily productivity, obsessed with usability.** Outpost is designed to feel quick and calm during real work: unified cross-app search and command palette, customizable keyboard shortcuts across every app, live Styled and Raw Markdown editing, native file previews, and unsaved drafts preserved as you switch between apps.
+- **Built for daily productivity, obsessed with usability.** Outpost is designed to feel quick and calm during real work: unified cross-app search and command palette, shared multi-selection and right-click menus, customizable keyboard shortcuts across every app, background desktop notifications via Web Push, live Styled and Raw Markdown editing, native file previews, and unsaved drafts preserved as you switch between apps.
 - **Works alongside the apps you already use.** Outpost speaks open standards — CalDAV, CardDAV, IMAP, POP3, and SMTP — and syncs with Google, iCloud, Fastmail, and Microsoft 365. Your phone and desktop apps keep working right next to the web workspace.
 - **Private and self-contained by default.** Outpost ships as a single Go binary (or one Docker container) backed by SQLite. All fonts, icons, and scripts are served by your Instance with zero external tracking, remote images in email are blocked until you choose to load them, and every User gets a private Workspace that even the server Admin cannot read.
 
@@ -91,7 +93,7 @@ The container image bundles FFmpeg, libvips with the libheif/libde265 HEIC decod
 
 ## Upgrading
 
-See [Upgrade](docs/upgrade.md) for the standard upgrade procedure. Version-specific notes and migration details live in [`docs/releases/`](docs/releases/) (for example, [v1.0.0-rc.3](docs/releases/v1.0.0-rc.3.md)) and [CHANGELOG.md](CHANGELOG.md).
+See [Upgrade](docs/upgrade.md) for the standard upgrade procedure. Version-specific notes and migration details live in [`docs/releases/`](docs/releases/) (for example, [v1.0.0-rc.4](docs/releases/v1.0.0-rc.4.md)) and [CHANGELOG.md](CHANGELOG.md).
 
 ## Administration and infrastructure configuration
 
@@ -180,6 +182,10 @@ When Users load blocked remote images in email, Outpost fetches them through its
 In **Admin → General → Sharing**, Admins can pause all Share Links Instance-wide or set a maximum Share Link lifetime (`OUTPOST_SHARES_MAX_LIFETIME_HOURS` or `[shares] max_lifetime_hours` in `outpost.toml`; `0` disables the cap). New or edited links are capped at that lifetime from the save time while existing links keep their current expiration until edited.
 
 In **Admin → Users & invites**, opening a User and clicking **Revoke all Share Links** permanently invalidates all of that User's links (requires Step-up Re-authentication and writes a metadata-only audit entry).
+
+### Background desktop notifications (Web Push)
+
+Outpost can deliver new-mail notifications and Calendar reminders through browser Web Push even when no Outpost tab is open (requires HTTPS). Pushes carry only an event type and opaque ID through allowlisted browser push services; the service worker fetches notification text over the signed-in User's session so message and event content never passes through third-party push relays. Admins can disable Web Push Instance-wide in **Admin → General → Notifications** (`OUTPOST_WEB_PUSH_ENABLED` or `[web_push] enabled` in `outpost.toml`, default `true`).
 
 ### Direct TLS and graceful shutdown
 

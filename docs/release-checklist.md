@@ -513,8 +513,8 @@ the provider.
 2. In Google Cloud, create an OAuth client for a web application. Add
    `<OUTPOST_PUBLIC_URL>/api/v1/sync/oauth/callback` as a redirect URI,
    and turn on the Google Calendar API and the People API. As an Admin in
-   **Settings → Sync & DAV**, add a Google OAuth application with its client
-   ID and secret.
+   **Admin → Connected accounts → Sign in with a provider**, add a Google OAuth
+   application with its client ID and secret.
 3. On a Google test account, create a Calendar called `Interop` with one
    event and a weekly event that has a Meet link and a guest. From a second
    Google account, invite the test account to an event so it has an
@@ -535,7 +535,7 @@ the provider.
 - [ ] An event created, edited or deleted in Outpost shows in Google
       Calendar, and the other way round after **Sync now**.
 - [ ] Answering an invitation in Outpost shows your reply in Google.
-- [ ] With instant updates on (Admin, **Settings → Sync & DAV**), an edit in
+- [ ] With instant updates on (**Admin → Connected accounts**), an edit in
       Google Calendar shows in Outpost within a minute without **Sync now**.
 - [ ] A contact created, edited or deleted in Outpost shows in Google
       Contacts, and the other way round. Fields Outpost doesn't show are still
@@ -580,7 +580,7 @@ while it is open, so be quick, or turn off instant Google updates first.
 ### Native apps on synced collections
 
 - [ ] A followed Google or CalDAV Calendar doesn't show in a native app until
-      you turn on DAV access for it in **Settings → Sync & DAV**. Then it does.
+      you turn on DAV access for it in **Settings → Calendar & Contacts**. Then it does.
 - [ ] An edit made in the native app reaches the provider.
 
 ### Disconnect
@@ -628,7 +628,7 @@ password through a private secret prompt, not in chat.
    `<OUTPOST_PUBLIC_URL>/api/v1/sync/oauth/callback` as a redirect URI. On the
    OAuth consent screen, add the `https://mail.google.com/` scope and add the
    test Gmail account as a test user. As an Admin, add the Google OAuth
-   application in **Settings → Sync & DAV → Provider sign-in (OAuth)** if it
+   application in **Admin → Connected accounts → Sign in with a provider** if it
    isn't there yet. One Google application serves Calendar, Contacts and Mail.
 3. **Microsoft 365 sign-in (optional).** In the Microsoft Entra admin center,
    register an application for "Accounts in any organizational directory
