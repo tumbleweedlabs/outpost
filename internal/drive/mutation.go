@@ -68,14 +68,7 @@ func (s *Service) mutate(ctx context.Context, workspaceID string, apply func(*st
 		return nil, err
 	}
 	unlock := s.lockWorkspace(workspaceID)
-	unlocked := false
-	release := func() {
-		if !unlocked {
-			unlocked = true
-			unlock()
-		}
-	}
-	defer release()
+	defer unlock()
 	m, err := s.openMutation(ctx, s.store.Queries(), workspaceID)
 	if err != nil {
 		return nil, err
@@ -118,23 +111,7 @@ func (s *Service) mutate(ctx context.Context, workspaceID string, apply func(*st
 		}
 		return items, errors.Join(ErrPartialMutation, applyErr)
 	}
-	if m.s3 != nil && s.noteMetadataEnabled && mutationHasMove(m.applied) {
-		target := m.s3.target
-		release()
-		if refreshErr := s.refreshS3NoteMetadata(indexCtx, workspaceID, target); refreshErr != nil {
-			s.logger.WarnContext(indexCtx, "could not refresh S3 Notes after Drive move", "workspace_id", workspaceID, "error", refreshErr)
-		}
-	}
 	return items, nil
-}
-
-func mutationHasMove(applied []appliedMutation) bool {
-	for _, op := range applied {
-		if op.move != nil {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *Service) commitMutation(ctx context.Context, m *storageMutation) ([]Item, error) {
@@ -179,9 +156,13 @@ func (s *Service) commitMutation(ctx context.Context, m *storageMutation) ([]Ite
 				s.queueUploadedThumbnail(m.workspaceID, items[i])
 			}
 		}
-		if refreshNotes && m.root != nil {
-			if refreshErr := s.refreshLocalNoteMetadata(ctx, m.root, m.workspaceID); refreshErr != nil {
-				s.logger.WarnContext(ctx, "could not refresh Notes after Drive move", "error", refreshErr)
+		if refreshNotes {
+			if m.root != nil {
+				if refreshErr := s.refreshLocalNoteMetadata(ctx, m.root, m.workspaceID); refreshErr != nil {
+					s.logger.WarnContext(ctx, "could not refresh Notes after Drive move", "error", refreshErr)
+				}
+			} else if m.s3 != nil && s.noteMetadataEnabled {
+				s.queueS3Scan(m.workspaceID)
 			}
 		}
 	}
