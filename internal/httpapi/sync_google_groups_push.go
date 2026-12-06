@@ -10,6 +10,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/providersync"
+	"github.com/tumbleweedlabs/outpost/internal/syncconn"
 )
 
 // Contact Group changes reach Google's own contact groups. Google keeps a
@@ -64,11 +65,13 @@ func (index googlePeopleIndex) members(resources []string) []string {
 // changed on Google in between becomes a Sync Conflict. A new group carries
 // its UID, so a create whose answer was lost is found again instead of sent
 // twice.
-func sendGoogleGroupPush(ctx context.Context, deps Dependencies, session *davSession, collection sqlcgen.DavCollection, push sqlcgen.DavPush) pushResult {
+func sendGoogleGroupPush(ctx context.Context, deps Dependencies, session *syncconn.Session, collection sqlcgen.DavCollection, push sqlcgen.DavPush) syncconn.PushResult {
 	q := deps.Store().Queries()
-	var result pushResult
-	result.err = session.doGoogle(ctx, func(client *providersync.GoogleClient) error {
-		result = pushResult{}
+	var result syncconn.PushResult
+	var contactUpdate *googleContactUpdate
+	result.Err = session.DoGoogle(ctx, func(client *providersync.GoogleClient) error {
+		result = syncconn.PushResult{}
+		contactUpdate = nil
 		people := client.PeopleBase()
 		index, err := storedGooglePeople(ctx, q, collection.ID)
 		if err != nil {
@@ -88,7 +91,7 @@ func sendGoogleGroupPush(ctx context.Context, deps Dependencies, session *davSes
 				return err
 			}
 			switch {
-			case group == nil && push.Op == pushDelete:
+			case group == nil && push.Op == syncconn.PushDelete:
 				return nil // Already gone.
 			case group == nil && push.BaseEtag != "":
 				return providersync.ErrPrecondition // Deleted on Google.
@@ -99,17 +102,17 @@ func sendGoogleGroupPush(ctx context.Context, deps Dependencies, session *davSes
 			default:
 				if remote := card(group); remote.ETag != push.BaseEtag {
 					// Changed on Google since Outpost last saw it.
-					if push.Op == pushPut && sameRemote(itemGroup, remote.Data, push.Ical) {
-						result.etag, result.remote = remote.ETag, remote
+					if push.Op == syncconn.PushPut && syncconn.SameRemote(syncconn.ItemGroup, remote.Data, push.Ical) {
+						result.ETag, result.Remote = remote.ETag, remote
 						return nil
 					}
-					result.remote = remote
+					result.Remote = remote
 					return providersync.ErrPrecondition
 				}
 			}
 		}
 		if !known {
-			found, err := landedGoogleCreate(ctx, q, collection, push, itemGroup,
+			found, err := landedGoogleCreate(ctx, q, collection, push, syncconn.ItemGroup,
 				func(href string) (string, bool) { return providersync.GoogleGroupResourceName(people, href) },
 				func(resource, etag string) *providersync.GoogleContactGroup {
 					return &providersync.GoogleContactGroup{ResourceName: resource, ETag: etag}
@@ -118,14 +121,14 @@ func sendGoogleGroupPush(ctx context.Context, deps Dependencies, session *davSes
 					// The create sent the card's UID as the Contact Group keeps it.
 					return client.FindContactGroup(ctx, contacts.NormalizeUID(providersync.CardUID(push.Ical)))
 				})
-			if errors.Is(err, errPushMoved) {
-				result.href, result.etag = people+found.ResourceName, found.ETag
+			if errors.Is(err, syncconn.ErrPushMoved) {
+				result.Href, result.ETag = people+found.ResourceName, found.ETag
 				return err
 			}
 			if err != nil {
 				return err
 			}
-			if found == nil && push.Op == pushDelete {
+			if found == nil && push.Op == syncconn.PushDelete {
 				return nil // It never reached Google.
 			}
 			if found != nil {
@@ -149,10 +152,10 @@ func sendGoogleGroupPush(ctx context.Context, deps Dependencies, session *davSes
 				group = &created
 			}
 			// The group is on Google: a retry starts from it.
-			result.href, result.etag, result.progress = people+group.ResourceName, card(group).ETag, true
+			result.Href, result.ETag, result.Progress = people+group.ResourceName, card(group).ETag, true
 		}
 
-		if push.Op == pushDelete {
+		if push.Op == syncconn.PushDelete {
 			var members []string
 			for _, name := range group.MemberResourceNames {
 				if _, followed := index.uid[name]; followed {
@@ -162,14 +165,20 @@ func sendGoogleGroupPush(ctx context.Context, deps Dependencies, session *davSes
 			if err := client.DeleteContactGroup(ctx, group.ResourceName); err != nil {
 				var rejected providersync.RejectedError
 				if errors.As(err, &rejected) {
-					result.remote = card(group)
+					result.Remote = card(group)
 				}
 				return err
 			}
-			return refreshGooglePeople(ctx, client, members, &result)
+			return refreshGooglePeople(ctx, client, members, &contactUpdate)
 		}
-		return updateGoogleGroup(ctx, q, client, collection, push, index, group, card, &result)
+		return updateGoogleGroup(ctx, q, client, collection, push, index, group, card, &result, &contactUpdate)
 	})
+	if contactUpdate != nil {
+		u := *contactUpdate
+		result.AfterApplyTx = func(ctx context.Context, q *sqlcgen.Queries) error {
+			return applyGoogleContacts(ctx, q, collection.ID, u)
+		}
+	}
 	return result
 }
 
@@ -177,10 +186,10 @@ func sendGoogleGroupPush(ctx context.Context, deps Dependencies, session *davSes
 // to the local card: its name, then its members.
 func updateGoogleGroup(ctx context.Context, q *sqlcgen.Queries, client *providersync.GoogleClient, collection sqlcgen.DavCollection,
 	push sqlcgen.DavPush, index googlePeopleIndex, group *providersync.GoogleContactGroup,
-	card func(*providersync.GoogleContactGroup) *providersync.Object, result *pushResult) error {
+	card func(*providersync.GoogleContactGroup) *providersync.Object, result *syncconn.PushResult, contactUpdate **googleContactUpdate) error {
 	local, err := contacts.ParseGroupCard(push.Ical)
 	if err != nil {
-		result.remote = card(group)
+		result.Remote = card(group)
 		return providersync.RejectedError{Message: "Outpost could not read this Contact Group to send it to Google."}
 	}
 	var add, remove []string
@@ -216,10 +225,10 @@ func updateGoogleGroup(ctx context.Context, q *sqlcgen.Queries, client *provider
 			if readErr != nil {
 				return readErr
 			}
-			result.remote = card(fresh)
+			result.Remote = card(fresh)
 			return err
 		case errors.As(err, &rejected):
-			result.remote = card(group)
+			result.Remote = card(group)
 			return err
 		case err != nil:
 			return err
@@ -227,13 +236,13 @@ func updateGoogleGroup(ctx context.Context, q *sqlcgen.Queries, client *provider
 		renamed.MemberResourceNames, renamed.MemberCount = group.MemberResourceNames, group.MemberCount
 		group = &renamed
 		// The rename landed: a retry starts from it.
-		result.etag, result.progress = card(group).ETag, true
+		result.ETag, result.Progress = card(group).ETag, true
 	}
 	kept, err := client.ModifyContactGroupMembers(ctx, group.ResourceName, add, remove)
 	if err != nil {
 		return err
 	}
-	if err := refreshGooglePeople(ctx, client, append(slices.Clone(add), remove...), result); err != nil {
+	if err := refreshGooglePeople(ctx, client, append(slices.Clone(add), remove...), contactUpdate); err != nil {
 		return err
 	}
 	// A member Google would not remove stays, and the card shows it.
@@ -241,13 +250,13 @@ func updateGoogleGroup(ctx context.Context, q *sqlcgen.Queries, client *provider
 	final.MemberResourceNames = slices.DeleteFunc(slices.Clone(group.MemberResourceNames), func(name string) bool {
 		return slices.Contains(remove, name) && !slices.Contains(kept, name)
 	})
-	for _, person := range result.googleContacts.upsertsOrNil() {
+	for _, person := range (*contactUpdate).upsertsOrNil() {
 		if slices.Contains(add, person.ResourceName) {
 			final.MemberResourceNames = append(final.MemberResourceNames, person.ResourceName)
 		}
 	}
 	object := card(&final)
-	result.etag, result.remote, result.mirror, result.progress = object.ETag, object, true, false
+	result.ETag, result.Remote, result.MirrorCard, result.Progress = object.ETag, object, true, false
 	return nil
 }
 
@@ -264,7 +273,7 @@ func memberPending(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.D
 		return false, err
 	}
 	_, err = q.GetCollectionPushForItem(ctx, sqlcgen.GetCollectionPushForItemParams{
-		CollectionID: collection.ID, ItemKind: itemContact, ItemID: contact.ID,
+		CollectionID: collection.ID, ItemKind: syncconn.ItemContact, ItemID: contact.ID,
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -276,9 +285,9 @@ func memberPending(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.D
 // versions and cards it changed, so recordPush stores them as Google has
 // them. The sync after the change rebuilds their cards from that, even when
 // Google's listing does not show the change yet.
-func refreshGooglePeople(ctx context.Context, client *providersync.GoogleClient, resources []string, result *pushResult) error {
-	if result.googleContacts == nil {
-		result.googleContacts = &googleContactUpdate{}
+func refreshGooglePeople(ctx context.Context, client *providersync.GoogleClient, resources []string, contactUpdate **googleContactUpdate) error {
+	if *contactUpdate == nil {
+		*contactUpdate = &googleContactUpdate{}
 	}
 	if len(resources) == 0 {
 		return nil
@@ -287,7 +296,7 @@ func refreshGooglePeople(ctx context.Context, client *providersync.GoogleClient,
 	if err != nil {
 		return err
 	}
-	result.googleContacts.upserts = append(result.googleContacts.upserts, people...)
+	(*contactUpdate).upserts = append((*contactUpdate).upserts, people...)
 	return nil
 }
 
@@ -296,24 +305,4 @@ func (update *googleContactUpdate) upsertsOrNil() []providersync.GoogleContact {
 		return nil
 	}
 	return update.upserts
-}
-
-// sameGoogleGroup reports whether Google's group card holds the Contact
-// Group sent: the same name and members, in any order. Google keeps nothing
-// else of a group, and lists members in its own order. Both must name the
-// same Google group, so a group created again on Google replaces the card
-// that named the deleted one.
-func sameGoogleGroup(remote, sent string) bool {
-	a, errA := contacts.ParseGroupCard(remote)
-	b, errB := contacts.ParseGroupCard(sent)
-	if errA != nil || errB != nil {
-		return false
-	}
-	members := func(group contacts.GroupCard) []string {
-		uids := slices.Clone(group.MemberUIDs)
-		slices.Sort(uids)
-		return uids
-	}
-	return a.Name == b.Name && slices.Equal(members(a), members(b)) &&
-		providersync.GoogleCardResource(remote) == providersync.GoogleCardResource(sent)
 }
