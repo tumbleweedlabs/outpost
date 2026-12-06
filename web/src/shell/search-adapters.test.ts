@@ -47,8 +47,9 @@ describe('Pillar search adapter registry & focus-first-result', () => {
     expect(getPillarSearchAdapter('contacts').validateSearch).toBe(validateContactSearch);
     expect(getPillarSearchAdapter('tasks')).toBe(tasksSearchAdapter);
 
-    expect(enabledSearchPillars(undefined)).toEqual([]);
-    expect(enabledSearchPillars({ features: { drive: true } })).toEqual(['drive', 'notes']);
+    expect(enabledSearchPillars(undefined)).toEqual(['tasks']);
+    expect(enabledSearchPillars({ features: { calendar: false, contacts: false } })).toEqual(['tasks']);
+    expect(enabledSearchPillars({ features: { drive: true, calendar: false, contacts: false } })).toEqual(['tasks', 'drive', 'notes']);
     expect(enabledSearchPillars({
       features: { mail: true, drive: true, contacts: true, calendar: true },
     })).toEqual(['mail', 'calendar', 'contacts', 'tasks', 'drive', 'notes']);

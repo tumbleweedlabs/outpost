@@ -2,6 +2,7 @@ import { SquareCheckBig } from 'lucide-react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
+import { TASKS_VIEWS, type TasksView } from '../tasks/api';
 import type { PillarSearchAdapter } from './search-adapter';
 import { hasBarePositiveIntegerToken } from './search-operators';
 
@@ -9,14 +10,12 @@ export type TaskSearchHit = components['schemas']['TaskSearchHit'];
 type TasksSearchQuery = NonNullable<operations['searchTasks']['parameters']['query']>;
 type WorkspaceSearchQuery = NonNullable<operations['searchWorkspace']['parameters']['query']>;
 
-export type TasksSearchView = 'board' | 'list' | 'today' | 'upcoming' | 'archive' | 'trash';
+export type TasksSearchView = TasksView;
 
 export interface TasksSearchParams {
   view?: TasksSearchView;
   tags?: string[];
 }
-
-const VALID_VIEWS: readonly TasksSearchView[] = ['board', 'list', 'today', 'upcoming', 'archive', 'trash'];
 
 function parseTagList(raw: unknown): string[] | undefined {
   const parts = Array.isArray(raw) ? raw : typeof raw === 'string' ? [raw] : [];
@@ -30,7 +29,7 @@ function parseTagList(raw: unknown): string[] | undefined {
 }
 
 export function validateTasksSearchParams(search: Record<string, unknown>): TasksSearchParams {
-  const view = VALID_VIEWS.includes(search.view as TasksSearchView) ? (search.view as TasksSearchView) : undefined;
+  const view = TASKS_VIEWS.includes(search.view as TasksView) ? (search.view as TasksView) : undefined;
   const tags = parseTagList(search.tags);
   return {
     ...(view ? { view } : {}),
@@ -85,11 +84,7 @@ export function createTasksSearchAdapter(
     pillar: 'tasks',
     label: 'Tasks',
     supportsFullResults: false,
-    isEnabled: (capabilities) => {
-      if (!capabilities) return false;
-      if (capabilities.features.tasks !== undefined) return Boolean(capabilities.features.tasks);
-      return Boolean(capabilities.features.calendar || capabilities.features.contacts);
-    },
+    isEnabled: () => true,
     validateSearch: validateTasksSearchParams,
     extractQuery: () => '',
     isResultsOpen: () => false,

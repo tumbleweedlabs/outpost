@@ -6,6 +6,7 @@ import {
   useQuery,
   useQueryClient,
   type InfiniteData,
+  type QueryClient,
 } from '@tanstack/react-query';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { apiClient } from '../api/client';
@@ -43,7 +44,8 @@ export type TaskColumn = components['schemas']['ColumnResource'];
 export type TaskCounts = components['schemas']['CountsResource'];
 export type SharedTag = components['schemas']['SharedTag'];
 export type TaskTagCount = components['schemas']['TaskTagCount'];
-export type TasksView = 'board' | 'list' | 'today' | 'upcoming' | 'archive' | 'trash';
+export const TASKS_VIEWS = ['board', 'list', 'today', 'upcoming', 'archive', 'trash'] as const;
+export type TasksView = (typeof TASKS_VIEWS)[number];
 
 export interface TaskCardSlotContext {
   task: Task;
@@ -196,7 +198,7 @@ export function useLocalToday(userID: string, timeZone: string): string {
     const schedule = () => {
       timer = setTimeout(() => {
         setToday(todayDateString(timeZone));
-        void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+        invalidateTaskSurfaces(queryClient, userID);
         schedule();
       }, msUntilNextMidnight(timeZone));
     };
@@ -293,6 +295,46 @@ export const taskEventDeletedNoticesKey = (userID: string, timezone: string) =>
   ['task-event-deleted-notices', userID, timezone] as const;
 export const taskLinkedKey = (userID: string, kind: TaskLinkKind, targetID: string) =>
   ['tasks', userID, 'linked', kind, targetID] as const;
+
+export interface InvalidateTaskSurfacesOptions {
+  tags?: boolean;
+  eventDeletedNotices?: boolean;
+  followKind?: TaskFollow['kind'] | TaskFollowInput['kind'];
+}
+
+export function invalidateTaskSurfaces(
+  queryClient: QueryClient,
+  userID: string,
+  opts: InvalidateTaskSurfacesOptions = {},
+): void {
+  void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+  if (opts.tags) {
+    void queryClient.invalidateQueries({ queryKey: ['tags', userID] });
+  }
+  if (opts.eventDeletedNotices) {
+    void queryClient.invalidateQueries({ queryKey: ['task-event-deleted-notices', userID] });
+  }
+  if (opts.followKind === 'event') {
+    void queryClient.invalidateQueries({ queryKey: ['calendar', userID] });
+  } else if (opts.followKind === 'birthday') {
+    void queryClient.invalidateQueries({ queryKey: ['contacts', userID, 'card'] });
+  }
+}
+
+export function hasFlaggedEventDeletedNotices(queryClient: QueryClient, userID: string): boolean {
+  return queryClient
+    .getQueryCache()
+    .findAll({ queryKey: ['task-event-deleted-notices', userID], type: 'active' })
+    .some(({ state }) =>
+      Array.isArray(state.data)
+      && state.data.some(
+        (item) =>
+          item !== null
+          && typeof item === 'object'
+          && (item as { follow_event_deleted?: unknown }).follow_event_deleted === true,
+      ),
+    );
+}
 
 export async function fetchActiveTasks(timezone?: string, signal?: AbortSignal): Promise<Task[]> {
   const items: Task[] = [];
@@ -594,13 +636,10 @@ export function useCreateTask(userID: string) {
         }),
       ),
     onSuccess: (_created, vars) => {
-      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
-      void queryClient.invalidateQueries({ queryKey: ['tags', userID] });
-      if (vars.follow?.kind === 'event') {
-        void queryClient.invalidateQueries({ queryKey: ['calendar', userID] });
-      } else if (vars.follow?.kind === 'birthday') {
-        void queryClient.invalidateQueries({ queryKey: ['contacts', userID, 'card'] });
-      }
+      invalidateTaskSurfaces(queryClient, userID, {
+        tags: true,
+        followKind: vars.follow?.kind,
+      });
     },
   });
 }
@@ -648,7 +687,7 @@ export function useMoveTask(userID: string) {
         { queryKey: ['tasks', userID, 'detail'] },
         (prev) => (prev && prev.id === cleanTask.id ? { ...cleanTask, subtasks: cleanTask.subtasks ?? prev.subtasks } : prev),
       );
-      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+      invalidateTaskSurfaces(queryClient, userID);
     },
   });
 }
@@ -752,7 +791,7 @@ export function useToggleTaskDone(userID: string) {
           return prev;
         },
       );
-      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+      invalidateTaskSurfaces(queryClient, userID);
     },
   });
 }
@@ -768,7 +807,7 @@ export function useCreateTaskColumn(userID: string) {
         }),
       ),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+      invalidateTaskSurfaces(queryClient, userID);
     },
   });
 }
@@ -801,7 +840,7 @@ export function useUpdateTaskColumn(userID: string) {
         }),
       ),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+      invalidateTaskSurfaces(queryClient, userID);
     },
   });
 }
@@ -827,7 +866,7 @@ export function useDeleteTaskColumn(userID: string) {
       );
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+      invalidateTaskSurfaces(queryClient, userID);
     },
   });
 }
@@ -854,13 +893,10 @@ export function useDeleteTask(userID: string) {
         { queryKey: ['task-event-deleted-notices', userID] },
         (prev) => prev?.filter((item) => item.id !== target.id),
       );
-      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
-      void queryClient.invalidateQueries({ queryKey: ['tags', userID] });
-      if (target.follow?.kind === 'event') {
-        void queryClient.invalidateQueries({ queryKey: ['calendar', userID] });
-      } else if (target.follow?.kind === 'birthday') {
-        void queryClient.invalidateQueries({ queryKey: ['contacts', userID, 'card'] });
-      }
+      invalidateTaskSurfaces(queryClient, userID, {
+        tags: true,
+        followKind: target.follow?.kind,
+      });
     },
   });
 }
@@ -897,8 +933,7 @@ export function useArchiveTask(userID: string) {
         { queryKey: ['task-event-deleted-notices', userID] },
         (prev) => prev?.filter((item) => item.id !== updated.id),
       );
-      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
-      void queryClient.invalidateQueries({ queryKey: ['tags', userID] });
+      invalidateTaskSurfaces(queryClient, userID, { tags: true });
     },
   });
 }
@@ -954,11 +989,10 @@ export function useUnarchiveTask(userID: string) {
         { queryKey: ['tasks', userID, 'detail'] },
         (prev) => (prev && prev.id === updated.id ? { ...updated, subtasks: updated.subtasks ?? prev.subtasks } : prev),
       );
-      if (updated.follow_event_deleted) {
-        void queryClient.invalidateQueries({ queryKey: ['task-event-deleted-notices', userID] });
-      }
-      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
-      void queryClient.invalidateQueries({ queryKey: ['tags', userID] });
+      invalidateTaskSurfaces(queryClient, userID, {
+        tags: true,
+        eventDeletedNotices: Boolean(updated.follow_event_deleted),
+      });
     },
   });
 }
@@ -980,11 +1014,10 @@ export function useRestoreTask(userID: string) {
         { queryKey: ['tasks', userID, 'detail'] },
         (prev) => (prev && prev.id === updated.id ? { ...updated, subtasks: updated.subtasks ?? prev.subtasks } : prev),
       );
-      if (updated.follow_event_deleted) {
-        void queryClient.invalidateQueries({ queryKey: ['task-event-deleted-notices', userID] });
-      }
-      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
-      void queryClient.invalidateQueries({ queryKey: ['tags', userID] });
+      invalidateTaskSurfaces(queryClient, userID, {
+        tags: true,
+        eventDeletedNotices: Boolean(updated.follow_event_deleted),
+      });
     },
   });
 }
@@ -1011,7 +1044,7 @@ export function usePermanentDeleteTask(userID: string) {
       );
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+      invalidateTaskSurfaces(queryClient, userID);
     },
   });
 }
@@ -1026,7 +1059,7 @@ export function useEmptyTaskTrash(userID: string) {
         }),
       ),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+      invalidateTaskSurfaces(queryClient, userID);
     },
   });
 }
@@ -1044,7 +1077,7 @@ export function useArchiveColumnDone(userID: string) {
         }),
       ),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+      invalidateTaskSurfaces(queryClient, userID);
     },
   });
 }
@@ -1089,8 +1122,7 @@ export function useBulkTasks(userID: string) {
           },
         );
       }
-      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
-      void queryClient.invalidateQueries({ queryKey: ['tags', userID] });
+      invalidateTaskSurfaces(queryClient, userID, { tags: true });
     },
   });
 }
@@ -1159,7 +1191,7 @@ export function useSnoozeTask(userID: string) {
           return prev;
         },
       );
-      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+      invalidateTaskSurfaces(queryClient, userID);
     },
   });
 }
@@ -1192,7 +1224,7 @@ export function useShowTaskNow(userID: string) {
         { queryKey: ['tasks', userID, 'detail'] },
         (prev) => (prev && prev.id === updated.id ? { ...updated, subtasks: updated.subtasks ?? prev.subtasks } : prev),
       );
-      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+      invalidateTaskSurfaces(queryClient, userID);
     },
   });
 }
@@ -1259,7 +1291,7 @@ export function useKeepTaskAfterEventDeleted(userID: string) {
               : item,
           ),
       );
-      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+      invalidateTaskSurfaces(queryClient, userID);
     },
   });
 }
@@ -1301,7 +1333,7 @@ export function useStopTaskRepeating(userID: string) {
         { queryKey: ['tasks', userID, 'detail'] },
         (prev) => (prev && prev.id === updated.id ? { ...updated, subtasks: updated.subtasks ?? prev.subtasks } : prev),
       );
-      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+      invalidateTaskSurfaces(queryClient, userID);
     },
   });
 }
@@ -1370,7 +1402,7 @@ export function useResolveTaskLink(userID: string) {
           { queryKey: ['tasks', userID, 'list'] },
           (prev) => prev?.map(updateLinks),
         );
-        void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+        invalidateTaskSurfaces(queryClient, userID);
       }
     },
   });
@@ -1433,7 +1465,7 @@ export function useDismissDeletedBlocker(userID: string) {
         { queryKey: ['tasks', userID, 'detail'] },
         (prev) => (prev && prev.id === updated.id ? { ...updated, subtasks: updated.subtasks ?? prev.subtasks } : prev),
       );
-      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+      invalidateTaskSurfaces(queryClient, userID);
     },
   });
 }
