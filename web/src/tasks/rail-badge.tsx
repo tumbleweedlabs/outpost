@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
-import { msUntilNextLocalMidnight, useTaskCounts } from './api';
+import { msUntilNextMidnight, useTaskCounts, useTasksTimezone } from './api';
 import './tasks.css';
 
 export function useTasksRailAriaLabel(userID: string, baseTitle: string): string {
@@ -15,10 +15,12 @@ export function useTasksRailAriaLabel(userID: string, baseTitle: string): string
 /**
  * Tasks Navigation Rail count badge showing open Tasks and Subtasks due today
  * or overdue. Hidden at zero; updates on task SSE events (via the shared
- * ['tasks'] query key invalidation) and automatically at local midnight.
+ * ['tasks'] query key invalidation) and automatically at midnight in the
+ * user's configured timezone.
  */
 export function TasksRailBadge({ userID }: { userID: string }) {
   const queryClient = useQueryClient();
+  const timezone = useTasksTimezone(userID);
   const { data } = useTaskCounts(userID);
 
   useEffect(() => {
@@ -27,13 +29,13 @@ export function TasksRailBadge({ userID }: { userID: string }) {
       timer = window.setTimeout(() => {
         void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
         schedule();
-      }, msUntilNextLocalMidnight());
+      }, msUntilNextMidnight(timezone));
     };
     schedule();
     return () => {
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [queryClient, userID]);
+  }, [queryClient, timezone, userID]);
 
   const count = data?.today_count ?? 0;
   if (count <= 0) {

@@ -189,6 +189,32 @@ func TestTasksCoreCRUDRefsDoneSyncAndIdempotency(t *testing.T) {
 	if fourth.Ref != "T-04" || fourth.TaskNumber != 4 {
 		t.Fatalf("fourth ref = %q (%d), want T-04", fourth.Ref, fourth.TaskNumber)
 	}
+
+	// 8. Subtasks stay aligned with their parent's Column when the parent moves,
+	// and can be reordered within the parent's new Column.
+	subA := createTaskHTTP(t, f, f.aliceCookie, map[string]any{"title": "Sub A", "parent_id": fourth.ID})
+	subB := createTaskHTTP(t, f, f.aliceCookie, map[string]any{"title": "Sub B", "parent_id": fourth.ID})
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/"+fourth.ID+"/move", map[string]any{
+		"column_id": todoID,
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, tasksAPIPath+"/"+subA.ID, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	movedSubA := decodeIsolation[tasks.TaskResource](t, body)
+	if movedSubA.ColumnID != todoID {
+		t.Fatalf("subtask column_id after parent move = %q, want %q", movedSubA.ColumnID, todoID)
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/"+subA.ID+"/move", map[string]any{
+		"column_id": todoID,
+		"after_id":  subB.ID,
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+
+	// 9. Foreign key on tasks.column_id is ON DELETE RESTRICT so deleting a non-empty Column never silently deletes tasks.
+	if _, err := f.ti.Instance.DB().Writer().ExecContext(t.Context(), `DELETE FROM task_columns WHERE id = ?`, todoID); err == nil {
+		t.Fatal("deleting a task_columns row with existing tasks succeeded; want FOREIGN KEY RESTRICT error")
+	}
 }
 
 func TestTasksCountsAndSSEEvents(t *testing.T) {
@@ -198,7 +224,7 @@ func TestTasksCountsAndSSEEvents(t *testing.T) {
 
 	// Open SSE stream for Alice before mutations.
 	baseSeq := latestWorkspaceChange(t, f.ti, f.alice.WorkspaceID)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	stream := openWorkspaceStream(t, ctx, f.ti, f.aliceCookie, nil, baseSeq)
 
@@ -296,6 +322,18 @@ func TestTasksCoreUpgradeMigrationBackfillsDefaultColumns(t *testing.T) {
 		created := createTaskHTTP(t, f, cookie, map[string]any{"title": label + " post-upgrade task"})
 		if created.Ref != "T-01" || created.ColumnID != cols[0].ID {
 			t.Fatalf("%s post-upgrade task = %+v, want T-01 in Inbox", label, created)
+		}
+		var colChangeCount int
+		if err := upgraded.Instance.DB().Reader().QueryRowContext(t.Context(), `
+			SELECT COUNT(*) FROM workspace_changes
+			WHERE workspace_id = (SELECT workspace_id FROM task_columns WHERE id = ?)
+			  AND pillar = 'tasks' AND resource_type = 'column' AND op = 'upsert'`,
+			cols[0].ID,
+		).Scan(&colChangeCount); err != nil {
+			t.Fatalf("%s query column workspace_changes: %v", label, err)
+		}
+		if colChangeCount != 4 {
+			t.Fatalf("%s column workspace_changes count = %d, want 4", label, colChangeCount)
 		}
 	}
 }

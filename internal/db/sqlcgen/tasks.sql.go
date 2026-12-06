@@ -25,15 +25,16 @@ func (q *Queries) AllocateTaskNumber(ctx context.Context, workspaceID string) (i
 }
 
 const countBoardTasksByColumn = `-- name: CountBoardTasksByColumn :many
-SELECT column_id, COUNT(*) AS task_count
-FROM tasks
-WHERE workspace_id = ?
-  AND parent_id IS NULL
-  AND archived_at IS NULL
-  AND deleted_at IS NULL
-  AND (start_date IS NULL OR start_date <= ?2)
-  AND (return_date IS NULL OR return_date <= ?2)
-GROUP BY column_id
+SELECT t.column_id, COUNT(*) AS task_count
+FROM tasks t
+JOIN task_columns c ON c.id = t.column_id AND c.workspace_id = t.workspace_id
+WHERE t.workspace_id = ?
+  AND t.parent_id IS NULL
+  AND t.archived_at IS NULL
+  AND t.deleted_at IS NULL
+  AND (t.start_date IS NULL OR t.start_date <= ?2)
+  AND (c.role = 'done' OR t.return_date IS NULL OR t.return_date <= ?2)
+GROUP BY t.column_id
 `
 
 type CountBoardTasksByColumnParams struct {
@@ -838,6 +839,40 @@ func (q *Queries) ListWorkspaceTrashedTasks(ctx context.Context, workspaceID str
 	return items, nil
 }
 
+const rebalanceTaskPosition = `-- name: RebalanceTaskPosition :one
+UPDATE tasks
+SET position = ?,
+    version = version + 1,
+    updated_at = ?
+WHERE workspace_id = ? AND id = ?
+RETURNING id, parent_id, version
+`
+
+type RebalanceTaskPositionParams struct {
+	Position    string `json:"position"`
+	UpdatedAt   string `json:"updated_at"`
+	WorkspaceID string `json:"workspace_id"`
+	ID          string `json:"id"`
+}
+
+type RebalanceTaskPositionRow struct {
+	ID       string         `json:"id"`
+	ParentID sql.NullString `json:"parent_id"`
+	Version  int64          `json:"version"`
+}
+
+func (q *Queries) RebalanceTaskPosition(ctx context.Context, arg RebalanceTaskPositionParams) (RebalanceTaskPositionRow, error) {
+	row := q.db.QueryRowContext(ctx, rebalanceTaskPosition,
+		arg.Position,
+		arg.UpdatedAt,
+		arg.WorkspaceID,
+		arg.ID,
+	)
+	var i RebalanceTaskPositionRow
+	err := row.Scan(&i.ID, &i.ParentID, &i.Version)
+	return i, err
+}
+
 const softDeleteTaskTree = `-- name: SoftDeleteTaskTree :many
 UPDATE tasks
 SET deleted_at = ?,
@@ -878,6 +913,60 @@ func (q *Queries) SoftDeleteTaskTree(ctx context.Context, arg SoftDeleteTaskTree
 	items := []SoftDeleteTaskTreeRow{}
 	for rows.Next() {
 		var i SoftDeleteTaskTreeRow
+		if err := rows.Scan(&i.ID, &i.ParentID, &i.Version); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const updateSubtasksColumnByParent = `-- name: UpdateSubtasksColumnByParent :many
+UPDATE tasks
+SET column_id = ?,
+    version = version + 1,
+    updated_at = ?
+WHERE workspace_id = ?
+  AND parent_id = ?
+  AND column_id <> ?
+RETURNING id, parent_id, version
+`
+
+type UpdateSubtasksColumnByParentParams struct {
+	ColumnID    string         `json:"column_id"`
+	UpdatedAt   string         `json:"updated_at"`
+	WorkspaceID string         `json:"workspace_id"`
+	ParentID    sql.NullString `json:"parent_id"`
+	ColumnID_2  string         `json:"column_id_2"`
+}
+
+type UpdateSubtasksColumnByParentRow struct {
+	ID       string         `json:"id"`
+	ParentID sql.NullString `json:"parent_id"`
+	Version  int64          `json:"version"`
+}
+
+func (q *Queries) UpdateSubtasksColumnByParent(ctx context.Context, arg UpdateSubtasksColumnByParentParams) ([]UpdateSubtasksColumnByParentRow, error) {
+	rows, err := q.db.QueryContext(ctx, updateSubtasksColumnByParent,
+		arg.ColumnID,
+		arg.UpdatedAt,
+		arg.WorkspaceID,
+		arg.ParentID,
+		arg.ColumnID_2,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []UpdateSubtasksColumnByParentRow{}
+	for rows.Next() {
+		var i UpdateSubtasksColumnByParentRow
 		if err := rows.Scan(&i.ID, &i.ParentID, &i.Version); err != nil {
 			return nil, err
 		}
@@ -987,21 +1076,4 @@ func (q *Queries) UpdateTask(ctx context.Context, arg UpdateTaskParams) (Task, e
 		&i.UpdatedAt,
 	)
 	return i, err
-}
-
-const updateTaskPositionOnly = `-- name: UpdateTaskPositionOnly :exec
-UPDATE tasks
-SET position = ?
-WHERE workspace_id = ? AND id = ?
-`
-
-type UpdateTaskPositionOnlyParams struct {
-	Position    string `json:"position"`
-	WorkspaceID string `json:"workspace_id"`
-	ID          string `json:"id"`
-}
-
-func (q *Queries) UpdateTaskPositionOnly(ctx context.Context, arg UpdateTaskPositionOnlyParams) error {
-	_, err := q.db.ExecContext(ctx, updateTaskPositionOnly, arg.Position, arg.WorkspaceID, arg.ID)
-	return err
 }

@@ -169,8 +169,10 @@ func takeBackTable(t testing.TB, dataDir string, table startupTable, version int
 	).Scan(&lent); err != nil || lent == 0 {
 		return // No database yet, or the real migration made the table.
 	}
-	if _, err := conn.ExecContext(ctx, "DELETE FROM workspace_changes WHERE resource_type = ?", table.resourceType); err != nil {
-		t.Fatalf("testutil: take back the %s changes before the upgrade: %v", table.resourceType, err)
+	if table.resourceType != "" {
+		if _, err := conn.ExecContext(ctx, "DELETE FROM workspace_changes WHERE resource_type = ?", table.resourceType); err != nil {
+			t.Fatalf("testutil: take back the %s changes before the upgrade: %v", table.resourceType, err)
+		}
 	}
 	if _, err := conn.ExecContext(ctx, "DROP TABLE "+table.table); err != nil {
 		t.Fatalf("testutil: take back %s before the upgrade: %v", table.table, err)
