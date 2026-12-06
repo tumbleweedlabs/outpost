@@ -57,6 +57,23 @@ type resolvedEventFollow struct {
 	DueDate        sql.NullString
 	DueTime        sql.NullString
 	StartDate      sql.NullString
+	FollowTimezone string
+}
+
+func (s *Service) resolveFollowTodayAndLoc(ctx context.Context, workspaceID, taskFollowTZ, requestTZ string) (string, *time.Location, string) {
+	fallbackTZ := strings.TrimSpace(requestTZ)
+	if fallbackTZ == "" {
+		fallbackTZ = strings.TrimSpace(taskFollowTZ)
+	}
+	today, loc := s.resolveToday(ctx, workspaceID, fallbackTZ)
+	storedTZ := ""
+	if loc != nil {
+		name := loc.String()
+		if name != "" && name != "Local" {
+			storedTZ = name
+		}
+	}
+	return today, loc, storedTZ
 }
 
 func followFromRow(row sqlcgen.Task) *TaskFollow {
@@ -442,6 +459,7 @@ func (s *Service) resolveEventFollowInputTx(
 		DueDate:        dueDate,
 		DueTime:        dueTime,
 		StartDate:      startDate,
+		FollowTimezone: locationIANAName(loc),
 	}, nil
 }
 
@@ -583,6 +601,56 @@ func (s *Service) OnCalendarEventUpsertTx(ctx context.Context, q *sqlcgen.Querie
 	return s.syncFollowingTasksToEventTx(ctx, q, row.WorkspaceID, row)
 }
 
+// OnCalendarEventSplitTx implements calendar.EventFollowHook for "this and
+// following" edits that split a recurring series into pastRow (truncated
+// original row) and futureRow (new event row with a fresh ID and UID). Any
+// following task whose current or waiting occurrence is no longer covered by
+// pastRow rebinds to futureRow and syncs to its updated schedule.
+func (s *Service) OnCalendarEventSplitTx(ctx context.Context, q *sqlcgen.Queries, _ calendar.Origin, pastRow, futureRow sqlcgen.CalendarEvent) error {
+	candidates, err := q.ListActiveTasksFollowingEventForUpsert(ctx, sqlcgen.ListActiveTasksFollowingEventForUpsertParams{
+		WorkspaceID: pastRow.WorkspaceID,
+		EventID:     sql.NullString{String: pastRow.ID, Valid: true},
+		EventUid:    sql.NullString{String: pastRow.Uid, Valid: pastRow.Uid != ""},
+	})
+	if err != nil {
+		return fmt.Errorf("tasks: list tasks following split event: %w", err)
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+
+	weekStart := s.resolveWeekStart(ctx, pastRow.WorkspaceID)
+	defaults := s.resolveReminderDefaults(ctx, pastRow.WorkspaceID)
+	nowStr := db.FormatTime(s.clock.Now().UTC())
+
+	for _, t := range candidates {
+		if t.FollowKind == FollowKindEvent && t.FollowEventID.Valid && t.FollowEventID.String != "" && t.FollowEventID.String != pastRow.ID {
+			if _, liveErr := q.GetFollowCalendarEventByID(ctx, sqlcgen.GetFollowCalendarEventByIDParams{
+				WorkspaceID: pastRow.WorkspaceID,
+				ID:          t.FollowEventID.String,
+			}); liveErr == nil {
+				continue
+			} else if !errors.Is(liveErr, sql.ErrNoRows) {
+				return liveErr
+			}
+		}
+
+		today, loc, _ := s.resolveFollowTodayAndLoc(ctx, pastRow.WorkspaceID, t.FollowTimezone, "")
+		_, coveredByPast, err := s.findEventOccurrenceForTaskTx(ctx, q, pastRow.WorkspaceID, t, pastRow, today, loc)
+		if err != nil {
+			return err
+		}
+		target := pastRow
+		if !coveredByPast {
+			target = futureRow
+		}
+		if err := s.syncSingleFollowingTaskToEventTx(ctx, q, pastRow.WorkspaceID, t, target, today, loc, weekStart, defaults, nowStr); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Service) syncFollowingTasksToEventTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, row sqlcgen.CalendarEvent) error {
 	candidates, err := q.ListActiveTasksFollowingEventForUpsert(ctx, sqlcgen.ListActiveTasksFollowingEventForUpsertParams{
 		WorkspaceID: workspaceID,
@@ -596,12 +664,16 @@ func (s *Service) syncFollowingTasksToEventTx(ctx context.Context, q *sqlcgen.Qu
 		return nil
 	}
 
-	today, loc := s.resolveToday(ctx, workspaceID, "")
 	weekStart := s.resolveWeekStart(ctx, workspaceID)
 	defaults := s.resolveReminderDefaults(ctx, workspaceID)
 	nowStr := db.FormatTime(s.clock.Now().UTC())
 
 	for _, t := range candidates {
+		// Defensive guard: never heal an externally-deleted task if the user has
+		// already configured a manual recurrence rule on it.
+		if t.FollowEventDeleted != 0 && t.RecurrenceFreq.Valid && strings.TrimSpace(t.RecurrenceFreq.String) != "" {
+			continue
+		}
 		// If this task actively follows a different, still-live copy of the same UID
 		// (e.g. a second copy exists on a subscription calendar), leave it attached
 		// to its current live event rather than hijacking it.
@@ -616,6 +688,7 @@ func (s *Service) syncFollowingTasksToEventTx(ctx context.Context, q *sqlcgen.Qu
 			}
 		}
 
+		today, loc, _ := s.resolveFollowTodayAndLoc(ctx, workspaceID, t.FollowTimezone, "")
 		if err := s.syncSingleFollowingTaskToEventTx(ctx, q, workspaceID, t, row, today, loc, weekStart, defaults, nowStr); err != nil {
 			return err
 		}
@@ -623,7 +696,7 @@ func (s *Service) syncFollowingTasksToEventTx(ctx context.Context, q *sqlcgen.Qu
 	return nil
 }
 
-func (s *Service) syncSingleFollowingTaskToEventTx(
+func (s *Service) findEventOccurrenceForTaskTx(
 	ctx context.Context,
 	q *sqlcgen.Queries,
 	workspaceID string,
@@ -631,16 +704,7 @@ func (s *Service) syncSingleFollowingTaskToEventTx(
 	evt sqlcgen.CalendarEvent,
 	today string,
 	loc *time.Location,
-	weekStart string,
-	defaults ReminderDefaults,
-	nowStr string,
-) error {
-	var (
-		occ   eventOccurrenceDateTime
-		found bool
-		err   error
-	)
-
+) (eventOccurrenceDateTime, bool, error) {
 	restingInDone := t.CompletedAt.Valid && t.ReturnDate.Valid && !IsReturnedRecurring(t, today)
 	openOrReturned := !t.CompletedAt.Valid || IsReturnedRecurring(t, today)
 
@@ -667,31 +731,9 @@ func (s *Service) syncSingleFollowingTaskToEventTx(
 				minExclusive = histSched
 			}
 		} else if !errors.Is(hErr, sql.ErrNoRows) {
-			return hErr
+			return eventOccurrenceDateTime{}, false, hErr
 		}
-		occ, found, err = nextEventOccurrence(ctx, evt.Ical, evt.Recurring, minExclusive, false, loc)
-		if err != nil {
-			return err
-		}
-		if !found {
-			// No remaining occurrence after the last completion: stop repeating cleanly without prompting.
-			updated, dErr := q.DetachFollowingTask(ctx, sqlcgen.DetachFollowingTaskParams{
-				FollowEventUid:       sql.NullString{},
-				FollowShowDaysBefore: sql.NullInt64{},
-				FollowEventDeleted:   0,
-				ReturnDate:           sql.NullString{},
-				UpdatedAt:            nowStr,
-				WorkspaceID:          workspaceID,
-				ID:                   t.ID,
-			})
-			if dErr != nil {
-				return fmt.Errorf("tasks: detach ended repeating event task: %w", dErr)
-			}
-			if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, t.ID); err != nil {
-				return err
-			}
-			return s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert)
-		}
+		return nextEventOccurrence(ctx, evt.Ical, evt.Recurring, minExclusive, false, loc)
 
 	case openOrReturned:
 		if evt.Recurring {
@@ -705,56 +747,72 @@ func (s *Service) syncSingleFollowingTaskToEventTx(
 					histSched = hist.DueDate
 				}
 				if histSched != "" {
-					occ, found, err = nextEventOccurrence(ctx, evt.Ical, true, histSched, false, loc)
+					return nextEventOccurrence(ctx, evt.Ical, true, histSched, false, loc)
 				}
 			} else if !errors.Is(hErr, sql.ErrNoRows) {
-				return hErr
+				return eventOccurrenceDateTime{}, false, hErr
 			}
-			if err != nil {
-				return err
+			minDate := today
+			if t.ScheduledDueDate.Valid && t.ScheduledDueDate.String != "" && t.ScheduledDueDate.String < minDate {
+				minDate = t.ScheduledDueDate.String
 			}
-			if !found && errors.Is(hErr, sql.ErrNoRows) {
-				minDate := today
-				if t.ScheduledDueDate.Valid && t.ScheduledDueDate.String != "" && t.ScheduledDueDate.String < minDate {
-					minDate = t.ScheduledDueDate.String
-				}
-				occ, found, err = nextEventOccurrence(ctx, evt.Ical, true, minDate, true, loc)
-				if err != nil {
-					return err
-				}
-			}
-		} else {
-			occ, found, err = singleEventOccurrence(ctx, evt.Ical, loc)
-			if err != nil {
-				return err
-			}
+			return nextEventOccurrence(ctx, evt.Ical, true, minDate, true, loc)
 		}
-		if !found {
-			// Event occurrence(s) cancelled or repeating series truncated with no remaining occurrence.
-			updated, dErr := q.DetachFollowingTask(ctx, sqlcgen.DetachFollowingTaskParams{
-				FollowEventUid:       sql.NullString{},
-				FollowShowDaysBefore: sql.NullInt64{},
-				FollowEventDeleted:   0,
-				ReturnDate:           sql.NullString{},
-				UpdatedAt:            nowStr,
-				WorkspaceID:          workspaceID,
-				ID:                   t.ID,
-			})
-			if dErr != nil {
-				return fmt.Errorf("tasks: detach truncated event task: %w", dErr)
-			}
-			return s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert)
-		}
+		return singleEventOccurrence(ctx, evt.Ical, loc)
 
 	default:
-		// Already completed non-returning task (e.g. finished single-event task).
-		occ, found, err = nextEventOccurrence(ctx, evt.Ical, evt.Recurring, today, true, loc)
-		if err != nil {
-			return err
+		return nextEventOccurrence(ctx, evt.Ical, evt.Recurring, today, true, loc)
+	}
+}
+
+func (s *Service) syncSingleFollowingTaskToEventTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	workspaceID string,
+	t sqlcgen.Task,
+	evt sqlcgen.CalendarEvent,
+	today string,
+	loc *time.Location,
+	weekStart string,
+	defaults ReminderDefaults,
+	nowStr string,
+) error {
+	restingInDone := t.CompletedAt.Valid && t.ReturnDate.Valid && !IsReturnedRecurring(t, today)
+	openOrReturned := !t.CompletedAt.Valid || IsReturnedRecurring(t, today)
+
+	var completedDay string
+	if t.CompletedAt.Valid {
+		completedDay = today
+		if ts, pErr := time.Parse(time.RFC3339Nano, t.CompletedAt.String); pErr == nil {
+			completedDay = ts.In(loc).Format(time.DateOnly)
 		}
-		if !found {
+	}
+
+	occ, found, err := s.findEventOccurrenceForTaskTx(ctx, q, workspaceID, t, evt, today, loc)
+	if err != nil {
+		return err
+	}
+	if !found {
+		if !restingInDone && !openOrReturned {
 			return nil
 		}
+		updated, dErr := q.DetachFollowingTask(ctx, sqlcgen.DetachFollowingTaskParams{
+			FollowEventUid:       sql.NullString{},
+			FollowShowDaysBefore: sql.NullInt64{},
+			FollowEventDeleted:   0,
+			FollowTimezone:       "",
+			ReturnDate:           sql.NullString{},
+			UpdatedAt:            nowStr,
+			WorkspaceID:          workspaceID,
+			ID:                   t.ID,
+		})
+		if dErr != nil {
+			return fmt.Errorf("tasks: detach ended/truncated event task: %w", dErr)
+		}
+		if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, t.ID); err != nil {
+			return err
+		}
+		return s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert)
 	}
 
 	newSchedDate := sql.NullString{String: occ.DueDate, Valid: true}
@@ -913,6 +971,7 @@ func (s *Service) OnCalendarEventDeleteTx(
 					FollowContactID:      sql.NullString{},
 					FollowShowDaysBefore: sql.NullInt64{},
 					FollowEventDeleted:   0,
+					FollowTimezone:       "",
 					WorkspaceID:          row.WorkspaceID,
 					ID:                   t.ID,
 				}); err != nil {
@@ -944,6 +1003,7 @@ func (s *Service) OnCalendarEventDeleteTx(
 				FollowEventUid:       sql.NullString{},
 				FollowShowDaysBefore: sql.NullInt64{},
 				FollowEventDeleted:   0,
+				FollowTimezone:       "",
 				ReturnDate:           sql.NullString{},
 				UpdatedAt:            nowStr,
 				WorkspaceID:          row.WorkspaceID,
@@ -979,8 +1039,8 @@ func (s *Service) OnCalendarEventDeleteTx(
 	}
 
 	for _, t := range candidates {
-		// Preserve follow_event_uid and follow_show_days_before while flagged so a
-		// cross-calendar delete-then-insert sync move in the next collection's tx
+		// Preserve follow_event_uid, follow_show_days_before, and follow_timezone while flagged
+		// so a cross-calendar delete-then-insert sync move in the next collection's tx
 		// automatically heals and reattaches the task.
 		uid := t.FollowEventUid
 		if !uid.Valid || strings.TrimSpace(uid.String) == "" {
@@ -990,6 +1050,7 @@ func (s *Service) OnCalendarEventDeleteTx(
 			FollowEventUid:       uid,
 			FollowShowDaysBefore: t.FollowShowDaysBefore,
 			FollowEventDeleted:   1,
+			FollowTimezone:       t.FollowTimezone,
 			ReturnDate:           sql.NullString{},
 			UpdatedAt:            nowStr,
 			WorkspaceID:          row.WorkspaceID,

@@ -14,14 +14,34 @@ import (
 const countActiveTasksFollowingEvent = `-- name: CountActiveTasksFollowingEvent :one
 SELECT COUNT(*)
 FROM tasks
-WHERE workspace_id = ?1
-  AND archived_at IS NULL
-  AND deleted_at IS NULL
-  AND follow_kind = 'event'
-  AND (
-      follow_event_id = ?2
-      OR (?3 <> '' AND follow_event_uid = ?3)
-  )
+WHERE id IN (
+    SELECT t1.id
+    FROM tasks t1
+    WHERE t1.workspace_id = ?1
+      AND t1.follow_event_id = ?2
+      AND t1.follow_kind = 'event'
+      AND t1.archived_at IS NULL
+      AND t1.deleted_at IS NULL
+    UNION
+    SELECT t2.id
+    FROM tasks t2
+    WHERE t2.workspace_id = ?1
+      AND ?3 <> ''
+      AND t2.follow_event_uid = ?3
+      AND t2.follow_kind = 'event'
+      AND t2.archived_at IS NULL
+      AND t2.deleted_at IS NULL
+      AND (
+          t2.follow_event_id IS NULL
+          OR t2.follow_event_id = ''
+          OR NOT EXISTS (
+              SELECT 1
+              FROM calendar_events ce
+              WHERE ce.workspace_id = t2.workspace_id
+                AND ce.id = t2.follow_event_id
+          )
+      )
+)
 `
 
 type CountActiveTasksFollowingEventParams struct {
@@ -44,17 +64,19 @@ SET follow_kind = '',
     follow_event_uid = ?,
     follow_show_days_before = ?,
     follow_event_deleted = ?,
+    follow_timezone = ?,
     return_date = ?,
     version = version + 1,
     updated_at = ?
 WHERE workspace_id = ? AND id = ?
-RETURNING id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date
+RETURNING id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date, follow_timezone
 `
 
 type DetachFollowingTaskParams struct {
 	FollowEventUid       sql.NullString `json:"follow_event_uid"`
 	FollowShowDaysBefore sql.NullInt64  `json:"follow_show_days_before"`
 	FollowEventDeleted   int64          `json:"follow_event_deleted"`
+	FollowTimezone       string         `json:"follow_timezone"`
 	ReturnDate           sql.NullString `json:"return_date"`
 	UpdatedAt            string         `json:"updated_at"`
 	WorkspaceID          string         `json:"workspace_id"`
@@ -66,6 +88,7 @@ func (q *Queries) DetachFollowingTask(ctx context.Context, arg DetachFollowingTa
 		arg.FollowEventUid,
 		arg.FollowShowDaysBefore,
 		arg.FollowEventDeleted,
+		arg.FollowTimezone,
 		arg.ReturnDate,
 		arg.UpdatedAt,
 		arg.WorkspaceID,
@@ -109,6 +132,7 @@ func (q *Queries) DetachFollowingTask(ctx context.Context, arg DetachFollowingTa
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.RecurrenceAnchorDate,
+		&i.FollowTimezone,
 	)
 	return i, err
 }
@@ -308,10 +332,11 @@ SET follow_kind = '',
     follow_contact_id = NULL,
     follow_show_days_before = NULL,
     follow_event_deleted = 0,
+    follow_timezone = '',
     version = version + 1,
     updated_at = ?
 WHERE workspace_id = ? AND id = ?
-RETURNING id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date
+RETURNING id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date, follow_timezone
 `
 
 type KeepTaskAfterEventDeletedParams struct {
@@ -360,21 +385,32 @@ func (q *Queries) KeepTaskAfterEventDeleted(ctx context.Context, arg KeepTaskAft
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.RecurrenceAnchorDate,
+		&i.FollowTimezone,
 	)
 	return i, err
 }
 
 const listActiveTasksFollowingEventForDelete = `-- name: ListActiveTasksFollowingEventForDelete :many
-SELECT id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date
+SELECT id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date, follow_timezone
 FROM tasks
-WHERE workspace_id = ?1
-  AND archived_at IS NULL
-  AND deleted_at IS NULL
-  AND follow_kind = 'event'
-  AND (
-      follow_event_id = ?2
-      OR (?3 <> '' AND follow_event_uid = ?3)
-  )
+WHERE id IN (
+    SELECT t1.id
+    FROM tasks t1
+    WHERE t1.workspace_id = ?1
+      AND t1.follow_event_id = ?2
+      AND t1.follow_kind = 'event'
+      AND t1.archived_at IS NULL
+      AND t1.deleted_at IS NULL
+    UNION
+    SELECT t2.id
+    FROM tasks t2
+    WHERE t2.workspace_id = ?1
+      AND ?3 <> ''
+      AND t2.follow_event_uid = ?3
+      AND t2.follow_kind = 'event'
+      AND t2.archived_at IS NULL
+      AND t2.deleted_at IS NULL
+)
 ORDER BY id ASC
 `
 
@@ -430,6 +466,7 @@ func (q *Queries) ListActiveTasksFollowingEventForDelete(ctx context.Context, ar
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.RecurrenceAnchorDate,
+			&i.FollowTimezone,
 		); err != nil {
 			return nil, err
 		}
@@ -445,18 +482,32 @@ func (q *Queries) ListActiveTasksFollowingEventForDelete(ctx context.Context, ar
 }
 
 const listActiveTasksFollowingEventForUpsert = `-- name: ListActiveTasksFollowingEventForUpsert :many
-SELECT id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date
+SELECT id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date, follow_timezone
 FROM tasks
-WHERE workspace_id = ?1
-  AND archived_at IS NULL
-  AND deleted_at IS NULL
-  AND (
-      (follow_kind = 'event' AND (
-          follow_event_id = ?2
-          OR (?3 <> '' AND follow_event_uid = ?3)
-      ))
-      OR (follow_event_deleted = 1 AND ?3 <> '' AND follow_event_uid = ?3)
-  )
+WHERE id IN (
+    SELECT t1.id
+    FROM tasks t1
+    WHERE t1.workspace_id = ?1
+      AND t1.follow_event_id = ?2
+      AND t1.follow_kind = 'event'
+      AND t1.archived_at IS NULL
+      AND t1.deleted_at IS NULL
+    UNION
+    SELECT t2.id
+    FROM tasks t2
+    WHERE t2.workspace_id = ?1
+      AND ?3 <> ''
+      AND t2.follow_event_uid = ?3
+      AND t2.archived_at IS NULL
+      AND t2.deleted_at IS NULL
+      AND (
+          t2.follow_kind = 'event'
+          OR (
+              t2.follow_event_deleted = 1
+              AND (t2.recurrence_freq IS NULL OR t2.recurrence_freq = '')
+          )
+      )
+)
 ORDER BY id ASC
 `
 
@@ -512,6 +563,7 @@ func (q *Queries) ListActiveTasksFollowingEventForUpsert(ctx context.Context, ar
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.RecurrenceAnchorDate,
+			&i.FollowTimezone,
 		); err != nil {
 			return nil, err
 		}
@@ -682,7 +734,7 @@ SET follow_kind = ?,
     version = version + 1,
     updated_at = ?
 WHERE workspace_id = ? AND id = ?
-RETURNING id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date
+RETURNING id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date, follow_timezone
 `
 
 type SyncFollowingTaskScheduleParams struct {
@@ -763,6 +815,7 @@ func (q *Queries) SyncFollowingTaskSchedule(ctx context.Context, arg SyncFollowi
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.RecurrenceAnchorDate,
+		&i.FollowTimezone,
 	)
 	return i, err
 }
@@ -774,9 +827,10 @@ SET follow_kind = ?,
     follow_event_uid = ?,
     follow_contact_id = ?,
     follow_show_days_before = ?,
-    follow_event_deleted = ?
+    follow_event_deleted = ?,
+    follow_timezone = ?
 WHERE workspace_id = ? AND id = ?
-RETURNING id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date
+RETURNING id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date, follow_timezone
 `
 
 type UpdateTaskFollowFieldsParams struct {
@@ -786,6 +840,7 @@ type UpdateTaskFollowFieldsParams struct {
 	FollowContactID      sql.NullString `json:"follow_contact_id"`
 	FollowShowDaysBefore sql.NullInt64  `json:"follow_show_days_before"`
 	FollowEventDeleted   int64          `json:"follow_event_deleted"`
+	FollowTimezone       string         `json:"follow_timezone"`
 	WorkspaceID          string         `json:"workspace_id"`
 	ID                   string         `json:"id"`
 }
@@ -798,6 +853,7 @@ func (q *Queries) UpdateTaskFollowFields(ctx context.Context, arg UpdateTaskFoll
 		arg.FollowContactID,
 		arg.FollowShowDaysBefore,
 		arg.FollowEventDeleted,
+		arg.FollowTimezone,
 		arg.WorkspaceID,
 		arg.ID,
 	)
@@ -839,6 +895,7 @@ func (q *Queries) UpdateTaskFollowFields(ctx context.Context, arg UpdateTaskFoll
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.RecurrenceAnchorDate,
+		&i.FollowTimezone,
 	)
 	return i, err
 }

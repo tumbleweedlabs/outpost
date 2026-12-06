@@ -299,13 +299,14 @@ func TestTasksFollowEventRepeatingAndExceptions(t *testing.T) {
 		t.Fatalf("completed repeating follow = %+v", completed)
 	}
 
-	// Uncomplete on Mar 8 -> reverts completion history and restores Mar 10 / scheduled Mar 9.
+	// Uncomplete on Mar 8 -> reverts completion history and restores Mar 10 / scheduled Mar 9 AND start_date Mar 6!
 	resp, body = doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/"+task.ID+"/uncomplete", nil, f.aliceCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
 	uncompleted := decodeIsolation[tasks.TaskResource](t, body)
 	if strPtrVal(uncompleted.DueDate) != "2027-03-10" || strPtrVal(uncompleted.ScheduledDueDate) != "2027-03-09" ||
+		strPtrVal(uncompleted.StartDate) != "2027-03-06" ||
 		uncompleted.ReturnDate != nil || uncompleted.CompletionCount != 0 {
-		t.Fatalf("uncompleted repeating follow = %+v", uncompleted)
+		t.Fatalf("uncompleted repeating follow = %+v, want due 2027-03-10 sched 2027-03-09 start 2027-03-06", uncompleted)
 	}
 
 	// Complete again on Mar 8 -> advances to Apr 13, return_date = Apr 10.
@@ -790,4 +791,219 @@ func TestTasksFollowEventBulkDueDateDetaches(t *testing.T) {
 	if doc := readScopedEvent(t, f, evt.ID); doc.Start != "2027-05-15" || doc.FollowingTaskCount != 0 {
 		t.Fatalf("bulk due_date touched event: %+v", doc)
 	}
+}
+
+// TestTasksFollowEventCriticRegressionCases verifies edge cases caught during
+// critic review:
+//   - "this and following" series split rebinds following tasks to the new future event
+//   - Unset calendar_timezone preserves the browser timezone stored at follow time
+//   - Editing due_date/recurrence on an externally-deleted task clears heal state
+//     so re-importing the same UID never overrides the user's manual schedule
+//   - Same-UID copies across two calendars report accurate per-event following_task_count
+//   - Updating only follow.show_days_before preserves snooze without resetting due_date
+func TestTasksFollowEventCriticRegressionCases(t *testing.T) {
+	t.Parallel()
+
+	// 1. "this and following" series split rebinds following task to the new future event.
+	t.Run("following_scope_split_rebinds", func(t *testing.T) {
+		t.Parallel()
+		// Mondays: 2027-05-03, 2027-05-10, 2027-05-17, 2027-05-24.
+		f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2027, 5, 5, 9, 0, 0, 0, time.UTC)))
+		cal := createCalendarHTTP(t, f)
+		evt := createCalendarEventHTTP(t, f, map[string]string{
+			"calendar_id": cal.ID,
+			"icalendar": scopedCalendarFixture(
+				"UID:split-series@example.test",
+				"DTSTART:20270503T100000Z",
+				"DTEND:20270503T110000Z",
+				"RRULE:FREQ=WEEKLY",
+				"SUMMARY:Weekly Sync",
+			),
+		}, "")
+
+		task := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+			"title":  "Prep weekly notes",
+			"follow": map[string]any{"kind": "event", "event_id": evt.ID, "show_days_before": 1},
+		})
+		if strPtrVal(task.DueDate) != "2027-05-10" || strPtrVal(task.DueTime) != "10:00" {
+			t.Fatalf("initial split task = %+v, want 2027-05-10 10:00", task)
+		}
+
+		// Edit "this and following" starting at 2027-05-10 -> move to Tuesday 2027-05-11 15:00Z!
+		headers := sameOriginHeaders(f.ti)
+		headers["If-Match"] = evt.ETag
+		resp, body := doJSONReq(t, f.ti, http.MethodPatch, scopedEventPath(evt.ID, "following", "2027-05-10T10:00:00Z"), map[string]any{
+			"start":    "2027-05-11T15:00:00",
+			"end":      "2027-05-11T16:00:00",
+			"timezone": "UTC",
+		}, f.aliceCookie, headers)
+		assertAccountStatus(t, resp, body, http.StatusOK, "")
+		futureEvt := decodeIsolation[httpapi.CalendarEventDocument](t, body)
+		if futureEvt.ID == evt.ID {
+			t.Fatalf("expected split to create a new future event ID, got same %s", futureEvt.ID)
+		}
+
+		afterSplit := getTaskHTTP(t, f, f.aliceCookie, task.ID)
+		if afterSplit.Follow == nil || strPtrVal(afterSplit.Follow.EventID) != futureEvt.ID ||
+			afterSplit.FollowEventDeleted ||
+			strPtrVal(afterSplit.DueDate) != "2027-05-11" || strPtrVal(afterSplit.DueTime) != "15:00" ||
+			strPtrVal(afterSplit.StartDate) != "2027-05-10" {
+			t.Fatalf("after following-scope split = %+v, want rebound to %s at 2027-05-11 15:00", afterSplit, futureEvt.ID)
+		}
+	})
+
+	// 2. Unset calendar_timezone preserves browser ?timezone= across later event edits + snooze + show_days_before tweak.
+	t.Run("unset_calendar_timezone_and_lead_days_tweak", func(t *testing.T) {
+		t.Parallel()
+		f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2027, 6, 1, 12, 0, 0, 0, time.UTC)))
+		cal := createCalendarHTTP(t, f)
+		// 2027-06-11T03:00:00Z is 2027-06-10 20:00 in America/Los_Angeles (UTC-7).
+		evt := createCalendarEventHTTP(t, f, map[string]string{
+			"calendar_id": cal.ID,
+			"icalendar": scopedCalendarFixture(
+				"UID:browser-tz-follow@example.test",
+				"DTSTART:20270611T030000Z",
+				"DTEND:20270611T040000Z",
+				"SUMMARY:Evening Dinner",
+			),
+		}, "")
+
+		resp, body := doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"?timezone=America/Los_Angeles", map[string]any{
+			"title":  "Buy wine",
+			"follow": map[string]any{"kind": "event", "event_id": evt.ID, "show_days_before": 1},
+		}, f.aliceCookie, sameOriginHeaders(f.ti))
+		assertAccountStatus(t, resp, body, http.StatusCreated, "")
+		task := decodeIsolation[tasks.TaskResource](t, body)
+		if strPtrVal(task.DueDate) != "2027-06-10" || strPtrVal(task.DueTime) != "20:00" || strPtrVal(task.StartDate) != "2027-06-09" {
+			t.Fatalf("initial browser-tz task = %+v, want 2027-06-10 20:00 start 2027-06-09", task)
+		}
+
+		// Snooze to 2027-06-10 18:00.
+		resp, body = doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/"+task.ID+"/snooze?timezone=America/Los_Angeles", map[string]any{
+			"due_date": "2027-06-10",
+			"due_time": "18:00",
+		}, f.aliceCookie, sameOriginHeaders(f.ti))
+		assertAccountStatus(t, resp, body, http.StatusOK, "")
+		snoozed := decodeIsolation[tasks.TaskResource](t, body)
+
+		// Non-timing edit on the event MUST NOT shift to UTC (2027-06-11 03:00) or wipe snooze!
+		headers := sameOriginHeaders(f.ti)
+		headers["If-Match"] = evt.ETag
+		resp, body = doJSONReq(t, f.ti, http.MethodPatch, calendarEventsPath+"/"+evt.ID, map[string]any{
+			"summary": "Evening Birthday Dinner",
+		}, f.aliceCookie, headers)
+		assertAccountStatus(t, resp, body, http.StatusOK, "")
+
+		afterTitleEdit := getTaskHTTP(t, f, f.aliceCookie, task.ID)
+		if strPtrVal(afterTitleEdit.DueDate) != "2027-06-10" || strPtrVal(afterTitleEdit.DueTime) != "18:00" ||
+			strPtrVal(afterTitleEdit.ScheduledDueDate) != "2027-06-10" || strPtrVal(afterTitleEdit.ScheduledDueTime) != "20:00" ||
+			afterTitleEdit.Version != snoozed.Version {
+			t.Fatalf("unset calendar_timezone shifted date or wiped snooze: %+v", afterTitleEdit)
+		}
+
+		// Updating only follow.show_days_before from 1 -> 3 updates start_date without dropping snooze!
+		patchHeaders := sameOriginHeaders(f.ti)
+		patchHeaders["If-Match"] = afterTitleEdit.ETag
+		resp, body = doJSONReq(t, f.ti, http.MethodPatch, tasksAPIPath+"/"+task.ID+"?timezone=America/Los_Angeles", map[string]any{
+			"follow": map[string]any{"kind": "event", "event_id": evt.ID, "show_days_before": 3},
+		}, f.aliceCookie, patchHeaders)
+		assertAccountStatus(t, resp, body, http.StatusOK, "")
+		tweaked := decodeIsolation[tasks.TaskResource](t, body)
+		if strPtrVal(tweaked.DueDate) != "2027-06-10" || strPtrVal(tweaked.DueTime) != "18:00" ||
+			strPtrVal(tweaked.StartDate) != "2027-06-07" {
+			t.Fatalf("changing show_days_before should preserve snooze and update start_date: %+v", tweaked)
+		}
+	})
+
+	// 3. Manual edit on externally-deleted task prevents later UID re-insert from overriding user's date/recurrence.
+	t.Run("flagged_task_manual_edit_prevents_resurrection", func(t *testing.T) {
+		t.Parallel()
+		f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2027, 5, 1, 9, 0, 0, 0, time.UTC)))
+		cal := createCalendarHTTP(t, f)
+		dav := newDAVFixtureClientFor(t, f, f.aliceCookie, "read_write")
+
+		const uid = "no-resurrect@example.test"
+		evt := createCalendarEventHTTP(t, f, map[string]string{
+			"calendar_id": cal.ID,
+			"icalendar":   scopedCalendarFixture("UID:"+uid, "DTSTART;VALUE=DATE:20270515", "SUMMARY:Original"),
+		}, "")
+		task := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+			"title":  "Do not resurrect",
+			"follow": map[string]any{"kind": "event", "event_id": evt.ID},
+		})
+
+		// External delete via DAV -> flagged with follow_event_deleted = true.
+		davPath := dav.home + cal.Slug + "/" + evt.ID + ".ics"
+		dav.call(t, http.MethodDelete, davPath, "", map[string]string{"If-Match": evt.ETag}, http.StatusNoContent)
+		flagged := getTaskHTTP(t, f, f.aliceCookie, task.ID)
+		if !flagged.FollowEventDeleted {
+			t.Fatalf("expected follow_event_deleted=true, got %+v", flagged)
+		}
+
+		// User sets their own due_date and manual weekly recurrence on the flagged task.
+		patchHeaders := sameOriginHeaders(f.ti)
+		patchHeaders["If-Match"] = flagged.ETag
+		resp, body := doJSONReq(t, f.ti, http.MethodPatch, tasksAPIPath+"/"+task.ID, map[string]any{
+			"due_date":   "2027-07-01",
+			"recurrence": map[string]any{"frequency": "weekly", "interval": 1},
+		}, f.aliceCookie, patchHeaders)
+		assertAccountStatus(t, resp, body, http.StatusOK, "")
+		manual := decodeIsolation[tasks.TaskResource](t, body)
+		if manual.FollowEventDeleted || manual.Follow != nil || strPtrVal(manual.DueDate) != "2027-07-01" || manual.Recurrence == nil {
+			t.Fatalf("manual edit on flagged task = %+v", manual)
+		}
+
+		// Later, an event with the same UID is inserted on a calendar -> must NOT override user's manual schedule!
+		_ = createCalendarEventHTTP(t, f, map[string]string{
+			"calendar_id": cal.ID,
+			"icalendar":   scopedCalendarFixture("UID:"+uid, "DTSTART;VALUE=DATE:20270909", "SUMMARY:Re-imported"),
+		}, "")
+
+		afterReinsert := getTaskHTTP(t, f, f.aliceCookie, task.ID)
+		if afterReinsert.Follow != nil || afterReinsert.FollowEventDeleted ||
+			strPtrVal(afterReinsert.DueDate) != "2027-07-01" ||
+			afterReinsert.Recurrence == nil || afterReinsert.Recurrence.Frequency != "weekly" {
+			t.Fatalf("same-UID re-insert resurrected follow and clobbered manual schedule: %+v", afterReinsert)
+		}
+	})
+
+	// 4. Same-UID copies across two calendars count only the tasks following each specific live copy.
+	t.Run("following_task_count_exact_for_duplicate_uid", func(t *testing.T) {
+		t.Parallel()
+		f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2027, 5, 1, 9, 0, 0, 0, time.UTC)))
+		calA := createCalendarHTTP(t, f)
+		resp, body := doJSONReq(t, f.ti, http.MethodPost, calendarsPath, map[string]any{"name": "Secondary"}, f.aliceCookie, sameOriginHeaders(f.ti))
+		assertAccountStatus(t, resp, body, http.StatusCreated, "")
+		calB := decodeIsolation[httpapi.CalendarResource](t, body)
+
+		const dupUID = "dup-uid-count@example.test"
+		evtA := createCalendarEventHTTP(t, f, map[string]string{
+			"calendar_id": calA.ID,
+			"icalendar":   scopedCalendarFixture("UID:"+dupUID, "DTSTART;VALUE=DATE:20270515", "SUMMARY:Copy A"),
+		}, "")
+		evtB := createCalendarEventHTTP(t, f, map[string]string{
+			"calendar_id": calB.ID,
+			"icalendar":   scopedCalendarFixture("UID:"+dupUID, "DTSTART;VALUE=DATE:20270515", "SUMMARY:Copy B"),
+		}, "")
+
+		_ = createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+			"title":  "Follows Copy A",
+			"follow": map[string]any{"kind": "event", "event_id": evtA.ID},
+		})
+		_ = createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+			"title":  "Follows Copy B 1",
+			"follow": map[string]any{"kind": "event", "event_id": evtB.ID},
+		})
+		_ = createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+			"title":  "Follows Copy B 2",
+			"follow": map[string]any{"kind": "event", "event_id": evtB.ID},
+		})
+
+		if docA := readScopedEvent(t, f, evtA.ID); docA.FollowingTaskCount != 1 {
+			t.Fatalf("evtA following_task_count = %d, want 1", docA.FollowingTaskCount)
+		}
+		if docB := readScopedEvent(t, f, evtB.ID); docB.FollowingTaskCount != 2 {
+			t.Fatalf("evtB following_task_count = %d, want 2", docB.FollowingTaskCount)
+		}
+	})
 }

@@ -599,7 +599,7 @@ func (q *Queries) ListTaskLinksByTaskIDs(ctx context.Context, arg ListTaskLinksB
 }
 
 const listTasksLinkedToDriveItem = `-- name: ListTasksLinkedToDriveItem :many
-SELECT DISTINCT t.id, t.workspace_id, t.task_number, t.parent_id, t.column_id, t.previous_column_id, t.position, t.title, t.description, t.priority, t.due_date, t.due_time, t.scheduled_due_date, t.scheduled_due_time, t.start_date, t.recurrence_freq, t.recurrence_interval, t.recurrence_weekdays, t.show_days_before_due, t.return_date, t.reminder_kind, t.reminder_offset_minutes, t.reminder_time, t.follow_kind, t.follow_event_id, t.follow_event_uid, t.follow_contact_id, t.follow_show_days_before, t.follow_event_deleted, t.completed_at, t.archived_at, t.deleted_at, t.version, t.created_at, t.updated_at, t.recurrence_anchor_date
+SELECT DISTINCT t.id, t.workspace_id, t.task_number, t.parent_id, t.column_id, t.previous_column_id, t.position, t.title, t.description, t.priority, t.due_date, t.due_time, t.scheduled_due_date, t.scheduled_due_time, t.start_date, t.recurrence_freq, t.recurrence_interval, t.recurrence_weekdays, t.show_days_before_due, t.return_date, t.reminder_kind, t.reminder_offset_minutes, t.reminder_time, t.follow_kind, t.follow_event_id, t.follow_event_uid, t.follow_contact_id, t.follow_show_days_before, t.follow_event_deleted, t.completed_at, t.archived_at, t.deleted_at, t.version, t.created_at, t.updated_at, t.recurrence_anchor_date, t.follow_timezone
 FROM tasks t
 JOIN task_links tl ON tl.workspace_id = t.workspace_id AND tl.task_id = t.id
 WHERE tl.workspace_id = ?1
@@ -664,6 +664,7 @@ func (q *Queries) ListTasksLinkedToDriveItem(ctx context.Context, arg ListTasksL
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.RecurrenceAnchorDate,
+			&i.FollowTimezone,
 		); err != nil {
 			return nil, err
 		}
@@ -679,7 +680,7 @@ func (q *Queries) ListTasksLinkedToDriveItem(ctx context.Context, arg ListTasksL
 }
 
 const listTasksLinkedToEmail = `-- name: ListTasksLinkedToEmail :many
-SELECT t.id, t.workspace_id, t.task_number, t.parent_id, t.column_id, t.previous_column_id, t.position, t.title, t.description, t.priority, t.due_date, t.due_time, t.scheduled_due_date, t.scheduled_due_time, t.start_date, t.recurrence_freq, t.recurrence_interval, t.recurrence_weekdays, t.show_days_before_due, t.return_date, t.reminder_kind, t.reminder_offset_minutes, t.reminder_time, t.follow_kind, t.follow_event_id, t.follow_event_uid, t.follow_contact_id, t.follow_show_days_before, t.follow_event_deleted, t.completed_at, t.archived_at, t.deleted_at, t.version, t.created_at, t.updated_at, t.recurrence_anchor_date
+SELECT t.id, t.workspace_id, t.task_number, t.parent_id, t.column_id, t.previous_column_id, t.position, t.title, t.description, t.priority, t.due_date, t.due_time, t.scheduled_due_date, t.scheduled_due_time, t.start_date, t.recurrence_freq, t.recurrence_interval, t.recurrence_weekdays, t.show_days_before_due, t.return_date, t.reminder_kind, t.reminder_offset_minutes, t.reminder_time, t.follow_kind, t.follow_event_id, t.follow_event_uid, t.follow_contact_id, t.follow_show_days_before, t.follow_event_deleted, t.completed_at, t.archived_at, t.deleted_at, t.version, t.created_at, t.updated_at, t.recurrence_anchor_date, t.follow_timezone
 FROM tasks t
 WHERE t.workspace_id = ?1
   AND t.archived_at IS NULL
@@ -756,6 +757,7 @@ func (q *Queries) ListTasksLinkedToEmail(ctx context.Context, arg ListTasksLinke
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.RecurrenceAnchorDate,
+			&i.FollowTimezone,
 		); err != nil {
 			return nil, err
 		}
@@ -771,7 +773,7 @@ func (q *Queries) ListTasksLinkedToEmail(ctx context.Context, arg ListTasksLinke
 }
 
 const listTasksLinkedToEvent = `-- name: ListTasksLinkedToEvent :many
-SELECT t.id, t.workspace_id, t.task_number, t.parent_id, t.column_id, t.previous_column_id, t.position, t.title, t.description, t.priority, t.due_date, t.due_time, t.scheduled_due_date, t.scheduled_due_time, t.start_date, t.recurrence_freq, t.recurrence_interval, t.recurrence_weekdays, t.show_days_before_due, t.return_date, t.reminder_kind, t.reminder_offset_minutes, t.reminder_time, t.follow_kind, t.follow_event_id, t.follow_event_uid, t.follow_contact_id, t.follow_show_days_before, t.follow_event_deleted, t.completed_at, t.archived_at, t.deleted_at, t.version, t.created_at, t.updated_at, t.recurrence_anchor_date
+SELECT t.id, t.workspace_id, t.task_number, t.parent_id, t.column_id, t.previous_column_id, t.position, t.title, t.description, t.priority, t.due_date, t.due_time, t.scheduled_due_date, t.scheduled_due_time, t.start_date, t.recurrence_freq, t.recurrence_interval, t.recurrence_weekdays, t.show_days_before_due, t.return_date, t.reminder_kind, t.reminder_offset_minutes, t.reminder_time, t.follow_kind, t.follow_event_id, t.follow_event_uid, t.follow_contact_id, t.follow_show_days_before, t.follow_event_deleted, t.completed_at, t.archived_at, t.deleted_at, t.version, t.created_at, t.updated_at, t.recurrence_anchor_date, t.follow_timezone
 FROM tasks t
 WHERE t.workspace_id = ?1
   AND t.archived_at IS NULL
@@ -848,6 +850,7 @@ func (q *Queries) ListTasksLinkedToEvent(ctx context.Context, arg ListTasksLinke
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.RecurrenceAnchorDate,
+			&i.FollowTimezone,
 		); err != nil {
 			return nil, err
 		}
@@ -863,7 +866,7 @@ func (q *Queries) ListTasksLinkedToEvent(ctx context.Context, arg ListTasksLinke
 }
 
 const listTasksLinkedToTarget = `-- name: ListTasksLinkedToTarget :many
-SELECT DISTINCT t.id, t.workspace_id, t.task_number, t.parent_id, t.column_id, t.previous_column_id, t.position, t.title, t.description, t.priority, t.due_date, t.due_time, t.scheduled_due_date, t.scheduled_due_time, t.start_date, t.recurrence_freq, t.recurrence_interval, t.recurrence_weekdays, t.show_days_before_due, t.return_date, t.reminder_kind, t.reminder_offset_minutes, t.reminder_time, t.follow_kind, t.follow_event_id, t.follow_event_uid, t.follow_contact_id, t.follow_show_days_before, t.follow_event_deleted, t.completed_at, t.archived_at, t.deleted_at, t.version, t.created_at, t.updated_at, t.recurrence_anchor_date
+SELECT DISTINCT t.id, t.workspace_id, t.task_number, t.parent_id, t.column_id, t.previous_column_id, t.position, t.title, t.description, t.priority, t.due_date, t.due_time, t.scheduled_due_date, t.scheduled_due_time, t.start_date, t.recurrence_freq, t.recurrence_interval, t.recurrence_weekdays, t.show_days_before_due, t.return_date, t.reminder_kind, t.reminder_offset_minutes, t.reminder_time, t.follow_kind, t.follow_event_id, t.follow_event_uid, t.follow_contact_id, t.follow_show_days_before, t.follow_event_deleted, t.completed_at, t.archived_at, t.deleted_at, t.version, t.created_at, t.updated_at, t.recurrence_anchor_date, t.follow_timezone
 FROM tasks t
 JOIN task_links tl ON tl.workspace_id = t.workspace_id AND tl.task_id = t.id
 WHERE tl.workspace_id = ?1
@@ -929,6 +932,7 @@ func (q *Queries) ListTasksLinkedToTarget(ctx context.Context, arg ListTasksLink
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.RecurrenceAnchorDate,
+			&i.FollowTimezone,
 		); err != nil {
 			return nil, err
 		}
