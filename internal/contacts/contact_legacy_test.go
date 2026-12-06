@@ -1,4 +1,4 @@
-package app_test
+package contacts_test
 
 import (
 	"testing"
