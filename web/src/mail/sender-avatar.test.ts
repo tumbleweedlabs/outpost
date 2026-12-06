@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   chunkSenderAddresses,
+  chunkSenderPhotoRequests,
   indexSenderPhotos,
   MAX_SENDER_PHOTO_BATCH,
   mergePendingSenderPhotos,
@@ -93,5 +94,32 @@ describe('sender-avatar helpers', () => {
     const settled = mergePendingSenderPhotos(previous, partialFresh, true);
     expect(resolveSenderPhoto(settled, 'quinn@harper.example')).toBeUndefined();
     expect(resolveSenderPhoto(settled, 'dana@corp.example')).toEqual(dana);
+  });
+
+  it('chunks sender addresses and message IDs while filtering out drafts', () => {
+    const batches = chunkSenderPhotoRequests([
+      { email: ' B@brand.example ', messageID: 'msg_2' },
+      { email: 'a@brand.example', messageID: 'msg_1' },
+      { email: 'b@brand.example', messageID: 'msg_2' },
+      { email: 'draft@brand.example', messageID: 'drf_1' },
+      { email: null, messageID: '' },
+    ]);
+    expect(batches).toEqual([
+      {
+        addresses: ['a@brand.example', 'b@brand.example', 'draft@brand.example'],
+        messageIDs: ['msg_1', 'msg_2'],
+      },
+    ]);
+
+    const many = Array.from({ length: MAX_SENDER_PHOTO_BATCH + 3 }, (_, i) => ({
+      email: `user${String(i).padStart(3, '0')}@brand.example`,
+      messageID: `msg_${String(i).padStart(3, '0')}`,
+    }));
+    const split = chunkSenderPhotoRequests(many);
+    expect(split).toHaveLength(2);
+    expect(split[0]?.addresses).toHaveLength(MAX_SENDER_PHOTO_BATCH);
+    expect(split[0]?.messageIDs).toHaveLength(MAX_SENDER_PHOTO_BATCH);
+    expect(split[1]?.addresses).toHaveLength(3);
+    expect(split[1]?.messageIDs).toHaveLength(3);
   });
 });

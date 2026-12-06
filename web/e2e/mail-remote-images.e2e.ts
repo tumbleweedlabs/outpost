@@ -157,3 +157,180 @@ test('loads remote images straight from the sender with no referrer when the Adm
     await context.close();
   }
 });
+
+// Valid SVG Tiny P/S brand logo served with Outpost's sandboxing CSP.
+const bimiSVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" version="1.2" baseProfile="tiny-ps" viewBox="0 0 100 100">' +
+  '<title>Studio Brand</title>' +
+  '<rect width="100" height="100" fill="#0b5fff"/>' +
+  '<circle cx="50" cy="50" r="30" fill="#ffffff"/>' +
+  '</svg>';
+
+function brandHTMLMessage(from: string, subject: string, messageID: string): string {
+  return [
+    `From: ${from}`,
+    'To: alice@example.test',
+    `Subject: ${subject}`,
+    'Date: Mon, 30 Nov 2026 12:00:00 +0000',
+    `Message-ID: <${messageID}>`,
+    'MIME-Version: 1.0',
+    'Content-Type: text/html; charset=utf-8',
+    '',
+    `<html><body><h1>${subject}</h1><img src="${photoURL}" alt="Brand banner"></body></html>`,
+    '',
+  ].join('\r\n');
+}
+
+test('shows verified BIMI logos in Comfortable rows only when the sender is allowed for remote images', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await fakeMail.deliverMessage({
+    subject: 'Verified brand receipt',
+    body: '',
+    raw: brandHTMLMessage('Studio Brand <brand@studio.example>', 'Verified brand receipt', 'bimi-verified@studio.example'),
+  });
+  await fakeMail.deliverMessage({
+    subject: 'Unverified same domain',
+    body: '',
+    raw: brandHTMLMessage('Studio Alerts <alerts@studio.example>', 'Unverified same domain', 'bimi-unverified@studio.example'),
+  });
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  await post(context, origin, `/mail/accounts/${account.id}/sync`);
+
+  let verifiedMsgID = '';
+  let unverifiedMsgID = '';
+  await expect
+    .poll(async () => {
+      const response = await context.request.get(origin + '/api/v1/mail/messages');
+      const pageBody = (await response.json()) as { items?: { id: string; subject: string }[] };
+      verifiedMsgID = pageBody.items?.find((m) => m.subject === 'Verified brand receipt')?.id ?? '';
+      unverifiedMsgID = pageBody.items?.find((m) => m.subject === 'Unverified same domain')?.id ?? '';
+      return Boolean(verifiedMsgID && unverifiedMsgID);
+    })
+    .toBe(true);
+
+  const externalRequests = await blockExternalRequests(context, origin);
+
+  // Real backend refuses the logo route while remote images are blocked.
+  const blockedLogoResp = await context.request.get(origin + `/api/v1/mail/messages/${verifiedMsgID}/bimi-logo`);
+  expect(blockedLogoResp.status()).toBe(404);
+
+  // Proxy message body images cleanly so clicking "Always load images" succeeds offline.
+  await page.route('**/api/v1/mail/remote-image?*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      body: photoPNG,
+      headers: { 'Content-Type': 'image/png', 'Cross-Origin-Resource-Policy': 'cross-origin', 'X-Content-Type-Options': 'nosniff' },
+    });
+  });
+
+  // The server's own VMC/CMC + DNS verification and hot-cache auth gating are
+  // covered by Go HTTP tests against a fake internet. Here we verify the
+  // browser half: batched message_ids lookup, remote-image allowlist gating,
+  // automatic refetch on allow/remove, and Chromium rendering SVG Tiny P/S
+  // inside <img> under Outpost's sandboxing CSP.
+  const lookupPayloads: { addresses?: string[]; message_ids?: string[] }[] = [];
+  await page.route('**/api/v1/mail/sender-photos', async (route) => {
+    const payload = route.request().postDataJSON() as { addresses?: string[]; message_ids?: string[] };
+    lookupPayloads.push(payload);
+    const realResp = await route.fetch();
+    const realBody = (await realResp.json()) as {
+      items: { email: string; source: 'contact' | 'bimi'; photo_url: string; contact_id?: string; message_id?: string }[];
+    };
+
+    const allowedResp = await context.request.get(origin + '/api/v1/mail/remote-image-senders');
+    const allowedPage = (await allowedResp.json()) as { items?: { address: string }[] };
+    const brandAllowed = (allowedPage.items ?? []).some((s) => s.address === 'brand@studio.example');
+    const hasContact = realBody.items.some((item) => item.email === 'brand@studio.example' && item.source === 'contact');
+
+    if (brandAllowed && !hasContact && (payload.message_ids ?? []).includes(verifiedMsgID)) {
+      realBody.items.push({
+        email: 'brand@studio.example',
+        source: 'bimi',
+        photo_url: `/api/v1/mail/messages/${verifiedMsgID}/bimi-logo?v=0123456789abcdef`,
+        message_id: verifiedMsgID,
+      });
+    }
+    await route.fulfill({ response: realResp, json: realBody });
+  });
+
+  const logoRequests: string[] = [];
+  await page.route('**/api/v1/mail/messages/*/bimi-logo*', async (route) => {
+    logoRequests.push(route.request().url());
+    await route.fulfill({
+      status: 200,
+      body: bimiSVG,
+      headers: {
+        'Content-Type': 'image/svg+xml',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+        'Cross-Origin-Resource-Policy': 'same-origin',
+        'Cache-Control': 'private, no-store',
+        'Content-Disposition': 'inline',
+      },
+    });
+  });
+
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  await expect(listPane.getByRole('button', { name: /Verified brand receipt/ })).toBeVisible();
+
+  // Switch to Comfortable density.
+  await listPane.getByTestId('mail-density-menu').click();
+  const initialLookup = page.waitForResponse(
+    (r) => r.url().endsWith('/api/v1/mail/sender-photos') && r.request().method() === 'POST',
+  );
+  await page.getByRole('menuitemradio', { name: 'Comfortable' }).click();
+  expect((await initialLookup).ok()).toBe(true);
+
+  // Batched lookup sends message_ids, and while remote images are blocked both rows show initials and no logo loads.
+  expect(lookupPayloads.length).toBeGreaterThan(0);
+  expect(lookupPayloads[0]?.message_ids).toEqual(expect.arrayContaining([verifiedMsgID, unverifiedMsgID]));
+  const verifiedAvatar = listPane.getByRole('button', { name: /Verified brand receipt/ }).getByTestId('mail-sender-avatar');
+  const unverifiedAvatar = listPane.getByRole('button', { name: /Unverified same domain/ }).getByTestId('mail-sender-avatar');
+  await expect(verifiedAvatar).toHaveAttribute('data-avatar-source', 'initials');
+  await expect(unverifiedAvatar).toHaveAttribute('data-avatar-source', 'initials');
+  expect(logoRequests).toHaveLength(0);
+
+  // Open the verified message and allow remote images from brand@studio.example.
+  await listPane.getByRole('button', { name: /Verified brand receipt/ }).click();
+  const readingPane = page.getByTestId('mail-reading-pane');
+  await expect(readingPane.getByTestId('mail-remote-blocked')).toBeVisible();
+  await readingPane.getByRole('button', { name: 'Always load images from brand@studio.example' }).click();
+
+  // Comfortable row updates automatically to show the BIMI SVG logo rendered under the sandboxing CSP.
+  await expect(verifiedAvatar).toHaveAttribute('data-avatar-source', 'bimi');
+  const bimiImg = verifiedAvatar.locator('img');
+  await expect(bimiImg).toHaveAttribute('src', `/api/v1/mail/messages/${verifiedMsgID}/bimi-logo?v=0123456789abcdef`);
+  await expect.poll(() => naturalWidth(bimiImg)).toBeGreaterThan(0);
+  expect(logoRequests).toHaveLength(1);
+
+  // The other message from the same domain remains on initials.
+  await expect(unverifiedAvatar).toHaveAttribute('data-avatar-source', 'initials');
+
+  // Remove the sender in User Settings → Mail via in-app SPA navigation so the
+  // React Query cache stays live, verifying resetQueries clears stale BIMI URLs
+  // before returning to Mail and makes no stale /bimi-logo request.
+  await page.getByTestId('mail-settings-link').click();
+  const senders = page.getByTestId('mail-remote-senders');
+  await expect(senders.getByTestId('mail-remote-sender')).toHaveText(/brand@studio\.example/);
+  await senders.getByRole('button', { name: 'Stop always loading images from brand@studio.example' }).click();
+  await expect(senders.getByText('No senders yet.')).toBeVisible();
+
+  const logoCountBeforeReturn = logoRequests.length;
+  const refreshedPhotos = page.waitForResponse(
+    (r) => r.url().endsWith('/api/v1/mail/sender-photos') && r.request().method() === 'POST',
+  );
+  await page.getByTestId('nav-mail').click();
+  expect((await refreshedPhotos).ok()).toBe(true);
+  const returnedAvatar = page.getByTestId('mail-list-pane').getByRole('button', { name: /Verified brand receipt/ }).getByTestId('mail-sender-avatar');
+  await expect(returnedAvatar).toHaveAttribute('data-avatar-source', 'initials');
+  expect(logoRequests).toHaveLength(logoCountBeforeReturn);
+
+  // No Gravatar or third-party requests ever left the Instance.
+  expect(externalRequests).toEqual([]);
+});

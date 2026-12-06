@@ -4988,7 +4988,7 @@
         "additionalProperties": false,
         "properties": {
           "items": {
-            "description": "Resolved sender photos for the requested addresses. Unmatched addresses are omitted.",
+            "description": "Resolved sender photos for the requested addresses and messages. Contact photos always take precedence over BIMI; unmatched entries are omitted.",
             "items": {
               "$ref": "#/components/schemas/SenderPhoto"
             },
@@ -5005,6 +5005,17 @@
         "properties": {
           "addresses": {
             "description": "Sender email addresses to look up in the caller's Workspace Contacts.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "message_ids": {
+            "description": "Optional Mail Message identifiers (msg_...) to evaluate for verified BIMI brand logos when no Outpost Contact photo matches.",
             "items": {
               "type": "string"
             },
@@ -37939,6 +37950,142 @@
         ]
       }
     },
+    "/api/v1/mail/messages/{id}/bimi-logo": {
+      "get": {
+        "description": "Serves the sender's VMC/CMC-verified BIMI SVG Tiny P/S brand logo from Outpost's own origin with a strict sandboxing Content-Security-Policy. Re-verifies Workspace ownership, the message's stored trusted DMARC pass, and the Workspace's remote-image allowlist on every request, even when the domain logo is cached. This route evaluates the message directly; list views call lookupMailSenderPhotos so Outpost Contact photos take precedence over BIMI. Returns 404 when the message does not exist, did not pass trusted DMARC, its sender is not allowed to load remote images, or no valid certificate-backed BIMI logo exists.",
+        "operationId": "getMailMessageBIMILogo",
+        "parameters": [
+          {
+            "description": "Mail Message identifier (msg_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional cache-busting logo fingerprint.",
+            "in": "query",
+            "name": "v",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/svg+xml": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The verified BIMI SVG brand logo.",
+            "headers": {
+              "Cache-Control": {
+                "description": "private, no-store.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "description": "inline.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Length": {
+                "description": "Size of the SVG logo in bytes.",
+                "schema": {
+                  "format": "int64",
+                  "type": "integer"
+                }
+              },
+              "Content-Security-Policy": {
+                "description": "default-src 'none'; sandbox.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cross-Origin-Resource-Policy": {
+                "description": "same-origin.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Referrer-Policy": {
+                "description": "no-referrer.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "description": "nosniff.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Get a mail message's verified BIMI brand logo",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
     "/api/v1/mail/messages/{id}/draft": {
       "post": {
         "operationId": "openRemoteMailDraft",
@@ -42603,6 +42750,7 @@
     },
     "/api/v1/mail/sender-photos": {
       "post": {
+        "description": "Resolves Outpost Contact photos for addresses, and verified BIMI brand logos for message_ids whose sender has no Contact photo. A message qualifies for BIMI only when its stored trusted Authentication-Results passed DMARC, its sender is on the Workspace's remote-image allowlist, and the brand logo matches a valid VMC or CMC certificate.",
         "operationId": "lookupMailSenderPhotos",
         "requestBody": {
           "content": {
@@ -42741,7 +42889,7 @@
             "oauthBearer": []
           }
         ],
-        "summary": "Look up avatar photos for a batch of email senders in the authenticated Workspace",
+        "summary": "Look up avatar photos and verified BIMI logos for a batch of email senders in the authenticated Workspace",
         "tags": [
           "Mail"
         ]

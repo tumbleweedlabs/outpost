@@ -10,7 +10,19 @@ export type SenderPhoto = components['schemas']['SenderPhoto'];
 
 export const MAX_SENDER_PHOTO_BATCH = 100;
 
+export const mailSenderPhotosPrefix = (userID: string) => ['mail', userID, 'sender-photos'] as const;
+
 const mailSenderPhotosPath = '/api/v1/mail/sender-photos' as const;
+
+export interface SenderPhotoTarget {
+  email?: string | null;
+  messageID?: string | null;
+}
+
+export interface SenderPhotoBatch {
+  addresses: string[];
+  messageIDs: string[];
+}
 
 export function normalizeSenderEmail(raw?: string | null): string {
   return (raw ?? '').trim().toLowerCase();
@@ -66,6 +78,35 @@ export function chunkSenderAddresses(addresses: readonly (string | null | undefi
     chunks.push(sorted.slice(i, i + MAX_SENDER_PHOTO_BATCH));
   }
   return chunks;
+}
+
+/**
+ * Deduplicates, normalizes, sorts and splits sender addresses and message IDs
+ * (filtering out non-message IDs such as Outpost drafts) into server-sized batches.
+ */
+export function chunkSenderPhotoRequests(targets: readonly SenderPhotoTarget[]): SenderPhotoBatch[] {
+  const uniqueEmails = new Set<string>();
+  const uniqueMessages = new Set<string>();
+  for (const target of targets) {
+    const norm = normalizeSenderEmail(target.email);
+    if (norm) uniqueEmails.add(norm);
+    const mid = (target.messageID ?? '').trim();
+    if (mid.startsWith('msg_')) uniqueMessages.add(mid);
+  }
+  const emails = [...uniqueEmails].sort();
+  const messageIDs = [...uniqueMessages].sort();
+  const count = Math.max(
+    Math.ceil(emails.length / MAX_SENDER_PHOTO_BATCH),
+    Math.ceil(messageIDs.length / MAX_SENDER_PHOTO_BATCH),
+  );
+  const batches: SenderPhotoBatch[] = [];
+  for (let i = 0; i < count; i++) {
+    batches.push({
+      addresses: emails.slice(i * MAX_SENDER_PHOTO_BATCH, (i + 1) * MAX_SENDER_PHOTO_BATCH),
+      messageIDs: messageIDs.slice(i * MAX_SENDER_PHOTO_BATCH, (i + 1) * MAX_SENDER_PHOTO_BATCH),
+    });
+  }
+  return batches;
 }
 
 export function senderPhotoEmailKey(email: string): string {
@@ -133,25 +174,29 @@ export function mergePendingSenderPhotos(
 }
 
 /**
- * Batched lookup of sender photos for the currently rendered rows.
- * Only queries the server when `enabled` is true (Comfortable density).
+ * Batched lookup of sender photos (Outpost Contacts and verified BIMI logos)
+ * for the currently rendered rows. Only queries the server when `enabled` is
+ * true (Comfortable density).
  */
 export function useMailSenderPhotos(
   userID: string,
-  addresses: readonly (string | null | undefined)[],
+  targets: readonly SenderPhotoTarget[],
   enabled: boolean,
 ): ReadonlyMap<string, SenderPhoto> {
-  const chunks = useMemo(() => (enabled ? chunkSenderAddresses(addresses) : []), [enabled, addresses]);
+  const batches = useMemo(() => (enabled ? chunkSenderPhotoRequests(targets) : []), [enabled, targets]);
   const combined = useQueries({
-    queries: chunks.map((chunk) => ({
-      queryKey: ['mail', userID, 'sender-photos', chunk.join(',')] as const,
+    queries: batches.map((batch) => ({
+      queryKey: [...mailSenderPhotosPrefix(userID), batch.addresses.join(','), batch.messageIDs.join(',')] as const,
       enabled,
       staleTime: 30_000,
       queryFn: async ({ signal }: { signal: AbortSignal }) => {
         const res = requireData(
           await apiClient.POST(mailSenderPhotosPath, {
             signal,
-            body: { addresses: chunk },
+            body: {
+              addresses: batch.addresses.length > 0 ? batch.addresses : undefined,
+              message_ids: batch.messageIDs.length > 0 ? batch.messageIDs : undefined,
+            },
           }),
         );
         return res.items ?? [];
@@ -161,7 +206,7 @@ export function useMailSenderPhotos(
       const items: SenderPhoto[] = [];
       let allSettled = true;
       for (const result of results) {
-        if (result.isPending) allSettled = false;
+        if (result.isPending || result.isError) allSettled = false;
         if (result.data) items.push(...result.data);
       }
       return { items, allSettled };
@@ -217,6 +262,7 @@ export function MailSenderAvatar({
           height={36}
           loading="lazy"
           decoding="async"
+          referrerPolicy="no-referrer"
           draggable={false}
           onError={() => setFailedURL(photo.photo_url)}
         />
