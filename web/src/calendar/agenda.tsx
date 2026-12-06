@@ -1,14 +1,14 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type TouchEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, Plus, Settings2 } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, Lock, Plus } from 'lucide-react';
 import { newIdempotencyKey } from '../api/idempotency';
 import { preferencesQuery } from '../api/queries';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import type { components } from '../api/schema';
-import { accountKinds, collectionStatus, hasSyncChanges, SyncChanges } from '../settings/sync-accounts';
-import { SyncNowButton, syncConnectionStatus, useSyncConnections } from '../settings/sync-dav';
+import { accountKinds } from '../settings/sync-accounts';
+import { useSyncConnections } from '../settings/sync-dav';
 import { registerCreateHandlers, useCreateRegistry, type CreateActionSeed } from '../shell/create-actions';
 import { PillarLayout, PillarViewSwitcher } from '../shell/pillar-frame';
 import type { Pillar } from '../shell/pillars';
@@ -33,8 +33,8 @@ import {
 import { changeEventTiming, getCalendarEvent, patchCalendarEvent } from './event-mutation';
 import type { GridCreateTime, GridTimeChange } from './event-timing';
 import { CalendarColorChoice } from './color-choice';
-import { CalendarImportDialog } from './import-dialog';
 import { MiniMonth } from './mini-month';
+import { subscriptionsAttentionTarget, syncAttentionReason, syncConnectionNeedsAttention } from './sidebar-sync';
 import { AgendaList, calendarColor, CalendarScheduleContextMenu, MonthGrid, TimeGrid, type ScheduleEventActionOptions } from './schedule';
 import { QuickCreate, type CreateDraft } from './quick-create';
 import { showToast } from '../components/ui/toast';
@@ -54,6 +54,17 @@ import { calendarTimeZones, zoneLabel } from './time-zones';
 import './calendar.css';
 
 type Page<T> = { items: T[] | null; next_cursor: string | null };
+const tasksCalendar = { name: 'Tasks', color: '#0891b2' };
+
+function ReadOnlyLock({ id }: { id?: string }) {
+  return (
+    <Tip label="Read only">
+      <span id={id} className="calendar-readonly-icon" role="img" aria-label="Read only">
+        <Lock size={13} strokeWidth={1.75} aria-hidden="true" />
+      </span>
+    </Tip>
+  );
+}
 const viewNames: Record<CalendarView, string> = { day: 'Day', 'work-week': 'Work Week', week: 'Week', '3day': '3 days', month: 'Month', agenda: 'Agenda' };
 const viewShortcuts: Partial<Record<CalendarView, ShortcutActionId>> = {
   day: 'calendar.day', week: 'calendar.week', '3day': 'calendar.week', month: 'calendar.month', agenda: 'calendar.agenda',
@@ -214,6 +225,8 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   });
   const birthdaysEnabled = prefs?.calendar_birthdays_enabled ?? true;
   const showBirthdays = Boolean(prefs?.calendar_birthdays_enabled && prefs?.calendar_birthdays_visible);
+  const tasksEnabled = prefs?.calendar_tasks_enabled ?? true;
+  const showTasks = Boolean(prefs?.calendar_tasks_enabled && prefs?.calendar_tasks_visible);
   const from = days[0]!;
   const to = days.at(-1)!;
   const birthdays = useQuery({
@@ -286,11 +299,9 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const linkMissing = !!search.event && fetchedEvent.error instanceof APIError && fetchedEvent.error.status === 404;
   const linkedForm = useMemo(() => linkedEvent ? { selection: linkedEvent, anchor: null } : undefined, [linkedEvent]);
   const eventForm = search.event ? linkedForm : localEvent;
-  const [importOpen, setImportOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const returnFocus = useRef<HTMLElement | null>(null);
-  const manageButton = useRef<HTMLButtonElement>(null);
   const retry = useRef<{ body: string; key: string } | undefined>(undefined);
   const busy = useRef(false);
   const savedDay = useRef<string | undefined>(undefined);
@@ -432,7 +443,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
 
   // Escape closes an unavailable link first, then the search results.
   useEffect(() => {
-    if (eventForm || calendarForm || importOpen || (!searchOpen && !search.event)) return;
+    if (eventForm || calendarForm || (!searchOpen && !search.event)) return;
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
       event.preventDefault();
@@ -441,7 +452,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     };
     window.addEventListener('keydown', onEscape);
     return () => window.removeEventListener('keydown', onEscape);
-  }, [eventForm, calendarForm, importOpen, searchOpen, search.event, closeLinkedEvent, closeSearch]);
+  }, [eventForm, calendarForm, searchOpen, search.event, closeLinkedEvent, closeSearch]);
 
   function closeForms() {
     setCalendarForm(undefined);
@@ -595,7 +606,6 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   }, [pendingCreate, calendars.isSuccess, prefsSettled]);
 
   const onShortcut = useCallback((action: ShortcutActionId) => {
-    if (importOpen) return;
     if (action === 'shell.focusFilter' && (eventForm || calendarForm)) return;
     if (!action.startsWith('calendar.')) {
       shellAction(action);
@@ -613,7 +623,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       case 'calendar.agenda': goToView('agenda'); break;
       case 'calendar.delete': deleteSelectedKey.current(); break;
     }
-  }, [shellAction, pending, eventForm, calendarForm, importOpen, canCreate, openEvent, goToDate, goToView, today, date, view, narrow]);
+  }, [shellAction, pending, eventForm, calendarForm, canCreate, openEvent, goToDate, goToView, today, date, view, narrow]);
   useShortcuts(onShortcut, false, shortcuts);
 
   async function save(action: () => Promise<void>, scope: 'editor' | 'calendar' | 'preferences' | 'grid' | 'response' = 'editor') {
@@ -693,6 +703,15 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     void save(async () => {
       await savePreferences(client, userID, await apiClient.PATCH('/api/v1/me/preferences', {
         body: { calendar_birthdays_visible: visible }, params: { header: { 'If-Match': prefs.etag } },
+      }), 'Preferences changed in another session. Try again.');
+    }, 'preferences');
+  }
+
+  function setTasksVisibility(visible: boolean) {
+    if (!prefs) return;
+    void save(async () => {
+      await savePreferences(client, userID, await apiClient.PATCH('/api/v1/me/preferences', {
+        body: { calendar_tasks_visible: visible }, params: { header: { 'If-Match': prefs.etag } },
       }), 'Preferences changed in another session. Try again.');
     }, 'preferences');
   }
@@ -882,6 +901,12 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   // Read-only calendars from subscriptions, not from a two-way account.
   const subscribed = calendars.data?.filter((calendar) => !!calendar.sync_connection_id &&
     !subscriptions.data?.some(({ id, kind }) => id === calendar.sync_connection_id && accountKinds.includes(kind))) ?? [];
+  const subscriptionsAttention = useMemo(() => {
+    const ids = new Set(subscribed.map((calendar) => calendar.sync_connection_id).filter(Boolean));
+    return subscriptionsAttentionTarget(
+      (subscriptions.data ?? []).filter((connection) => ids.has(connection.id)),
+    );
+  }, [subscribed, subscriptions.data]);
 
   // Shared menu items for both each sidebar Calendar's ⋯ button and right-click ContextMenu.
   function renderCalendarMenuItems(calendar: Calendar) {
@@ -908,25 +933,29 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   // A calendar in the sidebar: shown or hidden, with its colour and name.
   // Everything else about it sits in a menu that shows on hover, focus, or right-click.
   function calendarRow(calendar: Calendar) {
+    const readOnlyID = calendar.read_only ? `calendar-readonly-${calendar.id}` : undefined;
     return (
       <div className="calendar-collection-row" key={calendar.id} data-calendar-row={calendar.id}>
         <label>
-          <input type="checkbox" aria-label={'Show ' + calendar.name} checked={!calendar.hidden} disabled={pending}
+          <input type="checkbox" aria-label={'Show ' + calendar.name} aria-describedby={readOnlyID} checked={!calendar.hidden} disabled={pending}
             onChange={(event) => setVisibility(calendar, !event.currentTarget.checked)} />
           <span className="calendar-swatch" style={calendarColor(calendar.color)} aria-hidden="true" />
           <span>{calendar.name}</span>
         </label>
-        <Menu side={narrow ? 'bottom' : 'right'} align={narrow ? 'end' : 'start'} finalFocus={menuFocus}
-          trigger={<MenuTrigger render={<IconButton icon={Ellipsis} label={'Options for ' + calendar.name}
-            className="calendar-row-menu" data-calendar={calendar.id} disabled={pending} />} />}>
-          {renderCalendarMenuItems(calendar)}
-        </Menu>
+        <span className="calendar-row-end">
+          {calendar.read_only && <ReadOnlyLock id={readOnlyID} />}
+          <Menu side={narrow ? 'bottom' : 'right'} align={narrow ? 'end' : 'start'} finalFocus={menuFocus}
+            trigger={<MenuTrigger render={<IconButton icon={Ellipsis} label={'Options for ' + calendar.name}
+              className="calendar-row-menu" data-calendar={calendar.id} disabled={pending} />} />}>
+            {renderCalendarMenuItems(calendar)}
+          </Menu>
+        </span>
       </div>
     );
   }
 
-  // The mini month, the calendar lists and calendar setup: the sidebar on a
-  // desktop, a sheet from the month button on a phone.
+  // The mini month and the calendar lists: the sidebar on a desktop, a sheet
+  // from the month button on a phone.
   const settingsLink = <SidebarSettingsLink to="/settings/calendar" label="Calendar settings" testID="calendar-settings-link" />;
   const sidebar = <>
       <MiniMonth {...{ date, today, weekStart }} onDate={(day) => { setCalendarsSheet(false); goToDate(day); }} />
@@ -968,48 +997,82 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         {subscriptions.data?.filter(({ kind }) => accountKinds.includes(kind)).map((account) => {
           const synced = calendars.data?.filter((calendar) => calendar.sync_connection_id === account.id) ?? [];
           if (synced.length === 0) return null;
+          const needsAttention = syncConnectionNeedsAttention(account);
           return <div className="calendar-collection" key={account.id}>
-            <div className="calendar-sidebar-heading"><h2>{account.name}</h2></div>
-            {synced.map((calendar) => {
-              const collection = account.collections?.find(({ calendar_id }) => calendar_id === calendar.id);
-              return <div key={calendar.id}>
-                {calendarRow(calendar)}
-                <p className="text-xs">{calendar.read_only ? 'Read only' : 'Two-way sync'}{collection ? <> · {collectionStatus(collection)}</> : null}</p>
-              </div>;
-            })}
-            <p className="text-xs">{syncConnectionStatus(account)}{hasSyncChanges(account) && <> · <SyncChanges connection={account} userID={userID} /></>}</p>
-            <SyncNowButton connection={account} userID={userID} />
+            <div className="calendar-sidebar-heading">
+              <h2>{account.name}</h2>
+              {needsAttention && (
+                <Tip label={syncAttentionReason(account)}>
+                  <Link
+                    to="/settings/calendar-contacts/$connectionId"
+                    params={{ connectionId: account.id }}
+                    className="ui-icon-button calendar-sync-warning"
+                    aria-label={'Sync needs attention for ' + account.name}
+                    onClick={() => setCalendarsSheet(false)}
+                  >
+                    <AlertTriangle size={14} strokeWidth={1.75} aria-hidden="true" />
+                  </Link>
+                </Tip>
+              )}
+            </div>
+            {synced.map(calendarRow)}
           </div>;
         })}
         {subscribed.length > 0 && <div className="calendar-collection">
-          <div className="calendar-sidebar-heading"><h2>Subscriptions</h2></div>
-          {subscribed.map((calendar) => {
-            const subscription = subscriptions.data?.find(({ id }) => id === calendar.sync_connection_id);
-            return <div key={calendar.id}>
-              {calendarRow(calendar)}
-              <p className="text-xs">Read only{subscription && <> · {syncConnectionStatus(subscription)}</>}</p>
-              {subscription && <SyncNowButton connection={subscription} userID={userID} />}
-            </div>;
-          })}
+          <div className="calendar-sidebar-heading">
+            <h2>Subscriptions</h2>
+            {subscriptionsAttention && (
+              <Tip label={subscriptionsAttention.tooltip}>
+                {subscriptionsAttention.connectionID ? (
+                  <Link
+                    to="/settings/calendar-contacts/$connectionId"
+                    params={{ connectionId: subscriptionsAttention.connectionID }}
+                    className="ui-icon-button calendar-sync-warning"
+                    aria-label={subscriptionsAttention.label}
+                    onClick={() => setCalendarsSheet(false)}
+                  >
+                    <AlertTriangle size={14} strokeWidth={1.75} aria-hidden="true" />
+                  </Link>
+                ) : (
+                  <Link
+                    to="/settings/calendar-contacts"
+                    className="ui-icon-button calendar-sync-warning"
+                    aria-label={subscriptionsAttention.label}
+                    onClick={() => setCalendarsSheet(false)}
+                  >
+                    <AlertTriangle size={14} strokeWidth={1.75} aria-hidden="true" />
+                  </Link>
+                )}
+              </Tip>
+            )}
+          </div>
+          {subscribed.map(calendarRow)}
         </div>}
       </ContextMenu>
-      {birthdaysEnabled && <div className="calendar-collection-row">
-        <label>
-          <input type="checkbox" aria-label="Show Birthdays" aria-describedby="birthdays-access"
-            checked={showBirthdays} disabled={!prefs || pending}
-            onChange={(event) => setBirthdaysVisibility(event.currentTarget.checked)} />
-          <span className="calendar-swatch" style={calendarColor(birthdaysCalendar.color)} aria-hidden="true" />
-          <span>{birthdaysCalendar.name}</span>
-        </label>
-        <span className="text-xs" id="birthdays-access">Read only</span>
+      {(birthdaysEnabled || tasksEnabled) && <div className="calendar-collection" data-testid="calendar-from-apps">
+        <div className="calendar-sidebar-heading"><h2>From apps</h2></div>
+        {birthdaysEnabled && <div className="calendar-collection-row">
+          <label>
+            <input type="checkbox" aria-label="Show Birthdays" aria-describedby="birthdays-access"
+              checked={showBirthdays} disabled={!prefs || pending}
+              onChange={(event) => setBirthdaysVisibility(event.currentTarget.checked)} />
+            <span className="calendar-swatch" style={calendarColor(birthdaysCalendar.color)} aria-hidden="true" />
+            <span>{birthdaysCalendar.name}</span>
+          </label>
+          <ReadOnlyLock id="birthdays-access" />
+        </div>}
+        {tasksEnabled && <div className="calendar-collection-row">
+          <label>
+            <input type="checkbox" aria-label="Show Tasks" aria-describedby="tasks-access"
+              checked={showTasks} disabled={!prefs || pending}
+              onChange={(event) => setTasksVisibility(event.currentTarget.checked)} />
+            <span className="calendar-swatch" style={calendarColor(tasksCalendar.color)} aria-hidden="true" />
+            <span>{tasksCalendar.name}</span>
+          </label>
+          <ReadOnlyLock id="tasks-access" />
+        </div>}
       </div>}
       {preferencesError && <p role="alert">Could not load Calendar preferences.</p>}
-      {/* Setup that is not about one calendar: import and sync. */}
-      <Menu side="bottom" align="start" finalFocus={menuFocus} trigger={<MenuTrigger ref={manageButton} className="secondary-button calendar-manage" disabled={pending}>
-        <Settings2 size={16} strokeWidth={1.5} aria-hidden="true" />Manage calendars</MenuTrigger>}>
-        <MenuItem className="menu-item" onClick={() => opensForm(() => { setCalendarsSheet(false); setImportOpen(true); })}>Import events</MenuItem>
-        <MenuLinkItem className="menu-item" render={<Link to="/settings/calendar-contacts" />}>Subscriptions and sync</MenuLinkItem>
-      </Menu>
   </>;
 
   const bar = narrow ? (
@@ -1146,8 +1209,6 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
               <div className="sidebar-settings-footer">{settingsLink}</div>
             </div>
           </Sheet>}
-          <CalendarImportDialog open={importOpen} userID={userID} calendars={writableCalendars}
-            onClose={() => { setImportOpen(false); (manageButton.current ?? monthButton.current)?.focus(); }} retryKey={retryKey} />
           {calendars.isSuccess && events.isSuccess && (
             <CalendarScheduleContextMenu
               userID={userID}
