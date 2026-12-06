@@ -14,6 +14,7 @@ import { HeaderNotifications } from './header-notifications';
 import { HeaderSearch } from './header-search';
 import type { HeaderSlotProps } from './header-slots';
 import { UserMenu } from './user-menu';
+import { TaskListToggle } from '../tasks/task-float';
 import './workspace-header.css';
 
 export function WorkspaceHeader({ signingOut, signOut, ...slot }: HeaderSlotProps & {
@@ -29,6 +30,7 @@ export function WorkspaceHeader({ signingOut, signOut, ...slot }: HeaderSlotProp
       <div className="workspace-header-search" data-testid="header-search-slot"><HeaderSearch {...slot} /></div>
       <div className="workspace-header-actions">
         <div className="workspace-header-slot" data-testid="header-new-slot"><HeaderNew {...slot} /></div>
+        <div className="workspace-header-slot" data-testid="header-tasks-slot"><TaskListToggle {...slot} /></div>
         <div className="workspace-header-slot" data-testid="header-notifications-slot"><HeaderNotifications {...slot} /></div>
         <UserMenu {...slot} signingOut={signingOut} signOut={signOut} />
       </div>
