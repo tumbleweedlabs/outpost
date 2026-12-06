@@ -190,6 +190,7 @@ describe('workspace shortcuts', () => {
 
     const driveMatcher = createShortcutMatcher(shortcutsWithEmail, 'Drive');
     expect(driveMatcher.press('i', 0)).toEqual({ action: 'drive.details' });
+    expect(driveMatcher.press('v', 50)).toEqual({ action: 'drive.move' });
     expect(driveMatcher.press('c', 100)).toEqual({ action: 'shell.create' });
     expect(driveMatcher.press('r', 150)).toBeNull();
     expect(driveMatcher.press('a', 200)).toBeNull();
@@ -198,6 +199,7 @@ describe('workspace shortcuts', () => {
     expect(outsidePillarMatcher.press('r', 0)).toBeNull();
     expect(outsidePillarMatcher.press('a', 100)).toBeNull();
     expect(outsidePillarMatcher.press('i', 200)).toBeNull();
+    expect(outsidePillarMatcher.press('v', 250)).toBeNull();
     expect(outsidePillarMatcher.press('?', 300)).toEqual({ action: 'shell.cheatSheet' });
     expect(outsidePillarMatcher.press('alt+shift+e', 500)).toEqual({ action: 'nav.email' });
   });
@@ -415,6 +417,8 @@ describe('contextual ? shortcut card', () => {
     const driveGroups = contextualShortcutGroups(shortcuts, 'Drive');
     expect(driveGroups.map((g) => g.title)).toEqual(['Drive', 'Global', 'Navigation']);
     expect(driveGroups[0]!.entries.some((e) => e.id === 'drive.details')).toBe(true);
+    expect(driveGroups[0]!.entries.some((e) => e.id === 'drive.move' && e.binding === 'v')).toBe(true);
+    expect(destructiveShortcutActions.has('drive.move')).toBe(false);
     expect(driveGroups.flatMap((g) => g.entries).some((e) => e.scope === 'Email' || e.scope === 'Calendar')).toBe(false);
 
     const settingsGroups = contextualShortcutGroups(shortcuts, null);
