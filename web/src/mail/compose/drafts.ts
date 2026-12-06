@@ -141,6 +141,32 @@ export function isBlank(fields: ComposeFields, signature?: MailIdentity): boolea
     !fields.quoteHTML && fields.attachments.length === 0 && !/<img\b/u.test(fields.bodyHTML);
 }
 
+// Whether Escape should close a composer without saving anything. Only a brand
+// new message with no typed text, no recipients, no attachments and no stored
+// draft qualifies; reopened drafts, replies, forwards and edited messages
+// minimise instead.
+export function isUntouchedNewCompose({
+  isReopenedDraft,
+  isReplyOrForward,
+  hasSavedDraft,
+  fields,
+  signature,
+  hasUncommittedRecipients,
+  hasUploads,
+}: {
+  isReopenedDraft: boolean;
+  isReplyOrForward: boolean;
+  hasSavedDraft: boolean;
+  fields: ComposeFields;
+  signature?: MailIdentity;
+  hasUncommittedRecipients: boolean;
+  hasUploads: boolean;
+}): boolean {
+  if (isReopenedDraft || isReplyOrForward || hasSavedDraft) return false;
+  if (hasUncommittedRecipients || hasUploads) return false;
+  return isBlank(fields, signature);
+}
+
 function draftBody(fields: ComposeFields) {
   return {
     account_id: fields.accountID,

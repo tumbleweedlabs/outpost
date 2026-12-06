@@ -44,13 +44,15 @@ function imageFiles(data: DataTransfer | null): File[] {
 // Rich text only: StarterKit carries the Markdown input rules the ticket asks
 // for (**bold**, "- ", "> ", "# ", backticks), so typing Markdown formats as
 // you go and there is no raw-source mode.
-function extensions(onSubmit: () => void) {
+function extensions(onSubmit: () => void, onEscape: () => boolean) {
   return [
     messageFormatting(),
     InlineImage,
     Signature,
     Placeholder.configure({ placeholder: 'Write your message' }),
     // Mod-Enter is a hard break in StarterKit; here it sends.
+    // ProseMirror prevents default on Escape (keyCode 27), so the sheet's
+    // onKeyDown would see defaultPrevented; handle Escape here directly.
     Extension.create({
       name: 'composeSubmit',
       priority: 1000,
@@ -59,6 +61,7 @@ function extensions(onSubmit: () => void) {
           onSubmit();
           return true;
         },
+        Escape: () => onEscape(),
       }),
     }),
   ];
@@ -68,6 +71,7 @@ export function ComposeEditor({
   initialHTML,
   onChange,
   onSubmit,
+  onEscape,
   onImages,
   onReady,
   labelledBy,
@@ -76,6 +80,7 @@ export function ComposeEditor({
   initialHTML: string;
   onChange: (html: string) => void;
   onSubmit: () => void;
+  onEscape?: () => boolean;
   // Images pasted or dropped into the body. The sheet stores each on the
   // draft and puts it back in the body with insertInlineImage.
   onImages?: (files: File[]) => void;
@@ -86,15 +91,20 @@ export function ComposeEditor({
 }) {
   const onChangeRef = useRef(onChange);
   const onSubmitRef = useRef(onSubmit);
+  const onEscapeRef = useRef(onEscape);
   const onImagesRef = useRef(onImages);
   useEffect(() => {
     onChangeRef.current = onChange;
     onSubmitRef.current = onSubmit;
+    onEscapeRef.current = onEscape;
     onImagesRef.current = onImages;
-  }, [onChange, onSubmit, onImages]);
+  }, [onChange, onSubmit, onEscape, onImages]);
 
   const editor = useEditor({
-    extensions: extensions(() => onSubmitRef.current()),
+    extensions: extensions(
+      () => onSubmitRef.current(),
+      () => onEscapeRef.current?.() ?? false,
+    ),
     content: initialHTML,
     immediatelyRender: true,
     autofocus: autoFocus ? 'start' : false,
@@ -202,11 +212,22 @@ export function Toolbar({ editor }: { editor: Editor }) {
       {linkOpen && (
         // Not a <form>: this toolbar also sits inside the Settings signature
         // form, and a nested form would submit the page.
-        <div className="compose-link-form" role="group" aria-label="Add a link">
+        <div
+          className="compose-link-form"
+          role="group"
+          aria-label="Add a link"
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              event.stopPropagation();
+              setLinkOpen(false);
+              editor.commands.focus();
+            }
+          }}
+        >
           <input type="url" aria-label="Link address" placeholder="https://" autoFocus value={href}
             onChange={(event) => setHref(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === 'Escape') { event.stopPropagation(); setLinkOpen(false); }
               if (event.key === 'Enter') { event.preventDefault(); applyLink(); }
             }} />
           <button type="button" className="secondary-button" onClick={applyLink}>Add</button>
