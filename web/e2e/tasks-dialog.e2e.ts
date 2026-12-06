@@ -333,7 +333,8 @@ test('Subtask deep link followed immediately by Esc stays open on parent, and 41
   await expect(otherPatch).toBeOK();
 
   // Pause SSE/refetch isn't needed if we intercept the PATCH to guarantee a 412 race even if SSE raced ahead.
-  await page.route(`**/api/v1/tasks/${parent.id}`, async (route) => {
+  const patchRoutePattern = `**/api/v1/tasks/${parent.id}*`;
+  await page.route(patchRoutePattern, async (route) => {
     if (route.request().method() === 'PATCH') {
       await route.fulfill({
         status: 412,
@@ -359,7 +360,7 @@ test('Subtask deep link followed immediately by Esc stays open on parent, and 41
   expect(afterConflict.title).toBe('Parent project');
 
   // Clicking "Reload latest" clears the conflict banner and loads the server's version.
-  await page.unroute(`**/api/v1/tasks/${parent.id}`);
+  await page.unroute(patchRoutePattern);
   await dialog.getByTestId('task-dialog-reload').click();
   await expect(dialog.getByTestId('task-dialog-conflict')).toHaveCount(0);
   await expect(dialog.getByTestId('task-dialog-title')).toHaveValue('Parent project');

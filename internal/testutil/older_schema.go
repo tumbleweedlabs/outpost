@@ -57,6 +57,9 @@ var startupColumns = []startupColumn{
 	// Web Push subscription reads and writes read this browser time-zone column.
 	{table: "push_subscriptions", column: "timezone", definition: "TEXT NOT NULL DEFAULT ''",
 		tableFrom: "web_push", columnFrom: "calendar_reminder_pushes"},
+	// Every Task read and write selects this recurrence anchor column.
+	{table: "tasks", column: "recurrence_anchor_date", definition: "TEXT",
+		tableFrom: "tasks_core", columnFrom: "task_completion_history"},
 }
 
 // startupTables is the same loan for whole tables. Creating an account gives
