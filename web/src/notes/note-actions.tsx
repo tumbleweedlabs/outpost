@@ -4,6 +4,7 @@ import {
   ContextMenu,
   ContextMenuActionList,
   defineContextMenuActions,
+  resolveContextSelection,
   type ContextMenuSelection,
 } from '../components/ui/context-menu';
 import { IconButton } from '../components/ui/icon-button';
@@ -137,7 +138,7 @@ export function NoteMenuButton({ title, actions, className, onOpenChange, row }:
  * fields keep the browser's own context menu.
  */
 export function NoteContextMenu({ actionsFor, selection, children }: {
-  actionsFor: (id: string) => { title: string; actions: NoteMenuActions } | undefined;
+  actionsFor: (id: string, count: number) => { title: string; actions: NoteMenuActions } | undefined;
   selection?: ContextMenuSelection;
   children: ReactNode;
 }) {
@@ -155,8 +156,10 @@ export function NoteContextMenu({ actionsFor, selection, children }: {
         const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
         const row = el?.closest<HTMLElement>('[data-note-id]') ?? null;
         const id = row?.dataset.noteId;
-        const found = id ? actionsFor(id) : undefined;
-        return row && id && found ? { id, element: row, target: found } : null;
+        if (!row || !id) return null;
+        const count = selection ? resolveContextSelection(id, selection.selectedIds).effectiveCount : 1;
+        const found = actionsFor(id, count);
+        return found ? { id, element: row, target: found } : null;
       }}
       onOpenChange={(open, state) => {
         if (open && state) setCurrent(state.target);

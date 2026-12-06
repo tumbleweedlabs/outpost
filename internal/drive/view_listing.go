@@ -104,7 +104,7 @@ func queryDriveView(ctx context.Context, q *sqlcgen.Queries, params sqlcgen.List
 		for _, row := range rows {
 			item := itemView(row.DriveItem)
 			item.Starred = row.Starred
-			withFolderSummary(&item, row.ChildCount, row.ChildModifiedNs)
+			withFolderSummary(&item, row.ChildCount, row.HasSubfolders, row.ChildModifiedNs)
 			result = append(result, drivePageRow{item: item, key: row.DriveItem.SortKey.String})
 		}
 		return result, nil
@@ -118,20 +118,21 @@ func queryDriveView(ctx context.Context, q *sqlcgen.Queries, params sqlcgen.List
 	for _, row := range rows {
 		item := itemView(row.DriveItem)
 		item.Starred = row.Starred
-		withFolderSummary(&item, row.ChildCount, row.ChildModifiedNs)
+		withFolderSummary(&item, row.ChildCount, row.HasSubfolders != 0, row.ChildModifiedNs)
 		result = append(result, drivePageRow{item: item, key: strconv.FormatInt(row.FolderRank, 10) + row.SortValue + "\x00" + row.SortName})
 	}
 	return result, nil
 }
 
-// withFolderSummary fills a folder row's item count and time. The index keeps
-// no folder time of its own (see indexItemTx), so a folder shows the newest
-// time among the items anywhere inside it.
-func withFolderSummary(item *Item, count, newestChildNs int64) {
+// withFolderSummary fills a folder row's item count, subfolder flag, and time.
+// The index keeps no folder time of its own (see indexItemTx), so a folder
+// shows the newest time among the items anywhere inside it.
+func withFolderSummary(item *Item, count int64, hasSubfolders bool, newestChildNs int64) {
 	if item.Kind != "folder" {
 		return
 	}
 	item.ItemCount = &count
+	item.HasSubfolders = &hasSubfolders
 	if newestChildNs != 0 {
 		modified := time.Unix(0, newestChildNs).UTC()
 		item.ModifiedAt = &modified

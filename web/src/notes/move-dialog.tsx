@@ -27,26 +27,30 @@ function errorMessage(reason: unknown) {
 }
 
 /**
- * Moves a note and says so in one toast, with Undo when the move finished at
- * once. `after` runs once the move, or its Undo, is done: it refreshes what
- * shows the note. Rejects when the move fails; an Undo failure is a toast.
+ * Moves one or more notes and says so in one toast, with Undo when the move
+ * finished at once. `after` runs once the move, or its Undo, is done: it
+ * refreshes what shows the notes. Rejects when the move fails; an Undo failure
+ * is a toast.
  */
-export async function moveNoteWithUndo({ note, destination, destinationName, after }: {
-  note: MovableNote; destination?: string; destinationName?: string; after: () => Promise<void> | void;
+export async function moveNotesWithUndo({ notes, destination, destinationName, after }: {
+  notes: readonly MovableNote[]; destination?: string; destinationName?: string; after: () => Promise<void> | void;
 }) {
-  const outcome = await runDriveAction({ kind: 'move', items: [note] }, destination);
+  if (notes.length === 0) return;
+  const single = notes.length === 1 ? notes[0] : undefined;
+  const outcome = await runDriveAction({ kind: 'move', items: [...notes] }, destination);
   await after();
   const undo = outcome.undo;
+  const label = single ? `“${single.title}”` : `${notes.length} notes`;
   showToast({
     id: moveToast,
-    message: undo ? `Moved “${note.title}”${destinationName ? ` to ${destinationName}` : ''}` : outcome.message,
+    message: undo ? `Moved ${label}${destinationName ? ` to ${destinationName}` : ''}` : outcome.message,
     detail: outcome.detail,
     action: undo && {
       label: 'Undo',
       run: () => void (async () => {
         try {
           await undo();
-          showToast({ id: moveToast, message: `Moved “${note.title}” back` });
+          showToast({ id: moveToast, message: `Moved ${label} back` });
         } catch (reason) {
           showToast({ id: moveToast, tone: 'error', message: errorMessage(reason) });
         } finally {
@@ -58,18 +62,37 @@ export async function moveNoteWithUndo({ note, destination, destinationName, aft
 }
 
 /**
- * Picks where a note goes. It opens on the Notes folders with the note's
- * folder marked and nothing picked: click a folder, then Move (Enter on the
- * picked folder or a double-click also moves). New folder makes one in place and selects it. "Other location in
- * Drive…" swaps in the full Drive picker, the only way out of Notes.
+ * Moves a note and says so in one toast, with Undo when the move finished at
+ * once. `after` runs once the move, or its Undo, is done: it refreshes what
+ * shows the note. Rejects when the move fails; an Undo failure is a toast.
  */
-export function NoteMoveDialog({ userID, note, close, move }: {
+export async function moveNoteWithUndo({ note, destination, destinationName, after }: {
+  note: MovableNote; destination?: string; destinationName?: string; after: () => Promise<void> | void;
+}) {
+  return moveNotesWithUndo({ notes: [note], destination, destinationName, after });
+}
+
+/**
+ * Picks where one or more notes go. It opens on the Notes folders with the
+ * notes' shared folder marked (when all share one) and nothing picked: click a
+ * folder, then Move (Enter on the picked folder or a double-click also moves).
+ * New folder makes one in place and selects it. "Other location in Drive…"
+ * swaps in the full Drive picker, the only way out of Notes.
+ */
+export function NoteMoveDialog({ userID, note, notes, close, move }: {
   userID: string;
-  note: MovableNote;
+  note?: MovableNote;
+  notes?: readonly MovableNote[];
   close: () => void;
   /** Does the move; rejects with what failed, which the dialog shows. */
   move: (destination: string | undefined, name?: string) => Promise<void>;
 }) {
+  const items = notes && notes.length > 0 ? notes : note ? [note] : [];
+  const first = items[0];
+  const single = items.length === 1 ? first : undefined;
+  const commonParentID = first?.parent_id && items.every((item) => item.parent_id === first.parent_id)
+    ? first.parent_id
+    : undefined;
   const folders = useNoteFolders(userID);
   const [drive, setDrive] = useState(false);
   const [selected, setSelected] = useState<NoteFolder>();
@@ -90,7 +113,7 @@ export function NoteMoveDialog({ userID, note, close, move }: {
     }
   });
 
-  // Focus starts on the first folder the note can move to.
+  // Focus starts on the first folder the notes can move to.
   useEffect(() => {
     if (drive) return;
     const radio = tree.current?.querySelector<HTMLInputElement>('input[type="radio"]:not(:disabled)');
@@ -111,14 +134,14 @@ export function NoteMoveDialog({ userID, note, close, move }: {
   }
 
   function confirm(folder: NoteFolder | undefined = selected) {
-    if (folder && folder.id !== note.parent_id) void run(folder.id, folder.name);
+    if (folder && folder.id !== commonParentID) void run(folder.id, folder.name);
   }
 
   const tops = folders.data ?? [];
-  // New folder goes in the selected folder, else the Notes folder that holds the note.
-  const newParent = selected ?? tops.find((folder) => note.path.startsWith(folder.path + '/')) ?? tops[0];
+  // New folder goes in the selected folder, else the Notes folder that holds the first note.
+  const newParent = selected ?? (first ? tops.find((folder) => first.path.startsWith(folder.path + '/')) : undefined) ?? tops[0];
   const nav: MoveTreeNav = {
-    userID, current: note.parent_id, notePath: note.path, selected: selected?.id, pending, open,
+    userID, current: commonParentID, notePath: first?.path ?? '', selected: selected?.id, pending, open,
     toggle: (folder, expanded) => setOpen((state) => ({ ...state, [folder.id]: expanded })),
     select: setSelected, confirm,
   };
@@ -128,16 +151,18 @@ export function NoteMoveDialog({ userID, note, close, move }: {
       <Dialog title="Move to a Drive folder" testID="note-move-dialog" variant="account"
         initialFocus={firstPickerControl} close={() => { if (!pending) close(); }}>
         <DriveFolderPicker userID={userID} pending={pending} error={error} confirmLabel="Move here"
-          initialFolder={note.parent_id} invalidMessage="Choose a different folder."
-          canSelect={(folder, crumbs) => canTransferTo([note], folder, crumbs.map(({ id }) => id))}
+          initialFolder={commonParentID} invalidMessage="Choose a different folder."
+          canSelect={(folder, crumbs) => canTransferTo([...items], folder, crumbs.map(({ id }) => id))}
           firstControl={firstPickerControl} close={close} submit={(folder) => run(folder)} />
       </Dialog>
     );
   }
 
   return (
-    <Dialog title="Move note" testID="note-move-dialog" variant="account" close={() => { if (!pending) close(); }}>
-      <p className="notes-move-what">Move <bdi>“{note.title}”</bdi> to:</p>
+    <Dialog title={single ? 'Move note' : `Move ${items.length} notes`} testID="note-move-dialog" variant="account" close={() => { if (!pending) close(); }}>
+      <p className="notes-move-what">
+        {single ? <>Move <bdi>“{single.title}”</bdi> to:</> : <>Move {items.length} notes to:</>}
+      </p>
       <div ref={tree} role="radiogroup" aria-label="Note folders" className="notes-move-tree">
         {folders.isPending && <p className="muted">Loading folders…</p>}
         {folders.isError && <button type="button" className="secondary-button" onClick={() => void folders.refetch()}>Reload folders</button>}

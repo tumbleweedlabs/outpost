@@ -6,6 +6,7 @@ import { Fragment, useEffect, useId, useRef, useState, type DragEvent, type Keyb
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import { SelectionCount, useSelectionController } from '../components/selection';
+import { defineContextMenuActions } from '../components/ui/context-menu';
 import { IconButton, IconToolbar, Tip } from '../components/ui/icon-button';
 import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
 import { Sheet } from '../components/ui/sheet';
@@ -223,9 +224,9 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
   const canOrganize = selectedItems.every((item) => !item.hidden);
 
   const stars = useMutation({
-    mutationFn: async ({ items, starred }: { items: Item[]; starred: boolean }) => {
+    mutationFn: async ({ items, starred, showHidden: includeHidden }: { items: Item[]; starred: boolean; showHidden?: boolean }) => {
       checkResponse(await apiClient.PUT('/api/v1/drive/items/stars', {
-        body: { item_ids: items.map((item) => item.id), starred, show_hidden: searchActive ? search.hidden : prefs.showHidden },
+        body: { item_ids: items.map((item) => item.id), starred, show_hidden: includeHidden ?? (searchActive ? search.hidden : prefs.showHidden) },
       }));
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['drive', userID] }),
@@ -362,7 +363,9 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     const outcome = await runDriveAction(action, value);
     await queryClient.invalidateQueries({ queryKey: ['drive', userID] });
     if (action.kind === 'trash') await queryClient.invalidateQueries({ queryKey: ['shares', userID] });
-    if (action.kind === 'move' || action.kind === 'trash') selection.clear();
+    if (action.kind === 'move' || action.kind === 'trash') {
+      for (const item of action.items) selection.deselect(item.id);
+    }
     // A toast leaves the list where it is. Each one replaces the last, so an
     // older Undo can never reverse a newer change to the same items.
     if (outcome.toast) {
@@ -506,12 +509,34 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     } else if (attempts > 0) setTimeout(() => focusItem(id, attempts - 1, keepScroll), 50);
   }
 
+  async function leaveTrashedFolder(trashed: Item[]) {
+    if (view || !folder) return;
+    const hit = trashed.find((item) => item.kind === 'folder' && (item.id === folder || trail.has(item.id)));
+    if (hit) {
+      const parent = hit.parent_id || undefined;
+      void router.navigate({ to: '/drive', search: parent ? { folder: parent } : {}, replace: true });
+      return;
+    }
+    // While editing a note loaded directly by URL, the folder listing is paused so
+    // breadcrumbs aren't loaded yet; verify the note's folder wasn't inside a trashed ancestor.
+    const trashedFolder = editingMarkdown && trail.size === 0 ? trashed.find((item) => item.kind === 'folder') : undefined;
+    if (!trashedFolder) return;
+    const res = await apiClient.GET('/api/v1/drive/items/{id}', {
+      params: { path: { id: folder }, query: { show_hidden: prefs.showHidden || undefined } },
+    });
+    if (res.response.status === 404) {
+      const parent = trashedFolder.parent_id || undefined;
+      void router.navigate({ to: '/drive', search: parent ? { folder: parent } : {}, replace: true });
+    }
+  }
+
   async function commitMoveToTrash(targetItems: Item[]) {
     setBusy(true);
     setNotice('');
     try {
       await submit({ kind: 'trash', items: targetItems });
       setTrashWarning(undefined);
+      await leaveTrashedFolder(targetItems);
       title.current?.focus();
     } catch (error) {
       setNotice(error instanceof APIError ? error.message : 'Could not move the selection to Trash.');
@@ -521,13 +546,14 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     }
   }
 
-  async function moveSelectionToTrash() {
+  async function moveItemsToTrash(targetItems: Item[]) {
+    if (targetItems.length === 0) return;
     setBusy(true);
     setNotice('');
     let impact: TrashImpact | undefined;
     try {
       impact = requireData(await apiClient.POST('/api/v1/drive/trash/impact', {
-        body: { item_ids: selectedItems.map((item) => item.id) },
+        body: { item_ids: targetItems.map((item) => item.id) },
       }));
     } catch (error) {
       if (error instanceof APIError && (error.status === 404 || error.status === 422)) {
@@ -537,17 +563,18 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
         return;
       }
       // Degrade gracefully when the preflight impact check is temporarily unavailable.
-      setTrashWarning({ location: selectionLocation, items: selectedItems });
+      setTrashWarning({ location: selectionLocation, items: targetItems });
       setBusy(false);
       return;
     }
     if (impact.active_share_count > 0) {
-      setTrashWarning({ location: selectionLocation, items: selectedItems, impact });
+      setTrashWarning({ location: selectionLocation, items: targetItems, impact });
       setBusy(false);
       return;
     }
     try {
-      await submit({ kind: 'trash', items: selectedItems });
+      await submit({ kind: 'trash', items: targetItems });
+      await leaveTrashedFolder(targetItems);
       title.current?.focus();
     } catch (error) {
       setNotice(error instanceof APIError ? error.message : 'Could not move the selection to Trash.');
@@ -555,6 +582,10 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     } finally {
       setBusy(false);
     }
+  }
+
+  function moveSelectionToTrash() {
+    return moveItemsToTrash(selectedItems);
   }
 
   function open(action: Exclude<DriveAction, { kind: 'trash' }>) {
@@ -844,15 +875,69 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     );
   }
 
+  function shareItem(item: Item) {
+    setNotice('');
+    setShareDialog({ location: selectionLocation, item });
+  }
   function shareSelection() {
     if (!singleItem) return;
-    setNotice('');
-    setShareDialog({ location: selectionLocation, item: singleItem });
+    shareItem(singleItem);
+  }
+  function canMutateItem(item: Item) {
+    return !item.hidden && !(item.kind === 'folder' && item.path === 'Notes');
   }
   function downloadSelection() {
     const href = singleItem ? downloadItemURL(singleItem.id) : downloadSelectionURL(selectedItems.map((item) => item.id));
     void download.start(href);
   }
+  const sidebarFolderActions = defineContextMenuActions<Item>([
+    {
+      id: 'open',
+      label: 'Open',
+      onSelect: ({ target }) => openItem(target),
+    },
+    {
+      id: 'star',
+      label: ({ target }) => (target.starred ? 'Unstar' : 'Star'),
+      disabled: () => stars.isPending,
+      onSelect: ({ target }) => stars.mutate({ items: [target], starred: !target.starred, showHidden: prefs.showHidden }),
+    },
+    {
+      id: 'rename',
+      label: 'Rename',
+      visible: canDelete,
+      disabled: ({ target }) => busy || !canMutateItem(target),
+      onSelect: ({ target }) => open({ kind: 'rename', item: target }),
+    },
+    {
+      id: 'move',
+      label: 'Move to…',
+      visible: canDelete,
+      disabled: ({ target }) => busy || !canMutateItem(target),
+      onSelect: ({ target }) => open({ kind: 'move', items: [target] }),
+    },
+    {
+      id: 'download',
+      label: 'Download folder',
+      disabled: ({ target }) => target.hidden || download.checking,
+      onSelect: ({ target }) => void download.start(downloadItemURL(target.id)),
+    },
+    {
+      id: 'share',
+      label: 'Share',
+      disabled: ({ target }) => busy || target.hidden,
+      onSelect: ({ target }) => shareItem(target),
+    },
+    {
+      id: 'trash',
+      label: 'Move to Trash',
+      visible: canDelete,
+      tone: 'danger',
+      separatorBefore: true,
+      disabled: ({ target }) => busy || !canMutateItem(target),
+      onSelect: ({ target }) => void moveItemsToTrash([target]),
+    },
+  ]);
   const itemActions = <>
     {singleItem && <MenuItem className="menu-item" onClick={() => openItem(singleItem)}>Open</MenuItem>}
     {phone && selectableList && (
@@ -906,6 +991,8 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
         startDrag={(event, item) => startDrag(event, item, true)}
         endDrag={endDrag}
         readOnly={readOnly}
+        folderActions={sidebarFolderActions}
+        compact={phone}
       />
     </div>
   );
@@ -1076,6 +1163,13 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
           }}
         />
       )}
+      {dialogAction && <DriveOrganizeDialog userID={userID} action={dialogAction}
+        close={() => setDialog(undefined)} submit={submit} sheet={phone}
+        refresh={() => queryClient.invalidateQueries({ queryKey: ['drive', userID] })} />}
+      {shareDialogItem && <DriveShareDialog userID={userID} item={shareDialogItem} close={() => setShareDialog(undefined)} />}
+      {pendingTrashWarning && <TrashRevokeWarningDialog items={pendingTrashWarning.items} impact={pendingTrashWarning.impact}
+        busy={busy} close={() => setTrashWarning(undefined)}
+        confirm={() => void commitMoveToTrash(pendingTrashWarning.items)} />}
       {inTrash && !canDelete ? <DriveTrash userID={userID} title={title} readOnly /> : editingMarkdown ? (
         <NoteEditorPane key={editingMarkdown} userID={userID} itemID={editingMarkdown} surface="drive" backFolder={folder} />
       ) : <section className="work-surface drive-browser" aria-labelledby="drive-folder-title"
@@ -1159,9 +1253,6 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
             });
             if (previewFileID) void router.navigate({ to: '/drive', search: { folder, view }, replace: true });
           }} />}
-        {dialogAction && <DriveOrganizeDialog userID={userID} action={dialogAction}
-          close={() => setDialog(undefined)} submit={submit} sheet={phone}
-          refresh={() => queryClient.invalidateQueries({ queryKey: ['drive', userID] })} />}
         {phone && viewsOpen && <Sheet title="Drive" testID="drive-views" close={() => setViewsOpen(false)}>
           {/* Choosing a place closes the sheet. */}
           <div className="drive-views-sheet" onClick={(event) => { if ((event.target as Element).closest('a')) setViewsOpen(false); }}>
@@ -1169,10 +1260,6 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
             <div className="sidebar-settings-footer">{settingsFooter}</div>
           </div>
         </Sheet>}
-        {shareDialogItem && <DriveShareDialog userID={userID} item={shareDialogItem} close={() => setShareDialog(undefined)} />}
-        {pendingTrashWarning && <TrashRevokeWarningDialog items={pendingTrashWarning.items} impact={pendingTrashWarning.impact}
-          busy={busy} close={() => setTrashWarning(undefined)}
-          confirm={() => void commitMoveToTrash(pendingTrashWarning.items)} />}
       </section>}
     </PillarLayout>
   );
