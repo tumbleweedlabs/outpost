@@ -60,6 +60,9 @@ var startupColumns = []startupColumn{
 	// Every Task read and write selects this recurrence anchor column.
 	{table: "tasks", column: "recurrence_anchor_date", definition: "TEXT",
 		tableFrom: "tasks_core", columnFrom: "task_completion_history"},
+	// Every Task read and write selects this event-following timezone column.
+	{table: "tasks", column: "follow_timezone", definition: "TEXT NOT NULL DEFAULT ''",
+		tableFrom: "tasks_core", columnFrom: "tasks_follow_event"},
 }
 
 // startupTables is the same loan for whole tables. Creating an account gives
