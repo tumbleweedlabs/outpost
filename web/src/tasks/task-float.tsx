@@ -88,6 +88,7 @@ type FloatChannelMessage =
   | { type: 'popout-closed'; userID: string }
   | { type: 'popout-ping'; userID: string }
   | { type: 'popout-pong'; userID: string }
+  | { type: 'focus-quick-add'; userID: string; seed?: string }
   | { type: 'prefs-updated'; userID: string };
 
 const FLOAT_CHANNEL_NAME = 'outpost-tasks-float';
@@ -210,7 +211,6 @@ let nextRequestSeq = 0;
 export interface TaskFloatQuickAddRequest {
   id: number;
   seed?: string;
-  phone: boolean;
 }
 
 interface TaskFloatStoreState {
@@ -275,8 +275,9 @@ export const useTaskFloatStore = create<TaskFloatStoreState>((set, get) => ({
     set({ view });
   },
   expand: (userID, storage = defaultStorage()) => {
-    if (useCompose.getState().view === 'expanded') {
-      useCompose.getState().setView('docked');
+    const compose = useCompose.getState();
+    if (compose.session !== null && compose.view !== 'minimized') {
+      compose.setView('minimized');
     }
     const effectiveUser = userID ?? get().userID;
     if (effectiveUser) writeStoredFloatView(effectiveUser, 'expanded', storage);
@@ -298,7 +299,7 @@ export const useTaskFloatStore = create<TaskFloatStoreState>((set, get) => ({
       return;
     }
     set({
-      quickAddRequest: { id, seed: seed?.title, phone: false },
+      quickAddRequest: { id, seed: seed?.title },
     });
   },
   clearQuickAddRequest: (id) =>
@@ -347,11 +348,6 @@ export function requestTaskFloatQuickAdd(seed?: CreateActionSeed): void {
   useTaskFloatStore.getState().requestQuickAdd(seed);
 }
 
-/** Opens a Task in the dialog over the current Pillar without navigating to /tasks. */
-export function openTaskFloatDialog(taskRef: string): void {
-  useTaskFloatStore.getState().setOpenTaskRef(taskRef);
-}
-
 function useSaveFloatPreferences(userID: string) {
   const queryClient = useQueryClient();
   const options = preferencesQuery(userID);
@@ -359,7 +355,7 @@ function useSaveFloatPreferences(userID: string) {
 
   return useMutation({
     mutationKey,
-    scope: { id: `preferences:${userID}` },
+    scope: { id: ['settings', 'tasks', userID].join(':') },
     mutationFn: async (body: TaskFloatPreferencePatch) => {
       const patchOnce = async () => {
         const current =
@@ -696,6 +692,7 @@ export function TaskListToggle({ user, shortcuts }: HeaderSlotProps) {
   const timezone = useTasksTimezone(user.id);
   const { data: prefs } = useQuery(preferencesQuery(user.id));
   const shownOverride = useTaskFloatStore((s) => s.shownOverride);
+  const view = useTaskFloatStore((s) => s.view);
   const { data: counts } = useQuery({
     ...taskCountsQuery(user.id, timezone),
     enabled: !inTasks && !isPhone,
@@ -704,6 +701,7 @@ export function TaskListToggle({ user, shortcuts }: HeaderSlotProps) {
   if (inTasks) return null;
 
   const shown = shownOverride ?? prefs?.tasks_float_shown ?? true;
+  const pressed = shown && view !== 'minimized';
   const count = counts?.today_count ?? 0;
   const binding = shortcutBinding('shell.toggleTaskList', shortcuts);
   const countLabel = count > 99 ? '99+' : String(count);
@@ -715,7 +713,7 @@ export function TaskListToggle({ user, shortcuts }: HeaderSlotProps) {
         type="button"
         className="task-list-toggle"
         data-testid="task-list-toggle"
-        aria-pressed={shown}
+        aria-pressed={pressed}
         aria-label={ariaLabel}
         onClick={() => requestToggleTaskList()}
       >
@@ -966,7 +964,8 @@ interface TaskFloatSurfaceProps {
 function TaskFloatSurface({ userID, mode }: TaskFloatSurfaceProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const inTasks = useInTasks();
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const inTasks = isTasksPath(pathname);
   const isPhone = useMediaQuery(PHONE_MEDIA_QUERY);
   const isNarrowForCompose = useMediaQuery(NARROW_COMPOSE_MEDIA_QUERY);
 
@@ -993,6 +992,7 @@ function TaskFloatSurface({ userID, mode }: TaskFloatSurfaceProps) {
 
   const { data: prefs } = useQuery(preferencesQuery(userID));
   const savePrefs = useSaveFloatPreferences(userID);
+  const today = useLocalToday(userID, useTasksTimezone(userID));
   const {
     toggleDone,
     snoozeTask,
@@ -1008,9 +1008,8 @@ function TaskFloatSurface({ userID, mode }: TaskFloatSurfaceProps) {
     timezone,
     weekStart,
     timeFormat,
-  } = useTaskFloatActions(userID, useLocalToday(userID, useTasksTimezone(userID)));
+  } = useTaskFloatActions(userID, today);
 
-  const today = useLocalToday(userID, timezone);
   const createTask = useCreateTask(userID);
 
   const rootRef = useRef<HTMLElement>(null);
@@ -1019,7 +1018,24 @@ function TaskFloatSurface({ userID, mode }: TaskFloatSurfaceProps) {
   const flashTimerRef = useRef<number | undefined>(undefined);
 
   const [quickAddSeed, setQuickAddSeed] = useState('');
+  const [quickAddKey, setQuickAddKey] = useState(0);
   const [flash, setFlash] = useState<{ ref: string; title: string } | null>(null);
+
+  // Close overlays opened from the floating Task List when the route changes (e.g. clicking a [[note]] link or navigating to /tasks).
+  const prevPathnameRef = useRef(pathname);
+  useEffect(() => {
+    if (mode !== 'in-tab') return;
+    if (prevPathnameRef.current === pathname) return;
+    prevPathnameRef.current = pathname;
+    if (useTaskFloatStore.getState().openTaskRef !== null) {
+      setOpenTaskRef(null);
+    }
+    if (useTaskFloatStore.getState().phoneQuickAddOpen) {
+      closePhoneQuickAdd();
+    }
+    setSnoozeDialog(null);
+    setTagDialog(null);
+  }, [closePhoneQuickAdd, mode, pathname, setOpenTaskRef, setSnoozeDialog, setTagDialog]);
 
   // Hydrate per-device localStorage view state when user mounts or changes.
   useEffect(() => {
@@ -1032,6 +1048,22 @@ function TaskFloatSurface({ userID, mode }: TaskFloatSurfaceProps) {
       }
     };
   }, [mode, userID]);
+
+  const focusQuickAdd = useCallback(() => {
+    const existing =
+      quickAddInputRef.current ??
+      rootRef.current?.querySelector<HTMLInputElement>('.tasks-quick-add input');
+    if (existing && existing.isConnected) {
+      existing.focus();
+      return;
+    }
+    requestAnimationFrame(() => {
+      const input =
+        quickAddInputRef.current ??
+        rootRef.current?.querySelector<HTMLInputElement>('.tasks-quick-add input');
+      input?.focus();
+    });
+  }, []);
 
   // Cross-tab BroadcastChannel sync with /tasks/float pop-out window.
   useEffect(() => {
@@ -1050,8 +1082,17 @@ function TaskFloatSurface({ userID, mode }: TaskFloatSurfaceProps) {
           popupRef.current = null;
           setPopoutOpen(false);
         }
-      } else if (mode === 'window' && msg.type === 'popout-ping') {
-        postFloatMessage({ type: 'popout-pong', userID });
+      } else if (mode === 'window') {
+        if (msg.type === 'popout-ping') {
+          postFloatMessage({ type: 'popout-pong', userID });
+        } else if (msg.type === 'focus-quick-add') {
+          window.focus();
+          if (typeof msg.seed === 'string') {
+            setQuickAddSeed(msg.seed);
+            setQuickAddKey((k) => k + 1);
+          }
+          focusQuickAdd();
+        }
       }
     };
     floatChannel.addEventListener('message', onMessage);
@@ -1061,7 +1102,7 @@ function TaskFloatSurface({ userID, mode }: TaskFloatSurfaceProps) {
     return () => {
       floatChannel.removeEventListener('message', onMessage);
     };
-  }, [mode, queryClient, setPopoutOpen, userID]);
+  }, [focusQuickAdd, mode, queryClient, setPopoutOpen, userID]);
 
   const shown = mode === 'window' ? true : (shownOverride ?? prefs?.tasks_float_shown ?? true);
   const rawSource = sourceOverride ?? prefs?.tasks_float_source ?? 'today';
@@ -1117,14 +1158,22 @@ function TaskFloatSurface({ userID, mode }: TaskFloatSurfaceProps) {
     return map;
   }, [columns]);
 
-  const focusQuickAdd = useCallback(() => {
-    requestAnimationFrame(() => {
-      const input =
-        quickAddInputRef.current ??
-        rootRef.current?.querySelector<HTMLInputElement>('.tasks-quick-add input');
-      input?.focus();
-    });
-  }, []);
+  // Clear any transient quick-add seed when collapsed or hidden so remounting never resurrects stale text.
+  useEffect(() => {
+    if (!isVisible || isCollapsed) {
+      setQuickAddSeed('');
+    }
+  }, [isCollapsed, isVisible]);
+
+  // Move focus into the expanded sheet when entering expanded state so keyboard users stay inside the modal sheet.
+  const prevEffectiveViewRef = useRef(effectiveView);
+  useEffect(() => {
+    const prev = prevEffectiveViewRef.current;
+    prevEffectiveViewRef.current = effectiveView;
+    if (isVisible && effectiveView === 'expanded' && prev !== 'expanded' && !openTaskRef) {
+      focusQuickAdd();
+    }
+  }, [effectiveView, focusQuickAdd, isVisible, openTaskRef]);
 
   const persistShown = useCallback(
     (nextShown: boolean) => {
@@ -1151,12 +1200,14 @@ function TaskFloatSurface({ userID, mode }: TaskFloatSurfaceProps) {
     if (inTasks || isPhone) return;
 
     if (popoutOpen) {
-      if (popupRef.current && !popupRef.current.closed) {
-        popupRef.current.focus();
+      if (popupRef.current?.closed) {
+        popupRef.current = null;
+        setPopoutOpen(false);
+      } else {
+        postFloatMessage({ type: 'focus-quick-add', userID });
+        popupRef.current?.focus();
         return;
       }
-      popupRef.current = null;
-      setPopoutOpen(false);
     }
 
     const currentShown = useTaskFloatStore.getState().shownOverride ?? prefs?.tasks_float_shown ?? true;
@@ -1202,12 +1253,14 @@ function TaskFloatSurface({ userID, mode }: TaskFloatSurfaceProps) {
     clearQuickAddRequest(req.id);
 
     if (popoutOpen) {
-      if (popupRef.current && !popupRef.current.closed) {
-        popupRef.current.focus();
+      if (popupRef.current?.closed) {
+        popupRef.current = null;
+        setPopoutOpen(false);
+      } else {
+        postFloatMessage({ type: 'focus-quick-add', userID, seed: req.seed });
+        popupRef.current?.focus();
         return;
       }
-      popupRef.current = null;
-      setPopoutOpen(false);
     }
 
     const currentShown = useTaskFloatStore.getState().shownOverride ?? prefs?.tasks_float_shown ?? true;
@@ -1223,6 +1276,7 @@ function TaskFloatSurface({ userID, mode }: TaskFloatSurfaceProps) {
     }
     if (req.seed) {
       setQuickAddSeed(req.seed);
+      setQuickAddKey((k) => k + 1);
     }
     focusQuickAdd();
   }, [
@@ -1246,15 +1300,13 @@ function TaskFloatSurface({ userID, mode }: TaskFloatSurfaceProps) {
     if (openTaskRef) return;
     if (effectiveView === 'expanded') {
       setView('docked', userID);
-      requestAnimationFrame(() => {
-        quickAddInputRef.current?.focus();
-      });
+      focusQuickAdd();
       return;
     }
     if (mode === 'in-tab') {
       document.getElementById('workspace-main')?.focus();
     }
-  }, [effectiveView, mode, openTaskRef, setView, userID]);
+  }, [effectiveView, focusQuickAdd, mode, openTaskRef, setView, userID]);
 
   useEffect(() => {
     if (!isVisible || effectiveView !== 'expanded' || openTaskRef) return;
@@ -1338,12 +1390,47 @@ function TaskFloatSurface({ userID, mode }: TaskFloatSurfaceProps) {
   );
 
   const handleRestoreFromBar = useCallback(() => {
-    if (autoFolded && composeDockedOpen) {
+    if (isNarrowForCompose && composeDockedOpen) {
       useCompose.getState().setView('minimized');
     }
     setView('docked', userID);
     focusQuickAdd();
-  }, [autoFolded, composeDockedOpen, focusQuickAdd, setView, userID]);
+  }, [composeDockedOpen, focusQuickAdd, isNarrowForCompose, setView, userID]);
+
+  const handleContainerKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLElement>) => {
+      if (openTaskRef) return;
+      if (event.key === 'Tab' && effectiveView === 'expanded') {
+        const root = rootRef.current;
+        if (!root) return;
+        const focusables = [
+          ...root.querySelectorAll<HTMLElement>(
+            'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+          ),
+        ].filter((el) => el.offsetParent !== null);
+        if (focusables.length === 0) return;
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const active = document.activeElement;
+        if (event.shiftKey) {
+          if (active === first || !root.contains(active)) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (active === last || !root.contains(active)) {
+          event.preventDefault();
+          first.focus();
+        }
+        return;
+      }
+      if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) {
+        return;
+      }
+      event.preventDefault();
+      handleStepBack();
+    },
+    [effectiveView, handleStepBack, openTaskRef],
+  );
 
   const dialogView: TasksView =
     resolvedSource.kind === 'today'
@@ -1370,14 +1457,10 @@ function TaskFloatSurface({ userID, mode }: TaskFloatSurfaceProps) {
           data-testid="task-float"
           data-view={effectiveView}
           data-folded={autoFolded ? 'true' : undefined}
+          role={effectiveView === 'expanded' ? 'dialog' : undefined}
+          aria-modal={effectiveView === 'expanded' ? 'true' : undefined}
           aria-label="Task List"
-          onKeyDown={(event) => {
-            if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing || openTaskRef) {
-              return;
-            }
-            event.preventDefault();
-            handleStepBack();
-          }}
+          onKeyDown={handleContainerKeyDown}
         >
           <header className="task-float-header">
             {isCollapsed ? (
@@ -1528,6 +1611,7 @@ function TaskFloatSurface({ userID, mode }: TaskFloatSurfaceProps) {
           {!isCollapsed && (
             <div className="task-float-body" data-testid="task-float-body">
               <TaskQuickAdd
+                key={quickAddKey}
                 userID={userID}
                 today={today}
                 timeFormat={timeFormat}

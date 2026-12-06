@@ -94,6 +94,12 @@
     block-size: min(40rem, calc(100dvh - 4rem));
   }
 
+  /* Leave clear room above a minimized Mail composer bar in the bottom-right corner. */
+  :root:has(.compose-sheet:popover-open) .task-float[data-view="expanded"] {
+    inset: 2rem 2rem 4.25rem 2rem;
+    block-size: min(40rem, calc(100dvh - 6.25rem));
+  }
+
   /* Popped out (/tasks/float): fills its own browser window cleanly. */
   .task-float[data-view="window"] {
     position: static;
