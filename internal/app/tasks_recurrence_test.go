@@ -443,3 +443,134 @@ func TestTasksRecurrenceUpgradeMigration(t *testing.T) {
 		t.Fatalf("task_completion_history table missing after upgrade: name=%q err=%v", tableName, err)
 	}
 }
+
+func TestTasksRecurrenceConsecutiveCompletionsPreserveAnchorDay(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2026, 1, 31, 15, 0, 0, 0, time.UTC)))
+
+	// Monthly on the 31st: 2026-01-31 -> 2026-02-28 -> 2026-03-31 -> 2026-04-30 -> 2026-05-31.
+	monthly := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+		"title":      "Month-end close",
+		"due_date":   "2026-01-31",
+		"recurrence": map[string]any{"frequency": "monthly", "interval": 1},
+	})
+	for i, wantDue := range []string{"2026-02-28", "2026-03-31", "2026-04-30", "2026-05-31"} {
+		resp, body := doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/"+monthly.ID+"/complete?timezone=UTC", nil, f.aliceCookie, sameOriginHeaders(f.ti))
+		assertAccountStatus(t, resp, body, http.StatusOK, "")
+		completed := decodeIsolation[tasks.CompleteTaskResource](t, body)
+		if completed.DueDate == nil || *completed.DueDate != wantDue {
+			t.Fatalf("monthly completion %d due_date = %v, want %s", i+1, completed.DueDate, wantDue)
+		}
+		// Bring forward via show-now for the next consecutive completion.
+		resp, body = doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/"+monthly.ID+"/show-now", nil, f.aliceCookie, sameOriginHeaders(f.ti))
+		assertAccountStatus(t, resp, body, http.StatusOK, "")
+	}
+
+	// Yearly on leap day Feb 29: 2024-02-29 -> 2025-02-28 -> 2026-02-28 -> 2027-02-28 -> 2028-02-29.
+	fLeap := newIsolationFixture(t, testutil.WithStartTime(time.Date(2024, 2, 29, 15, 0, 0, 0, time.UTC)))
+	yearly := createTaskHTTP(t, fLeap, fLeap.aliceCookie, map[string]any{
+		"title":      "Leap day review",
+		"due_date":   "2024-02-29",
+		"recurrence": map[string]any{"frequency": "yearly", "interval": 1},
+	})
+	for i, wantDue := range []string{"2025-02-28", "2026-02-28", "2027-02-28", "2028-02-29"} {
+		resp, body := doJSONReq(t, fLeap.ti, http.MethodPost, tasksAPIPath+"/"+yearly.ID+"/complete?timezone=UTC", nil, fLeap.aliceCookie, sameOriginHeaders(fLeap.ti))
+		assertAccountStatus(t, resp, body, http.StatusOK, "")
+		completed := decodeIsolation[tasks.CompleteTaskResource](t, body)
+		if completed.DueDate == nil || *completed.DueDate != wantDue {
+			t.Fatalf("yearly completion %d due_date = %v, want %s", i+1, completed.DueDate, wantDue)
+		}
+		resp, body = doJSONReq(t, fLeap.ti, http.MethodPost, tasksAPIPath+"/"+yearly.ID+"/show-now", nil, fLeap.aliceCookie, sameOriginHeaders(fLeap.ti))
+		assertAccountStatus(t, resp, body, http.StatusOK, "")
+	}
+}
+
+func TestTasksRecurrenceSubtasksStartDateAndPositionGuard(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 15, 0, 0, 0, time.UTC)))
+	cols := listTaskColumnsHTTP(t, f, f.aliceCookie)
+	todoID, doneID := cols[1].ID, cols[3].ID
+
+	// 1. Subtasks cannot repeat on create, PATCH, or nesting a recurring task.
+	parent := createTaskHTTP(t, f, f.aliceCookie, map[string]any{"title": "Parent task", "column_id": todoID})
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath, map[string]any{
+		"title":      "Invalid recurring subtask",
+		"parent_id":  parent.ID,
+		"due_date":   "2026-12-06",
+		"recurrence": map[string]any{"frequency": "daily", "interval": 1},
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "validation_failed")
+
+	sub := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+		"title":     "Normal subtask",
+		"parent_id": parent.ID,
+		"due_date":  "2026-12-06",
+	})
+	patchH := sameOriginHeaders(f.ti)
+	patchH["If-Match"] = sub.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, tasksAPIPath+"/"+sub.ID, map[string]any{
+		"recurrence": map[string]any{"frequency": "weekly", "interval": 1},
+	}, f.aliceCookie, patchH)
+	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "validation_failed")
+
+	recParent := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+		"title":      "Recurring top-level",
+		"column_id":  todoID,
+		"due_date":   "2026-12-06",
+		"recurrence": map[string]any{"frequency": "weekly", "interval": 1},
+	})
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/"+recParent.ID+"/move", map[string]any{
+		"parent_id": parent.ID,
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "validation_failed")
+
+	// 2. Enabling recurrence clears any previously stored start_date; setting start_date while repeating is rejected.
+	withStart := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+		"title":      "Previously upcoming task",
+		"column_id":  todoID,
+		"start_date": "2026-12-20",
+		"due_date":   "2026-12-22",
+	})
+	patchStart := sameOriginHeaders(f.ti)
+	patchStart["If-Match"] = withStart.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, tasksAPIPath+"/"+withStart.ID, map[string]any{
+		"recurrence": map[string]any{"frequency": "weekly", "interval": 1},
+	}, f.aliceCookie, patchStart)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	nowRepeating := decodeIsolation[tasks.TaskResource](t, body)
+	if nowRepeating.StartDate != nil || !nowRepeating.HasRecurrence {
+		t.Fatalf("enabling recurrence should clear start_date: got %+v", nowRepeating)
+	}
+	patchStart["If-Match"] = nowRepeating.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, tasksAPIPath+"/"+nowRepeating.ID, map[string]any{
+		"start_date": "2026-12-20",
+	}, f.aliceCookie, patchStart)
+	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "validation_failed")
+
+	// 3. Placing a card next to a future-start neighbor must NOT prematurely return a waiting recurring task.
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/"+recParent.ID+"/complete?timezone=UTC", nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	waitingRec := decodeIsolation[tasks.CompleteTaskResource](t, body)
+	if waitingRec.ReturnDate == nil || *waitingRec.ReturnDate != "2026-12-13" {
+		t.Fatalf("waitingRec return_date = %v, want 2026-12-13", waitingRec.ReturnDate)
+	}
+	futureNeighbour := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+		"title":      "Future start neighbor",
+		"column_id":  todoID,
+		"start_date": "2026-12-20",
+	})
+	mover := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+		"title":     "Card moved before future neighbor",
+		"column_id": todoID,
+	})
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/"+mover.ID+"/move?timezone=UTC", map[string]any{
+		"column_id": todoID,
+		"before_id": futureNeighbour.ID,
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+
+	stillWaiting := getTaskHTTP(t, f, f.aliceCookie, recParent.ID)
+	if stillWaiting.ColumnID != doneID || stillWaiting.CompletedAt == nil || stillWaiting.ReturnDate == nil || *stillWaiting.ReturnDate != "2026-12-13" {
+		t.Fatalf("waiting recurring task was prematurely returned: %+v", stillWaiting)
+	}
+}

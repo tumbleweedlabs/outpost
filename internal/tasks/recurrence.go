@@ -207,11 +207,20 @@ func clampedCivilDate(year int, month time.Month, day int) time.Time {
 // anchorDate so late completions jump forward to the next future date without
 // generating a backlog of missed occurrences.
 func NextOccurrence(anchorDateStr, todayDateStr string, rule TaskRecurrence, weekStartPref string) (string, error) {
+	return NextOccurrenceAfter(anchorDateStr, todayDateStr, rule, weekStartPref)
+}
+
+// NextOccurrenceAfter computes the earliest scheduled due date strictly after
+// max(anchorDate, minExclusiveDate) in the recurrence series anchored at
+// anchorDate. Keeping anchorDate fixed at the series' original due date ensures
+// monthly (31st -> Feb 28 -> Mar 31) and yearly (Feb 29 -> Feb 28 -> Feb 29)
+// schedules do not drift permanently after short months or non-leap years.
+func NextOccurrenceAfter(anchorDateStr, minExclusiveDateStr string, rule TaskRecurrence, weekStartPref string) (string, error) {
 	anchor, err := parseCivilDate(anchorDateStr)
 	if err != nil {
 		return "", err
 	}
-	today, err := parseCivilDate(todayDateStr)
+	minExclusive, err := parseCivilDate(minExclusiveDateStr)
 	if err != nil {
 		return "", err
 	}
@@ -219,9 +228,8 @@ func NextOccurrence(anchorDateStr, todayDateStr string, rule TaskRecurrence, wee
 	if interval < 1 {
 		interval = 1
 	}
-	minExclusive := anchor
-	if today.After(minExclusive) {
-		minExclusive = today
+	if anchor.After(minExclusive) {
+		minExclusive = anchor
 	}
 
 	switch rule.Frequency {
@@ -469,26 +477,27 @@ func (s *Service) materializeReturnIfDueTx(
 	}
 	nowStr := db.FormatTime(s.clock.Now().UTC())
 	updated, err := q.UpdateTask(ctx, sqlcgen.UpdateTaskParams{
-		ColumnID:           columnID,
-		PreviousColumnID:   sql.NullString{},
-		Position:           position,
-		Title:              row.Title,
-		Description:        row.Description,
-		Priority:           row.Priority,
-		DueDate:            row.DueDate,
-		DueTime:            row.DueTime,
-		ScheduledDueDate:   row.ScheduledDueDate,
-		ScheduledDueTime:   row.ScheduledDueTime,
-		StartDate:          row.StartDate,
-		RecurrenceFreq:     row.RecurrenceFreq,
-		RecurrenceInterval: row.RecurrenceInterval,
-		RecurrenceWeekdays: row.RecurrenceWeekdays,
-		ShowDaysBeforeDue:  row.ShowDaysBeforeDue,
-		ReturnDate:         sql.NullString{},
-		CompletedAt:        sql.NullString{},
-		UpdatedAt:          nowStr,
-		WorkspaceID:        workspaceID,
-		ID:                 row.ID,
+		ColumnID:             columnID,
+		PreviousColumnID:     sql.NullString{},
+		Position:             position,
+		Title:                row.Title,
+		Description:          row.Description,
+		Priority:             row.Priority,
+		DueDate:              row.DueDate,
+		DueTime:              row.DueTime,
+		ScheduledDueDate:     row.ScheduledDueDate,
+		ScheduledDueTime:     row.ScheduledDueTime,
+		StartDate:            row.StartDate,
+		RecurrenceFreq:       row.RecurrenceFreq,
+		RecurrenceInterval:   row.RecurrenceInterval,
+		RecurrenceWeekdays:   row.RecurrenceWeekdays,
+		ShowDaysBeforeDue:    row.ShowDaysBeforeDue,
+		ReturnDate:           sql.NullString{},
+		RecurrenceAnchorDate: row.RecurrenceAnchorDate,
+		CompletedAt:          sql.NullString{},
+		UpdatedAt:            nowStr,
+		WorkspaceID:          workspaceID,
+		ID:                   row.ID,
 	})
 	if err != nil {
 		return sqlcgen.Task{}, false, fmt.Errorf("tasks: materialize return: %w", err)
@@ -517,22 +526,30 @@ func (s *Service) applyRecurringCompletionTx(
 		return row.DueDate, row.DueTime, row.ScheduledDueDate, row.ScheduledDueTime, row.ReturnDate, nil
 	}
 
-	anchorDue := row.ScheduledDueDate
-	if !anchorDue.Valid || strings.TrimSpace(anchorDue.String) == "" {
-		anchorDue = row.DueDate
+	currentSched := row.ScheduledDueDate
+	if !currentSched.Valid || strings.TrimSpace(currentSched.String) == "" {
+		currentSched = row.DueDate
 	}
 	anchorTime := row.ScheduledDueTime
 	if !anchorTime.Valid || strings.TrimSpace(anchorTime.String) == "" {
 		anchorTime = row.DueTime
 	}
-	if !anchorDue.Valid || strings.TrimSpace(anchorDue.String) == "" {
+	if !currentSched.Valid || strings.TrimSpace(currentSched.String) == "" {
 		// Defensive fallback if legacy/seeded row somehow has recurrence without due_date.
-		anchorDue = sql.NullString{String: today, Valid: true}
+		currentSched = sql.NullString{String: today, Valid: true}
+	}
+	seriesAnchor := row.RecurrenceAnchorDate
+	if !seriesAnchor.Valid || strings.TrimSpace(seriesAnchor.String) == "" {
+		seriesAnchor = currentSched
+	}
+	minExclusive := currentSched.String
+	if today > minExclusive {
+		minExclusive = today
 	}
 
 	historyDue := row.DueDate.String
 	if strings.TrimSpace(historyDue) == "" {
-		historyDue = anchorDue.String
+		historyDue = currentSched.String
 	}
 	if _, err := q.InsertTaskCompletionHistory(ctx, sqlcgen.InsertTaskCompletionHistoryParams{
 		WorkspaceID:      workspaceID,
@@ -547,7 +564,7 @@ func (s *Service) applyRecurringCompletionTx(
 	}
 
 	weekStart := s.resolveWeekStart(ctx, workspaceID)
-	nextDueStr, err := NextOccurrence(anchorDue.String, today, *rule, weekStart)
+	nextDueStr, err := NextOccurrenceAfter(seriesAnchor.String, minExclusive, *rule, weekStart)
 	if err != nil {
 		return sql.NullString{}, sql.NullString{}, sql.NullString{}, sql.NullString{}, sql.NullString{}, err
 	}
@@ -658,26 +675,27 @@ func (s *Service) StopRepeatingTaskTx(ctx context.Context, q *sqlcgen.Queries, w
 	}
 
 	updated, err := q.UpdateTask(ctx, sqlcgen.UpdateTaskParams{
-		ColumnID:           columnID,
-		PreviousColumnID:   previousColumnID,
-		Position:           position,
-		Title:              row.Title,
-		Description:        row.Description,
-		Priority:           row.Priority,
-		DueDate:            row.DueDate,
-		DueTime:            row.DueTime,
-		ScheduledDueDate:   row.ScheduledDueDate,
-		ScheduledDueTime:   row.ScheduledDueTime,
-		StartDate:          row.StartDate,
-		RecurrenceFreq:     sql.NullString{},
-		RecurrenceInterval: 1,
-		RecurrenceWeekdays: "",
-		ShowDaysBeforeDue:  sql.NullInt64{},
-		ReturnDate:         sql.NullString{},
-		CompletedAt:        completedAt,
-		UpdatedAt:          nowStr,
-		WorkspaceID:        workspaceID,
-		ID:                 row.ID,
+		ColumnID:             columnID,
+		PreviousColumnID:     previousColumnID,
+		Position:             position,
+		Title:                row.Title,
+		Description:          row.Description,
+		Priority:             row.Priority,
+		DueDate:              row.DueDate,
+		DueTime:              row.DueTime,
+		ScheduledDueDate:     row.ScheduledDueDate,
+		ScheduledDueTime:     row.ScheduledDueTime,
+		StartDate:            row.StartDate,
+		RecurrenceFreq:       sql.NullString{},
+		RecurrenceInterval:   1,
+		RecurrenceWeekdays:   "",
+		ShowDaysBeforeDue:    sql.NullInt64{},
+		ReturnDate:           sql.NullString{},
+		RecurrenceAnchorDate: sql.NullString{},
+		CompletedAt:          completedAt,
+		UpdatedAt:            nowStr,
+		WorkspaceID:          workspaceID,
+		ID:                   row.ID,
 	})
 	if err != nil {
 		return TaskResource{}, fmt.Errorf("tasks: stop repeating: %w", err)

@@ -141,7 +141,7 @@ func (q *Queries) EnsureTaskCounter(ctx context.Context, workspaceID string) err
 }
 
 const getTaskByID = `-- name: GetTaskByID :one
-SELECT id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at
+SELECT id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date
 FROM tasks
 WHERE workspace_id = ? AND id = ?
 `
@@ -190,12 +190,13 @@ func (q *Queries) GetTaskByID(ctx context.Context, arg GetTaskByIDParams) (Task,
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RecurrenceAnchorDate,
 	)
 	return i, err
 }
 
 const getTaskByNumber = `-- name: GetTaskByNumber :one
-SELECT id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at
+SELECT id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date
 FROM tasks
 WHERE workspace_id = ? AND task_number = ?
 `
@@ -244,6 +245,7 @@ func (q *Queries) GetTaskByNumber(ctx context.Context, arg GetTaskByNumberParams
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RecurrenceAnchorDate,
 	)
 	return i, err
 }
@@ -307,7 +309,7 @@ INSERT INTO tasks (
     id, workspace_id, task_number, parent_id, column_id, previous_column_id,
     position, title, description, priority,
     due_date, due_time, scheduled_due_date, scheduled_due_time, start_date,
-    recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date,
+    recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, recurrence_anchor_date,
     reminder_kind, reminder_offset_minutes, reminder_time,
     follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted,
     completed_at, archived_at, deleted_at, version, created_at, updated_at
@@ -316,12 +318,12 @@ VALUES (
     ?, ?, ?, ?, ?, ?,
     ?, ?, ?, ?,
     ?, ?, ?, ?, ?,
-    ?, ?, ?, ?, ?,
+    ?, ?, ?, ?, ?, ?,
     ?, ?, ?,
     ?, ?, ?, ?, ?, ?,
     ?, ?, ?, 1, ?, ?
 )
-RETURNING id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at
+RETURNING id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date
 `
 
 type InsertTaskParams struct {
@@ -345,6 +347,7 @@ type InsertTaskParams struct {
 	RecurrenceWeekdays    string         `json:"recurrence_weekdays"`
 	ShowDaysBeforeDue     sql.NullInt64  `json:"show_days_before_due"`
 	ReturnDate            sql.NullString `json:"return_date"`
+	RecurrenceAnchorDate  sql.NullString `json:"recurrence_anchor_date"`
 	ReminderKind          string         `json:"reminder_kind"`
 	ReminderOffsetMinutes sql.NullInt64  `json:"reminder_offset_minutes"`
 	ReminderTime          sql.NullString `json:"reminder_time"`
@@ -383,6 +386,7 @@ func (q *Queries) InsertTask(ctx context.Context, arg InsertTaskParams) (Task, e
 		arg.RecurrenceWeekdays,
 		arg.ShowDaysBeforeDue,
 		arg.ReturnDate,
+		arg.RecurrenceAnchorDate,
 		arg.ReminderKind,
 		arg.ReminderOffsetMinutes,
 		arg.ReminderTime,
@@ -435,6 +439,7 @@ func (q *Queries) InsertTask(ctx context.Context, arg InsertTaskParams) (Task, e
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RecurrenceAnchorDate,
 	)
 	return i, err
 }
@@ -480,7 +485,7 @@ func (q *Queries) InsertTaskColumn(ctx context.Context, arg InsertTaskColumnPara
 }
 
 const listActiveTasksByParent = `-- name: ListActiveTasksByParent :many
-SELECT id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at
+SELECT id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date
 FROM tasks
 WHERE workspace_id = ?
   AND parent_id = ?
@@ -538,6 +543,7 @@ func (q *Queries) ListActiveTasksByParent(ctx context.Context, arg ListActiveTas
 			&i.Version,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.RecurrenceAnchorDate,
 		); err != nil {
 			return nil, err
 		}
@@ -553,7 +559,7 @@ func (q *Queries) ListActiveTasksByParent(ctx context.Context, arg ListActiveTas
 }
 
 const listActiveTasksInColumn = `-- name: ListActiveTasksInColumn :many
-SELECT id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at
+SELECT id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date
 FROM tasks
 WHERE workspace_id = ?
   AND column_id = ?
@@ -613,6 +619,7 @@ func (q *Queries) ListActiveTasksInColumn(ctx context.Context, arg ListActiveTas
 			&i.Version,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.RecurrenceAnchorDate,
 		); err != nil {
 			return nil, err
 		}
@@ -667,7 +674,7 @@ func (q *Queries) ListTaskColumns(ctx context.Context, workspaceID string) ([]Ta
 }
 
 const listWorkspaceActiveTasks = `-- name: ListWorkspaceActiveTasks :many
-SELECT id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at
+SELECT id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date
 FROM tasks
 WHERE workspace_id = ?
   AND archived_at IS NULL
@@ -720,6 +727,7 @@ func (q *Queries) ListWorkspaceActiveTasks(ctx context.Context, workspaceID stri
 			&i.Version,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.RecurrenceAnchorDate,
 		); err != nil {
 			return nil, err
 		}
@@ -735,7 +743,7 @@ func (q *Queries) ListWorkspaceActiveTasks(ctx context.Context, workspaceID stri
 }
 
 const listWorkspaceArchivedTasks = `-- name: ListWorkspaceArchivedTasks :many
-SELECT id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at
+SELECT id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date
 FROM tasks
 WHERE workspace_id = ?
   AND archived_at IS NOT NULL
@@ -788,6 +796,7 @@ func (q *Queries) ListWorkspaceArchivedTasks(ctx context.Context, workspaceID st
 			&i.Version,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.RecurrenceAnchorDate,
 		); err != nil {
 			return nil, err
 		}
@@ -803,7 +812,7 @@ func (q *Queries) ListWorkspaceArchivedTasks(ctx context.Context, workspaceID st
 }
 
 const listWorkspaceTrashedTasks = `-- name: ListWorkspaceTrashedTasks :many
-SELECT id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at
+SELECT id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date
 FROM tasks
 WHERE workspace_id = ?
   AND deleted_at IS NOT NULL
@@ -855,6 +864,7 @@ func (q *Queries) ListWorkspaceTrashedTasks(ctx context.Context, workspaceID str
 			&i.Version,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.RecurrenceAnchorDate,
 		); err != nil {
 			return nil, err
 		}
@@ -1029,34 +1039,36 @@ SET column_id = ?,
     recurrence_weekdays = ?,
     show_days_before_due = ?,
     return_date = ?,
+    recurrence_anchor_date = ?,
     completed_at = ?,
     version = version + 1,
     updated_at = ?
 WHERE workspace_id = ? AND id = ?
-RETURNING id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at
+RETURNING id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date
 `
 
 type UpdateTaskParams struct {
-	ColumnID           string         `json:"column_id"`
-	PreviousColumnID   sql.NullString `json:"previous_column_id"`
-	Position           string         `json:"position"`
-	Title              string         `json:"title"`
-	Description        string         `json:"description"`
-	Priority           string         `json:"priority"`
-	DueDate            sql.NullString `json:"due_date"`
-	DueTime            sql.NullString `json:"due_time"`
-	ScheduledDueDate   sql.NullString `json:"scheduled_due_date"`
-	ScheduledDueTime   sql.NullString `json:"scheduled_due_time"`
-	StartDate          sql.NullString `json:"start_date"`
-	RecurrenceFreq     sql.NullString `json:"recurrence_freq"`
-	RecurrenceInterval int64          `json:"recurrence_interval"`
-	RecurrenceWeekdays string         `json:"recurrence_weekdays"`
-	ShowDaysBeforeDue  sql.NullInt64  `json:"show_days_before_due"`
-	ReturnDate         sql.NullString `json:"return_date"`
-	CompletedAt        sql.NullString `json:"completed_at"`
-	UpdatedAt          string         `json:"updated_at"`
-	WorkspaceID        string         `json:"workspace_id"`
-	ID                 string         `json:"id"`
+	ColumnID             string         `json:"column_id"`
+	PreviousColumnID     sql.NullString `json:"previous_column_id"`
+	Position             string         `json:"position"`
+	Title                string         `json:"title"`
+	Description          string         `json:"description"`
+	Priority             string         `json:"priority"`
+	DueDate              sql.NullString `json:"due_date"`
+	DueTime              sql.NullString `json:"due_time"`
+	ScheduledDueDate     sql.NullString `json:"scheduled_due_date"`
+	ScheduledDueTime     sql.NullString `json:"scheduled_due_time"`
+	StartDate            sql.NullString `json:"start_date"`
+	RecurrenceFreq       sql.NullString `json:"recurrence_freq"`
+	RecurrenceInterval   int64          `json:"recurrence_interval"`
+	RecurrenceWeekdays   string         `json:"recurrence_weekdays"`
+	ShowDaysBeforeDue    sql.NullInt64  `json:"show_days_before_due"`
+	ReturnDate           sql.NullString `json:"return_date"`
+	RecurrenceAnchorDate sql.NullString `json:"recurrence_anchor_date"`
+	CompletedAt          sql.NullString `json:"completed_at"`
+	UpdatedAt            string         `json:"updated_at"`
+	WorkspaceID          string         `json:"workspace_id"`
+	ID                   string         `json:"id"`
 }
 
 func (q *Queries) UpdateTask(ctx context.Context, arg UpdateTaskParams) (Task, error) {
@@ -1077,6 +1089,7 @@ func (q *Queries) UpdateTask(ctx context.Context, arg UpdateTaskParams) (Task, e
 		arg.RecurrenceWeekdays,
 		arg.ShowDaysBeforeDue,
 		arg.ReturnDate,
+		arg.RecurrenceAnchorDate,
 		arg.CompletedAt,
 		arg.UpdatedAt,
 		arg.WorkspaceID,
@@ -1119,6 +1132,7 @@ func (q *Queries) UpdateTask(ctx context.Context, arg UpdateTaskParams) (Task, e
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RecurrenceAnchorDate,
 	)
 	return i, err
 }

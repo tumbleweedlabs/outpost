@@ -129,7 +129,7 @@ WHERE workspace_id = ?
   AND id = ?
   AND archived_at IS NULL
   AND deleted_at IS NULL
-RETURNING id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at
+RETURNING id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date
 `
 
 type ArchiveTaskParams struct {
@@ -183,6 +183,7 @@ func (q *Queries) ArchiveTask(ctx context.Context, arg ArchiveTaskParams) (Task,
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RecurrenceAnchorDate,
 	)
 	return i, err
 }
@@ -580,7 +581,7 @@ SET parent_id = ?,
 WHERE workspace_id = ?
   AND id = ?
   AND deleted_at IS NOT NULL
-RETURNING id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at
+RETURNING id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date
 `
 
 type RestoreTaskParams struct {
@@ -642,6 +643,7 @@ func (q *Queries) RestoreTask(ctx context.Context, arg RestoreTaskParams) (Task,
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RecurrenceAnchorDate,
 	)
 	return i, err
 }
@@ -716,7 +718,7 @@ WHERE workspace_id = ?
   AND id = ?
   AND archived_at IS NOT NULL
   AND deleted_at IS NULL
-RETURNING id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at
+RETURNING id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date
 `
 
 type UnarchiveTaskParams struct {
@@ -778,6 +780,7 @@ func (q *Queries) UnarchiveTask(ctx context.Context, arg UnarchiveTaskParams) (T
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RecurrenceAnchorDate,
 	)
 	return i, err
 }

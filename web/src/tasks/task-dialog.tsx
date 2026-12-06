@@ -1249,7 +1249,7 @@ function TaskDialogBody({
                 clearTestID="task-dialog-due-time-clear"
                 onChange={(nextTime) => queuePatch({ due_time: nextTime }, true)}
               />
-              {task.has_recurrence && task.recurrence ? (
+              {!task.parent_id && task.has_recurrence && task.recurrence ? (
                 <RecurringShowFromField
                   recurrence={task.recurrence}
                   disabled={conflict || Boolean(task.archived_at || task.deleted_at)}
@@ -1335,15 +1335,17 @@ function TaskDialogBody({
                   }
                 />
               )}
-              <RecurrencePicker
-                recurrence={task.recurrence}
-                hasDueDate={Boolean(task.due_date)}
-                weekStart={weekStart}
-                disabled={conflict || Boolean(task.archived_at || task.deleted_at)}
-                stopping={stopRepeating.isPending}
-                onChange={(nextRecurrence) => queuePatch({ recurrence: nextRecurrence }, true)}
-                onStopRepeating={handleStopRepeating}
-              />
+              {!task.parent_id && (
+                <RecurrencePicker
+                  recurrence={task.recurrence}
+                  hasDueDate={Boolean(task.due_date)}
+                  weekStart={weekStart}
+                  disabled={conflict || Boolean(task.archived_at || task.deleted_at)}
+                  stopping={stopRepeating.isPending}
+                  onChange={(nextRecurrence) => queuePatch({ recurrence: nextRecurrence }, true)}
+                  onStopRepeating={handleStopRepeating}
+                />
+              )}
             </>
           )}
 
