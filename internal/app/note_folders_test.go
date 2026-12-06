@@ -388,6 +388,23 @@ func TestWorkspaceS3NotesListPreviews(t *testing.T) {
 		t.Fatalf("S3 fallback preview = %q", got["Created"].PreviewMarkdown)
 	}
 
+	// Renaming an S3 note (move mutation with nil local root) succeeds without error
+	// and queues a background S3 refresh that repopulates the missing preview_markdown.
+	resp, raw = doJSONReq(t, f.ti, http.MethodPatch, notesBasePath+"/"+created.ID,
+		map[string]string{"name": "Renamed.md"}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	eventuallyDrive(t, "S3 move queued preview refresh", func() bool {
+		var stored string
+		err := f.ti.DB.Reader().QueryRowContext(t.Context(),
+			`SELECT COALESCE(preview_markdown, '') FROM note_metadata WHERE workspace_id = ? AND item_id = ? AND preview_markdown IS NOT NULL`,
+			f.alice.WorkspaceID, created.ID).Scan(&stored)
+		return err == nil && strings.Contains(stored, "Updated S3 preview line.")
+	})
+	got = listPreviews()
+	if !strings.Contains(got["Renamed"].PreviewMarkdown, "Updated S3 preview line.") {
+		t.Fatalf("Renamed S3 preview = %q", got["Renamed"].PreviewMarkdown)
+	}
+
 	// Read-only S3 workspace also returns indexed previews.
 	roServer := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
 	roServer.FailWrite(http.MethodPut, "*", http.StatusForbidden)
