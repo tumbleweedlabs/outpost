@@ -56,7 +56,7 @@ Tasks is the sixth Pillar: one Board per User, with Columns, Cards, one level of
 
 ### Reminders
 
-- **Task reminders follow [ADR-0026](0026-web-push-notifications.md).** They look and behave like Calendar reminders ([ADR-0030](0030-tasks-across-the-pillars.md)). The server schedules a job for each reminder, which fires once and survives restarts, and sends it by Web Push. An open tab shows it in the bell and as a browser notification. The push carries only an event type and the task ID. Snoozing, editing the due date, completing or deleting a task moves or cancels its job.
+- **Task reminders follow [ADR-0026](0026-web-push-notifications.md)** and use the same poll-and-record pattern as Calendar reminders ([ADR-0030](0030-tasks-across-the-pillars.md)). A periodic `webpush.poll_task_reminders` job scans due reminders across a rolling lookback window, records each sent reminder once in `task_reminder_pushes` (24-hour retention) so it fires once and survives restarts, and sends a zero-content Web Push carrying only the `task_reminder` type and the task ID. The service worker suppresses the push when an Outpost tab is focused. Open tabs poll `/api/v1/tasks/reminders` to show reminders in the bell, as toasts, and as browser notifications (with browser-side dismissal, matching Calendar). Snoozing, editing the due date, completing, archiving, or deleting a task updates its due/reminder fields so it naturally moves or stops firing.
 
 ### API
 
@@ -85,5 +85,5 @@ Tasks is the sixth Pillar: one Board per User, with Columns, Cards, one level of
 ## Consequences
 
 - Backups of `outpost.db` include Tasks, because there are no Task files.
-- Task reminders when no tab is open need the Web Push work (Web Push setup in spec 515). Until that lands, they appear only while a tab is open.
+- Task reminders use the shipped Web Push setup ([ADR-0026](0026-web-push-notifications.md)) and deliver both in open tabs and when no Outpost tab is focused.
 - `is:done` and the Board's columns depend on the User's today, because recurring returns and Upcoming are worked out when they are read.

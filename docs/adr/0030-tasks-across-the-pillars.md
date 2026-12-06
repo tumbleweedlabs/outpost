@@ -11,7 +11,7 @@ Tasks live in their own Pillar ([ADR-0028](0028-tasks-storage-api-and-realtime.m
 ### The Tasks calendar
 
 - **Tasks appear on the Calendar through one built-in, read-only calendar called "Tasks".** It has no events of its own and can't be edited, shared or deleted.
-- **Two levels, the same as Birthdays.** Settings → Calendar has a switch for the Birthdays calendar and one for the Tasks calendar, both on by default. Turning one off removes it from the Calendar, sidebar entry included. While it is on, its checkbox in the sidebar shows or hides it on the grid like any other calendar, and that choice is saved for the account. Birthdays changes to match: today it is off by default, and its sidebar checkbox and Settings switch are one setting.
+- **Two levels, the same as Birthdays.** Settings → Calendar has a switch for the Birthdays calendar and one for the Tasks calendar, both on by default. Turning one off removes it from the Calendar, sidebar entry included. While it is on, its checkbox in the sidebar shows or hides it on the grid like any other calendar, and that choice is saved for the account. Birthdays changes to match: it is already on by default today, and gains this separate enabled switch vs. sidebar visibility checkbox.
 - **It shows every open Task and Subtask with a due date,** plus the ones finished that day, crossed out. Tasks with no due date never appear.
 - **Every task is the same height as an all-day chip.** A date-only task sits in the all-day strip. A task with a due time sits at that time in the day and week views, still at chip height, so a task never looks like a booked block of time.
 - **Clicking a task opens the task dialog over the Calendar.** Its checkbox checks it off.
@@ -67,11 +67,11 @@ Tasks live in their own Pillar ([ADR-0028](0028-tasks-storage-api-and-realtime.m
 
 ### Links that follow emails and events
 
-- **An email link remembers the Mail Account and the message's Message-ID,** the permanent identifier the sender's mail program puts on every email, as well as the current copy's `msg_` ID and the subject, sender and date for display.
-  - Outpost gives each stored copy of an email its own `msg_` ID. Filing an email inside Outpost keeps that ID. Filing it in another mail app makes sync store a new copy with a new ID, and the old one stops working. The Message-ID is the same in every folder.
-  - **Opening a link tries the stored `msg_` ID first.** If that copy is gone, the server looks for the same Message-ID anywhere in that Mail Account, updates the link to the copy it finds and opens it.
-  - **Found only in Trash**, the link shows "In Trash". **Found nowhere**, it shows "Deleted · Re: Invoice from Dana, 3 Dec". It comes back to life if the email reappears, for example when a removed Mail Account is added again.
-  - **The tasks linked to an email are looked up by Message-ID,** so they show on every copy of it, in every folder.
+- **An email link remembers the message's Message-ID** (and the Mail Account as a tie-breaker), the permanent identifier the sender's mail program puts on every email, as well as the current copy's `msg_` ID and the subject, sender and date for display.
+  - Outpost gives each stored copy of an email its own `msg_` ID. Filing an email inside Outpost keeps that ID. Filing it in another mail app makes sync store a new copy with a new ID, and removing and re-adding a Mail Account gives it a new `mac_` ID. The Message-ID is the same across folders and re-added accounts.
+  - **Opening a link tries the stored `msg_` ID first.** If that copy is gone, the server looks for the same Message-ID anywhere in the Workspace (preferring the same Mail Account and non-Trash folders first), updates the link to the copy it finds and opens it.
+  - **Found only in Trash-role folders**, the link shows "In Trash". **Found nowhere**, it shows "Deleted · Re: Invoice from Dana, 3 Dec". It comes back to life if the email reappears, for example when a removed Mail Account is added again.
+  - **The tasks linked to an email are looked up by Workspace and Message-ID,** so they show on every copy of it, in every folder.
   - **An email with no Message-ID** is linked by its `msg_` ID alone.
 - **An event link does the same with the event's UID,** the permanent identifier every calendar event carries, so an event moved to another calendar in another app keeps its links.
 - **Notes, Drive files, Contacts and Tasks need no fallback.** Their IDs stay the same when they are renamed or moved.
@@ -103,4 +103,4 @@ Tasks live in their own Pillar ([ADR-0028](0028-tasks-storage-api-and-realtime.m
 - The server needs a lookup from an item to the tasks that link to it, keyed by Message-ID for emails and UID for events.
 - A following task's due dates come from the Calendar's own occurrence expansion, so Calendar and Tasks share that code, and event sync has to tell Tasks when an event moves or disappears.
 - The Calendar sidebar cleanup and the Birthdays change are built as part of the Tasks work, not as a separate fix.
-- Until Web Push lands ([ADR-0026](0026-web-push-notifications.md)), task reminders appear only while a tab is open, as Calendar reminders do today.
+- Task reminders use the shipped Web Push setup ([ADR-0026](0026-web-push-notifications.md)) and deliver both in open tabs and when no tab is focused.
