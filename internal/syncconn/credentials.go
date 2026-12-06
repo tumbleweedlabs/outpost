@@ -225,9 +225,8 @@ type Session struct {
 	Credential Credential
 	Cipher     string
 	renewed    bool
-	// GoogleData caches per-run Google account info across pushes (used by
-	// Google sync until #501 moves it inside syncconn).
-	GoogleData any
+	// googleInfo caches per-run Google account info across pushes.
+	googleInfo *googleSessionInfo
 }
 
 // OpenSession decrypts row's credentials, resolves the outbound policy and

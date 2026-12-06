@@ -89,10 +89,8 @@ func (c syncOAuthCompleter) Complete(ctx context.Context, cb provideroauth.Compl
 	fail := c.FailureRedirect
 
 	if cb.Grant.ConnectionID != "" && cb.Application.Provider == providersync.ProviderGoogle {
-		if bridge := c.svc.googleBridge(); bridge != nil {
-			if reason := bridge.AccountChangedOnReauth(ctx, cb.Policy, cb.Application, cb.Grant, cb.Token.AccessToken); reason != "" {
-				return fail(reason)
-			}
+		if reason := c.svc.googleAccountChanged(ctx, cb.Policy, cb.Application, cb.Grant, cb.Token.AccessToken); reason != "" {
+			return fail(reason)
 		}
 	}
 
