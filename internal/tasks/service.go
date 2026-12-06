@@ -839,34 +839,56 @@ func (s *Service) CreateTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 		followKind           string
 		followEventID        sql.NullString
 		followEventUID       sql.NullString
+		followContactID      sql.NullString
 		followShowDaysBefore sql.NullInt64
 		followTimezone       string
 		autoLinkEventID      string
+		autoLinkContactID    string
 	)
 	if params.Follow != nil {
 		kind := strings.ToLower(strings.TrimSpace(params.Follow.Kind))
 		if kind != "" && kind != FollowKindNone {
 			if strings.TrimSpace(params.ParentID) != "" {
-				return TaskResource{}, fmt.Errorf("%w: subtasks cannot follow events", ErrValidation)
+				return TaskResource{}, fmt.Errorf("%w: subtasks cannot follow events or birthdays", ErrValidation)
 			}
 			if rule != nil {
-				return TaskResource{}, fmt.Errorf("%w: event-following tasks cannot set manual recurrence", ErrValidation)
+				return TaskResource{}, fmt.Errorf("%w: following tasks cannot set manual recurrence", ErrValidation)
 			}
 			today, loc, storedTZ := s.resolveFollowTodayAndLoc(ctx, workspaceID, "", params.Timezone)
-			resolved, fErr := s.resolveEventFollowInputTx(ctx, q, workspaceID, *params.Follow, today, loc)
-			if fErr != nil {
-				return TaskResource{}, fErr
-			}
-			if resolved != nil {
-				followKind = FollowKindEvent
-				followEventID = sql.NullString{String: resolved.Event.ID, Valid: true}
-				followEventUID = nullStrIfNonEmpty(resolved.Event.Uid)
-				followShowDaysBefore = resolved.ShowDaysBefore
-				followTimezone = storedTZ
-				dueDate = resolved.DueDate
-				dueTime = resolved.DueTime
-				startDate = resolved.StartDate
-				autoLinkEventID = resolved.Event.ID
+			switch kind {
+			case FollowKindEvent:
+				resolved, fErr := s.resolveEventFollowInputTx(ctx, q, workspaceID, *params.Follow, today, loc)
+				if fErr != nil {
+					return TaskResource{}, fErr
+				}
+				if resolved != nil {
+					followKind = FollowKindEvent
+					followEventID = sql.NullString{String: resolved.Event.ID, Valid: true}
+					followEventUID = nullStrIfNonEmpty(resolved.Event.Uid)
+					followShowDaysBefore = resolved.ShowDaysBefore
+					followTimezone = storedTZ
+					dueDate = resolved.DueDate
+					dueTime = resolved.DueTime
+					startDate = resolved.StartDate
+					autoLinkEventID = resolved.Event.ID
+				}
+			case FollowKindBirthday:
+				resolved, fErr := s.resolveBirthdayFollowInputTx(ctx, q, workspaceID, *params.Follow, today, loc)
+				if fErr != nil {
+					return TaskResource{}, fErr
+				}
+				if resolved != nil {
+					followKind = FollowKindBirthday
+					followContactID = sql.NullString{String: resolved.Contact.ID, Valid: true}
+					followShowDaysBefore = resolved.ShowDaysBefore
+					followTimezone = storedTZ
+					dueDate = resolved.DueDate
+					dueTime = sql.NullString{}
+					startDate = resolved.StartDate
+					autoLinkContactID = resolved.Contact.ID
+				}
+			default:
+				return TaskResource{}, fmt.Errorf("%w: unsupported follow kind %q", ErrValidation, params.Follow.Kind)
 			}
 		}
 	}
@@ -943,6 +965,21 @@ func (s *Service) CreateTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 			})
 		}
 	}
+	if autoLinkContactID != "" {
+		hasLink := false
+		for _, l := range incomingLinks {
+			if strings.EqualFold(strings.TrimSpace(l.Kind), LinkKindContact) && strings.TrimSpace(l.TargetID) == autoLinkContactID {
+				hasLink = true
+				break
+			}
+		}
+		if !hasLink {
+			incomingLinks = append(append([]TaskLinkInput(nil), incomingLinks...), TaskLinkInput{
+				Kind:     LinkKindContact,
+				TargetID: autoLinkContactID,
+			})
+		}
+	}
 
 	var preparedLinks []preparedTaskLink
 	if len(incomingLinks) > 0 {
@@ -1013,6 +1050,7 @@ func (s *Service) CreateTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 		FollowKind:            followKind,
 		FollowEventID:         followEventID,
 		FollowEventUid:        followEventUID,
+		FollowContactID:       followContactID,
 		FollowShowDaysBefore:  followShowDaysBefore,
 		CompletedAt:           completedAt,
 		CreatedAt:             nowStr,
@@ -1026,7 +1064,7 @@ func (s *Service) CreateTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 			FollowKind:           followKind,
 			FollowEventID:        followEventID,
 			FollowEventUid:       followEventUID,
-			FollowContactID:      sql.NullString{},
+			FollowContactID:      followContactID,
 			FollowShowDaysBefore: followShowDaysBefore,
 			FollowEventDeleted:   0,
 			FollowTimezone:       followTimezone,
@@ -1218,6 +1256,7 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 		followEventDeleted := row.FollowEventDeleted
 		followTimezone := row.FollowTimezone
 		autoLinkEventID := ""
+		autoLinkContactID := ""
 
 		if params.Follow != nil {
 			kind := strings.ToLower(strings.TrimSpace(params.Follow.Kind))
@@ -1234,53 +1273,98 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 				}
 			} else {
 				if row.ParentID.Valid {
-					return fmt.Errorf("%w: subtasks cannot follow events", ErrValidation)
+					return fmt.Errorf("%w: subtasks cannot follow events or birthdays", ErrValidation)
 				}
 				if params.Recurrence != nil && recFreq.Valid && strings.TrimSpace(recFreq.String) != "" {
-					return fmt.Errorf("%w: event-following tasks cannot set manual recurrence", ErrValidation)
+					return fmt.Errorf("%w: following tasks cannot set manual recurrence", ErrValidation)
 				}
-				resolved, fErr := s.resolveEventFollowInputTx(ctx, q, principal.WorkspaceID, *params.Follow, today, loc)
-				if fErr != nil {
-					return fErr
-				}
-				if resolved != nil {
-					sameFollowedEvent := row.FollowKind == FollowKindEvent &&
-						row.FollowEventID.Valid && row.FollowEventID.String == resolved.Event.ID &&
-						row.DueDate.Valid &&
-						params.DueDate == nil && params.DueTime == nil
-					// Switching to event-following replaces any manual recurrence.
-					recFreq = sql.NullString{}
-					recInterval = 1
-					recWeekdays = ""
-					showDays = sql.NullInt64{}
-					recAnchor = sql.NullString{}
-					followKind = FollowKindEvent
-					followEventID = sql.NullString{String: resolved.Event.ID, Valid: true}
-					followEventUID = nullStrIfNonEmpty(resolved.Event.Uid)
-					followContactID = sql.NullString{}
-					followShowDaysBefore = resolved.ShowDaysBefore
-					followEventDeleted = 0
-					followTimezone = resolvedFollowTZ
-					if sameFollowedEvent {
-						// Only lead-time changed on the same followed event: preserve snooze & cycle.
-						baseDue := schedDueDate
-						if !baseDue.Valid || strings.TrimSpace(baseDue.String) == "" {
-							baseDue = dueDate
-						}
-						if !row.CompletedAt.Valid || wasReturned {
-							startDate = computeFollowStartDate(baseDue.String, followShowDaysBefore)
-						}
-					} else {
-						dueDate = resolved.DueDate
-						dueTime = resolved.DueTime
-						schedDueDate = resolved.DueDate
-						schedDueTime = resolved.DueTime
-						startDate = resolved.StartDate
-						autoLinkEventID = resolved.Event.ID
+				switch kind {
+				case FollowKindEvent:
+					resolved, fErr := s.resolveEventFollowInputTx(ctx, q, principal.WorkspaceID, *params.Follow, today, loc)
+					if fErr != nil {
+						return fErr
 					}
+					if resolved != nil {
+						sameFollowedEvent := row.FollowKind == FollowKindEvent &&
+							row.FollowEventID.Valid && row.FollowEventID.String == resolved.Event.ID &&
+							row.DueDate.Valid &&
+							params.DueDate == nil && params.DueTime == nil
+						// Switching to event-following replaces any manual recurrence.
+						recFreq = sql.NullString{}
+						recInterval = 1
+						recWeekdays = ""
+						showDays = sql.NullInt64{}
+						recAnchor = sql.NullString{}
+						followKind = FollowKindEvent
+						followEventID = sql.NullString{String: resolved.Event.ID, Valid: true}
+						followEventUID = nullStrIfNonEmpty(resolved.Event.Uid)
+						followContactID = sql.NullString{}
+						followShowDaysBefore = resolved.ShowDaysBefore
+						followEventDeleted = 0
+						followTimezone = resolvedFollowTZ
+						if sameFollowedEvent {
+							// Only lead-time changed on the same followed event: preserve snooze & cycle.
+							baseDue := schedDueDate
+							if !baseDue.Valid || strings.TrimSpace(baseDue.String) == "" {
+								baseDue = dueDate
+							}
+							if !row.CompletedAt.Valid || wasReturned {
+								startDate = computeFollowStartDate(baseDue.String, followShowDaysBefore)
+							}
+						} else {
+							dueDate = resolved.DueDate
+							dueTime = resolved.DueTime
+							schedDueDate = resolved.DueDate
+							schedDueTime = resolved.DueTime
+							startDate = resolved.StartDate
+							autoLinkEventID = resolved.Event.ID
+						}
+					}
+				case FollowKindBirthday:
+					resolved, fErr := s.resolveBirthdayFollowInputTx(ctx, q, principal.WorkspaceID, *params.Follow, today, loc)
+					if fErr != nil {
+						return fErr
+					}
+					if resolved != nil {
+						sameFollowedBirthday := row.FollowKind == FollowKindBirthday &&
+							row.FollowContactID.Valid && row.FollowContactID.String == resolved.Contact.ID &&
+							row.DueDate.Valid &&
+							params.DueDate == nil && params.DueTime == nil
+						// Switching to birthday-following replaces any manual recurrence.
+						recFreq = sql.NullString{}
+						recInterval = 1
+						recWeekdays = ""
+						showDays = sql.NullInt64{}
+						recAnchor = sql.NullString{}
+						followKind = FollowKindBirthday
+						followEventID = sql.NullString{}
+						followEventUID = sql.NullString{}
+						followContactID = sql.NullString{String: resolved.Contact.ID, Valid: true}
+						followShowDaysBefore = resolved.ShowDaysBefore
+						followEventDeleted = 0
+						followTimezone = resolvedFollowTZ
+						if sameFollowedBirthday {
+							baseDue := schedDueDate
+							if !baseDue.Valid || strings.TrimSpace(baseDue.String) == "" {
+								baseDue = dueDate
+							}
+							if !row.CompletedAt.Valid || wasReturned {
+								startDate = computeFollowStartDate(baseDue.String, followShowDaysBefore)
+							}
+						} else {
+							dueDate = resolved.DueDate
+							dueTime = sql.NullString{}
+							schedDueDate = resolved.DueDate
+							schedDueTime = sql.NullString{}
+							startDate = resolved.StartDate
+							autoLinkContactID = resolved.Contact.ID
+						}
+					}
+				default:
+					return fmt.Errorf("%w: unsupported follow kind %q", ErrValidation, params.Follow.Kind)
 				}
 			}
-		} else if row.FollowKind == FollowKindEvent || row.FollowEventDeleted != 0 {
+		} else if row.FollowKind == FollowKindEvent || row.FollowKind == FollowKindBirthday || row.FollowEventDeleted != 0 {
 			if params.DueDate != nil || params.DueTime != nil || (params.Recurrence != nil && recFreq.Valid && strings.TrimSpace(recFreq.String) != "") {
 				// Story 70 & heal-safety: editing a following or event-deleted task's due date
 				// or setting a manual repeat permanently clears follow state and prevents future
@@ -1288,6 +1372,7 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 				followKind = ""
 				followEventID = sql.NullString{}
 				followEventUID = sql.NullString{}
+				followContactID = sql.NullString{}
 				followShowDaysBefore = sql.NullInt64{}
 				followEventDeleted = 0
 				followTimezone = ""
@@ -1391,15 +1476,29 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 					if err != nil {
 						return err
 					}
+				} else if followKind == FollowKindBirthday {
+					cand := row
+					cand.DueDate = dueDate
+					cand.DueTime = dueTime
+					cand.ScheduledDueDate = schedDueDate
+					cand.ScheduledDueTime = schedDueTime
+					cand.StartDate = startDate
+					cand.FollowKind = followKind
+					cand.FollowContactID = followContactID
+					cand.FollowShowDaysBefore = followShowDaysBefore
+					dueDate, dueTime, schedDueDate, schedDueTime, startDate, returnDate, err = s.applyBirthdayFollowCompletionTx(ctx, q, principal.WorkspaceID, cand, today, nowStr)
+					if err != nil {
+						return err
+					}
 				}
 			} else if destCol.Role != ColumnRoleDone && oldCol.Role == ColumnRoleDone && !wasReturned {
-				wasRepeating := recurrenceFromRow(row) != nil || row.FollowKind == FollowKindEvent
+				wasRepeating := recurrenceFromRow(row) != nil || row.FollowKind == FollowKindEvent || row.FollowKind == FollowKindBirthday
 				if row.CompletedAt.Valid && wasRepeating && params.DueDate == nil && params.Follow == nil {
 					dueDate, dueTime, schedDueDate, schedDueTime, err = revertRecurringCompletionTx(ctx, q, principal.WorkspaceID, row)
 					if err != nil {
 						return err
 					}
-					if row.FollowKind == FollowKindEvent && params.StartDate == nil {
+					if (row.FollowKind == FollowKindEvent || row.FollowKind == FollowKindBirthday) && params.StartDate == nil {
 						baseDue := schedDueDate
 						if !baseDue.Valid {
 							baseDue = dueDate
@@ -1434,7 +1533,7 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 					returnDate = sql.NullString{String: newRet, Valid: true}
 				}
 			}
-		} else if completedAt.Valid && returnDate.Valid && followKind == FollowKindEvent && params.Follow != nil && dueDate.Valid {
+		} else if completedAt.Valid && returnDate.Valid && (followKind == FollowKindEvent || followKind == FollowKindBirthday) && params.Follow != nil && dueDate.Valid {
 			completedDay := today
 			if ts, pErr := time.Parse(time.RFC3339Nano, completedAt.String); pErr == nil {
 				completedDay = ts.In(loc).Format("2006-01-02")
@@ -1455,7 +1554,7 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 
 		var preparedLinks []preparedTaskLink
 		replaceLinks := params.Links != nil
-		if params.Links != nil || autoLinkEventID != "" {
+		if params.Links != nil || autoLinkEventID != "" || autoLinkContactID != "" {
 			existingLinks, lErr := q.ListTaskLinksByTask(ctx, sqlcgen.ListTaskLinksByTaskParams{
 				WorkspaceID: principal.WorkspaceID,
 				TaskID:      row.ID,
@@ -1477,24 +1576,54 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 						incoming = append(incoming, TaskLinkInput{Kind: LinkKindEvent, TargetID: autoLinkEventID})
 					}
 				}
+				if autoLinkContactID != "" {
+					hasLink := false
+					for _, l := range incoming {
+						if strings.EqualFold(strings.TrimSpace(l.Kind), LinkKindContact) && strings.TrimSpace(l.TargetID) == autoLinkContactID {
+							hasLink = true
+							break
+						}
+					}
+					if !hasLink {
+						incoming = append(incoming, TaskLinkInput{Kind: LinkKindContact, TargetID: autoLinkContactID})
+					}
+				}
 				preparedLinks, err = prepareTaskLinksTx(ctx, q, principal.WorkspaceID, row.ID, incoming, existingLinks)
 				if err != nil {
 					return err
 				}
-			} else if autoLinkEventID != "" {
-				hasLink := false
-				for _, el := range existingLinks {
-					if el.TargetKind == LinkKindEvent && (el.TargetID == autoLinkEventID || (followEventUID.Valid && el.CalendarEventUid == followEventUID.String)) {
-						hasLink = true
-						break
+			} else if autoLinkEventID != "" || autoLinkContactID != "" {
+				var missing []TaskLinkInput
+				if autoLinkEventID != "" {
+					hasLink := false
+					for _, el := range existingLinks {
+						if el.TargetKind == LinkKindEvent && (el.TargetID == autoLinkEventID || (followEventUID.Valid && el.CalendarEventUid == followEventUID.String)) {
+							hasLink = true
+							break
+						}
+					}
+					if !hasLink {
+						missing = append(missing, TaskLinkInput{Kind: LinkKindEvent, TargetID: autoLinkEventID})
 					}
 				}
-				if !hasLink {
-					incoming := make([]TaskLinkInput, 0, len(existingLinks)+1)
+				if autoLinkContactID != "" {
+					hasLink := false
+					for _, el := range existingLinks {
+						if el.TargetKind == LinkKindContact && el.TargetID == autoLinkContactID {
+							hasLink = true
+							break
+						}
+					}
+					if !hasLink {
+						missing = append(missing, TaskLinkInput{Kind: LinkKindContact, TargetID: autoLinkContactID})
+					}
+				}
+				if len(missing) > 0 {
+					incoming := make([]TaskLinkInput, 0, len(existingLinks)+len(missing))
 					for _, el := range existingLinks {
 						incoming = append(incoming, TaskLinkInput{Kind: el.TargetKind, TargetID: el.TargetID})
 					}
-					incoming = append(incoming, TaskLinkInput{Kind: LinkKindEvent, TargetID: autoLinkEventID})
+					incoming = append(incoming, missing...)
 					preparedLinks, err = prepareTaskLinksTx(ctx, q, principal.WorkspaceID, row.ID, incoming, existingLinks)
 					if err != nil {
 						return err
@@ -1741,6 +1870,11 @@ func (s *Service) CompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, worksp
 		if err != nil {
 			return CompleteTaskResource{}, err
 		}
+	} else if row.FollowKind == FollowKindBirthday {
+		dueDate, dueTime, schedDueDate, schedDueTime, startDate, returnDate, err = s.applyBirthdayFollowCompletionTx(ctx, q, workspaceID, row, today, nowStr)
+		if err != nil {
+			return CompleteTaskResource{}, err
+		}
 	}
 
 	updated, err := q.UpdateTask(ctx, sqlcgen.UpdateTaskParams{
@@ -1864,7 +1998,7 @@ func (s *Service) UncompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, work
 	}
 
 	nowStr := db.FormatTime(s.clock.Now().UTC())
-	today, _ := s.resolveToday(ctx, workspaceID, params.Timezone)
+	today, _, _ := s.resolveFollowTodayAndLoc(ctx, workspaceID, row.FollowTimezone, params.Timezone)
 
 	if IsReturnedRecurring(row, today) {
 		// Already effectively open for the next occurrence: materialize return
@@ -1926,7 +2060,7 @@ func (s *Service) UncompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, work
 		return TaskResource{}, err
 	}
 	startDate := row.StartDate
-	if row.FollowKind == FollowKindEvent {
+	if row.FollowKind == FollowKindEvent || row.FollowKind == FollowKindBirthday {
 		baseDue := schedDueDate
 		if !baseDue.Valid {
 			baseDue = dueDate
@@ -2108,14 +2242,19 @@ func (s *Service) MoveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 				if err != nil {
 					return CompleteTaskResource{}, err
 				}
+			} else if row.FollowKind == FollowKindBirthday {
+				dueDate, dueTime, schedDueDate, schedDueTime, startDate, returnDate, err = s.applyBirthdayFollowCompletionTx(ctx, q, workspaceID, row, today, nowStr)
+				if err != nil {
+					return CompleteTaskResource{}, err
+				}
 			}
 		} else if destCol.Role != ColumnRoleDone && oldCol.Role == ColumnRoleDone && !wasReturned {
-			if row.CompletedAt.Valid && (recurrenceFromRow(row) != nil || row.FollowKind == FollowKindEvent) {
+			if row.CompletedAt.Valid && (recurrenceFromRow(row) != nil || row.FollowKind == FollowKindEvent || row.FollowKind == FollowKindBirthday) {
 				dueDate, dueTime, schedDueDate, schedDueTime, err = revertRecurringCompletionTx(ctx, q, workspaceID, row)
 				if err != nil {
 					return CompleteTaskResource{}, err
 				}
-				if row.FollowKind == FollowKindEvent {
+				if row.FollowKind == FollowKindEvent || row.FollowKind == FollowKindBirthday {
 					baseDue := schedDueDate
 					if !baseDue.Valid {
 						baseDue = dueDate
@@ -2568,7 +2707,7 @@ func taskResourceFromRow(row sqlcgen.Task) (TaskResource, error) {
 		ScheduledDueTime:   nullStringPtr(row.ScheduledDueTime),
 		StartDate:          nullStringPtr(row.StartDate),
 		ReturnDate:         nullStringPtr(row.ReturnDate),
-		HasRecurrence:      row.RecurrenceFreq.Valid && row.RecurrenceFreq.String != "",
+		HasRecurrence:      (row.RecurrenceFreq.Valid && row.RecurrenceFreq.String != "") || row.FollowKind == FollowKindBirthday,
 		Recurrence:         recurrenceFromRow(row),
 		Reminder:           reminderFromRow(row),
 		Follow:             followFromRow(row),

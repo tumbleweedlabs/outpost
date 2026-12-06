@@ -86,6 +86,7 @@ func followFromRow(row sqlcgen.Task) *TaskFollow {
 		EventID:   nullStringPtr(row.FollowEventID),
 		EventUID:  nullStringPtr(row.FollowEventUid),
 		ContactID: nullStringPtr(row.FollowContactID),
+		Repeating: kind == FollowKindBirthday,
 	}
 	if row.FollowShowDaysBefore.Valid {
 		v := int(row.FollowShowDaysBefore.Int64)
@@ -1151,7 +1152,7 @@ func (s *Service) attachTaskFollowInfoTx(ctx context.Context, q *sqlcgen.Queries
 		}
 	}
 	if len(all) == 0 {
-		return nil
+		return s.attachBirthdayFollowInfoTx(ctx, q, workspaceID, targets...)
 	}
 
 	byID := make(map[string]sqlcgen.ListFollowCalendarEventsByIDsRow, len(eventIDs))
@@ -1209,5 +1210,5 @@ func (s *Service) attachTaskFollowInfoTx(ctx context.Context, q *sqlcgen.Queries
 			}
 		}
 	}
-	return nil
+	return s.attachBirthdayFollowInfoTx(ctx, q, workspaceID, targets...)
 }

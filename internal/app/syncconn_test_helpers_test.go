@@ -96,6 +96,25 @@ func (c *davProviderCollection) home() string {
 	return davProviderHome
 }
 
+func (p *davProvider) addBook(slug, name string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.carddav = true
+	p.collections[slug] = &davProviderCollection{
+		name: name, card: true,
+		objects: make(map[string]davProviderObject), changes: make(map[string]int),
+	}
+}
+
+func (p *davProvider) remove(slug, member string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.revision++
+	c := p.collections[slug]
+	delete(c.objects, member)
+	c.changes[member] = p.revision
+}
+
 func (p *davProvider) addCollection(slug, name, color string, components ...string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -263,6 +282,18 @@ func (p *davProvider) multistatus(w http.ResponseWriter, token string, responses
 
 func (p *davProvider) collectionResponse(slug string) string {
 	c := p.collections[slug]
+	if c.card {
+		reports := `<D:supported-report><D:report><CR:addressbook-multiget/></D:report></D:supported-report>` +
+			`<D:supported-report><D:report><D:sync-collection/></D:report></D:supported-report>`
+		privileges := `<D:privilege><D:read/></D:privilege>`
+		if !c.readOnly {
+			privileges += `<D:privilege><D:write/></D:privilege>`
+		}
+		return davProviderPropResponse(davProviderBooks+slug+"/", `<D:resourcetype><D:collection/><CR:addressbook/></D:resourcetype>`+
+			`<D:displayname>`+html.EscapeString(c.name)+`</D:displayname><CS:getctag>`+p.ctag(c)+`</CS:getctag>`+
+			`<D:current-user-privilege-set>`+privileges+`</D:current-user-privilege-set>`+
+			`<D:supported-report-set>`+reports+`</D:supported-report-set>`)
+	}
 	var comps strings.Builder
 	for _, comp := range c.components {
 		comps.WriteString(`<C:comp name="` + comp + `"/>`)
