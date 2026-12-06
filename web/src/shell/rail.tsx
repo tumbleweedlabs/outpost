@@ -11,7 +11,7 @@ import { Pin, PinOff } from 'lucide-react';
 import { Tip } from '../components/ui/icon-button';
 import { MailRailBadge, useMailRailAriaLabel } from '../mail/shell-slots';
 import { shortcutBinding, type ShortcutDefinition } from '../shortcuts/registry';
-import { TasksRailBadge, useTasksRailAriaLabel } from '../tasks/rail-badge';
+import { TasksRailBadge, useTasksBadgeMode, useTasksRailAriaLabel } from '../tasks/rail-badge';
 import { shellNavigationProps } from './chrome';
 import { isDraftPillar, usePillarDraftFlags } from './drafts';
 import { pillars } from './pillars';
@@ -24,7 +24,8 @@ export function Rail({ userID, shortcuts }: { userID: string; shortcuts: readonl
   const PinIcon = pinned ? PinOff : Pin;
   const pinLabel = pinned ? 'Unpin navigation rail (icons only)' : 'Pin navigation rail open (show labels)';
   const mailAriaLabel = useMailRailAriaLabel('Mail');
-  const tasksAriaLabel = useTasksRailAriaLabel(userID, 'Tasks');
+  const tasksBadgeMode = useTasksBadgeMode(userID);
+  const tasksAriaLabel = useTasksRailAriaLabel(userID, 'Tasks', tasksBadgeMode);
   const draftFlags = usePillarDraftFlags(userID);
 
   return (
@@ -52,7 +53,7 @@ export function Rail({ userID, shortcuts }: { userID: string; shortcuts: readonl
                 </span>
                 <span className="rail-label">{title}</span>
                 {to === '/mail' && <MailRailBadge />}
-                {to === '/tasks' && <TasksRailBadge userID={userID} />}
+                {to === '/tasks' && <TasksRailBadge userID={userID} badgeMode={tasksBadgeMode} />}
               </Link>
             </Tip>
           );

@@ -1,4 +1,4 @@
-import { Bell, CalendarDays, CalendarSync, HardDrive, Keyboard, Mail, NotebookPen, Shield, UserRound, type LucideIcon } from 'lucide-react';
+import { Bell, CalendarDays, CalendarSync, HardDrive, Keyboard, Mail, NotebookPen, Shield, SquareCheckBig, UserRound, type LucideIcon } from 'lucide-react';
 
 /*
  * The User Settings sections, in the order the section list shows them, and
@@ -12,6 +12,7 @@ export type SettingsPath =
   | '/settings/mail'
   | '/settings/calendar'
   | '/settings/calendar-contacts'
+  | '/settings/tasks'
   | '/settings/notes'
   | '/settings/notifications'
   | '/settings/storage'
@@ -51,6 +52,8 @@ export const settingsGroups: { label: string; sections: SettingsSection[] }[] = 
         keywords: ['default calendar', 'week start', 'monday', 'sunday', 'time format', '24 hour', '12 hour', 'time zone', 'timezone', 'birthdays', 'preferences'] },
       { id: 'calendar-contacts', label: 'Calendar & Contacts', title: 'Calendar & contacts accounts', icon: CalendarSync,
         to: '/settings/calendar-contacts', keywords: ['sync', 'dav', 'caldav', 'carddav', 'google', 'icloud'] },
+      { id: 'tasks', label: 'Tasks', icon: SquareCheckBig, to: '/settings/tasks',
+        keywords: ['auto-archive', 'archive', 'reminders', 'task list', 'floating', 'board', 'columns', 'preferences'] },
       { id: 'notes', label: 'Notes', icon: NotebookPen, to: '/settings/notes', keywords: ['note folders', 'attachments'] },
     ],
   },
@@ -85,6 +88,13 @@ export const settingsControls: SettingsControl[] = [
   { id: 'calendar-subscription', label: 'Subscribe to a calendar', section: 'calendar-contacts', hash: 'calendar-subscription', keywords: ['ics', 'ical', 'webcal', 'feed', 'subscription'] },
   { id: 'calendar-reminders', label: 'Calendar reminders', section: 'notifications', hash: 'calendar-reminders', keywords: ['reminders', 'desktop notifications'] },
   { id: 'mail-notifications', label: 'Mail notifications', section: 'notifications', hash: 'mail-notifications', keywords: ['new mail', 'unread badge', 'tab title'] },
+  { id: 'tasks-auto-archive', label: 'Auto-archive finished tasks', section: 'tasks', hash: 'tasks-auto-archive', keywords: ['tasks', 'done', 'auto-archive', 'archive'] },
+  { id: 'tasks-default-timed-reminder', label: 'Default reminder for timed tasks', section: 'tasks', hash: 'tasks-default-timed-reminder', keywords: ['tasks', 'reminder', 'timed', 'due time'] },
+  { id: 'tasks-default-date-reminder', label: 'Default reminder for date-only tasks', section: 'tasks', hash: 'tasks-default-date-reminder', keywords: ['tasks', 'reminder', 'date-only', 'all-day'] },
+  { id: 'tasks-date-reminder-time', label: 'Time of day for date-only reminders', section: 'tasks', hash: 'tasks-date-reminder-time', keywords: ['tasks', 'reminder', 'time', '9:00'] },
+  { id: 'tasks-float-shown', label: 'Show the Task List', section: 'tasks', hash: 'tasks-float-shown', keywords: ['tasks', 'task list', 'floating'] },
+  { id: 'tasks-float-source', label: 'List shown in Task List', section: 'tasks', hash: 'tasks-float-source', keywords: ['tasks', 'task list', 'floating', 'today', 'upcoming', 'inbox'] },
+  { id: 'tasks-notifications', label: 'Tasks notifications', section: 'notifications', hash: 'tasks-notifications', keywords: ['tasks', 'reminders', 'desktop notifications', 'badge'] },
 ];
 
 export function settingsSection(id: string) {
