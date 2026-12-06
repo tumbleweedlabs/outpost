@@ -513,6 +513,8 @@ function Board({
   const [renamingColumnID, setRenamingColumnID] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const renameSettledRef = useRef(false);
+  const renamingColumnRef = useRef<string | null>(null);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
 
   const [addingColumn, setAddingColumn] = useState(false);
   const [newColumnName, setNewColumnName] = useState('');
@@ -541,12 +543,14 @@ function Board({
 
   const startRename = (column: TaskColumn) => {
     renameSettledRef.current = false;
+    renamingColumnRef.current = column.id;
     setRenamingColumnID(column.id);
     setRenameValue(column.name);
   };
 
   const cancelRename = () => {
     renameSettledRef.current = true;
+    renamingColumnRef.current = null;
     setRenamingColumnID(null);
     setRenameValue('');
   };
@@ -554,6 +558,7 @@ function Board({
   const commitRename = async (column: TaskColumn) => {
     if (renameSettledRef.current) return;
     renameSettledRef.current = true;
+    renamingColumnRef.current = null;
     const next = renameValue.trim();
     setRenamingColumnID(null);
     setRenameValue('');
@@ -579,6 +584,7 @@ function Board({
             <header className="tasks-column-header">
               {renaming ? (
                 <input
+                  ref={renameInputRef}
                   type="text"
                   className="tasks-column-rename"
                   data-testid="tasks-column-rename-input"
@@ -626,6 +632,11 @@ function Board({
                 align="end"
                 sideOffset={4}
                 label={`Actions for ${column.name}`}
+                finalFocus={() =>
+                  renamingColumnRef.current === column.id
+                    ? (renameInputRef.current ?? false)
+                    : true
+                }
                 trigger={
                   <MenuTrigger
                     className="tasks-column-menu-trigger"

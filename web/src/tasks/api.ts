@@ -260,10 +260,39 @@ export function useToggleTaskDone(userID: string) {
         }),
       );
     },
-    onSuccess: (updated) => {
+    onSuccess: (updated, vars) => {
+      const { cascaded_subtask_ids: cascadedIDs, ...cleanTask } = updated;
+      const cascadedSet = new Set(cascadedIDs ?? []);
+      const restoredSet = new Set(vars.restoreSubtaskIDs ?? []);
       queryClient.setQueriesData<Task[]>(
         { queryKey: ['tasks', userID, 'list'] },
-        (prev) => prev?.map((item) => (item.id === updated.id ? updated : item)),
+        (prev) =>
+          prev?.map((item) => {
+            if (item.id === cleanTask.id) {
+              const prevSubs = item.subtasks;
+              if (!prevSubs || prevSubs.length === 0) return cleanTask;
+              const nextSubs = prevSubs.map((sub) => {
+                if (vars.done && cascadedSet.has(sub.id)) {
+                  return { ...sub, column_id: cleanTask.column_id, completed_at: cleanTask.completed_at };
+                }
+                if (!vars.done && restoredSet.has(sub.id)) {
+                  return { ...sub, column_id: cleanTask.column_id, completed_at: undefined };
+                }
+                if (sub.column_id !== cleanTask.column_id) {
+                  return { ...sub, column_id: cleanTask.column_id };
+                }
+                return sub;
+              });
+              return { ...cleanTask, subtasks: nextSubs };
+            }
+            if (cleanTask.parent_id && item.id === cleanTask.parent_id && item.subtasks?.length) {
+              return {
+                ...item,
+                subtasks: item.subtasks.map((sub) => (sub.id === cleanTask.id ? cleanTask : sub)),
+              };
+            }
+            return item;
+          }),
       );
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
     },

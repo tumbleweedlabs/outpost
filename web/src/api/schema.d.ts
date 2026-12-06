@@ -39678,7 +39678,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TaskResource"];
+                    "application/json": components["schemas"]["CompleteTaskResource"];
                 };
             };
             /** @description Bad Request */

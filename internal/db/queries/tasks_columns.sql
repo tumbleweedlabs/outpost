@@ -51,6 +51,34 @@ WHERE workspace_id = ?
   AND column_id = ?
 RETURNING id, parent_id, version;
 
+-- name: TransferOpenTrashedTopLevelTasksInColumn :many
+UPDATE tasks
+SET column_id = ?,
+    version = version + 1,
+    updated_at = ?
+WHERE workspace_id = ?
+  AND column_id = ?
+  AND parent_id IS NULL
+  AND deleted_at IS NOT NULL
+  AND completed_at IS NULL
+RETURNING id, parent_id, version;
+
+-- name: ClearPreviousColumnID :many
+UPDATE tasks
+SET previous_column_id = NULL,
+    version = version + 1,
+    updated_at = ?
+WHERE workspace_id = ?
+  AND previous_column_id = ?
+RETURNING id, parent_id, version;
+
+-- name: ListAllTasksByParent :many
+SELECT *
+FROM tasks
+WHERE workspace_id = ?
+  AND parent_id = ?
+ORDER BY position ASC, id ASC;
+
 -- name: CascadeCompleteSubtasksByParent :many
 UPDATE tasks
 SET completed_at = ?,

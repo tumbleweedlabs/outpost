@@ -67,6 +67,51 @@ func (q *Queries) CascadeCompleteSubtasksByParent(ctx context.Context, arg Casca
 	return items, nil
 }
 
+const clearPreviousColumnID = `-- name: ClearPreviousColumnID :many
+UPDATE tasks
+SET previous_column_id = NULL,
+    version = version + 1,
+    updated_at = ?
+WHERE workspace_id = ?
+  AND previous_column_id = ?
+RETURNING id, parent_id, version
+`
+
+type ClearPreviousColumnIDParams struct {
+	UpdatedAt        string         `json:"updated_at"`
+	WorkspaceID      string         `json:"workspace_id"`
+	PreviousColumnID sql.NullString `json:"previous_column_id"`
+}
+
+type ClearPreviousColumnIDRow struct {
+	ID       string         `json:"id"`
+	ParentID sql.NullString `json:"parent_id"`
+	Version  int64          `json:"version"`
+}
+
+func (q *Queries) ClearPreviousColumnID(ctx context.Context, arg ClearPreviousColumnIDParams) ([]ClearPreviousColumnIDRow, error) {
+	rows, err := q.db.QueryContext(ctx, clearPreviousColumnID, arg.UpdatedAt, arg.WorkspaceID, arg.PreviousColumnID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClearPreviousColumnIDRow{}
+	for rows.Next() {
+		var i ClearPreviousColumnIDRow
+		if err := rows.Scan(&i.ID, &i.ParentID, &i.Version); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countBoardTasksInColumn = `-- name: CountBoardTasksInColumn :one
 SELECT COUNT(*) AS task_count
 FROM tasks t
@@ -106,6 +151,78 @@ type DeleteTaskColumnParams struct {
 func (q *Queries) DeleteTaskColumn(ctx context.Context, arg DeleteTaskColumnParams) error {
 	_, err := q.db.ExecContext(ctx, deleteTaskColumn, arg.WorkspaceID, arg.ID)
 	return err
+}
+
+const listAllTasksByParent = `-- name: ListAllTasksByParent :many
+SELECT id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at
+FROM tasks
+WHERE workspace_id = ?
+  AND parent_id = ?
+ORDER BY position ASC, id ASC
+`
+
+type ListAllTasksByParentParams struct {
+	WorkspaceID string         `json:"workspace_id"`
+	ParentID    sql.NullString `json:"parent_id"`
+}
+
+func (q *Queries) ListAllTasksByParent(ctx context.Context, arg ListAllTasksByParentParams) ([]Task, error) {
+	rows, err := q.db.QueryContext(ctx, listAllTasksByParent, arg.WorkspaceID, arg.ParentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Task{}
+	for rows.Next() {
+		var i Task
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.TaskNumber,
+			&i.ParentID,
+			&i.ColumnID,
+			&i.PreviousColumnID,
+			&i.Position,
+			&i.Title,
+			&i.Description,
+			&i.Priority,
+			&i.DueDate,
+			&i.DueTime,
+			&i.ScheduledDueDate,
+			&i.ScheduledDueTime,
+			&i.StartDate,
+			&i.RecurrenceFreq,
+			&i.RecurrenceInterval,
+			&i.RecurrenceWeekdays,
+			&i.ShowDaysBeforeDue,
+			&i.ReturnDate,
+			&i.ReminderKind,
+			&i.ReminderOffsetMinutes,
+			&i.ReminderTime,
+			&i.FollowKind,
+			&i.FollowEventID,
+			&i.FollowEventUid,
+			&i.FollowContactID,
+			&i.FollowShowDaysBefore,
+			&i.FollowEventDeleted,
+			&i.CompletedAt,
+			&i.ArchivedAt,
+			&i.DeletedAt,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const rebalanceTaskColumnPosition = `-- name: RebalanceTaskColumnPosition :one
@@ -254,6 +371,60 @@ func (q *Queries) RestoreSubtaskOpen(ctx context.Context, arg RestoreSubtaskOpen
 	var i RestoreSubtaskOpenRow
 	err := row.Scan(&i.ID, &i.ParentID, &i.Version)
 	return i, err
+}
+
+const transferOpenTrashedTopLevelTasksInColumn = `-- name: TransferOpenTrashedTopLevelTasksInColumn :many
+UPDATE tasks
+SET column_id = ?,
+    version = version + 1,
+    updated_at = ?
+WHERE workspace_id = ?
+  AND column_id = ?
+  AND parent_id IS NULL
+  AND deleted_at IS NOT NULL
+  AND completed_at IS NULL
+RETURNING id, parent_id, version
+`
+
+type TransferOpenTrashedTopLevelTasksInColumnParams struct {
+	ColumnID    string `json:"column_id"`
+	UpdatedAt   string `json:"updated_at"`
+	WorkspaceID string `json:"workspace_id"`
+	ColumnID_2  string `json:"column_id_2"`
+}
+
+type TransferOpenTrashedTopLevelTasksInColumnRow struct {
+	ID       string         `json:"id"`
+	ParentID sql.NullString `json:"parent_id"`
+	Version  int64          `json:"version"`
+}
+
+func (q *Queries) TransferOpenTrashedTopLevelTasksInColumn(ctx context.Context, arg TransferOpenTrashedTopLevelTasksInColumnParams) ([]TransferOpenTrashedTopLevelTasksInColumnRow, error) {
+	rows, err := q.db.QueryContext(ctx, transferOpenTrashedTopLevelTasksInColumn,
+		arg.ColumnID,
+		arg.UpdatedAt,
+		arg.WorkspaceID,
+		arg.ColumnID_2,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []TransferOpenTrashedTopLevelTasksInColumnRow{}
+	for rows.Next() {
+		var i TransferOpenTrashedTopLevelTasksInColumnRow
+		if err := rows.Scan(&i.ID, &i.ParentID, &i.Version); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const transferRemainingTasksInColumn = `-- name: TransferRemainingTasksInColumn :many

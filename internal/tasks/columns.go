@@ -253,6 +253,32 @@ func (s *Service) DeleteColumn(ctx context.Context, principal *authctx.Principal
 			}
 		}
 
+		// When transferring into Done, route open trashed top-level cards to Inbox
+		// (instead of Done) so restoring them later never creates an unfinished card in Done.
+		if destCol.Role == ColumnRoleDone {
+			inboxCol, err := q.GetTaskColumnByRole(ctx, sqlcgen.GetTaskColumnByRoleParams{
+				WorkspaceID: principal.WorkspaceID,
+				Role:        ColumnRoleInbox,
+			})
+			if err != nil {
+				return err
+			}
+			trashedMoved, err := q.TransferOpenTrashedTopLevelTasksInColumn(ctx, sqlcgen.TransferOpenTrashedTopLevelTasksInColumnParams{
+				ColumnID:    inboxCol.ID,
+				UpdatedAt:   nowStr,
+				WorkspaceID: principal.WorkspaceID,
+				ColumnID_2:  row.ID,
+			})
+			if err != nil {
+				return fmt.Errorf("tasks: transfer open trashed tasks: %w", err)
+			}
+			for _, item := range trashedMoved {
+				if err := s.recordTaskChangeTx(ctx, q, principal.WorkspaceID, item.ID, item.ParentID.String, TaskETag(item.ID, item.Version), wsync.OpUpsert); err != nil {
+					return err
+				}
+			}
+		}
+
 		// Transfer any remaining subtasks, archived, or trashed tasks still referencing row.ID
 		// so the ON DELETE RESTRICT FK on tasks.column_id succeeds cleanly.
 		remaining, err := q.TransferRemainingTasksInColumn(ctx, sqlcgen.TransferRemainingTasksInColumnParams{
@@ -265,6 +291,22 @@ func (s *Service) DeleteColumn(ctx context.Context, principal *authctx.Principal
 			return fmt.Errorf("tasks: transfer remaining tasks: %w", err)
 		}
 		for _, item := range remaining {
+			if err := s.recordTaskChangeTx(ctx, q, principal.WorkspaceID, item.ID, item.ParentID.String, TaskETag(item.ID, item.Version), wsync.OpUpsert); err != nil {
+				return err
+			}
+		}
+
+		// Clear previous_column_id explicitly (instead of relying silently on ON DELETE SET NULL)
+		// so affected Done tasks bump version/ETag and notify SSE clients.
+		clearedPrev, err := q.ClearPreviousColumnID(ctx, sqlcgen.ClearPreviousColumnIDParams{
+			UpdatedAt:        nowStr,
+			WorkspaceID:      principal.WorkspaceID,
+			PreviousColumnID: sql.NullString{String: row.ID, Valid: true},
+		})
+		if err != nil {
+			return fmt.Errorf("tasks: clear previous_column_id: %w", err)
+		}
+		for _, item := range clearedPrev {
 			if err := s.recordTaskChangeTx(ctx, q, principal.WorkspaceID, item.ID, item.ParentID.String, TaskETag(item.ID, item.Version), wsync.OpUpsert); err != nil {
 				return err
 			}
