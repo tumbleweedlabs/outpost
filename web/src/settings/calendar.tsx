@@ -16,7 +16,7 @@ import './settings.css';
 
 type CalendarPreferencePatch = Pick<
   components['schemas']['PreferencePatch'],
-  'calendar_week_start' | 'calendar_time_format' | 'calendar_timezone' | 'calendar_birthdays_hidden' | 'calendar_default_id'
+  'calendar_week_start' | 'calendar_time_format' | 'calendar_timezone' | 'calendar_birthdays_enabled' | 'calendar_default_id'
 >;
 
 const WEBCAL_HANDLER_STORAGE_KEY = 'outpost.protocolHandler.webcal';
@@ -192,7 +192,7 @@ export function CalendarSettings({ userID }: { userID: string }) {
   const weekStart: WeekStart = draft.calendar_week_start ?? prefs?.calendar_week_start ?? 'sunday';
   const timeFormat: TimeFormat = draft.calendar_time_format ?? prefs?.calendar_time_format ?? '12h';
   const timeZone = draft.calendar_timezone ?? savedZone;
-  const birthdaysHidden = draft.calendar_birthdays_hidden ?? prefs?.calendar_birthdays_hidden ?? false;
+  const birthdaysEnabled = draft.calendar_birthdays_enabled ?? prefs?.calendar_birthdays_enabled ?? true;
 
   const writableCalendars = useMemo(() => getWritableCalendars(calendarsQuery.data ?? []), [calendarsQuery.data]);
   const fallbackCalendarID = useMemo(() => getDefaultCalendarID(calendarsQuery.data ?? []), [calendarsQuery.data]);
@@ -209,7 +209,7 @@ export function CalendarSettings({ userID }: { userID: string }) {
   const defaultCalendarFieldID = useId();
 
   const calendarsSectionError = Boolean(
-    change.error && change.variables && ('calendar_default_id' in change.variables || 'calendar_birthdays_hidden' in change.variables),
+    change.error && change.variables && ('calendar_default_id' in change.variables || 'calendar_birthdays_enabled' in change.variables),
   );
   const displaySectionError = Boolean(change.error && !calendarsSectionError);
 
@@ -291,10 +291,10 @@ export function CalendarSettings({ userID }: { userID: string }) {
           <SwitchRow
             label="Show Birthdays calendar"
             description="Display birthdays from your Contacts as a read-only calendar."
-            checked={!birthdaysHidden}
+            checked={birthdaysEnabled}
             disabled={!prefs}
-            saved={marks.count('calendar_birthdays_hidden')}
-            onChange={(on) => save({ calendar_birthdays_hidden: !on })}
+            saved={marks.count('calendar_birthdays_enabled')}
+            onChange={(on) => save({ calendar_birthdays_enabled: on })}
           />
         </div>
         {calendarsSectionError && change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
