@@ -1179,6 +1179,7 @@ type Task struct {
 	Version               int64          `json:"version"`
 	CreatedAt             string         `json:"created_at"`
 	UpdatedAt             string         `json:"updated_at"`
+	RecurrenceAnchorDate  sql.NullString `json:"recurrence_anchor_date"`
 }
 
 type TaskColumn struct {

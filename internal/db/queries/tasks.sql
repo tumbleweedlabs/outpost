@@ -63,7 +63,7 @@ INSERT INTO tasks (
     id, workspace_id, task_number, parent_id, column_id, previous_column_id,
     position, title, description, priority,
     due_date, due_time, scheduled_due_date, scheduled_due_time, start_date,
-    recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date,
+    recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, recurrence_anchor_date,
     reminder_kind, reminder_offset_minutes, reminder_time,
     follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted,
     completed_at, archived_at, deleted_at, version, created_at, updated_at
@@ -72,7 +72,7 @@ VALUES (
     ?, ?, ?, ?, ?, ?,
     ?, ?, ?, ?,
     ?, ?, ?, ?, ?,
-    ?, ?, ?, ?, ?,
+    ?, ?, ?, ?, ?, ?,
     ?, ?, ?,
     ?, ?, ?, ?, ?, ?,
     ?, ?, ?, 1, ?, ?
@@ -107,6 +107,7 @@ SET column_id = ?,
     recurrence_weekdays = ?,
     show_days_before_due = ?,
     return_date = ?,
+    recurrence_anchor_date = ?,
     completed_at = ?,
     version = version + 1,
     updated_at = ?

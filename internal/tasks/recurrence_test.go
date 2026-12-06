@@ -442,3 +442,39 @@ func TestRecurrenceDSTFloatingClockTimePreserved(t *testing.T) {
 		t.Fatalf("fall-back elapsed = %v, want 25h", diff)
 	}
 }
+
+func TestNextOccurrenceAfterNoMonthEndOrLeapDayDrift(t *testing.T) {
+	t.Parallel()
+
+	// Monthly anchored on Jan 31 must clamp to Feb 28 / Apr 30 and bounce back to the 31st.
+	monthlyAnchor := "2026-01-31"
+	monthlyRule := TaskRecurrence{Frequency: "monthly", Interval: 1}
+	wantMonthly := []string{"2026-02-28", "2026-03-31", "2026-04-30", "2026-05-31"}
+	cur := monthlyAnchor
+	for i, want := range wantMonthly {
+		next, err := NextOccurrenceAfter(monthlyAnchor, cur, monthlyRule, "sunday")
+		if err != nil {
+			t.Fatalf("monthly step %d: %v", i+1, err)
+		}
+		if next != want {
+			t.Fatalf("monthly step %d from %s = %s, want %s", i+1, cur, next, want)
+		}
+		cur = next
+	}
+
+	// Yearly anchored on leap day Feb 29 must clamp to Feb 28 in non-leap years and return to Feb 29 in 2028.
+	yearlyAnchor := "2024-02-29"
+	yearlyRule := TaskRecurrence{Frequency: "yearly", Interval: 1}
+	wantYearly := []string{"2025-02-28", "2026-02-28", "2027-02-28", "2028-02-29"}
+	cur = yearlyAnchor
+	for i, want := range wantYearly {
+		next, err := NextOccurrenceAfter(yearlyAnchor, cur, yearlyRule, "sunday")
+		if err != nil {
+			t.Fatalf("yearly step %d: %v", i+1, err)
+		}
+		if next != want {
+			t.Fatalf("yearly step %d from %s = %s, want %s", i+1, cur, next, want)
+		}
+		cur = next
+	}
+}

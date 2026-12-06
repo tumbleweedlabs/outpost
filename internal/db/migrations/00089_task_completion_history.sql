@@ -1,4 +1,6 @@
 -- +goose Up
+ALTER TABLE tasks ADD COLUMN recurrence_anchor_date TEXT;
+
 CREATE TABLE task_completion_history (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
@@ -16,3 +18,4 @@ CREATE INDEX idx_task_completion_history_workspace_task
 -- +goose Down
 DROP INDEX IF EXISTS idx_task_completion_history_workspace_task;
 DROP TABLE IF EXISTS task_completion_history;
+ALTER TABLE tasks DROP COLUMN recurrence_anchor_date;
