@@ -7,7 +7,7 @@ import {
   findActiveHashTrigger,
   normalizeTag,
   parseQuickAddInput,
-  removeQuickAddChip,
+  removeQuickAddChips,
   type QuickAddParsedChip,
   type QuickAddParserExtension,
 } from './quick-add-parser';
@@ -161,18 +161,11 @@ export function TaskQuickAdd({
   };
 
   const handleRemoveChip = (chip: QuickAddParsedChip) => {
-    let nextValue = value;
-    if (chip.kind === 'tag' && chip.tag) {
-      // Remove all occurrences of this normalized tag from the input.
-      const matching = parsed.chips
-        .filter((c) => c.kind === 'tag' && c.tag === chip.tag)
-        .sort((a, b) => b.start - a.start);
-      for (const occurrence of matching) {
-        nextValue = removeQuickAddChip(nextValue, occurrence);
-      }
-    } else {
-      nextValue = removeQuickAddChip(nextValue, chip);
-    }
+    const targets =
+      chip.kind === 'tag' && chip.tag
+        ? parsed.chips.filter((c) => c.kind === 'tag' && c.tag === chip.tag)
+        : [chip];
+    const nextValue = removeQuickAddChips(value, targets);
     setValue(nextValue);
     setCaret(nextValue.length);
     setTokenOnlyNotice(false);
@@ -265,10 +258,18 @@ export function TaskQuickAdd({
                 return;
               }
               if ((event.key === 'Enter' || event.key === 'Tab') && activeOption) {
-                event.preventDefault();
-                event.stopPropagation();
-                applySuggestion(activeOption);
-                return;
+                // When pressing Enter and the typed #tag already matches the highlighted
+                // suggestion verbatim, let the form submit the card on that first Enter.
+                const exactTypedMatch =
+                  event.key === 'Enter' &&
+                  hashTrigger !== null &&
+                  normalizeTag(hashTrigger.prefix) === activeOption.path;
+                if (!exactTypedMatch) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  applySuggestion(activeOption);
+                  return;
+                }
               }
               if (event.key === 'Escape') {
                 event.preventDefault();

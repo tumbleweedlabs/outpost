@@ -40,13 +40,13 @@ func TestSharedTagsAndTaskTagsCrossWorkspaceIsolation(t *testing.T) {
 	}
 
 	callers := []struct {
-		name           string
-		cookie         *http.Cookie
-		headers        map[string]string
-		wantTaskID     string
-		wantOwnTag     string
-		wantCommonCnt  int64
-		forbiddenTags  []string
+		name          string
+		cookie        *http.Cookie
+		headers       map[string]string
+		wantTaskID    string
+		wantOwnTag    string
+		wantCommonCnt int64
+		forbiddenTags []string
 	}{
 		{"Alice session", f.aliceCookie, nil, aliceTask.ID, "alicesecret/task", 2, []string{"bobsecret", "bobsecret/task", "adminsecret", "adminsecret/task"}},
 		{"Bob session", f.bobCookie, nil, bobTask.ID, "bobsecret/task", 1, []string{"alicesecret", "alicesecret/note", "alicesecret/task", "adminsecret", "adminsecret/task"}},

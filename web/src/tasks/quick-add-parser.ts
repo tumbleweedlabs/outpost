@@ -130,6 +130,8 @@ export function normalizeTag(raw: string): string | null {
     if (!seg || !TAG_SEGMENT_RE.test(seg)) return null;
   }
   if (!TAG_NON_DIGIT_RE.test(value)) return null;
+  // JS `.toLowerCase()` differs from Go `cases.Fold` on rare Unicode cases (e.g. `ß` → `ss`);
+  // server-normalized tag paths are authoritative once saved.
   return value.normalize('NFC').toLowerCase();
 }
 
@@ -243,6 +245,29 @@ const TIME_FRAGMENT =
 const WEEKDAY_PATTERN =
   'sunday|sun|monday|mon|tuesday|tues|tue|wednesday|wed|thursday|thurs|thur|thu|friday|fri|saturday|sat';
 
+// Short weekday abbreviations (like "sun", "sat", "wed") are common English words;
+// without "this"/"next" or an explicit time, only match them at the trailing end of prose
+// (allowing trailing whitespace and already-consumed tokens such as #tags).
+const SHORT_WEEKDAYS = new Set(['sun', 'mon', 'tue', 'tues', 'wed', 'thu', 'thur', 'thurs', 'fri', 'sat']);
+
+function hasOnlyConsumedOrSpaceAfter(
+  input: string,
+  index: number,
+  consumed: readonly Range[],
+): boolean {
+  let cursor = index;
+  while (cursor < input.length) {
+    if (/\s/.test(input[cursor]!)) {
+      cursor++;
+      continue;
+    }
+    const match = consumed.find((r) => r.start <= cursor && cursor < r.end);
+    if (!match) return false;
+    cursor = match.end;
+  }
+  return true;
+}
+
 const MONTH_PATTERN =
   'january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sept|sep|october|oct|november|nov|december|dec';
 
@@ -340,10 +365,16 @@ function findDateCandidates(input: string, today: string, consumed: readonly Ran
     const start = m.index ?? 0;
     const end = start + m[0].length;
     const mod = m[1]?.toLowerCase() as 'this' | 'next' | undefined;
-    const dow = WEEKDAYS[m[2]!.toLowerCase()];
-    if (dow !== undefined) {
-      pushIfValid(start, end, resolveWeekday(today, dow, mod));
+    const word = m[2]!.toLowerCase();
+    const dow = WEEKDAYS[word];
+    if (dow === undefined) continue;
+    if (!mod && SHORT_WEEKDAYS.has(word)) {
+      const trailing = matchOptionalTrailingTime(input, end, consumed);
+      if (!trailing && !hasOnlyConsumedOrSpaceAfter(input, end, consumed)) {
+        continue;
+      }
     }
+    pushIfValid(start, end, resolveWeekday(today, dow, mod));
   }
 
   // Deduplicate overlapping candidates, keeping the longest span at any overlap.
@@ -515,12 +546,29 @@ export function parseQuickAddInput(input: string, options: QuickAddParseOptions)
 }
 
 /**
+ * Removes one or more parsed chips' raw tokens using offsets against the original
+ * input string, then collapses leftover spacing once at the end.
+ */
+export function removeQuickAddChips(
+  input: string,
+  chips: readonly Pick<QuickAddParsedChip, 'start' | 'end'>[],
+): string {
+  if (chips.length === 0) return input;
+  const sorted = [...chips].sort((a, b) => b.start - a.start);
+  let next = input;
+  for (const chip of sorted) {
+    const start = Math.max(0, Math.min(chip.start, next.length));
+    const end = Math.max(start, Math.min(chip.end, next.length));
+    next = `${next.slice(0, start)} ${next.slice(end)}`;
+  }
+  return next.replace(/\s+/g, ' ').trim();
+}
+
+/**
  * Removes a parsed chip's raw token from the input string and collapses leftover spacing.
  */
 export function removeQuickAddChip(input: string, chip: Pick<QuickAddParsedChip, 'start' | 'end'>): string {
-  const before = input.slice(0, chip.start);
-  const after = input.slice(chip.end);
-  return `${before} ${after}`.replace(/\s+/g, ' ').trim();
+  return removeQuickAddChips(input, [chip]);
 }
 
 /**

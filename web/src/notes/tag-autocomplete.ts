@@ -65,6 +65,11 @@ export const completeNoteTag: CompletionSource = async (context) => {
   }
 
   const prefix = line.text.slice(hashOffset + 1, offsetInLine);
+  // Avoid popping up on column-0 Markdown headings (`# `) before any tag character is typed,
+  // unless autocomplete was explicitly requested (e.g. Ctrl+Space).
+  if (hashOffset === 0 && prefix.length === 0 && !context.explicit) {
+    return null;
+  }
   let endOffset = offsetInLine;
   while (endOffset < line.text.length && TAG_CHAR_RE.test(line.text[endOffset]!)) {
     endOffset++;

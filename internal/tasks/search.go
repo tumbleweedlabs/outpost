@@ -28,10 +28,10 @@ import (
 )
 
 const (
-	defaultSearchLimit      = 25
-	maxSearchLimit          = 100
-	maxTaskSearchDescBytes  = 256 * 1024
-	taskListItemSeparator   = " · "
+	defaultSearchLimit     = 25
+	maxSearchLimit         = 100
+	maxTaskSearchDescBytes = 256 * 1024
+	taskListItemSeparator  = " · "
 )
 
 var taskMarkdownParser = goldmark.New(goldmark.WithExtensions(extension.GFM))
