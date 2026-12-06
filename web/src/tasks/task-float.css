@@ -1,0 +1,468 @@
+@reference "../styles.css";
+
+@layer components.tasks {
+  /* ------------------------------------------------------------ Workspace Header Task List toggle */
+  .task-list-toggle {
+    @apply relative grid size-9 shrink-0 place-items-center rounded-full;
+    min-inline-size: var(--control-size);
+    min-block-size: var(--control-size);
+    color: var(--text-secondary);
+  }
+
+  .task-list-toggle-circle {
+    @apply relative grid size-7 shrink-0 place-items-center rounded-full;
+    background: var(--badge-bg);
+    color: var(--badge-text);
+  }
+
+  .task-list-toggle:hover .task-list-toggle-circle,
+  .task-list-toggle:active .task-list-toggle-circle {
+    background: var(--bg-active);
+    color: var(--text-primary);
+  }
+
+  .task-list-toggle[aria-pressed="true"] .task-list-toggle-circle {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+
+  .task-list-toggle-count {
+    position: absolute;
+    inset-block-start: -0.2rem;
+    inset-inline-end: -0.25rem;
+    min-inline-size: 1rem;
+    block-size: 1rem;
+    padding-inline: 0.25rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 999px;
+    background: var(--accent);
+    color: var(--accent-fg);
+    box-shadow: 0 0 0 1.5px var(--bg-rail);
+    font-size: 0.625rem;
+    font-weight: 700;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+  }
+
+  /* ------------------------------------------------------------ Floating Task List */
+  .task-float-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 29;
+    background: var(--overlay-scrim);
+    backdrop-filter: blur(4px);
+  }
+
+  .task-float {
+    --task-float-width: 20rem;
+    position: fixed;
+    inset: auto 1rem 1rem auto;
+    z-index: 24;
+    display: flex;
+    flex-direction: column;
+    inline-size: var(--task-float-width);
+    max-block-size: min(26.25rem, calc(100dvh - 6rem));
+    border-radius: 0.75rem;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-overlay);
+    overflow: hidden;
+  }
+
+  /* Minimized matches a minimized Mail composer (320px wide, ~42px tall). */
+  .task-float[data-view="minimized"] {
+    inline-size: 20rem;
+  }
+
+  /* Auto-folded to a compact bar on narrow windows while Mail composer is open. */
+  .task-float[data-folded="true"] {
+    --task-float-width: 11rem;
+    inline-size: 11rem;
+  }
+
+  /* Expanded: centred sheet showing each row's Column. */
+  .task-float[data-view="expanded"] {
+    inset: 2rem;
+    margin: auto;
+    z-index: 30;
+    inline-size: min(52rem, calc(100vw - 4rem));
+    max-block-size: none;
+    block-size: min(40rem, calc(100dvh - 4rem));
+  }
+
+  /* Leave clear room above a minimized Mail composer bar in the bottom-right corner. */
+  :root:has(.compose-sheet:popover-open) .task-float[data-view="expanded"] {
+    inset: 2rem 2rem 4.25rem 2rem;
+    block-size: min(40rem, calc(100dvh - 6.25rem));
+  }
+
+  /* Popped out (/tasks/float): fills its own browser window cleanly. */
+  .task-float[data-view="window"] {
+    position: static;
+    inset: auto;
+    z-index: auto;
+    inline-size: 100%;
+    block-size: 100dvh;
+    max-block-size: none;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  /* Header copies .compose-header so minimized/docked panels align cleanly. */
+  .task-float-header {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 0.45rem;
+    min-block-size: 2.5rem;
+    padding: 0.25rem 0.25rem 0.25rem 0.75rem;
+    background: var(--bg-chrome);
+    border-block-end: 1px solid var(--border-hairline);
+    font-size: 0.875rem;
+  }
+
+  .task-float[data-view="minimized"] .task-float-header,
+  .task-float[data-folded="true"] .task-float-header {
+    border-block-end: 0;
+    padding-inline-start: 0.5rem;
+  }
+
+  .task-float-header-icon {
+    flex-shrink: 0;
+    color: var(--text-secondary);
+  }
+
+  .task-float-bar {
+    flex: 1;
+    min-inline-size: 0;
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.375rem 0.25rem;
+    font-weight: 600;
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+    text-align: start;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    border-radius: 0.375rem;
+    color: var(--text-primary);
+  }
+
+  .task-float-bar:hover {
+    background: var(--bg-hover);
+  }
+
+  .task-float-bar-label {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .task-float-source {
+    flex: 1;
+    min-inline-size: 0;
+    font-weight: 600;
+    font-size: 0.875rem;
+    background: transparent;
+    border: 0;
+    border-radius: 0.375rem;
+    padding: 0.25rem 0.25rem;
+    color: var(--text-primary);
+    cursor: pointer;
+  }
+
+  .task-float-source:hover {
+    background: var(--bg-hover);
+  }
+
+  .task-float-actions {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+  }
+
+  .task-float-actions .icon-button:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .task-float-body {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-block-size: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-block: 0.5rem;
+  }
+
+  .task-float-quick-add {
+    padding-inline: 0.6rem;
+    margin-block-end: 0.35rem;
+  }
+
+  .task-float-flash {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin: 0 0.6rem 0.4rem;
+    padding: 0.35rem 0.55rem;
+    border-radius: 0.4rem;
+    text-align: start;
+    font-size: 0.75rem;
+    font-weight: 500;
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+
+  .task-float-flash:hover {
+    filter: brightness(0.97);
+  }
+
+  .task-float-rows {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .task-float-row {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.15rem 0.5rem 0.15rem 0.65rem;
+    font-size: 0.8125rem;
+    color: var(--text-secondary);
+  }
+
+  .task-float-row:hover {
+    background: var(--bg-hover);
+  }
+
+  .task-float-row-button {
+    flex: 1;
+    min-inline-size: 0;
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.25rem 0.25rem;
+    border-radius: 0.375rem;
+    text-align: start;
+    color: inherit;
+  }
+
+  .task-float-title {
+    flex: 1;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-primary);
+  }
+
+  .task-float-parent {
+    color: var(--text-muted);
+    font-size: 0.75rem;
+  }
+
+  .task-float-row[data-done] .task-float-title {
+    text-decoration: line-through;
+    color: var(--text-muted);
+  }
+
+  .task-float-meta-icon {
+    flex-shrink: 0;
+    color: var(--text-muted);
+  }
+
+  .task-float-column {
+    flex-shrink: 0;
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    inline-size: 6.5rem;
+    text-align: end;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .task-float-row .task-due {
+    flex-shrink: 0;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+
+  .task-float-row .task-due[data-overdue] {
+    color: var(--status-err);
+  }
+
+  .task-float[data-view="expanded"] .task-float-row {
+    padding-block: 0.35rem;
+    padding-inline: 1.1rem;
+  }
+
+  .task-float[data-view="expanded"] .task-float-quick-add {
+    padding-inline: 1.1rem;
+  }
+
+  .task-float[data-view="expanded"] .task-float-flash {
+    margin-inline: 1.1rem;
+  }
+
+  .task-float-empty {
+    padding: 1rem 0.75rem;
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+    text-align: center;
+  }
+
+  /* ------------------------------------------------------------ Corner coordination beside Mail composer & Activity tray */
+  @media (width >= 768px) {
+    /* Docked / minimized composer shifts left of the docked / minimized Task List. */
+    :root:has(.task-float:not([data-view="expanded"], [data-view="window"]))
+      .compose-sheet:not([data-view="expanded"], [data-view="window"], [data-view="inline"]) {
+      inset-inline-end: calc(1rem + 20rem + 0.75rem);
+    }
+
+    /* Folded Task List on narrow desktop windows (< 85rem): composer sits left of the 11rem bar and never overlaps. */
+    :root:has(.task-float[data-folded="true"])
+      .compose-sheet:not([data-view="expanded"], [data-view="window"], [data-view="inline"]) {
+      inset-inline-end: calc(1rem + 11rem + 0.75rem);
+      inline-size: min(36rem, calc(100vw - 13.75rem));
+    }
+
+    /* On narrow/standard desktop windows (< 85rem) when Task List is minimized and composer is docked, compact the minimized bar too so the composer clears the Mail list pane and never overlaps. */
+    @media (width < 85rem) {
+      :root:has(.compose-sheet:popover-open:not([data-view="minimized"], [data-view="expanded"]))
+        .task-float[data-view="minimized"] {
+        --task-float-width: 11rem;
+        inline-size: 11rem;
+      }
+
+      :root:has(.compose-sheet:popover-open:not([data-view="minimized"], [data-view="expanded"])):has(.task-float[data-view="minimized"])
+        .compose-sheet:not([data-view="expanded"], [data-view="window"], [data-view="inline"]) {
+        inset-inline-end: calc(1rem + 11rem + 0.75rem);
+        inline-size: min(36rem, calc(100vw - 13.75rem));
+      }
+
+      :root:has(.compose-sheet:popover-open:not([data-view="minimized"], [data-view="expanded"])):has(.task-float[data-view="minimized"])
+        .upload-tray {
+        inset-inline-end: calc(1rem + 11rem + 0.75rem + var(--tray-end));
+      }
+    }
+
+    /* Leave bottom scroll clearance in the Mail reading pane so an inline reply's
+       footer actions (such as Discard draft) never sit behind the fixed bottom-right Task List. */
+    :root:has(.task-float:not([data-view="expanded"], [data-view="window"])) .mail-reader-body {
+      padding-block-end: 4.5rem;
+    }
+
+    /* Leave bottom clearance below the centered Calendar draft editor so a minimized
+       Mail composer or Task List bar never overlaps its Save event button. */
+    :root:has(.compose-sheet:popover-open, .task-float:not([data-view="expanded"], [data-view="window"]))
+      .calendar-event-dialog-backdrop {
+      padding-block-end: 4.5rem;
+    }
+
+    /* Activity & Uploads tray lines up to the left of both the Task List and any open composer. */
+    :root:has(.task-float:not([data-view="expanded"], [data-view="window"])) .upload-tray {
+      inset-inline-end: calc(1rem + 20rem + 0.75rem + var(--tray-end));
+    }
+
+    :root:has(.task-float[data-folded="true"]) .upload-tray {
+      inset-inline-end: calc(1rem + 11rem + 0.75rem + var(--tray-end));
+    }
+  }
+
+  /* ------------------------------------------------------------ Phone (< 768px): hide float & header toggle; keep phone quick-add dialog */
+  @media (width < 768px) {
+    .task-float:not([data-view="window"]),
+    .task-float-backdrop,
+    .task-list-toggle,
+    .workspace-header-slot:has(.task-list-toggle) {
+      display: none;
+    }
+  }
+
+  .task-phone-quick-add-dialog {
+    position: fixed;
+    inset: auto 0.5rem calc(4.25rem + env(safe-area-inset-bottom, 0px)) 0.5rem;
+    margin: 0;
+    padding: 0;
+    inline-size: auto;
+    max-inline-size: calc(100vw - 1rem);
+    max-block-size: calc(100dvh - 5.5rem);
+    border: 1px solid var(--border-hairline);
+    border-radius: 0.75rem;
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-overlay);
+    overflow: visible;
+    overscroll-behavior: contain;
+  }
+
+  .task-phone-quick-add-dialog::backdrop {
+    background: var(--overlay-scrim);
+    backdrop-filter: blur(4px);
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
+
+  .task-phone-quick-add-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.5rem 0.5rem 0.5rem 0.875rem;
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .task-phone-quick-add-head h2 {
+    margin: 0;
+    font-size: 0.9375rem;
+    font-weight: 600;
+  }
+
+  .task-phone-quick-add-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.75rem;
+  }
+
+  .task-phone-quick-add-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .task-phone-quick-add-hint {
+    margin: 0;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+  }
+
+  @media (forced-colors: active) {
+    .task-list-toggle-circle {
+      border: 1px solid CanvasText;
+    }
+
+    .task-list-toggle-count {
+      background: Highlight;
+      color: HighlightText;
+      box-shadow: none;
+      border: 1px solid Canvas;
+    }
+  }
+}

@@ -3,13 +3,20 @@
 package providersync
 
 import (
+	"context"
 	"errors"
 	"net/url"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/tumbleweedlabs/outpost/internal/calendar"
+	"github.com/tumbleweedlabs/outpost/internal/clock"
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
+	"github.com/tumbleweedlabs/outpost/internal/tasks"
 	"github.com/tumbleweedlabs/outpost/internal/testutil/davinterop"
 )
 
@@ -243,5 +250,241 @@ func TestInteropRadicaleCardDAV(t *testing.T) {
 	}
 	if _, _, ok := server.Get(t, "alice", "/alice/people/bob.vcf"); ok {
 		t.Fatal("the card is still on the server")
+	}
+}
+
+// TestInteropRadicaleTaskLinkMove verifies Story 66 against a real Radicale
+// CalDAV server: moving an event from one CalDAV calendar to another externally
+// (DELETE on Home + PUT on Work keeping the same UID) produces a new evt_ ID on
+// sync, yet event<->task links and reverse lookups survive via Workspace + UID
+// and heal via ResolveTaskLinkTx.
+func TestInteropRadicaleTaskLinkMove(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	server := davinterop.StartRadicale(t, map[string]string{"alice": "alice-secret"})
+	server.MkCalendar(t, "alice", "/alice/home/", "Home", "#AA3300", "VEVENT")
+	server.MkCalendar(t, "alice", "/alice/work/", "Work", "#0055AA", "VEVENT")
+	const eventUID = "design-review-move@radicale"
+	server.Put(t, "alice", "/alice/home/design-review.ics", interopEvent(eventUID, "Design Review"))
+
+	client, start := radicaleClient(t, server, "alice", "alice-secret")
+	found, err := client.Discover(ctx, start)
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	var homeHref, workHref string
+	for _, cal := range found.Calendars {
+		switch cal.Name {
+		case "Home":
+			homeHref = cal.Href
+		case "Work":
+			workHref = cal.Href
+		}
+	}
+	if homeHref == "" || workHref == "" {
+		t.Fatalf("expected both Home and Work calendars from Radicale: %+v", found.Calendars)
+	}
+
+	store, err := db.Open(ctx, db.OpenOptions{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("store.Migrate: %v", err)
+	}
+
+	clk := clock.RealClock{}
+	userID := id.MustNew(id.PrefixUser)
+	workspaceID := "wks_" + strings.TrimPrefix(userID, "usr_")
+	homeCalID := id.MustNew(id.PrefixCalendar)
+	workCalID := id.MustNew(id.PrefixCalendar)
+	nowStr := db.FormatTime(clk.Now().UTC())
+	if err := store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if _, err := q.InsertUser(ctx, sqlcgen.InsertUserParams{
+			ID: userID, Email: "alice@example.test", Username: "alice", DisplayName: "Alice",
+			Status: "active", StorageSlug: "alice", CreatedAt: nowStr, UpdatedAt: nowStr,
+		}); err != nil {
+			return err
+		}
+		if _, err := q.InsertWorkspace(ctx, sqlcgen.InsertWorkspaceParams{
+			ID: workspaceID, UserID: userID, CreatedAt: nowStr,
+		}); err != nil {
+			return err
+		}
+		if _, err := q.CreateCalendar(ctx, sqlcgen.CreateCalendarParams{
+			ID: homeCalID, WorkspaceID: workspaceID, Slug: "home", Name: "Home", Color: "#aa3300",
+		}); err != nil {
+			return err
+		}
+		if _, err := q.CreateCalendar(ctx, sqlcgen.CreateCalendarParams{
+			ID: workCalID, WorkspaceID: workspaceID, Slug: "work", Name: "Work", Color: "#0055aa",
+		}); err != nil {
+			return err
+		}
+		_, err := tasks.ProvisionNewTx(ctx, q, clk, workspaceID)
+		return err
+	}); err != nil {
+		t.Fatalf("seed workspace & calendars: %v", err)
+	}
+
+	tasksSvc, err := tasks.NewService(tasks.Options{Store: store, Clock: clk})
+	if err != nil {
+		t.Fatalf("tasks.NewService: %v", err)
+	}
+
+	upsertCalDAVObject := func(q *sqlcgen.Queries, calID, rawICal string) (sqlcgen.CalendarEvent, error) {
+		p, err := calendar.Inspect(rawICal)
+		if err != nil {
+			return sqlcgen.CalendarEvent{}, err
+		}
+		return q.CreateCalendarEvent(ctx, sqlcgen.CreateCalendarEventParams{
+			ID:                  id.MustNew(id.PrefixEvent),
+			WorkspaceID:         workspaceID,
+			CalendarID:          calID,
+			Uid:                 p.UID,
+			Ical:                rawICal,
+			Summary:             p.Summary,
+			StartsAt:            p.Start,
+			UnresolvedStartZone: p.StartZone,
+			EndsAt:              p.End,
+			UnresolvedEndZone:   p.EndZone,
+			EditableStart:       p.EditableStart,
+			Recurring:           p.Recurring,
+		})
+	}
+
+	// 1. Initial CalDAV sync from Radicale pulls the event into Home.
+	homeSync, err := client.Sync(ctx, homeHref, "")
+	if err != nil {
+		t.Fatalf("initial Home sync: %v", err)
+	}
+	workSync, err := client.Sync(ctx, workHref, "")
+	if err != nil {
+		t.Fatalf("initial Work sync: %v", err)
+	}
+	if len(homeSync.Changed) != 1 || len(workSync.Changed) != 0 {
+		t.Fatalf("initial sync unexpected: home=%+v work=%+v", homeSync, workSync)
+	}
+	homeObjs, err := client.Multiget(ctx, PillarCalendar, homeHref, []string{homeSync.Changed[0].Href})
+	if err != nil || len(homeObjs) != 1 {
+		t.Fatalf("Home multiget = (%+v, %v)", homeObjs, err)
+	}
+
+	var evtHome sqlcgen.CalendarEvent
+	if err := store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		var uErr error
+		evtHome, uErr = upsertCalDAVObject(q, homeCalID, homeObjs[0].Data)
+		return uErr
+	}); err != nil {
+		t.Fatalf("insert Home event: %v", err)
+	}
+
+	// 2. Link a Task to the Home event.
+	var taskRes tasks.TaskResource
+	if err := store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		var cErr error
+		taskRes, cErr = tasksSvc.CreateTaskTx(ctx, q, workspaceID, tasks.CreateTaskParams{
+			Title: "Prepare design slides",
+			Links: []tasks.TaskLinkInput{{Kind: tasks.LinkKindEvent, TargetID: evtHome.ID}},
+		})
+		return cErr
+	}); err != nil {
+		t.Fatalf("CreateTaskTx: %v", err)
+	}
+
+	// 3. External CalDAV client moves the event from /alice/home/ to /alice/work/ on Radicale.
+	server.Put(t, "alice", "/alice/work/design-review.ics", interopEvent(eventUID, "Design Review (Work)"))
+	server.Delete(t, "alice", "/alice/home/design-review.ics")
+
+	// 4. Incremental CalDAV sync on both collections sees Home remove and Work add.
+	homeDelta, err := client.Sync(ctx, homeHref, homeSync.Token)
+	if err != nil {
+		t.Fatalf("incremental Home sync: %v", err)
+	}
+	workDelta, err := client.Sync(ctx, workHref, workSync.Token)
+	if err != nil {
+		t.Fatalf("incremental Work sync: %v", err)
+	}
+	if len(homeDelta.Removed) != 1 || len(workDelta.Changed) != 1 {
+		t.Fatalf("expected Home remove + Work add, got home=%+v work=%+v", homeDelta, workDelta)
+	}
+	workObjs, err := client.Multiget(ctx, PillarCalendar, workHref, []string{workDelta.Changed[0].Href})
+	if err != nil || len(workObjs) != 1 {
+		t.Fatalf("Work multiget = (%+v, %v)", workObjs, err)
+	}
+
+	// Apply delete-then-insert cross-calendar move in SQLite.
+	var evtWork sqlcgen.CalendarEvent
+	if err := store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := q.DeleteCalendarEvent(ctx, sqlcgen.DeleteCalendarEventParams{
+			WorkspaceID: workspaceID,
+			ID:          evtHome.ID,
+		}); err != nil {
+			return err
+		}
+		var uErr error
+		evtWork, uErr = upsertCalDAVObject(q, workCalID, workObjs[0].Data)
+		return uErr
+	}); err != nil {
+		t.Fatalf("apply cross-calendar move: %v", err)
+	}
+
+	// 5. Task link survives via Workspace + UID, reverse lookup finds the task, and resolve-link heals target_id.
+	gotTask, err := tasksSvc.GetTask(ctx, workspaceID, taskRes.ID)
+	if err != nil {
+		t.Fatalf("GetTask after Radicale move: %v", err)
+	}
+	if len(gotTask.Links) != 1 || gotTask.Links[0].Status != tasks.LinkStatusLive ||
+		gotTask.Links[0].TargetID != evtWork.ID || gotTask.Links[0].Title != "Design Review (Work)" ||
+		gotTask.Links[0].CalendarID == nil || *gotTask.Links[0].CalendarID != workCalID {
+		t.Fatalf("task link after Radicale move = %+v, want live -> %s on Work (%s)", gotTask.Links, evtWork.ID, workCalID)
+	}
+
+	linked, err := tasksSvc.ListLinkedTasks(ctx, workspaceID, tasks.LinkKindEvent, evtWork.ID)
+	if err != nil {
+		t.Fatalf("ListLinkedTasks after Radicale move: %v", err)
+	}
+	if len(linked.Items) != 1 || linked.Items[0].ID != taskRes.ID {
+		t.Fatalf("reverse lookup on moved Radicale event = %+v, want [%s]", linked.Items, taskRes.ID)
+	}
+
+	var healed tasks.ResolveTaskLinkResult
+	if err := store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		var rErr error
+		healed, rErr = tasksSvc.ResolveTaskLinkTx(ctx, q, workspaceID, taskRes.ID, tasks.ResolveTaskLinkParams{
+			Kind:     tasks.LinkKindEvent,
+			TargetID: evtHome.ID,
+		})
+		return rErr
+	}); err != nil {
+		t.Fatalf("ResolveTaskLinkTx: %v", err)
+	}
+	if !healed.Healed || healed.Link.Status != tasks.LinkStatusLive || healed.Link.TargetID != evtWork.ID {
+		t.Fatalf("ResolveTaskLinkTx = %+v, want healed -> %s", healed, evtWork.ID)
+	}
+
+	// 6. External deletion on Radicale -> sync deletes evtWork -> link becomes "deleted" with preserved title.
+	server.Delete(t, "alice", "/alice/work/design-review.ics")
+	finalDelta, err := client.Sync(ctx, workHref, workDelta.Token)
+	if err != nil || len(finalDelta.Removed) != 1 {
+		t.Fatalf("final Work sync = (%+v, %v), want 1 removal", finalDelta, err)
+	}
+	if err := store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		return q.DeleteCalendarEvent(ctx, sqlcgen.DeleteCalendarEventParams{
+			WorkspaceID: workspaceID,
+			ID:          evtWork.ID,
+		})
+	}); err != nil {
+		t.Fatalf("delete evtWork: %v", err)
+	}
+
+	gotTask, err = tasksSvc.GetTask(ctx, workspaceID, taskRes.ID)
+	if err != nil {
+		t.Fatalf("GetTask after Radicale delete: %v", err)
+	}
+	if len(gotTask.Links) != 1 || gotTask.Links[0].Status != tasks.LinkStatusDeleted || gotTask.Links[0].Title != "Design Review (Work)" {
+		t.Fatalf("task link after Radicale delete = %+v, want deleted 'Design Review (Work)'", gotTask.Links)
 	}
 }

@@ -19,6 +19,10 @@ import { useUnloadBlocker } from './unload-guard';
 
 export type DraftPillar = 'mail' | 'notes' | 'calendar' | 'contacts';
 
+export function isDraftPillar(slug: string): slug is DraftPillar {
+  return slug === 'mail' || slug === 'notes' || slug === 'calendar' || slug === 'contacts';
+}
+
 export function usePillarDraftFlags(userID: string): Record<DraftPillar, boolean> {
   const mail = useCompose((s) => s.hasDraft);
   const notes = useNotesDraft((s) => hasNotesDraftForUser(s.active, userID));

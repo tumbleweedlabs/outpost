@@ -20,6 +20,7 @@ import { obsidianSyntax } from './obsidian-syntax';
 import { styledMarkdown } from './styled-markdown';
 import { formattingKeys, styledActions, type OpenTemplatePicker } from './styled-actions';
 import { attachmentWidgets } from './attachment-widgets';
+import { completeNoteTag } from './tag-autocomplete';
 import { completeWikilink, wikilinkWidgets } from './wikilink-editor';
 
 export type EditorMode = 'styled' | 'raw';
@@ -162,7 +163,7 @@ export function createRawExtension(): Extension {
   return [
     rawTheme,
     lineNumbers(),
-    autocompletion({ override: [completeWikilink], interactionDelay: 0 }),
+    autocompletion({ override: [completeWikilink, completeNoteTag], interactionDelay: 0 }),
     EditorView.editorAttributes.of({ class: 'outpost-cm-raw' }),
   ];
 }

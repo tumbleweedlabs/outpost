@@ -1,25 +1,32 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type TouchEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, Plus, Settings2 } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, Lock, Plus } from 'lucide-react';
 import { newIdempotencyKey } from '../api/idempotency';
 import { preferencesQuery } from '../api/queries';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import type { components } from '../api/schema';
-import { accountKinds, collectionStatus, hasSyncChanges, SyncChanges } from '../settings/sync-accounts';
-import { SyncNowButton, syncConnectionStatus, useSyncConnections } from '../settings/sync-dav';
+import { accountKinds } from '../settings/sync-accounts';
+import { useSyncConnections } from '../settings/sync-dav';
 import { registerCreateHandlers, useCreateRegistry, type CreateActionSeed } from '../shell/create-actions';
 import { PillarLayout, PillarViewSwitcher } from '../shell/pillar-frame';
+import { recordRecentItem } from '../shell/recent-items';
 import type { Pillar } from '../shell/pillars';
 import { ShellShortcutActions } from '../shell/shortcut-actions';
 import { savePreferences } from '../settings/save-preferences';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { configuredShortcuts, shortcutBinding, type ShortcutActionId } from '../shortcuts/registry';
 import {
-  addDays, birthdaysCalendar, desktopViews, formatDate, phoneViews, preferredCalendarClock, scheduleEvents, stepDate, todayForView, visibleDays, wallMinutes,
+  addDays, birthdaysCalendar, desktopViews, formatDate, isScheduledEvent, isScheduledTask, phoneViews, preferredCalendarClock, scheduleEvents, stepDate, tasksCalendar, todayForView, visibleDays, wallMinutes,
   type BirthdayOccurrence, type CalendarEvent as Event, type CalendarResource as Calendar, type CalendarSearch, type CalendarView, type ScheduledEvent,
 } from './dates';
+import {
+  formatDueDate, formatTaskTime, patchTaskRequest, taskColumnsQuery, useSnoozeTask, useToggleTaskDone,
+  type Task, type TaskActionExtensions,
+} from '../tasks/api';
+import { TaskSnoozeDialog, TaskSnoozeSubmenu } from '../tasks/snooze-menu';
+import { TaskDialogHost } from '../tasks/task-dialog';
 import { EventDialog, type CreateDetails } from './event-dialog';
 import { calendarsQuery } from './calendars-query';
 import { getDefaultCalendarID, getWritableCalendars, type EventStartAction } from './event-actions';
@@ -33,8 +40,8 @@ import {
 import { changeEventTiming, getCalendarEvent, patchCalendarEvent } from './event-mutation';
 import type { GridCreateTime, GridTimeChange } from './event-timing';
 import { CalendarColorChoice } from './color-choice';
-import { CalendarImportDialog } from './import-dialog';
 import { MiniMonth } from './mini-month';
+import { subscriptionsAttentionTarget, syncAttentionReason, syncConnectionNeedsAttention } from './sidebar-sync';
 import { AgendaList, calendarColor, CalendarScheduleContextMenu, MonthGrid, TimeGrid, type ScheduleEventActionOptions } from './schedule';
 import { QuickCreate, type CreateDraft } from './quick-create';
 import { showToast } from '../components/ui/toast';
@@ -54,6 +61,16 @@ import { calendarTimeZones, zoneLabel } from './time-zones';
 import './calendar.css';
 
 type Page<T> = { items: T[] | null; next_cursor: string | null };
+
+function ReadOnlyLock({ id }: { id?: string }) {
+  return (
+    <Tip label="Read only">
+      <span id={id} className="calendar-readonly-icon" role="img" aria-label="Read only">
+        <Lock size={13} strokeWidth={1.75} aria-hidden="true" />
+      </span>
+    </Tip>
+  );
+}
 const viewNames: Record<CalendarView, string> = { day: 'Day', 'work-week': 'Work Week', week: 'Week', '3day': '3 days', month: 'Month', agenda: 'Agenda' };
 const viewShortcuts: Partial<Record<CalendarView, ShortcutActionId>> = {
   day: 'calendar.day', week: 'calendar.week', '3day': 'calendar.week', month: 'calendar.month', agenda: 'calendar.agenda',
@@ -212,7 +229,10 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       return { items, incomplete };
     },
   });
-  const showBirthdays = prefs?.calendar_birthdays_hidden === false;
+  const birthdaysEnabled = prefs?.calendar_birthdays_enabled ?? true;
+  const showBirthdays = Boolean(prefs?.calendar_birthdays_enabled && prefs?.calendar_birthdays_visible);
+  const tasksEnabled = prefs?.calendar_tasks_enabled ?? true;
+  const showTasks = Boolean(prefs?.calendar_tasks_enabled && prefs?.calendar_tasks_visible);
   const from = days[0]!;
   const to = days.at(-1)!;
   const birthdays = useQuery({
@@ -221,6 +241,42 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     queryFn: ({ signal }) => loadPages<BirthdayOccurrence>(async (after) =>
       requireData(await apiClient.GET('/api/v1/calendar/birthdays', { signal, params: { query: { from, to, after } } }))),
   });
+  const calendarTasks = useQuery({
+    queryKey: ['tasks', userID, 'calendar', from, to, clock.zone],
+    enabled: showTasks,
+    queryFn: async ({ signal }) => {
+      const items: Task[] = [];
+      let after: string | undefined;
+      for (;;) {
+        const page = requireData(await apiClient.GET('/api/v1/tasks', {
+          signal,
+          params: {
+            query: {
+              due_from: from,
+              due_to: to,
+              timezone: clock.zone,
+              limit: 200,
+              ...(after ? { after } : {}),
+            },
+          },
+        }));
+        items.push(...(page.items ?? []));
+        if (!page.has_more || !page.next_cursor) break;
+        after = page.next_cursor;
+      }
+      return items;
+    },
+  });
+  const [openTaskRef, setOpenTaskRef] = useState<string | null>(null);
+  const [snoozeDialogTask, setSnoozeDialogTask] = useState<{ task: Task; mode: 'presets' | 'custom' } | null>(null);
+  const [pendingTaskIDs, setPendingTaskIDs] = useState<ReadonlySet<string>>(() => new Set());
+  const pendingTaskIDsRef = useRef<Set<string>>(new Set());
+  const taskColumns = useQuery({
+    ...taskColumnsQuery(userID, clock.zone),
+    enabled: Boolean(openTaskRef),
+  });
+  const toggleTaskDone = useToggleTaskDone(userID);
+  const snoozeTaskMutation = useSnoozeTask(userID);
   const [calendarForm, setCalendarForm] = useState<Calendar | 'new'>();
   const [calendarSeedName, setCalendarSeedName] = useState('');
   // The button the calendar form opened from; its popover sits beside it.
@@ -285,11 +341,19 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const linkMissing = !!search.event && fetchedEvent.error instanceof APIError && fetchedEvent.error.status === 404;
   const linkedForm = useMemo(() => linkedEvent ? { selection: linkedEvent, anchor: null } : undefined, [linkedEvent]);
   const eventForm = search.event ? linkedForm : localEvent;
-  const [importOpen, setImportOpen] = useState(false);
+  const openEventItem = eventForm && eventForm.selection !== 'new' ? eventForm.selection : undefined;
+  useEffect(() => {
+    if (!openEventItem) return;
+    recordRecentItem(userID, {
+      kind: 'event',
+      id: openEventItem.id,
+      title: openEventItem.summary || 'Untitled event',
+      subtitle: openEventItem.start?.slice(0, 10) || undefined,
+    });
+  }, [openEventItem?.id, openEventItem?.start, openEventItem?.summary, userID]);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const returnFocus = useRef<HTMLElement | null>(null);
-  const manageButton = useRef<HTMLButtonElement>(null);
   const retry = useRef<{ body: string; key: string } | undefined>(undefined);
   const busy = useRef(false);
   const savedDay = useRef<string | undefined>(undefined);
@@ -306,7 +370,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     returnFocus.current = null;
     setFocusRequests((count) => count + 1);
   }, []);
-  const formOpen = !!eventForm || !!calendarForm;
+  const formOpen = !!eventForm || !!calendarForm || !!openTaskRef;
   useEffect(() => {
     const request = focusRequest.current;
     if (!request || pending || formOpen) return;
@@ -346,6 +410,8 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       setEventForm(undefined);
       setDraft(undefined);
       setCalendarForm(undefined);
+      setOpenTaskRef(null);
+      setSnoozeDialogTask(null);
       setError('');
     }
   }, [search.event, search.occurrence]);
@@ -408,9 +474,236 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       selectedEvent.current = selection;
     }
     setCalendarForm(undefined);
+    setOpenTaskRef(null);
+    setSnoozeDialogTask(null);
     if (search.event) closeLinkedEvent();
     setError('');
   }, [closeLinkedEvent, search.event]);
+
+  const openTask = useCallback((task: Task) => {
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    returnFocus.current = active && active !== document.body ? active : null;
+    setEventForm(undefined);
+    setDraft(undefined);
+    setCalendarForm(undefined);
+    setSnoozeDialogTask(null);
+    setOpenTaskRef(task.ref);
+    setError('');
+  }, []);
+
+  const closeTaskDialog = useCallback(() => {
+    setOpenTaskRef(null);
+    setSnoozeDialogTask(null);
+    restoreCalendarFocus();
+  }, [restoreCalendarFocus]);
+
+  const setTaskPending = useCallback((id: string, active: boolean) => {
+    if (active) pendingTaskIDsRef.current.add(id);
+    else pendingTaskIDsRef.current.delete(id);
+    setPendingTaskIDs(new Set(pendingTaskIDsRef.current));
+  }, []);
+
+  const patchCalendarTasksCache = useCallback((updater: (items: Task[]) => Task[]) => {
+    client.setQueriesData<Task[]>(
+      { queryKey: ['tasks', userID, 'calendar'] },
+      (prev) => (prev ? updater(prev) : prev),
+    );
+  }, [client, userID]);
+
+  const handleToggleTask = useCallback((task: Task, nextDone: boolean) => {
+    if (pendingTaskIDsRef.current.has(task.id)) return;
+    const prevCompletedAt = task.completed_at;
+    const prevReturnDate = task.return_date;
+    setTaskPending(task.id, true);
+    // Update the Calendar's task cache immediately so the checkbox never bounces
+    // back before the refetch lands.
+    const optimisticCompletedAt = nextDone ? new Date().toISOString() : undefined;
+    patchCalendarTasksCache((items) =>
+      items.map((item) => (item.id === task.id
+        ? { ...item, completed_at: optimisticCompletedAt, return_date: undefined }
+        : item)),
+    );
+    void (async () => {
+      try {
+        const result = await toggleTaskDone.mutateAsync({ task, done: nextDone });
+        const { cascaded_subtask_ids: cascadedIDs, ...cleanTask } = result;
+        const cascaded = cascadedIDs ?? [];
+        const cascadedSet = new Set(cascaded);
+        patchCalendarTasksCache((items) =>
+          items.map((item) => {
+            if (item.id === cleanTask.id) return { ...item, ...cleanTask };
+            if (nextDone && cascadedSet.has(item.id)) {
+              return { ...item, column_id: cleanTask.column_id, completed_at: cleanTask.completed_at };
+            }
+            return item;
+          }),
+        );
+        showToast({
+          id: `tasks-check-off-${task.id}`,
+          message: nextDone ? `Checked off ${task.ref}` : `Reopened ${task.ref}`,
+          detail: nextDone && cascaded.length > 0
+            ? `Also checked off ${cascaded.length} ${cascaded.length === 1 ? 'subtask' : 'subtasks'}`
+            : undefined,
+          action: {
+            label: 'Undo',
+            run: () => {
+              if (pendingTaskIDsRef.current.has(task.id)) return;
+              const undoDone = !nextDone;
+              setTaskPending(task.id, true);
+              patchCalendarTasksCache((items) =>
+                items.map((item) => {
+                  if (item.id === task.id) {
+                    return { ...item, completed_at: undoDone ? new Date().toISOString() : undefined, return_date: undefined };
+                  }
+                  if (!undoDone && cascadedSet.has(item.id)) {
+                    return { ...item, completed_at: undefined };
+                  }
+                  return item;
+                }),
+              );
+              void (async () => {
+                try {
+                  const undone = await toggleTaskDone.mutateAsync({
+                    task: result,
+                    done: undoDone,
+                    restoreSubtaskIDs: nextDone && cascaded.length > 0 ? cascaded : undefined,
+                    skipIfMatch: true,
+                  });
+                  const { cascaded_subtask_ids: _ignored, ...cleanUndone } = undone;
+                  patchCalendarTasksCache((items) =>
+                    items.map((item) => {
+                      if (item.id === cleanUndone.id) return { ...item, ...cleanUndone };
+                      if (!undoDone && cascadedSet.has(item.id)) {
+                        return { ...item, column_id: cleanUndone.column_id, completed_at: undefined };
+                      }
+                      return item;
+                    }),
+                  );
+                } catch (err) {
+                  void client.invalidateQueries({ queryKey: ['tasks', userID] });
+                  showToast({
+                    message: nextDone ? 'Could not undo check-off' : 'Could not undo reopen',
+                    detail: err instanceof Error ? err.message : undefined,
+                    tone: 'error',
+                  });
+                } finally {
+                  setTaskPending(task.id, false);
+                }
+              })();
+            },
+          },
+        });
+      } catch (err) {
+        patchCalendarTasksCache((items) =>
+          items.map((item) => (item.id === task.id
+            ? { ...item, completed_at: prevCompletedAt, return_date: prevReturnDate }
+            : item)),
+        );
+        showToast({
+          message: nextDone ? 'Could not check off task' : 'Could not uncheck task',
+          detail: err instanceof Error ? err.message : undefined,
+          tone: 'error',
+        });
+      } finally {
+        setTaskPending(task.id, false);
+      }
+    })();
+  }, [client, patchCalendarTasksCache, setTaskPending, toggleTaskDone, userID]);
+
+  const handleSnoozeTask = useCallback((task: Task, dueDate: string, dueTime?: string) => {
+    if (pendingTaskIDsRef.current.has(task.id)) return;
+    const prevDueDate = task.due_date ?? '';
+    const prevDueTime = task.due_time ?? '';
+    const optimisticDueTime = dueTime === undefined ? task.due_time : (dueTime === '' ? undefined : dueTime);
+    setTaskPending(task.id, true);
+    // Move the chip in the Calendar's task cache right away so it stays where dropped
+    // instead of snapping back until the refetch lands.
+    patchCalendarTasksCache((items) =>
+      items.map((item) => (item.id === task.id
+        ? { ...item, due_date: dueDate, due_time: optimisticDueTime }
+        : item)),
+    );
+    void (async () => {
+      try {
+        const updated = await snoozeTaskMutation.mutateAsync({ task, due_date: dueDate, due_time: dueTime });
+        patchCalendarTasksCache((items) =>
+          items.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)),
+        );
+        const labelTime = updated.due_time ? ` ${formatTaskTime(updated.due_time, format)}` : '';
+        showToast({
+          id: `tasks-snooze-${task.id}`,
+          message: `Snoozed ${task.ref} to ${formatDueDate(dueDate, today)}${labelTime}`,
+          action: {
+            label: 'Undo',
+            run: () => {
+              if (pendingTaskIDsRef.current.has(task.id)) return;
+              setTaskPending(task.id, true);
+              patchCalendarTasksCache((items) =>
+                items.map((item) => (item.id === task.id
+                  ? { ...item, due_date: prevDueDate || undefined, due_time: prevDueTime || undefined }
+                  : item)),
+              );
+              void (async () => {
+                try {
+                  if (prevDueDate) {
+                    const restored = await snoozeTaskMutation.mutateAsync({
+                      task: updated,
+                      due_date: prevDueDate,
+                      due_time: prevDueTime,
+                      skipIfMatch: true,
+                    });
+                    patchCalendarTasksCache((items) =>
+                      items.map((item) => (item.id === restored.id ? { ...item, ...restored } : item)),
+                    );
+                  } else {
+                    await patchTaskRequest(updated.id, updated.etag, { due_date: '', due_time: '' });
+                    void client.invalidateQueries({ queryKey: ['tasks', userID] });
+                  }
+                } catch (err) {
+                  void client.invalidateQueries({ queryKey: ['tasks', userID] });
+                  showToast({
+                    message: 'Could not undo snooze',
+                    detail: err instanceof Error ? err.message : undefined,
+                    tone: 'error',
+                  });
+                } finally {
+                  setTaskPending(task.id, false);
+                }
+              })();
+            },
+          },
+        });
+      } catch (err) {
+        patchCalendarTasksCache((items) =>
+          items.map((item) => (item.id === task.id
+            ? { ...item, due_date: prevDueDate || undefined, due_time: prevDueTime || undefined }
+            : item)),
+        );
+        showToast({
+          message: 'Could not snooze task',
+          detail: err instanceof Error ? err.message : undefined,
+          tone: 'error',
+        });
+      } finally {
+        setTaskPending(task.id, false);
+      }
+    })();
+  }, [client, format, patchCalendarTasksCache, setTaskPending, snoozeTaskMutation, today, userID]);
+
+  const taskActionExtensions = useMemo<TaskActionExtensions>(() => ({
+    renderSnoozeSubmenu: ({ task, portalContainer }) => (
+      <TaskSnoozeSubmenu
+        task={task}
+        today={today}
+        timezone={clock.zone}
+        timeFormat={format}
+        portalContainer={portalContainer}
+        onSnooze={(dueDate, dueTime) => handleSnoozeTask(task, dueDate, dueTime)}
+        onPickDate={() => setSnoozeDialogTask({ task, mode: 'custom' })}
+      />
+    ),
+    onSnooze: (task) => setSnoozeDialogTask({ task, mode: 'presets' }),
+  }), [clock.zone, format, handleSnoozeTask, today]);
 
   // A form opened from a row's menu returns focus to that menu's button.
   function openCalendar(calendar: Calendar | 'new', from?: HTMLElement | null, seedName = '') {
@@ -421,6 +714,8 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     setCalendarSeedName(calendar === 'new' ? seedName : '');
     setCalendarForm(calendar);
     setEventForm(undefined);
+    setOpenTaskRef(null);
+    setSnoozeDialogTask(null);
     setError('');
   }
 
@@ -431,7 +726,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
 
   // Escape closes an unavailable link first, then the search results.
   useEffect(() => {
-    if (eventForm || calendarForm || importOpen || (!searchOpen && !search.event)) return;
+    if (eventForm || calendarForm || openTaskRef || (!searchOpen && !search.event)) return;
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
       event.preventDefault();
@@ -440,7 +735,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     };
     window.addEventListener('keydown', onEscape);
     return () => window.removeEventListener('keydown', onEscape);
-  }, [eventForm, calendarForm, importOpen, searchOpen, search.event, closeLinkedEvent, closeSearch]);
+  }, [eventForm, calendarForm, openTaskRef, searchOpen, search.event, closeLinkedEvent, closeSearch]);
 
   function closeForms() {
     setCalendarForm(undefined);
@@ -482,7 +777,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   }, [draft, prefsSettled, writableCalendars, defaultCalendarID]);
 
   function startDraft({ start, end }: GridCreateTime, anchor?: HTMLElement | null) {
-    if (busy.current || eventForm || calendarForm) return;
+    if (busy.current || eventForm || calendarForm || openTaskRef) return;
     draftAnchor.current = anchor ?? null;
     const day = start.slice(0, 10);
     const from = Math.round(wallMinutes(start));
@@ -553,7 +848,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   });
   calendarCreateRef.current = {
     newEvent: (seed?: CreateActionSeed) => {
-      if (!canCreate || pending || eventForm || calendarForm) return;
+      if (!canCreate || pending || eventForm || calendarForm || openTaskRef) return;
       const seedTitle = seed?.title?.trim();
       if (seedTitle) {
         openEvent('new', { seedTitle });
@@ -594,13 +889,12 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   }, [pendingCreate, calendars.isSuccess, prefsSettled]);
 
   const onShortcut = useCallback((action: ShortcutActionId) => {
-    if (importOpen) return;
-    if (action === 'shell.focusFilter' && (eventForm || calendarForm)) return;
+    if (action === 'shell.focusFilter' && (eventForm || calendarForm || openTaskRef)) return;
     if (!action.startsWith('calendar.')) {
       shellAction(action);
       return;
     }
-    if (pending || eventForm || calendarForm) return;
+    if (pending || eventForm || calendarForm || openTaskRef) return;
     switch (action) {
       case 'calendar.newEvent': if (canCreate) openEvent('new'); break;
       case 'calendar.today': goToDate(todayForView(today, view)); break;
@@ -612,7 +906,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       case 'calendar.agenda': goToView('agenda'); break;
       case 'calendar.delete': deleteSelectedKey.current(); break;
     }
-  }, [shellAction, pending, eventForm, calendarForm, importOpen, canCreate, openEvent, goToDate, goToView, today, date, view, narrow]);
+  }, [shellAction, pending, eventForm, calendarForm, openTaskRef, canCreate, openEvent, goToDate, goToView, today, date, view, narrow]);
   useShortcuts(onShortcut, false, shortcuts);
 
   async function save(action: () => Promise<void>, scope: 'editor' | 'calendar' | 'preferences' | 'grid' | 'response' = 'editor') {
@@ -687,11 +981,20 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     }, 'calendar');
   }
 
-  function setBirthdaysVisibility(hidden: boolean) {
+  function setBirthdaysVisibility(visible: boolean) {
     if (!prefs) return;
     void save(async () => {
       await savePreferences(client, userID, await apiClient.PATCH('/api/v1/me/preferences', {
-        body: { calendar_birthdays_hidden: hidden }, params: { header: { 'If-Match': prefs.etag } },
+        body: { calendar_birthdays_visible: visible }, params: { header: { 'If-Match': prefs.etag } },
+      }), 'Preferences changed in another session. Try again.');
+    }, 'preferences');
+  }
+
+  function setTasksVisibility(visible: boolean) {
+    if (!prefs) return;
+    void save(async () => {
+      await savePreferences(client, userID, await apiClient.PATCH('/api/v1/me/preferences', {
+        body: { calendar_tasks_visible: visible }, params: { header: { 'If-Match': prefs.etag } },
       }), 'Preferences changed in another session. Try again.');
     }, 'preferences');
   }
@@ -710,6 +1013,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     deleteWithUndo(item, async () => {
       client.removeQueries({ queryKey: ['calendar', userID, 'event', item.id] });
       await client.invalidateQueries({ queryKey: ['calendar', userID] });
+      await client.invalidateQueries({ queryKey: ['tasks', userID] });
     });
   }
 
@@ -717,9 +1021,9 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   // while it shows in the current period.
   function deleteSelected(occurrence?: string) {
     const opened = selectedEvent.current;
-    if (!opened || !(selected === opened.id || selected?.startsWith(opened.id + '/')) || busy.current || eventForm || calendarForm) return;
+    if (!opened || !(selected === opened.id || selected?.startsWith(opened.id + '/')) || busy.current || eventForm || calendarForm || openTaskRef) return;
     const recurrenceID = occurrence ?? opened.recurrence_id;
-    const event = scheduled.find((item): item is ScheduledEvent => !('contactID' in item) &&
+    const event = scheduled.find((item): item is ScheduledEvent => isScheduledEvent(item) &&
       item.event.id === opened.id && item.event.recurrence_id === recurrenceID)?.event;
     if (!event) return;
     if (!calendars.data?.some((calendar) => calendar.id === event.calendar_id && !calendar.read_only)) return;
@@ -748,7 +1052,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   }
 
   function changeGridTime({ event }: ScheduledEvent, timeChange: GridTimeChange) {
-    if (busy.current || eventForm || !calendars.data?.some((calendar) => calendar.id === event.calendar_id && !calendar.read_only)) return;
+    if (busy.current || eventForm || openTaskRef || !calendars.data?.some((calendar) => calendar.id === event.calendar_id && !calendar.read_only)) return;
     if (event.recurring) {
       openEvent(event, { timeChange });
       return;
@@ -770,10 +1074,31 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
 
   const scheduled = useMemo(() => scheduleEvents(
     (events.data?.items ?? []).filter((item) => !deletePending(deletes, item)),
-    calendars.data ?? [], clock.project, showBirthdays ? birthdays.data : undefined,
-  ), [events.data, calendars.data, clock, showBirthdays, birthdays.data, deletes]);
+    calendars.data ?? [],
+    clock.project,
+    showBirthdays ? birthdays.data : undefined,
+    showTasks ? calendarTasks.data : undefined,
+    today,
+  ), [events.data, calendars.data, clock, showBirthdays, birthdays.data, showTasks, calendarTasks.data, today, deletes]);
+  const visibleCalendarTasks = useMemo(
+    () => scheduled.filter(isScheduledTask).map((item) => item.task),
+    [scheduled],
+  );
   const timeZones = useMemo(() => calendarTimeZones(browserZone, clock.zone, prefs?.calendar_timezone), [browserZone, clock.zone, prefs?.calendar_timezone]);
-  const schedule = { days, events: scheduled, today, format, busy: pending, onEvent: openEvent, selected };
+  const schedule = {
+    userID,
+    days,
+    events: scheduled,
+    today,
+    format,
+    busy: pending,
+    onEvent: openEvent,
+    onTask: openTask,
+    onToggleTask: handleToggleTask,
+    onSnoozeTask: handleSnoozeTask,
+    pendingTaskIDs,
+    selected,
+  };
   // A new event takes focus once it shows, so the grid scrolls to where it landed.
   useEffect(() => {
     if (!focusSelected.current || !selected || pending) return;
@@ -844,7 +1169,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       { boxShadow: '0 0 0 10px color-mix(in oklab, var(--accent) 0%, transparent)' },
     ], { duration: 700, iterations: 2, easing: 'ease-out' });
     // The Delete key then works on it as on a clicked event.
-    selectedEvent.current = scheduled.find((item): item is ScheduledEvent => !('contactID' in item) &&
+    selectedEvent.current = scheduled.find((item): item is ScheduledEvent => isScheduledEvent(item) &&
       (item.event.recurrence_id ? item.event.id + '/' + item.event.recurrence_id : item.event.id) === selected)?.event;
   }, [selected, scheduled]);
 
@@ -881,6 +1206,12 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   // Read-only calendars from subscriptions, not from a two-way account.
   const subscribed = calendars.data?.filter((calendar) => !!calendar.sync_connection_id &&
     !subscriptions.data?.some(({ id, kind }) => id === calendar.sync_connection_id && accountKinds.includes(kind))) ?? [];
+  const subscriptionsAttention = useMemo(() => {
+    const ids = new Set(subscribed.map((calendar) => calendar.sync_connection_id).filter(Boolean));
+    return subscriptionsAttentionTarget(
+      (subscriptions.data ?? []).filter((connection) => ids.has(connection.id)),
+    );
+  }, [subscribed, subscriptions.data]);
 
   // Shared menu items for both each sidebar Calendar's ⋯ button and right-click ContextMenu.
   function renderCalendarMenuItems(calendar: Calendar) {
@@ -907,25 +1238,29 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   // A calendar in the sidebar: shown or hidden, with its colour and name.
   // Everything else about it sits in a menu that shows on hover, focus, or right-click.
   function calendarRow(calendar: Calendar) {
+    const readOnlyID = calendar.read_only ? `calendar-readonly-${calendar.id}` : undefined;
     return (
       <div className="calendar-collection-row" key={calendar.id} data-calendar-row={calendar.id}>
         <label>
-          <input type="checkbox" aria-label={'Show ' + calendar.name} checked={!calendar.hidden} disabled={pending}
+          <input type="checkbox" aria-label={'Show ' + calendar.name} aria-describedby={readOnlyID} checked={!calendar.hidden} disabled={pending}
             onChange={(event) => setVisibility(calendar, !event.currentTarget.checked)} />
           <span className="calendar-swatch" style={calendarColor(calendar.color)} aria-hidden="true" />
           <span>{calendar.name}</span>
         </label>
-        <Menu side={narrow ? 'bottom' : 'right'} align={narrow ? 'end' : 'start'} finalFocus={menuFocus}
-          trigger={<MenuTrigger render={<IconButton icon={Ellipsis} label={'Options for ' + calendar.name}
-            className="calendar-row-menu" data-calendar={calendar.id} disabled={pending} />} />}>
-          {renderCalendarMenuItems(calendar)}
-        </Menu>
+        <span className="calendar-row-end">
+          {calendar.read_only && <ReadOnlyLock id={readOnlyID} />}
+          <Menu side={narrow ? 'bottom' : 'right'} align={narrow ? 'end' : 'start'} finalFocus={menuFocus}
+            trigger={<MenuTrigger render={<IconButton icon={Ellipsis} label={'Options for ' + calendar.name}
+              className="calendar-row-menu" data-calendar={calendar.id} disabled={pending} />} />}>
+            {renderCalendarMenuItems(calendar)}
+          </Menu>
+        </span>
       </div>
     );
   }
 
-  // The mini month, the calendar lists and calendar setup: the sidebar on a
-  // desktop, a sheet from the month button on a phone.
+  // The mini month and the calendar lists: the sidebar on a desktop, a sheet
+  // from the month button on a phone.
   const settingsLink = <SidebarSettingsLink to="/settings/calendar" label="Calendar settings" testID="calendar-settings-link" />;
   const sidebar = <>
       <MiniMonth {...{ date, today, weekStart }} onDate={(day) => { setCalendarsSheet(false); goToDate(day); }} />
@@ -967,48 +1302,82 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         {subscriptions.data?.filter(({ kind }) => accountKinds.includes(kind)).map((account) => {
           const synced = calendars.data?.filter((calendar) => calendar.sync_connection_id === account.id) ?? [];
           if (synced.length === 0) return null;
+          const needsAttention = syncConnectionNeedsAttention(account);
           return <div className="calendar-collection" key={account.id}>
-            <div className="calendar-sidebar-heading"><h2>{account.name}</h2></div>
-            {synced.map((calendar) => {
-              const collection = account.collections?.find(({ calendar_id }) => calendar_id === calendar.id);
-              return <div key={calendar.id}>
-                {calendarRow(calendar)}
-                <p className="text-xs">{calendar.read_only ? 'Read only' : 'Two-way sync'}{collection ? <> · {collectionStatus(collection)}</> : null}</p>
-              </div>;
-            })}
-            <p className="text-xs">{syncConnectionStatus(account)}{hasSyncChanges(account) && <> · <SyncChanges connection={account} userID={userID} /></>}</p>
-            <SyncNowButton connection={account} userID={userID} />
+            <div className="calendar-sidebar-heading">
+              <h2>{account.name}</h2>
+              {needsAttention && (
+                <Tip label={syncAttentionReason(account)}>
+                  <Link
+                    to="/settings/calendar-contacts/$connectionId"
+                    params={{ connectionId: account.id }}
+                    className="ui-icon-button calendar-sync-warning"
+                    aria-label={'Sync needs attention for ' + account.name}
+                    onClick={() => setCalendarsSheet(false)}
+                  >
+                    <AlertTriangle size={14} strokeWidth={1.75} aria-hidden="true" />
+                  </Link>
+                </Tip>
+              )}
+            </div>
+            {synced.map(calendarRow)}
           </div>;
         })}
         {subscribed.length > 0 && <div className="calendar-collection">
-          <div className="calendar-sidebar-heading"><h2>Subscriptions</h2></div>
-          {subscribed.map((calendar) => {
-            const subscription = subscriptions.data?.find(({ id }) => id === calendar.sync_connection_id);
-            return <div key={calendar.id}>
-              {calendarRow(calendar)}
-              <p className="text-xs">Read only{subscription && <> · {syncConnectionStatus(subscription)}</>}</p>
-              {subscription && <SyncNowButton connection={subscription} userID={userID} />}
-            </div>;
-          })}
+          <div className="calendar-sidebar-heading">
+            <h2>Subscriptions</h2>
+            {subscriptionsAttention && (
+              <Tip label={subscriptionsAttention.tooltip}>
+                {subscriptionsAttention.connectionID ? (
+                  <Link
+                    to="/settings/calendar-contacts/$connectionId"
+                    params={{ connectionId: subscriptionsAttention.connectionID }}
+                    className="ui-icon-button calendar-sync-warning"
+                    aria-label={subscriptionsAttention.label}
+                    onClick={() => setCalendarsSheet(false)}
+                  >
+                    <AlertTriangle size={14} strokeWidth={1.75} aria-hidden="true" />
+                  </Link>
+                ) : (
+                  <Link
+                    to="/settings/calendar-contacts"
+                    className="ui-icon-button calendar-sync-warning"
+                    aria-label={subscriptionsAttention.label}
+                    onClick={() => setCalendarsSheet(false)}
+                  >
+                    <AlertTriangle size={14} strokeWidth={1.75} aria-hidden="true" />
+                  </Link>
+                )}
+              </Tip>
+            )}
+          </div>
+          {subscribed.map(calendarRow)}
         </div>}
       </ContextMenu>
-      <div className="calendar-collection-row">
-        <label>
-          <input type="checkbox" aria-label="Show Birthdays" aria-describedby="birthdays-access"
-            checked={showBirthdays} disabled={!prefs || pending}
-            onChange={(event) => setBirthdaysVisibility(!event.currentTarget.checked)} />
-          <span className="calendar-swatch" style={calendarColor(birthdaysCalendar.color)} aria-hidden="true" />
-          <span>{birthdaysCalendar.name}</span>
-        </label>
-        <span className="text-xs" id="birthdays-access">Read only</span>
-      </div>
+      {(birthdaysEnabled || tasksEnabled) && <div className="calendar-collection" data-testid="calendar-from-apps">
+        <div className="calendar-sidebar-heading"><h2>From apps</h2></div>
+        {birthdaysEnabled && <div className="calendar-collection-row">
+          <label>
+            <input type="checkbox" aria-label="Show Birthdays" aria-describedby="birthdays-access"
+              checked={showBirthdays} disabled={!prefs || pending}
+              onChange={(event) => setBirthdaysVisibility(event.currentTarget.checked)} />
+            <span className="calendar-swatch" style={calendarColor(birthdaysCalendar.color)} aria-hidden="true" />
+            <span>{birthdaysCalendar.name}</span>
+          </label>
+          <ReadOnlyLock id="birthdays-access" />
+        </div>}
+        {tasksEnabled && <div className="calendar-collection-row">
+          <label>
+            <input type="checkbox" aria-label="Show Tasks" aria-describedby="tasks-access"
+              checked={showTasks} disabled={!prefs || pending}
+              onChange={(event) => setTasksVisibility(event.currentTarget.checked)} />
+            <span className="calendar-swatch" style={calendarColor(tasksCalendar.color)} aria-hidden="true" />
+            <span>{tasksCalendar.name}</span>
+          </label>
+          <ReadOnlyLock id="tasks-access" />
+        </div>}
+      </div>}
       {preferencesError && <p role="alert">Could not load Calendar preferences.</p>}
-      {/* Setup that is not about one calendar: import and sync. */}
-      <Menu side="bottom" align="start" finalFocus={menuFocus} trigger={<MenuTrigger ref={manageButton} className="secondary-button calendar-manage" disabled={pending}>
-        <Settings2 size={16} strokeWidth={1.5} aria-hidden="true" />Manage calendars</MenuTrigger>}>
-        <MenuItem className="menu-item" onClick={() => opensForm(() => { setCalendarsSheet(false); setImportOpen(true); })}>Import events</MenuItem>
-        <MenuLinkItem className="menu-item" render={<Link to="/settings/calendar-contacts" />}>Subscriptions and sync</MenuLinkItem>
-      </Menu>
   </>;
 
   const bar = narrow ? (
@@ -1102,6 +1471,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
           {(calendars.isPending || events.isPending) && <p role="status">Loading Calendar…</p>}
           {showBirthdays && birthdays.isPending && <p role="status">Loading Birthdays…</p>}
           {showBirthdays && birthdays.isError && <p role="alert">Could not load Birthdays.</p>}
+          {showTasks && calendarTasks.isError && <p role="alert">Could not load Tasks.</p>}
           {searchOpen && <CalendarSearchPanel userID={userID} timezone={clock.zone} calendars={calendars.data ?? []}
             query={searchText} format={format} today={today} project={clock.project} picked={selected} side={searchSide}
             close={closeSearch} onPick={pickResult} />}
@@ -1145,8 +1515,6 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
               <div className="sidebar-settings-footer">{settingsLink}</div>
             </div>
           </Sheet>}
-          <CalendarImportDialog open={importOpen} userID={userID} calendars={writableCalendars}
-            onClose={() => { setImportOpen(false); (manageButton.current ?? monthButton.current)?.focus(); }} retryKey={retryKey} />
           {calendars.isSuccess && events.isSuccess && (
             <CalendarScheduleContextMenu
               userID={userID}
@@ -1158,7 +1526,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
               onEvent={openEvent}
               onCreate={startDraft}
             >
-              {view === 'agenda' ? <AgendaList {...schedule} loading={showBirthdays && birthdays.isPending} />
+              {view === 'agenda' ? <AgendaList {...schedule} loading={(showBirthdays && birthdays.isPending) || (showTasks && calendarTasks.isPending)} />
                 : view === 'month' ? <>
                   <MonthGrid {...schedule} {...{ date }} onDay={narrow ? pickMonthDay : onDay} picked={narrow ? date : undefined} />
                   {/* On a phone the picked day's events show below the month, with full titles. */}
@@ -1190,6 +1558,35 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
           setDraft(undefined);
           setError('');
         }} onMore={draftOptions} />}
+      {openTaskRef && (
+        <TaskDialogHost
+          userID={userID}
+          taskRef={openTaskRef}
+          view="upcoming"
+          today={today}
+          columns={taskColumns.data ?? []}
+          contextTasks={visibleCalendarTasks}
+          pendingToggle={toggleTaskDone.isPending}
+          paused={Boolean(snoozeDialogTask)}
+          onNavigateTask={(nextRef) => setOpenTaskRef(nextRef)}
+          onClose={closeTaskDialog}
+          onToggleDone={handleToggleTask}
+          actionExtensions={taskActionExtensions}
+        />
+      )}
+      {snoozeDialogTask && (
+        <TaskSnoozeDialog
+          task={snoozeDialogTask.task}
+          initialMode={snoozeDialogTask.mode}
+          today={today}
+          timezone={clock.zone}
+          weekStart={weekStart}
+          timeFormat={format}
+          pending={snoozeTaskMutation.isPending}
+          onSnooze={(dueDate, dueTime) => handleSnoozeTask(snoozeDialogTask.task, dueDate, dueTime)}
+          onClose={() => setSnoozeDialogTask(null)}
+        />
+      )}
     </>
   );
 }

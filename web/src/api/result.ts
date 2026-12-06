@@ -8,6 +8,7 @@ const messages: Record<string, string> = {
   managed_by_config: 'This setting is managed by config. Reload the page to see the current settings.',
   registration_closed: 'Account registration is closed.',
   step_up_required: 'Verify your identity to continue.',
+  task_dependency_cycle: 'Adding this task blocker would create a dependency cycle.',
   user_suspended: 'This account is suspended.',
 };
 

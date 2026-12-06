@@ -14,6 +14,7 @@ import {
   FolderPlus,
   FolderUp,
   LayoutTemplate,
+  SquareCheckBig,
   SquarePen,
   Upload,
   UserPlus,
@@ -22,6 +23,7 @@ import {
 import { useCallback, useContext, useMemo } from 'react';
 import { useDriveUploads } from '../drive/uploads';
 import { openCompose } from '../mail/compose/store';
+import { requestTaskFloatQuickAdd } from '../tasks/task-float';
 import {
   createPillarForPath,
   mergeCreateAvailability,
@@ -47,6 +49,7 @@ export const createActionIcons: Record<CreateActionId, LucideIcon> = {
   'calendar.newCalendar': CalendarDays,
   'contacts.newContact': UserPlus,
   'contacts.newAddressBook': BookUser,
+  'tasks.newTask': SquareCheckBig,
 };
 
 export function useCreateActions(path: string) {
@@ -85,6 +88,10 @@ export function useCreateActions(path: string) {
     }
     if (action.id === 'notes.today') {
       todayAction?.open();
+      return;
+    }
+    if (action.id === 'tasks.newTask') {
+      requestTaskFloatQuickAdd(normalizedSeed);
       return;
     }
     queuePendingCreate(action.id, normalizedSeed);

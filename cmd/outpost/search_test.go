@@ -34,7 +34,7 @@ func TestSearchReindexCLIUsageAndLockRefusal(t *testing.T) {
 	if res := cli.run("search"); res.ExitCode != 1 || !strings.Contains(res.Stderr, "outpost search reindex") {
 		t.Fatalf("search without subcommand: exit=%d stderr=%q", res.ExitCode, res.Stderr)
 	}
-	if res := cli.run("search", "reindex", "--help"); res.ExitCode != 0 || !strings.Contains(res.Stderr, "Rebuild search index") {
+	if res := cli.run("search", "reindex", "--help"); res.ExitCode != 0 || !strings.Contains(res.Stderr, "Rebuild search index") || !strings.Contains(res.Stderr, "tasks") {
 		t.Fatalf("search reindex --help: exit=%d stderr=%q", res.ExitCode, res.Stderr)
 	}
 
@@ -170,7 +170,7 @@ func TestSearchReindexCLIRebuildsAllPillarsOnStoppedInstance(t *testing.T) {
 	ctx := t.Context()
 	dataDir := t.TempDir()
 
-	// 1. Start a real Instance, populate all five pillars via HTTP/store, then stop it.
+	// 1. Start a real Instance, populate all six pillars via HTTP/store, then stop it.
 	ti := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
 	adminCookie, workspaceID := setupCLISearchAdmin(t, ti)
 
@@ -210,16 +210,33 @@ func TestSearchReindexCLIRebuildsAllPillarsOnStoppedInstance(t *testing.T) {
 	if err := json.Unmarshal(bookBody, &bookResp); err != nil {
 		t.Fatalf("decode address book: %v", err)
 	}
-	cliPostJSON(t, ti, adminCookie, "/api/v1/address-books/"+bookResp.ID+"/contacts", map[string]any{
+	contactBody := cliPostJSON(t, ti, adminCookie, "/api/v1/address-books/"+bookResp.ID+"/contacts", map[string]any{
 		"first_name": "ContactAdaToken1124",
 		"last_name":  "Lovelace",
 		"details": []map[string]any{
 			{"line": -1, "kind": "EMAIL", "label": "Work", "value": "ada.token1124@example.test"},
 		},
 	}, http.StatusCreated)
+	var contactResp struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(contactBody, &contactResp); err != nil {
+		t.Fatalf("decode contact: %v", err)
+	}
 
 	// Mail message + draft + correspondent.
 	seedCLIMailSearchFixture(t, ti, workspaceID, "MailSubjectToken3345", "MailBodyToken3345", "MailDraftToken4456", "correspondent5567@example.test")
+
+	// Task with Markdown description, tags, plain-text Waiting On, and Contact Waiting On.
+	cliPostJSON(t, ti, adminCookie, "/api/v1/tasks", map[string]any{
+		"title":       "TaskTitleToken7788",
+		"description": "Review **TaskDescToken7788** checklist",
+		"tags":        []string{"ops/taskreindex"},
+		"waiting_on": []map[string]string{
+			{"kind": "text", "label": "TaskWaitingTextToken7788"},
+			{"kind": "contact", "target_id": contactResp.ID},
+		},
+	}, http.StatusCreated)
 
 	// Stop the first Instance cleanly so the data directory is unlocked and closed.
 	if hub := ti.Instance.SSE(); hub != nil {
@@ -253,6 +270,8 @@ func TestSearchReindexCLIRebuildsAllPillarsOnStoppedInstance(t *testing.T) {
 			`DELETE FROM mail_fts_entries`,
 			`DELETE FROM mail_draft_fts_entries`,
 			`DELETE FROM mail_correspondents_fts`,
+			`DELETE FROM tasks_fts`,
+			`DELETE FROM tasks_fts_entries`,
 		}
 		for _, stmt := range stmts {
 			if _, err := store.Writer().ExecContext(ctx, stmt); err != nil {
@@ -275,7 +294,7 @@ func TestSearchReindexCLIRebuildsAllPillarsOnStoppedInstance(t *testing.T) {
 	}
 
 	wipeAllSearchIndexes()
-	for _, tbl := range []string{"drive_fts", "notes_fts", "calendar_fts", "contacts_fts", "mail_fts", "mail_correspondents_fts"} {
+	for _, tbl := range []string{"drive_fts", "notes_fts", "calendar_fts", "contacts_fts", "mail_fts", "mail_correspondents_fts", "tasks_fts"} {
 		if n := countFTS(tbl); n != 0 {
 			t.Fatalf("expected %s to be empty after wipe, got %d", tbl, n)
 		}
@@ -283,7 +302,25 @@ func TestSearchReindexCLIRebuildsAllPillarsOnStoppedInstance(t *testing.T) {
 
 	cli := newTestCLIWithDir(t, dataDir)
 
-	// 3. Single-pillar reindex (--pillar calendar) rebuilds only calendar_fts.
+	// 3a. Single-pillar reindex (--pillar tasks) rebuilds only tasks_fts.
+	tasksRes := cli.run("search", "reindex", "--pillar", "tasks")
+	if tasksRes.ExitCode != 0 || tasksRes.Stderr != "" {
+		t.Fatalf("tasks reindex failed: exit=%d stdout=%q stderr=%q", tasksRes.ExitCode, tasksRes.Stdout, tasksRes.Stderr)
+	}
+	if !strings.Contains(tasksRes.Stdout, "tasks: 1 item") {
+		t.Fatalf("unexpected tasks reindex stdout:\n%s", tasksRes.Stdout)
+	}
+	if countFTS("tasks_fts") != 1 {
+		t.Fatalf("expected tasks_fts to have 1 row after --pillar tasks, got %d", countFTS("tasks_fts"))
+	}
+	for _, tbl := range []string{"drive_fts", "notes_fts", "calendar_fts", "contacts_fts", "mail_fts", "mail_correspondents_fts"} {
+		if n := countFTS(tbl); n != 0 {
+			t.Fatalf("expected %s to stay empty after --pillar tasks, got %d", tbl, n)
+		}
+	}
+
+	// 3b. Single-pillar reindex (--pillar calendar) rebuilds only calendar_fts.
+	wipeAllSearchIndexes()
 	calRes := cli.run("search", "reindex", "--pillar", "calendar")
 	if calRes.ExitCode != 0 || calRes.Stderr != "" {
 		t.Fatalf("calendar reindex failed: exit=%d stdout=%q stderr=%q", calRes.ExitCode, calRes.Stdout, calRes.Stderr)
@@ -294,7 +331,7 @@ func TestSearchReindexCLIRebuildsAllPillarsOnStoppedInstance(t *testing.T) {
 	if countFTS("calendar_fts") == 0 {
 		t.Fatal("expected calendar_fts to be populated after --pillar calendar")
 	}
-	for _, tbl := range []string{"drive_fts", "notes_fts", "contacts_fts", "mail_fts", "mail_correspondents_fts"} {
+	for _, tbl := range []string{"drive_fts", "notes_fts", "contacts_fts", "mail_fts", "mail_correspondents_fts", "tasks_fts"} {
 		if n := countFTS(tbl); n != 0 {
 			t.Fatalf("expected %s to stay empty after --pillar calendar, got %d", tbl, n)
 		}
@@ -310,12 +347,12 @@ func TestSearchReindexCLIRebuildsAllPillarsOnStoppedInstance(t *testing.T) {
 	if err := json.Unmarshal([]byte(allRes.Stdout), &parsed); err != nil {
 		t.Fatalf("decode JSON output: %v\n%s", err, allRes.Stdout)
 	}
-	if parsed.Pillar != search.PillarAll || len(parsed.Pillars) != 5 || parsed.Total < 5 {
+	if parsed.Pillar != search.PillarAll || len(parsed.Pillars) != 6 || parsed.Total < 6 {
 		t.Fatalf("unexpected JSON summary: %+v", parsed)
 	}
 
 	// Verify CLI rebuilt every pillar's FTS rows BEFORE starting the server again
-	// (proving the offline CLI itself rebuilt bodies and properties).
+	// (proving the offline CLI itself rebuilt bodies, properties, tags, and waiting_on).
 	{
 		store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir})
 		if err != nil {
@@ -333,6 +370,11 @@ func TestSearchReindexCLIRebuildsAllPillarsOnStoppedInstance(t *testing.T) {
 			{"mail body", `SELECT COUNT(*) FROM mail_fts WHERE mail_fts MATCH 'MailBodyToken3345'`},
 			{"mail draft", `SELECT COUNT(*) FROM mail_fts WHERE mail_fts MATCH 'MailDraftToken4456'`},
 			{"mail correspondent", `SELECT COUNT(*) FROM mail_correspondents_fts WHERE mail_correspondents_fts MATCH 'correspondent5567'`},
+			{"task title", `SELECT COUNT(*) FROM tasks_fts WHERE tasks_fts MATCH 'TaskTitleToken7788'`},
+			{"task description", `SELECT COUNT(*) FROM tasks_fts WHERE tasks_fts MATCH 'TaskDescToken7788'`},
+			{"task tag", `SELECT COUNT(*) FROM tasks_fts WHERE tasks_fts MATCH 'taskreindex'`},
+			{"task waiting_on text", `SELECT COUNT(*) FROM tasks_fts WHERE tasks_fts MATCH 'TaskWaitingTextToken7788'`},
+			{"task waiting_on contact", `SELECT COUNT(*) FROM tasks_fts WHERE tasks_fts MATCH 'ContactAdaToken1124'`},
 		} {
 			var n int64
 			if err := store.Reader().QueryRowContext(ctx, check.query).Scan(&n); err != nil {
@@ -353,13 +395,13 @@ func TestSearchReindexCLIRebuildsAllPillarsOnStoppedInstance(t *testing.T) {
 			t.Fatalf("count cli audit logs: %v", err)
 		}
 		_ = store.Close()
-		if auditCount != 2 {
-			t.Fatalf("cli.search_reindex audit count = %d, want 2", auditCount)
+		if auditCount != 3 {
+			t.Fatalf("cli.search_reindex audit count = %d, want 3", auditCount)
 		}
 	}
 
 	// 5. Start a fresh Instance on the same DataDir, wait for its startup Drive
-	// scan to clear drive_indexing, and verify all five pillars are found again
+	// scan to clear drive_indexing, and verify all six pillars are found again
 	// through the real HTTP search endpoints.
 	restarted := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
 	loginCookie := cliLoginAdmin(t, restarted)
@@ -387,6 +429,10 @@ func TestSearchReindexCLIRebuildsAllPillarsOnStoppedInstance(t *testing.T) {
 	assertSearchHit("ContactAdaToken1124", "contacts")
 	assertSearchHit("MailBodyToken3345", "mail")
 	assertSearchHit("MailDraftToken4456", "mail")
+	assertSearchHit("TaskTitleToken7788", "tasks")
+	assertSearchHit("TaskDescToken7788", "tasks")
+	assertSearchHit("TaskWaitingTextToken7788", "tasks")
+	assertSearchHit("tasks:tag:ops/taskreindex", "tasks")
 
 	// Also confirm mail_correspondents_fts was rebuilt (recipient suggestions).
 	suggResp, suggBody := cliGetJSON(t, restarted, loginCookie, "/api/v1/mail/recipient-suggestions?q=correspondent5567")

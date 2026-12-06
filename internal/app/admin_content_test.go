@@ -33,6 +33,8 @@ type adminContentMarkers struct {
 	CalendarName    string
 	DAVHandle       string
 	DAVResource     string
+	TaskTitle       string
+	TaskColumnName  string
 }
 
 func (m adminContentMarkers) all() []string {
@@ -48,6 +50,8 @@ func (m adminContentMarkers) all() []string {
 		m.CalendarName,
 		m.DAVHandle,
 		m.DAVResource,
+		m.TaskTitle,
+		m.TaskColumnName,
 	}
 }
 
@@ -263,6 +267,19 @@ func seedAdminContentMarkers(t *testing.T, f adminContentFixture) {
 
 	// 5. Plant a Workspace search query marker through Alice's search API.
 	searchWorkspace(t, f.isolationFixture, f.aliceCookie, nil, url.Values{"q": {f.markers.SearchQuery}})
+
+	// 6. Plant a private Task title and a custom Column name in Alice's Workspace.
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(),
+		`UPDATE task_columns SET name = ? WHERE workspace_id = ? AND role = '' AND name = 'To Do'`,
+		f.markers.TaskColumnName, f.alice.WorkspaceID,
+	); err != nil {
+		t.Fatalf("seed Alice task column marker: %v", err)
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, "/api/v1/tasks", map[string]any{
+		"title":       f.markers.TaskTitle,
+		"description": "Private task body with " + f.markers.TaskTitle,
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
 }
 
 func TestAdminContentPrivacy(t *testing.T) {
@@ -289,6 +306,8 @@ func TestAdminContentPrivacy(t *testing.T) {
 			CalendarName:    "admin-privacy-calendar-6d2b7f",
 			DAVHandle:       "admin-privacy-handle-1e5a9c",
 			DAVResource:     "admin-privacy-event-2c7d4b.ics",
+			TaskTitle:       "admin-privacy-task-8a3f5c",
+			TaskColumnName:  "admin-privacy-column-4e9b2d",
 		},
 	}
 	seedAdminContentMarkers(t, f)

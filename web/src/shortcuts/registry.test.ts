@@ -505,11 +505,29 @@ describe('Universal Create shortcuts (Ctrl+Alt+N / ⌘⌥N and unified c)', () =
       expect(matcher.press('meta+alt+n', 20)).toEqual({ action: 'shell.newMenu' });
     }
 
-    // Quiet `n` alias remains active in Notes, Calendar, and Contacts without conflicting with `c`.
+    // Quiet `n` alias remains active in Notes, Calendar, Contacts, and Tasks without conflicting with `c`.
     expect(createShortcutMatcher(shortcuts, 'Notes').press('n', 0)).toEqual({ action: 'notes.new' });
     expect(createShortcutMatcher(shortcuts, 'Calendar').press('n', 0)).toEqual({ action: 'calendar.newEvent' });
     expect(createShortcutMatcher(shortcuts, 'Contacts').press('n', 0)).toEqual({ action: 'contacts.new' });
+    expect(createShortcutMatcher(shortcuts, 'Tasks').press('n', 0)).toEqual({ action: 'tasks.new' });
     expect(createShortcutMatcher(shortcuts, 'Email').press('n', 0)).toBeNull();
+  });
+
+  it('binds Alt+Shift+T to Go to Tasks with Alt+Shift+O as a passive fallback', () => {
+    const matcher = createShortcutMatcher(shortcuts, 'Email');
+    expect(matcher.press('alt+shift+t', 0)).toEqual({ action: 'nav.tasks' });
+    expect(matcher.press('alt+shift+o', 10)).toEqual({ action: 'nav.tasks' });
+
+    // Customizing another shortcut to alt+shift+o does not conflict and overrides the passive fallback.
+    expect(validateBindings({ 'nav.notes': 'alt+shift+o' })).toEqual({});
+    const overriddenNotes = configuredShortcuts({ 'nav.notes': 'alt+shift+o' });
+    expect(createShortcutMatcher(overriddenNotes, 'Email').press('alt+shift+o', 20)).toEqual({ action: 'nav.notes' });
+    expect(createShortcutMatcher(overriddenNotes, 'Email').press('alt+shift+t', 30)).toEqual({ action: 'nav.tasks' });
+
+    // Customizing nav.tasks itself disables the default Alt+Shift+O fallback.
+    const overriddenTasks = configuredShortcuts({ 'nav.tasks': 'alt+shift+x' });
+    expect(createShortcutMatcher(overriddenTasks, 'Email').press('alt+shift+x', 40)).toEqual({ action: 'nav.tasks' });
+    expect(createShortcutMatcher(overriddenTasks, 'Email').press('alt+shift+o', 50)).toBeNull();
   });
 
   it('matches macOS dead keys for ⌘⌥N even while editing text', () => {
@@ -562,5 +580,62 @@ describe('Universal Create shortcuts (Ctrl+Alt+N / ⌘⌥N and unified c)', () =
       keyboardStrokes(keyPress('n', 'KeyN', { ctrl: true, alt: true })),
       0,
     )).toEqual({ action: 'shell.newMenu' });
+  });
+});
+
+describe('Tasks Pillar shortcuts (Stories 4, 42, 44)', () => {
+  it('registers all customizable Tasks shortcuts with zero default conflicts and Delete fallback for trash', () => {
+    expect(validateBindings({})).toEqual({});
+    const matcher = createShortcutMatcher(shortcuts, 'Tasks');
+    expect(matcher.press('n', 0)).toEqual({ action: 'tasks.new' });
+    expect(matcher.press('j', 10)).toEqual({ action: 'tasks.next' });
+    expect(matcher.press('k', 20)).toEqual({ action: 'tasks.previous' });
+    expect(matcher.press('x', 30)).toEqual({ action: 'tasks.complete' });
+    expect(matcher.press('e', 40)).toEqual({ action: 'tasks.archive' });
+    expect(matcher.press('#', 50)).toEqual({ action: 'tasks.trash' });
+    expect(matcher.press('delete', 60)).toEqual({ action: 'tasks.trash' });
+    expect(matcher.press('b', 70)).toEqual({ action: 'tasks.snooze' });
+    expect(matcher.press('w', 80)).toEqual({ action: 'tasks.waitingOn' });
+
+    // Tasks shortcuts do not leak into other Pillars and do not conflict with Mail/Calendar keys.
+    expect(createShortcutMatcher(shortcuts, 'Drive').press('x', 90)).toBeNull();
+    expect(createShortcutMatcher(shortcuts, 'Drive').press('b', 100)).toBeNull();
+    expect(createShortcutMatcher(shortcuts, 'Email').press('b', 110)).toEqual({ action: 'mail.snooze' });
+  });
+
+  it('supports customizing Tasks shortcuts with same-pillar conflict detection and destructive guard', () => {
+    // Conflict within Tasks is caught; conflict with another Pillar is allowed.
+    expect(validateBindings({ 'tasks.complete': 'e' })['tasks.complete']).toMatch(/conflicts with “Archive”/i);
+    expect(validateBindings({ 'tasks.complete': 'r' })).toEqual({});
+
+    const customized = configuredShortcuts({ 'tasks.complete': 'd', 'tasks.trash': 'backspace' });
+    const matcher = createShortcutMatcher(customized, 'Tasks');
+    expect(matcher.press('d', 0)).toEqual({ action: 'tasks.complete' });
+    expect(matcher.press('x', 10)).toBeNull();
+    expect(matcher.press('backspace', 20)).toEqual({ action: 'tasks.trash' });
+    // Customizing tasks.trash clears the default Delete passive fallback.
+    expect(matcher.press('delete', 30)).toBeNull();
+
+    // Contextual ? card lists Tasks shortcuts when inside Tasks.
+    const groups = contextualShortcutGroups(shortcuts, 'Tasks');
+    expect(groups.map((g) => g.title)).toEqual(['Tasks', 'Global', 'Navigation']);
+    expect(groups[0]!.entries.map((e) => e.id)).toEqual(
+      expect.arrayContaining([
+        'tasks.new',
+        'tasks.next',
+        'tasks.previous',
+        'tasks.complete',
+        'tasks.archive',
+        'tasks.trash',
+        'tasks.snooze',
+        'tasks.waitingOn',
+      ]),
+    );
+
+    // Destructive actions (archive, trash) are guarded while the ? shortcut card is open.
+    expect(destructiveShortcutActions.has('tasks.archive')).toBe(true);
+    expect(destructiveShortcutActions.has('tasks.trash')).toBe(true);
+    expect(destructiveShortcutActions.has('tasks.complete')).toBe(false);
+    expect(destructiveShortcutActions.has('tasks.snooze')).toBe(false);
   });
 });

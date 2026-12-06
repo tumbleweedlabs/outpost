@@ -107,7 +107,7 @@ func (s *Service) BulkAction(ctx context.Context, p *authctx.Principal, origin O
 		for _, current := range selected {
 			var err error
 			if dest == "" {
-				err = s.deleteContactRowTx(ctx, q, origin, current)
+				err = s.deleteContactRowTx(ctx, q, origin, current, ContactFollowActionDefault)
 			} else {
 				err = s.moveContactTx(ctx, q, origin, current, dest)
 			}

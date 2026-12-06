@@ -220,8 +220,12 @@ test.describe('keyboard shortcuts', () => {
     await page.keyboard.press('d');
     await page.keyboard.press('Alt+Shift+KeyK');
     await expect(page).toHaveURL(/\/contacts$/);
+    await page.keyboard.press('Alt+Shift+KeyT');
+    await expect(page).toHaveURL(/\/tasks$/);
     await page.keyboard.press('Alt+Shift+KeyD');
     await expect(page).toHaveURL(/\/drive$/);
+    await page.keyboard.press('Alt+Shift+KeyO');
+    await expect(page).toHaveURL(/\/tasks$/);
     await page.keyboard.press('Alt+Shift+KeyS');
     await expect(page).toHaveURL(/\/settings$/);
 
@@ -392,7 +396,7 @@ test.describe('contextual ? shortcuts card', () => {
     const dropdown = page.getByTestId('header-search-dropdown');
     const card = page.getByTestId('shortcut-guide');
 
-    // Quick links in Unified Search follow the Mail, Calendar, Contacts, Drive, Notes order.
+    // Quick links in Unified Search follow the Mail, Calendar, Contacts, Tasks, Drive, Notes order.
     await page.keyboard.press('ControlOrMeta+k');
     await expect(dropdown).toBeVisible();
     const quickLinks = dropdown.getByRole('group', { name: 'Quick links', exact: true });
@@ -400,6 +404,7 @@ test.describe('contextual ? shortcuts card', () => {
       'Mail',
       'Calendar',
       'Contacts',
+      'Tasks',
       'Drive',
       'Notes',
       'User Settings',

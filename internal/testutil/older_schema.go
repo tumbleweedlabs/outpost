@@ -57,6 +57,12 @@ var startupColumns = []startupColumn{
 	// Web Push subscription reads and writes read this browser time-zone column.
 	{table: "push_subscriptions", column: "timezone", definition: "TEXT NOT NULL DEFAULT ''",
 		tableFrom: "web_push", columnFrom: "calendar_reminder_pushes"},
+	// Every Task read and write selects this recurrence anchor column.
+	{table: "tasks", column: "recurrence_anchor_date", definition: "TEXT",
+		tableFrom: "tasks_core", columnFrom: "task_completion_history"},
+	// Every Task read and write selects this event-following timezone column.
+	{table: "tasks", column: "follow_timezone", definition: "TEXT NOT NULL DEFAULT ''",
+		tableFrom: "tasks_core", columnFrom: "tasks_follow_event"},
 }
 
 // startupTables is the same loan for whole tables. Creating an account gives
@@ -73,6 +79,12 @@ var startupTables = []startupTable{
 		definition: "(id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, name TEXT NOT NULL, slug TEXT NOT NULL, UNIQUE (workspace_id, slug))"},
 	{table: "push_subscriptions", from: "web_push",
 		definition: "(id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, session_id TEXT NOT NULL DEFAULT '', endpoint TEXT NOT NULL, keys_cipher TEXT NOT NULL, device_label TEXT NOT NULL DEFAULT '', timezone TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, last_used_at TEXT, UNIQUE(workspace_id, endpoint))"},
+	{table: "task_counters", from: "tasks_core",
+		definition: "(workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE, next_number INTEGER NOT NULL DEFAULT 1)"},
+	{table: "task_columns", from: "tasks_core", resourceType: "column",
+		definition: "(id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, name TEXT NOT NULL, role TEXT NOT NULL DEFAULT '', position TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"},
+	{table: "tasks", from: "tasks_core", resourceType: "task",
+		definition: "(id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, task_number INTEGER NOT NULL, parent_id TEXT, column_id TEXT NOT NULL, previous_column_id TEXT, position TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', priority TEXT NOT NULL DEFAULT 'none', due_date TEXT, due_time TEXT, scheduled_due_date TEXT, scheduled_due_time TEXT, start_date TEXT, recurrence_freq TEXT, recurrence_interval INTEGER NOT NULL DEFAULT 1, recurrence_weekdays TEXT NOT NULL DEFAULT '', show_days_before_due INTEGER, return_date TEXT, reminder_kind TEXT NOT NULL DEFAULT 'none', reminder_offset_minutes INTEGER, reminder_time TEXT, follow_kind TEXT NOT NULL DEFAULT '', follow_event_id TEXT, follow_event_uid TEXT, follow_contact_id TEXT, follow_show_days_before INTEGER, follow_event_deleted INTEGER NOT NULL DEFAULT 0, completed_at TEXT, archived_at TEXT, deleted_at TEXT, version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, recurrence_anchor_date TEXT, follow_timezone TEXT NOT NULL DEFAULT '', UNIQUE (workspace_id, task_number))"},
 }
 
 type startupTable struct {
@@ -165,8 +177,10 @@ func takeBackTable(t testing.TB, dataDir string, table startupTable, version int
 	).Scan(&lent); err != nil || lent == 0 {
 		return // No database yet, or the real migration made the table.
 	}
-	if _, err := conn.ExecContext(ctx, "DELETE FROM workspace_changes WHERE resource_type = ?", table.resourceType); err != nil {
-		t.Fatalf("testutil: take back the %s changes before the upgrade: %v", table.resourceType, err)
+	if table.resourceType != "" {
+		if _, err := conn.ExecContext(ctx, "DELETE FROM workspace_changes WHERE resource_type = ?", table.resourceType); err != nil {
+			t.Fatalf("testutil: take back the %s changes before the upgrade: %v", table.resourceType, err)
+		}
 	}
 	if _, err := conn.ExecContext(ctx, "DROP TABLE "+table.table); err != nil {
 		t.Fatalf("testutil: take back %s before the upgrade: %v", table.table, err)

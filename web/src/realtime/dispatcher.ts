@@ -1,6 +1,7 @@
 import type { QueryClient } from '@tanstack/react-query';
 import type { EventSourceMessage } from 'eventsource-parser/stream';
 import { applyMailCounts, mailFoldersKey, type MailFolder } from '../mail/api';
+import { hasFlaggedEventDeletedNotices } from '../tasks/api';
 import { connectEvents, startEventStream, type ConnectionStatus, type EventStreamConnect } from './events';
 
 export interface NoteRefreshSignal {
@@ -26,6 +27,9 @@ export interface PillarEventContext {
   readonly queryClient: QueryClient;
   queueMailRefresh: () => void;
   queueBirthdayRefresh: () => void;
+  queueTasksRefresh: () => void;
+  queueEventDeletedNoticesRefresh: () => void;
+  queueEventDeletedNoticesIfFlagged: () => void;
   invalidateStorageUsage: () => void;
   notifyNoteRefresh: (signal: NoteRefreshSignal) => void;
 }
@@ -83,15 +87,18 @@ export function createDefaultPillarHandlers(): PillarEventHandlerRegistry {
     },
     calendar(_eventName, _payload, context) {
       void context.queryClient.invalidateQueries({ queryKey: ['calendar'] });
+      context.queueEventDeletedNoticesRefresh();
     },
     contacts(_eventName, _payload, context) {
       void context.queryClient.invalidateQueries({ queryKey: ['contacts'] });
       context.queueBirthdayRefresh();
+      context.queueEventDeletedNoticesRefresh();
     },
     drive(eventName, payload, context) {
       void context.queryClient.invalidateQueries({ queryKey: ['drive'] });
       // Drive mutations (moves, renames, deletes, uploads) affect Notes backed by Drive items.
       void context.queryClient.invalidateQueries({ queryKey: ['notes'] });
+      void context.queryClient.invalidateQueries({ queryKey: ['tags'] });
       if (eventName !== 'item.changed') return;
 
       context.invalidateStorageUsage();
@@ -111,9 +118,15 @@ export function createDefaultPillarHandlers(): PillarEventHandlerRegistry {
       void context.queryClient.invalidateQueries({ queryKey: ['notes'] });
       // Note edits and folder changes are backed by Drive files and folders.
       void context.queryClient.invalidateQueries({ queryKey: ['drive'] });
+      void context.queryClient.invalidateQueries({ queryKey: ['tags'] });
       if (eventName === 'item.changed' && payload.resource_type === 'note_folder') {
         context.notifyNoteRefresh({ reconnect: false });
       }
+    },
+    tasks(_eventName, _payload, context) {
+      context.queueTasksRefresh();
+      context.queueEventDeletedNoticesIfFlagged();
+      void context.queryClient.invalidateQueries({ queryKey: ['tags'] });
     },
   };
 }
@@ -121,8 +134,13 @@ export function createDefaultPillarHandlers(): PillarEventHandlerRegistry {
 // A refetch started before a change can answer with data from before it, and TanStack
 // reuses such an in-flight request instead of starting another one. These refreshers
 // cancel it, refetch once the burst of events settles, and run again if more arrived.
-function coalescedRefresher(queryClient: QueryClient, queryKey: readonly unknown[]): CoalescedRefresher {
+function coalescedRefresher(
+  queryClient: QueryClient,
+  queryKey: readonly unknown[],
+  options?: { preservePagination?: boolean },
+): CoalescedRefresher {
   const filters = { queryKey };
+  const preservePagination = options?.preservePagination ?? false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let needed = false;
   let refreshing = false;
@@ -133,6 +151,19 @@ function coalescedRefresher(queryClient: QueryClient, queryKey: readonly unknown
     needed = false;
     refreshing = true;
     try {
+      // For manual "Load more" infinite queries (such as Tasks Archive/Trash),
+      // wait for an in-flight fetchNextPage/fetchPreviousPage so an SSE refresh
+      // never cancels the user's click and drops the next page.
+      if (preservePagination) {
+        const paginating = queryClient
+          .getQueryCache()
+          .findAll({ ...filters, type: 'active' })
+          .filter((query) => query.state.fetchStatus === 'fetching' && Boolean(query.state.fetchMeta?.fetchMore));
+        if (paginating.length > 0) {
+          await Promise.allSettled(paginating.map((query) => query.promise));
+          if (stopped) return;
+        }
+      }
       await queryClient.cancelQueries({ ...filters, type: 'active' });
       if (stopped) return;
       await queryClient.invalidateQueries(filters, { cancelRefetch: false });
@@ -209,6 +240,8 @@ export function createWorkspaceEventDispatcher(
 
     const birthdays = coalescedRefresher(queryClient, ['calendar-birthdays', userID]);
     const mail = coalescedRefresher(queryClient, ['mail', userID]);
+    const tasks = coalescedRefresher(queryClient, ['tasks'], { preservePagination: true });
+    const eventDeletedNotices = coalescedRefresher(queryClient, ['task-event-deleted-notices', userID]);
     let searchRefresh: ReturnType<typeof setTimeout> | undefined;
     let usageRefresh: ReturnType<typeof setTimeout> | undefined;
     let active = true;
@@ -221,15 +254,27 @@ export function createWorkspaceEventDispatcher(
       usageRefresh = undefined;
       birthdays.stop();
       mail.stop();
+      tasks.stop();
+      eventDeletedNotices.stop();
     }
 
     function refreshAll() {
       birthdays.queue();
       mail.queue();
+      tasks.queue();
+      eventDeletedNotices.queue();
       void queryClient.invalidateQueries({
         refetchType: 'active',
-        predicate: ({ queryKey }) => queryKey[0] !== 'calendar-birthdays' && queryKey[0] !== 'mail',
+        predicate: ({ queryKey }) =>
+          queryKey[0] !== 'calendar-birthdays'
+          && queryKey[0] !== 'mail'
+          && queryKey[0] !== 'tasks'
+          && queryKey[0] !== 'task-event-deleted-notices',
       });
+    }
+
+    function queueEventDeletedNoticesIfFlagged() {
+      if (hasFlaggedEventDeletedNotices(queryClient, userID)) eventDeletedNotices.queue();
     }
 
     function invalidateStorageUsage() {
@@ -247,6 +292,9 @@ export function createWorkspaceEventDispatcher(
       queryClient,
       queueMailRefresh: mail.queue,
       queueBirthdayRefresh: birthdays.queue,
+      queueTasksRefresh: tasks.queue,
+      queueEventDeletedNoticesRefresh: eventDeletedNotices.queue,
+      queueEventDeletedNoticesIfFlagged,
       invalidateStorageUsage,
       notifyNoteRefresh,
     };
@@ -363,6 +411,8 @@ export function createWorkspaceEventDispatcher(
           // A query that already started may have missed a change before the stream opened.
           birthdays.queueIfStarted();
           mail.queueIfStarted();
+          tasks.queueIfStarted();
+          eventDeletedNotices.queueIfStarted();
         }
         notifyNoteRefresh({ reconnect: reconnected });
       },

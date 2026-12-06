@@ -4,6 +4,7 @@ export type ShortcutActionId =
   | 'shell.create'
   | 'shell.toggleSidebar'
   | 'shell.toggleRail'
+  | 'shell.toggleTaskList'
   | 'shell.focusFilter'
   | 'shell.cheatSheet'
   | 'shell.undo'
@@ -21,6 +22,15 @@ export type ShortcutActionId =
   | 'calendar.agenda'
   | 'calendar.delete'
   | 'nav.contacts'
+  | 'nav.tasks'
+  | 'tasks.new'
+  | 'tasks.next'
+  | 'tasks.previous'
+  | 'tasks.complete'
+  | 'tasks.archive'
+  | 'tasks.trash'
+  | 'tasks.snooze'
+  | 'tasks.waitingOn'
   | 'contacts.next'
   | 'contacts.previous'
   | 'contacts.new'
@@ -44,7 +54,7 @@ export type ShortcutActionId =
   | 'mail.snooze';
 
 export type SharedShortcutScope = 'Global' | 'Shell' | 'Navigation';
-export type PillarShortcutScope = 'Email' | 'Drive' | 'Notes' | 'Calendar' | 'Contacts';
+export type PillarShortcutScope = 'Email' | 'Drive' | 'Notes' | 'Calendar' | 'Contacts' | 'Tasks';
 export type ShortcutScope = SharedShortcutScope | PillarShortcutScope;
 
 export const shortcutScopes: readonly ShortcutScope[] = [
@@ -52,10 +62,11 @@ export const shortcutScopes: readonly ShortcutScope[] = [
   'Shell',
   'Navigation',
   'Email',
-  'Drive',
-  'Notes',
   'Calendar',
   'Contacts',
+  'Tasks',
+  'Drive',
+  'Notes',
 ];
 
 export interface ShortcutDefinition<Id extends string = ShortcutActionId> {
@@ -64,6 +75,8 @@ export interface ShortcutDefinition<Id extends string = ShortcutActionId> {
   scope: ShortcutScope;
   description: string;
   binding: string;
+  /** Optional passive fallback binding when the default binding is browser-reserved. */
+  fallbackBinding?: string;
 }
 
 export function isSharedShortcutScope(scope: ShortcutScope): scope is SharedShortcutScope {
@@ -76,10 +89,11 @@ export function scopesConflict(a: ShortcutScope, b: ShortcutScope): boolean {
 
 const pillarScopeByPrefix: readonly (readonly [string, PillarShortcutScope])[] = [
   ['/mail', 'Email'],
-  ['/drive', 'Drive'],
-  ['/notes', 'Notes'],
   ['/calendar', 'Calendar'],
   ['/contacts', 'Contacts'],
+  ['/tasks', 'Tasks'],
+  ['/drive', 'Drive'],
+  ['/notes', 'Notes'],
 ];
 
 export function pillarScopeForPath(pathname: string): PillarShortcutScope | null {
@@ -102,14 +116,17 @@ export const destructiveShortcutActions: ReadonlySet<ShortcutActionId> = new Set
   'mail.archive',
   'mail.trash',
   'calendar.delete',
+  'tasks.archive',
+  'tasks.trash',
 ]);
 
 const pillarGroupTitles: Record<PillarShortcutScope, string> = {
   Email: 'Mail',
-  Drive: 'Drive',
-  Notes: 'Notes',
   Calendar: 'Calendar',
   Contacts: 'Contacts',
+  Tasks: 'Tasks',
+  Drive: 'Drive',
+  Notes: 'Notes',
 };
 
 export interface ContextualShortcutGroup<Id extends string = ShortcutActionId> {
@@ -160,6 +177,7 @@ export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'shell.create', label: 'New item', scope: 'Shell', description: 'Create a new item in the current app', binding: 'c' },
   { id: 'shell.toggleSidebar', label: 'Toggle sidebar', scope: 'Shell', description: 'Show or hide the app sidebar', binding: '[' },
   { id: 'shell.toggleRail', label: 'Toggle navigation rail', scope: 'Shell', description: 'Show or hide navigation labels', binding: '\\' },
+  { id: 'shell.toggleTaskList', label: 'Toggle Task List', scope: 'Shell', description: 'Show or hide the floating Task List', binding: ']' },
   { id: 'shell.focusFilter', label: 'Focus filter', scope: 'Shell', description: 'Focus Workspace search scoped to the current app', binding: '/' },
   { id: 'nav.email', label: 'Go to Mail', scope: 'Navigation', description: 'Open Mail', binding: 'alt+shift+e' },
   { id: 'nav.drive', label: 'Go to Drive', scope: 'Navigation', description: 'Open Drive', binding: 'alt+shift+d' },
@@ -175,6 +193,15 @@ export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'calendar.agenda', label: 'Agenda view', scope: 'Calendar', description: 'Show a chronological list', binding: 'a' },
   { id: 'calendar.delete', label: 'Delete event', scope: 'Calendar', description: 'Delete the selected event, with Undo (Backspace works too)', binding: 'delete' },
   { id: 'nav.contacts', label: 'Go to Contacts', scope: 'Navigation', description: 'Open Contacts', binding: 'alt+shift+k' },
+  { id: 'nav.tasks', label: 'Go to Tasks', scope: 'Navigation', description: 'Open Tasks', binding: 'alt+shift+t', fallbackBinding: 'alt+shift+o' },
+  { id: 'tasks.new', label: 'New task', scope: 'Tasks', description: 'Add a task to Inbox', binding: 'n' },
+  { id: 'tasks.next', label: 'Next task', scope: 'Tasks', description: 'Select the next task on the Board or list', binding: 'j' },
+  { id: 'tasks.previous', label: 'Previous task', scope: 'Tasks', description: 'Select the previous task on the Board or list', binding: 'k' },
+  { id: 'tasks.complete', label: 'Check off', scope: 'Tasks', description: 'Check off or uncheck the selected task', binding: 'x' },
+  { id: 'tasks.archive', label: 'Archive', scope: 'Tasks', description: 'Archive the selected tasks', binding: 'e' },
+  { id: 'tasks.trash', label: 'Move to Trash', scope: 'Tasks', description: 'Move the selected tasks to Trash (Delete works too)', binding: '#', fallbackBinding: 'delete' },
+  { id: 'tasks.snooze', label: 'Snooze', scope: 'Tasks', description: 'Snooze the selected task', binding: 'b' },
+  { id: 'tasks.waitingOn', label: 'Waiting on', scope: 'Tasks', description: 'Add a Waiting On blocker to the selected task', binding: 'w' },
   { id: 'contacts.next', label: 'Next contact', scope: 'Contacts', description: 'Open the next contact in the list', binding: 'arrowdown' },
   { id: 'contacts.previous', label: 'Previous contact', scope: 'Contacts', description: 'Open the previous contact in the list', binding: 'arrowup' },
   { id: 'contacts.new', label: 'New contact', scope: 'Contacts', description: 'Open the new contact form', binding: 'n' },
@@ -266,7 +293,15 @@ export function configuredShortcuts<Id extends string = ShortcutActionId>(
   if (!overrides) return base;
   let definitions = base.map((definition) => {
     const binding = parseBinding(overrides[definition.id] ?? '');
-    return binding && !binding.some(isReserved) ? { ...definition, binding: binding.join(' ') } : definition;
+    if (binding && !binding.some(isReserved)) {
+      const normalized = binding.join(' ');
+      return {
+        ...definition,
+        binding: normalized,
+        fallbackBinding: normalized === definition.binding ? definition.fallbackBinding : undefined,
+      };
+    }
+    return definition;
   });
   // Older clients can write preferences without checking collisions. Resolve
   // them together so a valid swap between two shortcuts still works.
@@ -310,6 +345,20 @@ export function createShortcutMatcher<Id extends string = ShortcutActionId>(
     const strokes = parseBinding(binding);
     return strokes ? [{ id, first: strokes[0]!, second: strokes[1] }] : [];
   });
+  // Add passive fallback bindings (e.g. Alt+Shift+O for Go to Tasks) only when
+  // no primary active binding claims that key stroke.
+  for (const { id, scope, fallbackBinding } of definitions) {
+    if (!fallbackBinding || !isScopeActive(scope, activePillar)) continue;
+    const strokes = parseBinding(fallbackBinding);
+    if (!strokes) continue;
+    const claimed = bindings.some((b) =>
+      equivalentStroke(b.first, strokes[0]!) &&
+      ((!b.second && !strokes[1]) || (b.second !== undefined && strokes[1] !== undefined && equivalentStroke(b.second, strokes[1]))),
+    );
+    if (!claimed) {
+      bindings.push({ id, first: strokes[0]!, second: strokes[1] });
+    }
+  }
   let pending: { stroke: string; expiresAt: number } | undefined;
 
   return {
