@@ -995,3 +995,162 @@ func TestInteropMailAuthResults(t *testing.T) {
 		}
 	}
 }
+
+// TestInteropMailEmptyTrashAndSpam exercises Empty Trash and Empty Spam against
+// real Dovecot IMAP (including Empty Spam never moving to Trash and mail
+// arriving after the snapshot surviving) and real Dovecot POP3S (honoring
+// delete_on_empty_trash for both Trash and Spam and never re-downloading).
+func TestInteropMailEmptyTrashAndSpam(t *testing.T) {
+	t.Parallel()
+
+	stack := mailinterop.StartStack(t, map[string]string{
+		interopAliceEmail: interopAlicePass,
+		interopBobEmail:   interopBobPass,
+	}, false)
+	d := stack.Dovecot
+
+	// 1. Seed Dovecot IMAP Trash, Junk, and INBOX.
+	d.AppendMessage(t, interopAliceEmail, "INBOX",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Keep inbox", "Inbox stays.", localCopyRecent, ""),
+		localCopyRecent)
+	d.AppendMessage(t, interopAliceEmail, "Trash",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Old trash 1", "Delete me 1.", localCopyRecent, ""),
+		localCopyRecent)
+	d.AppendMessage(t, interopAliceEmail, "Trash",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Old trash 2", "Delete me 2.", localCopyRecent, ""),
+		localCopyRecent)
+	d.AppendMessage(t, interopAliceEmail, "Junk",
+		mailinterop.SeedMessage("Promo <promo@spam.example>", interopAliceEmail, "Junk offer 1", "Spam 1.", localCopyRecent, ""),
+		localCopyRecent)
+	d.AppendMessage(t, interopAliceEmail, "Junk",
+		mailinterop.SeedMessage("Promo <promo@spam.example>", interopAliceEmail, "Junk offer 2", "Spam 2.", localCopyRecent, ""),
+		localCopyRecent)
+
+	f := newIsolationFixture(t, testutil.WithProviderNetwork(stack.ProviderNetwork(true)))
+	stream := openMailSSE(t, f, f.aliceCookie)
+	imapAcct := createInteropIMAPAccount(t, f, false)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, imapAcct.ID, "succeeded")
+	folders := listMailFoldersHTTP(t, f, f.aliceCookie, imapAcct.ID)
+
+	emptyFolder := func(folderID string) mail.EmptyMailFolderResult {
+		t.Helper()
+		resp, raw := doJSONReq(t, f.ti, http.MethodPost, mailFoldersManagePath+"/"+folderID+"/empty", nil,
+			f.aliceCookie, sameOriginHeaders(f.ti))
+		assertAccountStatus(t, resp, raw, http.StatusOK, "")
+		return decodeIsolation[mail.EmptyMailFolderResult](t, raw)
+	}
+
+	// Empty Spam deletes permanently on Dovecot and never moves mail to Trash.
+	spamRes := emptyFolder(folders["Junk"].ID)
+	if spamRes.DeletedCount != 2 || spamRes.Folder.TotalCount != 0 {
+		t.Fatalf("Dovecot empty Junk = %+v, want deleted=2 total=0", spamRes)
+	}
+	stream.waitJob(t, "", mail.KindDeleteMessages, "succeeded")
+	if got := dovecotSubjects(t, d, interopAliceEmail, "Junk"); len(got) != 0 {
+		t.Fatalf("Dovecot Junk after empty = %v, want empty", got)
+	}
+	if got := dovecotSubjects(t, d, interopAliceEmail, "Trash"); !slices.Equal(got, []string{"Old trash 1", "Old trash 2"}) {
+		t.Fatalf("Dovecot Trash after empty Junk = %v, want untouched", got)
+	}
+
+	// Deliver a new message to Dovecot Trash that is outside Outpost's snapshot;
+	// emptying Trash must expunge only the snapshot UIDs and leave it intact.
+	d.AppendMessage(t, interopAliceEmail, "Trash",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Arrived after snapshot", "Must survive.", localCopyRecent, ""),
+		localCopyRecent)
+
+	trashRes := emptyFolder(folders["Trash"].ID)
+	if trashRes.DeletedCount != 2 || trashRes.Folder.TotalCount != 0 {
+		t.Fatalf("Dovecot empty Trash = %+v, want deleted=2 total=0", trashRes)
+	}
+	stream.waitJob(t, "", mail.KindDeleteMessages, "succeeded")
+	if got := dovecotSubjects(t, d, interopAliceEmail, "Trash"); !slices.Equal(got, []string{"Arrived after snapshot"}) {
+		t.Fatalf("Dovecot Trash after snapshot empty = %v, want [Arrived after snapshot]", got)
+	}
+	if got := dovecotSubjects(t, d, interopAliceEmail, "INBOX"); !slices.Equal(got, []string{"Keep inbox"}) {
+		t.Fatalf("Dovecot INBOX after empties = %v, want [Keep inbox]", got)
+	}
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, imapAcct.ID, "succeeded")
+	folders = listMailFoldersHTTP(t, f, f.aliceCookie, imapAcct.ID)
+	if folders["Trash"].TotalCount != 1 || folders["Junk"].TotalCount != 0 {
+		t.Fatalf("IMAP folder counts after sync = Trash %d Junk %d, want 1 and 0",
+			folders["Trash"].TotalCount, folders["Junk"].TotalCount)
+	}
+
+	// 2. Real Dovecot POP3S: Empty Trash and Empty Spam honor delete_on_empty_trash
+	// and never re-download deleted mail.
+	d.AppendMessage(t, interopBobEmail, "INBOX",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopBobEmail, "POP3 keep trash", "Stays on server.", localCopyRecent, ""),
+		localCopyRecent)
+	d.AppendMessage(t, interopBobEmail, "INBOX",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopBobEmail, "POP3 keep spam", "Stays on server too.", localCopyRecent, ""),
+		localCopyRecent)
+
+	pop3Acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
+		"provider":      "pop3",
+		"name":          "Dovecot POP3 Empty",
+		"email":         interopBobEmail,
+		"imap_host":     mailinterop.DefaultPOP3Host,
+		"imap_port":     995,
+		"imap_security": mail.SecurityTLS,
+		"imap_username": interopBobEmail,
+		"imap_password": interopBobPass,
+	})
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, pop3Acct.ID, "succeeded")
+
+	resp, raw := doJSONReq(t, f.ti, http.MethodPost, mailFoldersManagePath,
+		map[string]any{"account_id": pop3Acct.ID, "name": "Spam"}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, raw, http.StatusCreated, "")
+	popSpam := decodeIsolation[mail.MailFolderResource](t, raw)
+	resp, raw = doJSONReq(t, f.ti, http.MethodPut, mailAccountsPath+"/"+pop3Acct.ID+"/folder-roles",
+		map[string]any{"overrides": []map[string]string{{"role": mail.RoleSpam, "folder_id": popSpam.ID}}},
+		f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+
+	popFolders := listMailFoldersHTTP(t, f, f.aliceCookie, pop3Acct.ID)
+	popInbox := subjectsInFolder(t, f, f.aliceCookie, popFolders["INBOX"].ID)
+	actOnMailHTTP(t, f, f.aliceCookie, map[string]any{"action": "trash", "message_ids": []string{popInbox["POP3 keep trash"].ID}})
+	actOnMailHTTP(t, f, f.aliceCookie, map[string]any{"action": "spam", "message_ids": []string{popInbox["POP3 keep spam"].ID}})
+
+	// delete_on_empty_trash = false keeps both on Dovecot POP3S and never re-downloads them.
+	emptyFolder(popFolders["Trash"].ID)
+	emptyFolder(popFolders["Spam"].ID)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, pop3Acct.ID, "succeeded")
+	if got := subjectsInFolder(t, f, f.aliceCookie, popFolders["INBOX"].ID); len(got) != 0 {
+		t.Fatalf("POP3 INBOX re-downloaded emptied messages: %v", got)
+	}
+	if uidls := d.POP3UIDLs(t, interopBobEmail); len(uidls) != 2 {
+		t.Fatalf("Dovecot POP3 UIDLs with delete_on_empty_trash=false = %v, want 2 kept", uidls)
+	}
+
+	// Enable delete_on_empty_trash = true: emptying Trash and Spam deletes both on Dovecot POP3S.
+	h := sameOriginHeaders(f.ti)
+	h["If-Match"] = pop3Acct.ETag
+	resp, raw = doJSONReq(t, f.ti, http.MethodPatch, mailAccountsPath+"/"+pop3Acct.ID+"/pop3", map[string]any{
+		"retention":             "keep",
+		"retention_days":        14,
+		"delete_on_empty_trash": true,
+	}, f.aliceCookie, h)
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+
+	d.AppendMessage(t, interopBobEmail, "INBOX",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopBobEmail, "POP3 delete trash", "Delete from server.", localCopyRecent, ""),
+		localCopyRecent)
+	d.AppendMessage(t, interopBobEmail, "INBOX",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopBobEmail, "POP3 delete spam", "Delete from server too.", localCopyRecent, ""),
+		localCopyRecent)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, pop3Acct.ID, "succeeded")
+	popInbox = subjectsInFolder(t, f, f.aliceCookie, popFolders["INBOX"].ID)
+	actOnMailHTTP(t, f, f.aliceCookie, map[string]any{"action": "trash", "message_ids": []string{popInbox["POP3 delete trash"].ID}})
+	actOnMailHTTP(t, f, f.aliceCookie, map[string]any{"action": "spam", "message_ids": []string{popInbox["POP3 delete spam"].ID}})
+
+	emptyFolder(popFolders["Trash"].ID)
+	emptyFolder(popFolders["Spam"].ID)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, pop3Acct.ID, "succeeded")
+	if got := subjectsInFolder(t, f, f.aliceCookie, popFolders["INBOX"].ID); len(got) != 0 {
+		t.Fatalf("POP3 INBOX re-downloaded deleted messages: %v", got)
+	}
+	if uidls := d.POP3UIDLs(t, interopBobEmail); len(uidls) != 2 {
+		t.Fatalf("Dovecot POP3 UIDLs after delete_on_empty_trash=true empties = %v, want 2 (only the earlier kept pair)", uidls)
+	}
+}
