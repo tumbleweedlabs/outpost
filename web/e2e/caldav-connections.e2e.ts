@@ -289,10 +289,20 @@ test('connects a CalDAV account from Settings, shows its calendars, and disconne
   await expect(pals.getByRole('button', { name: 'Overwrite remote with my edit' })).toBeDisabled();
   await drawer.getByRole('button', { name: 'Close' }).click();
 
+  // The calendar sidebar stays uncluttered: no inline Sync now, status lines, or
+  // conflict links — only a warning icon on the account heading that opens its Settings page.
   remaining = [all[0]!];
   listed.conflicts = 1;
   await page.goto('/calendar');
-  await page.getByRole('button', { name: '1 conflict to review' }).click();
+  const calendarSidebar = page.getByTestId('pillar-sidebar');
+  await expect(calendarSidebar.getByRole('button', { name: /Sync now/ })).toHaveCount(0);
+  await expect(calendarSidebar.getByRole('button', { name: '1 conflict to review' })).toHaveCount(0);
+  await expect(calendarSidebar.getByText(/Following|Sync failed|Two-way sync/)).toHaveCount(0);
+  const warning = calendarSidebar.getByRole('link', { name: 'Sync needs attention for caldav.example.invalid · jane@example.test' });
+  await expect(warning).toBeVisible();
+  await warning.click();
+  await expect(page).toHaveURL(/\/settings\/calendar-contacts\/.+$/);
+  await card.getByRole('button', { name: '1 conflict to review' }).click();
   await expect(page.getByRole('dialog', { name: /^Conflicts in / }).locator('details.sync-conflict')).toHaveCount(1);
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);
@@ -302,8 +312,10 @@ test('connects a CalDAV account from Settings, shows its calendars, and disconne
   const sidebar = page.getByRole('heading', { name: 'caldav.example.invalid · jane@example.test' });
   await expect(sidebar).toBeVisible();
   await expect(page.getByRole('checkbox', { name: 'Show Home' })).toBeChecked();
-  // The real backend has not seen the provider grant write access yet.
-  await expect(page.getByText('Read only · Following')).toBeVisible();
+  // The real backend has not seen the provider grant write access yet, so Home shows a read-only lock icon.
+  const homeSidebarRow = calendarSidebar.locator('.calendar-collection-row').filter({ hasText: 'Home' });
+  await expect(homeSidebarRow.getByRole('img', { name: 'Read only', exact: true })).toBeVisible();
+  await expect(calendarSidebar.getByText('Read only · Following')).toHaveCount(0);
 
   await openCalendarConnection(page, 'caldav.example.invalid · jane@example.test');
   // A background refresh of the count (the event stream reconnecting, the

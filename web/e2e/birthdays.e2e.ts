@@ -15,9 +15,18 @@ test('shows live read-only Birthdays and opens the source Contact', async ({ pag
     response.url() === origin + '/api/v1/events' && response.ok());
   await page.goto(calendarURL);
   await connected;
-  const visibility = page.getByRole('checkbox', { name: 'Show Birthdays', exact: true });
+  const fromApps = page.getByTestId('calendar-from-apps');
+  await expect(fromApps.getByRole('heading', { name: 'From apps', exact: true })).toBeVisible();
+  const visibility = fromApps.getByRole('checkbox', { name: 'Show Birthdays', exact: true });
   await expect(visibility).toBeChecked();
-  await expect(page.getByText('Read only', { exact: true })).toBeVisible();
+  await expect(fromApps.getByRole('checkbox', { name: 'Show Tasks', exact: true })).toBeChecked();
+  const birthdaysRow = fromApps.locator('.calendar-collection-row').filter({ hasText: 'Birthdays' });
+  const birthdaysLock = birthdaysRow.getByRole('img', { name: 'Read only', exact: true });
+  await expect(birthdaysLock).toBeVisible();
+  await expect(fromApps.getByText('Read only', { exact: true })).toHaveCount(0);
+  await birthdaysLock.hover();
+  await expect(page.locator('.ui-tooltip').filter({ hasText: 'Read only' })).toBeVisible();
+  await page.mouse.move(0, 0);
   // New events go to the Workspace's starting Calendar, never to Birthdays.
   await page.getByRole('button', { name: 'New event', exact: true }).click();
   const quick = page.getByRole('dialog', { name: 'New event' });
@@ -76,6 +85,85 @@ test('shows live read-only Birthdays and opens the source Contact', async ({ pag
     headers: { Origin: origin, 'If-Match': changed.headers().etag! },
   })).toBeOK();
   await expect(updatedEntry).toHaveCount(0);
+});
+
+test('supports two-level Settings switches and sidebar visibility toggles for Birthdays and Tasks', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Family' });
+  await post(context, origin, '/address-books/' + book.id + '/contacts', {
+    first_name: 'Ada',
+    last_name: 'Lovelace',
+    details: [{ kind: 'BDAY', line: -1, label: '', value: '--0314' }],
+  });
+
+  await page.goto('/calendar?view=agenda&date=2027-03-13');
+  const fromApps = page.getByTestId('calendar-from-apps');
+  const birthdaysCheckbox = fromApps.getByRole('checkbox', { name: 'Show Birthdays', exact: true });
+  const tasksCheckbox = fromApps.getByRole('checkbox', { name: 'Show Tasks', exact: true });
+  const birthdayEntry = page.getByRole('button', { name: 'Ada Lovelace’s birthday', exact: true });
+
+  await expect(fromApps.getByRole('heading', { name: 'From apps', exact: true })).toBeVisible();
+  await expect(birthdaysCheckbox).toBeChecked();
+  await expect(tasksCheckbox).toBeChecked();
+  await expect(birthdayEntry).toBeVisible();
+
+  // Sidebar checkboxes save per-account visibility independently of the Settings enable switches.
+  await tasksCheckbox.click();
+  await expect(tasksCheckbox).not.toBeChecked();
+  await page.reload();
+  await expect(tasksCheckbox).not.toBeChecked();
+  await expect(birthdaysCheckbox).toBeChecked();
+  await tasksCheckbox.click();
+  await expect(tasksCheckbox).toBeChecked();
+
+  // Turning Birthdays off in Settings -> Calendar removes it from both the grid and sidebar.
+  await page.getByTestId('calendar-settings-link').click();
+  await expect(page).toHaveURL(/\/settings\/calendar$/);
+  const birthdaysSwitch = page.getByRole('switch', { name: 'Show Birthdays calendar' });
+  const tasksSwitch = page.getByRole('switch', { name: 'Show Tasks calendar' });
+  await expect(birthdaysSwitch).toBeChecked();
+  await expect(tasksSwitch).toBeChecked();
+
+  const savedBirthdaysOff = page.waitForResponse((r) =>
+    r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok());
+  await birthdaysSwitch.uncheck();
+  await savedBirthdaysOff;
+  await expect(birthdaysSwitch).not.toBeChecked();
+
+  await page.goto('/calendar?view=agenda&date=2027-03-13');
+  await expect(fromApps.getByRole('heading', { name: 'From apps', exact: true })).toBeVisible();
+  await expect(birthdaysCheckbox).toHaveCount(0);
+  await expect(birthdayEntry).toHaveCount(0);
+  await expect(tasksCheckbox).toBeChecked();
+
+  // Turning Tasks off too removes the entire "From apps" section from the sidebar.
+  await page.getByTestId('calendar-settings-link').click();
+  await expect(page).toHaveURL(/\/settings\/calendar$/);
+  const savedTasksOff = page.waitForResponse((r) =>
+    r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok());
+  await tasksSwitch.uncheck();
+  await savedTasksOff;
+  await expect(tasksSwitch).not.toBeChecked();
+
+  await page.goto('/calendar?view=agenda&date=2027-03-13');
+  await expect(fromApps).toHaveCount(0);
+
+  // Turning both back on restores the section, checkboxes, and birthday entry.
+  await page.getByTestId('calendar-settings-link').click();
+  await expect(page).toHaveURL(/\/settings\/calendar$/);
+  const savedBirthdaysOn = page.waitForResponse((r) =>
+    r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok());
+  await birthdaysSwitch.check();
+  await savedBirthdaysOn;
+  const savedTasksOn = page.waitForResponse((r) =>
+    r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok());
+  await tasksSwitch.check();
+  await savedTasksOn;
+
+  await page.goto('/calendar?view=agenda&date=2027-03-13');
+  await expect(birthdaysCheckbox).toBeChecked();
+  await expect(tasksCheckbox).toBeChecked();
+  await expect(birthdayEntry).toBeVisible();
 });
 
 test('coalesces Contact changes and refreshes Birthdays during the initial read', async ({ page, context, origin }) => {
