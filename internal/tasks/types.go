@@ -74,9 +74,11 @@ type TaskResource struct {
 	ScheduledDueTime *string            `json:"scheduled_due_time,omitempty" doc:"Scheduled due time before Snooze (HH:MM)."`
 	StartDate        *string            `json:"start_date,omitempty" doc:"Optional 'Show on Board from' date (YYYY-MM-DD)."`
 	ReturnDate       *string            `json:"return_date,omitempty" doc:"Date a finished recurring task returns to its previous Column (YYYY-MM-DD)."`
-	HasRecurrence    bool               `json:"has_recurrence" doc:"True when the task repeats on a schedule."`
-	Recurrence       *TaskRecurrence    `json:"recurrence,omitempty" doc:"Schedule-based repeat rule when this task repeats."`
-	Reminder         *TaskReminder      `json:"reminder,omitempty" doc:"Reminder trigger configuration when enabled on this task."`
+	HasRecurrence      bool               `json:"has_recurrence" doc:"True when the task repeats on a schedule."`
+	Recurrence         *TaskRecurrence    `json:"recurrence,omitempty" doc:"Schedule-based repeat rule when this task repeats."`
+	Reminder           *TaskReminder      `json:"reminder,omitempty" doc:"Reminder trigger configuration when enabled on this task."`
+	Follow             *TaskFollow        `json:"follow,omitempty" doc:"One-way Calendar event or Contact birthday schedule that this task follows."`
+	FollowEventDeleted bool               `json:"follow_event_deleted,omitempty" doc:"True when the followed Calendar event or birthday was deleted externally and awaits the User's Keep or Delete choice."`
 	CompletionCount  int64              `json:"completion_count,omitempty" doc:"Number of completed occurrences recorded in completion history."`
 	LastCompletedAt  *time.Time         `json:"last_completed_at,omitempty" doc:"UTC timestamp of the most recent recorded completion in history."`
 	CompletedAt      *time.Time         `json:"completed_at,omitempty" doc:"UTC timestamp when checked off."`
@@ -137,11 +139,13 @@ type CreateTaskParams struct {
 	StartDate   *string
 	Recurrence  *TaskRecurrenceInput
 	Reminder    *TaskReminderInput
+	Follow      *TaskFollowInput
 	Tags        []string
 	Links       []TaskLinkInput
 	Placement   string // "top" (default) or "bottom"
 	BeforeID    string
 	AfterID     string
+	Timezone    string
 }
 
 // UpdateTaskParams holds partial update fields for PATCH /api/v1/tasks/{id}.
@@ -155,6 +159,7 @@ type UpdateTaskParams struct {
 	StartDate   *string // empty string clears
 	Recurrence  *TaskRecurrenceInput
 	Reminder    *TaskReminderInput
+	Follow      *TaskFollowInput
 	Tags        *[]string
 	Links       *[]TaskLinkInput
 	Timezone    string

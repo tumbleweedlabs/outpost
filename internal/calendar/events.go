@@ -33,12 +33,13 @@ type EventSummary struct {
 }
 
 // EventDetail is a full event read including canonical iCalendar, sync upload
-// state, and invitation participation status.
+// state, invitation participation status, and active following-task count.
 type EventDetail struct {
-	Row           sqlcgen.CalendarEvent
-	SyncState     string
-	SyncDetail    string
-	Participation string
+	Row                sqlcgen.CalendarEvent
+	SyncState          string
+	SyncDetail         string
+	Participation      string
+	FollowingTaskCount int64
 }
 
 // EventScope identifies the recurrence scope of an event edit or delete.
@@ -111,7 +112,16 @@ func (s *Service) GetEvent(ctx context.Context, workspaceID, eventID string) (Ev
 			return err
 		}
 		out.Participation, err = EventParticipationTx(ctx, q, row)
-		return err
+		if err != nil {
+			return err
+		}
+		if hook := s.getEventFollowHook(); hook != nil {
+			out.FollowingTaskCount, err = hook.CountFollowingTasksTx(ctx, q, workspaceID, row)
+			if err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	return out, MapError(err)
 }
@@ -159,17 +169,31 @@ func (s *Service) EditEvent(ctx context.Context, p *authctx.Principal, origin Or
 		if err := CheckETag(ifMatch, CollectionETag(row.ID, row.Version)); err != nil {
 			return err
 		}
-		result, err = s.changeEventTx(ctx, q, origin, row, scope, &fields, destinationCalendarID)
+		result, err = s.changeEventTx(ctx, q, origin, row, scope, &fields, destinationCalendarID, EventFollowActionKeep)
 		return err
 	})
 	return result, err
 }
 
 // DeleteEvent deletes an event (or one/following occurrences of a recurring
-// series) with ETag matching.
+// series) with ETag matching, defaulting following tasks to keep.
 func (s *Service) DeleteEvent(ctx context.Context, p *authctx.Principal, origin Origin, eventID, ifMatch string, scope EventScope) error {
+	return s.DeleteEventWithAction(ctx, p, origin, eventID, ifMatch, scope, EventFollowActionKeep)
+}
+
+// DeleteEventWithAction deletes an event (or one/following occurrences of a
+// recurring series) with ETag matching and applies followAction to Tasks
+// following the event on whole-event or whole-series deletes.
+func (s *Service) DeleteEventWithAction(ctx context.Context, p *authctx.Principal, origin Origin, eventID, ifMatch string, scope EventScope, followAction EventFollowAction) error {
 	if err := origin.Validate(); err != nil {
 		return err
+	}
+	switch followAction {
+	case "", EventFollowActionKeep:
+		followAction = EventFollowActionKeep
+	case EventFollowActionDelete:
+	default:
+		return httpx.NewProblem(422, "invalid_following_tasks_action", "following_tasks_action must be keep or delete.")
 	}
 	return s.writeTx(ctx, p, func(ctx context.Context, q *sqlcgen.Queries, workspace string) error {
 		row, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: workspace, ID: eventID})
@@ -184,7 +208,7 @@ func (s *Service) DeleteEvent(ctx context.Context, p *authctx.Principal, origin 
 		if err := CheckETag(ifMatch, CollectionETag(row.ID, row.Version)); err != nil {
 			return err
 		}
-		_, err = s.changeEventTx(ctx, q, origin, row, scope, nil, nil)
+		_, err = s.changeEventTx(ctx, q, origin, row, scope, nil, nil, followAction)
 		return err
 	})
 }
@@ -323,7 +347,15 @@ func (s *Service) insertEventTxWithSession(ctx context.Context, q *sqlcgen.Queri
 	if err := messages.queueTx(ctx, q, row.ID, EventVersionKey(row), row.Summary); err != nil {
 		return row, err
 	}
-	return row, s.RecordEventUpsertTx(ctx, q, row)
+	if err := s.RecordEventUpsertTx(ctx, q, row); err != nil {
+		return row, err
+	}
+	if hook := s.getEventFollowHook(); hook != nil {
+		if err := hook.OnCalendarEventUpsertTx(ctx, q, origin, row); err != nil {
+			return row, err
+		}
+	}
+	return row, nil
 }
 
 // ReplaceEventTx is the single transactional update path for every Calendar
@@ -399,7 +431,15 @@ func (s *Service) replaceEventTxWithSession(ctx context.Context, q *sqlcgen.Quer
 	if err := messages.queueTx(ctx, q, row.ID, EventVersionKey(row), row.Summary); err != nil {
 		return row, err
 	}
-	return row, s.RecordEventUpsertTx(ctx, q, row)
+	if err := s.RecordEventUpsertTx(ctx, q, row); err != nil {
+		return row, err
+	}
+	if hook := s.getEventFollowHook(); hook != nil {
+		if err := hook.OnCalendarEventUpsertTx(ctx, q, origin, row); err != nil {
+			return row, err
+		}
+	}
+	return row, nil
 }
 
 // DeleteEventTx is the single transactional delete path for every Calendar
@@ -408,10 +448,10 @@ func (s *Service) DeleteEventTx(ctx context.Context, q *sqlcgen.Queries, origin 
 	if err := origin.Validate(); err != nil {
 		return err
 	}
-	return s.deleteEventTxWithSession(ctx, q, origin, s.newOrganizerSession(row.WorkspaceID, origin), row)
+	return s.deleteEventTxWithSession(ctx, q, origin, s.newOrganizerSession(row.WorkspaceID, origin), row, EventFollowActionKeep)
 }
 
-func (s *Service) deleteEventTxWithSession(ctx context.Context, q *sqlcgen.Queries, origin Origin, org *organizerSession, row sqlcgen.CalendarEvent) error {
+func (s *Service) deleteEventTxWithSession(ctx context.Context, q *sqlcgen.Queries, origin Origin, org *organizerSession, row sqlcgen.CalendarEvent, followAction EventFollowAction) error {
 	if !origin.AllowsReadOnlyCalendar() {
 		if err := RequireWritableCalendarTx(ctx, q, row.WorkspaceID, row.CalendarID); err != nil {
 			return err
@@ -428,10 +468,18 @@ func (s *Service) deleteEventTxWithSession(ctx context.Context, q *sqlcgen.Queri
 	if err := q.DeleteCalendarEvent(ctx, sqlcgen.DeleteCalendarEventParams{WorkspaceID: row.WorkspaceID, ID: row.ID}); err != nil {
 		return err
 	}
-	return s.RecordChangeTx(ctx, q, row.WorkspaceID, "event", row.ID, row.CalendarID, "", wsync.OpDelete)
+	if err := s.RecordChangeTx(ctx, q, row.WorkspaceID, "event", row.ID, row.CalendarID, "", wsync.OpDelete); err != nil {
+		return err
+	}
+	if hook := s.getEventFollowHook(); hook != nil {
+		if err := hook.OnCalendarEventDeleteTx(ctx, q, origin, row, followAction); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-func (s *Service) changeEventTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, row sqlcgen.CalendarEvent, scope EventScope, fields *Fields, destination *string) (sqlcgen.CalendarEvent, error) {
+func (s *Service) changeEventTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, row sqlcgen.CalendarEvent, scope EventScope, fields *Fields, destination *string, followAction EventFollowAction) (sqlcgen.CalendarEvent, error) {
 	if scope.Scope == "" && row.Recurring {
 		return row, FieldsError(ErrRecurring)
 	}
@@ -461,7 +509,7 @@ func (s *Service) changeEventTx(ctx context.Context, q *sqlcgen.Queries, origin 
 		}
 		if past == nil {
 			if future == nil {
-				return row, s.deleteEventTxWithSession(ctx, q, origin, org, row)
+				return row, s.deleteEventTxWithSession(ctx, q, origin, org, row, EventFollowActionKeep)
 			}
 			return s.replaceEventTxWithSession(ctx, q, origin, org, row, calendarID, *future)
 		}
@@ -487,7 +535,7 @@ func (s *Service) changeEventTx(ctx context.Context, q *sqlcgen.Queries, origin 
 		return s.insertEventTxWithSession(ctx, q, origin, org, row.WorkspaceID, calendarID, newID, "", next)
 	default:
 		if fields == nil {
-			return row, s.deleteEventTxWithSession(ctx, q, origin, org, row)
+			return row, s.deleteEventTxWithSession(ctx, q, origin, org, row, followAction)
 		}
 		payload, err := Patch(row.Ical, *fields, scope.Scope == "series")
 		if err != nil {

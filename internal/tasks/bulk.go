@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
@@ -169,14 +170,14 @@ func (s *Service) BulkTasksTx(ctx context.Context, q *sqlcgen.Queries, workspace
 	}
 
 	nowStr := db.FormatTime(s.clock.Now().UTC())
-	today, _ := s.resolveToday(ctx, workspaceID, params.Timezone)
+	today, loc := s.resolveToday(ctx, workspaceID, params.Timezone)
 	var (
 		res BulkTasksResult
 		err error
 	)
 	switch action {
 	case BulkActionMove:
-		res, err = s.bulkMoveTx(ctx, q, workspaceID, rows, destCol, today, nowStr)
+		res, err = s.bulkMoveTx(ctx, q, workspaceID, rows, destCol, today, loc, nowStr)
 	case BulkActionPriority:
 		res, err = s.bulkPriorityTx(ctx, q, workspaceID, rows, targetPriority, nowStr)
 	case BulkActionDueDate:
@@ -210,6 +211,7 @@ func (s *Service) bulkMoveTx(
 	rows []sqlcgen.Task,
 	destCol sqlcgen.TaskColumn,
 	today string,
+	loc *time.Location,
 	nowStr string,
 ) (BulkTasksResult, error) {
 	cols, err := q.ListTaskColumns(ctx, workspaceID)
@@ -255,6 +257,7 @@ func (s *Service) bulkMoveTx(
 		dueTime := row.DueTime
 		schedDueDate := row.ScheduledDueDate
 		schedDueTime := row.ScheduledDueTime
+		startDate := row.StartDate
 		returnDate := row.ReturnDate
 		if wasReturned {
 			completedAt = sql.NullString{}
@@ -274,9 +277,14 @@ func (s *Service) bulkMoveTx(
 				if err != nil {
 					return BulkTasksResult{}, err
 				}
+			} else if row.FollowKind == FollowKindEvent {
+				dueDate, dueTime, schedDueDate, schedDueTime, startDate, returnDate, err = s.applyEventFollowCompletionTx(ctx, q, workspaceID, row, today, loc, nowStr)
+				if err != nil {
+					return BulkTasksResult{}, err
+				}
 			}
 		} else if destCol.Role != ColumnRoleDone && oldCol.Role == ColumnRoleDone && !wasReturned {
-			if row.CompletedAt.Valid && recurrenceFromRow(row) != nil {
+			if row.CompletedAt.Valid && (recurrenceFromRow(row) != nil || row.FollowKind == FollowKindEvent) {
 				dueDate, dueTime, schedDueDate, schedDueTime, err = revertRecurringCompletionTx(ctx, q, workspaceID, row)
 				if err != nil {
 					return BulkTasksResult{}, err
@@ -298,7 +306,7 @@ func (s *Service) bulkMoveTx(
 			DueTime:              dueTime,
 			ScheduledDueDate:     schedDueDate,
 			ScheduledDueTime:     schedDueTime,
-			StartDate:            row.StartDate,
+			StartDate:            startDate,
 			RecurrenceFreq:       row.RecurrenceFreq,
 			RecurrenceInterval:   row.RecurrenceInterval,
 			RecurrenceWeekdays:   row.RecurrenceWeekdays,
@@ -440,7 +448,13 @@ func (s *Service) bulkDueDateTx(
 			schedDueTime = targetDueTime
 		}
 
-		if row.DueDate == dueDate &&
+		detachFollow := row.FollowKind == FollowKindEvent
+		returnDate := row.ReturnDate
+		if detachFollow {
+			returnDate = sql.NullString{}
+		}
+		if !detachFollow &&
+			row.DueDate == dueDate &&
 			row.DueTime == dueTime &&
 			row.ScheduledDueDate == schedDueDate &&
 			row.ScheduledDueTime == schedDueTime {
@@ -486,7 +500,7 @@ func (s *Service) bulkDueDateTx(
 			RecurrenceInterval:   row.RecurrenceInterval,
 			RecurrenceWeekdays:   row.RecurrenceWeekdays,
 			ShowDaysBeforeDue:    row.ShowDaysBeforeDue,
-			ReturnDate:           row.ReturnDate,
+			ReturnDate:           returnDate,
 			RecurrenceAnchorDate: recAnchor,
 			CompletedAt:          row.CompletedAt,
 			UpdatedAt:            nowStr,
@@ -495,6 +509,21 @@ func (s *Service) bulkDueDateTx(
 		})
 		if err != nil {
 			return BulkTasksResult{}, fmt.Errorf("tasks: bulk due_date task %s: %w", row.ID, err)
+		}
+		if detachFollow {
+			updated, err = q.UpdateTaskFollowFields(ctx, sqlcgen.UpdateTaskFollowFieldsParams{
+				FollowKind:           "",
+				FollowEventID:        sql.NullString{},
+				FollowEventUid:       sql.NullString{},
+				FollowContactID:      sql.NullString{},
+				FollowShowDaysBefore: sql.NullInt64{},
+				FollowEventDeleted:   0,
+				WorkspaceID:          workspaceID,
+				ID:                   row.ID,
+			})
+			if err != nil {
+				return BulkTasksResult{}, fmt.Errorf("tasks: bulk due_date clear follow %s: %w", row.ID, err)
+			}
 		}
 		if reminderChanged {
 			updated, err = q.UpdateTaskReminder(ctx, sqlcgen.UpdateTaskReminderParams{

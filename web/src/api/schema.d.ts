@@ -4853,6 +4853,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/{id}/keep-after-event-deleted": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Dismiss the external event-deleted notice and keep the detached Task with its last due date */
+        post: operations["keepTaskAfterEventDeleted"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{id}/move": {
         parameters: {
             query?: never;
@@ -5665,6 +5682,11 @@ export interface components {
             /** @description Source time zone if the end could not be converted to an instant. */
             end_zone?: string;
             etag: string;
+            /**
+             * Format: int64
+             * @description Number of active Tasks following this event.
+             */
+            following_task_count?: number;
             icalendar: string;
             id: string;
             location?: string;
@@ -5925,6 +5947,10 @@ export interface components {
             due_time?: string;
             /** @description Opaque strong ETag for If-Match. */
             etag: string;
+            /** @description One-way Calendar event or Contact birthday schedule that this task follows. */
+            follow?: components["schemas"]["TaskFollow"];
+            /** @description True when the followed Calendar event or birthday was deleted externally and awaits the User's Keep or Delete choice. */
+            follow_event_deleted?: boolean;
             /** @description True when the task repeats on a schedule. */
             has_recurrence: boolean;
             /** @description Type-prefixed UUIDv7 task identifier (tsk_...). */
@@ -6316,6 +6342,8 @@ export interface components {
             due_date?: string;
             /** @description Optional floating local time (HH:MM); requires due_date. */
             due_time?: string;
+            /** @description Optional one-way Calendar event or Contact birthday schedule to follow; mutually exclusive with manual recurrence. */
+            follow?: components["schemas"]["TaskFollowInput"];
             /** @description Optional structured cross-Pillar links to attach to the new Task. */
             links?: components["schemas"]["TaskLinkInput"][] | null;
             /** @description Optional parent task ID to create a 1-level Subtask. */
@@ -10260,6 +10288,44 @@ export interface components {
              */
             sync_mail_items: number;
         };
+        TaskFollow: {
+            /** @description Followed Contact ID (cnt_...) when kind is birthday. */
+            contact_id?: string;
+            /** @description Followed Calendar event ID (evt_...) when kind is event. */
+            event_id?: string;
+            /** @description Followed Calendar event UID when kind is event. */
+            event_uid?: string;
+            /**
+             * @description Schedule source this Task follows one-way (event or birthday).
+             * @enum {string}
+             */
+            kind: "event" | "birthday";
+            /** @description True when the followed event or birthday repeats on a schedule. */
+            repeating?: boolean;
+            /**
+             * Format: int64
+             * @description Optional lead time in days before the event or birthday to show the Task on the Board (e.g. 1, 3, 7, 14).
+             */
+            show_days_before?: number;
+            /** @description Current display title of the followed Calendar event (or Contact birthday). */
+            target_title?: string;
+        };
+        TaskFollowInput: {
+            /** @description Contact ID (cnt_...) to follow when kind is birthday. */
+            contact_id?: string;
+            /** @description Calendar event ID (evt_...) to follow when kind is event. */
+            event_id?: string;
+            /**
+             * @description Follow mode: event, birthday, or none to stop following.
+             * @enum {string}
+             */
+            kind: "none" | "event" | "birthday";
+            /**
+             * Format: int64
+             * @description Optional lead time in days before the event or birthday to show the Task on the Board (0..365).
+             */
+            show_days_before?: number;
+        };
         TaskLinkInput: {
             /**
              * @description Target Pillar kind (email, event, note, file, contact, or task).
@@ -10427,6 +10493,10 @@ export interface components {
             due_time?: string;
             /** @description Opaque strong ETag for If-Match. */
             etag: string;
+            /** @description One-way Calendar event or Contact birthday schedule that this task follows. */
+            follow?: components["schemas"]["TaskFollow"];
+            /** @description True when the followed Calendar event or birthday was deleted externally and awaits the User's Keep or Delete choice. */
+            follow_event_deleted?: boolean;
             /** @description True when the task repeats on a schedule. */
             has_recurrence: boolean;
             /** @description Type-prefixed UUIDv7 task identifier (tsk_...). */
@@ -10786,6 +10856,8 @@ export interface components {
             due_date?: string;
             /** @description HH:MM, or empty string to clear. */
             due_time?: string;
+            /** @description Attach or update one-way event/birthday following, or pass kind='none' to stop following. */
+            follow?: components["schemas"]["TaskFollowInput"];
             /** @description Whole-list replacement of structured cross-Pillar links; omit to leave unchanged, pass an empty array to clear. */
             links?: components["schemas"]["TaskLinkInput"][] | null;
             /** @enum {string} */
@@ -15904,6 +15976,8 @@ export interface operations {
                 send_invitations_from?: string;
                 /** @description With send_invitations_from, email only these attendees: the ones the User was shown. Omit to email every attendee the change concerns. */
                 send_invitations_to?: string[] | null;
+                /** @description How to handle Tasks following this event when deleting the whole event or series: keep (default, detaches Tasks and keeps their last due date) or delete (moves following Tasks to Trash). Ignored for single-occurrence or following-occurrences deletes. */
+                following_tasks_action?: "keep" | "delete";
             };
             header?: {
                 "If-Match"?: string;
@@ -39287,7 +39361,10 @@ export interface operations {
     };
     createTask: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
             header?: {
                 /** @description Optional UUID retry key retained for 24 hours. */
                 "Idempotency-Key"?: string;
@@ -41327,6 +41404,129 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CompleteTaskResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    keepTaskAfterEventDeleted: {
+        parameters: {
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
+            header?: {
+                /** @description Optional current ETag of the task. */
+                "If-Match"?: string;
+                /** @description Optional UUID retry key retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                /** @description Task ID (tsk_...) or T- reference. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskResource"];
                 };
             };
             /** @description Bad Request */
