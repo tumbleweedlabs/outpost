@@ -76,6 +76,7 @@ type TaskResource struct {
 	ReturnDate       *string            `json:"return_date,omitempty" doc:"Date a finished recurring task returns to its previous Column (YYYY-MM-DD)."`
 	HasRecurrence    bool               `json:"has_recurrence" doc:"True when the task repeats on a schedule."`
 	Recurrence       *TaskRecurrence    `json:"recurrence,omitempty" doc:"Schedule-based repeat rule when this task repeats."`
+	Reminder         *TaskReminder      `json:"reminder,omitempty" doc:"Reminder trigger configuration when enabled on this task."`
 	CompletionCount  int64              `json:"completion_count,omitempty" doc:"Number of completed occurrences recorded in completion history."`
 	LastCompletedAt  *time.Time         `json:"last_completed_at,omitempty" doc:"UTC timestamp of the most recent recorded completion in history."`
 	CompletedAt      *time.Time         `json:"completed_at,omitempty" doc:"UTC timestamp when checked off."`
@@ -135,6 +136,7 @@ type CreateTaskParams struct {
 	DueTime     *string
 	StartDate   *string
 	Recurrence  *TaskRecurrenceInput
+	Reminder    *TaskReminderInput
 	Tags        []string
 	Links       []TaskLinkInput
 	Placement   string // "top" (default) or "bottom"
@@ -152,6 +154,7 @@ type UpdateTaskParams struct {
 	DueTime     *string // empty string clears
 	StartDate   *string // empty string clears
 	Recurrence  *TaskRecurrenceInput
+	Reminder    *TaskReminderInput
 	Tags        *[]string
 	Links       *[]TaskLinkInput
 	Timezone    string

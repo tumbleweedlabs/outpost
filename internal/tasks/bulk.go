@@ -313,6 +313,12 @@ func (s *Service) bulkMoveTx(
 		if err != nil {
 			return BulkTasksResult{}, fmt.Errorf("tasks: bulk move task %s: %w", row.ID, err)
 		}
+		if dueDate != row.DueDate || dueTime != row.DueTime || movedIntoDone ||
+			(!wasReturned && (completedAt != row.CompletedAt || returnDate != row.ReturnDate)) {
+			if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, row.ID); err != nil {
+				return BulkTasksResult{}, err
+			}
+		}
 		// Move does not change any FTS-indexed text field (title, description, tags, waiting_on);
 		// skip indexTaskTx so tags/Waiting On indexed by later slices are never overwritten.
 		res, err := taskResourceFromRow(updated)
@@ -330,6 +336,9 @@ func (s *Service) bulkMoveTx(
 		if movedIntoDone {
 			cascaded, err := s.cascadeCompleteSubtasksTx(ctx, q, workspaceID, row.ID, destCol.ID, nowStr)
 			if err != nil {
+				return BulkTasksResult{}, err
+			}
+			if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, cascaded...); err != nil {
 				return BulkTasksResult{}, err
 			}
 			out.CascadedSubtaskIDs = append(out.CascadedSubtaskIDs, cascaded...)
@@ -443,6 +452,20 @@ func (s *Service) bulkDueDateTx(
 			continue
 		}
 
+		reminderKind, reminderOffset, reminderTime, err := resolveReminderOnScheduleChange(
+			s.resolveReminderDefaults(ctx, workspaceID),
+			row.DueDate, row.DueTime,
+			row.ReminderKind, row.ReminderOffsetMinutes, row.ReminderTime,
+			dueDate, dueTime,
+			nil,
+		)
+		if err != nil {
+			return BulkTasksResult{}, err
+		}
+		reminderChanged := reminderKind != row.ReminderKind ||
+			reminderOffset != row.ReminderOffsetMinutes ||
+			reminderTime != row.ReminderTime
+
 		recAnchor := row.RecurrenceAnchorDate
 		if row.RecurrenceFreq.Valid && strings.TrimSpace(row.RecurrenceFreq.String) != "" {
 			recAnchor = schedDueDate
@@ -472,6 +495,21 @@ func (s *Service) bulkDueDateTx(
 		})
 		if err != nil {
 			return BulkTasksResult{}, fmt.Errorf("tasks: bulk due_date task %s: %w", row.ID, err)
+		}
+		if reminderChanged {
+			updated, err = q.UpdateTaskReminder(ctx, sqlcgen.UpdateTaskReminderParams{
+				ReminderKind:          reminderKind,
+				ReminderOffsetMinutes: reminderOffset,
+				ReminderTime:          reminderTime,
+				WorkspaceID:           workspaceID,
+				ID:                    row.ID,
+			})
+			if err != nil {
+				return BulkTasksResult{}, fmt.Errorf("tasks: bulk due_date update reminder %s: %w", row.ID, err)
+			}
+		}
+		if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, row.ID); err != nil {
+			return BulkTasksResult{}, err
 		}
 		res, err := taskResourceFromRow(updated)
 		if err != nil {
@@ -603,6 +641,9 @@ func (s *Service) bulkArchiveTx(
 		if err != nil {
 			return BulkTasksResult{}, fmt.Errorf("tasks: bulk archive task %s: %w", row.ID, err)
 		}
+		if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, row.ID); err != nil {
+			return BulkTasksResult{}, err
+		}
 		res, err := taskResourceFromRow(updated)
 		if err != nil {
 			return BulkTasksResult{}, err
@@ -622,6 +663,9 @@ func (s *Service) bulkArchiveTx(
 			}
 			for _, sub := range subs {
 				cascaded[sub.ID] = struct{}{}
+				if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, sub.ID); err != nil {
+					return BulkTasksResult{}, err
+				}
 				if err := s.recordTaskChangeTx(ctx, q, workspaceID, sub.ID, sub.ParentID.String, TaskETag(sub.ID, sub.Version), wsync.OpUpsert); err != nil {
 					return BulkTasksResult{}, err
 				}
@@ -675,6 +719,9 @@ func (s *Service) bulkDeleteTx(
 		for _, item := range deleted {
 			if item.ID != row.ID {
 				cascaded[item.ID] = struct{}{}
+			}
+			if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, item.ID); err != nil {
+				return BulkTasksResult{}, err
 			}
 			if err := s.recordTaskChangeTx(ctx, q, workspaceID, item.ID, item.ParentID.String, TaskETag(item.ID, item.Version), wsync.OpDelete); err != nil {
 				return BulkTasksResult{}, err

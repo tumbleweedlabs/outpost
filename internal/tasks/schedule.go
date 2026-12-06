@@ -190,6 +190,20 @@ func (s *Service) SnoozeTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 		return res, nil
 	}
 
+	reminderKind, reminderOffset, reminderTime, err := resolveReminderOnScheduleChange(
+		s.resolveReminderDefaults(ctx, workspaceID),
+		row.DueDate, row.DueTime,
+		row.ReminderKind, row.ReminderOffsetMinutes, row.ReminderTime,
+		newDueDate, newDueTime,
+		nil,
+	)
+	if err != nil {
+		return TaskResource{}, err
+	}
+	reminderChanged := reminderKind != row.ReminderKind ||
+		reminderOffset != row.ReminderOffsetMinutes ||
+		reminderTime != row.ReminderTime
+
 	nowStr := db.FormatTime(s.clock.Now().UTC())
 	updated, err := q.SnoozeTask(ctx, sqlcgen.SnoozeTaskParams{
 		DueDate:          newDueDate,
@@ -202,6 +216,21 @@ func (s *Service) SnoozeTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 	})
 	if err != nil {
 		return TaskResource{}, fmt.Errorf("tasks: snooze task: %w", err)
+	}
+	if reminderChanged {
+		updated, err = q.UpdateTaskReminder(ctx, sqlcgen.UpdateTaskReminderParams{
+			ReminderKind:          reminderKind,
+			ReminderOffsetMinutes: reminderOffset,
+			ReminderTime:          reminderTime,
+			WorkspaceID:           workspaceID,
+			ID:                    row.ID,
+		})
+		if err != nil {
+			return TaskResource{}, fmt.Errorf("tasks: update reminder on snooze: %w", err)
+		}
+	}
+	if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, row.ID); err != nil {
+		return TaskResource{}, err
 	}
 	out, err := taskResourceFromRow(updated)
 	if err != nil {
