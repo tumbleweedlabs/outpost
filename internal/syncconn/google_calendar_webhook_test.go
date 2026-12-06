@@ -1,4 +1,4 @@
-package app_test
+package syncconn_test
 
 import (
 	"net/http"
@@ -11,6 +11,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
 const (
@@ -23,7 +24,7 @@ const (
 func newGoogleWebhookFixture(t *testing.T) googleFixture {
 	t.Helper()
 	f := newGoogleFixture(t, testutil.WithEnv(map[string]string{"OUTPOST_PUBLIC_URL": "https://outpost.example.com"}))
-	f.google.setNow(f.ti.Clock.Now)
+	f.google.setNow(f.TI.Clock.Now)
 	return f
 }
 
@@ -34,38 +35,38 @@ type syncSettings struct {
 
 func (f googleFixture) syncSettings(t *testing.T) syncSettings {
 	t.Helper()
-	stepUpAccount(t, f.ti, f.adminCookie, isolationPassword)
-	resp, body := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/admin/settings/sync", nil, f.adminCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	return decodeIsolation[syncSettings](t, body)
+	apiclient.StepUp(t, f.TI, f.AdminCookie, isolationPassword)
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, "/api/v1/admin/settings/sync", nil, f.AdminCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	return apiclient.Decode[syncSettings](t, body)
 }
 
 // setWebhooks turns Google webhooks on or off, keeping the other settings.
 func (f googleFixture) setWebhooks(t *testing.T, on bool) (*http.Response, []byte) {
 	t.Helper()
 	settings := f.syncSettings(t)
-	headers := sameOriginHeaders(f.ti)
+	headers := apiclient.SameOriginHeaders(f.TI)
 	headers["If-Match"] = settings.ETag
 	origins := settings.PrivateOrigins
 	if origins == nil {
 		origins = []string{}
 	}
-	return doJSONReq(t, f.ti, http.MethodPut, "/api/v1/admin/settings/sync", map[string]any{
+	return apiclient.DoJSON(t, f.TI, http.MethodPut, "/api/v1/admin/settings/sync", map[string]any{
 		"feed_poll_minutes": settings.FeedPollMinutes, "private_origins": origins, "google_webhooks": on,
-	}, f.adminCookie, headers)
+	}, f.AdminCookie, headers)
 }
 
 // notify sends a notification as Google would: headers only, no cookie.
 func (f googleFixture) notify(t *testing.T, header http.Header, query string) *http.Response {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodPost, f.ti.URL+googleWebhookPath+query, strings.NewReader(`{"workspace_id":"elsewhere"}`))
+	req, err := http.NewRequest(http.MethodPost, f.TI.URL+googleWebhookPath+query, strings.NewReader(`{"workspace_id":"elsewhere"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for key, values := range header {
 		req.Header[key] = values
 	}
-	resp, err := f.ti.Client.Do(req)
+	resp, err := f.TI.Client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,11 +101,11 @@ func (f googleFixture) notifyOnWatch(states ...string) *watchReplies {
 	f.google.setOnWatch(func(channel googleFakeChannel) {
 		for number, state := range states {
 			code := -1 // The request failed; the test reports it.
-			if req, err := http.NewRequest(http.MethodPost, f.ti.URL+googleWebhookPath, nil); err == nil {
+			if req, err := http.NewRequest(http.MethodPost, f.TI.URL+googleWebhookPath, nil); err == nil {
 				for key, values := range googleNotification(channel, state, number) {
 					req.Header[key] = values
 				}
-				if resp, err := f.ti.Client.Do(req); err == nil {
+				if resp, err := f.TI.Client.Do(req); err == nil {
 					_ = resp.Body.Close()
 					code = resp.StatusCode
 				}
@@ -120,7 +121,7 @@ func (f googleFixture) notifyOnWatch(states ...string) *watchReplies {
 func (f googleFixture) storedChannels(t *testing.T) int {
 	t.Helper()
 	var n int
-	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT count(*) FROM google_calendar_channels`).Scan(&n); err != nil {
+	if err := f.TI.DB.Reader().QueryRowContext(t.Context(), `SELECT count(*) FROM google_calendar_channels`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -175,7 +176,7 @@ func TestGoogleCalendarWebhooksUnavailableHTTP(t *testing.T) {
 		t.Fatalf("webhooks should be unavailable over plain HTTP: %+v", settings.SyncProviderSettings)
 	}
 	resp, body := f.setWebhooks(t, true)
-	assertAccountStatus(t, resp, body, 422, "google_webhooks_unavailable")
+	apiclient.AssertStatus(t, resp, body, 422, "google_webhooks_unavailable")
 	if !strings.Contains(string(body), "HTTPS") {
 		t.Fatalf("the refusal should say why: %s", body)
 	}
@@ -215,9 +216,9 @@ func TestGoogleCalendarWebhooksHTTP(t *testing.T) {
 	handshakes := f.notifyOnWatch("sync")
 	job := f.connectionJob(t, connection.ID)
 	resp, body := f.setWebhooks(t, true)
-	assertAccountStatus(t, resp, body, 200, "")
+	apiclient.AssertStatus(t, resp, body, 200, "")
 	job = f.waitJobChange(t, connection.ID, job)
-	awaitSyncJob(t, f.isolationFixture, job, "succeeded")
+	awaitSyncJob(t, f.syncFixture, job, "succeeded")
 	if got := handshakes.all(); !slices.Equal(got, []int{http.StatusOK, http.StatusOK}) {
 		t.Fatalf("Google's first messages answered %v, want two 200s", got)
 	}
@@ -242,7 +243,7 @@ func TestGoogleCalendarWebhooksHTTP(t *testing.T) {
 	}
 
 	// A change notification starts the normal incremental pull at once.
-	f.ti.Clock.Advance(31 * time.Second)
+	f.TI.Clock.Advance(31 * time.Second)
 	f.google.put(googlePrimary, googleEvent("lunch", "Team lunch", "2027-03-02T12:00:00-05:00"))
 	before := len(f.eventsRequests(googlePrimary))
 	f.assertNotified(t, googleNotification(primary, "exists", 1), http.StatusOK)
@@ -250,8 +251,8 @@ func TestGoogleCalendarWebhooksHTTP(t *testing.T) {
 		t.Fatal("a change notification did not start a sync")
 	}
 	job = f.waitJobChange(t, connection.ID, job)
-	awaitSyncJob(t, f.isolationFixture, job, "succeeded")
-	if subscriptionEvents(t, f.isolationFixture)["Team lunch"].ID == "" {
+	awaitSyncJob(t, f.syncFixture, job, "succeeded")
+	if subscriptionEvents(t, f.syncFixture)["Team lunch"].ID == "" {
 		t.Fatal("the notified change was not imported")
 	}
 	f.assertIncremental(t, googlePrimary, before)
@@ -268,15 +269,15 @@ func TestGoogleCalendarWebhooksHTTP(t *testing.T) {
 	before = len(f.eventsRequests(googleTeam))
 	f.pollAfter(t, time.Minute)
 	job = f.waitJobChange(t, connection.ID, job)
-	awaitSyncJob(t, f.isolationFixture, job, "succeeded")
-	if subscriptionEvents(t, f.isolationFixture)["Demo day"].ID == "" {
+	awaitSyncJob(t, f.syncFixture, job, "succeeded")
+	if subscriptionEvents(t, f.syncFixture)["Demo day"].ID == "" {
 		t.Fatal("the poller did not run the waiting notification")
 	}
 	f.assertIncremental(t, googleTeam, before)
 
 	// Requests that do not match a channel Outpost opened change nothing,
 	// whatever the body or query claim.
-	f.ti.Clock.Advance(31 * time.Second)
+	f.TI.Clock.Advance(31 * time.Second)
 	forged := []googleFakeChannel{
 		{ID: "made-up", Token: primary.Token, ResourceID: primary.ResourceID},
 		{ID: primary.ID, Token: "guessed", ResourceID: primary.ResourceID},
@@ -304,7 +305,7 @@ func TestGoogleCalendarWebhooksHTTP(t *testing.T) {
 	early := f.notifyOnWatch("sync", "exists")
 	f.pollAfter(t, 6*time.Hour+time.Minute)
 	job = f.waitJobChange(t, connection.ID, job)
-	awaitSyncJob(t, f.isolationFixture, job, "succeeded")
+	awaitSyncJob(t, f.syncFixture, job, "succeeded")
 	f.google.setOnWatch(nil)
 	if got := early.all(); !slices.Equal(got, []int{http.StatusOK, http.StatusOK, http.StatusOK, http.StatusOK}) {
 		t.Fatalf("notifications during renewal answered %v, want four 200s", got)
@@ -324,13 +325,13 @@ func TestGoogleCalendarWebhooksHTTP(t *testing.T) {
 	before = len(f.eventsRequests(googlePrimary))
 	f.pollAfter(t, time.Minute)
 	job = f.waitJobChange(t, connection.ID, job)
-	awaitSyncJob(t, f.isolationFixture, job, "succeeded")
+	awaitSyncJob(t, f.syncFixture, job, "succeeded")
 	f.assertIncremental(t, googlePrimary, before)
-	f.ti.Clock.Advance(31 * time.Second)
+	f.TI.Clock.Advance(31 * time.Second)
 	f.assertNotified(t, googleNotification(old[0], "exists", 10), http.StatusNotFound)
 	f.assertNotified(t, googleNotification(f.google.openChannels(googlePrimary)[0], "exists", 1), http.StatusOK)
 	job = f.waitJobChange(t, connection.ID, job)
-	awaitSyncJob(t, f.isolationFixture, job, "succeeded")
+	awaitSyncJob(t, f.syncFixture, job, "succeeded")
 
 	// When Google refuses a renewal, the open channels keep working until
 	// they expire, and then the account shows why and keeps polling.
@@ -338,21 +339,21 @@ func TestGoogleCalendarWebhooksHTTP(t *testing.T) {
 	f.google.setRefuseWatch(refusal)
 	f.pollAfter(t, 7*time.Hour)
 	job = f.waitJobChange(t, connection.ID, job)
-	awaitSyncJob(t, f.isolationFixture, job, "succeeded")
+	awaitSyncJob(t, f.syncFixture, job, "succeeded")
 	if got := f.google.openChannels(""); !slices.Equal(channelIDs(got), channelIDs(renewed)) {
 		t.Fatalf("a refused renewal closed the open channels: %+v", got)
 	}
 	if got := f.connection(t); got.Webhooks != "active" {
 		t.Fatalf("open channels should still count as active: %+v", got)
 	}
-	f.ti.Clock.Advance(31 * time.Second)
+	f.TI.Clock.Advance(31 * time.Second)
 	f.assertNotified(t, googleNotification(renewed[0], "exists", 2), http.StatusOK)
 	job = f.waitJobChange(t, connection.ID, job)
-	awaitSyncJob(t, f.isolationFixture, job, "succeeded")
+	awaitSyncJob(t, f.syncFixture, job, "succeeded")
 
 	f.pollAfter(t, 24*time.Hour)
 	job = f.waitJobChange(t, connection.ID, job)
-	awaitSyncJob(t, f.isolationFixture, job, "succeeded")
+	awaitSyncJob(t, f.syncFixture, job, "succeeded")
 	if got := f.connection(t); got.Webhooks != "failed" || !strings.Contains(got.WebhooksDetail, refusal) || got.State != "ready" {
 		t.Fatalf("an expired, refused account should show Google's reason: %+v", got)
 	}
@@ -363,8 +364,8 @@ func TestGoogleCalendarWebhooksHTTP(t *testing.T) {
 	f.google.put(googlePrimary, googleEvent("walk", "Morning walk", "2027-03-04T07:00:00-05:00"))
 	f.pollAfter(t, 21*time.Minute)
 	job = f.waitJobChange(t, connection.ID, job)
-	awaitSyncJob(t, f.isolationFixture, job, "succeeded")
-	if subscriptionEvents(t, f.isolationFixture)["Morning walk"].ID == "" {
+	awaitSyncJob(t, f.syncFixture, job, "succeeded")
+	if subscriptionEvents(t, f.syncFixture)["Morning walk"].ID == "" {
 		t.Fatal("polling stopped while webhooks failed")
 	}
 
@@ -373,7 +374,7 @@ func TestGoogleCalendarWebhooksHTTP(t *testing.T) {
 	f.google.setRefuseWatch("")
 	f.pollAfter(t, time.Hour+time.Minute)
 	job = f.waitJobChange(t, connection.ID, job)
-	awaitSyncJob(t, f.isolationFixture, job, "succeeded")
+	awaitSyncJob(t, f.syncFixture, job, "succeeded")
 	if got := f.connection(t); got.Webhooks != "active" || len(f.google.openChannels("")) != 2 || f.storedChannels(t) != 2 {
 		t.Fatalf("webhooks did not recover: %+v %+v", got, f.google.openChannels(""))
 	}
@@ -381,9 +382,9 @@ func TestGoogleCalendarWebhooksHTTP(t *testing.T) {
 	// Turning webhooks off stops every channel at the next sync.
 	reopened := f.google.openChannels("")
 	resp, body = f.setWebhooks(t, false)
-	assertAccountStatus(t, resp, body, 200, "")
+	apiclient.AssertStatus(t, resp, body, 200, "")
 	job = f.waitJobChange(t, connection.ID, job)
-	awaitSyncJob(t, f.isolationFixture, job, "succeeded")
+	awaitSyncJob(t, f.syncFixture, job, "succeeded")
 	for _, channel := range reopened {
 		if !f.channel(t, channel.ID).Stopped {
 			t.Fatalf("turning webhooks off left channel %s open", channel.ID)
@@ -392,7 +393,7 @@ func TestGoogleCalendarWebhooksHTTP(t *testing.T) {
 	if got := f.connection(t); got.Webhooks != "off" || f.storedChannels(t) != 0 {
 		t.Fatalf("webhooks should be off: %+v", got)
 	}
-	f.ti.Clock.Advance(31 * time.Second)
+	f.TI.Clock.Advance(31 * time.Second)
 	f.assertNotified(t, googleNotification(reopened[0], "exists", 5), http.StatusNotFound)
 	if f.connectionJob(t, connection.ID) != job {
 		t.Fatal("a notification after opt-out started a sync")
@@ -410,8 +411,8 @@ func TestGoogleCalendarWebhookDisconnectHTTP(t *testing.T) {
 	connection := f.connection(t)
 	job := f.connectionJob(t, connection.ID)
 	resp, body := f.setWebhooks(t, true)
-	assertAccountStatus(t, resp, body, 200, "")
-	awaitSyncJob(t, f.isolationFixture, f.waitJobChange(t, connection.ID, job), "succeeded")
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	awaitSyncJob(t, f.syncFixture, f.waitJobChange(t, connection.ID, job), "succeeded")
 	channel := f.google.openChannels(googlePrimary)[0]
 	if len(f.google.openChannels("")) != 2 {
 		t.Fatalf("expected two open channels: %+v", f.google.openChannels(""))
@@ -424,7 +425,7 @@ func TestGoogleCalendarWebhookDisconnectHTTP(t *testing.T) {
 	if open := f.google.openChannels(""); len(open) != 0 {
 		t.Fatalf("disconnecting left channels open at Google: %+v", open)
 	}
-	f.ti.Clock.Advance(31 * time.Second)
+	f.TI.Clock.Advance(31 * time.Second)
 	f.assertNotified(t, googleNotification(channel, "exists", 1), http.StatusNotFound)
 }
 
@@ -439,8 +440,8 @@ func TestGoogleCalendarWebhookRateLimitHTTP(t *testing.T) {
 	connection := f.connection(t)
 	job := f.connectionJob(t, connection.ID)
 	resp, body := f.setWebhooks(t, true)
-	assertAccountStatus(t, resp, body, 200, "")
-	awaitSyncJob(t, f.isolationFixture, f.waitJobChange(t, connection.ID, job), "succeeded")
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	awaitSyncJob(t, f.syncFixture, f.waitJobChange(t, connection.ID, job), "succeeded")
 	live := f.google.openChannels(googlePrimary)[0]
 
 	forged := googleNotification(googleFakeChannel{ID: "made-up", Token: "t", ResourceID: "r"}, "exists", 1)
@@ -452,6 +453,6 @@ func TestGoogleCalendarWebhookRateLimitHTTP(t *testing.T) {
 		t.Fatalf("the 31st unmatched notification answered %d", resp.StatusCode)
 	}
 	f.assertNotified(t, googleNotification(live, "sync", 1), http.StatusOK)
-	f.ti.Clock.Advance(10*time.Minute + time.Second)
+	f.TI.Clock.Advance(10*time.Minute + time.Second)
 	f.assertNotified(t, forged, http.StatusNotFound)
 }

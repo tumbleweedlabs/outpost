@@ -1,4 +1,4 @@
-package app_test
+package syncconn_test
 
 import (
 	"net/http"
@@ -7,22 +7,23 @@ import (
 	"testing"
 
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
 // groupNamed returns the Contact Group with the name in an Address Book,
 // with its card and version.
 func (f googleContactsWriteFixture) groupNamed(t *testing.T, name string) groupDocument {
 	t.Helper()
-	for _, group := range bookGroups(t, f.isolationFixture, f.bookID) {
+	for _, group := range bookGroups(t, f.syncFixture, f.bookID) {
 		if group.Name == name {
-			resp, body := doJSONReq(t, f.ti, http.MethodGet, contactGroupsPath+"/"+group.ID, nil, f.aliceCookie, nil)
-			assertAccountStatus(t, resp, body, 200, "")
-			group = decodeIsolation[groupDocument](t, body)
+			resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, contactGroupsPath+"/"+group.ID, nil, f.AliceCookie, nil)
+			apiclient.AssertStatus(t, resp, body, 200, "")
+			group = apiclient.Decode[groupDocument](t, body)
 			group.ETag = resp.Header.Get("ETag")
 			return group
 		}
 	}
-	t.Fatalf("no Contact Group %q: %+v", name, bookGroups(t, f.isolationFixture, f.bookID))
+	t.Fatalf("no Contact Group %q: %+v", name, bookGroups(t, f.syncFixture, f.bookID))
 	return groupDocument{}
 }
 
@@ -48,8 +49,8 @@ func TestGoogleContactGroupsHTTP(t *testing.T) {
 
 	// A new, empty group becomes a Google group carrying its UID.
 	resp, body := f.post(t, addressBooksPath+"/"+f.bookID+"/groups", map[string]any{"name": "Locals"})
-	assertAccountStatus(t, resp, body, 201, "")
-	locals := decodeIsolation[groupDocument](t, body)
+	apiclient.AssertStatus(t, resp, body, 201, "")
+	locals := apiclient.Decode[groupDocument](t, body)
 	uid := cardUID(t, locals.VCard)
 	w.awaitIdle(t)
 	create := f.lastPeopleWrite(t, "contactGroups")
@@ -68,7 +69,7 @@ func TestGoogleContactGroupsHTTP(t *testing.T) {
 		!strings.Contains(again.VCard, "X-GOOGLE-RESOURCE:"+google["resourceName"].(string)) {
 		t.Fatalf("the sync should keep the group under its ID and UID: %+v", again)
 	}
-	if groups := bookGroups(t, f.isolationFixture, f.bookID); len(groups) != 2 {
+	if groups := bookGroups(t, f.syncFixture, f.bookID); len(groups) != 2 {
 		t.Fatalf("expected Book club and Locals once each: %+v", groups)
 	}
 	f.settled(t, "the sync after the new group")
@@ -175,16 +176,16 @@ func TestGoogleContactGroupsRecoveryHTTP(t *testing.T) {
 	// group by its UID and the retry does not create it again.
 	f.google.loseNextAnswers(1)
 	resp, body := f.post(t, addressBooksPath+"/"+f.bookID+"/groups", map[string]any{"name": "Pantry"})
-	assertAccountStatus(t, resp, body, 201, "")
-	pantry := decodeIsolation[groupDocument](t, body)
+	apiclient.AssertStatus(t, resp, body, 201, "")
+	pantry := apiclient.Decode[groupDocument](t, body)
 	w.awaitIdle(t)
 	f.syncNow(t, "succeeded")
 	w.awaitIdle(t)
 	if creates := f.peopleWrites("contactGroups"); len(creates) != 1 || f.google.groupByName("Pantry") == nil {
 		t.Fatalf("a create whose answer was lost was sent twice: %+v", creates)
 	}
-	if again := f.groupNamed(t, "Pantry"); again.ID != pantry.ID || len(bookGroups(t, f.isolationFixture, f.bookID)) != 2 {
-		t.Fatalf("the found group should keep its ID once: %+v", bookGroups(t, f.isolationFixture, f.bookID))
+	if again := f.groupNamed(t, "Pantry"); again.ID != pantry.ID || len(bookGroups(t, f.syncFixture, f.bookID)) != 2 {
+		t.Fatalf("the found group should keep its ID once: %+v", bookGroups(t, f.syncFixture, f.bookID))
 	}
 	f.settled(t, "the lost create")
 
@@ -208,14 +209,14 @@ func TestGoogleContactGroupsRecoveryHTTP(t *testing.T) {
 		"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:import-navy\r\nFN:Navy\r\nN:Navy;;;;\r\nX-ADDRESSBOOKSERVER-KIND:group\r\n" +
 		"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:5f0c2a9e-6d1b-4c3a-9e7f-2b8d4a6c1e30\r\nEND:VCARD\r\n"
 	resp, body = f.post(t, contactsPath+"/import", map[string]string{"address_book_id": f.bookID, "vcard": file})
-	assertAccountStatus(t, resp, body, 202, "")
-	job := decodeIsolation[struct {
+	apiclient.AssertStatus(t, resp, body, 202, "")
+	job := apiclient.Decode[struct {
 		JobID string `json:"job_id"`
 	}](t, body)
-	waitUntilApp(t, func() bool {
-		res, raw := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/jobs/"+job.JobID, nil, f.aliceCookie, nil)
-		return res.StatusCode == 200 && decodeIsolation[jobs.Job](t, raw).Status == jobs.StatusSucceeded
-	}, "group import into Google Contacts")
+	apiclient.Eventually(t, syncWaitLimit, "group import into Google Contacts", func() bool {
+		res, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, "/api/v1/jobs/"+job.JobID, nil, f.AliceCookie, nil)
+		return res.StatusCode == 200 && apiclient.Decode[jobs.Job](t, raw).Status == jobs.StatusSucceeded
+	})
 	w.awaitIdle(t)
 	navy := f.google.groupByName("Navy")
 	if navy == nil || !strings.Contains(jsonOf(navy["clientData"]), "import-navy") {
@@ -252,7 +253,7 @@ func TestGoogleContactGroupsRecoveryHTTP(t *testing.T) {
 	if live := f.contacts(t); live["Grace Hopper"].ID != grace.ID || len(f.google.livePeople()) != 4 {
 		t.Fatalf("Grace should stay after her group went: %+v %v", live, f.google.livePeople())
 	}
-	if card, _ := rawContactVCard(t, f.isolationFixture, grace.ID); strings.Contains(card, navyResource) {
+	if card, _ := rawContactVCard(t, f.syncFixture, grace.ID); strings.Contains(card, navyResource) {
 		t.Fatalf("Grace's card still names the deleted group:\n%s", card)
 	}
 
@@ -261,7 +262,7 @@ func TestGoogleContactGroupsRecoveryHTTP(t *testing.T) {
 	f.google.removeGroup("contactGroups/5a1b")
 	f.syncNow(t, "succeeded")
 	w.awaitIdle(t)
-	for _, group := range bookGroups(t, f.isolationFixture, f.bookID) {
+	for _, group := range bookGroups(t, f.syncFixture, f.bookID) {
 		if group.Name == "Book club" {
 			t.Fatalf("the group Google deleted stayed: %+v", group)
 		}
@@ -280,14 +281,14 @@ func TestGoogleContactGroupsRecoveryHTTP(t *testing.T) {
 	writes := len(f.peopleWrites("contactGroups"))
 	for _, path := range []string{syncCollectionsPath + "/" + book.ID + "/read-only", connectionsPath + "/" + w.connectionID + "/read-only"} {
 		resp, body := f.post(t, path, map[string]bool{"read_only": true})
-		assertAccountStatus(t, resp, body, 204, "")
+		apiclient.AssertStatus(t, resp, body, 204, "")
 		pantry = f.groupNamed(t, "Pantry")
 		resp, body = f.post(t, addressBooksPath+"/"+f.bookID+"/groups", map[string]any{"name": "Locked"})
-		assertAccountStatus(t, resp, body, 403, "read_only_address_book")
+		apiclient.AssertStatus(t, resp, body, 403, "read_only_address_book")
 		w.change(t, http.MethodPatch, contactGroupsPath+"/"+pantry.ID, pantry.ETag, map[string]any{"name": "Locked"}, 403, "read_only_address_book")
 		w.change(t, http.MethodDelete, contactGroupsPath+"/"+pantry.ID, pantry.ETag, nil, 403, "read_only_address_book")
 		resp, body = f.post(t, path, map[string]bool{"read_only": false})
-		assertAccountStatus(t, resp, body, 204, "")
+		apiclient.AssertStatus(t, resp, body, 204, "")
 	}
 	if got := f.peopleWrites("contactGroups"); len(got) != writes {
 		t.Fatalf("a read-only Address Book changed a group on Google: %+v", got[writes:])
@@ -332,7 +333,7 @@ func TestGoogleContactGroupsRecoveryHTTP(t *testing.T) {
 		t.Fatalf("expected one waiting group change: %+v", connection)
 	}
 	resp, body = f.post(t, syncCollectionsPath+"/"+book.ID+"/unfollow", map[string]any{"expected_events": 0, "expected_contacts": len(f.contacts(t)), "keep_copies": true})
-	assertAccountStatus(t, resp, body, 204, "")
+	apiclient.AssertStatus(t, resp, body, 204, "")
 	if n := w.count(t, "SELECT count(*) FROM dav_pushes WHERE connection_id = ?", w.connectionID); n != 0 {
 		t.Fatalf("%d changes survived unfollowing", n)
 	}

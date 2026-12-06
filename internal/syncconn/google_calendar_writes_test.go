@@ -1,4 +1,4 @@
-package app_test
+package syncconn_test
 
 import (
 	"net/http"
@@ -9,6 +9,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/providersync"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
 // googleWriteFixture is a Google account signed in with write access, its
@@ -70,7 +71,7 @@ func (f googleWriteFixture) respond(t *testing.T, event httpapi.CalendarEventRes
 
 func (f googleWriteFixture) editSeries(t *testing.T, event httpapi.CalendarEventResource, fields any) httpapi.CalendarEventDocument {
 	t.Helper()
-	return decodeIsolation[httpapi.CalendarEventDocument](t, f.twoWay.change(t, http.MethodPatch, calendarEventsPath+"/"+event.ID+"?scope=series", event.ETag, fields, 200, ""))
+	return apiclient.Decode[httpapi.CalendarEventDocument](t, f.twoWay.change(t, http.MethodPatch, calendarEventsPath+"/"+event.ID+"?scope=series", event.ETag, fields, 200, ""))
 }
 
 // attendee finds one attendee in a Google event resource.
@@ -92,7 +93,7 @@ func TestGoogleCalendarWritesHTTP(t *testing.T) {
 	t.Parallel()
 	f := newGoogleWriteFixture(t)
 	w := f.twoWay
-	events := subscriptionEvents(t, f.isolationFixture)
+	events := subscriptionEvents(t, f.syncFixture)
 	standup, garden := events["Standup"], events["Garden day"]
 
 	// An edit patches only the changed fields.
@@ -112,7 +113,7 @@ func TestGoogleCalendarWritesHTTP(t *testing.T) {
 	}
 
 	// A new event is inserted with its own UID.
-	created := createCalendarEventHTTP(t, f.isolationFixture, map[string]any{
+	created := createCalendarEventHTTP(t, f.syncFixture, map[string]any{
 		"calendar_id": w.cal.ID, "summary": "Picnic lunch", "start": "2027-04-01T12:00", "end": "2027-04-01T13:00", "timezone": "America/New_York",
 		"attendees": []string{"dan@example.test"},
 	}, "")
@@ -148,7 +149,7 @@ func TestGoogleCalendarWritesHTTP(t *testing.T) {
 	}
 	f.respond(t, events["Neighbour party"], "accepted", http.StatusConflict, "not_invited")
 	standupTag = f.google.get(googlePrimary, "standup")["etag"].(string)
-	answered := decodeIsolation[httpapi.CalendarEventDocument](t, f.respond(t, series.CalendarEventResource, "declined", 200, ""))
+	answered := apiclient.Decode[httpapi.CalendarEventDocument](t, f.respond(t, series.CalendarEventResource, "declined", 200, ""))
 	if answered.Participation != "declined" || answered.SyncState != "pending" {
 		t.Fatalf("the answer is not saved locally: %+v", answered)
 	}
@@ -195,9 +196,9 @@ func TestGoogleCalendarWritesHTTP(t *testing.T) {
 
 	// Pulling again finds Outpost's own versions and changes nothing.
 	writes := len(f.google.writes())
-	before := subscriptionEvents(t, f.isolationFixture)
+	before := subscriptionEvents(t, f.syncFixture)
 	f.syncNow(t, "succeeded")
-	after := subscriptionEvents(t, f.isolationFixture)
+	after := subscriptionEvents(t, f.syncFixture)
 	if len(f.google.writes()) != writes || len(after) != len(before) || after["Team standup"].ETag != before["Team standup"].ETag ||
 		after["Picnic lunch"].ID != created.ID || after["Picnic lunch"].ETag != before["Picnic lunch"].ETag || after["Garden party"].ID != "" {
 		t.Fatalf("the sync after writing changed or duplicated events:\nbefore %+v\nafter  %+v", before, after)
@@ -206,9 +207,9 @@ func TestGoogleCalendarWritesHTTP(t *testing.T) {
 		!strings.Contains(doc.ICalendar, "SUMMARY:Standup in the park") || !strings.Contains(doc.ICalendar, "SUMMARY:Standup (moved)") {
 		t.Fatalf("the series lost a change on the next sync:\n%s", doc.ICalendar)
 	}
-	calendarSearchHits(t, f.isolationFixture, "picnic", 1)
-	calendarSearchHits(t, f.isolationFixture, "gloves", 0)
-	if hit := calendarSearchHits(t, f.isolationFixture, "park", 1)[0]; hit.ID != standup.ID {
+	calendarSearchHits(t, f.syncFixture, "picnic", 1)
+	calendarSearchHits(t, f.syncFixture, "gloves", 0)
+	if hit := calendarSearchHits(t, f.syncFixture, "park", 1)[0]; hit.ID != standup.ID {
 		t.Fatalf("search lost the changed occurrence: %+v", hit)
 	}
 
@@ -217,8 +218,8 @@ func TestGoogleCalendarWritesHTTP(t *testing.T) {
 	gardenTag = f.google.get(googlePrimary, "garden")["etag"]
 	file := scopedCalendarFixture("UID:garden@google.com", "DTSTART;VALUE=DATE:20270321", "SUMMARY:Garden again")
 	resp, body := f.post(t, calendarImportsPath, map[string]any{"calendar_id": w.cal.ID, "icalendar": file, "duplicate_policy": "update"})
-	assertAccountStatus(t, resp, body, 202, "")
-	if got := awaitCalendarImport(t, f.isolationFixture, resp.Header.Get("Location")); got.Created != 1 {
+	apiclient.AssertStatus(t, resp, body, 202, "")
+	if got := awaitCalendarImport(t, f.syncFixture, resp.Header.Get("Location")); got.Created != 1 {
 		t.Fatalf("import did not create the event again: %+v", got)
 	}
 	w.awaitIdle(t)
@@ -230,13 +231,13 @@ func TestGoogleCalendarWritesHTTP(t *testing.T) {
 	if connection := f.connection(t); connection.PendingChanges != 0 || connection.Conflicts != 0 {
 		t.Fatalf("the restored event did not finish: %+v", connection)
 	}
-	if again := subscriptionEvents(t, f.isolationFixture)["Garden again"]; again.ID == "" || f.event(t, again.ID).SyncState != "" {
+	if again := subscriptionEvents(t, f.syncFixture)["Garden again"]; again.ID == "" || f.event(t, again.ID).SyncState != "" {
 		t.Fatalf("the restored event is not live and sent: %+v", again)
 	}
-	calendarSearchHits(t, f.isolationFixture, "garden again", 1)
+	calendarSearchHits(t, f.syncFixture, "garden again", 1)
 
 	// The shared calendar stays read-only.
-	team := subscriptionEvents(t, f.isolationFixture)["Design review"]
+	team := subscriptionEvents(t, f.syncFixture)["Design review"]
 	w.change(t, http.MethodPatch, calendarEventsPath+"/"+team.ID, team.ETag, map[string]string{"summary": "Mine now"}, 403, "read_only_calendar")
 	for _, req := range f.google.writes() {
 		if strings.Contains(req.Path, url.PathEscape(googleTeam)) {
@@ -259,7 +260,7 @@ func TestGoogleCalendarWriteConflictsHTTP(t *testing.T) {
 	t.Parallel()
 	f := newGoogleWriteFixture(t)
 	w := f.twoWay
-	events := subscriptionEvents(t, f.isolationFixture)
+	events := subscriptionEvents(t, f.syncFixture)
 	garden, standup, party := events["Garden day"], events["Standup"], events["Neighbour party"]
 
 	// Google's copy changed after Outpost last read it.
@@ -268,7 +269,7 @@ func TestGoogleCalendarWriteConflictsHTTP(t *testing.T) {
 	f.google.put(googlePrimary, moved)
 	f.twoWay.edit(t, garden, map[string]string{"summary": "Local garden"})
 	w.awaitIdle(t)
-	live := subscriptionEvents(t, f.isolationFixture)
+	live := subscriptionEvents(t, f.syncFixture)
 	conflicts := w.conflicts(t)
 	if live["Garden moved by phone"].ID != garden.ID || live["Local garden"].ID != "" || len(conflicts) != 1 ||
 		conflicts[0].Reason != "changed_remotely" || conflicts[0].EventID != garden.ID {
@@ -280,8 +281,8 @@ func TestGoogleCalendarWriteConflictsHTTP(t *testing.T) {
 	doc := w.conflict(t, conflicts[0].ID)
 	assertContains(t, doc.LocalICalendar, "SUMMARY:Local garden")
 	assertContains(t, doc.RemoteICalendar, "SUMMARY:Garden moved by phone")
-	calendarSearchHits(t, f.isolationFixture, "phone", 1)
-	calendarSearchHits(t, f.isolationFixture, "local garden", 0)
+	calendarSearchHits(t, f.syncFixture, "phone", 1)
+	calendarSearchHits(t, f.syncFixture, "local garden", 0)
 
 	// Google refuses the write outright.
 	f.google.fail(googleFailure{http.StatusForbidden, "forbiddenForNonOrganizer", "Shared properties can only be changed by the organizer of the event."})
@@ -292,7 +293,7 @@ func TestGoogleCalendarWriteConflictsHTTP(t *testing.T) {
 	if rejected < 0 || conflicts[rejected].Reason != "rejected" || !strings.Contains(w.conflict(t, conflicts[rejected].ID).Detail, "organizer") {
 		t.Fatalf("a refused write was not kept for review: %+v", conflicts)
 	}
-	if live := subscriptionEvents(t, f.isolationFixture); live["Neighbour party"].ID != party.ID {
+	if live := subscriptionEvents(t, f.syncFixture); live["Neighbour party"].ID != party.ID {
 		t.Fatalf("a refused write did not bring Google's copy back: %+v", live)
 	}
 
@@ -314,7 +315,7 @@ func TestGoogleCalendarWriteConflictsHTTP(t *testing.T) {
 	if connection := f.connection(t); connection.PendingChanges != 0 || connection.FailedChanges != 0 || connection.Conflicts != 2 {
 		t.Fatalf("the retried write is still counted: %+v", connection)
 	}
-	if hit := calendarSearchHits(t, f.isolationFixture, "later", 1)[0]; hit.ID != standup.ID {
+	if hit := calendarSearchHits(t, f.syncFixture, "later", 1)[0]; hit.ID != standup.ID {
 		t.Fatalf("search does not show the retried edit: %+v", hit)
 	}
 }
@@ -333,7 +334,7 @@ func TestGoogleCalendarWriteAccessHTTP(t *testing.T) {
 		t.Fatalf("a read-only sign-in should ask for write access: %+v", connection)
 	}
 	resp, body := f.post(t, connectionsPath+"/"+connection.ID+"/calendars", map[string]string{"name": "Trips"})
-	assertAccountStatus(t, resp, body, 409, "read_only_provider")
+	apiclient.AssertStatus(t, resp, body, 409, "read_only_provider")
 	if !strings.Contains(string(body), "Reauthorize") {
 		t.Fatalf("the refusal does not say how to get write access: %s", body)
 	}
@@ -344,31 +345,31 @@ func TestGoogleCalendarWriteAccessHTTP(t *testing.T) {
 	if got := f.signIn(t, connection.ID).Get("reauthorized"); got != connection.ID {
 		t.Fatalf("reauthorization redirect named %q", got)
 	}
-	awaitSyncJob(t, f.isolationFixture, f.connectionJob(t, connection.ID), "succeeded")
+	awaitSyncJob(t, f.syncFixture, f.connectionJob(t, connection.ID), "succeeded")
 	connection = f.connection(t)
 	personal := f.collection(t, "Personal")
 	if connection.NeedsWriteAccess || connection.ReadOnly || !personal.Writable || f.calendar(t, personal.CalendarID).ReadOnly {
 		t.Fatalf("reauthorizing with write access left the account read-only: %+v", connection)
 	}
 	resp, body = f.post(t, connectionsPath+"/"+connection.ID+"/calendars", map[string]string{"name": "Trips"})
-	assertAccountStatus(t, resp, body, 409, "read_only_provider")
+	apiclient.AssertStatus(t, resp, body, 409, "read_only_provider")
 
 	// Full access creates the calendar on Google and follows it.
 	f.oauth.set(func(o *oauthFixture) { o.scope = providersync.GoogleCalendarScope })
 	if got := f.signIn(t, connection.ID).Get("reauthorized"); got != connection.ID {
 		t.Fatalf("reauthorization redirect named %q", got)
 	}
-	awaitSyncJob(t, f.isolationFixture, f.connectionJob(t, connection.ID), "succeeded")
+	awaitSyncJob(t, f.syncFixture, f.connectionJob(t, connection.ID), "succeeded")
 	resp, body = f.post(t, connectionsPath+"/"+connection.ID+"/calendars", map[string]string{"name": "Trips"})
-	assertAccountStatus(t, resp, body, 201, "")
-	trips := decodeIsolation[httpapi.SyncCollectionResource](t, body)
+	apiclient.AssertStatus(t, resp, body, 201, "")
+	trips := apiclient.Decode[httpapi.SyncCollectionResource](t, body)
 	if trips.Name != "Trips" || !trips.Followed || !trips.Writable || trips.CalendarID == "" {
 		t.Fatalf("the new calendar is not followed and editable: %+v", trips)
 	}
 	if insert := f.lastWriteTo(t, googleAPIPath+"calendars"); insert.Body["summary"] != "Trips" {
 		t.Fatalf("Google did not get the new calendar: %+v", insert)
 	}
-	awaitSyncJob(t, f.isolationFixture, f.connectionJob(t, connection.ID), "succeeded")
+	awaitSyncJob(t, f.syncFixture, f.connectionJob(t, connection.ID), "succeeded")
 	cal := f.calendar(t, trips.CalendarID)
 	if cal.Name != "Trips" || cal.ReadOnly || cal.SyncConnectionID != connection.ID {
 		t.Fatalf("the new Calendar is not linked: %+v", cal)
@@ -376,20 +377,20 @@ func TestGoogleCalendarWriteAccessHTTP(t *testing.T) {
 
 	// An event on it reaches the new Google calendar.
 	w := twoWayFixture{davConnectFixture: f.davConnectFixture, connectionID: connection.ID, cal: cal}
-	createCalendarEventHTTP(t, f.isolationFixture, map[string]any{
+	createCalendarEventHTTP(t, f.syncFixture, map[string]any{
 		"calendar_id": cal.ID, "summary": "Lisbon", "start": "2027-05-01", "end": "2027-05-04",
 	}, "")
 	w.awaitIdle(t)
 	if insert := f.lastWriteTo(t, googleEventPath("created1@group.calendar.google.com", "")); insert.Body["summary"] != "Lisbon" {
 		t.Fatalf("the event did not reach the new calendar: %+v", insert)
 	}
-	if hit := calendarSearchHits(t, f.isolationFixture, "lisbon", 1)[0]; hit.CalendarID != cal.ID {
+	if hit := calendarSearchHits(t, f.syncFixture, "lisbon", 1)[0]; hit.CalendarID != cal.ID {
 		t.Fatalf("search does not show the new event: %+v", hit)
 	}
 
 	// Another User cannot create calendars on Alice's account.
-	resp, body = doJSONReq(t, f.ti, http.MethodPost, connectionsPath+"/"+connection.ID+"/calendars", map[string]string{"name": "Bob's"}, f.bobCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, resp, body, 404, "not_found")
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPost, connectionsPath+"/"+connection.ID+"/calendars", map[string]string{"name": "Bob's"}, f.BobCookie, apiclient.SameOriginHeaders(f.TI))
+	apiclient.AssertStatus(t, resp, body, 404, "not_found")
 }
 
 // lastWriteTo is the latest write request Google received for one path.
@@ -416,17 +417,17 @@ func TestGoogleCalendarWriteImportAndDetachHTTP(t *testing.T) {
 		"DTSTART;VALUE=DATE:20270322", "SUMMARY:Imported walk",
 	)
 	resp, body := f.post(t, calendarImportsPath+"/preview", map[string]any{"calendar_id": w.cal.ID, "icalendar": file})
-	assertAccountStatus(t, resp, body, 200, "")
+	apiclient.AssertStatus(t, resp, body, 200, "")
 	expected := map[string]string{}
-	for _, collision := range decodeIsolation[importPreview](t, body).Collisions {
+	for _, collision := range apiclient.Decode[importPreview](t, body).Collisions {
 		expected[collision.UID] = collision.ETag
 	}
 	gardenTag := f.google.get(googlePrimary, "garden")["etag"].(string)
 	resp, body = f.post(t, calendarImportsPath, map[string]any{
 		"calendar_id": w.cal.ID, "icalendar": file, "duplicate_policy": "update", "expected_etags": expected,
 	})
-	assertAccountStatus(t, resp, body, 202, "")
-	if got := awaitCalendarImport(t, f.isolationFixture, resp.Header.Get("Location")); got.Updated != 1 || got.Created != 1 {
+	apiclient.AssertStatus(t, resp, body, 202, "")
+	if got := awaitCalendarImport(t, f.syncFixture, resp.Header.Get("Location")); got.Updated != 1 || got.Created != 1 {
 		t.Fatalf("import did not update one event and create one: %+v", got)
 	}
 	w.awaitIdle(t)
@@ -437,26 +438,26 @@ func TestGoogleCalendarWriteImportAndDetachHTTP(t *testing.T) {
 	if insert := f.lastWriteTo(t, googleEventPath(googlePrimary, "")); insert.Body["iCalUID"] != "import@example.test" {
 		t.Fatalf("Google did not get the imported event: %+v", insert)
 	}
-	calendarSearchHits(t, f.isolationFixture, "imported", 2)
+	calendarSearchHits(t, f.syncFixture, "imported", 2)
 
 	// One change waits after an outage; then Alice stops following.
 	f.google.fail(googleFailure{http.StatusServiceUnavailable, "backendError", "Backend Error"})
-	walk := subscriptionEvents(t, f.isolationFixture)["Imported walk"]
+	walk := subscriptionEvents(t, f.syncFixture)["Imported walk"]
 	w.edit(t, walk, map[string]string{"summary": "Walk while detaching"})
 	w.awaitIdle(t)
 	if connection := f.connection(t); connection.PendingChanges != 1 {
 		t.Fatalf("expected one waiting change: %+v", connection)
 	}
 	personal := f.collection(t, "Personal")
-	resp, body = doJSONReq(t, f.ti, http.MethodGet, syncCollectionsPath+"/"+personal.ID+"/unfollow", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	count := decodeIsolation[struct{ Events int }](t, body).Events
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodGet, syncCollectionsPath+"/"+personal.ID+"/unfollow", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	count := apiclient.Decode[struct{ Events int }](t, body).Events
 	resp, body = f.post(t, syncCollectionsPath+"/"+personal.ID+"/unfollow", map[string]any{"expected_events": count, "keep_copies": true})
-	assertAccountStatus(t, resp, body, 204, "")
+	apiclient.AssertStatus(t, resp, body, 204, "")
 	if n := w.count(t, "SELECT count(*) FROM dav_pushes WHERE connection_id = ?", w.connectionID); n != 0 {
 		t.Fatalf("%d changes survived unfollowing", n)
 	}
-	kept := subscriptionEvents(t, f.isolationFixture)["Walk while detaching"]
+	kept := subscriptionEvents(t, f.syncFixture)["Walk while detaching"]
 	if cal := f.calendar(t, kept.CalendarID); kept.ID != walk.ID || cal.ReadOnly || cal.SyncConnectionID != "" {
 		t.Fatalf("the kept copy is not a local event: %+v %+v", kept, cal)
 	}
@@ -466,6 +467,6 @@ func TestGoogleCalendarWriteImportAndDetachHTTP(t *testing.T) {
 	if got := len(f.google.writes()); got != writes {
 		t.Fatalf("a detached copy reached Google: %+v", f.google.writes()[writes:])
 	}
-	calendarSearchHits(t, f.isolationFixture, "kept locally", 1)
-	calendarSearchHits(t, f.isolationFixture, "detaching", 0)
+	calendarSearchHits(t, f.syncFixture, "kept locally", 1)
+	calendarSearchHits(t, f.syncFixture, "detaching", 0)
 }
