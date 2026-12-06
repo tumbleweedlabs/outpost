@@ -23,6 +23,8 @@ test.describe('Notes and standalone Drive Markdown', () => {
     const tree = page.getByRole('navigation', { name: 'Note Folders' });
     const list = page.getByRole('navigation', { name: 'Notes list' });
     const heading = page.getByTestId('notes-list-pane').getByRole('heading', { level: 2 });
+    // Resuming the newest note in Notes/Projects/Ideas reveals Projects and Ideas.
+    await expect(page.getByTestId('note-editor-pane')).toBeVisible();
     await tree.getByRole('button', { name: 'Projects', exact: true }).click();
     await tree.getByRole('button', { name: 'Ideas', exact: true }).click();
     await expect(heading).toHaveText('Ideas');
@@ -1629,7 +1631,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     const tree = page.getByRole('navigation', { name: 'Note Folders' });
     const list = page.getByRole('navigation', { name: 'Notes list' });
 
-    // Select Polish (which also expands it) once the initial note view settles so Nested is visible.
+    // Resuming ChildNote already expanded Polish; select Polish (keeping Nested visible).
     await expect(page.getByTestId('note-editor-pane')).toBeVisible();
     await tree.getByRole('button', { name: 'Polish', exact: true }).click();
     await expect(tree.getByRole('button', { name: 'Nested', exact: true })).toBeVisible();
@@ -2029,9 +2031,11 @@ test.describe('Notes and standalone Drive Markdown', () => {
     const subDir = join(inboxDir, 'Sub');
     await mkdir(subDir, { recursive: true });
     await mkdir(targetDir, { recursive: true });
+    await writeFile(join(subDir, 'Child.md'), '# Child\n\nInside sub.\n');
+    const older = new Date(Date.now() - 3600_000);
+    await utimes(join(subDir, 'Child.md'), older, older);
     await writeFile(join(inboxDir, 'OpenNote.md'), '# OpenNote\n\nInitial line.\n');
     await writeFile(join(inboxDir, 'Second.md'), '# Second\n\nSecond body.\n');
-    await writeFile(join(subDir, 'Child.md'), '# Child\n\nInside sub.\n');
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await post(context, origin, '/drive/rescan');
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -2085,6 +2089,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     // 3. Dragging a folder onto another folder moves it with Undo; dropping onto its own descendant is refused.
     await expect(notesRootBtn).toHaveAttribute('draggable', 'false');
     await expect(inboxBtn).toHaveAttribute('draggable', 'true');
+    await inboxBtn.dblclick();
     const subBtn = tree.getByRole('button', { name: 'Sub', exact: true });
     await expect(subBtn).toBeVisible();
     // Dropping Inbox onto its own descendant Sub is refused.
@@ -2107,6 +2112,88 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await notesRootBtn.dragTo(targetBtn);
     await expect(page.getByTestId('toast').filter({ hasText: 'Moved “Notes”' })).toHaveCount(0);
     await expect.poll(() => readdir(targetDir)).not.toContain('Notes');
+  });
+
+  test('hides chevrons on leaf and hidden-only folders, toggles on double-click, and supports folder right-click menus', async ({ page, context, origin, dataDir }) => {
+    const notesRoot = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    await mkdir(join(notesRoot, 'Leaf'), { recursive: true });
+    await mkdir(join(notesRoot, 'HiddenOnly', '.secret'), { recursive: true });
+    await mkdir(join(notesRoot, 'Parent', 'Child'), { recursive: true });
+    await writeFile(join(notesRoot, 'Parent', 'Child', 'Nested.md'), '# Nested\n');
+    const older = new Date(Date.now() - 3600_000);
+    await utimes(join(notesRoot, 'Parent', 'Child', 'Nested.md'), older, older);
+    await writeFile(join(notesRoot, 'HiddenOnly', 'Visible.md'), '# Visible\n');
+    await writeFile(join(notesRoot, 'Leaf', 'OnlyNote.md'), '# OnlyNote\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    await page.goto('/notes');
+    const tree = page.getByRole('navigation', { name: 'Note Folders' });
+    const heading = page.getByTestId('notes-list-pane').getByRole('heading', { level: 2 });
+
+    // Leaf (notes only) and HiddenOnly (only a dot-folder inside) show no expand chevron before ever opening.
+    const leafBtn = tree.getByRole('button', { name: 'Leaf', exact: true });
+    const hiddenOnlyBtn = tree.getByRole('button', { name: 'HiddenOnly', exact: true });
+    const parentBtn = tree.getByRole('button', { name: 'Parent', exact: true });
+    await expect(leafBtn).toBeVisible();
+    await expect(hiddenOnlyBtn).toBeVisible();
+    await expect(parentBtn).toBeVisible();
+    await expect(tree.getByRole('button', { name: /^(Expand|Collapse) Leaf$/ })).toHaveCount(0);
+    await expect(tree.getByRole('button', { name: /^(Expand|Collapse) HiddenOnly$/ })).toHaveCount(0);
+    await expect(tree.getByRole('button', { name: 'Expand Parent', exact: true })).toBeVisible();
+
+    // Single click on Parent opens it without expanding; double-click expands and collapses it.
+    await parentBtn.click();
+    await expect(heading).toHaveText('Parent');
+    await expect(tree.getByRole('button', { name: 'Child', exact: true })).toHaveCount(0);
+    await parentBtn.dblclick();
+    const childBtn = tree.getByRole('button', { name: 'Child', exact: true });
+    await expect(childBtn).toBeVisible();
+    await expect(tree.getByRole('button', { name: 'Collapse Parent', exact: true })).toBeVisible();
+    await expect(tree.getByRole('button', { name: /^(Expand|Collapse) Child$/ })).toHaveCount(0);
+    await parentBtn.dblclick();
+    await expect(childBtn).toHaveCount(0);
+    await expect(tree.getByRole('button', { name: 'Expand Parent', exact: true })).toBeVisible();
+
+    // Creating a first subfolder in Leaf makes Leaf's chevron appear live; deleting it via right-click removes the chevron.
+    await leafBtn.click();
+    await expect(heading).toHaveText('Leaf');
+    await page.getByRole('button', { name: 'New folder', exact: true }).click();
+    await page.getByRole('textbox', { name: 'New folder name in Leaf' }).fill('FirstSub');
+    await page.keyboard.press('Enter');
+    await expect(tree.getByRole('button', { name: 'Collapse Leaf', exact: true })).toBeVisible();
+    const firstSubBtn = tree.getByRole('button', { name: 'FirstSub', exact: true });
+    await expect(firstSubBtn).toBeVisible();
+
+    // Shift+right-click on a folder lets the browser's native menu through.
+    await firstSubBtn.click({ button: 'right', modifiers: ['Shift'] });
+    await expect(page.getByRole('menu', { name: 'Actions for folder FirstSub' })).toHaveCount(0);
+    expect(await firstSubBtn.evaluate((el) => el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, shiftKey: true })))).toBe(true);
+
+    // Right-click on the Notes root folder leaves the native menu unblocked.
+    const notesRootBtn = tree.getByRole('button', { name: 'Notes', exact: true });
+    await notesRootBtn.click({ button: 'right' });
+    await expect(page.getByRole('menu')).toHaveCount(0);
+
+    // Right-click on a subfolder offers Rename and Delete; Rename works inline and Delete removes the folder & parent's chevron.
+    await firstSubBtn.click({ button: 'right' });
+    const subMenu = page.getByRole('menu', { name: 'Actions for folder FirstSub' });
+    await expect(subMenu.getByRole('menuitem')).toHaveText(['Rename', 'Delete']);
+    await subMenu.getByRole('menuitem', { name: 'Rename' }).click();
+    const renameInput = tree.getByRole('textbox', { name: 'Rename folder FirstSub' });
+    await expect(renameInput).toBeFocused();
+    await renameInput.fill('RenamedSub');
+    await page.keyboard.press('Enter');
+    const renamedBtn = tree.getByRole('button', { name: 'RenamedSub', exact: true });
+    await expect(renamedBtn).toBeVisible();
+
+    await renamedBtn.click({ button: 'right' });
+    const renamedMenu = page.getByRole('menu', { name: 'Actions for folder RenamedSub' });
+    await renamedMenu.getByRole('menuitem', { name: 'Delete' }).click();
+    await expect(page.getByTestId('toast').filter({ hasText: 'Moved “RenamedSub” to Trash' })).toBeVisible();
+    await expect(renamedBtn).toHaveCount(0);
+    await expect(tree.getByRole('button', { name: /^(Expand|Collapse) Leaf$/ })).toHaveCount(0);
   });
 
   test.describe('touch multi-select on phone', () => {
