@@ -1,6 +1,6 @@
 # Outpost
 
-Self-hostable personal workspace and productivity suite unifying Email, Drive, Notes, Calendar, and Contacts.
+Self-hostable personal workspace and productivity suite unifying Email, Drive, Notes, Calendar, Contacts, and Tasks.
 
 ## Language
 
@@ -21,11 +21,11 @@ A User with administrative privileges over an Instance.
 _Avoid_: Superuser, operator, owner
 
 **Workspace**:
-A User's private area on an Instance containing their Email, Drive, Notes, Calendars, and Contacts.
+A User's private area on an Instance containing their Email, Drive, Notes, Calendars, Contacts, and Tasks.
 _Avoid_: Space, home, profile
 
 **Pillar**:
-One of the five core areas of a Workspace: Email, Drive, Notes, Calendar, and Contacts.
+One of the six core areas of a Workspace: Email, Drive, Notes, Calendar, Contacts, and Tasks.
 _Avoid_: Tool, module, app
 
 **Navigation Rail**:
@@ -94,6 +94,54 @@ _Avoid_: Merge conflict, sync error, duplicate copy
 **Contact Group**:
 A named set of contacts scoped to a single Address Book, stored natively as a separate group vCard locally or mapped to the upstream provider's native group model on a Sync Connection.
 _Avoid_: Label, tag, distribution list
+
+**Board**:
+A User's single Workspace-wide Kanban workspace in the Tasks Pillar, organized into Columns and viewable as either Kanban columns or a flat list.
+_Avoid_: Project board, kanban list, task bucket
+
+**Column**:
+A named workflow stage on a Board, including a built-in Inbox column for uncategorized captures, customizable active stages, and a Done column synced with Task completion.
+_Avoid_: Lane, swimlane, status bucket
+
+**Task**:
+A unit of personal work in a User's Workspace carrying a permanent sequential `T-` ID (such as `T-01`), workflow Column, optional due and start dates, recurrence, priority, Tags, Waiting On blockers, and non-destructive links to Workspace items.
+_Avoid_: Ticket, issue, to-do item
+
+**Card**:
+The visual representation of a top-level Task on a Board — compact on the board surface, opening the Task in a dialog on click.
+_Avoid_: Tile, note card, task wrapper
+
+**Subtask**:
+A Task nested one level beneath a parent Task, shown as a single checkbox line inside its parent Card and opening a full Card editor on double-click, with its own `T-` ID, Workspace links, and Waiting On dependencies.
+_Avoid_: Checklist item, child card, sub-item
+
+**Task List**:
+The small floating list in the bottom-right corner of every Pillar except Tasks, for quick-adding and checking off Tasks from anywhere in Outpost. Like the Mail composer, it can be minimized to a slim bar, expanded to a centred sheet, popped out into its own window, or hidden.
+_Avoid_: Quick tasks, task drawer, mini board
+
+**Tag**:
+A `#tag` label shared across a Workspace's Notes and Tasks and auto-completed everywhere to prevent near-duplicates. A Tag exists while any Note or Task uses it; there is no separate list to manage.
+_Avoid_: Category, badge, keyword
+
+**Upcoming**:
+Where a Task waits, off the Board, until its Start date. It keeps its Column and appears at the top of it on that date. A finished recurring Task is also listed here until it comes back.
+_Avoid_: Scheduled, later, someday
+
+**Archive**:
+The permanent section of the Board for finished Tasks, filled by hand or automatically once a Task has been done for a while (two weeks unless the User changes it). Archived Tasks can be unarchived and are left out of search unless `in:archive` is used. It is not a Column and can't be deleted.
+_Avoid_: History, completed list, closed
+
+**Waiting On**:
+A blocker recorded on a Task or Subtask — either a live dependency on another Task or Subtask that clears automatically on completion, or a Contact (`@`), a Tag (`#`), or plain text that the User clears by hand.
+_Avoid_: Blocker note, dependency tag, hold reason
+
+**Snooze**:
+Putting a Mail conversation or a Task out of the way until a chosen time. A snoozed conversation is hidden and returns to its inbox at that time; a snoozed Task keeps its place on the Board and its due date moves to that time.
+_Avoid_: Postpone, defer, reschedule
+
+**Tasks calendar**:
+The read-only calendar in the Calendar sidebar that shows every open Task and Subtask with a due date, plus the ones finished that day, crossed out. Like Birthdays, it is built in and on by default: turning it off in Calendar settings removes it, and while it is on its sidebar checkbox shows or hides it. It has no events of its own and can't be edited, shared or deleted. Every task on it is the same height as an all-day chip, timed or not.
+_Avoid_: Task overlay, due-date calendar, task layer
 
 **Spec Branch**:
 The shared git branch (`spec/<issue>-<slug>`) that every ticket of one spec is merged into as it finishes, and that lands on `master` as a single PR. The spec issue names it on its `Branch:` line.
