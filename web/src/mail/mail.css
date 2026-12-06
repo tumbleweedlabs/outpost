@@ -386,14 +386,30 @@
     }
   }
 
+  .mail-density-picker {
+    position: relative;
+  }
+
   .mail-message-list > li {
     border-block-end: 1px solid var(--border-hairline);
   }
 
   .mail-message-row {
-    @apply grid w-full min-w-0 gap-1 px-3.5 py-3 text-start;
+    @apply relative grid w-full min-w-0 gap-1 px-3.5 py-3 text-start;
     background: transparent;
     color: var(--text-secondary);
+  }
+
+  /* Mixed-view account colour bar at the row's leading edge (All Inboxes, Flagged, All Mail). */
+  .mail-account-tag {
+    position: absolute;
+    inset-block: 0.25rem;
+    inset-inline-start: 0;
+    inline-size: 3px;
+    border-start-end-radius: 2px;
+    border-end-end-radius: 2px;
+    background: var(--mail-account-color);
+    forced-color-adjust: none;
   }
 
   .mail-message-row:focus-visible {
@@ -430,10 +446,12 @@
   .mail-unread-dot {
     @apply size-2 shrink-0 rounded-full;
     background: transparent;
+    visibility: hidden;
   }
 
   .mail-message-row[data-unread="true"] .mail-unread-dot {
     background: var(--accent);
+    visibility: visible;
   }
 
   .mail-row-meta {
@@ -460,6 +478,67 @@
     @apply truncate text-xs;
     padding-inline-start: 0.875rem;
     color: var(--text-muted);
+  }
+
+  /* Comfortable row density: spacious padding and a round sender avatar. */
+  .mail-message-list[data-density="comfortable"] .mail-message-row {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    column-gap: 0.75rem;
+    row-gap: 0;
+    padding-block: 0.875rem;
+  }
+
+  .mail-row-lead {
+    @apply inline-flex shrink-0 items-center gap-2;
+    padding-block-start: 0.125rem;
+  }
+
+  .mail-row-body {
+    @apply grid min-w-0 gap-1;
+  }
+
+  .mail-row-body .mail-row-subject,
+  .mail-row-body .mail-row-snippet,
+  .mail-row-body .mail-search-folder {
+    padding-inline-start: 0;
+  }
+
+  .mail-row-avatar {
+    @apply inline-grid shrink-0 place-items-center overflow-hidden rounded-full text-xs font-semibold;
+    inline-size: 2.25rem;
+    block-size: 2.25rem;
+    line-height: 1;
+    background: var(--bg-hover);
+    user-select: none;
+  }
+
+  .mail-row-avatar img {
+    inline-size: 100%;
+    block-size: 100%;
+    object-fit: cover;
+  }
+
+  .mail-row-avatar[data-initials] {
+    background: light-dark(
+      oklch(0.92 0.045 var(--avatar-hue, 250)),
+      oklch(0.34 0.07 var(--avatar-hue, 250))
+    );
+    color: light-dark(
+      oklch(0.36 0.11 var(--avatar-hue, 250)),
+      oklch(0.93 0.04 var(--avatar-hue, 250))
+    );
+  }
+
+  @media (forced-colors: active) {
+    .mail-message-row[data-unread="true"] .mail-unread-dot {
+      background: Highlight;
+      border: 1px solid Highlight;
+    }
+
+    .mail-row-avatar {
+      border: 1px solid CanvasText;
+    }
   }
 
   /* Reading pane. */
