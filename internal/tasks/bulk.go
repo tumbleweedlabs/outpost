@@ -30,6 +30,7 @@ type BulkTasksParams struct {
 	Priority *string
 	DueDate  *string
 	DueTime  *string
+	Timezone string
 }
 
 // BulkTasksResult is the response payload of POST /api/v1/tasks/bulk.
@@ -137,17 +138,21 @@ func (s *Service) BulkTasksTx(ctx context.Context, q *sqlcgen.Queries, workspace
 		if action == BulkActionMove && row.ParentID.Valid {
 			return BulkTasksResult{}, fmt.Errorf("%w: subtasks inherit their parent's Column", ErrValidation)
 		}
+		if action == BulkActionDueDate && !targetDueDate.Valid && row.RecurrenceFreq.Valid && strings.TrimSpace(row.RecurrenceFreq.String) != "" {
+			return BulkTasksResult{}, fmt.Errorf("%w: recurring tasks require a due_date", ErrValidation)
+		}
 		rows = append(rows, row)
 	}
 
 	nowStr := db.FormatTime(s.clock.Now().UTC())
+	today, _ := s.resolveToday(ctx, workspaceID, params.Timezone)
 	var (
 		res BulkTasksResult
 		err error
 	)
 	switch action {
 	case BulkActionMove:
-		res, err = s.bulkMoveTx(ctx, q, workspaceID, rows, destCol, nowStr)
+		res, err = s.bulkMoveTx(ctx, q, workspaceID, rows, destCol, today, nowStr)
 	case BulkActionPriority:
 		res, err = s.bulkPriorityTx(ctx, q, workspaceID, rows, targetPriority, nowStr)
 	case BulkActionDueDate:
@@ -166,7 +171,7 @@ func (s *Service) BulkTasksTx(ctx context.Context, q *sqlcgen.Queries, workspace
 	for i := range res.Tasks {
 		ptrs[i] = &res.Tasks[i]
 	}
-	if err := s.attachTaskLinksTx(ctx, q, workspaceID, ptrs...); err != nil {
+	if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, ptrs...); err != nil {
 		return BulkTasksResult{}, err
 	}
 	return res, nil
@@ -178,6 +183,7 @@ func (s *Service) bulkMoveTx(
 	workspaceID string,
 	rows []sqlcgen.Task,
 	destCol sqlcgen.TaskColumn,
+	today string,
 	nowStr string,
 ) (BulkTasksResult, error) {
 	cols, err := q.ListTaskColumns(ctx, workspaceID)
@@ -185,8 +191,12 @@ func (s *Service) bulkMoveTx(
 		return BulkTasksResult{}, err
 	}
 	colByID := make(map[string]sqlcgen.TaskColumn, len(cols))
+	inboxColID := ""
 	for _, c := range cols {
 		colByID[c.ID] = c
+		if c.Role == ColumnRoleInbox {
+			inboxColID = c.ID
+		}
 	}
 
 	out := BulkTasksResult{
@@ -196,7 +206,9 @@ func (s *Service) bulkMoveTx(
 	lastPlacedID := ""
 
 	for _, row := range rows {
-		if row.ColumnID == destCol.ID {
+		wasReturned := IsReturnedRecurring(row, today)
+		effColID := effectiveColumnIDForRow(row, today, colByID, inboxColID)
+		if effColID == destCol.ID && !wasReturned {
 			res, err := taskResourceFromRow(row)
 			if err != nil {
 				return BulkTasksResult{}, err
@@ -205,7 +217,7 @@ func (s *Service) bulkMoveTx(
 			continue
 		}
 
-		oldCol := colByID[row.ColumnID]
+		oldCol := colByID[effColID]
 		position, err := s.computePositionTx(ctx, q, workspaceID, destCol.ID, "", row.ID, "", lastPlacedID, "top")
 		if err != nil {
 			return BulkTasksResult{}, err
@@ -213,6 +225,16 @@ func (s *Service) bulkMoveTx(
 
 		previousColumnID := row.PreviousColumnID
 		completedAt := row.CompletedAt
+		dueDate := row.DueDate
+		dueTime := row.DueTime
+		schedDueDate := row.ScheduledDueDate
+		schedDueTime := row.ScheduledDueTime
+		returnDate := row.ReturnDate
+		if wasReturned {
+			completedAt = sql.NullString{}
+			returnDate = sql.NullString{}
+			previousColumnID = sql.NullString{}
+		}
 		movedIntoDone := false
 		// Mirror MoveTaskTx: only toggle completion when crossing into or out of Done.
 		if destCol.Role == ColumnRoleDone && oldCol.Role != ColumnRoleDone {
@@ -221,27 +243,46 @@ func (s *Service) bulkMoveTx(
 			if !completedAt.Valid {
 				completedAt = sql.NullString{String: nowStr, Valid: true}
 			}
-		} else if destCol.Role != ColumnRoleDone && oldCol.Role == ColumnRoleDone {
+			if recurrenceFromRow(row) != nil {
+				dueDate, dueTime, schedDueDate, schedDueTime, returnDate, err = s.applyRecurringCompletionTx(ctx, q, workspaceID, row, today, nowStr)
+				if err != nil {
+					return BulkTasksResult{}, err
+				}
+			}
+		} else if destCol.Role != ColumnRoleDone && oldCol.Role == ColumnRoleDone && !wasReturned {
+			if row.CompletedAt.Valid && recurrenceFromRow(row) != nil {
+				dueDate, dueTime, schedDueDate, schedDueTime, err = revertRecurringCompletionTx(ctx, q, workspaceID, row)
+				if err != nil {
+					return BulkTasksResult{}, err
+				}
+			}
 			previousColumnID = sql.NullString{}
 			completedAt = sql.NullString{}
+			returnDate = sql.NullString{}
 		}
 
 		updated, err := q.UpdateTask(ctx, sqlcgen.UpdateTaskParams{
-			ColumnID:         destCol.ID,
-			PreviousColumnID: previousColumnID,
-			Position:         position,
-			Title:            row.Title,
-			Description:      row.Description,
-			Priority:         row.Priority,
-			DueDate:          row.DueDate,
-			DueTime:          row.DueTime,
-			ScheduledDueDate: row.ScheduledDueDate,
-			ScheduledDueTime: row.ScheduledDueTime,
-			StartDate:        row.StartDate,
-			CompletedAt:      completedAt,
-			UpdatedAt:        nowStr,
-			WorkspaceID:      workspaceID,
-			ID:               row.ID,
+			ColumnID:             destCol.ID,
+			PreviousColumnID:     previousColumnID,
+			Position:             position,
+			Title:                row.Title,
+			Description:          row.Description,
+			Priority:             row.Priority,
+			DueDate:              dueDate,
+			DueTime:              dueTime,
+			ScheduledDueDate:     schedDueDate,
+			ScheduledDueTime:     schedDueTime,
+			StartDate:            row.StartDate,
+			RecurrenceFreq:       row.RecurrenceFreq,
+			RecurrenceInterval:   row.RecurrenceInterval,
+			RecurrenceWeekdays:   row.RecurrenceWeekdays,
+			ShowDaysBeforeDue:    row.ShowDaysBeforeDue,
+			ReturnDate:           returnDate,
+			RecurrenceAnchorDate: row.RecurrenceAnchorDate,
+			CompletedAt:          completedAt,
+			UpdatedAt:            nowStr,
+			WorkspaceID:          workspaceID,
+			ID:                   row.ID,
 		})
 		if err != nil {
 			return BulkTasksResult{}, fmt.Errorf("tasks: bulk move task %s: %w", row.ID, err)
@@ -254,6 +295,11 @@ func (s *Service) bulkMoveTx(
 		}
 		if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, res.ETag, wsync.OpUpsert); err != nil {
 			return BulkTasksResult{}, err
+		}
+		if wasReturned {
+			if err := s.resetSubtasksOnReturnTx(ctx, q, workspaceID, row.ID, destCol.ID, nowStr); err != nil {
+				return BulkTasksResult{}, err
+			}
 		}
 		if movedIntoDone {
 			cascaded, err := s.cascadeCompleteSubtasksTx(ctx, q, workspaceID, row.ID, destCol.ID, nowStr)
@@ -294,21 +340,27 @@ func (s *Service) bulkPriorityTx(
 			continue
 		}
 		updated, err := q.UpdateTask(ctx, sqlcgen.UpdateTaskParams{
-			ColumnID:         row.ColumnID,
-			PreviousColumnID: row.PreviousColumnID,
-			Position:         row.Position,
-			Title:            row.Title,
-			Description:      row.Description,
-			Priority:         targetPriority,
-			DueDate:          row.DueDate,
-			DueTime:          row.DueTime,
-			ScheduledDueDate: row.ScheduledDueDate,
-			ScheduledDueTime: row.ScheduledDueTime,
-			StartDate:        row.StartDate,
-			CompletedAt:      row.CompletedAt,
-			UpdatedAt:        nowStr,
-			WorkspaceID:      workspaceID,
-			ID:               row.ID,
+			ColumnID:             row.ColumnID,
+			PreviousColumnID:     row.PreviousColumnID,
+			Position:             row.Position,
+			Title:                row.Title,
+			Description:          row.Description,
+			Priority:             targetPriority,
+			DueDate:              row.DueDate,
+			DueTime:              row.DueTime,
+			ScheduledDueDate:     row.ScheduledDueDate,
+			ScheduledDueTime:     row.ScheduledDueTime,
+			StartDate:            row.StartDate,
+			RecurrenceFreq:       row.RecurrenceFreq,
+			RecurrenceInterval:   row.RecurrenceInterval,
+			RecurrenceWeekdays:   row.RecurrenceWeekdays,
+			ShowDaysBeforeDue:    row.ShowDaysBeforeDue,
+			ReturnDate:           row.ReturnDate,
+			RecurrenceAnchorDate: row.RecurrenceAnchorDate,
+			CompletedAt:          row.CompletedAt,
+			UpdatedAt:            nowStr,
+			WorkspaceID:          workspaceID,
+			ID:                   row.ID,
 		})
 		if err != nil {
 			return BulkTasksResult{}, fmt.Errorf("tasks: bulk priority task %s: %w", row.ID, err)
@@ -365,22 +417,32 @@ func (s *Service) bulkDueDateTx(
 			continue
 		}
 
+		recAnchor := row.RecurrenceAnchorDate
+		if row.RecurrenceFreq.Valid && strings.TrimSpace(row.RecurrenceFreq.String) != "" {
+			recAnchor = schedDueDate
+		}
 		updated, err := q.UpdateTask(ctx, sqlcgen.UpdateTaskParams{
-			ColumnID:         row.ColumnID,
-			PreviousColumnID: row.PreviousColumnID,
-			Position:         row.Position,
-			Title:            row.Title,
-			Description:      row.Description,
-			Priority:         row.Priority,
-			DueDate:          dueDate,
-			DueTime:          dueTime,
-			ScheduledDueDate: schedDueDate,
-			ScheduledDueTime: schedDueTime,
-			StartDate:        row.StartDate,
-			CompletedAt:      row.CompletedAt,
-			UpdatedAt:        nowStr,
-			WorkspaceID:      workspaceID,
-			ID:               row.ID,
+			ColumnID:             row.ColumnID,
+			PreviousColumnID:     row.PreviousColumnID,
+			Position:             row.Position,
+			Title:                row.Title,
+			Description:          row.Description,
+			Priority:             row.Priority,
+			DueDate:              dueDate,
+			DueTime:              dueTime,
+			ScheduledDueDate:     schedDueDate,
+			ScheduledDueTime:     schedDueTime,
+			StartDate:            row.StartDate,
+			RecurrenceFreq:       row.RecurrenceFreq,
+			RecurrenceInterval:   row.RecurrenceInterval,
+			RecurrenceWeekdays:   row.RecurrenceWeekdays,
+			ShowDaysBeforeDue:    row.ShowDaysBeforeDue,
+			ReturnDate:           row.ReturnDate,
+			RecurrenceAnchorDate: recAnchor,
+			CompletedAt:          row.CompletedAt,
+			UpdatedAt:            nowStr,
+			WorkspaceID:          workspaceID,
+			ID:                   row.ID,
 		})
 		if err != nil {
 			return BulkTasksResult{}, fmt.Errorf("tasks: bulk due_date task %s: %w", row.ID, err)

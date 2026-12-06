@@ -14,6 +14,8 @@ import type { components } from '../api/schema';
 import { formatMinutes, type TimeFormat, type WeekStart } from '../calendar/dates';
 
 export type Task = components['schemas']['TaskResource'];
+export type TaskRecurrence = components['schemas']['TaskRecurrence'];
+export type TaskRecurrenceInput = components['schemas']['TaskRecurrenceInput'];
 export type TasksPageResult = components['schemas']['PageTaskResource'];
 export type CompleteTaskResult = components['schemas']['CompleteTaskResource'];
 export type ArchiveDoneResult = components['schemas']['ArchiveDoneResult'];
@@ -314,21 +316,25 @@ export function taskListQuery(userID: string, view: TasksView, timezone: string)
 
 export type TaskPatch = components['schemas']['UpdateTaskInputBody'];
 
-export function taskDetailQuery(userID: string, idOrRef: string) {
+export function taskDetailQuery(userID: string, idOrRef: string, timezone?: string) {
   return queryOptions({
     queryKey: taskDetailKey(userID, idOrRef),
     queryFn: async () =>
       requireData(
         await apiClient.GET('/api/v1/tasks/{id}', {
-          params: { path: { id: idOrRef } },
+          params: {
+            path: { id: idOrRef },
+            ...(timezone ? { query: { timezone } } : {}),
+          },
         }),
       ),
   });
 }
 
 export function useTask(userID: string, idOrRef: string | null | undefined) {
+  const timezone = useTasksTimezone(userID);
   return useQuery({
-    ...taskDetailQuery(userID, idOrRef ?? ''),
+    ...taskDetailQuery(userID, idOrRef ?? '', timezone),
     enabled: Boolean(idOrRef),
   });
 }
@@ -391,20 +397,29 @@ function idempotencyKey(): string {
     : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-export async function getTaskRequest(idOrRef: string): Promise<Task> {
+export async function getTaskRequest(idOrRef: string, timezone?: string): Promise<Task> {
   return requireData(
     await apiClient.GET('/api/v1/tasks/{id}', {
-      params: { path: { id: idOrRef } },
+      params: {
+        path: { id: idOrRef },
+        ...(timezone ? { query: { timezone } } : {}),
+      },
     }),
   );
 }
 
-export async function patchTaskRequest(idOrRef: string, etag: string, patch: TaskPatch): Promise<Task> {
+export async function patchTaskRequest(
+  idOrRef: string,
+  etag: string,
+  patch: TaskPatch,
+  timezone?: string,
+): Promise<Task> {
   return requireData(
     await apiClient.PATCH('/api/v1/tasks/{id}', {
       params: {
         path: { id: idOrRef },
         header: { 'If-Match': etag },
+        ...(timezone ? { query: { timezone } } : {}),
       },
       body: patch,
     }),
@@ -422,6 +437,7 @@ export function useCreateTask(userID: string) {
       due_date?: string;
       due_time?: string;
       start_date?: string;
+      recurrence?: TaskRecurrenceInput;
       priority?: 'none' | 'low' | 'medium' | 'high';
     }) =>
       requireData(
@@ -438,6 +454,7 @@ export function useCreateTask(userID: string) {
 
 export function useMoveTask(userID: string) {
   const queryClient = useQueryClient();
+  const timezone = useTasksTimezone(userID);
   return useMutation({
     mutationFn: async ({
       task,
@@ -458,6 +475,7 @@ export function useMoveTask(userID: string) {
         await apiClient.POST('/api/v1/tasks/{id}/move', {
           params: {
             path: { id: task.id },
+            query: { timezone },
             header: {
               'If-Match': etag ?? task.etag,
               'Idempotency-Key': idempotencyKey(),
@@ -484,6 +502,7 @@ export function useMoveTask(userID: string) {
 
 export function useToggleTaskDone(userID: string) {
   const queryClient = useQueryClient();
+  const timezone = useTasksTimezone(userID);
   return useMutation({
     mutationFn: async ({
       task,
@@ -505,13 +524,13 @@ export function useToggleTaskDone(userID: string) {
       if (done) {
         return requireData(
           await apiClient.POST('/api/v1/tasks/{id}/complete', {
-            params: { path: { id: task.id }, header: headers },
+            params: { path: { id: task.id }, query: { timezone }, header: headers },
           }),
         );
       }
       return requireData(
         await apiClient.POST('/api/v1/tasks/{id}/uncomplete', {
-          params: { path: { id: task.id }, header: headers },
+          params: { path: { id: task.id }, query: { timezone }, header: headers },
           ...(restoreSubtaskIDs?.length ? { body: { restore_subtask_ids: restoreSubtaskIDs } } : {}),
         }),
       );
@@ -987,6 +1006,48 @@ export function useShowTaskNow(userID: string) {
         }),
       ),
     onSuccess: (updated) => {
+      queryClient.setQueriesData<Task>(
+        { queryKey: ['tasks', userID, 'detail'] },
+        (prev) => (prev && prev.id === updated.id ? { ...updated, subtasks: updated.subtasks ?? prev.subtasks } : prev),
+      );
+      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+    },
+  });
+}
+
+export function useStopTaskRepeating(userID: string) {
+  const queryClient = useQueryClient();
+  const timezone = useTasksTimezone(userID);
+  return useMutation({
+    mutationFn: async ({
+      task,
+      skipIfMatch,
+      etag,
+    }: {
+      task: Task;
+      skipIfMatch?: boolean;
+      etag?: string;
+    }): Promise<Task> =>
+      requireData(
+        await apiClient.POST('/api/v1/tasks/{id}/stop-repeating', {
+          params: {
+            path: { id: task.id },
+            query: { timezone },
+            header: {
+              'Idempotency-Key': idempotencyKey(),
+              ...(skipIfMatch ? {} : { 'If-Match': etag ?? task.etag }),
+            },
+          },
+        }),
+      ),
+    onSuccess: (updated) => {
+      queryClient.setQueriesData<Task[]>(
+        { queryKey: ['tasks', userID, 'list'] },
+        (prev) =>
+          prev?.map((item) =>
+            item.id === updated.id ? { ...updated, subtasks: updated.subtasks ?? item.subtasks } : item,
+          ),
+      );
       queryClient.setQueriesData<Task>(
         { queryKey: ['tasks', userID, 'detail'] },
         (prev) => (prev && prev.id === updated.id ? { ...updated, subtasks: updated.subtasks ?? prev.subtasks } : prev),

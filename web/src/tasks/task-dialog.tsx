@@ -37,6 +37,7 @@ import {
   useDeleteTask,
   useMoveTask,
   useShowTaskNow,
+  useStopTaskRepeating,
   useTask,
   useTasksCalendarPrefs,
   type Task,
@@ -48,6 +49,7 @@ import {
 } from './api';
 import { DueChip, TaskCheck } from './card';
 import { TaskActionMenuContent } from './context-menu';
+import { formatRecurrenceHistory, RecurrencePicker, RecurringShowFromField } from './recurrence-picker';
 
 const MarkdownEditor = lazy(() =>
   import('../notes/markdown-editor').then((module) => ({ default: module.MarkdownEditor })),
@@ -414,6 +416,7 @@ function TaskDialogBody({
   const moveTask = useMoveTask(userID);
   const deleteTask = useDeleteTask(userID);
   const showTaskNow = useShowTaskNow(userID);
+  const stopRepeating = useStopTaskRepeating(userID);
 
   const [title, setTitle] = useState(task.title);
   const [newSubTitle, setNewSubTitle] = useState('');
@@ -533,7 +536,7 @@ function TaskDialogBody({
       let currentBatch = batch;
       for (;;) {
         try {
-          const updated = await patchTaskRequest(taskID, latestEtagRef.current, currentBatch);
+          const updated = await patchTaskRequest(taskID, latestEtagRef.current, currentBatch, timezone);
           latestEtagRef.current = updated.etag;
           savedTitleRef.current = updated.title;
           updateCaches(updated);
@@ -558,7 +561,7 @@ function TaskDialogBody({
         currentBatch = followUp;
       }
     });
-  }, [updateCaches]);
+  }, [timezone, updateCaches]);
 
   const queuePatch = useCallback(
     (patch: TaskPatch, immediate = false) => {
@@ -599,7 +602,7 @@ function TaskDialogBody({
   const handleReloadLatest = useCallback(async () => {
     setReloading(true);
     try {
-      const fresh = await getTaskRequest(latestTaskRef.current.id);
+      const fresh = await getTaskRequest(latestTaskRef.current.id, timezone);
       conflictRef.current = false;
       pendingPatchRef.current = {};
       latestEtagRef.current = fresh.etag;
@@ -617,7 +620,7 @@ function TaskDialogBody({
     } finally {
       setReloading(false);
     }
-  }, [updateCaches]);
+  }, [timezone, updateCaches]);
 
   // Serialize Check off / Move / Make task behind any in-flight PATCH so they share the latest ETag.
   const queueSerializedAction = useCallback(
@@ -630,6 +633,32 @@ function TaskDialogBody({
     },
     [settleTitleAndFlush],
   );
+
+  const handleStopRepeating = useCallback(() => {
+    if (!latestTaskRef.current.has_recurrence) return;
+    queueSerializedAction(async () => {
+      try {
+        const updated = await stopRepeating.mutateAsync({
+          task: latestTaskRef.current,
+          etag: latestEtagRef.current,
+        });
+        latestEtagRef.current = updated.etag;
+        updateCaches(updated);
+        showToast({ message: `Stopped repeating ${updated.ref}` });
+      } catch (err) {
+        if (err instanceof APIError && err.status === 412) {
+          conflictRef.current = true;
+          setConflict(true);
+          return;
+        }
+        showToast({
+          message: 'Could not stop repeating',
+          detail: err instanceof Error ? err.message : undefined,
+          tone: 'error',
+        });
+      }
+    });
+  }, [queueSerializedAction, stopRepeating, updateCaches]);
 
   const handleToggleCurrentDone = useCallback(
     (target: Task, nextDone: boolean) => {
@@ -1021,6 +1050,7 @@ function TaskDialogBody({
           <div className="task-dialog-title-row">
             <TaskCheck
               task={task}
+              today={today}
               disabled={pendingToggle || conflict || Boolean(task.archived_at || task.deleted_at)}
               onToggle={handleToggleCurrentDone}
             />
@@ -1191,6 +1221,7 @@ function TaskDialogBody({
                 weekStart={weekStart}
                 placeholder="No due date"
                 disabled={conflict}
+                allowClear={!task.has_recurrence}
                 testID="task-dialog-due-date"
                 clearTestID="task-dialog-due-date-clear"
                 portalContainer={dialogEl}
@@ -1218,51 +1249,103 @@ function TaskDialogBody({
                 clearTestID="task-dialog-due-time-clear"
                 onChange={(nextTime) => queuePatch({ due_time: nextTime }, true)}
               />
-              <TaskDatePickerField
-                label="Show on Board from"
-                value={task.start_date ?? ''}
-                today={today}
-                weekStart={weekStart}
-                placeholder="Immediately"
-                disabled={conflict}
-                testID="task-dialog-start-date"
-                clearTestID="task-dialog-start-date-clear"
-                portalContainer={dialogEl}
-                onChange={(nextStart) => queuePatch({ start_date: nextStart }, true)}
-                footer={
-                  task.start_date && task.start_date > today && !task.completed_at ? (
-                    <div className="task-dialog-upcoming-note" data-testid="task-dialog-upcoming-hint">
-                      <span>In Upcoming until {formatDueDate(task.start_date, today)}</span>
-                      <button
-                        type="button"
-                        className="task-dialog-show-now"
-                        data-testid="task-dialog-show-now"
-                        disabled={showTaskNow.isPending || conflict}
-                        onClick={() => {
-                          queueSerializedAction(async () => {
-                            try {
-                              const updated = await showTaskNow.mutateAsync({
-                                task: latestTaskRef.current,
-                                etag: latestEtagRef.current,
-                              });
-                              latestEtagRef.current = updated.etag;
-                              showToast({ message: `Moved ${task.ref} to Board` });
-                            } catch (err) {
-                              showToast({
-                                message: 'Could not show task on Board',
-                                detail: err instanceof Error ? err.message : undefined,
-                                tone: 'error',
-                              });
-                            }
-                          });
-                        }}
-                      >
-                        Show now
-                      </button>
-                    </div>
-                  ) : undefined
-                }
-              />
+              {!task.parent_id && task.has_recurrence && task.recurrence ? (
+                <RecurringShowFromField
+                  recurrence={task.recurrence}
+                  disabled={conflict || Boolean(task.archived_at || task.deleted_at)}
+                  onChange={(nextRecurrence) => queuePatch({ recurrence: nextRecurrence }, true)}
+                  footer={
+                    task.completed_at && task.return_date && task.return_date > today ? (
+                      <div className="task-dialog-upcoming-note" data-testid="task-dialog-upcoming-hint">
+                        <span>Back {formatDueDate(task.return_date, today)}</span>
+                        <button
+                          type="button"
+                          className="task-dialog-show-now"
+                          data-testid="task-dialog-show-now"
+                          disabled={showTaskNow.isPending || conflict}
+                          onClick={() => {
+                            queueSerializedAction(async () => {
+                              try {
+                                const updated = await showTaskNow.mutateAsync({
+                                  task: latestTaskRef.current,
+                                  etag: latestEtagRef.current,
+                                });
+                                latestEtagRef.current = updated.etag;
+                                showToast({ message: `Moved ${task.ref} to Board` });
+                              } catch (err) {
+                                showToast({
+                                  message: 'Could not show task on Board',
+                                  detail: err instanceof Error ? err.message : undefined,
+                                  tone: 'error',
+                                });
+                              }
+                            });
+                          }}
+                        >
+                          Show now
+                        </button>
+                      </div>
+                    ) : undefined
+                  }
+                />
+              ) : (
+                <TaskDatePickerField
+                  label="Show on Board from"
+                  value={task.start_date ?? ''}
+                  today={today}
+                  weekStart={weekStart}
+                  placeholder="Immediately"
+                  disabled={conflict}
+                  testID="task-dialog-start-date"
+                  clearTestID="task-dialog-start-date-clear"
+                  portalContainer={dialogEl}
+                  onChange={(nextStart) => queuePatch({ start_date: nextStart }, true)}
+                  footer={
+                    task.start_date && task.start_date > today && !task.completed_at ? (
+                      <div className="task-dialog-upcoming-note" data-testid="task-dialog-upcoming-hint">
+                        <span>In Upcoming until {formatDueDate(task.start_date, today)}</span>
+                        <button
+                          type="button"
+                          className="task-dialog-show-now"
+                          data-testid="task-dialog-show-now"
+                          disabled={showTaskNow.isPending || conflict}
+                          onClick={() => {
+                            queueSerializedAction(async () => {
+                              try {
+                                const updated = await showTaskNow.mutateAsync({
+                                  task: latestTaskRef.current,
+                                  etag: latestEtagRef.current,
+                                });
+                                latestEtagRef.current = updated.etag;
+                                showToast({ message: `Moved ${task.ref} to Board` });
+                              } catch (err) {
+                                showToast({
+                                  message: 'Could not show task on Board',
+                                  detail: err instanceof Error ? err.message : undefined,
+                                  tone: 'error',
+                                });
+                              }
+                            });
+                          }}
+                        >
+                          Show now
+                        </button>
+                      </div>
+                    ) : undefined
+                  }
+                />
+              )}
+              {!task.parent_id && (
+                <RecurrencePicker
+                  recurrence={task.recurrence}
+                  hasDueDate={Boolean(task.due_date)}
+                  weekStart={weekStart}
+                  disabled={conflict || Boolean(task.archived_at || task.deleted_at)}
+                  stopping={stopRepeating.isPending}
+                  onChange={(nextRecurrence) => queuePatch({ recurrence: nextRecurrence }, true)}
+                  onStopRepeating={handleStopRepeating}
+                />
+              )}
             </>
           )}
 
@@ -1307,7 +1390,16 @@ function TaskDialogBody({
         <span>
           Created {formatFooterDate(task.created_at, timezone)} · Updated {formatFooterDate(task.updated_at, timezone)}
         </span>
-        {task.has_recurrence && slots?.recurrenceHistory?.(task)}
+        {task.has_recurrence &&
+          (slots?.recurrenceHistory ? (
+            slots.recurrenceHistory(task)
+          ) : (
+            <span data-testid="task-dialog-recurrence-history">
+              {formatRecurrenceHistory(task.completion_count ?? 0, task.last_completed_at, (iso) =>
+                formatFooterDate(iso, timezone),
+              )}
+            </span>
+          ))}
       </footer>
     </div>
   );
@@ -1499,6 +1591,7 @@ function TaskDatePickerField({
   weekStart,
   placeholder,
   disabled = false,
+  allowClear = true,
   testID,
   clearTestID,
   portalContainer,
@@ -1511,6 +1604,7 @@ function TaskDatePickerField({
   weekStart: WeekStart;
   placeholder: string;
   disabled?: boolean;
+  allowClear?: boolean;
   testID: string;
   clearTestID: string;
   portalContainer: HTMLElement | null;
@@ -1594,7 +1688,7 @@ function TaskDatePickerField({
                     setOpen(false);
                   }}
                 />
-                {value && (
+                {value && allowClear && (
                   <button
                     type="button"
                     className="menu-item tasks-due-clear"
@@ -1610,7 +1704,7 @@ function TaskDatePickerField({
             </BasePopover.Positioner>
           </BasePopover.Portal>
         </BasePopover.Root>
-        {value && !disabled && (
+        {value && allowClear && !disabled && (
           <button
             type="button"
             className="task-inline-clear"

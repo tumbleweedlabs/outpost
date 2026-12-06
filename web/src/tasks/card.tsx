@@ -8,16 +8,18 @@ const MAX_INLINE_OPEN_SUBTASKS = 5;
 
 export function TaskCheck({
   task,
+  today,
   size = 'md',
   disabled,
   onToggle,
 }: {
   task: Task;
+  today?: string;
   size?: 'sm' | 'md';
   disabled?: boolean;
   onToggle: (task: Task, nextDone: boolean) => void;
 }) {
-  const done = Boolean(task.completed_at);
+  const done = today ? isTaskEffectivelyDone(task, today) : Boolean(task.completed_at);
   return (
     <button
       type="button"
@@ -115,7 +117,7 @@ export function Card({
         aria-label={`${task.ref} ${task.title}`}
       >
         <div className="task-card-title-row">
-          <TaskCheck task={task} disabled={pending} onToggle={onToggleDone} />
+          <TaskCheck task={task} today={today} disabled={pending} onToggle={onToggleDone} />
           <h3 className="task-card-title">{task.title}</h3>
           {slots?.menu?.(slotCtx)}
         </div>
@@ -130,11 +132,13 @@ export function Card({
               {task.priority === 'high' ? '!!' : '!'}
             </span>
           )}
-          {task.has_recurrence && <Repeat size={12} aria-label="Repeats" />}
+          {task.has_recurrence && <Repeat size={12} aria-label="Repeats" data-testid={`task-repeat-${task.ref}`} />}
           {task.description && <AlignLeft size={12} aria-label="Has a description" />}
           {hasMetaChips}
           {task.return_date && done && (
-            <span className="task-back">Back {formatDueDate(task.return_date, today)}</span>
+            <span className="task-back" data-testid={`task-back-${task.ref}`}>
+              Back {formatDueDate(task.return_date, today)}
+            </span>
           )}
           <span className="task-number">{task.ref}</span>
         </div>

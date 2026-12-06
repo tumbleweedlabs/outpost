@@ -52,7 +52,7 @@ export function TaskRow({
         onDoubleClick: () => onOpen(task),
       })}
     >
-      <TaskCheck task={task} disabled={pending} onToggle={onToggleDone} />
+      <TaskCheck task={task} today={today} disabled={pending} onToggle={onToggleDone} />
       <span className="tasks-row-title">
         {task.title}
         {task.parent_title && <span className="tasks-row-parent"> · {task.parent_title}</span>}
@@ -66,7 +66,12 @@ export function TaskRow({
           {task.priority === 'high' ? '!!' : '!'}
         </span>
       )}
-      {task.has_recurrence && <Repeat size={12} aria-label="Repeats" />}
+      {task.has_recurrence && <Repeat size={12} aria-label="Repeats" data-testid={`task-repeat-${task.ref}`} />}
+      {task.return_date && done && (
+        <span className="task-back" data-testid={`task-back-${task.ref}`}>
+          Back {formatDueDate(task.return_date, today)}
+        </span>
+      )}
       <DueChip task={task} today={today} timeFormat={timeFormat} />
       {extra}
       <span className="task-number">{task.ref}</span>

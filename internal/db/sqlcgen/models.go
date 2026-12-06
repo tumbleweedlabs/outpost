@@ -1179,6 +1179,7 @@ type Task struct {
 	Version               int64          `json:"version"`
 	CreatedAt             string         `json:"created_at"`
 	UpdatedAt             string         `json:"updated_at"`
+	RecurrenceAnchorDate  sql.NullString `json:"recurrence_anchor_date"`
 }
 
 type TaskColumn struct {
@@ -1190,6 +1191,17 @@ type TaskColumn struct {
 	Version     int64  `json:"version"`
 	CreatedAt   string `json:"created_at"`
 	UpdatedAt   string `json:"updated_at"`
+}
+
+type TaskCompletionHistory struct {
+	ID               int64          `json:"id"`
+	WorkspaceID      string         `json:"workspace_id"`
+	TaskID           string         `json:"task_id"`
+	DueDate          string         `json:"due_date"`
+	ScheduledDueDate sql.NullString `json:"scheduled_due_date"`
+	DueTime          sql.NullString `json:"due_time"`
+	ScheduledDueTime sql.NullString `json:"scheduled_due_time"`
+	CompletedAt      string         `json:"completed_at"`
 }
 
 type TaskCounter struct {
