@@ -302,12 +302,17 @@ test('keeps the thread toolbar on one row and offers Move without a shortcut', a
     await listPane.locator('.mail-message-row', { hasText: 'Alder report' }).click();
     await expect(bar).toBeVisible();
     // Every button sits on the same row, and none is cut off.
-    const boxes = await bar.getByRole('button').evaluateAll((buttons) =>
-      buttons.map((b) => { const r = b.getBoundingClientRect(); return { top: Math.round(r.top), right: r.right }; }));
-    const barBox = (await bar.boundingBox())!;
-    expect(boxes.length).toBeGreaterThanOrEqual(7);
-    expect(new Set(boxes.map((b) => b.top)).size).toBe(1);
-    for (const b of boxes) expect(b.right).toBeLessThanOrEqual(barBox.x + barBox.width + 1);
+    await expect.poll(async () => {
+      const barBox = await bar.boundingBox();
+      if (!barBox) return false;
+      const boxes = await bar.getByRole('button').evaluateAll((buttons) =>
+        buttons.map((b) => { const r = b.getBoundingClientRect(); return { top: Math.round(r.top), right: r.right }; }));
+      return (
+        boxes.length >= 7 &&
+        new Set(boxes.map((b) => b.top)).size === 1 &&
+        boxes.every((b) => b.right <= barBox.x + barBox.width + 1)
+      );
+    }).toBe(true);
   }
 
   // Move is on the bar and opens the folder picker.
@@ -366,4 +371,133 @@ test('keeps the list quiet until a row is hovered, and Shift+Click checks a rang
   await page.keyboard.press('x');
   await expect(box('Alder report')).toBeChecked();
   await expect(bulk).toContainText('1 selected');
+});
+
+test('marking spam marks the mail read locally and on the server, and Undo restores previous read state', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, { mail_mark_read_delay: 'manual', mail_conversation_grouping: false });
+  await fakeMail.createMailbox('Junk', { specialUse: ['\\Junk'] });
+  await fakeMail.deliverMessage({
+    from: 'Prize Desk <win@prizes.example>',
+    to: [fakeMail.username],
+    subject: 'Prize canoe offer',
+    body: 'Claim your prize.',
+    headers: { 'Message-ID': '<spam-unread@prizes.example>' },
+    date: hoursAgo(1),
+  });
+  await fakeMail.deliverMessage({
+    from: 'Newsletter <news@prizes.example>',
+    to: [fakeMail.username],
+    subject: 'Old coupon digest',
+    body: 'Already read offer.',
+    flags: ['\\Seen'],
+    headers: { 'Message-ID': '<spam-read@prizes.example>' },
+    date: hoursAgo(2),
+  });
+  await fakeMail.deliverMessage({
+    from: 'Rowan Park <rowan@grove.example>',
+    to: [fakeMail.username],
+    subject: 'Legit update',
+    body: 'Staying in inbox.',
+    headers: { 'Message-ID': '<legit@grove.example>' },
+    date: hoursAgo(3),
+  });
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+  // Helper to read the settled server UID (> 0) for a subject in a folder.
+  async function folderByRole(role: string): Promise<{ id: string; unread_count: number; total_count: number }> {
+    const res = await context.request.get(`${origin}/api/v1/mail/folders?account_id=${account.id}`);
+    await expect(res).toBeOK();
+    const body = await res.json() as { items: { id: string; role: string; unread_count: number; total_count: number }[] };
+    const found = body.items.find((f) => f.role === role);
+    if (!found) throw new Error(`folder with role ${role} not found`);
+    return found;
+  }
+  async function settledUID(folderID: string, subject: string): Promise<number> {
+    const res = await context.request.get(`${origin}/api/v1/mail/messages?folder_id=${folderID}`);
+    await expect(res).toBeOK();
+    const body = await res.json() as { items: { subject: string; uid: number }[] };
+    return body.items.find((m) => m.subject === subject)?.uid ?? 0;
+  }
+
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  const readingPane = page.getByTestId('mail-reading-pane');
+  const rows = listPane.locator('.mail-message-row');
+  const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
+  const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+  const actions = readingPane.getByRole('toolbar', { name: 'Message actions' });
+
+  await expect(rows).toHaveCount(3);
+  await expect(row('Prize canoe offer')).toHaveAttribute('data-unread', 'true');
+  await expect(row('Old coupon digest')).toHaveAttribute('data-unread', 'false');
+  await expect(accountNav.getByRole('button', { name: /^Inbox\b/ })).toHaveAccessibleName(/^Inbox\s*2$/);
+
+  // Mark the unread message as spam: moves to Spam, marked read locally and on the server.
+  await row('Prize canoe offer').click();
+  await actions.getByRole('button', { name: 'Spam', exact: true }).click();
+  await expect(row('Prize canoe offer')).toHaveCount(0);
+  await expect(accountNav.getByRole('button', { name: /^Inbox\b/ })).toHaveAccessibleName(/^Inbox\s*1$/);
+  await expect(accountNav.getByRole('button', { name: /^(Junk|Spam)\b/ })).toHaveAccessibleName(/^(Junk|Spam)$/);
+
+  // Hovering the toast pauses its auto-dismiss timer while we verify server state.
+  const spamToast = () => page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: 'Moved 1 message to Spam' });
+  const toast = spamToast();
+  await expect(toast).toBeVisible();
+  await toast.hover();
+
+  const spamFolder = await folderByRole('spam');
+  expect(spamFolder.total_count).toBe(1);
+  expect(spamFolder.unread_count).toBe(0);
+
+  let spamUID = 0;
+  await expect.poll(async () => {
+    spamUID = await settledUID(spamFolder.id, 'Prize canoe offer');
+    return spamUID;
+  }).toBeGreaterThan(0);
+  await expect.poll(async () => (await fakeMail.messageFlags(spamUID, { mailbox: 'Junk' })).flags).toContain('\\Seen');
+
+  // Undo restores it to Inbox as unread locally and clears \Seen on the server.
+  await toast.getByRole('button', { name: 'Undo' }).click();
+  await expect(rows).toHaveCount(3);
+  await expect(row('Prize canoe offer')).toHaveAttribute('data-unread', 'true');
+  await expect(accountNav.getByRole('button', { name: /^Inbox\b/ })).toHaveAccessibleName(/^Inbox\s*2$/);
+
+  const inboxFolder = await folderByRole('inbox');
+  let restoredUID = 0;
+  await expect.poll(async () => {
+    restoredUID = await settledUID(inboxFolder.id, 'Prize canoe offer');
+    return restoredUID;
+  }).toBeGreaterThan(0);
+  await expect.poll(async () => (await fakeMail.messageFlags(restoredUID, { mailbox: 'INBOX' })).flags).not.toContain('\\Seen');
+
+  // Marking an already-read message as spam and undoing keeps it read.
+  const initialReadUID = await settledUID(inboxFolder.id, 'Old coupon digest');
+  expect(initialReadUID).toBeGreaterThan(0);
+  await row('Old coupon digest').click();
+  await actions.getByRole('button', { name: 'Spam', exact: true }).click();
+  await expect(row('Old coupon digest')).toHaveCount(0);
+  const readToast = spamToast();
+  await expect(readToast).toBeVisible();
+  await readToast.getByRole('button', { name: 'Undo' }).click();
+  await expect(rows).toHaveCount(3);
+  await expect(row('Old coupon digest')).toHaveAttribute('data-unread', 'false');
+  let readUID = 0;
+  await expect.poll(async () => {
+    readUID = await settledUID(inboxFolder.id, 'Old coupon digest');
+    return readUID;
+  }).toBeGreaterThan(initialReadUID);
+  await expect.poll(async () => (await fakeMail.messageFlags(readUID, { mailbox: 'INBOX' })).flags).toContain('\\Seen');
+
+  // Opening Spam after marking an unread message as spam shows it as read in the list.
+  await row('Prize canoe offer').click();
+  await actions.getByRole('button', { name: 'Spam', exact: true }).click();
+  await expect(row('Prize canoe offer')).toHaveCount(0);
+  await accountNav.getByRole('button', { name: /^(Junk|Spam)\b/ }).click();
+  await expect(row('Prize canoe offer')).toHaveAttribute('data-unread', 'false');
 });
