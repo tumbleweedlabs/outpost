@@ -1,10 +1,11 @@
-import { useNavigate } from '@tanstack/react-router';
+import { Outlet, useNavigate, useParams } from '@tanstack/react-router';
 import { Archive, CalendarClock, Columns3, List, MoreHorizontal, Plus, Sun, Trash2 } from 'lucide-react';
 import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Dialog } from '../components/ui/dialog';
 import { Menu, MenuItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
 import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
 import { showToast } from '../components/ui/toast';
+import { useMediaQuery } from '../notes/use-media-query';
 import { registerCreateHandlers, useCreateRegistry, type CreateActionSeed } from '../shell/create-actions';
 import { pillars } from '../shell/pillars';
 import { PillarLayout } from '../shell/pillar-frame';
@@ -25,10 +26,12 @@ import {
   type TaskCardSlots,
   type TaskColumn,
   type TaskDialogSectionSlot,
+  type TaskDialogSlots,
   type TaskMenuItemSlot,
   type TasksView,
 } from './api';
 import { Card, DueChip, TaskCheck } from './card';
+import { orderedBoardTasks, TaskDialogHost } from './task-dialog';
 import './tasks.css';
 
 export interface TasksSearch {
@@ -48,6 +51,7 @@ export interface TasksPageExtensionSlots {
   toolbarSlot?: ReactNode;
   sidebarTagsSlot?: ReactNode;
   columnMenuExtra?: (column: TaskColumn) => ReactNode;
+  dialogSlots?: TaskDialogSlots;
   dialogSections?: readonly TaskDialogSectionSlot[];
   menuItems?: readonly TaskMenuItemSlot[];
 }
@@ -57,6 +61,9 @@ function columnSlug(column: TaskColumn): string {
 }
 
 const tasksPillar = () => pillars.find((p) => p.path === '/tasks')!;
+
+const isTypingTarget = (target: EventTarget | null) =>
+  target instanceof HTMLElement && Boolean(target.closest('input, textarea, select, [contenteditable]'));
 
 export function TasksPage({
   userID,
@@ -68,12 +75,15 @@ export function TasksPage({
   extensions?: TasksPageExtensionSlots;
 }) {
   const navigate = useNavigate();
+  const { taskRef: routeTaskRef } = useParams({ strict: false });
+  const isPhone = useMediaQuery('(max-width: 767px)');
   const view: TasksView = search.view ?? 'board';
+  const effectiveView: TasksView = isPhone && view === 'board' ? 'list' : view;
   const timezone = useTasksTimezone(userID);
   const today = todayDateString(timezone);
 
   const { data: columns = [], isLoading: columnsLoading } = useTaskColumns(userID);
-  const { data: tasks = [], isLoading: tasksLoading } = useTasksList(userID, view);
+  const { data: tasks = [], isLoading: tasksLoading } = useTasksList(userID, effectiveView);
   const { data: counts } = useTaskCounts(userID);
   const createTask = useCreateTask(userID);
   const toggleDone = useToggleTaskDone(userID);
@@ -85,7 +95,10 @@ export function TasksPage({
   const [addingColumnID, setAddingColumnID] = useState<string | null>(null);
   const [quickAddSeed, setQuickAddSeed] = useState('');
   const [deletingColumn, setDeletingColumn] = useState<{ column: TaskColumn; cardCount: number } | null>(null);
+  const [draftColumnID, setDraftColumnID] = useState<string | null>(null);
   const quickAddInputRef = useRef<HTMLInputElement>(null);
+
+  const dialogOpen = Boolean(routeTaskRef) || Boolean(draftColumnID);
 
   const inboxColumn = useMemo(
     () => columns.find((c) => c.role === 'inbox') ?? columns[0],
@@ -99,8 +112,46 @@ export function TasksPage({
     [navigate, view],
   );
 
+  const openTask = useCallback(
+    (taskOrRef: Task | string) => {
+      const ref = typeof taskOrRef === 'string' ? taskOrRef : taskOrRef.ref;
+      setDraftColumnID(null);
+      void navigate({
+        to: '/tasks/$taskRef',
+        params: { taskRef: ref },
+        search: search.view ? { view: search.view } : {},
+      });
+    },
+    [navigate, search.view],
+  );
+
+  const closeDialog = useCallback(
+    (closedTask: Task | null) => {
+      setDraftColumnID(null);
+      const selectTarget = closedTask ? (closedTask.parent_id ?? closedTask.id) : selectedID;
+      if (selectTarget) setSelectedID(selectTarget);
+      if (routeTaskRef) {
+        void navigate({
+          to: '/tasks',
+          search: search.view ? { view: search.view } : {},
+          replace: true,
+        });
+      }
+      if (selectTarget) {
+        requestAnimationFrame(() => {
+          document.querySelector<HTMLElement>(`[data-task-id="${CSS.escape(selectTarget)}"]`)?.focus();
+        });
+      }
+    },
+    [navigate, routeTaskRef, search.view, selectedID],
+  );
+
   const focusInboxQuickAdd = useCallback(
     (seed?: CreateActionSeed) => {
+      if (isPhone) {
+        setDraftColumnID(inboxColumn?.id ?? 'inbox');
+        return;
+      }
       if (view !== 'board') {
         void navigate({ to: '/tasks', search: { view: 'board' }, replace: true });
       }
@@ -113,7 +164,7 @@ export function TasksPage({
         quickAddInputRef.current?.focus();
       });
     },
-    [inboxColumn?.id, navigate, view],
+    [inboxColumn?.id, isPhone, navigate, view],
   );
 
   // Story 7: `+ New` and global `c` inside Tasks focus quick-add at the top of Inbox.
@@ -143,7 +194,7 @@ export function TasksPage({
       },
       [focusInboxQuickAdd],
     ),
-    false,
+    dialogOpen,
     taskShortcuts,
     'Tasks',
   );
@@ -293,6 +344,102 @@ export function TasksPage({
     [createTask],
   );
 
+  const visibleTasks = useMemo(() => {
+    if (effectiveView === 'board' || effectiveView === 'list') {
+      return orderedBoardTasks(tasks, columns);
+    }
+    if (effectiveView === 'today') {
+      const overdue = tasks.filter((t) => !t.completed_at && t.due_date && t.due_date < today);
+      const dueToday = tasks.filter((t) => t.completed_at || t.due_date === today);
+      return [...overdue, ...dueToday];
+    }
+    return tasks.filter((t) => !t.parent_id);
+  }, [columns, effectiveView, tasks, today]);
+
+  // Board/List/Today keyboard navigation (Stories 36, 42): works from page load.
+  useEffect(() => {
+    if (dialogOpen || deletingColumn) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isTypingTarget(event.target)) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (document.querySelector('.menu-popup, dialog[open]')) return;
+
+      if (event.key === 'ArrowDown' || event.key === 'j' || event.key === 'ArrowUp' || event.key === 'k') {
+        if (visibleTasks.length === 0) return;
+        event.preventDefault();
+        const down = event.key === 'ArrowDown' || event.key === 'j';
+        const idx = visibleTasks.findIndex((t) => t.id === selectedID);
+        const nextTask = idx < 0
+          ? visibleTasks[0]!
+          : visibleTasks[Math.max(0, Math.min(visibleTasks.length - 1, idx + (down ? 1 : -1)))]!;
+        setSelectedID(nextTask.id);
+        requestAnimationFrame(() => {
+          document.querySelector<HTMLElement>(`[data-task-id="${CSS.escape(nextTask.id)}"]`)?.focus();
+        });
+        return;
+      }
+
+      if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && effectiveView === 'board') {
+        const byCol = columns
+          .map((col) => tasks.filter((t) => !t.parent_id && t.column_id === col.id))
+          .filter((bucket) => bucket.length > 0);
+        if (byCol.length === 0) return;
+        event.preventDefault();
+        const dir = event.key === 'ArrowRight' ? 1 : -1;
+        let colIdx = -1;
+        let rowIdx = 0;
+        for (let i = 0; i < byCol.length; i++) {
+          const found = byCol[i]!.findIndex((t) => t.id === selectedID);
+          if (found >= 0) {
+            colIdx = i;
+            rowIdx = found;
+            break;
+          }
+        }
+        const targetCol = colIdx < 0
+          ? byCol[0]!
+          : byCol[Math.max(0, Math.min(byCol.length - 1, colIdx + dir))]!;
+        const target = targetCol[Math.min(rowIdx, targetCol.length - 1)]!;
+        setSelectedID(target.id);
+        requestAnimationFrame(() => {
+          document.querySelector<HTMLElement>(`[data-task-id="${CSS.escape(target.id)}"]`)?.focus();
+        });
+        return;
+      }
+
+      if (event.key === 'Enter' && selectedID) {
+        const active = visibleTasks.find((t) => t.id === selectedID);
+        if (active) {
+          event.preventDefault();
+          openTask(active);
+        }
+        return;
+      }
+
+      if (event.key === 'x' && selectedID) {
+        const active = visibleTasks.find((t) => t.id === selectedID);
+        if (active) {
+          event.preventDefault();
+          handleToggleDone(active, !Boolean(active.completed_at));
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [columns, deletingColumn, dialogOpen, effectiveView, handleToggleDone, openTask, selectedID, tasks, visibleTasks]);
+
+  const mergedDialogSlots = useMemo<TaskDialogSlots | undefined>(() => {
+    const base = extensions?.dialogSlots;
+    const sections = extensions?.dialogSections ?? base?.sections;
+    const menuItems = extensions?.menuItems ?? base?.menuItems;
+    if (!base && !sections && !menuItems) return undefined;
+    return {
+      ...base,
+      sections,
+      menuItems,
+    };
+  }, [extensions?.dialogSections, extensions?.dialogSlots, extensions?.menuItems]);
+
   const sidebar = (
     <nav className="tasks-sidebar" aria-label="Task views" data-testid="tasks-sidebar">
       <SideLink
@@ -338,7 +485,7 @@ export function TasksPage({
   const bar = (
     <div className="tasks-bar">
       {extensions?.toolbarSlot}
-      {(view === 'board' || view === 'list') && (
+      {!isPhone && (view === 'board' || view === 'list') && (
         <div className="tasks-switch" role="radiogroup" aria-label="Layout">
           <button
             type="button"
@@ -363,13 +510,15 @@ export function TasksPage({
 
   const effectiveAddingColumnID =
     addingColumnID === 'inbox' ? (inboxColumn?.id ?? null) : addingColumnID;
+  const effectiveDraftColumnID =
+    draftColumnID === 'inbox' ? (inboxColumn?.id ?? null) : draftColumnID;
 
   return (
     <PillarLayout pillar={tasksPillar()} sidebar={sidebar} sidebarFooter={settingsFooter} bar={bar}>
       <div className="work-surface tasks-surface" data-testid="tasks-surface">
         {columnsLoading && columns.length === 0 ? (
           <p className="tasks-empty" role="status">Loading tasks…</p>
-        ) : view === 'board' ? (
+        ) : effectiveView === 'board' ? (
           <Board
             columns={columns}
             tasks={tasks}
@@ -380,6 +529,7 @@ export function TasksPage({
             quickAddInputRef={quickAddInputRef}
             pendingToggle={toggleDone.isPending}
             onSelect={setSelectedID}
+            onOpen={openTask}
             onToggleAdd={(colID) => {
               setQuickAddSeed('');
               setAddingColumnID((cur) => (cur === colID ? null : colID));
@@ -397,24 +547,28 @@ export function TasksPage({
             cardSlots={extensions?.cardSlots}
             columnMenuExtra={extensions?.columnMenuExtra}
           />
-        ) : view === 'list' ? (
+        ) : effectiveView === 'list' ? (
           <ListView
             columns={columns}
             tasks={tasks}
             today={today}
+            isPhone={isPhone}
             selectedID={selectedID}
             pendingToggle={toggleDone.isPending}
             onSelect={setSelectedID}
+            onOpen={openTask}
             onToggleDone={handleToggleDone}
           />
-        ) : view === 'today' ? (
+        ) : effectiveView === 'today' ? (
           <TodayView
             tasks={tasks}
             today={today}
+            isPhone={isPhone}
             loading={tasksLoading}
             selectedID={selectedID}
             pendingToggle={toggleDone.isPending}
             onSelect={setSelectedID}
+            onOpen={openTask}
             onToggleDone={handleToggleDone}
           />
         ) : (
@@ -427,6 +581,21 @@ export function TasksPage({
           </p>
         )}
       </div>
+      <TaskDialogHost
+        userID={userID}
+        taskRef={routeTaskRef ?? null}
+        draftColumnID={effectiveDraftColumnID}
+        view={effectiveView}
+        today={today}
+        columns={columns}
+        contextTasks={tasks}
+        pendingToggle={toggleDone.isPending}
+        onNavigateTask={openTask}
+        onClose={closeDialog}
+        onToggleDone={handleToggleDone}
+        slots={mergedDialogSlots}
+      />
+      <Outlet />
       {deletingColumn && (
         <DeleteColumnDialog
           column={deletingColumn.column}
@@ -479,6 +648,7 @@ function Board({
   quickAddInputRef,
   pendingToggle,
   onSelect,
+  onOpen,
   onToggleAdd,
   onCloseAdd,
   onSubmitAdd,
@@ -499,6 +669,7 @@ function Board({
   quickAddInputRef: React.RefObject<HTMLInputElement | null>;
   pendingToggle: boolean;
   onSelect: (id: string) => void;
+  onOpen: (task: Task) => void;
   onToggleAdd: (columnID: string) => void;
   onCloseAdd: () => void;
   onSubmitAdd: (columnID: string, title: string) => Promise<boolean>;
@@ -698,6 +869,7 @@ function Board({
                   tabbable={anySelected ? selectedID === task.id : task.id === firstID}
                   pending={pendingToggle}
                   onSelect={onSelect}
+                  onOpen={onOpen}
                   onToggleDone={onToggleDone}
                   slots={cardSlots}
                 />
@@ -944,17 +1116,21 @@ function ListView({
   columns,
   tasks,
   today,
+  isPhone,
   selectedID,
   pendingToggle,
   onSelect,
+  onOpen,
   onToggleDone,
 }: {
   columns: readonly TaskColumn[];
   tasks: readonly Task[];
   today: string;
+  isPhone: boolean;
   selectedID: string | null;
   pendingToggle: boolean;
   onSelect: (id: string) => void;
+  onOpen: (task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
 }) {
   const [doneOpen, setDoneOpen] = useState(false);
@@ -967,6 +1143,16 @@ function ListView({
     }
     return map;
   }, [columns, tasks]);
+
+  const firstID = useMemo(() => {
+    for (const col of columns) {
+      if (col.role === 'done' && !doneOpen) continue;
+      const first = tasksByColumn.get(col.id)?.[0];
+      if (first) return first.id;
+    }
+    return null;
+  }, [columns, doneOpen, tasksByColumn]);
+  const anySelected = selectedID !== null && tasks.some((t) => t.id === selectedID);
 
   return (
     <div className="tasks-list" data-testid="tasks-list">
@@ -996,9 +1182,12 @@ function ListView({
                   key={task.id}
                   task={task}
                   today={today}
+                  isPhone={isPhone}
                   selected={selectedID === task.id}
+                  tabbable={anySelected ? selectedID === task.id : task.id === firstID}
                   pending={pendingToggle}
                   onSelect={onSelect}
+                  onOpen={onOpen}
                   onToggleDone={onToggleDone}
                 />
               ))}
@@ -1013,18 +1202,22 @@ function ListView({
 function TodayView({
   tasks,
   today,
+  isPhone,
   loading,
   selectedID,
   pendingToggle,
   onSelect,
+  onOpen,
   onToggleDone,
 }: {
   tasks: readonly Task[];
   today: string;
+  isPhone: boolean;
   loading: boolean;
   selectedID: string | null;
   pendingToggle: boolean;
   onSelect: (id: string) => void;
+  onOpen: (task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
 }) {
   if (loading) return <p className="tasks-empty" role="status">Loading Today…</p>;
@@ -1033,6 +1226,8 @@ function TodayView({
   if (overdue.length === 0 && dueToday.length === 0) {
     return <p className="tasks-empty">Nothing due today.</p>;
   }
+  const firstID = overdue[0]?.id ?? dueToday[0]?.id ?? null;
+  const anySelected = selectedID !== null && tasks.some((t) => t.id === selectedID);
   return (
     <div className="tasks-list" data-testid="tasks-today">
       {overdue.length > 0 && (
@@ -1046,9 +1241,12 @@ function TodayView({
                 key={task.id}
                 task={task}
                 today={today}
+                isPhone={isPhone}
                 selected={selectedID === task.id}
+                tabbable={anySelected ? selectedID === task.id : task.id === firstID}
                 pending={pendingToggle}
                 onSelect={onSelect}
+                onOpen={onOpen}
                 onToggleDone={onToggleDone}
               />
             ))}
@@ -1063,9 +1261,12 @@ function TodayView({
               key={task.id}
               task={task}
               today={today}
+              isPhone={isPhone}
               selected={selectedID === task.id}
+              tabbable={anySelected ? selectedID === task.id : task.id === firstID}
               pending={pendingToggle}
               onSelect={onSelect}
+              onOpen={onOpen}
               onToggleDone={onToggleDone}
             />
           ))}
@@ -1078,16 +1279,22 @@ function TodayView({
 function TaskRow({
   task,
   today,
+  isPhone,
   selected,
+  tabbable,
   pending,
   onSelect,
+  onOpen,
   onToggleDone,
 }: {
   task: Task;
   today: string;
+  isPhone: boolean;
   selected: boolean;
+  tabbable: boolean;
   pending: boolean;
   onSelect: (id: string) => void;
+  onOpen: (task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
 }) {
   const done = Boolean(task.completed_at);
@@ -1095,9 +1302,13 @@ function TaskRow({
     <li
       className="tasks-row"
       data-task-id={task.id}
+      data-task-ref={task.ref}
+      data-testid={`tasks-row-${task.ref}`}
       data-done={done || undefined}
       data-selected={selected || undefined}
-      onClick={() => onSelect(task.id)}
+      tabIndex={tabbable ? 0 : -1}
+      onClick={() => (isPhone ? onOpen(task) : onSelect(task.id))}
+      onDoubleClick={() => onOpen(task)}
     >
       <TaskCheck task={task} disabled={pending} onToggle={onToggleDone} />
       <span className="tasks-row-title">

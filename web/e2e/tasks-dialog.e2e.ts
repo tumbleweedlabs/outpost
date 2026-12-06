@@ -1,0 +1,300 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { admin, expect, post, test } from './instance';
+
+test('Task dialog fixed size, autosave (title restore & footer dates), stepping across Columns, x check-off, and selection retention', async ({ page, context, origin }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+
+  const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
+  await expect(colsRes).toBeOK();
+  const cols = (await colsRes.json() as { items: { id: string; name: string; role?: string }[] }).items;
+  const inboxCol = cols.find((c) => c.role === 'inbox')!;
+  const todoCol = cols.find((c) => c.name === 'To Do')!;
+
+  const longDescription = Array.from({ length: 40 }, (_, i) => `Line ${i + 1} of detailed task notes.`).join('\n\n');
+  const first = (await post(context, origin, '/tasks', {
+    title: 'Short inbox task',
+    column_id: inboxCol.id,
+  })) as { id: string; ref: string };
+  const second = (await post(context, origin, '/tasks', {
+    title: 'Long to-do task',
+    description: longDescription,
+    column_id: todoCol.id,
+    priority: 'medium',
+  })) as { id: string; ref: string };
+  expect(first.ref).toBe('T-01');
+  expect(second.ref).toBe('T-02');
+
+  await page.goto('/tasks');
+  const card1 = page.getByTestId('task-card-T-01');
+  const card2 = page.getByTestId('task-card-T-02');
+  await expect(card1).toBeVisible();
+  await expect(card2).toBeVisible();
+
+  // Story 36: single-click selects, double-click opens fixed-size centered dialog at /tasks/T-01.
+  await card1.click();
+  await expect(card1).toHaveAttribute('data-selected', 'true');
+  await expect(page.getByTestId('task-dialog')).toBeHidden();
+  await card1.dblclick();
+
+  const dialog = page.getByTestId('task-dialog');
+  await expect(dialog).toBeVisible();
+  await expect(page).toHaveURL(/\/tasks\/T-01$/);
+  await expect(dialog.getByTestId('task-dialog-title')).toHaveValue('Short inbox task');
+  await expect(dialog.getByTestId('task-dialog-footer')).toContainText(/Created .+ · Updated .+/);
+
+  const box1 = await dialog.boundingBox();
+  expect(box1).not.toBeNull();
+  // ~56rem (896px) x 40rem (640px), capped at 85dvh (765px).
+  expect(box1!.width).toBeGreaterThanOrEqual(860);
+  expect(box1!.width).toBeLessThanOrEqual(920);
+  expect(box1!.height).toBeGreaterThanOrEqual(620);
+  expect(box1!.height).toBeLessThanOrEqual(660);
+
+  // Story 39: autosave title, description, priority, and due date with no Save button.
+  const titleInput = dialog.getByTestId('task-dialog-title');
+  await titleInput.fill('Updated inbox task');
+  await titleInput.blur();
+  await expect(page.getByTestId('task-card-T-01')).toContainText('Updated inbox task');
+
+  const descEditor = dialog.getByRole('textbox', { name: 'Description' });
+  await descEditor.click();
+  await descEditor.pressSequentially('Notes with #plain and @alice');
+  await titleInput.focus();
+  await titleInput.blur();
+
+  await dialog.getByTestId('task-dialog-priority').selectOption('high');
+  await expect.poll(async () => {
+    const res = await context.request.get(`${origin}/api/v1/tasks/${first.ref}`);
+    const body = (await res.json()) as { title: string; description: string; priority: string };
+    return `${body.title}|${body.description}|${body.priority}`;
+  }).toBe('Updated inbox task|Notes with #plain and @alice|high');
+
+  // Story 39: clearing title and closing restores previous saved title.
+  await titleInput.fill('   ');
+  await dialog.getByTestId('task-dialog-close').click();
+  await expect(dialog).toBeHidden();
+  await expect(page).toHaveURL(/\/tasks$/);
+  await expect(page.getByTestId('task-card-T-01')).toContainText('Updated inbox task');
+  await expect(page.getByTestId('task-card-T-01')).toHaveAttribute('data-selected', 'true');
+
+  // Story 36: pressing Enter on selected Card reopens it.
+  await page.keyboard.press('Enter');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByTestId('task-dialog-title')).toHaveValue('Updated inbox task');
+
+  // Story 40: stepping with `j` / `k` and header arrows moves across Columns with identical fixed size.
+  await dialog.getByTestId('task-dialog-next').click();
+  await expect(page).toHaveURL(/\/tasks\/T-02$/);
+  await expect(dialog.getByTestId('task-dialog-title')).toHaveValue('Long to-do task');
+
+  const box2 = await dialog.boundingBox();
+  expect(box2).not.toBeNull();
+  expect(Math.abs(box2!.width - box1!.width)).toBeLessThanOrEqual(1);
+  expect(Math.abs(box2!.height - box1!.height)).toBeLessThanOrEqual(1);
+
+  // Left and right columns scroll independently.
+  const scrollInfo = await dialog.evaluate((el) => {
+    const main = el.querySelector<HTMLElement>('[data-testid="task-dialog-main"]');
+    const fields = el.querySelector<HTMLElement>('[data-testid="task-dialog-fields"]');
+    return {
+      mainOverflowY: main ? getComputedStyle(main).overflowY : '',
+      fieldsOverflowY: fields ? getComputedStyle(fields).overflowY : '',
+      mainScrollable: main ? main.scrollHeight > main.clientHeight : false,
+    };
+  });
+  expect(scrollInfo.mainOverflowY).toBe('auto');
+  expect(scrollInfo.fieldsOverflowY).toBe('auto');
+  expect(scrollInfo.mainScrollable).toBe(true);
+
+  // Move focus out of any input so keyboard stepping works.
+  await dialog.getByTestId('task-dialog-footer').click();
+  await page.keyboard.press('k');
+  await expect(page).toHaveURL(/\/tasks\/T-01$/);
+  await expect(dialog.getByTestId('task-dialog-title')).toHaveValue('Updated inbox task');
+
+  await page.keyboard.press('j');
+  await expect(page).toHaveURL(/\/tasks\/T-02$/);
+
+  // Story 40: pressing `x` inside dialog checks off the open task without closing the dialog.
+  await page.keyboard.press('x');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByTestId('task-check-T-02')).toHaveAttribute('data-done', 'true');
+  await expect(dialog.getByTestId('task-dialog-crumbs')).toContainText('Done');
+
+  // Escape closes the dialog and leaves T-02 selected on the Board.
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(page.getByTestId('task-card-T-02')).toHaveAttribute('data-selected', 'true');
+});
+
+test('Subtasks inside Task dialog: + Add subtask, in-place breadcrumb, sibling stepping, and Esc returning to parent first', async ({ page, context, origin }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+
+  const parent = (await post(context, origin, '/tasks', { title: 'Plan trip' })) as { id: string; ref: string };
+  expect(parent.ref).toBe('T-01');
+
+  // Story 36: deep link /tasks/T-01 opens dialog directly over the Board.
+  await page.goto('/tasks/T-01');
+  const dialog = page.getByTestId('task-dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByTestId('task-dialog-title')).toHaveValue('Plan trip');
+
+  // Story 37: add two subtasks from inside the dialog.
+  const subInput = dialog.getByTestId('task-dialog-add-subtask-input');
+  await subInput.fill('Book flights');
+  await subInput.press('Enter');
+  await expect(dialog.getByTestId('task-dialog-subtask-T-02')).toHaveText('Book flights');
+
+  await subInput.fill('Reserve hotel');
+  await subInput.press('Enter');
+  await expect(dialog.getByTestId('task-dialog-subtask-T-03')).toHaveText('Reserve hotel');
+
+  // Story 41: clicking a Subtask opens it in-place with a parent breadcrumb.
+  await dialog.getByTestId('task-dialog-subtask-T-02').click();
+  await expect(page).toHaveURL(/\/tasks\/T-02$/);
+  await expect(dialog.getByTestId('task-dialog-title')).toHaveValue('Book flights');
+  await expect(dialog.getByTestId('task-dialog-parent-crumb')).toHaveText('T-01 Plan trip');
+  await expect(dialog.getByTestId('task-dialog-ref')).toContainText('T-02');
+  await expect(dialog.getByTestId('task-dialog-column')).toBeDisabled();
+
+  // Story 40: stepping inside a Subtask steps among its sibling Subtasks.
+  await dialog.getByTestId('task-dialog-next').click();
+  await expect(page).toHaveURL(/\/tasks\/T-03$/);
+  await expect(dialog.getByTestId('task-dialog-title')).toHaveValue('Reserve hotel');
+  await expect(dialog.getByTestId('task-dialog-parent-crumb')).toHaveText('T-01 Plan trip');
+
+  // Story 41: Esc returns to the parent task first, then a second Esc closes the dialog leaving the parent Card selected.
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeVisible();
+  await expect(page).toHaveURL(/\/tasks\/T-01$/);
+  await expect(dialog.getByTestId('task-dialog-title')).toHaveValue('Plan trip');
+
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(page).toHaveURL(/\/tasks$/);
+  await expect(page.getByTestId('task-card-T-01')).toHaveAttribute('data-selected', 'true');
+});
+
+test.describe('Description [[ wikilinks with Notes & Tasks', () => {
+  test.use({ driveSeed: admin });
+
+  test('[[ in task description autocompletes Notes (including alias) and Tasks as clickable links while keeping # and @ plain text', async ({ page, context, origin, dataDir }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const notesDir = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    await mkdir(notesDir, { recursive: true });
+    await writeFile(
+      join(notesDir, 'Lisbon.md'),
+      '---\naliases: [Portugal]\n---\n\n# Lisbon\n\nPasteis de nata.\n',
+    );
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    const t1 = (await post(context, origin, '/tasks', { title: 'Prepare itinerary' })) as { ref: string };
+    const t2 = (await post(context, origin, '/tasks', { title: 'Pack adapter' })) as { ref: string };
+    expect(t1.ref).toBe('T-01');
+    expect(t2.ref).toBe('T-02');
+
+    await page.goto('/tasks/T-01');
+    const dialog = page.getByTestId('task-dialog');
+    await expect(dialog).toBeVisible();
+
+    const editor = dialog.getByRole('textbox', { name: 'Description' });
+    await editor.click();
+
+    // Story 22: # and @ stay plain text with no autocomplete menu.
+    await editor.pressSequentially('Tag #travel and @dana. See ');
+    await expect(page.locator('.cm-tooltip-autocomplete')).toHaveCount(0);
+
+    // Story 75: [[T- autocompletes Tasks and inserts [[T-02]].
+    await editor.pressSequentially('[[T-2');
+    const taskOption = page.getByRole('option', { name: /T-02/ });
+    await expect(taskOption).toBeVisible();
+    await editor.press('Enter');
+
+    await editor.pressSequentially(' and ');
+
+    // Story 75: [[ autocompletes Notes by alias (reusing Notes' autocomplete).
+    await editor.pressSequentially('[[Port');
+    const noteOption = page.getByRole('option', { name: /Portugal/ });
+    await expect(noteOption).toBeVisible();
+    await editor.press('Enter');
+
+    await editor.pressSequentially(' done.');
+    // Blur editor to flush autosave and render idle wikilink widgets.
+    await dialog.getByTestId('task-dialog-title').focus();
+    await dialog.getByTestId('task-dialog-title').blur();
+
+    await expect.poll(async () => {
+      const res = await context.request.get(`${origin}/api/v1/tasks/T-01`);
+      return ((await res.json()) as { description: string }).description;
+    }).toBe('Tag #travel and @dana. See [[T-02]] and [[Lisbon|Portugal]] done.');
+
+    // Both rendered wikilinks are clickable links: clicking T-02 opens T-02 in-place.
+    const taskLink = editor.getByRole('link', { name: 'T-02' });
+    await expect(taskLink).toBeVisible();
+    const noteLink = editor.getByRole('link', { name: 'Portugal' });
+    await expect(noteLink).toBeVisible();
+
+    await taskLink.click();
+    await expect(page).toHaveURL(/\/tasks\/T-02$/);
+    await expect(dialog.getByTestId('task-dialog-title')).toHaveValue('Pack adapter');
+
+    // Navigate back to T-01 (T-02 was created after T-01 so it sits at the top of Inbox above T-01)
+    // and click the Note wikilink to open Lisbon.md in Notes.
+    await dialog.getByTestId('task-dialog-next').click();
+    await expect(page).toHaveURL(/\/tasks\/T-01$/);
+    const noteLinkAgain = dialog.getByRole('textbox', { name: 'Description' }).getByRole('link', { name: 'Portugal' });
+    await expect(noteLinkAgain).toBeVisible();
+    await noteLinkAgain.click();
+    await expect(page).toHaveURL(/\/notes\//);
+    await expect(page.getByTestId('note-title-input')).toHaveValue('Lisbon');
+
+    // Story 75: Note .md files never suggest [[T- task links so Obsidian round-tripping stays intact.
+    const noteEditor = page.getByRole('textbox', { name: 'Note editor' });
+    await noteEditor.click();
+    await noteEditor.press('ControlOrMeta+End');
+    await noteEditor.pressSequentially(' [[T-02');
+    await expect(page.getByRole('option', { name: /T-02/ })).toHaveCount(0);
+  });
+});
+
+test('Phone viewport (<768px) shows List view only and opens Task dialog full screen', async ({ page, context, origin }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await post(context, origin, '/auth/setup', admin);
+  await post(context, origin, '/tasks', { title: 'Mobile checklist item' });
+
+  await page.goto('/tasks');
+  // Story 89: phone shows List view only (no Board, no Columns/List switch).
+  await expect(page.getByTestId('tasks-list')).toBeVisible();
+  await expect(page.getByTestId('tasks-board')).toHaveCount(0);
+  await expect(page.getByRole('radiogroup', { name: 'Layout' })).toHaveCount(0);
+
+  // Tapping the row opens the Task dialog full screen.
+  await page.getByTestId('tasks-row-T-01').click();
+  const dialog = page.getByTestId('task-dialog');
+  await expect(dialog).toBeVisible();
+  await expect(page).toHaveURL(/\/tasks\/T-01$/);
+
+  const box = await dialog.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box!.x).toBeLessThanOrEqual(1);
+  expect(box!.y).toBeLessThanOrEqual(1);
+  expect(box!.width).toBeGreaterThanOrEqual(388);
+  expect(box!.height).toBeGreaterThanOrEqual(840);
+
+  // Story 39: opening a new-task draft on phone and closing without text drops it without saving.
+  await dialog.getByTestId('task-dialog-close').click();
+  await expect(dialog).toBeHidden();
+  await page.getByTestId('header-new-primary').click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByTestId('task-dialog-close').click();
+  await expect(dialog).toBeHidden();
+
+  const tasksRes = await context.request.get(origin + '/api/v1/tasks?view=board');
+  await expect(tasksRes).toBeOK();
+  const list = (await tasksRes.json() as { items: { ref: string }[] }).items;
+  expect(list.map((t) => t.ref)).toEqual(['T-01']);
+});
