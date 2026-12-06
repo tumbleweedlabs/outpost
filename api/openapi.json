@@ -510,6 +510,33 @@
         ],
         "type": "object"
       },
+      "AdminClearFailedJobsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "cleared_at": {
+            "description": "Timestamp when the failed jobs were cleared (UTC RFC 3339), omitted when cleared_count is 0.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "cleared_count": {
+            "description": "Number of failed jobs cleared by this request.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "queues": {
+            "description": "Updated per-queue background job counts across the Instance.",
+            "items": {
+              "$ref": "#/components/schemas/AdminJobQueueCounts"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "cleared_count",
+          "queues"
+        ],
+        "type": "object"
+      },
       "AdminEventEnvelope": {
         "description": "Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, system.overview, system.reading, job.updated, backup.updated, auth.expired).",
         "oneOf": [
@@ -545,6 +572,11 @@
           },
           "cancel_requested_at": {
             "description": "Timestamp when cancellation was requested for a running job (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "cleared_at": {
+            "description": "Timestamp when an Admin cleared (acknowledged) this failed job (UTC RFC 3339).",
             "format": "date-time",
             "type": "string"
           },
@@ -672,9 +704,23 @@
       "AdminJobUpdatedEvent": {
         "additionalProperties": false,
         "properties": {
+          "cleared_all_failed": {
+            "description": "True when an Admin cleared all failed jobs in bulk.",
+            "type": "boolean"
+          },
+          "cleared_at": {
+            "description": "Timestamp when all failed jobs were cleared (UTC RFC 3339), set when cleared_all_failed is true.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "cleared_count": {
+            "description": "Number of failed jobs cleared when cleared_all_failed is true.",
+            "format": "int64",
+            "type": "integer"
+          },
           "job": {
             "$ref": "#/components/schemas/AdminJob",
-            "description": "Updated privacy-safe job summary."
+            "description": "Updated privacy-safe job summary (for bulk clear, one of the newly cleared failed jobs)."
           },
           "queues": {
             "description": "Updated per-queue job counts across the Instance.",
@@ -17088,6 +17134,73 @@
         ]
       }
     },
+    "/api/v1/admin/jobs/clear-failed": {
+      "post": {
+        "description": "Clears (acknowledges) every uncleared failed background job across all queues so they leave the Failed view and count and can no longer be retried, broadcasts the update on the Admin stream, and writes an audit entry.",
+        "operationId": "clearFailedAdminJobs",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminClearFailedJobsResponse"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Clear all failed background jobs",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
     "/api/v1/admin/jobs/queues": {
       "get": {
         "description": "Returns per-queue background job counts grouped by lifecycle state (queued, running, failed, cancelled, succeeded).",
@@ -17347,6 +17460,115 @@
           }
         ],
         "summary": "Cancel a queued or running background job",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/jobs/{id}/clear": {
+      "post": {
+        "description": "Clears (acknowledges) a failed background job so it leaves the Failed view and count and can no longer be retried, broadcasts the update on the Admin stream, and writes an audit entry.",
+        "operationId": "clearAdminJob",
+        "parameters": [
+          {
+            "description": "Background job ID (job_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Background job ID (job_...).",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminJob"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Clear a failed background job",
         "tags": [
           "Administration"
         ]

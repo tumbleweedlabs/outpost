@@ -464,6 +464,9 @@ func (i *Instance) Start(ctx context.Context) error {
 	jobsMgr.SetOnAdminJobUpdated(func(job jobs.Job) {
 		httpapi.PublishAdminJobUpdated(adminStream, jobsMgr, job)
 	})
+	jobsMgr.SetOnAdminJobsCleared(func(sample jobs.Job, clearedCount int64, clearedAt time.Time) {
+		httpapi.PublishAdminJobsCleared(adminStream, jobsMgr, sample, clearedCount, clearedAt)
+	})
 
 	if err := jobs.RegisterMaintenanceJobs(jobsMgr, store, syncSvc, i.clock, i.Config, i.logger); err != nil {
 		_ = i.Close()

@@ -28,9 +28,11 @@ import (
 // start, or that most tests touch while they add data (the job queue, sign-in).
 // A missing entry shows up as "no such column" in every upgrade test.
 var startupColumns = []startupColumn{
-	// Every job query reads it.
+	// Every job query reads these.
 	{table: "jobs", column: "cancel_requested_at", definition: "TEXT",
 		tableFrom: "crypto_jobs_sync_audit", columnFrom: "admin_jobs"},
+	{table: "jobs", column: "cleared_at", definition: "TEXT",
+		tableFrom: "crypto_jobs_sync_audit", columnFrom: "admin_jobs_cleared_at"},
 	// Mail sync reads both.
 	{table: "mail_messages", column: "pre_move_modseq", definition: "INTEGER NOT NULL DEFAULT 0",
 		tableFrom: "mail_messages", columnFrom: "mail_message_move_modseq"},
