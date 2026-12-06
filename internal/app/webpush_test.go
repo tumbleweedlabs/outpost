@@ -76,6 +76,7 @@ type capturedPushRequest struct {
 
 type fakePushService struct {
 	srv      *httptest.Server
+	caCert   *x509.Certificate
 	rootCAs  *x509.CertPool
 	mu       sync.Mutex
 	requests []capturedPushRequest
@@ -133,6 +134,7 @@ func newFakePushService(t *testing.T, hosts []string, handler func(w http.Respon
 	pool.AddCert(caCert)
 
 	fp := &fakePushService{
+		caCert:  caCert,
 		rootCAs: pool,
 		notify:  make(chan capturedPushRequest, 64),
 		handler: handler,
@@ -189,6 +191,47 @@ func (f *fakePushService) network(hosts []string) outbound.Network {
 			return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, targetAddr)
 		},
 		RootCAs: f.rootCAs,
+	}
+}
+
+// mergeNetwork combines base (e.g. fakemail or Dovecot interop) with this fake
+// push service so outbound push requests route to f while mail traffic routes
+// to base, with both TLS CAs trusted.
+func (f *fakePushService) mergeNetwork(base outbound.Network, hosts []string) outbound.Network {
+	const pushFakeIP = "93.184.216.200"
+	allowed := make(map[string]struct{}, len(hosts))
+	for _, h := range hosts {
+		allowed[strings.ToLower(strings.TrimSuffix(h, "."))+"."] = struct{}{}
+	}
+	targetAddr := f.srv.Listener.Addr().String()
+	var pool *x509.CertPool
+	if base.RootCAs != nil {
+		pool = base.RootCAs.Clone()
+	} else {
+		pool = x509.NewCertPool()
+	}
+	pool.AddCert(f.caCert)
+	return outbound.Network{
+		LookupIP: func(ctx context.Context, network, host string) ([]netip.Addr, error) {
+			if _, ok := allowed[strings.ToLower(host)]; ok {
+				return []netip.Addr{netip.MustParseAddr(pushFakeIP)}, nil
+			}
+			if base.LookupIP != nil {
+				return base.LookupIP(ctx, network, host)
+			}
+			return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+		},
+		Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if host, _, err := net.SplitHostPort(addr); err == nil && host == pushFakeIP {
+				return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, targetAddr)
+			}
+			if base.Dial != nil {
+				return base.Dial(ctx, network, addr)
+			}
+			return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, addr)
+		},
+		LookupSRV: base.LookupSRV,
+		RootCAs:   pool,
 	}
 }
 

@@ -13,10 +13,12 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 
+	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 	"github.com/tumbleweedlabs/outpost/internal/testutil/mailinterop"
+	"github.com/tumbleweedlabs/outpost/internal/webpush"
 )
 
 const (
@@ -993,5 +995,132 @@ func TestInteropMailAuthResults(t *testing.T) {
 		if g, ok := gotPOP3[subj]; !ok || g != w {
 			t.Errorf("Dovecot POP3 %q = (%+v, ok=%v), want %+v", subj, g, ok, w)
 		}
+	}
+}
+
+// TestInteropMailNewMailPushDovecot verifies new-mail Web Push delivery against
+// real Dovecot IMAP (initial sync suppression, live IDLE arrival push with zero
+// content, and non-pushing flag toggles and self-sent messages).
+func TestInteropMailNewMailPushDovecot(t *testing.T) {
+	t.Parallel()
+
+	stack := mailinterop.StartStack(t, map[string]string{interopAliceEmail: interopAlicePass}, false)
+	d := stack.Dovecot
+
+	initUID := d.AppendMessage(t, interopAliceEmail, "INBOX",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Dovecot initial", "Initial inbox mail.", localCopyRecent, ""),
+		localCopyRecent)
+
+	pushHosts := []string{"fcm.googleapis.com"}
+	fakePush := newFakePushService(t, pushHosts, nil)
+	mergedNet := fakePush.mergeNetwork(stack.ProviderNetwork(true), pushHosts)
+
+	f := newIsolationFixture(t, testutil.WithProviderNetwork(mergedNet))
+	setMailDesktopNotificationsHTTP(t, f.ti, f.aliceCookie, true)
+	_, alicePriv, aliceAuth := createTestPushSubscriptionHTTP(t, f.ti, f.aliceCookie, "https://fcm.googleapis.com/fcm/send/dovecot-imap", "Dovecot IMAP Chrome")
+
+	stream := openMailSSE(t, f, f.aliceCookie)
+	acct := createInteropIMAPAccount(t, f, false)
+
+	// Initial sync must not send a push.
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	d.WaitIMAPSession(t, interopAliceEmail)
+
+	// Remote \Seen toggle and self-sent mail must not send a push.
+	d.SetFlags(t, interopAliceEmail, "INBOX", initUID, imap.StoreFlagsAdd, imap.FlagSeen)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	d.SetFlags(t, interopAliceEmail, "INBOX", initUID, imap.StoreFlagsDel, imap.FlagSeen)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	d.AppendMessage(t, interopAliceEmail, "INBOX",
+		mailinterop.SeedMessage("Alice <"+interopAliceEmail+">", interopAliceEmail, "Dovecot self sent", "Sent by Alice.", localCopyRecent, ""),
+		localCopyRecent)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+
+	// Real live arrival delivered via Dovecot IDLE sends one zero-content push.
+	d.AppendMessage(t, interopAliceEmail, "INBOX",
+		mailinterop.SeedMessage("Alerts <alerts@studio.example>", interopAliceEmail, "Dovecot live push", "Real new mail.", localCopyRecent, ""),
+		localCopyRecent)
+
+	reqs := fakePush.waitForPath(t, "/fcm/send/dovecot-imap", 1)
+	if len(reqs) != 1 || fakePush.count() != 1 {
+		t.Fatalf("expected 1 Dovecot IMAP push, got path=%d total=%d", len(reqs), fakePush.count())
+	}
+	var imapPushJobs int
+	if err := f.ti.DB.Reader().QueryRowContext(t.Context(),
+		`SELECT COUNT(*) FROM jobs WHERE kind = ?`, webpush.JobKindDeliverPush).Scan(&imapPushJobs); err != nil {
+		t.Fatalf("count Dovecot IMAP webpush jobs: %v", err)
+	}
+	if imapPushJobs != 1 {
+		t.Fatalf("Dovecot IMAP webpush.deliver jobs = %d, want 1", imapPushJobs)
+	}
+	payload := decodeMailPushPayload(t, alicePriv, aliceAuth, reqs[0], "Alerts", "Dovecot live push")
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, pushNotificationsPath+"/"+payload.ID+"?type=mail", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	detail := decodeIsolation[httpapi.PushNotificationDetail](t, body)
+	if detail.Type != webpush.EventTypeMail || detail.Title != "Alerts" || detail.Body != "Dovecot live push" || !strings.HasPrefix(detail.URL, "/mail?message=") {
+		t.Fatalf("unexpected Dovecot IMAP push detail: %+v", detail)
+	}
+}
+
+// TestInteropMailNewMailPushPOP3 verifies new-mail Web Push delivery against
+// real Dovecot POP3S (initial sync suppression followed by a real new arrival).
+func TestInteropMailNewMailPushPOP3(t *testing.T) {
+	t.Parallel()
+
+	stack := mailinterop.StartStack(t, map[string]string{interopBobEmail: interopBobPass}, false)
+	d := stack.Dovecot
+
+	d.AppendMessage(t, interopBobEmail, "INBOX",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopBobEmail, "Dovecot POP3 initial", "Already on server.", localCopyRecent, ""),
+		localCopyRecent)
+
+	pushHosts := []string{"fcm.googleapis.com"}
+	fakePush := newFakePushService(t, pushHosts, nil)
+	mergedNet := fakePush.mergeNetwork(stack.ProviderNetwork(true), pushHosts)
+
+	f := newIsolationFixture(t, testutil.WithProviderNetwork(mergedNet))
+	setMailDesktopNotificationsHTTP(t, f.ti, f.aliceCookie, true)
+	_, alicePriv, aliceAuth := createTestPushSubscriptionHTTP(t, f.ti, f.aliceCookie, "https://fcm.googleapis.com/fcm/send/dovecot-pop3", "Dovecot POP3 Chrome")
+
+	stream := openMailSSE(t, f, f.aliceCookie)
+	acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
+		"provider":      "pop3",
+		"name":          "Dovecot POP3 Push",
+		"email":         interopBobEmail,
+		"imap_host":     mailinterop.DefaultPOP3Host,
+		"imap_port":     995,
+		"imap_security": mail.SecurityTLS,
+		"imap_username": interopBobEmail,
+		"imap_password": interopBobPass,
+	})
+
+	// Initial POP3 sync and repeat sync must not send a push.
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+
+	// Genuine new arrival on Dovecot POP3S triggers one zero-content push.
+	d.AppendMessage(t, interopBobEmail, "INBOX",
+		mailinterop.SeedMessage("Ada <ada@external.example>", interopBobEmail, "Dovecot POP3 arrival", "Fresh POP3 mail.", localCopyRecent, ""),
+		localCopyRecent)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+
+	reqs := fakePush.waitForPath(t, "/fcm/send/dovecot-pop3", 1)
+	if len(reqs) != 1 || fakePush.count() != 1 {
+		t.Fatalf("expected 1 Dovecot POP3 push, got path=%d total=%d", len(reqs), fakePush.count())
+	}
+	var pop3PushJobs int
+	if err := f.ti.DB.Reader().QueryRowContext(t.Context(),
+		`SELECT COUNT(*) FROM jobs WHERE kind = ?`, webpush.JobKindDeliverPush).Scan(&pop3PushJobs); err != nil {
+		t.Fatalf("count Dovecot POP3 webpush jobs: %v", err)
+	}
+	if pop3PushJobs != 1 {
+		t.Fatalf("Dovecot POP3 webpush.deliver jobs = %d, want 1", pop3PushJobs)
+	}
+	payload := decodeMailPushPayload(t, alicePriv, aliceAuth, reqs[0], "Ada", "Dovecot POP3 arrival")
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, pushNotificationsPath+"/"+payload.ID+"?type=mail", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	detail := decodeIsolation[httpapi.PushNotificationDetail](t, body)
+	if detail.Type != webpush.EventTypeMail || detail.Title != "Ada" || detail.Body != "Dovecot POP3 arrival" || !strings.HasPrefix(detail.URL, "/mail?message=") {
+		t.Fatalf("unexpected Dovecot POP3 push detail: %+v", detail)
 	}
 }
