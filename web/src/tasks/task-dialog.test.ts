@@ -58,11 +58,17 @@ describe('orderedBoardTasks and dialogSiblings', () => {
     expect(subSiblings.map((t) => t.ref)).toEqual(['T-04', 'T-05']);
   });
 
-  it('steps Today view tasks in Overdue-then-Today order', () => {
+  it('steps Today view tasks in Overdue-then-Today order and skips collapsed Done in List view', () => {
     const overdue = task({ id: 'o1', ref: 'T-10', title: 'Late', column_id: 'c1', due_date: '2026-12-05' });
     const dueToday = task({ id: 'd1', ref: 'T-11', title: 'Now', column_id: 'c1', due_date: '2026-12-06' });
     const siblings = dialogSiblings(dueToday, [dueToday, overdue], cols, 'today', '2026-12-06');
     expect(siblings.map((t) => t.ref)).toEqual(['T-10', 'T-11']);
+
+    const listCollapsed = dialogSiblings(t1, [t2, t1, t3, tDone], cols, 'list', '2026-12-06', null, false);
+    expect(listCollapsed.map((t) => t.ref)).toEqual(['T-01', 'T-03', 'T-02']);
+
+    const listExpanded = dialogSiblings(t1, [t2, t1, t3, tDone], cols, 'list', '2026-12-06', null, true);
+    expect(listExpanded.map((t) => t.ref)).toEqual(['T-01', 'T-03', 'T-02', 'T-07']);
   });
 });
 

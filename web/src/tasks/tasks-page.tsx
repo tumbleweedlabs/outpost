@@ -96,6 +96,7 @@ export function TasksPage({
   const [quickAddSeed, setQuickAddSeed] = useState('');
   const [deletingColumn, setDeletingColumn] = useState<{ column: TaskColumn; cardCount: number } | null>(null);
   const [draftColumnID, setDraftColumnID] = useState<string | null>(null);
+  const [listDoneOpen, setListDoneOpen] = useState(false);
   const quickAddInputRef = useRef<HTMLInputElement>(null);
 
   const dialogOpen = Boolean(routeTaskRef) || Boolean(draftColumnID);
@@ -120,9 +121,11 @@ export function TasksPage({
         to: '/tasks/$taskRef',
         params: { taskRef: ref },
         search: search.view ? { view: search.view } : {},
+        // Replace history when stepping or following links inside an already-open dialog.
+        replace: Boolean(routeTaskRef),
       });
     },
-    [navigate, search.view],
+    [navigate, routeTaskRef, search.view],
   );
 
   const closeDialog = useCallback(
@@ -345,8 +348,12 @@ export function TasksPage({
   );
 
   const visibleTasks = useMemo(() => {
-    if (effectiveView === 'board' || effectiveView === 'list') {
+    if (effectiveView === 'board') {
       return orderedBoardTasks(tasks, columns);
+    }
+    if (effectiveView === 'list') {
+      const visibleCols = listDoneOpen ? columns : columns.filter((c) => c.role !== 'done');
+      return orderedBoardTasks(tasks, visibleCols);
     }
     if (effectiveView === 'today') {
       const overdue = tasks.filter((t) => !t.completed_at && t.due_date && t.due_date < today);
@@ -354,7 +361,7 @@ export function TasksPage({
       return [...overdue, ...dueToday];
     }
     return tasks.filter((t) => !t.parent_id);
-  }, [columns, effectiveView, tasks, today]);
+  }, [columns, effectiveView, listDoneOpen, tasks, today]);
 
   // Board/List/Today keyboard navigation (Stories 36, 42): works from page load.
   useEffect(() => {
@@ -553,6 +560,8 @@ export function TasksPage({
             tasks={tasks}
             today={today}
             isPhone={isPhone}
+            doneOpen={listDoneOpen}
+            onToggleDoneOpen={() => setListDoneOpen((open) => !open)}
             selectedID={selectedID}
             pendingToggle={toggleDone.isPending}
             onSelect={setSelectedID}
@@ -586,6 +595,7 @@ export function TasksPage({
         taskRef={routeTaskRef ?? null}
         draftColumnID={effectiveDraftColumnID}
         view={effectiveView}
+        listDoneOpen={listDoneOpen}
         today={today}
         columns={columns}
         contextTasks={tasks}
@@ -1117,6 +1127,8 @@ function ListView({
   tasks,
   today,
   isPhone,
+  doneOpen,
+  onToggleDoneOpen,
   selectedID,
   pendingToggle,
   onSelect,
@@ -1127,13 +1139,14 @@ function ListView({
   tasks: readonly Task[];
   today: string;
   isPhone: boolean;
+  doneOpen: boolean;
+  onToggleDoneOpen: () => void;
   selectedID: string | null;
   pendingToggle: boolean;
   onSelect: (id: string) => void;
   onOpen: (task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
 }) {
-  const [doneOpen, setDoneOpen] = useState(false);
   const tasksByColumn = useMemo(() => {
     const map = new Map<string, Task[]>();
     for (const col of columns) map.set(col.id, []);
@@ -1166,7 +1179,7 @@ function ListView({
                 <button
                   type="button"
                   aria-expanded={doneOpen}
-                  onClick={() => setDoneOpen((open) => !open)}
+                  onClick={onToggleDoneOpen}
                 >
                   {column.name} · {all.length}
                 </button>
