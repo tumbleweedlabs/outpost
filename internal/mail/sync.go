@@ -1024,7 +1024,7 @@ func (s *Service) commitMessageBatch(
 			msgIDHeader := firstNonEmpty(m.parsed.MessageID, m.envelopeMsgID)
 			inReplyTo := firstNonEmpty(m.parsed.InReplyTo, m.envelopeInReply)
 
-			var stableID, threadID string
+			var stableID, threadID, preservedPinnedAt string
 			if uidValidityChanged && msgIDHeader != "" {
 				var foundID string
 				var findErr error
@@ -1063,15 +1063,17 @@ func (s *Service) commitMessageBatch(
 					})
 				}
 				if findErr == nil && foundID != "" {
-					// The new row keeps the old one's conversation.
-					old, err := q.ListMailThreadingRowsByIDs(ctx, sqlcgen.ListMailThreadingRowsByIDsParams{
-						WorkspaceID: workspaceID, MailAccountID: accountID, Ids: []string{foundID},
+					// The new row in the same folder keeps the old one's
+					// conversation and Workspace-local pin across a UIDVALIDITY reset.
+					oldMsg, err := q.GetMailMessage(ctx, sqlcgen.GetMailMessageParams{
+						WorkspaceID: workspaceID, ID: foundID,
 					})
-					if err != nil {
+					if err != nil && !errors.Is(err, sql.ErrNoRows) {
 						return err
 					}
-					if len(old) == 1 {
-						threadID = old[0].ThreadID
+					if err == nil {
+						threadID = oldMsg.ThreadID
+						preservedPinnedAt = oldMsg.PinnedAt
 					}
 					// Remove the old-UIDVALIDITY row in this transaction so the
 					// new (folder_id, uidvalidity, uid) row reuses the stable msg_ ID
@@ -1161,6 +1163,17 @@ func (s *Service) commitMessageBatch(
 			})
 			if err != nil {
 				return err
+			}
+			if preservedPinnedAt != "" {
+				row, err = q.UpdateMailMessagePinnedAt(ctx, sqlcgen.UpdateMailMessagePinnedAtParams{
+					PinnedAt:    preservedPinnedAt,
+					UpdatedAt:   nowStr,
+					WorkspaceID: workspaceID,
+					ID:          row.ID,
+				})
+				if err != nil {
+					return err
+				}
 			}
 			if m.bodyFetched {
 				if err := s.onMessageBodyStoredTx(ctx, q, workspaceID, row.ID, m.parsed); err != nil {
