@@ -13,9 +13,55 @@ export type WebPushPillar = 'mail' | 'calendar';
 // on once they ship. Until a pillar's server trigger is active, open tabs keep
 // showing in-tab desktop notifications so Users never lose notifications.
 const serverPushTriggers: Record<WebPushPillar, boolean> = {
-  mail: false,
+  mail: true,
   calendar: false,
 };
+
+const openNotificationTargets = new Map<string, number>();
+
+export function registerOpenNotificationTarget(id: string | null | undefined): () => void {
+  if (!id) return () => {};
+  openNotificationTargets.set(id, (openNotificationTargets.get(id) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const next = (openNotificationTargets.get(id) ?? 1) - 1;
+    if (next <= 0) openNotificationTargets.delete(id);
+    else openNotificationTargets.set(id, next);
+  };
+}
+
+export function isOpenNotificationTarget(...ids: Array<string | null | undefined>): boolean {
+  return ids.some((id) => Boolean(id && (openNotificationTargets.get(id) ?? 0) > 0));
+}
+
+export function useReportOpenNotificationTarget(id: string | null | undefined) {
+  useEffect(() => registerOpenNotificationTarget(id), [id]);
+}
+
+/**
+ * Answers service worker queries asking whether this tab is currently showing
+ * a notification's target message or conversation (needed because Mail clears
+ * ?message= from the address bar once opened).
+ */
+export function useRespondOpenNotificationTargets() {
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const onMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; id?: string; target_id?: string } | null;
+      if (data?.type !== 'outpost:check-open-target') return;
+      const port = event.ports?.[0];
+      if (!port) return;
+      port.postMessage({ open: isOpenNotificationTarget(data.id, data.target_id) });
+    };
+    navigator.serviceWorker.addEventListener('message', onMessage);
+    navigator.serviceWorker.startMessages?.();
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', onMessage);
+    };
+  }, []);
+}
 
 export function pushSubscriptionsQueryKey(userID: string) {
   return ['settings', 'push-subscriptions', userID] as const;

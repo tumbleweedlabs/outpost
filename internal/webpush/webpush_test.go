@@ -20,7 +20,9 @@ import (
 
 	"golang.org/x/crypto/hkdf"
 
+	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/jobs"
 )
 
 func TestValidateEndpointAllowlist(t *testing.T) {
@@ -314,5 +316,32 @@ func TestDeviceLabel(t *testing.T) {
 	}
 	if got := DeviceLabel("", ""); got != "Web browser" {
 		t.Errorf("empty UA = %q, want %q", got, "Web browser")
+	}
+}
+
+func TestNotifyNewMailValidationAndGuards(t *testing.T) {
+	t.Parallel()
+
+	// Disabled service returns (0, nil) without touching store or jobs.
+	disabled := &Service{
+		cfgFn: func() *config.Config { return &config.Config{WebPushEnabled: false} },
+		jobs:  &jobs.Manager{},
+	}
+	if n, err := disabled.NotifyNewMail(t.Context(), "wks_1", []string{id.MustNew(id.PrefixMessage)}); err != nil || n != 0 {
+		t.Fatalf("disabled NotifyNewMail = (%d, %v), want (0, nil)", n, err)
+	}
+
+	// Enabled service with empty slice returns (0, nil).
+	enabled := &Service{
+		cfgFn: func() *config.Config { return &config.Config{WebPushEnabled: true} },
+		jobs:  &jobs.Manager{},
+	}
+	if n, err := enabled.NotifyNewMail(t.Context(), "wks_1", nil); err != nil || n != 0 {
+		t.Fatalf("empty NotifyNewMail = (%d, %v), want (0, nil)", n, err)
+	}
+
+	// Non-message IDs are rejected before hitting the DB.
+	if _, err := enabled.NotifyNewMail(t.Context(), "wks_1", []string{id.MustNew(id.PrefixEvent)}); !errors.Is(err, ErrInvalidPayload) {
+		t.Fatalf("invalid ID NotifyNewMail err = %v, want ErrInvalidPayload", err)
 	}
 }
