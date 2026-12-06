@@ -97,7 +97,7 @@ func (q *Queries) DeletePushSubscriptionsForUser(ctx context.Context, userID str
 }
 
 const getActivePushSubscription = `-- name: GetActivePushSubscription :one
-SELECT ps.id, ps.user_id, ps.workspace_id, ps.session_id, ps.endpoint, ps.keys_cipher, ps.device_label, ps.created_at, ps.last_used_at
+SELECT ps.id, ps.user_id, ps.workspace_id, ps.session_id, ps.endpoint, ps.keys_cipher, ps.device_label, ps.created_at, ps.last_used_at, ps.timezone
 FROM push_subscriptions ps
 JOIN users u ON u.id = ps.user_id
 WHERE ps.workspace_id = ? AND ps.id = ? AND u.status = 'active'
@@ -121,12 +121,13 @@ func (q *Queries) GetActivePushSubscription(ctx context.Context, arg GetActivePu
 		&i.DeviceLabel,
 		&i.CreatedAt,
 		&i.LastUsedAt,
+		&i.Timezone,
 	)
 	return i, err
 }
 
 const getPushSubscription = `-- name: GetPushSubscription :one
-SELECT id, user_id, workspace_id, session_id, endpoint, keys_cipher, device_label, created_at, last_used_at
+SELECT id, user_id, workspace_id, session_id, endpoint, keys_cipher, device_label, created_at, last_used_at, timezone
 FROM push_subscriptions
 WHERE workspace_id = ? AND id = ?
 `
@@ -149,12 +150,13 @@ func (q *Queries) GetPushSubscription(ctx context.Context, arg GetPushSubscripti
 		&i.DeviceLabel,
 		&i.CreatedAt,
 		&i.LastUsedAt,
+		&i.Timezone,
 	)
 	return i, err
 }
 
 const getPushSubscriptionByEndpoint = `-- name: GetPushSubscriptionByEndpoint :one
-SELECT id, user_id, workspace_id, session_id, endpoint, keys_cipher, device_label, created_at, last_used_at
+SELECT id, user_id, workspace_id, session_id, endpoint, keys_cipher, device_label, created_at, last_used_at, timezone
 FROM push_subscriptions
 WHERE workspace_id = ? AND endpoint = ?
 `
@@ -177,15 +179,30 @@ func (q *Queries) GetPushSubscriptionByEndpoint(ctx context.Context, arg GetPush
 		&i.DeviceLabel,
 		&i.CreatedAt,
 		&i.LastUsedAt,
+		&i.Timezone,
 	)
 	return i, err
 }
 
+const hasExpiredCalendarReminderPushes = `-- name: HasExpiredCalendarReminderPushes :one
+SELECT EXISTS (
+    SELECT 1 FROM calendar_reminder_pushes
+    WHERE due_at < ?
+) AS has_expired
+`
+
+func (q *Queries) HasExpiredCalendarReminderPushes(ctx context.Context, dueAt string) (bool, error) {
+	row := q.db.QueryRowContext(ctx, hasExpiredCalendarReminderPushes, dueAt)
+	var has_expired bool
+	err := row.Scan(&has_expired)
+	return has_expired, err
+}
+
 const insertPushSubscription = `-- name: InsertPushSubscription :one
 INSERT INTO push_subscriptions (
-    id, user_id, workspace_id, session_id, endpoint, keys_cipher, device_label, created_at, last_used_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
-RETURNING id, user_id, workspace_id, session_id, endpoint, keys_cipher, device_label, created_at, last_used_at
+    id, user_id, workspace_id, session_id, endpoint, keys_cipher, device_label, created_at, last_used_at, timezone
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+RETURNING id, user_id, workspace_id, session_id, endpoint, keys_cipher, device_label, created_at, last_used_at, timezone
 `
 
 type InsertPushSubscriptionParams struct {
@@ -197,6 +214,7 @@ type InsertPushSubscriptionParams struct {
 	KeysCipher  string `json:"keys_cipher"`
 	DeviceLabel string `json:"device_label"`
 	CreatedAt   string `json:"created_at"`
+	Timezone    string `json:"timezone"`
 }
 
 func (q *Queries) InsertPushSubscription(ctx context.Context, arg InsertPushSubscriptionParams) (PushSubscription, error) {
@@ -209,6 +227,7 @@ func (q *Queries) InsertPushSubscription(ctx context.Context, arg InsertPushSubs
 		arg.KeysCipher,
 		arg.DeviceLabel,
 		arg.CreatedAt,
+		arg.Timezone,
 	)
 	var i PushSubscription
 	err := row.Scan(
@@ -221,12 +240,13 @@ func (q *Queries) InsertPushSubscription(ctx context.Context, arg InsertPushSubs
 		&i.DeviceLabel,
 		&i.CreatedAt,
 		&i.LastUsedAt,
+		&i.Timezone,
 	)
 	return i, err
 }
 
 const listActivePushSubscriptionsByWorkspace = `-- name: ListActivePushSubscriptionsByWorkspace :many
-SELECT ps.id, ps.user_id, ps.workspace_id, ps.session_id, ps.endpoint, ps.keys_cipher, ps.device_label, ps.created_at, ps.last_used_at
+SELECT ps.id, ps.user_id, ps.workspace_id, ps.session_id, ps.endpoint, ps.keys_cipher, ps.device_label, ps.created_at, ps.last_used_at, ps.timezone
 FROM push_subscriptions ps
 JOIN users u ON u.id = ps.user_id
 WHERE ps.workspace_id = ? AND u.status = 'active'
@@ -252,6 +272,7 @@ func (q *Queries) ListActivePushSubscriptionsByWorkspace(ctx context.Context, wo
 			&i.DeviceLabel,
 			&i.CreatedAt,
 			&i.LastUsedAt,
+			&i.Timezone,
 		); err != nil {
 			return nil, err
 		}
@@ -266,8 +287,51 @@ func (q *Queries) ListActivePushSubscriptionsByWorkspace(ctx context.Context, wo
 	return items, nil
 }
 
+const listCalendarReminderPushesInWindow = `-- name: ListCalendarReminderPushesInWindow :many
+SELECT event_id, recurrence_id, due_at
+FROM calendar_reminder_pushes
+WHERE workspace_id = ?1
+  AND due_at >= ?2
+  AND due_at <= ?3
+`
+
+type ListCalendarReminderPushesInWindowParams struct {
+	WorkspaceID  string `json:"workspace_id"`
+	FromDueAt    string `json:"from_due_at"`
+	ThroughDueAt string `json:"through_due_at"`
+}
+
+type ListCalendarReminderPushesInWindowRow struct {
+	EventID      string `json:"event_id"`
+	RecurrenceID string `json:"recurrence_id"`
+	DueAt        string `json:"due_at"`
+}
+
+func (q *Queries) ListCalendarReminderPushesInWindow(ctx context.Context, arg ListCalendarReminderPushesInWindowParams) ([]ListCalendarReminderPushesInWindowRow, error) {
+	rows, err := q.db.QueryContext(ctx, listCalendarReminderPushesInWindow, arg.WorkspaceID, arg.FromDueAt, arg.ThroughDueAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListCalendarReminderPushesInWindowRow{}
+	for rows.Next() {
+		var i ListCalendarReminderPushesInWindowRow
+		if err := rows.Scan(&i.EventID, &i.RecurrenceID, &i.DueAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPushSubscriptionsByWorkspace = `-- name: ListPushSubscriptionsByWorkspace :many
-SELECT id, user_id, workspace_id, session_id, endpoint, keys_cipher, device_label, created_at, last_used_at
+SELECT id, user_id, workspace_id, session_id, endpoint, keys_cipher, device_label, created_at, last_used_at, timezone
 FROM push_subscriptions
 WHERE workspace_id = ?
 ORDER BY created_at DESC, id DESC
@@ -292,6 +356,7 @@ func (q *Queries) ListPushSubscriptionsByWorkspace(ctx context.Context, workspac
 			&i.DeviceLabel,
 			&i.CreatedAt,
 			&i.LastUsedAt,
+			&i.Timezone,
 		); err != nil {
 			return nil, err
 		}
@@ -304,6 +369,83 @@ func (q *Queries) ListPushSubscriptionsByWorkspace(ctx context.Context, workspac
 		return nil, err
 	}
 	return items, nil
+}
+
+const listWorkspacesWithActivePushSubscriptions = `-- name: ListWorkspacesWithActivePushSubscriptions :many
+SELECT DISTINCT ps.workspace_id
+FROM push_subscriptions ps
+JOIN users u ON u.id = ps.user_id
+WHERE u.status = 'active'
+ORDER BY ps.workspace_id
+`
+
+func (q *Queries) ListWorkspacesWithActivePushSubscriptions(ctx context.Context) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listWorkspacesWithActivePushSubscriptions)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var workspace_id string
+		if err := rows.Scan(&workspace_id); err != nil {
+			return nil, err
+		}
+		items = append(items, workspace_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const pruneExpiredCalendarReminderPushes = `-- name: PruneExpiredCalendarReminderPushes :execrows
+DELETE FROM calendar_reminder_pushes
+WHERE due_at < ?
+`
+
+func (q *Queries) PruneExpiredCalendarReminderPushes(ctx context.Context, dueAt string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, pruneExpiredCalendarReminderPushes, dueAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const recordCalendarReminderPush = `-- name: RecordCalendarReminderPush :execrows
+INSERT OR IGNORE INTO calendar_reminder_pushes (
+    workspace_id, event_id, recurrence_id, due_at, sent_at
+)
+SELECT ?1, ?2, ?3, ?4, ?5
+WHERE EXISTS (
+    SELECT 1 FROM calendar_events
+    WHERE workspace_id = ?1 AND id = ?2
+)
+`
+
+type RecordCalendarReminderPushParams struct {
+	WorkspaceID  string `json:"workspace_id"`
+	EventID      string `json:"event_id"`
+	RecurrenceID string `json:"recurrence_id"`
+	DueAt        string `json:"due_at"`
+	SentAt       string `json:"sent_at"`
+}
+
+func (q *Queries) RecordCalendarReminderPush(ctx context.Context, arg RecordCalendarReminderPushParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, recordCalendarReminderPush,
+		arg.WorkspaceID,
+		arg.EventID,
+		arg.RecurrenceID,
+		arg.DueAt,
+		arg.SentAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const touchPushSubscriptionLastUsed = `-- name: TouchPushSubscriptionLastUsed :exec
@@ -325,19 +467,21 @@ func (q *Queries) TouchPushSubscriptionLastUsed(ctx context.Context, arg TouchPu
 
 const updatePushSubscription = `-- name: UpdatePushSubscription :one
 UPDATE push_subscriptions
-SET session_id = ?,
-    keys_cipher = ?,
-    device_label = ?
-WHERE workspace_id = ? AND id = ?
-RETURNING id, user_id, workspace_id, session_id, endpoint, keys_cipher, device_label, created_at, last_used_at
+SET session_id = ?1,
+    keys_cipher = ?2,
+    device_label = ?3,
+    timezone = CASE WHEN ?4 <> '' THEN ?4 ELSE timezone END
+WHERE workspace_id = ?5 AND id = ?6
+RETURNING id, user_id, workspace_id, session_id, endpoint, keys_cipher, device_label, created_at, last_used_at, timezone
 `
 
 type UpdatePushSubscriptionParams struct {
-	SessionID   string `json:"session_id"`
-	KeysCipher  string `json:"keys_cipher"`
-	DeviceLabel string `json:"device_label"`
-	WorkspaceID string `json:"workspace_id"`
-	ID          string `json:"id"`
+	SessionID   string      `json:"session_id"`
+	KeysCipher  string      `json:"keys_cipher"`
+	DeviceLabel string      `json:"device_label"`
+	Timezone    interface{} `json:"timezone"`
+	WorkspaceID string      `json:"workspace_id"`
+	ID          string      `json:"id"`
 }
 
 func (q *Queries) UpdatePushSubscription(ctx context.Context, arg UpdatePushSubscriptionParams) (PushSubscription, error) {
@@ -345,6 +489,7 @@ func (q *Queries) UpdatePushSubscription(ctx context.Context, arg UpdatePushSubs
 		arg.SessionID,
 		arg.KeysCipher,
 		arg.DeviceLabel,
+		arg.Timezone,
 		arg.WorkspaceID,
 		arg.ID,
 	)
@@ -359,6 +504,7 @@ func (q *Queries) UpdatePushSubscription(ctx context.Context, arg UpdatePushSubs
 		&i.DeviceLabel,
 		&i.CreatedAt,
 		&i.LastUsedAt,
+		&i.Timezone,
 	)
 	return i, err
 }

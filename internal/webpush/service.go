@@ -55,13 +55,14 @@ var (
 
 // Options configures a Web Push Service.
 type Options struct {
-	Store           *db.Store
-	Crypto          *crypto.Service
-	Jobs            *jobs.Manager
-	Config          func() *config.Config
-	Clock           clock.Clock
-	Logger          *slog.Logger
-	ProviderNetwork outbound.Network
+	Store               *db.Store
+	Crypto              *crypto.Service
+	Jobs                *jobs.Manager
+	Config              func() *config.Config
+	Clock               clock.Clock
+	Logger              *slog.Logger
+	ProviderNetwork     outbound.Network
+	CalendarPreferences func(ctx context.Context, workspaceID string) (CalendarReminderPreferences, error)
 }
 
 // Payload is the strictly zero-content JSON message sent through the browser
@@ -106,6 +107,7 @@ type SubscribeInput struct {
 	Auth        string
 	DeviceLabel string
 	UserAgent   string
+	Timezone    string
 }
 
 // Subscription is the public metadata for a stored browser push sign-up.
@@ -143,6 +145,7 @@ type Service struct {
 	clock           clock.Clock
 	logger          *slog.Logger
 	providerNetwork outbound.Network
+	calendarPrefsFn func(ctx context.Context, workspaceID string) (CalendarReminderPreferences, error)
 
 	vapidMu sync.Mutex
 	vapid   *VAPIDKeyPair
@@ -172,6 +175,7 @@ func NewService(opts Options) (*Service, error) {
 		clock:           clk,
 		logger:          logger,
 		providerNetwork: opts.ProviderNetwork,
+		calendarPrefsFn: opts.CalendarPreferences,
 	}, nil
 }
 
@@ -331,6 +335,7 @@ func (s *Service) Subscribe(ctx context.Context, in SubscribeInput) (Subscriptio
 		return Subscription{}, err
 	}
 	label := DeviceLabel(in.DeviceLabel, in.UserAgent)
+	timezone := normalizeSubscriptionTimezone(in.Timezone)
 	keysJSON, err := json.Marshal(storedSubscriptionKeys{
 		P256DH: normP256DH,
 		Auth:   normAuth,
@@ -393,6 +398,7 @@ func (s *Service) Subscribe(ctx context.Context, in SubscribeInput) (Subscriptio
 				SessionID:   in.SessionID,
 				KeysCipher:  ct,
 				DeviceLabel: label,
+				Timezone:    timezone,
 				WorkspaceID: in.WorkspaceID,
 				ID:          existing.ID,
 			})
@@ -411,6 +417,7 @@ func (s *Service) Subscribe(ctx context.Context, in SubscribeInput) (Subscriptio
 			Endpoint:    endpoint,
 			KeysCipher:  cipherText,
 			DeviceLabel: label,
+			Timezone:    timezone,
 			CreatedAt:   nowStr,
 		})
 		return ierr
@@ -560,13 +567,31 @@ func (s *Service) enqueueForSubscriptions(
 	return enqueued, nil
 }
 
-// RegisterJobs registers the Web Push delivery worker on mgr.
+// RegisterJobs registers the Web Push delivery worker and periodic Calendar
+// reminder push scanner on mgr.
 func (s *Service) RegisterJobs(mgr *jobs.Manager) error {
 	if mgr == nil {
 		return errors.New("webpush: jobs manager is required")
 	}
 	s.jobs = mgr
-	return mgr.Register(JobKindDeliverPush, jobs.PoolIO, s.runDeliverJob)
+	if err := mgr.Register(JobKindDeliverPush, jobs.PoolIO, s.runDeliverJob); err != nil {
+		return err
+	}
+	if err := mgr.Register(JobKindPollCalendarReminders, jobs.PoolMaintenance, s.runPollCalendarRemindersJob); err != nil {
+		return err
+	}
+	if s.calendarPrefsFn != nil {
+		if err := mgr.SchedulePeriodic(jobs.PeriodicSpec{
+			Kind:        JobKindPollCalendarReminders,
+			Pool:        jobs.PoolMaintenance,
+			Interval:    CalendarReminderPollInterval,
+			DedupeKey:   "periodic:" + JobKindPollCalendarReminders,
+			MaxAttempts: 1,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Service) runDeliverJob(ctx context.Context, rc jobs.RunContext) error {
@@ -726,6 +751,17 @@ func (s *Service) vapidSubject() string {
 		}
 	}
 	return defaultVAPIDSubject
+}
+
+func normalizeSubscriptionTimezone(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "Local" || len(trimmed) > 128 {
+		return ""
+	}
+	if _, err := time.LoadLocation(trimmed); err != nil {
+		return ""
+	}
+	return trimmed
 }
 
 func subscriptionFromRow(row sqlcgen.PushSubscription, currentSessionID string) Subscription {

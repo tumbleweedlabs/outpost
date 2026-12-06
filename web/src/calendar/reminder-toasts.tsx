@@ -5,7 +5,14 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
-import { useHasActiveWebPush } from '../notifications/web-push';
+import {
+  calendarNotificationTag,
+  calendarNotificationTarget,
+  closeServiceWorkerNotifications,
+  registerOpenNotificationTarget,
+  useRespondOpenNotificationTargets,
+  useWebPushState,
+} from '../notifications/web-push';
 import './calendar.css';
 
 type Reminder = components['schemas']['CalendarReminderResource'];
@@ -93,11 +100,13 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
   desktop: boolean;
 }) {
   const navigate = useNavigate();
-  const hasActiveWebPush = useHasActiveWebPush(userID, 'calendar');
-  const inTabDesktop = desktop && !hasActiveWebPush;
+  useRespondOpenNotificationTargets();
+  const webPush = useWebPushState(userID, 'calendar');
+  const inTabDesktop = desktop && webPush.ready && !webPush.active;
   const storageKey = 'outpost.calendar.reminder-state.' + userID;
   const [remembered] = useState(() => readReminderState(storageKey));
   const presented = useRef(new Set<string>());
+  const pendingDesktop = useRef<Toast[]>([]);
   const [active, setActive] = useState<Toast[]>([]);
   const [blockedByModal, setBlockedByModal] = useState(false);
   const tray = useRef<HTMLElement>(null);
@@ -146,7 +155,15 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
       remembered.set(key, { ...previousState, dismissed: true });
       writeReminderState(storageKey, remembered);
     }
-    setActive((current) => current.filter((toast) => toast.key !== key));
+    setActive((current) => {
+      const target = current.find((toast) => toast.key === key);
+      if (target) {
+        void closeServiceWorkerNotifications([
+          calendarNotificationTag(target.reminder.event_id, target.reminder.recurrence_id),
+        ]);
+      }
+      return current.filter((toast) => toast.key !== key);
+    });
     notifications.current.get(key)?.close();
     notifications.current.delete(key);
     if (restoreFocus) {
@@ -198,8 +215,24 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
     }
     if (stateChanged) writeReminderState(storageKey, remembered);
     if (fresh.length) setActive((current) => [...current, ...fresh]);
-    if (!inTabDesktop || !window.isSecureContext || window.Notification?.permission !== 'granted') return;
-    for (const { reminder, key } of desktopAlerts) {
+    if (desktopAlerts.length) {
+      if (!webPush.ready) {
+        pendingDesktop.current.push(...desktopAlerts);
+        return;
+      }
+      if (!inTabDesktop) {
+        pendingDesktop.current = [];
+        return;
+      }
+    }
+    if (!webPush.ready) return;
+    const toShow = pendingDesktop.current.length
+      ? [...pendingDesktop.current, ...desktopAlerts]
+      : desktopAlerts;
+    pendingDesktop.current = [];
+    if (!inTabDesktop || toShow.length === 0 || !window.isSecureContext || window.Notification?.permission !== 'granted') return;
+    for (const { reminder, key } of toShow) {
+      if (remembered.get(key)?.dismissed) continue;
       try {
         const notification = new Notification(title(reminder), { body: 'Calendar reminder', tag: storageKey + key });
         notification.onclose = () => notifications.current.delete(key);
@@ -216,7 +249,31 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
         // Some browsers expose the API but cannot construct tab notifications.
       }
     }
-  }, [data, inTabDesktop, dismiss, navigate, remembered, storageKey]);
+  }, [data, inTabDesktop, webPush.ready, dismiss, navigate, remembered, storageKey]);
+
+  // Report visible in-tab reminder toasts as open notification targets so the
+  // service worker skips showing a duplicate system notification while a
+  // focused Outpost tab is already presenting that reminder toast. When a push
+  // arrived shortly before the tab's poll, also close the matching service
+  // worker notification once the toast is visible in a focused tab.
+  useEffect(() => {
+    if (blockedByModal || active.length === 0) return;
+    const releases = active.map(({ reminder }) =>
+      registerOpenNotificationTarget(calendarNotificationTarget(reminder.event_id, reminder.recurrence_id)),
+    );
+    const closeVisiblePushes = () => {
+      if (!webPush.active || !document.hasFocus()) return;
+      void closeServiceWorkerNotifications(
+        active.map(({ reminder }) => calendarNotificationTag(reminder.event_id, reminder.recurrence_id)),
+      );
+    };
+    closeVisiblePushes();
+    window.addEventListener('focus', closeVisiblePushes);
+    return () => {
+      window.removeEventListener('focus', closeVisiblePushes);
+      for (const release of releases) release();
+    };
+  }, [active, blockedByModal, webPush.active]);
 
   useEffect(() => {
     const shown = notifications.current;

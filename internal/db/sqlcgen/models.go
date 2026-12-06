@@ -147,6 +147,14 @@ type CalendarInvitationCancellation struct {
 	CreatedAt        string `json:"created_at"`
 }
 
+type CalendarReminderPush struct {
+	WorkspaceID  string `json:"workspace_id"`
+	EventID      string `json:"event_id"`
+	RecurrenceID string `json:"recurrence_id"`
+	DueAt        string `json:"due_at"`
+	SentAt       string `json:"sent_at"`
+}
+
 type CalendarSearchUpdate struct {
 	ID          string `json:"id"`
 	WorkspaceID string `json:"workspace_id"`
@@ -1020,6 +1028,7 @@ type PushSubscription struct {
 	DeviceLabel string         `json:"device_label"`
 	CreatedAt   string         `json:"created_at"`
 	LastUsedAt  sql.NullString `json:"last_used_at"`
+	Timezone    string         `json:"timezone"`
 }
 
 type Session struct {

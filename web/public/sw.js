@@ -106,7 +106,7 @@ async function handlePush(event) {
 
   // Chromium allows skipping showNotification when a focused client window is
   // already showing the target (ADR-0008 targets modern Chromium browsers).
-  if (await hasFocusedClientOnTarget(detail)) {
+  if (await hasFocusedClientOnTarget(detail, occurrence)) {
     return;
   }
 
@@ -126,21 +126,24 @@ async function handlePush(event) {
   });
 }
 
-async function hasFocusedClientOnTarget(detail) {
+async function hasFocusedClientOnTarget(detail, occurrence) {
   const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-  if (detail.type === 'mail') {
+  if (detail.type === 'mail' || detail.type === 'calendar_reminder') {
     const focused = windows.filter((client) => isFocusedSameOriginClient(client));
     if (focused.length === 0) {
       return false;
     }
     const checks = await Promise.all(focused.map(async (client) => {
-      const reply = await askClientIfTargetOpen(client, detail);
-      if (reply !== null) return reply;
-      return isFocusedOnTarget(client, detail);
+      const reply = await askClientIfTargetOpen(client, detail, occurrence);
+      if (detail.type === 'mail') {
+        if (reply !== null) return reply;
+        return isFocusedOnTarget(client, detail, occurrence);
+      }
+      return reply === true || isFocusedOnTarget(client, detail, occurrence);
     }));
     return checks.some(Boolean);
   }
-  return windows.some((client) => isFocusedOnTarget(client, detail));
+  return windows.some((client) => isFocusedOnTarget(client, detail, occurrence));
 }
 
 function isFocusedSameOriginClient(client) {
@@ -152,7 +155,7 @@ function isFocusedSameOriginClient(client) {
   }
 }
 
-function askClientIfTargetOpen(client, detail) {
+function askClientIfTargetOpen(client, detail, occurrence) {
   if (typeof MessageChannel === 'undefined' || typeof client.postMessage !== 'function') {
     return Promise.resolve(null);
   }
@@ -177,7 +180,12 @@ function askClientIfTargetOpen(client, detail) {
     };
     try {
       client.postMessage(
-        { type: 'outpost:check-open-target', id: detail.id || '', target_id: detail.target_id || '' },
+        {
+          type: 'outpost:check-open-target',
+          id: detail.id || '',
+          target_id: detail.target_id || '',
+          occurrence: occurrence || '',
+        },
         [channel.port2],
       );
     } catch {
@@ -186,7 +194,7 @@ function askClientIfTargetOpen(client, detail) {
   });
 }
 
-function isFocusedOnTarget(client, detail) {
+function isFocusedOnTarget(client, detail, occurrence) {
   if (!client || !client.focused || !client.url) return false;
   let clientURL;
   try {
@@ -210,7 +218,15 @@ function isFocusedOnTarget(client, detail) {
       return false;
     }
     const openEvent = clientURL.searchParams.get('event');
-    return Boolean(openEvent && (openEvent === detail.target_id || openEvent === detail.id));
+    if (!openEvent || (openEvent !== detail.target_id && openEvent !== detail.id)) {
+      return false;
+    }
+    const detailOcc = typeof occurrence === 'string' ? occurrence.trim() : '';
+    const openOcc = (clientURL.searchParams.get('occurrence') || '').trim();
+    if (detailOcc && openOcc && openOcc !== detailOcc) {
+      return false;
+    }
+    return true;
   }
 
   return false;

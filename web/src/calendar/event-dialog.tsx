@@ -36,6 +36,7 @@ import {
 } from './event-actions';
 import { RecurrenceEditor, type RecurrenceRule } from './recurrence-editor';
 import { ComposeLink, ComposeLinks } from '../mail/people/compose-link';
+import { calendarNotificationTarget, useReportOpenNotificationTarget } from '../notifications/web-push';
 import { defaultSender, invitationPlan, InvitationStep, NoSenderNotice, planIsEmpty, planRecipients, useInvitationSenders, type InvitationPlan } from './invitation-step';
 import {
   createCalendarDraftFields,
@@ -232,6 +233,9 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   const [senderID, setSenderID] = useState('');
   const sendButton = useRef<HTMLButtonElement>(null);
   const eventID = selection === 'new' ? '' : selection.id;
+  useReportOpenNotificationTarget(
+    selection === 'new' ? null : calendarNotificationTarget(selection.id, selection.recurrence_id),
+  );
   const details = useQuery({
     queryKey: ['calendar', userID, 'event', eventID],
     enabled: !!eventID,
