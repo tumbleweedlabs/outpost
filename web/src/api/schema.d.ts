@@ -5711,6 +5711,8 @@ export interface components {
         };
         DriveUploadResult: {
             etag: string;
+            /** @description Whether a folder directly contains at least one subfolder, counted with the listing's hidden-file setting. Present on folders in Drive listings only. */
+            has_subfolders?: boolean;
             /** @description Item is shown only when hidden files are included. */
             hidden: boolean;
             /** @description Stable type-prefixed Drive item ID. */
@@ -5986,6 +5988,8 @@ export interface components {
             used_at: string | null;
         };
         Item: {
+            /** @description Whether a folder directly contains at least one subfolder, counted with the listing's hidden-file setting. Present on folders in Drive listings only. */
+            has_subfolders?: boolean;
             /** @description Item is shown only when hidden files are included. */
             hidden: boolean;
             /** @description Stable type-prefixed Drive item ID. */
@@ -7067,6 +7071,8 @@ export interface components {
             username?: string;
         };
         NoteAttachment: {
+            /** @description Whether a folder directly contains at least one subfolder, counted with the listing's hidden-file setting. Present on folders in Drive listings only. */
+            has_subfolders?: boolean;
             /** @description Item is shown only when hidden files are included. */
             hidden: boolean;
             /** @description Stable type-prefixed Drive item ID. */
@@ -7952,6 +7958,8 @@ export interface components {
             name: string;
         };
         RenameResult: {
+            /** @description Whether a folder directly contains at least one subfolder, counted with the listing's hidden-file setting. Present on folders in Drive listings only. */
+            has_subfolders?: boolean;
             /** @description Item is shown only when hidden files are included. */
             hidden: boolean;
             /** @description Stable type-prefixed Drive item ID. */
