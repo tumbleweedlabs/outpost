@@ -108,11 +108,11 @@ A unit of personal work in a User's Workspace carrying a permanent sequential `T
 _Avoid_: Ticket, issue, to-do item
 
 **Card**:
-The visual representation of a top-level Task on a Board — compact on the board surface, opening the Task in a dialog on click.
+The visual representation of a top-level Task on a Board — compact on the board surface; single-click selects it, and double-click or `Enter` opens the Task in a dialog.
 _Avoid_: Tile, note card, task wrapper
 
 **Subtask**:
-A Task nested one level beneath a parent Task, shown as a single checkbox line inside its parent Card and opening a full Card editor on double-click, with its own `T-` ID, Workspace links, and Waiting On dependencies.
+A Task nested one level beneath a parent Task, shown as a single checkbox line inside its parent Card and opening in the Task dialog with a breadcrumb back to its parent, with its own `T-` ID, Workspace links, and Waiting On dependencies.
 _Avoid_: Checklist item, child card, sub-item
 
 **Task List**:
