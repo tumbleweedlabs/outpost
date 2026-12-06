@@ -1,4 +1,4 @@
-import { ChevronsDownUp, ChevronsUpDown, Paperclip, Star } from 'lucide-react';
+import { ChevronsDownUp, ChevronsUpDown, Paperclip, Pin, Star } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
   useMailConversation,
@@ -26,6 +26,8 @@ export type MarkReadDelay = 'short_pause' | 'immediate' | 'manual';
 export interface ConversationBarContext {
   /** The conversation's messages, newest first: Reply answers the newest. */
   messages: readonly ReplySource[];
+  /** Some message in the conversation is pinned, once loaded. */
+  pinned?: boolean;
   /** Some message in the conversation is unread. */
   unread: boolean;
   onToggleRead: () => void;
@@ -174,6 +176,7 @@ export function ConversationReader({
         <MailBackButton to={backTo} onClick={onBack} />
         {bar?.({
           messages,
+          pinned: conversation ? messages.some((m) => m.is_pinned) : undefined,
           unread: anyUnread || !newest,
           onToggleRead: handleToggleRead,
           onViewSource: () => setSourceOpen(true),
@@ -294,6 +297,7 @@ function ConversationMessage({
           {!open && message.snippet && <span className="mail-conversation-snippet">{message.snippet}</span>}
         </span>
         <span className="mail-row-meta">
+          {message.is_pinned && <Pin size={13} className="mail-pin-icon" aria-label="Pinned" />}
           {message.is_flagged && <Star size={13} className="mail-flag-icon" aria-label="Flagged" />}
           {message.has_attachments && <Paperclip size={13} aria-label="Has attachment" />}
           <time dateTime={when} title={formatFullDate(when)}>

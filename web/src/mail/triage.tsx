@@ -10,7 +10,7 @@ import './triage.css';
 
 /** The actions a folder offers, by the role of the folder the User is looking at. */
 export function availableActions(folderRole: string | undefined): ReadonlySet<MailMessageAction> {
-  const marks: MailMessageAction[] = ['mark_read', 'mark_unread', 'flag', 'unflag'];
+  const marks: MailMessageAction[] = ['mark_read', 'mark_unread', 'flag', 'unflag', 'pin', 'unpin'];
   switch (folderRole) {
     case 'trash':
       return new Set<MailMessageAction>([...marks, 'archive', 'spam', 'delete']);
@@ -29,6 +29,7 @@ export function availableActions(folderRole: string | undefined): ReadonlySet<Ma
 export interface MailContextMenuActions {
   canSend: boolean;
   canReply: boolean;
+  allPinned: boolean;
   allFlagged: boolean;
   anyUnread: boolean;
   allowed: ReadonlySet<MailMessageAction>;
@@ -37,6 +38,7 @@ export interface MailContextMenuActions {
   onReply: () => void;
   onReplyAll: () => void;
   onForward: () => void;
+  onPin: () => void;
   onFlag: () => void;
   onToggleRead: () => void;
   onSnooze: () => void;
@@ -78,6 +80,14 @@ export const mailMessageContextActions = defineContextMenuActions<MailContextMen
     onSelect: ({ target }) => target.onForward(),
   },
   { kind: 'separator', id: 'sep-triage' },
+  {
+    id: 'pin',
+    label: ({ target }) => (target.allPinned ? 'Unpin' : 'Pin'),
+    scope: 'batch',
+    visible: ({ target }) => target.allowed.has('pin') || target.allowed.has('unpin'),
+    disabled: ({ target }) => target.pending,
+    onSelect: ({ target }) => target.onPin(),
+  },
   {
     id: 'flag',
     label: ({ target }) => (target.allFlagged ? 'Unflag' : 'Flag'),

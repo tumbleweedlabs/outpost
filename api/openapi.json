@@ -5316,8 +5316,15 @@
           "is_flagged": {
             "type": "boolean"
           },
+          "is_pinned": {
+            "type": "boolean"
+          },
           "is_read": {
             "type": "boolean"
+          },
+          "pinned_at": {
+            "description": "When the message was pinned inside Outpost (empty when not pinned).",
+            "type": "string"
           },
           "received_at": {
             "type": "string"
@@ -5379,6 +5386,7 @@
           "sort_at",
           "is_read",
           "is_flagged",
+          "is_pinned",
           "is_answered",
           "is_draft",
           "has_attachments",
@@ -5407,6 +5415,9 @@
           "is_flagged": {
             "type": "boolean"
           },
+          "is_pinned": {
+            "type": "boolean"
+          },
           "is_read": {
             "description": "True when no message in the conversation is unread.",
             "type": "boolean"
@@ -5433,6 +5444,10 @@
               "array",
               "null"
             ]
+          },
+          "pinned_at": {
+            "description": "When the conversation was last pinned inside Outpost (empty when not pinned).",
+            "type": "string"
           },
           "resurfaced_at": {
             "description": "When the conversation last came back from Snooze.",
@@ -5469,6 +5484,7 @@
           "unread_count",
           "is_read",
           "is_flagged",
+          "is_pinned",
           "has_attachments",
           "latest_at",
           "latest_message_id",
@@ -6299,7 +6315,7 @@
         "additionalProperties": false,
         "properties": {
           "action": {
-            "description": "What to do. delete removes the messages for good and is allowed only in Trash and Spam. move needs destination_folder_id.",
+            "description": "What to do. delete removes the messages for good and is allowed only in Trash and Spam. move needs destination_folder_id. pin and unpin are Workspace-local and never reach IMAP.",
             "enum": [
               "archive",
               "trash",
@@ -6310,12 +6326,14 @@
               "mark_read",
               "mark_unread",
               "flag",
-              "unflag"
+              "unflag",
+              "pin",
+              "unpin"
             ],
             "type": "string"
           },
           "conversation_ids": {
-            "description": "Conversations to act on (thr_...). Moves and deletes take only the conversation's messages in folder_id or view; mark and flag take every copy.",
+            "description": "Conversations to act on (thr_...). Moves and deletes take only the conversation's messages in folder_id or view; mark and flag take every copy; pin pins the newest message in scope and unpin clears every message.",
             "items": {
               "type": "string"
             },
@@ -6478,10 +6496,17 @@
           "is_flagged": {
             "type": "boolean"
           },
+          "is_pinned": {
+            "type": "boolean"
+          },
           "is_read": {
             "type": "boolean"
           },
           "message_id": {
+            "type": "string"
+          },
+          "pinned_at": {
+            "description": "When the message was pinned inside Outpost (empty when not pinned).",
             "type": "string"
           },
           "received_at": {
@@ -6573,6 +6598,7 @@
           "sort_at",
           "is_read",
           "is_flagged",
+          "is_pinned",
           "is_answered",
           "is_draft",
           "has_attachments",
@@ -6716,8 +6742,15 @@
           "is_flagged": {
             "type": "boolean"
           },
+          "is_pinned": {
+            "type": "boolean"
+          },
           "is_read": {
             "type": "boolean"
+          },
+          "pinned_at": {
+            "description": "When the message was pinned inside Outpost (empty when not pinned).",
+            "type": "string"
           },
           "received_at": {
             "type": "string"
@@ -6778,6 +6811,7 @@
           "sort_at",
           "is_read",
           "is_flagged",
+          "is_pinned",
           "is_answered",
           "is_draft",
           "has_attachments",
@@ -7199,8 +7233,15 @@
           "is_flagged": {
             "type": "boolean"
           },
+          "is_pinned": {
+            "type": "boolean"
+          },
           "is_read": {
             "type": "boolean"
+          },
+          "pinned_at": {
+            "description": "When the message was pinned inside Outpost (empty when not pinned).",
+            "type": "string"
           },
           "received_at": {
             "type": "string"
@@ -7267,6 +7308,7 @@
           "sort_at",
           "is_read",
           "is_flagged",
+          "is_pinned",
           "is_answered",
           "is_draft",
           "has_attachments",
@@ -36701,6 +36743,20 @@
                 "sent",
                 "all_mail",
                 "snoozed"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Ordering for the list. default puts pinned mail first in Inbox and All Inboxes; newest sorts strictly by date, ignoring pins.",
+            "explode": false,
+            "in": "query",
+            "name": "sort",
+            "schema": {
+              "description": "Ordering for the list. default puts pinned mail first in Inbox and All Inboxes; newest sorts strictly by date, ignoring pins.",
+              "enum": [
+                "default",
+                "newest"
               ],
               "type": "string"
             }

@@ -10,6 +10,7 @@ import {
   ReplyAll,
   MailCheck,
   MailOpen,
+  Pin,
   Printer,
   ShieldAlert,
   ShieldCheck,
@@ -37,6 +38,8 @@ interface MailThreadBarProps {
   /** Names the toolbar, such as "Conversation actions" or "Selected messages". */
   label: string;
   available: ReadonlySet<MailMessageAction>;
+  /** Every target is pinned, so Pin unpins. */
+  pinned: boolean;
   /** Every target is flagged, so Flag unflags. */
   flagged: boolean;
   /** Some target is unread, so the read button marks read. */
@@ -78,6 +81,7 @@ type DesktopActionID =
   | 'trash'
   | 'move'
   | 'snooze'
+  | 'pin'
   | 'flag'
   | 'toggle_read'
   | 'spam'
@@ -109,6 +113,7 @@ export function MailThreadBar(props: MailThreadBarProps) {
 function MailDesktopBar({
   label,
   available,
+  pinned,
   flagged,
   unread,
   pending,
@@ -224,6 +229,26 @@ function MailDesktopBar({
         <MenuItem key="snooze" className="menu-item" disabled={!snooze || pending} onClick={openSnoozeFromOverflow}>
           <Clock size={16} strokeWidth={1.5} aria-hidden="true" />
           Snooze
+        </MenuItem>
+      ),
+    },
+    {
+      id: 'pin',
+      group: 'mark',
+      renderInline: () => (
+        <IconButton
+          icon={Pin}
+          label="Pin"
+          aria-pressed={pinned}
+          aria-disabled={pending || undefined}
+          className="mail-bar-pin"
+          onClick={() => !pending && onAction(pinned ? 'unpin' : 'pin')}
+        />
+      ),
+      renderMenuItem: () => (
+        <MenuItem key="pin" className="menu-item" disabled={pending} onClick={() => onAction(pinned ? 'unpin' : 'pin')}>
+          <Pin size={16} strokeWidth={1.5} aria-hidden="true" />
+          {pinned ? 'Unpin' : 'Pin'}
         </MenuItem>
       ),
     },
@@ -497,6 +522,7 @@ function MailDesktopBar({
 function MailPhoneBar({
   label,
   available,
+  pinned,
   flagged,
   unread,
   pending,
@@ -574,6 +600,10 @@ function MailPhoneBar({
             Move to folder
           </MenuItem>
         )}
+        <MenuItem className="menu-item" disabled={pending} onClick={() => onAction(pinned ? 'unpin' : 'pin')}>
+          <Pin size={16} strokeWidth={1.5} aria-hidden="true" />
+          {pinned ? 'Unpin' : 'Pin'}
+        </MenuItem>
         <MenuItem className="menu-item" disabled={pending} onClick={() => onAction(flagged ? 'unflag' : 'flag')}>
           <Flag size={16} strokeWidth={1.5} aria-hidden="true" />
           {flagged ? 'Unflag' : 'Flag'}

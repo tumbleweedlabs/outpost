@@ -2196,6 +2196,110 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(tree.getByRole('button', { name: /^(Expand|Collapse) Leaf$/ })).toHaveCount(0);
   });
 
+  test('Show in Drive opens the note folder with the file selected and scrolled into view without preview, even past the first page', async ({ page, context, origin, dataDir }) => {
+    const notesRoot = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    const smallDir = join(notesRoot, 'RevealSmall');
+    const pagedDir = join(notesRoot, 'RevealPaged');
+    await mkdir(smallDir, { recursive: true });
+    await mkdir(pagedDir, { recursive: true });
+
+    for (const title of ['Alpha', 'Bravo', 'Charlie']) {
+      await writeFile(join(smallDir, `${title}.md`), `# ${title}\n\nBody of ${title}.\n`);
+    }
+
+    // 57 items alphabetically before Zulu Target so Zulu Target lands on page 2 of Drive (page size 50),
+    // with older mtimes so Zulu Target sits at the top of Notes' list.
+    const older = new Date(Date.now() - 24 * 3600_000);
+    for (let i = 1; i <= 57; i++) {
+      const file = join(pagedDir, `Item ${String(i).padStart(2, '0')}.md`);
+      await writeFile(file, `# Item ${i}\n`);
+      await utimes(file, older, older);
+    }
+    await writeFile(join(pagedDir, 'Zulu Target.md'), '# Zulu Target\n\nOn the second Drive page.\n');
+
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    // 1. Row ⋯ menu -> Show in Drive selects the file in Drive without opening a preview.
+    await page.goto('/notes');
+    const tree = page.getByRole('navigation', { name: 'Note Folders' });
+    const list = page.getByRole('navigation', { name: 'Notes list' });
+    await tree.getByRole('button', { name: 'RevealSmall', exact: true }).click();
+    await expect(list.getByRole('link')).toHaveCount(3);
+
+    await list.getByRole('button', { name: 'Actions for Bravo', exact: true }).click();
+    await page.getByRole('menu', { name: 'Actions for Bravo' }).getByRole('menuitem', { name: 'Show in Drive' }).click();
+
+    const smallTable = page.getByRole('table', { name: 'RevealSmall list' });
+    const bravoLink = smallTable.getByRole('link', { name: 'Bravo.md', exact: true });
+    const bravoRow = smallTable.getByRole('row').filter({ has: page.getByRole('link', { name: 'Bravo.md', exact: true }) });
+    const selectionBar = page.getByRole('group', { name: 'Selection actions' });
+
+    await expect(bravoRow).toHaveAttribute('data-selected', 'true');
+    await expect(selectionBar.getByText('1 selected', { exact: true })).toBeVisible();
+    await expect(bravoLink).toBeFocused();
+    await expect(page.getByTestId('drive-lightbox')).toHaveCount(0);
+    await expect(page.getByTestId('note-editor-pane')).toHaveCount(0);
+    await expect(page).not.toHaveURL(/select=|preview=|file=/);
+
+    // One-shot reveal stays consumed: clicking another row selects it cleanly without snapping back.
+    const alphaRow = smallTable.getByRole('row').filter({ has: page.getByRole('link', { name: 'Alpha.md', exact: true }) });
+    await alphaRow.getByRole('cell').nth(1).click();
+    await expect(alphaRow).toHaveAttribute('data-selected', 'true');
+    await expect(bravoRow).not.toHaveAttribute('data-selected');
+
+    // 2. Editor header ⋯ menu -> Show in Drive also selects without opening a preview.
+    await page.goto('/notes');
+    await tree.getByRole('button', { name: 'RevealSmall', exact: true }).click();
+    await list.getByRole('link', { name: /^Charlie/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/RevealSmall/Charlie.md');
+    await page.getByTestId('note-editor-pane').getByRole('button', { name: 'Actions for Charlie', exact: true }).click();
+    await page.getByRole('menu', { name: 'Actions for Charlie' }).getByRole('menuitem', { name: 'Show in Drive' }).click();
+
+    const charlieLink = smallTable.getByRole('link', { name: 'Charlie.md', exact: true });
+    await expect(smallTable.getByRole('row').filter({ has: page.getByRole('link', { name: 'Charlie.md', exact: true }) })).toHaveAttribute('data-selected', 'true');
+    await expect(charlieLink).toBeFocused();
+    await expect(page.getByTestId('drive-lightbox')).toHaveCount(0);
+    await expect(page.getByTestId('note-editor-pane')).toHaveCount(0);
+    await expect(page).not.toHaveURL(/select=|preview=|file=/);
+
+    // 3. Past the first Drive page: right-click Show in Drive auto-pages until found, selects, and scrolls into view.
+    await page.goto('/notes');
+    await tree.getByRole('button', { name: 'RevealPaged', exact: true }).click();
+    const zuluNoteLink = list.getByRole('link', { name: /^Zulu Target/ });
+    await expect(zuluNoteLink).toBeVisible();
+    await zuluNoteLink.click({ button: 'right' });
+    await page.getByRole('menu', { name: 'Actions for Zulu Target' }).getByRole('menuitem', { name: 'Show in Drive' }).click();
+
+    const pagedTable = page.getByRole('table', { name: 'RevealPaged list' });
+    const zuluDriveLink = pagedTable.getByRole('link', { name: 'Zulu Target.md', exact: true });
+    const zuluDriveRow = pagedTable.getByRole('row').filter({ has: page.getByRole('link', { name: 'Zulu Target.md', exact: true }) });
+
+    await expect(zuluDriveRow).toHaveAttribute('data-selected', 'true');
+    await expect(selectionBar.getByText('1 selected', { exact: true })).toBeVisible();
+    await expect(zuluDriveLink).toBeFocused();
+    await expect(page.getByTestId('drive-lightbox')).toHaveCount(0);
+    await expect(page.getByTestId('note-editor-pane')).toHaveCount(0);
+    await expect(page).not.toHaveURL(/select=|preview=|file=/);
+
+    // The row on page 2 is actually scrolled into the visible viewport below the sticky header/bar.
+    await expect.poll(async () => zuluDriveRow.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      return {
+        scrollY: window.scrollY,
+        inView: box.top >= 90 && box.bottom <= window.innerHeight,
+      };
+    })).toEqual({ scrollY: expect.any(Number), inView: true });
+    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+
+    // Selecting a neighboring row after paging does not snap back.
+    const item57Row = pagedTable.getByRole('row').filter({ has: page.getByRole('link', { name: 'Item 57.md', exact: true }) });
+    await item57Row.getByRole('cell').nth(1).click();
+    await expect(item57Row).toHaveAttribute('data-selected', 'true');
+    await expect(zuluDriveRow).not.toHaveAttribute('data-selected');
+  });
+
   test.describe('touch multi-select on phone', () => {
     test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 

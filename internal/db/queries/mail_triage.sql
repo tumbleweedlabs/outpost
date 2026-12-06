@@ -34,6 +34,7 @@ UPDATE mail_messages
 SET folder_id = sqlc.arg(folder_id),
     uidvalidity = sqlc.arg(uidvalidity),
     uid = sqlc.arg(uid),
+    pinned_at = '',
     pre_move_modseq = CASE
         WHEN sqlc.arg(uidvalidity) = 0 THEN MAX(
             modseq,
@@ -63,6 +64,7 @@ UPDATE mail_messages
 SET folder_id = sqlc.arg(folder_id),
     uidvalidity = sqlc.arg(uidvalidity),
     uid = sqlc.arg(uid),
+    pinned_at = CASE WHEN folder_id <> sqlc.arg(folder_id) THEN '' ELSE pinned_at END,
     modseq = sqlc.arg(modseq),
     pre_move_modseq = 0,
     move_modseq_json = sqlc.arg(move_modseq_json),
@@ -88,6 +90,16 @@ UPDATE mail_messages
 SET flags_json = sqlc.arg(flags_json),
     is_read = sqlc.arg(is_read),
     is_flagged = sqlc.arg(is_flagged),
+    version = version + 1,
+    updated_at = sqlc.arg(updated_at)
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND id = sqlc.arg(id)
+RETURNING *;
+
+-- name: UpdateMailMessagePinnedAt :one
+-- Sets or clears a message's Workspace-local pin timestamp. Never synced to IMAP.
+UPDATE mail_messages
+SET pinned_at = sqlc.arg(pinned_at),
     version = version + 1,
     updated_at = sqlc.arg(updated_at)
 WHERE workspace_id = sqlc.arg(workspace_id)

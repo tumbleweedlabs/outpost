@@ -153,7 +153,7 @@ ORDER BY m.received_at DESC, m.id DESC;
 -- The few columns a conversation row needs from each message, oldest first,
 -- with the same Trash and Spam rule as ListMailConversationMessages.
 SELECT m.id, m.thread_id, m.message_id_header, m.subject, m.from_name, m.from_address,
-       m.is_read, m.is_flagged, m.has_attachments, m.received_at
+       m.is_read, m.is_flagged, m.has_attachments, m.received_at, m.pinned_at
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = sqlc.arg(workspace_id)
