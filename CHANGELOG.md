@@ -1,5 +1,42 @@
 # Changelog
 
+## v1.0.0-rc.5
+
+The fifth release candidate for v1.0.0. It introduces **Tasks** as Outpost's
+sixth Pillar (#575): a Kanban Board and List view with subtasks, scheduling,
+recurrence, Waiting On blockers, Web Push reminders, a floating Task List
+across every app, two-way cross-Pillar links, a read-only Tasks overlay on the
+Calendar, and event/birthday-following tasks. See the
+[v1.0.0-rc.5 release verification](docs/releases/v1.0.0-rc.5.md) for the
+upgrade steps.
+
+- **Board, List, subtasks & triage:** four default columns (Inbox, To Do, In
+  Progress, Done) plus custom column management; one-level subtasks with parent
+  completion cascade and Undo; drag-and-drop column/card reordering and
+  half-second drag-to-nest; List view with grouping/sorting and phone List
+  layout; focused Task dialog with Markdown notes and `↑`/`↓` stepping; shared
+  multi-selection, bulk actions, right-click menus, shortcuts, and Archive and
+  Trash views with daily cleanup.
+- **Scheduling, recurrence, blockers & reminders:** floating clock times, Start
+  dates (**Show on Board from**), Snooze (`b`), Today and Upcoming views,
+  daily/weekly/monthly/yearly recurrence with completion history and Done
+  return cycle, Waiting On blockers (task, Contact, tag, text) with cycle
+  prevention and automatic unblock, in-tab reminder toasts, Notification Bell
+  grouping, and background Web Push task reminders.
+- **Floating Task List & cross-Pillar integration:** Workspace-wide floating
+  Task List (`]`, Header toggle, minimized/docked/expanded and `/tasks/float`
+  pop-out) lined up beside the Mail composer; shared `#` tags across Tasks and
+  Notes with quick-add `#tag`, date and `@`/`[[` parsing; **Add to Tasks** and
+  two-way linked-task lists across Mail, Calendar, Notes, Drive and Contacts
+  (with `Message-ID`/`UID` email link survival).
+- **Calendar, Contacts, search & ops:** read-only Tasks calendar overlay with
+  drag-to-snooze and two-level Calendar toggles for Tasks and Birthdays;
+  event-following tasks across all six Calendar origins and birthday-following
+  tasks across local, CardDAV and provider Contacts; Tasks FTS5 index, Unified
+  Search integration (`T-` pinning and operators), **Settings → Tasks**,
+  search reindex support, and `outpost doctor` `tasks_fts_index` check.
+- Built with Go 1.27.4.
+
 ## v1.0.0-rc.4
 
 The fourth release candidate for v1.0.0. It introduces a shared selection model
