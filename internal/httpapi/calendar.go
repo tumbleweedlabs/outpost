@@ -13,7 +13,6 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
-	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
 const calendarsPath = "/api/v1/calendars"
@@ -215,28 +214,6 @@ func calendarStore(ctx context.Context, deps Dependencies) (*db.Store, *authctx.
 		}
 	}
 	return nil, nil, NewProblem(503, "service_unavailable", "Calendar storage unavailable.")
-}
-
-func recordCalendarChange(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspaceID, kind, resourceID, parent, etag string, op wsync.Op) error {
-	if deps.Calendar != nil {
-		if svc := deps.Calendar(); svc != nil {
-			return svc.RecordChangeTx(ctx, q, workspaceID, kind, resourceID, parent, etag, op)
-		}
-	}
-	change, err := wsync.AppendChangeTx(ctx, q, deps.Clock, wsync.AppendInput{
-		WorkspaceID: workspaceID, Pillar: "calendar", ResourceType: kind, ResourceID: resourceID, ParentID: parent, ETag: etag, Op: op,
-	})
-	if err != nil {
-		return err
-	}
-	db.AfterCommit(ctx, func() {
-		if deps.SSE != nil {
-			if hub := deps.SSE(); hub != nil {
-				hub.PublishChange(change)
-			}
-		}
-	})
-	return nil
 }
 
 func calendarWrite[T any](ctx context.Context, deps Dependencies, work func(context.Context, *sqlcgen.Queries, string) (T, error)) (T, error) {
@@ -464,8 +441,4 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 		})
 		return nil, calendarError(ctx, deps, err)
 	})
-}
-
-func requireEventCalendar(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID string) error {
-	return agenda.RequireWritableCalendarTx(ctx, q, workspaceID, calendarID)
 }

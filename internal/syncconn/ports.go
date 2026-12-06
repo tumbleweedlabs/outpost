@@ -12,9 +12,7 @@ import (
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
-	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
-	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/provideroauth"
 	"github.com/tumbleweedlabs/outpost/internal/providersync"
 )
@@ -96,19 +94,6 @@ var ErrPushMoved = errors.New("The Contact already reached Google.")
 // inside the active SQLite transaction (and optionally requires Admin / Step-up).
 type AuthorizeMutationFunc func(ctx context.Context, q *sqlcgen.Queries, p *authctx.Principal, admin, stepUp bool) error
 
-// GoogleBridge is the temporary seam connecting Google Calendar/Contacts sync,
-// push, and webhook handlers (still in internal/httpapi until #501) into
-// syncconn.Service. Ticket #501 moves Google into internal/syncconn directly
-// and deletes this bridge.
-type GoogleBridge interface {
-	WebhookAddress(cfg *config.Config) (address, reason string)
-	WebhookStateTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, connectionID string, webhooksOn bool, collections []sqlcgen.DavCollection, now string) (state, detail string, err error)
-	StopChannelsOnDisconnectTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, connectionID string) error
-	AccountChangedOnReauth(ctx context.Context, policy outbound.Policy, app provideroauth.Application, grant provideroauth.Grant, accessToken string) string
-	FetchAndSyncChannels(ctx context.Context, session *Session, settings sqlcgen.SyncProviderSetting, row sqlcgen.GetDAVConnectionRow, snapshot []sqlcgen.DavCollection, known map[string]map[string]string) (FetchResult, error)
-	SendPush(ctx context.Context, session *Session, collection sqlcgen.DavCollection, push sqlcgen.DavPush) PushResult
-}
-
 // ConnectionResource is the domain view of one Sync Connection (iCalendar feed
 // or provider account) returned by ListConnections.
 type ConnectionResource struct {
@@ -185,6 +170,15 @@ type DiscoveredAddressBook struct {
 type DiscoverResult struct {
 	Calendars    []DiscoveredCalendar
 	AddressBooks []DiscoveredAddressBook
+}
+
+// GoogleDiscoverResult holds Calendars, Google Contacts availability, and
+// Address Books returned by Google account discovery.
+type GoogleDiscoverResult struct {
+	Calendars      []DiscoveredCalendar
+	AddressBooks   []DiscoveredAddressBook
+	ContactsAccess string
+	ContactsDetail string
 }
 
 // PreparedAccount is a validated provider account request with usable credentials.

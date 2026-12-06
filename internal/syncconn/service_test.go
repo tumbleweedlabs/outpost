@@ -223,6 +223,11 @@ func makeTestTLSServer(t *testing.T, handler http.Handler, hosts ...string) (*ht
 
 func newTestEnv(t *testing.T, routes map[string]http.Handler) *testEnv {
 	t.Helper()
+	return newTestEnvWithPublicURL(t, testPublicURL, routes)
+}
+
+func newTestEnvWithPublicURL(t *testing.T, publicURL string, routes map[string]http.Handler) *testEnv {
+	t.Helper()
 	ctx := context.Background()
 	clk := clock.NewFake(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
 	dir := t.TempDir()
@@ -295,7 +300,7 @@ func newTestEnv(t *testing.T, routes map[string]http.Handler) *testEnv {
 	}
 
 	cfg, err := config.Resolve(config.Input{Env: map[string]string{
-		"OUTPOST_PUBLIC_URL": testPublicURL,
+		"OUTPOST_PUBLIC_URL": publicURL,
 		"OUTPOST_DATA_DIR":   t.TempDir(),
 	}})
 	if err != nil {

@@ -110,12 +110,7 @@ func (s *Service) runDAVJob(ctx context.Context, rc jobs.RunContext) error {
 			return err
 		}
 		if current.Kind == KindGoogle {
-			bridge := s.googleBridge()
-			if bridge == nil {
-				fetchErr = errors.New("Google sync backend is unavailable.")
-			} else {
-				fetched, fetchErr = bridge.FetchAndSyncChannels(ctx, session, settings, current, snapshot, known)
-			}
+			fetched, fetchErr = s.fetchGoogleAndSyncChannels(ctx, session, settings, current, snapshot, known)
 		} else {
 			fetchErr = session.Do(ctx, func(client *providersync.DAVClient) error {
 				var err error
