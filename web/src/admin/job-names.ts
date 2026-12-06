@@ -40,6 +40,7 @@ const JOB_NAMES: Record<string, string> = {
   'storage.send_warning_email': 'Send a storage warning email',
   'webpush.deliver': 'Send a desktop notification',
   'webpush.poll_calendar_reminders': 'Check calendar reminders',
+  'webpush.poll_task_reminders': 'Check task reminders',
 };
 
 /**
@@ -61,6 +62,7 @@ const RECURRING = new Set([
   'maintenance.purge_trashed_tasks',
   'maintenance.scheduled_backup',
   'webpush.poll_calendar_reminders',
+  'webpush.poll_task_reminders',
 ]);
 
 /** A job kind's plain name; an unknown kind shows its raw code. */
