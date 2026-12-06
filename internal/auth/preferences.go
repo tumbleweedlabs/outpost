@@ -55,7 +55,7 @@ type Preferences struct {
 }
 
 type PreferencePatch struct {
-	Theme                        *string                     `json:"theme,omitempty" enum:"graphite,cobalt,crimson,stone,evergreen,tokyo-night,catppuccin,nordic"`
+	Theme                        *string                     `json:"theme,omitempty" enum:"graphite,cobalt,crimson,stone,evergreen,tokyo-night,catppuccin,nordic,starship,retro-82,lumon,jade-horse,hackerman,ethereal"`
 	Mode                         *string                     `json:"mode,omitempty" enum:"system,light,dark"`
 	Surface                      *string                     `json:"surface,omitempty" enum:"inset,hybrid,flat"`
 	DriveLayout                  *string                     `json:"drive_layout,omitempty" enum:"list,grid"`
@@ -164,6 +164,9 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 			return &PreferenceConflict{ETag: prefs.ETag, UpdatedAt: prefs.UpdatedAt}
 		}
 		if patch.Theme != nil {
+			if !isValidTheme(*patch.Theme) {
+				return fmt.Errorf("%w: invalid theme", ErrValidation)
+			}
 			prefs.Theme = *patch.Theme
 		}
 		if patch.Mode != nil {
@@ -325,6 +328,16 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 		s.onWorkspaceChange(change)
 	}
 	return prefs, err
+}
+
+func isValidTheme(theme string) bool {
+	switch theme {
+	case "graphite", "cobalt", "crimson", "stone", "evergreen", "tokyo-night", "catppuccin", "nordic",
+		"starship", "retro-82", "lumon", "jade-horse", "hackerman", "ethereal":
+		return true
+	default:
+		return false
+	}
 }
 
 func matchesPreferences(header, etag string) bool {

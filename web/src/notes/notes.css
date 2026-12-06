@@ -1415,7 +1415,7 @@
   .notes-editor-host .cm-styled-task {
     inline-size: 1rem;
     block-size: 1rem;
-    margin-inline: 0.125rem;
+    margin-inline: 0.125rem 0.45rem;
     vertical-align: -0.125em;
     accent-color: var(--accent);
     cursor: pointer;

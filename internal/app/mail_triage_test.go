@@ -1364,3 +1364,295 @@ func TestMailTriageUndoHTTP(t *testing.T) {
 		t.Fatalf("flag moved = %#v, want an empty list", flag.Moved)
 	}
 }
+
+// TestMailTriageSpamMarksReadHTTP checks that marking a message or
+// conversation as spam marks it read locally and on the IMAP server (\Seen),
+// updates folder unread counts, and restores previous read state on Undo.
+func TestMailTriageSpamMarksReadHTTP(t *testing.T) {
+	t.Parallel()
+
+	t.Run("unread message marked spam sets Seen, updates counts, and Undo restores unread", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{}, func(s *fakemail.Account) {
+			deliverSubject(t, s, "INBOX", "Prize offer", imap.FlagFlagged)
+			deliverSubject(t, s, "INBOX", "Keep unread")
+		})
+		offer := a.local(t, "INBOX")["Prize offer"]
+		if offer.IsRead || !offer.IsFlagged {
+			t.Fatalf("initial offer = (read=%v flagged=%v), want unread and flagged", offer.IsRead, offer.IsFlagged)
+		}
+
+		res := actOnMailResultHTTP(t, a, map[string]any{
+			"action":      "spam",
+			"message_ids": []string{offer.ID},
+			"folder_id":   a.folders["INBOX"].ID,
+		})
+		if !slices.Equal(res.MessageIDs, []string{offer.ID}) {
+			t.Fatalf("message_ids = %v, want [%s]", res.MessageIDs, offer.ID)
+		}
+		wantMoved := []mail.MovedMessage{{MessageID: offer.ID, FromFolderID: a.folders["INBOX"].ID, WasUnread: true}}
+		if !slices.Equal(res.Moved, wantMoved) {
+			t.Fatalf("moved = %+v, want %+v", res.Moved, wantMoved)
+		}
+
+		// Immediately in Outpost: moved to Junk, marked read (keeping \Flagged),
+		// and folder unread counts reflect the read state.
+		inJunk, ok := a.local(t, "Junk")["Prize offer"]
+		if !ok || inJunk.ID != offer.ID || !inJunk.IsRead || !inJunk.IsFlagged {
+			t.Fatalf("local Junk offer = %+v (ok=%v), want ID=%s read=true flagged=true", inJunk, ok, offer.ID)
+		}
+		folders := listMailFoldersHTTP(t, a.f, a.f.aliceCookie, a.acct.ID)
+		if folders["INBOX"].TotalCount != 1 || folders["INBOX"].UnreadCount != 1 {
+			t.Fatalf("INBOX counts after spam = total:%d unread:%d, want 1/1", folders["INBOX"].TotalCount, folders["INBOX"].UnreadCount)
+		}
+		if folders["Junk"].TotalCount != 1 || folders["Junk"].UnreadCount != 0 {
+			t.Fatalf("Junk counts after spam = total:%d unread:%d, want 1/0", folders["Junk"].TotalCount, folders["Junk"].UnreadCount)
+		}
+
+		// After the move job runs: server Junk holds the message with \Seen and \Flagged.
+		a.stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+		stored, ok := serverMessage(t, a.server, "Junk", "Prize offer")
+		if !ok {
+			t.Fatal("Prize offer missing in server Junk")
+		}
+		if flags := sortedFlags(stored.Flags); !slices.Equal(flags, []imap.Flag{imap.FlagFlagged, imap.FlagSeen}) {
+			t.Fatalf("server Junk flags = %v, want [\\Flagged \\Seen]", flags)
+		}
+
+		// A follow-up sync keeps it read in Junk under the same ID with 0 unread.
+		triggerMailSyncAndWaitSSE(t, a.f, a.stream, a.f.aliceCookie, a.acct.ID, "succeeded")
+		inJunk = a.local(t, "Junk")["Prize offer"]
+		if inJunk.ID != offer.ID || !inJunk.IsRead || !inJunk.IsFlagged {
+			t.Fatalf("local Junk offer after sync = %+v, want ID=%s read=true flagged=true", inJunk, offer.ID)
+		}
+		if folders := listMailFoldersHTTP(t, a.f, a.f.aliceCookie, a.acct.ID); folders["Junk"].UnreadCount != 0 {
+			t.Fatalf("Junk unread after sync = %d, want 0", folders["Junk"].UnreadCount)
+		}
+
+		// Undo: move back to INBOX and immediately call mark_unread (the exact
+		// sequence web/src/mail/undo.ts runs, even while the move job is in flight).
+		actOnMailResultHTTP(t, a, map[string]any{
+			"action":                "move",
+			"message_ids":           []string{offer.ID},
+			"destination_folder_id": a.folders["INBOX"].ID,
+		})
+		actOnMailResultHTTP(t, a, map[string]any{
+			"action":      "mark_unread",
+			"message_ids": []string{offer.ID},
+		})
+
+		restored := a.local(t, "INBOX")["Prize offer"]
+		if restored.ID != offer.ID || restored.IsRead || !restored.IsFlagged {
+			t.Fatalf("local INBOX after undo = %+v, want ID=%s read=false flagged=true", restored, offer.ID)
+		}
+		folders = listMailFoldersHTTP(t, a.f, a.f.aliceCookie, a.acct.ID)
+		if folders["INBOX"].TotalCount != 2 || folders["INBOX"].UnreadCount != 2 {
+			t.Fatalf("INBOX counts after undo = total:%d unread:%d, want 2/2", folders["INBOX"].TotalCount, folders["INBOX"].UnreadCount)
+		}
+		if folders["Junk"].TotalCount != 0 || folders["Junk"].UnreadCount != 0 {
+			t.Fatalf("Junk counts after undo = total:%d unread:%d, want 0/0", folders["Junk"].TotalCount, folders["Junk"].UnreadCount)
+		}
+
+		// Both move-back and flag write-back succeed without waiting for a retry backoff.
+		moveDone, flagDone := false, false
+		for !moveDone || !flagDone {
+			select {
+			case <-t.Context().Done():
+				t.Fatalf("context ended waiting for undo move=%v store_flags=%v: %v", moveDone, flagDone, t.Context().Err())
+			case err := <-a.stream.errCh:
+				t.Fatalf("SSE stream error: %v", err)
+			case frame, ok := <-a.stream.events:
+				if !ok {
+					t.Fatalf("SSE stream closed before undo move=%v store_flags=%v", moveDone, flagDone)
+				}
+				if frame.Event != sse.EventJobUpdated {
+					continue
+				}
+				var ev sse.JobUpdatedEvent
+				if err := json.Unmarshal([]byte(frame.Data), &ev); err != nil {
+					continue
+				}
+				switch {
+				case ev.Kind == mail.KindMoveMessages && ev.Status == "succeeded":
+					moveDone = true
+				case ev.Kind == mail.KindStoreFlags && ev.Status == "succeeded":
+					flagDone = true
+				case ev.Status == "failed" || ev.Status == "cancelled":
+					t.Fatalf("undo job %s (%s) ended with %q: %v", ev.JobID, ev.Kind, ev.Status, ev.LastError)
+				}
+			}
+		}
+
+		stored, ok = serverMessage(t, a.server, "INBOX", "Prize offer")
+		if !ok {
+			t.Fatal("Prize offer missing in server INBOX after undo")
+		}
+		if flags := sortedFlags(stored.Flags); !slices.Equal(flags, []imap.Flag{imap.FlagFlagged}) {
+			t.Fatalf("server INBOX flags after undo = %v, want [\\Flagged] (\\Seen cleared)", flags)
+		}
+	})
+
+	t.Run("conversation with mixed read and unread restores per-message read state on Undo", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{}, func(s *fakemail.Account) {
+			deliverSubject(t, s, "INBOX", "Promo thread", imap.FlagSeen)
+			deliverReply(t, s, "INBOX", "Re: Promo thread", "Promo thread")
+			deliverReply(t, s, "Sent", "Re: Re: Promo thread", "Promo thread")
+		})
+		inbox := a.local(t, "INBOX")
+		orig := inbox["Promo thread"]
+		reply := inbox["Re: Promo thread"]
+		if !orig.IsRead || reply.IsRead {
+			t.Fatalf("initial thread read states: orig=%v reply=%v, want true/false", orig.IsRead, reply.IsRead)
+		}
+
+		res := actOnMailResultHTTP(t, a, map[string]any{
+			"action":           "spam",
+			"conversation_ids": []string{orig.ThreadID},
+			"folder_id":        a.folders["INBOX"].ID,
+		})
+		byID := map[string]mail.MovedMessage{}
+		for _, mv := range res.Moved {
+			byID[mv.MessageID] = mv
+		}
+		if len(byID) != 2 || byID[orig.ID].WasUnread || !byID[reply.ID].WasUnread {
+			t.Fatalf("conversation spam moved = %+v, want orig WasUnread=false and reply WasUnread=true", res.Moved)
+		}
+		if got := a.local(t, "Junk"); len(got) != 2 || !got["Promo thread"].IsRead || !got["Re: Promo thread"].IsRead {
+			t.Fatalf("local Junk after conversation spam = %+v, want both read", got)
+		}
+		if folders := listMailFoldersHTTP(t, a.f, a.f.aliceCookie, a.acct.ID); folders["INBOX"].UnreadCount != 0 || folders["Junk"].UnreadCount != 0 {
+			t.Fatalf("counts after conversation spam: INBOX unread=%d Junk unread=%d, want 0/0", folders["INBOX"].UnreadCount, folders["Junk"].UnreadCount)
+		}
+		a.stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+		for _, subj := range []string{"Promo thread", "Re: Promo thread"} {
+			stored, ok := serverMessage(t, a.server, "Junk", subj)
+			if !ok || !slices.Contains(stored.Flags, imap.FlagSeen) {
+				t.Fatalf("server Junk %q = (ok=%v flags=%v), want \\Seen", subj, ok, stored.Flags)
+			}
+		}
+		// Sent copy stays untouched.
+		if got := serverSubjects(t, a.server, "Sent"); !slices.Equal(got, []string{"Re: Re: Promo thread"}) {
+			t.Fatalf("server Sent = %v, want Sent copy untouched", got)
+		}
+
+		// Undo moves both back and marks only the previously-unread reply unread.
+		actOnMailResultHTTP(t, a, map[string]any{
+			"action":                "move",
+			"message_ids":           []string{orig.ID, reply.ID},
+			"destination_folder_id": a.folders["INBOX"].ID,
+		})
+		actOnMailResultHTTP(t, a, map[string]any{
+			"action":      "mark_unread",
+			"message_ids": []string{reply.ID},
+		})
+		moveDone, flagDone := false, false
+		for !moveDone || !flagDone {
+			select {
+			case <-t.Context().Done():
+				t.Fatalf("context ended waiting for conversation undo jobs: %v", t.Context().Err())
+			case err := <-a.stream.errCh:
+				t.Fatalf("SSE stream error: %v", err)
+			case frame, ok := <-a.stream.events:
+				if !ok {
+					t.Fatal("SSE stream closed waiting for conversation undo jobs")
+				}
+				if frame.Event != sse.EventJobUpdated {
+					continue
+				}
+				var ev sse.JobUpdatedEvent
+				if err := json.Unmarshal([]byte(frame.Data), &ev); err != nil {
+					continue
+				}
+				switch {
+				case ev.Kind == mail.KindMoveMessages && ev.Status == "succeeded":
+					moveDone = true
+				case ev.Kind == mail.KindStoreFlags && ev.Status == "succeeded":
+					flagDone = true
+				case ev.Status == "failed" || ev.Status == "cancelled":
+					t.Fatalf("undo job %s (%s) ended with %q: %v", ev.JobID, ev.Kind, ev.Status, ev.LastError)
+				}
+			}
+		}
+		inbox = a.local(t, "INBOX")
+		if !inbox["Promo thread"].IsRead || inbox["Re: Promo thread"].IsRead {
+			t.Fatalf("local INBOX after undo: orig read=%v reply read=%v, want true/false", inbox["Promo thread"].IsRead, inbox["Re: Promo thread"].IsRead)
+		}
+		if sOrig, ok := serverMessage(t, a.server, "INBOX", "Promo thread"); !ok || !slices.Contains(sOrig.Flags, imap.FlagSeen) {
+			t.Fatalf("server INBOX orig after undo = (ok=%v flags=%v), want \\Seen", ok, sOrig.Flags)
+		}
+		if sReply, ok := serverMessage(t, a.server, "INBOX", "Re: Promo thread"); !ok || slices.Contains(sReply.Flags, imap.FlagSeen) {
+			t.Fatalf("server INBOX reply after undo = (ok=%v flags=%v), want no \\Seen", ok, sReply.Flags)
+		}
+	})
+
+	t.Run("server without MOVE still sets Seen in Junk", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{DisableMove: true}, func(s *fakemail.Account) {
+			deliverSubject(t, s, "INBOX", "Copy spam")
+		})
+		msg := a.local(t, "INBOX")["Copy spam"]
+		actOnMailResultHTTP(t, a, map[string]any{"action": "spam", "message_ids": []string{msg.ID}})
+		a.stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+		stored, ok := serverMessage(t, a.server, "Junk", "Copy spam")
+		if !ok || !slices.Contains(stored.Flags, imap.FlagSeen) {
+			t.Fatalf("server Junk without MOVE = (ok=%v flags=%v), want \\Seen", ok, stored.Flags)
+		}
+	})
+
+	t.Run("failed spam move restores local unread state and Inbox unread count", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{DisableIdle: true}, func(s *fakemail.Account) {
+			deliverSubject(t, s, "INBOX", "Unreachable spam")
+		})
+		msg := a.local(t, "INBOX")["Unreachable spam"]
+		// Stop the fake IMAP server so every attempt of the spam move fails.
+		_ = a.fake.Close()
+		actOnMailResultHTTP(t, a, map[string]any{"action": "spam", "message_ids": []string{msg.ID}})
+
+		// Drive the move job through its final attempt without sleeping by
+		// advancing the job's run_at on each queued retry until it fails.
+		for {
+			select {
+			case <-t.Context().Done():
+				t.Fatalf("context ended waiting for failed spam move: %v", t.Context().Err())
+			case err := <-a.stream.errCh:
+				t.Fatalf("SSE stream error: %v", err)
+			case frame, ok := <-a.stream.events:
+				if !ok {
+					t.Fatal("SSE stream closed waiting for failed spam move")
+				}
+				if frame.Event != sse.EventJobUpdated {
+					continue
+				}
+				var ev sse.JobUpdatedEvent
+				if err := json.Unmarshal([]byte(frame.Data), &ev); err != nil || ev.Kind != mail.KindMoveMessages {
+					continue
+				}
+				if ev.Status == "queued" && ev.LastError != nil {
+					if _, err := a.f.ti.DB.Writer().ExecContext(t.Context(),
+						`UPDATE jobs SET run_at = ? WHERE id = ? AND status = 'queued'`,
+						db.FormatTime(a.f.ti.Clock.Now().UTC()), ev.JobID); err != nil {
+						t.Fatal(err)
+					}
+					a.f.ti.Jobs.Wake()
+				}
+				if ev.Status == "failed" {
+					goto failed
+				}
+			}
+		}
+	failed:
+		restored, ok := a.local(t, "INBOX")["Unreachable spam"]
+		if !ok || restored.ID != msg.ID || restored.IsRead {
+			t.Fatalf("restored INBOX message = %+v (ok=%v), want ID=%s read=false", restored, ok, msg.ID)
+		}
+		folders := listMailFoldersHTTP(t, a.f, a.f.aliceCookie, a.acct.ID)
+		if folders["INBOX"].TotalCount != 1 || folders["INBOX"].UnreadCount != 1 {
+			t.Fatalf("INBOX counts after failed spam move = total:%d unread:%d, want 1/1", folders["INBOX"].TotalCount, folders["INBOX"].UnreadCount)
+		}
+		if folders["Junk"].TotalCount != 0 || folders["Junk"].UnreadCount != 0 {
+			t.Fatalf("Junk counts after failed spam move = total:%d unread:%d, want 0/0", folders["Junk"].TotalCount, folders["Junk"].UnreadCount)
+		}
+	})
+}
