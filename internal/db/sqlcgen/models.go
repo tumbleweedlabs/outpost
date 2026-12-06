@@ -1225,6 +1225,13 @@ type TaskLink struct {
 	UpdatedAt        string `json:"updated_at"`
 }
 
+type TaskReminderPush struct {
+	WorkspaceID string `json:"workspace_id"`
+	TaskID      string `json:"task_id"`
+	DueAt       string `json:"due_at"`
+	SentAt      string `json:"sent_at"`
+}
+
 type TaskTagPath struct {
 	WorkspaceID string `json:"workspace_id"`
 	TaskID      string `json:"task_id"`
