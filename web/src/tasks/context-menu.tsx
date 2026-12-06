@@ -78,7 +78,7 @@ export function TaskActionMenuContent({
   const hasWaitingOn = !isMulti && isActive && Boolean(extensions?.onWaitingOn);
   const hasSnooze = !isMulti && isActive && Boolean(extensions?.renderSnoozeSubmenu || extensions?.onSnooze);
   const hasAddTag = isActive && Boolean(extensions?.onAddTag);
-  const hasMakeSubtaskOf = !isMulti && isActive && !task.parent_id && Boolean(extensions?.onMakeSubtaskOf);
+  const hasMakeSubtaskOf = !isMulti && isActive && !task.parent_id && !task.has_recurrence && Boolean(extensions?.onMakeSubtaskOf);
   const hasArchive = isActive && Boolean(extensions?.onArchive);
   const hasUnarchive = isArchived && !isTrashed && Boolean(extensions?.onUnarchive);
   const canDelete = !isTrashed && (isMulti ? Boolean(extensions?.onDelete) : Boolean(extensions?.onDelete || onDelete));
