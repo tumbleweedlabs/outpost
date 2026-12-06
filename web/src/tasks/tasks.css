@@ -1927,7 +1927,7 @@
   }
 
   .tasks-row[data-blocked]:hover {
-    background: color-mix(in oklab, var(--waiting-surface) 88%, var(--text-primary) 4%);
+    background: color-mix(in oklab, var(--waiting-surface) 96%, var(--text-primary) 4%);
   }
 
   .task-waiting {
@@ -2071,7 +2071,7 @@
     color: var(--text-primary);
   }
 
-  .task-waiting-tab[aria-selected="true"] {
+  .task-waiting-tab[aria-pressed="true"] {
     background: var(--selection-bg);
     border-color: var(--selection-border);
     color: var(--accent-text);

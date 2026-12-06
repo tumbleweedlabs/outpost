@@ -208,6 +208,10 @@ func (s *Service) CountBirthdayFollowingTasksTx(ctx context.Context, q *sqlcgen.
 // local HTTP edits, embedded CardDAV PUTs, vCard imports, merges, and
 // Google/CardDAV provider contact sync.
 func (s *Service) OnContactUpsertTx(ctx context.Context, q *sqlcgen.Queries, _ contacts.Origin, row sqlcgen.Contact) error {
+	nowStr := db.FormatTime(s.clock.Now().UTC())
+	if err := s.onContactUpsertWaitingTx(ctx, q, row, nowStr); err != nil {
+		return err
+	}
 	candidates, err := q.ListActiveTasksFollowingContact(ctx, sqlcgen.ListActiveTasksFollowingContactParams{
 		WorkspaceID: row.WorkspaceID,
 		ContactID:   sql.NullString{String: row.ID, Valid: true},
@@ -219,7 +223,6 @@ func (s *Service) OnContactUpsertTx(ctx context.Context, q *sqlcgen.Queries, _ c
 		return nil
 	}
 
-	nowStr := db.FormatTime(s.clock.Now().UTC())
 	month, day := contacts.Birthday(row.Card)
 	if day == 0 {
 		// Birthday removed (or replaced with an unparseable value): detach
@@ -482,6 +485,10 @@ func (s *Service) OnContactsMergedTx(
 	if len(dupIDs) == 0 {
 		return nil
 	}
+	nowStr := db.FormatTime(s.clock.Now().UTC())
+	if err := s.onContactsMergedWaitingTx(ctx, q, survivor, duplicates, nowStr); err != nil {
+		return err
+	}
 	candidates, err := q.ListAllTasksFollowingContacts(ctx, sqlcgen.ListAllTasksFollowingContactsParams{
 		WorkspaceID: survivor.WorkspaceID,
 		ContactIds:  dupIDs,
@@ -493,7 +500,6 @@ func (s *Service) OnContactsMergedTx(
 		return nil
 	}
 
-	nowStr := db.FormatTime(s.clock.Now().UTC())
 	month, day := contacts.Birthday(survivor.Card)
 	weekStart := s.resolveWeekStart(ctx, survivor.WorkspaceID)
 	defaults := s.resolveReminderDefaults(ctx, survivor.WorkspaceID)
@@ -587,6 +593,10 @@ func (s *Service) OnContactDeleteTx(
 	row sqlcgen.Contact,
 	action contacts.ContactFollowAction,
 ) error {
+	nowStr := db.FormatTime(s.clock.Now().UTC())
+	if err := s.onContactDeleteWaitingTx(ctx, q, row, nowStr); err != nil {
+		return err
+	}
 	candidates, err := q.ListActiveTasksFollowingContact(ctx, sqlcgen.ListActiveTasksFollowingContactParams{
 		WorkspaceID: row.WorkspaceID,
 		ContactID:   sql.NullString{String: row.ID, Valid: true},
@@ -597,8 +607,6 @@ func (s *Service) OnContactDeleteTx(
 	if len(candidates) == 0 {
 		return nil
 	}
-
-	nowStr := db.FormatTime(s.clock.Now().UTC())
 
 	if origin.Kind() == contacts.OriginKindUser && action == contacts.ContactFollowActionDelete {
 		for _, t := range candidates {
@@ -635,7 +643,7 @@ func (s *Service) OnContactDeleteTx(
 					return err
 				}
 			}
-			if err := s.notifyWaitingTasksForBlockersTx(ctx, q, row.WorkspaceID, nowStr, deletedIDs...); err != nil {
+			if _, err := s.notifyWaitingTasksForBlockersTx(ctx, q, row.WorkspaceID, nowStr, deletedIDs...); err != nil {
 				return err
 			}
 		}

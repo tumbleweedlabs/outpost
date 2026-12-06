@@ -89,15 +89,34 @@ func TestTasksWaitingCrossWorkspaceIsolation(t *testing.T) {
 		t.Fatalf("failed foreign waiting_on PATCH mutated Bob's task: %+v", gotBob)
 	}
 
-	// Alice waits on her own Contact; Bob/Admin cannot query Alice's Contact reverse links.
-	_ = createTaskHTTP(t, f, f.aliceCookie, map[string]any{
-		"title":      "Alice waiting on Dana",
-		"waiting_on": []map[string]string{{"kind": "contact", "target_id": aliceContactID}},
+	// Alice waits on her own Contact + secret plain-text blocker; Bob/Admin cannot
+	// query Alice's Contact reverse links or match Alice's Waiting On search text.
+	aliceWaiting := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+		"title": "Alice waiting on Dana",
+		"waiting_on": []map[string]string{
+			{"kind": "contact", "target_id": aliceContactID},
+			{"kind": "text", "label": "QuarterlyBoardAuditSecret"},
+		},
 	})
 	for _, cookie := range []*http.Cookie{f.bobCookie, f.adminCookie} {
 		q := url.Values{"kind": {"contact"}, "target_id": {aliceContactID}}.Encode()
 		resp, body := doJSONReq(t, f.ti, http.MethodGet, tasksAPIPath+"/linked?"+q, nil, cookie, nil)
 		assertAccountStatus(t, resp, body, http.StatusNotFound, "not_found")
+
+		for _, searchQuery := range []string{"QuarterlyBoardAuditSecret", "Dana", "is:blocked"} {
+			got := searchTasksHTTP(t, f, cookie, url.Values{"q": {searchQuery}})
+			if len(got.Items) != 0 {
+				t.Fatalf("cross-workspace search %q returned %+v, want empty", searchQuery, got.Items)
+			}
+		}
+	}
+
+	// Alice's own search matches her Waiting On text, Contact name, and is:blocked.
+	for _, searchQuery := range []string{"QuarterlyBoardAuditSecret", "Dana", "is:blocked"} {
+		got := searchTasksHTTP(t, f, f.aliceCookie, url.Values{"q": {searchQuery}})
+		if len(got.Items) != 1 || got.Items[0].ID != aliceWaiting.ID {
+			t.Fatalf("Alice search %q = %+v, want [%s]", searchQuery, got.Items, aliceWaiting.ID)
+		}
 	}
 
 	// Alice's own reverse lookup for her Contact includes the task Waiting On Dana.

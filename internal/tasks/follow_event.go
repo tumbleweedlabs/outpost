@@ -998,7 +998,7 @@ func (s *Service) OnCalendarEventDeleteTx(
 						return err
 					}
 				}
-				if err := s.notifyWaitingTasksForBlockersTx(ctx, q, row.WorkspaceID, nowStr, deletedIDs...); err != nil {
+				if _, err := s.notifyWaitingTasksForBlockersTx(ctx, q, row.WorkspaceID, nowStr, deletedIDs...); err != nil {
 					return err
 				}
 				continue

@@ -9,6 +9,34 @@ import (
 	"context"
 )
 
+const deleteDuplicateContactWaitingOnMerge = `-- name: DeleteDuplicateContactWaitingOnMerge :execrows
+DELETE FROM task_waiting_on
+WHERE task_waiting_on.workspace_id = ?1
+  AND task_waiting_on.kind = 'contact'
+  AND task_waiting_on.target_id = ?2
+  AND task_waiting_on.task_id IN (
+      SELECT existing.task_id
+      FROM task_waiting_on existing
+      WHERE existing.workspace_id = ?1
+        AND existing.kind = 'contact'
+        AND existing.target_id = ?3
+  )
+`
+
+type DeleteDuplicateContactWaitingOnMergeParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	DuplicateID string `json:"duplicate_id"`
+	SurvivorID  string `json:"survivor_id"`
+}
+
+func (q *Queries) DeleteDuplicateContactWaitingOnMerge(ctx context.Context, arg DeleteDuplicateContactWaitingOnMergeParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteDuplicateContactWaitingOnMerge, arg.WorkspaceID, arg.DuplicateID, arg.SurvivorID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteTaskWaitingOnByTarget = `-- name: DeleteTaskWaitingOnByTarget :execrows
 DELETE FROM task_waiting_on
 WHERE workspace_id = ? AND kind = ? AND target_id = ?
@@ -140,6 +168,41 @@ func (q *Queries) ListContactsByIDsInWorkspace(ctx context.Context, arg ListCont
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTaskIDsWaitingOnContact = `-- name: ListTaskIDsWaitingOnContact :many
+SELECT DISTINCT task_id
+FROM task_waiting_on
+WHERE workspace_id = ? AND kind = 'contact' AND target_id = ?
+ORDER BY task_id ASC
+`
+
+type ListTaskIDsWaitingOnContactParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	TargetID    string `json:"target_id"`
+}
+
+func (q *Queries) ListTaskIDsWaitingOnContact(ctx context.Context, arg ListTaskIDsWaitingOnContactParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listTaskIDsWaitingOnContact, arg.WorkspaceID, arg.TargetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var task_id string
+		if err := rows.Scan(&task_id); err != nil {
+			return nil, err
+		}
+		items = append(items, task_id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -459,6 +522,41 @@ func (q *Queries) ListWorkspaceTaskWaitingEdges(ctx context.Context, workspaceID
 	return items, nil
 }
 
+const rebindContactWaitingOnMerge = `-- name: RebindContactWaitingOnMerge :execrows
+UPDATE task_waiting_on
+SET target_id = ?1,
+    last_known_label = CASE
+        WHEN ?2 != '' THEN ?2
+        ELSE last_known_label
+    END,
+    updated_at = ?3
+WHERE workspace_id = ?4
+  AND kind = 'contact'
+  AND target_id = ?5
+`
+
+type RebindContactWaitingOnMergeParams struct {
+	SurvivorID    string      `json:"survivor_id"`
+	SurvivorLabel interface{} `json:"survivor_label"`
+	UpdatedAt     string      `json:"updated_at"`
+	WorkspaceID   string      `json:"workspace_id"`
+	DuplicateID   string      `json:"duplicate_id"`
+}
+
+func (q *Queries) RebindContactWaitingOnMerge(ctx context.Context, arg RebindContactWaitingOnMergeParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, rebindContactWaitingOnMerge,
+		arg.SurvivorID,
+		arg.SurvivorLabel,
+		arg.UpdatedAt,
+		arg.WorkspaceID,
+		arg.DuplicateID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const touchTaskRow = `-- name: TouchTaskRow :one
 UPDATE tasks
 SET version = version + 1,
@@ -516,4 +614,81 @@ func (q *Queries) TouchTaskRow(ctx context.Context, arg TouchTaskRowParams) (Tas
 		&i.FollowTimezone,
 	)
 	return i, err
+}
+
+const updateTaskWaitingOnLabelByTarget = `-- name: UpdateTaskWaitingOnLabelByTarget :execrows
+UPDATE task_waiting_on
+SET last_known_label = ?,
+    updated_at = ?
+WHERE workspace_id = ? AND kind = ? AND target_id = ?
+`
+
+type UpdateTaskWaitingOnLabelByTargetParams struct {
+	LastKnownLabel string `json:"last_known_label"`
+	UpdatedAt      string `json:"updated_at"`
+	WorkspaceID    string `json:"workspace_id"`
+	Kind           string `json:"kind"`
+	TargetID       string `json:"target_id"`
+}
+
+func (q *Queries) UpdateTaskWaitingOnLabelByTarget(ctx context.Context, arg UpdateTaskWaitingOnLabelByTargetParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateTaskWaitingOnLabelByTarget,
+		arg.LastKnownLabel,
+		arg.UpdatedAt,
+		arg.WorkspaceID,
+		arg.Kind,
+		arg.TargetID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const updateTaskWaitingOnLabelIfChanged = `-- name: UpdateTaskWaitingOnLabelIfChanged :many
+UPDATE task_waiting_on
+SET last_known_label = ?1,
+    updated_at = ?2
+WHERE workspace_id = ?3
+  AND kind = ?4
+  AND target_id = ?5
+  AND last_known_label != ?1
+RETURNING task_id
+`
+
+type UpdateTaskWaitingOnLabelIfChangedParams struct {
+	NewLabel    string `json:"new_label"`
+	UpdatedAt   string `json:"updated_at"`
+	WorkspaceID string `json:"workspace_id"`
+	Kind        string `json:"kind"`
+	TargetID    string `json:"target_id"`
+}
+
+func (q *Queries) UpdateTaskWaitingOnLabelIfChanged(ctx context.Context, arg UpdateTaskWaitingOnLabelIfChangedParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, updateTaskWaitingOnLabelIfChanged,
+		arg.NewLabel,
+		arg.UpdatedAt,
+		arg.WorkspaceID,
+		arg.Kind,
+		arg.TargetID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var task_id string
+		if err := rows.Scan(&task_id); err != nil {
+			return nil, err
+		}
+		items = append(items, task_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

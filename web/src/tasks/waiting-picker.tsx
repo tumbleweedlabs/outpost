@@ -559,6 +559,7 @@ export function TaskWaitingOnEditor({
                     <button
                       type="button"
                       className="task-waiting-dismiss"
+                      aria-label={`Dismiss deleted blocker ${blocker.task_ref ? `${blocker.task_ref} ` : ''}${blocker.label}`.trim()}
                       data-testid={`task-waiting-dismiss-${blocker.task_ref ?? blocker.target_id}`}
                       disabled={saving}
                       onClick={() => void dismissBlocker(blocker)}
@@ -658,13 +659,12 @@ export function TaskWaitingOnEditor({
 
           {open && (
             <div className="task-waiting-panel">
-              <div className="task-waiting-tabs" role="tablist" aria-label="Blocker kind">
+              <div className="task-waiting-tabs" role="group" aria-label="Filter blocker kind">
                 {WAITING_KIND_TABS.map((item) => (
                   <button
                     key={item.value}
                     type="button"
-                    role="tab"
-                    aria-selected={tab === item.value}
+                    aria-pressed={tab === item.value}
                     className="task-waiting-tab"
                     data-testid={`task-waiting-tab-${item.value}`}
                     onMouseDown={(event) => event.preventDefault()}

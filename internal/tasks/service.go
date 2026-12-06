@@ -1764,14 +1764,7 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 		if err := s.indexTaskTx(ctx, q, updated); err != nil {
 			return err
 		}
-		out, err = taskResourceFromRow(updated)
-		if err != nil {
-			return err
-		}
-		if err := s.enrichTaskResourcesTx(ctx, q, principal.WorkspaceID, &out); err != nil {
-			return err
-		}
-		if err := s.recordTaskChangeTx(ctx, q, principal.WorkspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
+		if err := s.recordTaskChangeTx(ctx, q, principal.WorkspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert); err != nil {
 			return err
 		}
 		if !row.ParentID.Valid && wasReturned {
@@ -1788,14 +1781,25 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 				return err
 			}
 			completedIDs := append([]string{row.ID}, cascaded...)
-			if err := s.clearWaitingOnBlockedByTasksTx(ctx, q, principal.WorkspaceID, nowStr, completedIDs...); err != nil {
+			touched, err := s.clearWaitingOnBlockedByTasksTx(ctx, q, principal.WorkspaceID, nowStr, completedIDs...)
+			if err != nil {
 				return err
+			}
+			if tRow, ok := touched[updated.ID]; ok {
+				updated = tRow
 			}
 		}
 		if !row.ParentID.Valid && columnID != row.ColumnID {
 			if err := s.syncSubtaskColumnsTx(ctx, q, principal.WorkspaceID, row.ID, columnID, nowStr); err != nil {
 				return err
 			}
+		}
+		out, err = taskResourceFromRow(updated)
+		if err != nil {
+			return err
+		}
+		if err := s.enrichTaskResourcesTx(ctx, q, principal.WorkspaceID, &out); err != nil {
+			return err
 		}
 		return nil
 	})
@@ -1839,7 +1843,7 @@ func (s *Service) DeleteTask(ctx context.Context, principal *authctx.Principal, 
 				return err
 			}
 		}
-		if err := s.notifyWaitingTasksForBlockersTx(ctx, q, principal.WorkspaceID, nowStr, deletedIDs...); err != nil {
+		if _, err := s.notifyWaitingTasksForBlockersTx(ctx, q, principal.WorkspaceID, nowStr, deletedIDs...); err != nil {
 			return err
 		}
 		return nil
@@ -1980,14 +1984,7 @@ func (s *Service) CompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, worksp
 	if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, row.ID); err != nil {
 		return CompleteTaskResource{}, err
 	}
-	out, err := taskResourceFromRow(updated)
-	if err != nil {
-		return CompleteTaskResource{}, err
-	}
-	if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
-		return CompleteTaskResource{}, err
-	}
-	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
+	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert); err != nil {
 		return CompleteTaskResource{}, err
 	}
 	var cascaded []string
@@ -2013,7 +2010,18 @@ func (s *Service) CompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, worksp
 		}
 	}
 	completedIDs := append([]string{row.ID}, cascaded...)
-	if err := s.clearWaitingOnBlockedByTasksTx(ctx, q, workspaceID, nowStr, completedIDs...); err != nil {
+	touched, err := s.clearWaitingOnBlockedByTasksTx(ctx, q, workspaceID, nowStr, completedIDs...)
+	if err != nil {
+		return CompleteTaskResource{}, err
+	}
+	if tRow, ok := touched[updated.ID]; ok {
+		updated = tRow
+	}
+	out, err := taskResourceFromRow(updated)
+	if err != nil {
+		return CompleteTaskResource{}, err
+	}
+	if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
 		return CompleteTaskResource{}, err
 	}
 	return CompleteTaskResource{
@@ -2354,14 +2362,7 @@ func (s *Service) MoveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 			return CompleteTaskResource{}, err
 		}
 	}
-	out, err := taskResourceFromRow(updated)
-	if err != nil {
-		return CompleteTaskResource{}, err
-	}
-	if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
-		return CompleteTaskResource{}, err
-	}
-	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
+	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert); err != nil {
 		return CompleteTaskResource{}, err
 	}
 	var cascaded []string
@@ -2379,14 +2380,25 @@ func (s *Service) MoveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 			return CompleteTaskResource{}, err
 		}
 		completedIDs := append([]string{row.ID}, cascaded...)
-		if err := s.clearWaitingOnBlockedByTasksTx(ctx, q, workspaceID, nowStr, completedIDs...); err != nil {
+		touched, err := s.clearWaitingOnBlockedByTasksTx(ctx, q, workspaceID, nowStr, completedIDs...)
+		if err != nil {
 			return CompleteTaskResource{}, err
+		}
+		if tRow, ok := touched[updated.ID]; ok {
+			updated = tRow
 		}
 	}
 	if !row.ParentID.Valid && destCol.ID != row.ColumnID {
 		if err := s.syncSubtaskColumnsTx(ctx, q, workspaceID, row.ID, destCol.ID, nowStr); err != nil {
 			return CompleteTaskResource{}, err
 		}
+	}
+	out, err := taskResourceFromRow(updated)
+	if err != nil {
+		return CompleteTaskResource{}, err
+	}
+	if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
+		return CompleteTaskResource{}, err
 	}
 	return CompleteTaskResource{
 		TaskResource:       out,

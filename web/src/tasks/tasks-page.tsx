@@ -2214,7 +2214,7 @@ export function TasksPage({
                 addingColumnID={effectiveAddingColumnID}
                 quickAddSeed={quickAddSeed}
                 quickAddInputRef={quickAddInputRef}
-                pendingToggle={toggleDone.isPending}
+                pendingToggle={toggleDone.isPending || dismissDeletedBlocker.isPending}
                 onOpen={openTask}
                 onToggleAdd={(colID) => {
                   setQuickAddSeed('');
@@ -2280,11 +2280,12 @@ export function TasksPage({
                 loading={tasksLoading}
                 activeID={activeID}
                 selection={selection}
-                pendingToggle={toggleDone.isPending}
+                pendingToggle={toggleDone.isPending || dismissDeletedBlocker.isPending}
                 pendingShowNow={showTaskNow.isPending}
                 onOpen={openTask}
                 onToggleDone={(task, nextDone) => handleToggleDone(task, nextDone)}
                 onShowNow={handleShowTaskNow}
+                onDismissDeletedBlocker={handleDismissDeletedBlocker}
               />
             )}
           </TasksContextMenu>

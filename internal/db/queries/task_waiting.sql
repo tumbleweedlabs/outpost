@@ -22,6 +22,53 @@ FROM task_waiting_on
 WHERE workspace_id = ? AND kind = 'task' AND target_id = ?
 ORDER BY task_id ASC;
 
+-- name: ListTaskIDsWaitingOnContact :many
+SELECT DISTINCT task_id
+FROM task_waiting_on
+WHERE workspace_id = ? AND kind = 'contact' AND target_id = ?
+ORDER BY task_id ASC;
+
+-- name: UpdateTaskWaitingOnLabelByTarget :execrows
+UPDATE task_waiting_on
+SET last_known_label = ?,
+    updated_at = ?
+WHERE workspace_id = ? AND kind = ? AND target_id = ?;
+
+-- name: UpdateTaskWaitingOnLabelIfChanged :many
+UPDATE task_waiting_on
+SET last_known_label = sqlc.arg(new_label),
+    updated_at = sqlc.arg(updated_at)
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND kind = sqlc.arg(kind)
+  AND target_id = sqlc.arg(target_id)
+  AND last_known_label != sqlc.arg(new_label)
+RETURNING task_id;
+
+-- name: DeleteDuplicateContactWaitingOnMerge :execrows
+DELETE FROM task_waiting_on
+WHERE task_waiting_on.workspace_id = sqlc.arg(workspace_id)
+  AND task_waiting_on.kind = 'contact'
+  AND task_waiting_on.target_id = sqlc.arg(duplicate_id)
+  AND task_waiting_on.task_id IN (
+      SELECT existing.task_id
+      FROM task_waiting_on existing
+      WHERE existing.workspace_id = sqlc.arg(workspace_id)
+        AND existing.kind = 'contact'
+        AND existing.target_id = sqlc.arg(survivor_id)
+  );
+
+-- name: RebindContactWaitingOnMerge :execrows
+UPDATE task_waiting_on
+SET target_id = sqlc.arg(survivor_id),
+    last_known_label = CASE
+        WHEN sqlc.arg(survivor_label) != '' THEN sqlc.arg(survivor_label)
+        ELSE last_known_label
+    END,
+    updated_at = sqlc.arg(updated_at)
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND kind = 'contact'
+  AND target_id = sqlc.arg(duplicate_id);
+
 -- name: ListTasksWaitingOnContact :many
 SELECT DISTINCT t.*
 FROM task_waiting_on w

@@ -185,7 +185,7 @@ func (s *Service) moveTaskParentTx(
 			return TaskResource{}, err
 		}
 		if destCol.Role == ColumnRoleDone && !row.CompletedAt.Valid {
-			if err := s.clearWaitingOnBlockedByTasksTx(ctx, q, workspaceID, nowStr, row.ID); err != nil {
+			if _, err := s.clearWaitingOnBlockedByTasksTx(ctx, q, workspaceID, nowStr, row.ID); err != nil {
 				return TaskResource{}, err
 			}
 		}
