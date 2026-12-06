@@ -1,0 +1,228 @@
+import { admin, expect, post, test } from './instance';
+
+function localISO(offsetDays = 0): string {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+test('Today and Upcoming views, sidebar counts, finished-today crossed out, and Show now', async ({
+  page,
+  context,
+  origin,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+
+  const colsRes = await context.request.get(`${origin}/api/v1/tasks/columns`);
+  const colsBody = (await colsRes.json()) as { items: Array<{ id: string; name: string; role?: string }> };
+  const todoID = colsBody.items.find((c) => c.name === 'To Do')!.id;
+
+  const yesterday = localISO(-1);
+  const today = localISO(0);
+  const in3Days = localISO(3);
+  const in5Days = localISO(5);
+
+  // Seed overdue, due-today timed (17:00), undated parent + due-today subtask, and future Start-date task.
+  await post(context, origin, '/tasks', {
+    title: 'Overdue tax filing',
+    due_date: yesterday,
+  });
+  await post(context, origin, '/tasks', {
+    title: 'Call dentist',
+    due_date: today,
+    due_time: '17:00',
+  });
+  const parent = (await post(context, origin, '/tasks', { title: 'Plan trip' })) as { id: string };
+  await post(context, origin, '/tasks', {
+    title: 'Book flights',
+    parent_id: parent.id,
+    due_date: today,
+  });
+  await post(context, origin, '/tasks', {
+    title: 'Prepare board deck',
+    column_id: todoID,
+    start_date: in3Days,
+    due_date: in5Days,
+  });
+
+  await page.goto('/tasks');
+  await expect(page.getByTestId('tasks-board')).toBeVisible();
+
+  // Story 28: sidebar shows live Today (3) and Upcoming (1) counts.
+  await expect(page.getByTestId('tasks-side-today-count')).toHaveText('3');
+  await expect(page.getByTestId('tasks-side-upcoming-count')).toHaveText('1');
+
+  // Story 46: future Start-date task is hidden from the Board.
+  await expect(page.getByTestId('task-card-T-05')).toHaveCount(0);
+  // Story 45: timed task shows floating clock time formatted in 12h mode by default.
+  await expect(page.getByTestId('task-card-T-02')).toContainText('5:00 PM');
+
+  // Story 31: Today view groups Overdue and Today, shows Subtask parent name, and keeps finished-today crossed out.
+  await page.getByTestId('tasks-side-today').click();
+  const todayView = page.getByTestId('tasks-today');
+  await expect(todayView).toBeVisible();
+  await expect(page.getByTestId('tasks-today-overdue')).toContainText('Overdue · 1');
+  await expect(page.getByTestId('tasks-today-overdue')).toContainText('Overdue tax filing');
+  await expect(page.getByTestId('tasks-today-due')).toContainText('Today · 2');
+  await expect(page.getByTestId('tasks-today-due')).toContainText('Call dentist');
+  await expect(page.getByTestId('tasks-today-due')).toContainText('Book flights');
+  await expect(page.getByTestId('tasks-today-due')).toContainText('Plan trip');
+
+  // Check off Call dentist: stays visible in Today crossed out, while sidebar Today count drops from 3 to 2.
+  await page.getByTestId('task-check-T-02').click();
+  await expect(page.getByTestId('tasks-row-T-02')).toHaveAttribute('data-done', 'true');
+  await expect(page.getByTestId('tasks-side-today-count')).toHaveText('2');
+
+  // Story 32: Upcoming view groups by show date, shows due date beside task, and Show now brings it to Board.
+  await page.getByTestId('tasks-side-upcoming').click();
+  const upcomingView = page.getByTestId('tasks-upcoming');
+  await expect(upcomingView).toBeVisible();
+  await expect(page.getByTestId(`tasks-upcoming-group-${in3Days}`)).toContainText('Prepare board deck');
+  await expect(page.getByTestId('tasks-row-T-05')).toBeVisible();
+
+  await page.getByTestId('tasks-show-now-T-05').click();
+  await expect(page.getByTestId('tasks-upcoming-empty')).toBeVisible();
+  await expect(page.getByTestId('tasks-side-upcoming-count')).toHaveCount(0);
+
+  // Switch back to Board: Prepare board deck is now visible at the top of To Do.
+  await page.getByTestId('tasks-sidebar').getByRole('button', { name: 'Board', exact: true }).click();
+  const todoCol = page.getByTestId('tasks-column-to-do');
+  await expect(todoCol.getByTestId('task-card-T-05')).toBeVisible();
+});
+
+test('Task dialog MiniMonth & quick time pickers, Start date, and Snooze via menu and b shortcut with Undo', async ({
+  page,
+  context,
+  origin,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+
+  const today = localISO(0);
+  const tomorrow = localISO(1);
+  const in3Days = localISO(3);
+
+  await post(context, origin, '/tasks', {
+    title: 'Review contract',
+    due_date: today,
+    due_time: '14:00',
+  });
+  await post(context, origin, '/tasks', {
+    title: 'Undated brainstorm',
+  });
+
+  await page.goto('/tasks');
+  await expect(page.getByTestId('task-card-T-01')).toBeVisible();
+
+  // Story 44 & 49: Right-click Snooze submenu preserves scheduled date and supports Undo.
+  await page.getByTestId('task-card-T-01').click({ button: 'right' });
+  const snoozeTrigger = page.getByTestId('tasks-snooze-submenu-trigger');
+  await expect(snoozeTrigger).toBeVisible();
+  await snoozeTrigger.hover();
+  const snoozeSubmenu = page.getByTestId('tasks-snooze-submenu');
+  await expect(snoozeSubmenu).toBeVisible();
+  // Timed task shows Later today + all 5 date presets + Pick a date.
+  await expect(snoozeSubmenu.getByTestId('tasks-snooze-preset-later_today')).toBeVisible();
+  await expect(snoozeSubmenu.getByTestId('tasks-snooze-preset-tomorrow')).toBeVisible();
+  await expect(snoozeSubmenu.getByTestId('tasks-snooze-preset-in_3_days')).toBeVisible();
+  await expect(snoozeSubmenu.getByTestId('tasks-snooze-preset-next_week')).toBeVisible();
+  await expect(snoozeSubmenu.getByTestId('tasks-snooze-preset-in_2_weeks')).toBeVisible();
+  await expect(snoozeSubmenu.getByTestId('tasks-snooze-preset-next_month')).toBeVisible();
+  await expect(snoozeSubmenu.getByTestId('tasks-snooze-pick-date')).toBeVisible();
+
+  await snoozeSubmenu.getByTestId('tasks-snooze-preset-in_3_days').click();
+  await expect.poll(async () => {
+    const res = await context.request.get(`${origin}/api/v1/tasks/T-01`);
+    const body = (await res.json()) as { due_date?: string; scheduled_due_date?: string; due_time?: string };
+    return `${body.due_date ?? ''}|${body.scheduled_due_date ?? ''}|${body.due_time ?? ''}`;
+  }).toBe(`${in3Days}|${today}|14:00`);
+
+  // Undo restores original due_date while keeping scheduled_due_date intact.
+  const undoBtn = page.getByRole('button', { name: 'Undo' });
+  await expect(undoBtn).toBeVisible();
+  await undoBtn.click();
+  await expect.poll(async () => {
+    const res = await context.request.get(`${origin}/api/v1/tasks/T-01`);
+    const body = (await res.json()) as { due_date?: string; scheduled_due_date?: string };
+    return `${body.due_date ?? ''}|${body.scheduled_due_date ?? ''}`;
+  }).toBe(`${today}|${today}`);
+
+  // Story 44 & 49: Pressing `b` on an undated task gives it a due date and Undo clears it back.
+  await page.getByTestId('task-card-T-02').click();
+  await expect(page.getByTestId('task-card-T-02')).toHaveAttribute('data-selected', 'true');
+  await page.keyboard.press('b');
+  const snoozeDialog = page.getByTestId('task-snooze-dialog');
+  await expect(snoozeDialog).toBeVisible();
+  // Undated task does NOT offer Later today.
+  await expect(snoozeDialog.getByTestId('task-snooze-dialog-later_today')).toHaveCount(0);
+  await snoozeDialog.getByTestId('task-snooze-dialog-tomorrow').click();
+  await expect(snoozeDialog).toBeHidden();
+
+  await expect.poll(async () => {
+    const res = await context.request.get(`${origin}/api/v1/tasks/T-02`);
+    const body = (await res.json()) as { due_date?: string };
+    return body.due_date ?? '';
+  }).toBe(tomorrow);
+
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect.poll(async () => {
+    const res = await context.request.get(`${origin}/api/v1/tasks/T-02`);
+    const body = (await res.json()) as { due_date?: string };
+    return body.due_date ?? '';
+  }).toBe('');
+
+  // Story 37, 45, 46: Open Task dialog for T-02 -> MiniMonth due date, quick time entry ("5pm"), Show on Board from.
+  await page.getByTestId('task-card-T-02').dblclick();
+  const dialog = page.getByTestId('task-dialog');
+  await expect(dialog).toBeVisible();
+
+  await dialog.getByTestId('task-dialog-due-date').click();
+  const duePopover = dialog.getByTestId('task-dialog-due-date-popover');
+  await expect(duePopover).toBeVisible();
+  await duePopover.locator(`[data-date="${today}"]`).click();
+  await expect(duePopover).toBeHidden();
+
+  const timeInput = dialog.getByTestId('task-dialog-due-time');
+  await expect(timeInput).toBeEnabled();
+  await timeInput.fill('5pm');
+  await timeInput.press('Enter');
+
+  await expect.poll(async () => {
+    const res = await context.request.get(`${origin}/api/v1/tasks/T-02`);
+    const body = (await res.json()) as { due_date?: string; due_time?: string };
+    return `${body.due_date ?? ''}|${body.due_time ?? ''}`;
+  }).toBe(`${today}|17:00`);
+
+  // Set "Show on Board from" to Tomorrow via MiniMonth popover -> moves to Upcoming.
+  await dialog.getByTestId('task-dialog-start-date').click();
+  const startPopover = dialog.getByTestId('task-dialog-start-date-popover');
+  await expect(startPopover).toBeVisible();
+  await startPopover.getByRole('button', { name: 'Tomorrow' }).click();
+  await expect(startPopover).toBeHidden();
+  await expect(dialog.getByTestId('task-dialog-upcoming-hint')).toContainText('In Upcoming until Tomorrow');
+
+  // Snooze from inside the Task dialog using Pick a date... with MiniMonth + quick time.
+  await dialog.getByTestId('task-dialog-menu').click();
+  const dialogSnoozeTrigger = dialog.getByTestId('tasks-snooze-submenu-trigger');
+  await expect(dialogSnoozeTrigger).toBeVisible();
+  await dialogSnoozeTrigger.hover();
+  await dialog.getByTestId('tasks-snooze-pick-date').click();
+
+  const pickDialog = page.getByTestId('task-snooze-dialog');
+  await expect(pickDialog).toBeVisible();
+  await pickDialog.locator(`[data-date="${in3Days}"]`).click();
+  await pickDialog.getByTestId('task-snooze-custom-time').fill('9:30am');
+  await pickDialog.getByTestId('task-snooze-custom-submit').click();
+  await expect(pickDialog).toBeHidden();
+
+  await expect.poll(async () => {
+    const res = await context.request.get(`${origin}/api/v1/tasks/T-02`);
+    const body = (await res.json()) as { due_date?: string; due_time?: string; scheduled_due_date?: string };
+    return `${body.due_date ?? ''}|${body.due_time ?? ''}|${body.scheduled_due_date ?? ''}`;
+  }).toBe(`${in3Days}|09:30|${today}`);
+  await expect(dialog.getByTestId('task-dialog-scheduled-hint')).toContainText('Scheduled Today');
+});
