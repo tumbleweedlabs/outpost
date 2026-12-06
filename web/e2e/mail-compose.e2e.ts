@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { addRecipient, connectSendingAccount, expect, test, type FakeMailServer } from './instance';
+import { addRecipient, admin, connectSendingAccount, expect, test, type FakeMailServer } from './instance';
 
 type Draft = { id: string; subject: string; to: { address: string; name?: string }[]; body_html: string };
 
@@ -437,4 +437,99 @@ test('Escape closes untouched drafts without saving, minimises edited/reopened/r
   await expect(sheet).toBeVisible();
   await expect(sheet.getByRole('list', { name: 'To recipients' })).toContainText('samira@studio.example');
   await expect(toInput).toBeFocused();
+});
+
+test('opens Compose pre-filled from a mailto: link, drops unsafe fields, clears the URL, and preserves it across sign-in', async ({ page, context, origin, fakeMail }) => {
+  const account = await connectSendingAccount(context, origin, fakeMail);
+  const sheet = page.getByTestId('compose-sheet');
+  const toInput = sheet.getByRole('combobox', { name: 'To', exact: true });
+
+  // 1) Signed-in mailto: with To, Cc, Bcc, Subject, Body, literal +, HTML text, and unsafe fields.
+  const mailtoURI =
+    'mailto:samira+notes@studio.example,injected@evil.example%0d%0aBcc:leak@evil.example' +
+    '?cc=carol@studio.example&bcc=hidden@example.test' +
+    '&subject=Trail%20plan%20C%2B%2B' +
+    '&body=Bring%20%3Cb%3Ewater%3C%2Fb%3E%0ASee%20you%20at%207.' +
+    '&from=spoof@evil.example&attach=/etc/passwd&reply-to=evil@evil.example';
+  await page.goto(`/mail/compose?mailto=${encodeURIComponent(mailtoURI)}`);
+
+  // Handler query parameter is cleared from the address bar.
+  await expect(page).toHaveURL(origin + '/mail');
+  await expect(sheet).toBeVisible();
+  await expect(toInput).toBeFocused();
+  await expect(sheet.getByTestId('compose-from')).toHaveText(/<alice@example\.test>$/u);
+
+  const toList = sheet.getByRole('list', { name: 'To recipients', exact: true });
+  await expect(toList).toContainText('samira+notes@studio.example');
+  await expect(toList).not.toContainText('injected@evil.example');
+  await expect(toList).not.toContainText('leak@evil.example');
+  await expect(sheet.getByRole('list', { name: 'Cc recipients', exact: true })).toContainText('carol@studio.example');
+  await expect(sheet.getByRole('list', { name: 'Bcc recipients', exact: true })).toContainText('hidden@example.test');
+  await expect(sheet.getByLabel('Subject', { exact: true })).toHaveValue('Trail plan C++');
+
+  const body = sheet.getByTestId('compose-body');
+  await expect(body).toContainText('Bring <b>water</b>');
+  await expect(body).toContainText('See you at 7.');
+  await expect(body.locator('b, strong')).toHaveCount(0);
+
+  // Sending works with the pre-filled recipients and drops unsafe fields.
+  await sheet.getByRole('button', { name: /^Send/ }).click();
+  await expect(sheet).toHaveCount(0);
+  await expect(page.getByTestId('compose-notice')).toContainText('Message sent');
+
+  const sent = await onlySent(fakeMail);
+  expect(sent.from).toBe('alice@example.test');
+  expect(sent.to.sort()).toEqual(['carol@studio.example', 'hidden@example.test', 'samira+notes@studio.example']);
+  expect(sent.data).toContain('Subject: Trail plan C++');
+  expect(sent.data).not.toContain('spoof@evil.example');
+  expect(sent.data).not.toContain('/etc/passwd');
+
+  // 2) Reloading /mail does not re-open the composer.
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Compose', exact: true })).toBeVisible();
+  await expect(sheet).toHaveCount(0);
+
+  // 3) Non-mailto scheme is rejected cleanly and clears the URL.
+  await page.goto(`/mail/compose?mailto=${encodeURIComponent('javascript:alert(1)')}`);
+  await expect(page).toHaveURL(origin + '/mail');
+  await expect(sheet).toHaveCount(0);
+  await expect(page.getByText('That link is not a valid email link.')).toBeVisible();
+
+  // 4) Signed-out mailto: link preserves the URL through login and opens Compose after sign-in.
+  await context.clearCookies();
+  const signedOutMailto = 'mailto:devon+trip@workshop.example?subject=After%20login&body=Preserved%20body';
+  await page.goto(`/mail/compose?mailto=${encodeURIComponent(signedOutMailto)}`);
+  await expect(page).toHaveURL(/\/login\?next=/u);
+
+  await page.getByLabel('Email or username').fill(admin.email);
+  await page.getByLabel('Password', { exact: true }).fill(admin.password);
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+
+  await expect(page).toHaveURL(origin + '/mail');
+  await expect(sheet).toBeVisible();
+  await expect(sheet.getByRole('list', { name: 'To recipients' })).toContainText('devon+trip@workshop.example');
+  await expect(sheet.getByLabel('Subject', { exact: true })).toHaveValue('After login');
+  await expect(sheet.getByTestId('compose-body')).toContainText('Preserved body');
+
+  // Reloading after sign-in does not re-open Compose either.
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Compose', exact: true })).toBeVisible();
+  await expect(sheet).toHaveCount(0);
+
+  // 5) Plain-text-default account receives the mailto: body in the plain-text textarea,
+  //    and clearing it leaves the draft blank so Escape closes without saving.
+  const plainPatch = await context.request.patch(`${origin}/api/v1/mail/accounts/${account.id}`, {
+    headers: { Origin: origin },
+    data: { plain_text_default: true },
+  });
+  expect(plainPatch.ok()).toBe(true);
+
+  await page.goto(`/mail/compose?mailto=${encodeURIComponent('mailto:?body=Plain%20line%201%0APlain%20line%202')}`);
+  await expect(page).toHaveURL(origin + '/mail');
+  await expect(sheet).toBeVisible();
+  const plainBody = sheet.getByTestId('compose-plain-body');
+  await expect(plainBody).toHaveValue('Plain line 1\nPlain line 2');
+  await plainBody.fill('');
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
 });
