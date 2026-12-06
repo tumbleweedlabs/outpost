@@ -259,5 +259,13 @@ describe('Calendar ETag-chaining delete queue', () => {
     expect(deletePending([following], { id: 'evt/1', recurrence_id: '2027-03-15' })).toBe(false);
     expect(deletePending([following], { id: 'evt/1', recurrence_id: '2027-03-16' })).toBe(true);
     expect(deletePending([following], { id: 'evt/1', recurrence_id: '2027-03-18' })).toBe(true);
+
+    const withKeep: PendingDelete = { id: 'evt-2', etag: '"e2"', followingTasksAction: 'keep' };
+    expect(calendarDeleteQuery(withKeep)).toEqual({ following_tasks_action: 'keep' });
+    expect(calendarDeleteURL(withKeep)).toBe('/api/v1/calendar/events/evt-2?following_tasks_action=keep');
+
+    const withDelete: PendingDelete = { id: 'evt-3', etag: '"e3"', scope: 'series', followingTasksAction: 'delete' };
+    expect(calendarDeleteQuery(withDelete)).toEqual({ scope: 'series', following_tasks_action: 'delete' });
+    expect(calendarDeleteURL(withDelete)).toBe('/api/v1/calendar/events/evt-3?scope=series&following_tasks_action=delete');
   });
 });

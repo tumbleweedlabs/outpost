@@ -9,7 +9,7 @@ import {
   type Task,
   type TaskWaitingOn,
 } from './api';
-import { DueChip, TaskCheck } from './card';
+import { DueChip, EventDeletedBanner, TaskCheck } from './card';
 import { isTaskBlocked, WaitingLine } from './waiting-picker';
 
 export function TaskRow({
@@ -24,6 +24,8 @@ export function TaskRow({
   onOpen,
   onToggleDone,
   onDismissDeletedBlocker,
+  onKeepAfterEventDeleted,
+  onDeleteTask,
   extra,
 }: {
   task: Task;
@@ -37,6 +39,8 @@ export function TaskRow({
   onOpen: (task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
   onDismissDeletedBlocker?: (task: Task, blocker: TaskWaitingOn) => void;
+  onKeepAfterEventDeleted?: (task: Task) => void;
+  onDeleteTask?: (task: Task) => void;
   extra?: ReactNode;
 }) {
   const done = isTaskEffectivelyDone(task, today);
@@ -69,6 +73,15 @@ export function TaskRow({
           variant="row"
           pendingDismiss={pending}
           onDismissDeletedBlocker={onDismissDeletedBlocker}
+        />
+      )}
+      {task.follow_event_deleted && (
+        <EventDeletedBanner
+          task={task}
+          variant="row"
+          pending={pending}
+          onKeep={onKeepAfterEventDeleted}
+          onDelete={onDeleteTask}
         />
       )}
       {(task.priority === 'high' || task.priority === 'medium') && (
@@ -105,6 +118,8 @@ export function TodayView({
   onOpen,
   onToggleDone,
   onDismissDeletedBlocker,
+  onKeepAfterEventDeleted,
+  onDeleteTask,
 }: {
   tasks: readonly Task[];
   today: string;
@@ -117,6 +132,8 @@ export function TodayView({
   onOpen: (task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
   onDismissDeletedBlocker?: (task: Task, blocker: TaskWaitingOn) => void;
+  onKeepAfterEventDeleted?: (task: Task) => void;
+  onDeleteTask?: (task: Task) => void;
 }) {
   if (loading) return <p className="tasks-empty" role="status">Loading Today…</p>;
 
@@ -156,6 +173,8 @@ export function TodayView({
                 onOpen={onOpen}
                 onToggleDone={onToggleDone}
                 onDismissDeletedBlocker={onDismissDeletedBlocker}
+                onKeepAfterEventDeleted={onKeepAfterEventDeleted}
+                onDeleteTask={onDeleteTask}
               />
             ))}
           </ul>
@@ -177,6 +196,9 @@ export function TodayView({
               selectionProps={isPhone ? undefined : selection.getItemProps(task)}
               onOpen={onOpen}
               onToggleDone={onToggleDone}
+              onDismissDeletedBlocker={onDismissDeletedBlocker}
+              onKeepAfterEventDeleted={onKeepAfterEventDeleted}
+              onDeleteTask={onDeleteTask}
             />
           ))}
         </ul>
@@ -199,6 +221,8 @@ export function UpcomingView({
   onToggleDone,
   onShowNow,
   onDismissDeletedBlocker,
+  onKeepAfterEventDeleted,
+  onDeleteTask,
 }: {
   tasks: readonly Task[];
   today: string;
@@ -213,6 +237,8 @@ export function UpcomingView({
   onToggleDone: (task: Task, nextDone: boolean) => void;
   onShowNow: (task: Task) => void;
   onDismissDeletedBlocker?: (task: Task, blocker: TaskWaitingOn) => void;
+  onKeepAfterEventDeleted?: (task: Task) => void;
+  onDeleteTask?: (task: Task) => void;
 }) {
   const groups = useMemo(() => {
     const map = new Map<string, Task[]>();
@@ -264,6 +290,8 @@ export function UpcomingView({
                 onOpen={onOpen}
                 onToggleDone={onToggleDone}
                 onDismissDeletedBlocker={onDismissDeletedBlocker}
+                onKeepAfterEventDeleted={onKeepAfterEventDeleted}
+                onDeleteTask={onDeleteTask}
                 extra={
                   <button
                     type="button"

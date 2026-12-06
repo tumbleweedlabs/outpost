@@ -1013,6 +1013,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     deleteWithUndo(item, async () => {
       client.removeQueries({ queryKey: ['calendar', userID, 'event', item.id] });
       await client.invalidateQueries({ queryKey: ['calendar', userID] });
+      await client.invalidateQueries({ queryKey: ['tasks', userID] });
     });
   }
 

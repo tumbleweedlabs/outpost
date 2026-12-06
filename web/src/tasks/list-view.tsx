@@ -14,7 +14,7 @@ import {
   type TaskColumn,
   type TaskWaitingOn,
 } from './api';
-import { DueChip, TaskCheck } from './card';
+import { DueChip, EventDeletedBanner, TaskCheck } from './card';
 import { isTaskBlocked, WaitingLine } from './waiting-picker';
 import {
   dropLines,
@@ -315,6 +315,8 @@ export function ListView({
   onOpen,
   onToggleDone,
   onDismissDeletedBlocker,
+  onKeepAfterEventDeleted,
+  onDeleteTask,
   onDropMove,
 }: {
   columns: readonly TaskColumn[];
@@ -332,6 +334,8 @@ export function ListView({
   onOpen: (task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
   onDismissDeletedBlocker?: (task: Task, blocker: TaskWaitingOn) => void;
+  onKeepAfterEventDeleted?: (task: Task) => void;
+  onDeleteTask?: (task: Task) => void;
   onDropMove: (task: Task, destColumn: TaskColumn, neighbor: { before_id?: string; after_id?: string }) => void;
 }) {
   const groupSelectID = useId();
@@ -500,6 +504,8 @@ export function ListView({
             onOpen={onOpen}
             onToggleDone={onToggleDone}
             onDismissDeletedBlocker={onDismissDeletedBlocker}
+            onKeepAfterEventDeleted={onKeepAfterEventDeleted}
+            onDeleteTask={onDeleteTask}
           />
         ))
       )}
@@ -529,6 +535,8 @@ function ListGroupSection({
   onOpen,
   onToggleDone,
   onDismissDeletedBlocker,
+  onKeepAfterEventDeleted,
+  onDeleteTask,
 }: {
   group: ListGroup;
   columnNameByID: ReadonlyMap<string, string>;
@@ -551,6 +559,8 @@ function ListGroupSection({
   onOpen: (task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
   onDismissDeletedBlocker?: (task: Task, blocker: TaskWaitingOn) => void;
+  onKeepAfterEventDeleted?: (task: Task) => void;
+  onDeleteTask?: (task: Task) => void;
 }) {
   const sectionRef = useRef<HTMLElement | null>(null);
   const collapsed = Boolean(group.collapsible && !doneOpen);
@@ -665,6 +675,8 @@ function ListGroupSection({
             onOpen={onOpen}
             onToggleDone={onToggleDone}
             onDismissDeletedBlocker={onDismissDeletedBlocker}
+            onKeepAfterEventDeleted={onKeepAfterEventDeleted}
+            onDeleteTask={onDeleteTask}
           />
         ))}
       </ul>
@@ -688,6 +700,8 @@ function DraggableListRow({
   onOpen,
   onToggleDone,
   onDismissDeletedBlocker,
+  onKeepAfterEventDeleted,
+  onDeleteTask,
 }: {
   task: Task;
   today: string;
@@ -704,6 +718,8 @@ function DraggableListRow({
   onOpen: (task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
   onDismissDeletedBlocker?: (task: Task, blocker: TaskWaitingOn) => void;
+  onKeepAfterEventDeleted?: (task: Task) => void;
+  onDeleteTask?: (task: Task) => void;
 }) {
   const rowRef = useRef<HTMLLIElement | null>(null);
   const done = isTaskEffectivelyDone(task, today);
@@ -757,6 +773,15 @@ function DraggableListRow({
           variant="row"
           pendingDismiss={pending}
           onDismissDeletedBlocker={onDismissDeletedBlocker}
+        />
+      )}
+      {task.follow_event_deleted && (
+        <EventDeletedBanner
+          task={task}
+          variant="row"
+          pending={pending}
+          onKeep={onKeepAfterEventDeleted}
+          onDelete={onDeleteTask}
         />
       )}
       {columnName && <span className="tasks-row-column">{columnName}</span>}

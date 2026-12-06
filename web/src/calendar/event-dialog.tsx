@@ -40,6 +40,7 @@ import { calendarNotificationTarget, useReportOpenNotificationTarget } from '../
 import { defaultSender, invitationPlan, InvitationStep, NoSenderNotice, planIsEmpty, planRecipients, useInvitationSenders, type InvitationPlan } from './invitation-step';
 import { isShellNavigationEvent } from '../shell/chrome';
 import { AddToTasksMenu, type AddToTasksQuickAddExtra } from '../tasks/add-to-tasks';
+import { buildEventFollowQuickAddExtra, deleteEventWithFollowingTasksLabel } from '../tasks/follow';
 import { LinkedTasksList } from '../tasks/linked-tasks';
 import { openTaskDialog } from '../tasks/task-float';
 import {
@@ -240,7 +241,11 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     restoredDraft && (restoredDraft.mode === 'edit' || restoredDraft.mode === 'quickEdit') ? restoredDraft.baseline : undefined
   ));
   const [scope, setScope] = useState<RecurrenceScope>(() => restoredDraft?.scope ?? 'occurrence');
-  const [sendStep, setSendStep] = useState<{ from: SavingMode; plan: InvitationPlan }>();
+  const [sendStep, setSendStep] = useState<{
+    from: SavingMode;
+    plan: InvitationPlan;
+    followingTasksAction?: 'keep' | 'delete';
+  }>();
   const [senderID, setSenderID] = useState('');
   const sendButton = useRef<HTMLButtonElement>(null);
   const eventID = selection === 'new' ? '' : selection.id;
@@ -250,15 +255,18 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   const details = useQuery({
     queryKey: ['calendar', userID, 'event', eventID],
     enabled: !!eventID,
+    refetchOnMount: 'always',
     queryFn: ({ signal }) => getCalendarEvent(eventID, signal),
   });
   const event = details.data;
   const recurring = event?.recurring ?? false;
+  const followingTaskCount = snapshot?.following_task_count ?? event?.following_task_count ?? 0;
   const occurrence = selection === 'new' ? undefined : selection.occurrence_details;
   const shown = occurrence && selection !== 'new' ? { ...selection, ...occurrence } : event;
   const recurrenceID = selection === 'new' ? undefined : selection.recurrence_id;
   const scoped = !!snapshot?.recurring && !!recurrenceID;
   const wholeSeries = !!snapshot?.recurring && (!scoped || scope === 'series');
+  const askFollowingTasks = mode === 'delete' && followingTaskCount > 0 && (!snapshot?.recurring || wholeSeries);
   const alarmEditSource = wholeSeries || scope === 'following' ? snapshot : shown;
   const advancedSummary = wholeSeries && !snapshot?.recurrence ? snapshot?.recurrence_summary : undefined;
   const timingLocked = !!advancedSummary && !draft.recurrence;
@@ -540,6 +548,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   useEffect(() => {
     const action = startAction ?? (deleteQueued.current ? 'delete' : undefined);
     if (!action || actionStarted.current || !event || staleSelection || mode !== 'details') return;
+    if (action === 'delete' && details.isFetching) return;
     actionStarted.current = true;
     deleteQueued.current = false;
     openAction(action);
@@ -588,7 +597,14 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       return;
     }
     if (mode === 'invite') {
-      if (sendStep && chosenSender) commit(sendStep.from, { from: chosenSender, to: planRecipients(sendStep.plan) });
+      if (sendStep && chosenSender) {
+        commit(
+          sendStep.from,
+          { from: chosenSender, to: planRecipients(sendStep.plan) },
+          draft,
+          sendStep.followingTasksAction,
+        );
+      }
       return;
     }
     if (mode === 'duplicate') {
@@ -596,6 +612,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       return;
     }
     if (mode === 'details' || mode === 'quickEdit') return;
+    if (mode === 'delete' && askFollowingTasks) return;
     const plan = invitationAsk(mode);
     // Without a sending address the event saves quietly, as the editor's
     // notice says. While the addresses load, the question waits for them.
@@ -605,6 +622,17 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       return;
     }
     commit(mode);
+  }
+
+  function triggerFollowingDelete(followingTasksAction: 'keep' | 'delete') {
+    if (pending || readOnly) return;
+    const plan = invitationAsk('delete');
+    if (plan && senders?.length !== 0) {
+      setSendStep({ from: 'delete', plan, followingTasksAction });
+      setMode('invite');
+      return;
+    }
+    commit('delete', undefined, draft, followingTasksAction);
   }
 
   // Who this save would email, or undefined when it emails nobody.
@@ -621,7 +649,12 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
 
   // sending names the Sending Identity that emails the attendees, and the
   // attendees the User was shown, or is undefined to email nobody.
-  function commit(action: SavingMode | 'duplicate', sending?: { from: string; to: string[] }, using = draft) {
+  function commit(
+    action: SavingMode | 'duplicate',
+    sending?: { from: string; to: string[] },
+    using = draft,
+    followingTasksAction?: 'keep' | 'delete',
+  ) {
     const invitations = sending ? { send_invitations_from: sending.from, send_invitations_to: sending.to } : {};
     const query = { ...(!snapshot?.recurring ? {} : wholeSeries
       ? { scope: 'series' as const } : { scope, recurrence_id: recurrenceID }), ...invitations };
@@ -630,6 +663,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
         id: snapshot.id, etag: snapshot.etag,
         ...(!snapshot.recurring ? {} : wholeSeries ? { scope: 'series' as const } : { scope, recurrenceID }),
         ...(sending ? { sendFrom: sending.from, sendTo: sending.to } : {}),
+        ...(followingTasksAction && (!snapshot.recurring || wholeSeries) ? { followingTasksAction } : {}),
       });
       return;
     }
@@ -706,7 +740,18 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
           }}
           variant="icon"
           testID="calendar-event-add-to-tasks"
-          extraQuickAdd={addToTasksExtra}
+          extraQuickAdd={
+            addToTasksExtra ??
+            (() =>
+              buildEventFollowQuickAddExtra({
+                eventID,
+                dueDate: range?.start ? range.start.slice(0, 10) : undefined,
+                dueTime:
+                  range?.start && range.start.length >= 16
+                    ? range.start.slice(11, 16)
+                    : undefined,
+              }))
+          }
           onBeforeNewTask={onClose}
           onBeforeExistingPicker={onClose}
         />
@@ -906,6 +951,13 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
               : mode === 'duplicate' ? calendarField : mode === 'delete' ? <>
               <p>{shown?.summary || 'Untitled event'}</p>
               {wholeSeries && <p>This deletes every occurrence in the series.</p>}
+              {askFollowingTasks && (
+                <p data-testid="calendar-delete-following-note">
+                  {followingTaskCount === 1
+                    ? '1 task follows this event. Deleted tasks move to Trash.'
+                    : `${followingTaskCount} tasks follow this event. Deleted tasks move to Trash.`}
+                </p>
+              )}
             </> : mode !== 'editScope' && (
               <>
                 <label>Event title<input ref={titleInput} required maxLength={255} value={draft.summary} onChange={(change) => update('summary', change.currentTarget.value)} /></label>
@@ -946,8 +998,29 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
             {providerSynced && <small>Saving sends this change to the provider account.</small>}
             {mode === 'invite' && sendStep ? <div className="calendar-event-actions">
               <button className="secondary-button" type="button" onClick={dismiss}>Back</button>
-              <button className="secondary-button" type="button" onClick={() => commit(sendStep.from)}>Don't send</button>
+              <button className="secondary-button" type="button" onClick={() => commit(sendStep.from, undefined, draft, sendStep.followingTasksAction)}>Don't send</button>
               <button ref={sendButton} className="primary-button" type="submit" disabled={!chosenSender}>Send</button>
+            </div> : askFollowingTasks ? <div className="calendar-event-actions">
+              <button ref={cancelButton} className="secondary-button" type="button" onClick={dismiss}>Cancel</button>
+              <button
+                className="secondary-button"
+                type="button"
+                data-testid="calendar-delete-event-only"
+                disabled={readOnly}
+                onClick={() => triggerFollowingDelete('keep')}
+              >
+                Delete event only
+              </button>
+              <button
+                className="primary-button"
+                type="button"
+                data-tone="danger"
+                data-testid="calendar-delete-event-and-tasks"
+                disabled={readOnly}
+                onClick={() => triggerFollowingDelete('delete')}
+              >
+                {deleteEventWithFollowingTasksLabel(followingTaskCount)}
+              </button>
             </div> : <div className="calendar-event-actions">
               {mode === 'quick' && <button className="secondary-button" type="button" onClick={() => setMode('create')}>More options</button>}
               <button ref={cancelButton} className="secondary-button" type="button" onClick={dismiss}>Cancel</button>

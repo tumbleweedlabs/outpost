@@ -116,14 +116,16 @@ export function exportActionLabel(recurring: boolean): string {
 }
 
 /**
- * Plain events with no attendees delete immediately with an Undo toast;
- * recurring events ask for scope and events with attendees confirm first.
+ * Plain events with no attendees and no following tasks delete immediately with
+ * an Undo toast; recurring events ask for scope, events with attendees confirm
+ * first, and events with following tasks ask whether to keep or delete them.
  */
 export function canDeleteEventImmediately(event: {
   recurring: boolean;
   attendees?: readonly string[] | null;
+  following_task_count?: number;
 }): boolean {
-  return !event.recurring && !event.attendees?.length;
+  return !event.recurring && !event.attendees?.length && !(event.following_task_count && event.following_task_count > 0);
 }
 
 /** Whether EventDialog may enter `action` given the event's read-only and calendar-availability rules. */
