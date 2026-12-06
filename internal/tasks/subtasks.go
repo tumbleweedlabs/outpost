@@ -265,8 +265,9 @@ func (s *Service) moveTaskParentTx(
 
 // attachSubtasksAndParentTitles enriches listed TaskResources with ParentTitle
 // (for Subtasks) and embedded Subtasks (for top-level Board Cards) using rows
-// already loaded in the read transaction.
-func attachSubtasksAndParentTitles(allRows []sqlcgen.Task, resources []TaskResource, embedSubtasks bool) error {
+// already loaded in the read transaction. Open Subtasks with a future Start
+// date are excluded from Board Cards because they live in Upcoming until that date.
+func attachSubtasksAndParentTitles(allRows []sqlcgen.Task, resources []TaskResource, embedSubtasks bool, today string) error {
 	if len(resources) == 0 {
 		return nil
 	}
@@ -278,6 +279,9 @@ func attachSubtasksAndParentTitles(allRows []sqlcgen.Task, resources []TaskResou
 	for _, r := range allRows {
 		titleByID[r.ID] = r.Title
 		if embedSubtasks && r.ParentID.Valid && !r.DeletedAt.Valid && !r.ArchivedAt.Valid {
+			if !r.CompletedAt.Valid && r.StartDate.Valid && r.StartDate.String > today {
+				continue
+			}
 			subsByParent[r.ParentID.String] = append(subsByParent[r.ParentID.String], r)
 		}
 	}

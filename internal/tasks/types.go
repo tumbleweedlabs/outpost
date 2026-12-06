@@ -102,6 +102,7 @@ type CountsResource struct {
 	TodayCount    int64 `json:"today_count" doc:"Count of open Tasks and Subtasks due today or overdue (matching the Today view and Rail badge)."`
 	OverdueCount  int64 `json:"overdue_count" doc:"Count of open Tasks and Subtasks due before today."`
 	DueTodayCount int64 `json:"due_today_count" doc:"Count of open Tasks and Subtasks due today."`
+	UpcomingCount int64 `json:"upcoming_count" doc:"Count of active Tasks and Subtasks waiting in Upcoming (future Start date or finished recurring waiting to return)."`
 }
 
 // ListTasksParams filters GET /api/v1/tasks.
@@ -109,6 +110,8 @@ type ListTasksParams struct {
 	View     string
 	ColumnID string
 	ParentID string
+	DueFrom  string
+	DueTo    string
 	Timezone string
 	After    string
 	Limit    int

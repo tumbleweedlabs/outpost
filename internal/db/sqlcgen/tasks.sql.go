@@ -32,7 +32,7 @@ WHERE t.workspace_id = ?
   AND t.parent_id IS NULL
   AND t.archived_at IS NULL
   AND t.deleted_at IS NULL
-  AND (t.start_date IS NULL OR t.start_date <= ?2)
+  AND (t.completed_at IS NOT NULL OR t.start_date IS NULL OR t.start_date <= ?2)
   AND (c.role = 'done' OR t.return_date IS NULL OR t.return_date <= ?2)
 GROUP BY t.column_id
 `
