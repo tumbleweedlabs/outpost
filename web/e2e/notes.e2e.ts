@@ -1891,4 +1891,189 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(page.getByTestId('notes-list')).toHaveAttribute('data-layout', 'compact');
     await expect.poll(async () => Math.round((await longPreview.boundingBox())!.height)).toBe(Math.round(compactPreviewBox.height));
   });
+
+  test('supports shared multi-selection, bulk actions, keyboard keys, and batch right-click in Notes', async ({ page, context, origin, dataDir }) => {
+    const notesRoot = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    const batchDir = join(notesRoot, 'Batch');
+    const archiveDir = join(notesRoot, 'Archive');
+    await mkdir(batchDir, { recursive: true });
+    await mkdir(archiveDir, { recursive: true });
+    const files: [string, number][] = [
+      ['Delta.md', 4],
+      ['Charlie.md', 3],
+      ['Bravo.md', 2],
+      ['Alpha.md', 1],
+    ];
+    for (const [name, hours] of files) {
+      const fullPath = join(batchDir, name);
+      await writeFile(fullPath, `Body of ${name}\n`);
+      const when = new Date(Date.now() - hours * 3600_000);
+      await utimes(fullPath, when, when);
+    }
+    await writeFile(join(archiveDir, 'Stored.md'), 'Already archived\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    await page.goto('/notes');
+    const tree = page.getByRole('navigation', { name: 'Note Folders' });
+    const list = page.getByRole('navigation', { name: 'Notes list' });
+    await tree.getByRole('button', { name: 'Batch', exact: true }).click();
+    await expect(list.getByRole('link')).toHaveCount(4);
+    await expect(list.getByRole('checkbox')).toHaveCount(0);
+
+    const rowOf = (title: string) => list.getByRole('listitem').filter({
+      has: page.locator('.notes-list-title', { hasText: new RegExp(`^${title}$`) }),
+    });
+    const linkOf = (title: string) => rowOf(title).getByRole('link');
+    const bulkBar = page.getByTestId('notes-bulk-bar');
+
+    // Single click opens the note and selects only that row; no bulk bar for 1 item.
+    await linkOf('Alpha').click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Batch/Alpha.md');
+    await expect(rowOf('Alpha')).toHaveAttribute('data-selected', 'true');
+    await expect(bulkBar).toHaveCount(0);
+
+    // Ctrl/Cmd+click adds a second note without changing the open note; bulk bar appears at 2+.
+    await linkOf('Charlie').click({ modifiers: ['ControlOrMeta'] });
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Batch/Alpha.md');
+    await expect(rowOf('Alpha')).toHaveAttribute('data-selected', 'true');
+    await expect(rowOf('Charlie')).toHaveAttribute('data-selected', 'true');
+    await expect(bulkBar).toBeVisible();
+    await expect(bulkBar.getByRole('status')).toHaveText('2 selected');
+
+    // Right-clicking a selected row preserves the selection and offers batch actions only.
+    await linkOf('Charlie').click({ button: 'right' });
+    const batchMenu = page.getByRole('menu', { name: 'Actions for 2 notes' });
+    await expect(batchMenu).toBeVisible();
+    await expect(batchMenu.locator('.notes-menu-heading')).toHaveText('2 notes');
+    await expect(batchMenu.getByRole('menuitem')).toHaveText(['Pin', 'Move…', 'Delete']);
+    await batchMenu.getByRole('menuitem', { name: 'Pin' }).click();
+    await expect(list.getByRole('region', { name: 'Pinned' }).getByRole('link')).toHaveCount(2);
+
+    // Right-clicking an unselected row selects only that row and offers single-note actions.
+    await linkOf('Bravo').click({ button: 'right' });
+    const bravoMenu = page.getByRole('menu', { name: 'Actions for Bravo' });
+    await expect(bravoMenu.getByRole('menuitem')).toHaveText(['Pin', 'Rename', 'Duplicate', 'Move…', 'Show in Drive', 'Delete']);
+    await page.keyboard.press('Escape');
+    await expect(bravoMenu).toBeHidden();
+    await expect(rowOf('Bravo')).toHaveAttribute('data-selected', 'true');
+    await expect(bulkBar).toHaveCount(0);
+
+    // Unpin Alpha and Charlie via Shift+click range + bulk bar Unpin.
+    await linkOf('Alpha').click();
+    await linkOf('Charlie').click({ modifiers: ['Shift'] });
+    await expect(bulkBar.getByRole('status')).toHaveText('2 selected');
+    await bulkBar.getByRole('button', { name: 'Unpin', exact: true }).click();
+    await expect(list.getByRole('region', { name: 'Pinned' })).toHaveCount(0);
+
+    // Shift+click selects a 3-note range without navigating; editor stays on Alpha.
+    await linkOf('Alpha').click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Batch/Alpha.md');
+    await linkOf('Charlie').click({ modifiers: ['Shift'] });
+    await expect(bulkBar.getByRole('status')).toHaveText('3 selected');
+    await expect(rowOf('Alpha')).toHaveAttribute('data-selected', 'true');
+    await expect(rowOf('Bravo')).toHaveAttribute('data-selected', 'true');
+    await expect(rowOf('Charlie')).toHaveAttribute('data-selected', 'true');
+    await expect(rowOf('Delta')).not.toHaveAttribute('data-selected');
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Batch/Alpha.md');
+
+    // Keyboard: Escape clears selection; Ctrl/Cmd+A selects all 4; x toggles one off.
+    await linkOf('Alpha').focus();
+    await page.keyboard.press('Escape');
+    await expect(bulkBar).toHaveCount(0);
+    await page.keyboard.press('ControlOrMeta+a');
+    await expect(bulkBar.getByRole('status')).toHaveText('4 selected');
+    await linkOf('Delta').focus();
+    await page.keyboard.press('x');
+    await expect(bulkBar.getByRole('status')).toHaveText('3 selected');
+    await expect(rowOf('Delta')).not.toHaveAttribute('data-selected');
+
+    // Switching folders clears selection.
+    await tree.getByRole('button', { name: 'Archive', exact: true }).click();
+    await expect(bulkBar).toHaveCount(0);
+    await tree.getByRole('button', { name: 'Batch', exact: true }).click();
+    await expect(list.getByRole('link')).toHaveCount(4);
+
+    // Batch Move via bulk bar moves selected notes with Undo.
+    await linkOf('Bravo').click({ modifiers: ['ControlOrMeta'] });
+    await linkOf('Charlie').click({ modifiers: ['ControlOrMeta'] });
+    await expect(bulkBar.getByRole('status')).toHaveText('2 selected');
+    await bulkBar.getByRole('button', { name: 'Move…', exact: true }).click();
+    const moveDialog = page.getByTestId('note-move-dialog');
+    await expect(moveDialog).toBeVisible();
+    await moveDialog.getByRole('radiogroup', { name: 'Note folders' }).getByText('Archive', { exact: true }).click();
+    await moveDialog.getByRole('button', { name: 'Move', exact: true }).click();
+    const moveToast = page.getByTestId('toast').filter({ hasText: 'Moved 2 notes to Archive' });
+    await expect(moveToast).toBeVisible();
+    await expect(list.getByRole('link')).toHaveCount(2);
+    await moveToast.getByRole('button', { name: 'Undo' }).click();
+    await expect(list.getByRole('link')).toHaveCount(4);
+
+    // Batch Delete via bulk bar trashes selected notes (including open note) with Undo.
+    await linkOf('Alpha').click();
+    await linkOf('Bravo').click({ modifiers: ['ControlOrMeta'] });
+    await expect(bulkBar.getByRole('status')).toHaveText('2 selected');
+    await bulkBar.getByRole('button', { name: 'Delete', exact: true }).click();
+    const deleteToast = page.getByTestId('toast').filter({ hasText: 'Moved 2 notes to Trash' });
+    await expect(deleteToast).toBeVisible();
+    await expect(list.getByRole('link')).toHaveCount(2);
+    await deleteToast.getByRole('button', { name: 'Undo' }).click();
+    await expect(list.getByRole('link')).toHaveCount(4);
+  });
+
+  test.describe('touch multi-select on phone', () => {
+    test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+    test('enters multi-select mode on long-press, cancels on scroll, toggles on tap, and exits via Done', async ({ page, context, origin, dataDir }) => {
+      const folder = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'TouchSelect');
+      await mkdir(folder, { recursive: true });
+      for (const title of ['One', 'Two', 'Three']) await writeFile(join(folder, `${title}.md`), `Body of ${title}\n`);
+      await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+      await post(context, origin, '/drive/rescan');
+
+      await page.goto('/notes');
+      const list = page.getByRole('navigation', { name: 'Notes list' });
+      await page.getByRole('button', { name: 'Folders' }).tap();
+      await page.getByRole('navigation', { name: 'Note Folders' }).getByRole('button', { name: 'TouchSelect', exact: true }).tap();
+      await expect(list.getByRole('link')).toHaveCount(3);
+
+      const rowOf = (title: string) => list.getByRole('listitem').filter({
+        has: page.locator('.notes-list-title', { hasText: new RegExp(`^${title}$`) }),
+      });
+      const bulkBar = page.getByTestId('notes-bulk-bar');
+      const cdp = await context.newCDPSession(page);
+
+      // Dragging cancels long-press and selects nothing.
+      const oneBox = (await rowOf('One').getByRole('link').boundingBox())!;
+      const onePoint = { x: oneBox.x + oneBox.width / 2, y: oneBox.y + oneBox.height / 2 };
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [onePoint] });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: onePoint.x, y: onePoint.y - 40 }] });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await expect(bulkBar).toHaveCount(0);
+      await expect(rowOf('One')).not.toHaveAttribute('data-selected');
+
+      // Long-press enters touch multi-select mode with "1 selected · Done" without opening the note.
+      const freshBox = (await rowOf('One').getByRole('link').boundingBox())!;
+      const freshPoint = { x: freshBox.x + freshBox.width / 2, y: freshBox.y + freshBox.height / 2 };
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [freshPoint] });
+      await expect(bulkBar.getByRole('status')).toHaveText('1 selected');
+      await expect(bulkBar.getByRole('button', { name: 'Done', exact: true })).toBeVisible();
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await expect(rowOf('One')).toHaveAttribute('data-selected', 'true');
+      await expect(page.getByTestId('note-editor-pane')).toBeHidden();
+
+      // Tapping another row toggles it instead of opening it.
+      await rowOf('Two').getByRole('link').tap();
+      await expect(bulkBar.getByRole('status')).toHaveText('2 selected');
+      await expect(rowOf('Two')).toHaveAttribute('data-selected', 'true');
+      await expect(page.getByTestId('note-editor-pane')).toBeHidden();
+
+      // Done leaves multi-select mode and clears selection.
+      await bulkBar.getByRole('button', { name: 'Done', exact: true }).tap();
+      await expect(bulkBar).toHaveCount(0);
+      await expect(rowOf('One')).not.toHaveAttribute('data-selected');
+      await expect(rowOf('Two')).not.toHaveAttribute('data-selected');
+    });
+  });
 });
