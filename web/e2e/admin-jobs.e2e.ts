@@ -413,9 +413,11 @@ test('Export failed jobs downloads every uncleared failed job as JSON or CSV wit
 
   // 2. Export as CSV via keyboard navigation.
   await exportTrigger.focus();
+  await expect(exportTrigger).toBeFocused();
   await page.keyboard.press('Enter');
+  const jsonItem = page.getByRole('menuitem', { name: 'Export as JSON' });
   const csvItem = page.getByRole('menuitem', { name: 'Export as CSV' });
-  await expect(csvItem).toBeVisible();
+  await expect(jsonItem).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(csvItem).toBeFocused();
   const [csvDownload] = await Promise.all([
