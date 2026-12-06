@@ -40,6 +40,10 @@ var startupColumns = []startupColumn{
 		tableFrom: "mail_messages", columnFrom: "mail_message_move_modseq"},
 	{table: "mail_messages", column: "pinned_at", definition: "TEXT NOT NULL DEFAULT ''",
 		tableFrom: "mail_messages", columnFrom: "mail_pin"},
+	{table: "mail_messages", column: "auth_dmarc_pass", definition: "INTEGER NOT NULL DEFAULT 0 CHECK (auth_dmarc_pass IN (0, 1))",
+		tableFrom: "mail_messages", columnFrom: "mail_auth_results"},
+	{table: "mail_messages", column: "auth_bimi_selector", definition: "TEXT NOT NULL DEFAULT ''",
+		tableFrom: "mail_messages", columnFrom: "mail_auth_results"},
 	// Every Contact read sorts or returns by them. A plain stand-in is
 	// enough while an older schema is populated; the real keys come with
 	// the upgrade.
@@ -67,6 +71,8 @@ var startupTables = []startupTable{
 		definition: "(id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, slug TEXT NOT NULL, name TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, UNIQUE (workspace_id, slug))"},
 	{table: "address_books", from: "local_contacts", resourceType: "address_book",
 		definition: "(id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, name TEXT NOT NULL, slug TEXT NOT NULL, UNIQUE (workspace_id, slug))"},
+	{table: "push_subscriptions", from: "web_push",
+		definition: "(id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, session_id TEXT NOT NULL DEFAULT '', endpoint TEXT NOT NULL, keys_cipher TEXT NOT NULL, device_label TEXT NOT NULL DEFAULT '', timezone TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, last_used_at TEXT, UNIQUE(workspace_id, endpoint))"},
 }
 
 type startupTable struct {
