@@ -2,7 +2,13 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type Keybo
 import { Folder, FolderPlus } from 'lucide-react';
 import type { MailFolder } from './api';
 import { folderIcon, folderLabel } from './folder-tree';
-import { newFolderRetryKey, useCreateMailFolder, useDeleteMailFolder, useRenameMailFolder } from './folder-manage-api';
+import {
+  newFolderRetryKey,
+  useCreateMailFolder,
+  useDeleteMailFolder,
+  useEmptyMailFolder,
+  useRenameMailFolder,
+} from './folder-manage-api';
 import './folder-manage.css';
 
 /** The drag type message rows carry; the rows themselves stay in page state. */
@@ -47,19 +53,28 @@ function useModal(onClose: () => void) {
 export type FolderDialogState =
   | { kind: 'create'; accountID: string; parent?: MailFolder }
   | { kind: 'rename'; folder: MailFolder }
-  | { kind: 'delete'; folder: MailFolder };
+  | { kind: 'delete'; folder: MailFolder }
+  | { kind: 'empty'; folder: MailFolder };
 
-/** New folder, Rename and Delete, one dialog at a time. */
+/** New folder, Rename, Delete and Empty Trash/Spam, one dialog at a time. */
 export function FolderDialog({
   userID,
   state,
+  folders,
+  onEmptied,
   onClose,
 }: {
   userID: string;
   state: FolderDialogState;
+  folders?: MailFolder[];
+  onEmptied?: (folder: MailFolder) => void;
   onClose: () => void;
 }) {
   if (state.kind === 'delete') return <DeleteFolderDialog userID={userID} folder={state.folder} onClose={onClose} />;
+  if (state.kind === 'empty') {
+    const current = folders?.find((f) => f.id === state.folder.id) ?? state.folder;
+    return <EmptyFolderDialog userID={userID} folder={current} onEmptied={onEmptied} onClose={onClose} />;
+  }
   return <NameFolderDialog userID={userID} state={state} onClose={onClose} />;
 }
 
@@ -69,7 +84,7 @@ function NameFolderDialog({
   onClose,
 }: {
   userID: string;
-  state: Exclude<FolderDialogState, { kind: 'delete' }>;
+  state: Exclude<FolderDialogState, { kind: 'delete' | 'empty' }>;
   onClose: () => void;
 }) {
   const modal = useModal(onClose);
@@ -175,6 +190,72 @@ function DeleteFolderDialog({ userID, folder, onClose }: { userID: string; folde
             onClick={() => del.mutate(folder.id, { onSuccess: () => modal.ref.current?.close() })}
           >
             {del.isPending ? 'Deleting…' : 'Delete folder'}
+          </button>
+        )}
+      </div>
+    </dialog>
+  );
+}
+
+function EmptyFolderDialog({
+  userID,
+  folder,
+  onEmptied,
+  onClose,
+}: {
+  userID: string;
+  folder: MailFolder;
+  onEmptied?: (folder: MailFolder) => void;
+  onClose: () => void;
+}) {
+  const modal = useModal(onClose);
+  const titleID = useId();
+  const empty = useEmptyMailFolder(userID, onEmptied);
+  const roleLabel = folder.role === 'spam' ? 'Spam' : 'Trash';
+  const actionLabel = `Empty ${roleLabel}`;
+  const count = folder.total_count;
+  const isEmpty = count === 0;
+  return (
+    <dialog
+      {...modal}
+      closedby={empty.isPending ? 'none' : 'any'}
+      onCancel={(event) => {
+        if (empty.isPending) event.preventDefault();
+      }}
+      className="mail-folder-dialog"
+      aria-labelledby={titleID}
+      data-testid="mail-folder-dialog"
+      role="alertdialog"
+    >
+      <h1 id={titleID}>{actionLabel}?</h1>
+      {isEmpty ? (
+        <p>{roleLabel} is already empty.</p>
+      ) : (
+        <p>
+          Permanently delete {count === 1 ? '1 message' : `all ${count} messages`} in {roleLabel}? This can’t be undone.
+        </p>
+      )}
+      {empty.isError && (
+        <p className="mail-folder-dialog-error" role="alert">
+          {empty.error.message}
+        </p>
+      )}
+      <div className="mail-folder-dialog-actions">
+        <button type="button" className="secondary-button" autoFocus disabled={empty.isPending} onClick={() => modal.ref.current?.close()}>
+          {isEmpty ? 'Close' : 'Cancel'}
+        </button>
+        {!isEmpty && (
+          <button
+            type="button"
+            className="primary-button mail-folder-danger"
+            disabled={empty.isPending}
+            onClick={() =>
+              empty.mutate(folder.id, {
+                onSuccess: () => modal.ref.current?.close(),
+              })
+            }
+          >
+            {empty.isPending ? 'Emptying…' : actionLabel}
           </button>
         )}
       </div>

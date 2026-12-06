@@ -21,12 +21,14 @@ function makeTarget(overrides: Partial<MailFolderMenuTarget> = {}): MailFolderMe
   return {
     folder: makeFolder(),
     protected: false,
+    canEmpty: false,
     checkedCount: 0,
     takesChecked: false,
     onMoveChecked: vi.fn(),
     onNewFolderInside: vi.fn(),
     onRename: vi.fn(),
     onDelete: vi.fn(),
+    onEmpty: vi.fn(),
     ...overrides,
   };
 }
@@ -75,5 +77,42 @@ describe('mailFolderMenuActions', () => {
     expect(moveEntry?.kind).toBe('item');
     if (moveEntry?.kind === 'item') moveEntry.onSelect({ target, count: 1 });
     expect(onMoveChecked).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers Empty Trash (disabled when empty, danger when populated) and Empty Spam only on those roles', () => {
+    const emptyTrash = resolveContextMenuEntries(mailFolderMenuActions, {
+      target: makeTarget({
+        folder: makeFolder({ id: 'fld_trash', imap_name: 'Trash', display_name: 'Trash', role: 'trash', total_count: 0 }),
+        protected: true,
+        canEmpty: true,
+      }),
+      count: 1,
+    });
+    expect(emptyTrash.map((entry) => (entry.kind === 'separator' ? '---' : entry.label))).toEqual([
+      'New folder inside',
+      '---',
+      'Empty Trash',
+    ]);
+    const emptyTrashItem = emptyTrash.find((entry) => entry.kind === 'item' && entry.id === 'empty');
+    expect(emptyTrashItem?.kind === 'item' && emptyTrashItem.disabled).toBe(true);
+    expect(emptyTrashItem?.kind === 'item' && emptyTrashItem.tone).toBe('danger');
+
+    const onEmpty = vi.fn();
+    const spamTarget = makeTarget({
+      folder: makeFolder({ id: 'fld_spam', imap_name: 'Junk', display_name: 'Spam', role: 'spam', total_count: 4 }),
+      protected: true,
+      canEmpty: true,
+      onEmpty,
+    });
+    const fullSpam = resolveContextMenuEntries(mailFolderMenuActions, { target: spamTarget, count: 1 });
+    expect(fullSpam.map((entry) => (entry.kind === 'separator' ? '---' : entry.label))).toEqual([
+      'New folder inside',
+      '---',
+      'Empty Spam',
+    ]);
+    const emptySpamItem = fullSpam.find((entry) => entry.kind === 'item' && entry.id === 'empty');
+    expect(emptySpamItem?.kind === 'item' && emptySpamItem.disabled).toBe(false);
+    if (emptySpamItem?.kind === 'item') emptySpamItem.onSelect({ target: spamTarget, count: 1 });
+    expect(onEmpty).toHaveBeenCalledTimes(1);
   });
 });

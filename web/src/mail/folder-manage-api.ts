@@ -1,8 +1,11 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from '../api/client';
 import { checkResponse, requireData } from '../api/result';
+import type { components } from '../api/schema';
 import { newIdempotencyKey } from '../notes/api';
 import { mailFoldersKey, type MailFolder } from './api';
+
+export type EmptyMailFolderResult = components['schemas']['EmptyMailFolderResult'];
 
 export interface CreateFolderRequest {
   accountID: string;
@@ -45,5 +48,27 @@ export function useDeleteMailFolder(userID: string) {
       checkResponse(await apiClient.DELETE('/api/v1/mail/folders/{id}', { params: { path: { id } } }));
     },
     onSettled: () => void queryClient.invalidateQueries({ queryKey: mailFoldersKey(userID) }),
+  });
+}
+
+export function useEmptyMailFolder(userID: string, onEmptied?: (folder: MailFolder) => void) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: string): Promise<EmptyMailFolderResult> =>
+      requireData(await apiClient.POST('/api/v1/mail/folders/{id}/empty', { params: { path: { id } } })),
+    onSuccess: (result) => {
+      queryClient.setQueryData<MailFolder[]>(mailFoldersKey(userID), (folders) =>
+        folders?.map((f) => (f.id === result.folder.id ? result.folder : f)),
+      );
+      onEmptied?.(result.folder);
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'conversations'] });
+      void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'conversation'] });
+      void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'messages'] });
+      void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'message'] });
+      void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'search'] });
+      void queryClient.invalidateQueries({ queryKey: mailFoldersKey(userID) });
+    },
   });
 }

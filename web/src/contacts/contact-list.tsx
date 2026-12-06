@@ -1,4 +1,4 @@
-import { useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react';
+import { useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type ReactNode, type Ref } from 'react';
 import type { components } from '../api/schema';
 import type { SelectionController, SelectionItemProps } from '../components/selection';
 import { ContactAvatar } from './contact-photo';
@@ -114,7 +114,7 @@ export type ContactListSelection = Pick<
   'anchor' | 'touchMode' | 'bulkActive' | 'select' | 'setSingle' | 'getItemProps'
 >;
 
-export function ContactList({ rows, sort, selected, disabled, selection, assignmentMode = false, wrapList, handle, pageScroll = false }: {
+export function ContactList({ rows, sort, selected, disabled, selection, assignmentMode = false, canDrag = false, draggingIDs, onDragStart, onDragEnd, wrapList, handle, pageScroll = false }: {
   rows: Summary[];
   sort: ContactSort;
   selected: string;
@@ -122,6 +122,10 @@ export function ContactList({ rows, sort, selected, disabled, selection, assignm
   selection: ContactListSelection;
   /** While picking members for a Contact Group, plain clicks toggle selection instead of opening. */
   assignmentMode?: boolean;
+  canDrag?: boolean;
+  draggingIDs?: ReadonlySet<string>;
+  onDragStart?: (event: DragEvent, row: Summary) => void;
+  onDragEnd?: () => void;
   /** Optional wrapper around the virtualized list element (e.g. a shared ContextMenu). */
   wrapList?: (listNode: ReactNode) => ReactNode;
   handle?: Ref<ContactListHandle>;
@@ -272,6 +276,10 @@ export function ContactList({ rows, sort, selected, disabled, selection, assignm
         : <ContactRow key={entry.row.id} row={entry.row} index={entry.index} top={entry.top} count={rows.length}
           current={selected === entry.row.id} disabled={disabled} itemProps={selection.getItemProps(entry.row)}
           assignmentMode={assignmentMode} touchMode={selection.touchMode}
+          canDrag={canDrag && !disabled && !assignmentMode}
+          dragging={Boolean(draggingIDs?.has(entry.row.id))}
+          onDragStart={onDragStart}
+          onDragEnd={onDragEnd}
           onFocus={() => {
             setFocused(entry.index);
             lastFocusedIDRef.current = entry.row.id;
@@ -321,10 +329,13 @@ export function ContactList({ rows, sort, selected, disabled, selection, assignm
   );
 }
 
-function ContactRow({ row, index, top, count, current, disabled, itemProps, assignmentMode, touchMode, onFocus, onBlur, onKeyboardActivate, onArrow, onJump }: {
+function ContactRow({ row, index, top, count, current, disabled, itemProps, assignmentMode, touchMode, canDrag, dragging, onDragStart, onDragEnd, onFocus, onBlur, onKeyboardActivate, onArrow, onJump }: {
   row: Summary; index: number; top: number; count: number;
   current: boolean; disabled: boolean; itemProps: SelectionItemProps;
   assignmentMode: boolean; touchMode: boolean;
+  canDrag: boolean; dragging: boolean;
+  onDragStart?: (event: DragEvent, row: Summary) => void;
+  onDragEnd?: () => void;
   onFocus: () => void; onBlur: (relatedTarget: EventTarget | null) => void;
   onKeyboardActivate: () => void;
   onArrow: (step: 1 | -1, extend: boolean) => void;
@@ -340,6 +351,10 @@ function ContactRow({ row, index, top, count, current, disabled, itemProps, assi
       aria-setsize={count}
       style={{ top, height: rowHeight }}
       data-contact-id={row.id}
+      data-dragging={dragging ? 'true' : undefined}
+      draggable={canDrag}
+      onDragStart={canDrag && onDragStart ? (event) => onDragStart(event, row) : undefined}
+      onDragEnd={onDragEnd}
       {...restItemProps}
       onClickCapture={(event) => {
         if (assignmentMode && event.detail > 0 && !event.shiftKey && !event.ctrlKey && !event.metaKey) {

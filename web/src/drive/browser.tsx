@@ -35,7 +35,7 @@ import { DriveShareDialog, ShareLinkList, TrashRevokeWarningDialog, type TrashIm
 import { canTransferTo, type DropTargetProps } from './transfer';
 import { droppedUploads, pickedUploads } from './upload-folders';
 import { useDriveUploads } from './uploads';
-import { inheritedLayout, useDrivePreferences } from './view-state';
+import { decideRevealStep, inheritedLayout, useDrivePreferences } from './view-state';
 import { DriveThumbnail } from './thumbnails';
 import { ItemName } from './item-name';
 import { DetailsButton, DetailsInspector, DriveSortChoices, DriveSortMenu, DriveViewChoices, DriveViewMenu } from './views';
@@ -511,12 +511,40 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     }
   }
 
-  function focusItem(id: string, attempts = 20, keepScroll = false) {
-    const link = document.querySelector<HTMLElement>(`[data-drive-item="${CSS.escape(id)}"] .drive-item-name`);
-    if (link) {
-      link.focus({ preventScroll: keepScroll });
-      if (keepScroll) link.scrollIntoView({ block: 'nearest' });
-    } else if (attempts > 0) setTimeout(() => focusItem(id, attempts - 1, keepScroll), 50);
+  const focusTimer = useRef<number>(undefined);
+  const focusFrame = useRef<number>(undefined);
+  useEffect(() => () => {
+    if (focusFrame.current !== undefined) cancelAnimationFrame(focusFrame.current);
+    if (focusTimer.current !== undefined) clearTimeout(focusTimer.current);
+  }, []);
+
+  function focusItem(id: string, attempts = 20, scroll: false | ScrollLogicalPosition = false) {
+    if (focusTimer.current !== undefined) {
+      clearTimeout(focusTimer.current);
+      focusTimer.current = undefined;
+    }
+    const selector = `[data-drive-item="${CSS.escape(id)}"]`;
+    const row = listContainerRef.current?.querySelector<HTMLElement>(selector)
+      ?? document.querySelector<HTMLElement>(selector);
+    const link = row?.querySelector<HTMLElement>('.drive-item-name');
+    if (row && link) {
+      if (scroll) {
+        row.scrollIntoView({ block: scroll, inline: 'nearest' });
+        link.focus({ preventScroll: true });
+      } else {
+        link.focus();
+      }
+    } else if (attempts > 0) {
+      focusTimer.current = window.setTimeout(() => focusItem(id, attempts - 1, scroll), 50);
+    }
+  }
+
+  function scheduleFocusItem(id: string, scroll: false | ScrollLogicalPosition = false) {
+    if (focusFrame.current !== undefined) cancelAnimationFrame(focusFrame.current);
+    focusFrame.current = requestAnimationFrame(() => {
+      focusFrame.current = undefined;
+      focusItem(id, 20, scroll);
+    });
   }
 
   async function leaveTrashedFolder(trashed: Item[]) {
@@ -689,20 +717,61 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     setTrashWarning(undefined);
     setPreviewID(undefined);
   }, [selectionLocation, previewFileID]);
-  // A search result's path lands here: select and focus its item once the
-  // folder lists it, then drop the request from the address so a reload
-  // doesn't repeat it.
+  // A search result's path or Notes' Show in Drive lands here: page until the
+  // folder lists the item (or runs out of pages), select and scroll it into
+  // view without opening a preview, then drop the one-shot param from the URL.
   const handledSelect = useRef<string>(undefined);
+  const requestedRevealPages = useRef<{ key: string; pages: number }>(undefined);
   useEffect(() => {
-    if (!selectRequest || searchActive || !showListing || handledSelect.current === selectRequest) return;
-    handledSelect.current = selectRequest;
-    const item = items.find(({ id }) => id === selectRequest);
-    if (item) {
-      selection.setSingle(item.id);
-      requestAnimationFrame(() => focusItem(item.id));
+    const selectKey = selectRequest ? `${folder ?? ''}:${selectRequest}` : undefined;
+    if (!selectKey) {
+      handledSelect.current = undefined;
+      requestedRevealPages.current = undefined;
+      return;
     }
-    void router.navigate({ to: '/drive', search: folder ? { folder } : {}, replace: true });
-  }, [selectRequest, searchActive, showListing, items, selection.setSingle, folder, router]);
+    const pages = query.data?.pages ?? [];
+    const decision = decideRevealStep({
+      targetId: selectRequest,
+      disabled: searchActive || handledSelect.current === selectKey,
+      ready: Boolean(showListing),
+      items,
+      cursors: pages.map((page) => page.next_cursor),
+      hasNextPage: Boolean(query.hasNextPage),
+      isFetching: query.isFetching,
+      isFetchNextPageError: query.isFetchNextPageError,
+    });
+    if (decision.kind === 'wait') return;
+    if (decision.kind === 'fetch-next') {
+      const pageKey = `${selectKey}:${sort}:${order}:${prefs.showHidden ? 1 : 0}`;
+      if (requestedRevealPages.current?.key === pageKey && requestedRevealPages.current.pages === pages.length) return;
+      requestedRevealPages.current = { key: pageKey, pages: pages.length };
+      void query.fetchNextPage();
+      return;
+    }
+    handledSelect.current = selectKey;
+    requestedRevealPages.current = undefined;
+    if (decision.kind === 'select') {
+      selection.setSingle(decision.id);
+      scheduleFocusItem(decision.id, 'center');
+    }
+    void router.navigate({ to: '/drive', search: folder ? { folder } : {}, replace: true, resetScroll: false });
+  }, [
+    selectRequest,
+    searchActive,
+    showListing,
+    items,
+    query.data,
+    query.hasNextPage,
+    query.isFetching,
+    query.isFetchNextPageError,
+    query.fetchNextPage,
+    sort,
+    order,
+    prefs.showHidden,
+    selection.setSingle,
+    folder,
+    router,
+  ]);
   // Where each place was scrolled to, so going back up lands where it was.
   const scrollPositions = useRef(new Map<string, number>());
   const placeKey = location ?? '';
@@ -728,12 +797,12 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
         const scroller = scrollParent(title.current);
         const top = scrollPositions.current.get(placeKey) ?? 0;
         scroller.scrollTop = top;
-        focusItem(left, 20, true);
+        focusItem(left, 20, 'nearest');
         // The router puts the page at the top after each step; put it back once that is done.
         const frame = requestAnimationFrame(() => { scroller.scrollTop = top; });
         return () => cancelAnimationFrame(frame);
       }
-      title.current?.focus();
+      if (!selectRequest) title.current?.focus();
     }
     // Runs when the place changes or finishes loading; the listing is read once then.
     // eslint-disable-next-line react-hooks/exhaustive-deps
