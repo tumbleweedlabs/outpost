@@ -407,6 +407,7 @@ func (r *triageRun) move(ctx context.Context, p MessageActionParams, rows []tria
 			return err
 		}
 	}
+	markRead := p.Action == ActionSpam
 	dests := map[string]sqlcgen.MailFolder{}
 	groups := map[string]*moveJobPayload{}
 	var order []string
@@ -433,7 +434,7 @@ func (r *triageRun) move(ctx context.Context, p MessageActionParams, rows []tria
 		}
 		if local, err := r.localAccount(ctx, m.MailAccountID); err != nil || local != nil {
 			if err == nil {
-				err = r.moveLocal(ctx, m, dest)
+				err = r.moveLocal(ctx, m, dest, markRead)
 			}
 			if err != nil {
 				return err
@@ -463,6 +464,14 @@ func (r *triageRun) move(ctx context.Context, p MessageActionParams, rows []tria
 			continue
 		}
 		r.noteMove(m)
+		version := m.Version + 1
+		if markRead && m.IsRead == 0 {
+			updated, err := r.setLocalReadFlag(ctx, m, true)
+			if err != nil {
+				return err
+			}
+			version = updated.Version
+		}
 		key := m.MailAccountID + "|" + m.FolderID + "|" + fmt.Sprint(m.Uidvalidity) + "|" + dest.ID
 		g, ok := groups[key]
 		if !ok {
@@ -480,10 +489,12 @@ func (r *triageRun) move(ctx context.Context, p MessageActionParams, rows []tria
 			UID:             m.Uid,
 			MessageIDHeader: m.MessageIDHeader,
 			PlaceholderUID:  placeholder,
+			Seen:            markRead,
+			WasUnread:       m.IsRead == 0,
 			Unseen:          r.unseen[m.ID],
 		})
 		r.touch(m.MailAccountID, m.FolderID, dest.ID)
-		if err := r.record(ctx, m.ID, dest.ID, m.Version+1, wsync.OpUpsert); err != nil {
+		if err := r.record(ctx, m.ID, dest.ID, version, wsync.OpUpsert); err != nil {
 			return err
 		}
 	}
@@ -493,6 +504,23 @@ func (r *triageRun) move(ctx context.Context, p MessageActionParams, rows []tria
 		}
 	}
 	return r.refreshCounts(ctx)
+}
+
+// setLocalReadFlag updates a message's local \Seen flag and is_read column
+// inside the current triage transaction without queueing a separate flag job.
+func (r *triageRun) setLocalReadFlag(ctx context.Context, m sqlcgen.MailMessage, read bool) (sqlcgen.MailMessage, error) {
+	flags, err := json.Marshal(setIMAPFlag(decodeStringSlice(m.FlagsJson), string(imap.FlagSeen), read))
+	if err != nil {
+		return sqlcgen.MailMessage{}, err
+	}
+	return r.q.UpdateMailMessageLocalFlags(ctx, sqlcgen.UpdateMailMessageLocalFlagsParams{
+		FlagsJson:   string(flags),
+		IsRead:      boolToInt64(read),
+		IsFlagged:   m.IsFlagged,
+		UpdatedAt:   r.nowStr,
+		WorkspaceID: r.ws,
+		ID:          m.ID,
+	})
 }
 
 func (r *triageRun) delete(ctx context.Context, rows []triageRow, sc triageScope) error {

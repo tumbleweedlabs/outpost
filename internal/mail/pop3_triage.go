@@ -40,7 +40,7 @@ func (r *triageRun) localAccount(ctx context.Context, accountID string) (*sqlcge
 }
 
 // moveLocal files a local message into dest at once.
-func (r *triageRun) moveLocal(ctx context.Context, m sqlcgen.MailMessage, dest sqlcgen.MailFolder) error {
+func (r *triageRun) moveLocal(ctx context.Context, m sqlcgen.MailMessage, dest sqlcgen.MailFolder, markRead bool) error {
 	uid, err := r.q.NextLocalMailUID(ctx, sqlcgen.NextLocalMailUIDParams{WorkspaceID: r.ws, FolderID: dest.ID})
 	if err != nil {
 		return err
@@ -60,6 +60,14 @@ func (r *triageRun) moveLocal(ctx context.Context, m sqlcgen.MailMessage, dest s
 		return err
 	}
 	r.noteMove(m)
+	version := m.Version + 1
+	if markRead && m.IsRead == 0 {
+		updated, err := r.setLocalReadFlag(ctx, m, true)
+		if err != nil {
+			return err
+		}
+		version = updated.Version
+	}
 	r.touch(m.MailAccountID, m.FolderID, dest.ID)
-	return r.record(ctx, m.ID, dest.ID, m.Version+1, wsync.OpUpsert)
+	return r.record(ctx, m.ID, dest.ID, version, wsync.OpUpsert)
 }
