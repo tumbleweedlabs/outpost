@@ -24,8 +24,8 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/tumbleweedlabs/outpost/internal/backup"
-	// Register SQLite FTS scalar functions required by Calendar and Contacts
-	// triggers when doctor opens or inspects Outpost databases.
+	// Register SQLite FTS scalar functions required by Calendar, Contacts, and
+	// Tasks when doctor opens or inspects Outpost databases.
 	_ "github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/config"
@@ -34,6 +34,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/system"
+	_ "github.com/tumbleweedlabs/outpost/internal/tasks"
 )
 
 // Status is the outcome of a single doctor check or the overall report.
@@ -267,6 +268,11 @@ func Run(ctx context.Context, opts Options) Report {
 	migrationsCheck := checkMigrations(ctx, store, dbOpenErr, migrationsFS)
 	checks = append(checks, migrationsCheck)
 	schemaCurrent := migrationsCheck.Status == StatusPass
+
+	// 5. Tasks search index health (when outpost.db is open and Tasks tables exist).
+	if tasksFTSCheck, ok := checkTasksFTSIndex(ctx, store, dbOpenErr); ok {
+		checks = append(checks, tasksFTSCheck)
+	}
 
 	// 5. Master Key mode and unwrapping stored DEKs.
 	cryptoSvc, masterKeyCheck := checkMasterKey(ctx, cfg, store, ring, ringErr, clk, schemaCurrent)
@@ -775,6 +781,72 @@ func checkMigrations(ctx context.Context, store *db.Store, openErr error, migrat
 		Status:  StatusPass,
 		Message: fmt.Sprintf("Database schema is up to date (version %d)", maxApplied),
 	}
+}
+
+const tasksFTSReindexFix = "Run 'outpost search reindex --pillar tasks' to rebuild the Tasks search index."
+
+func checkTasksFTSIndex(ctx context.Context, store *db.Store, openErr error) (Check, bool) {
+	const id = "tasks_fts_index"
+	if openErr != nil || store == nil {
+		return Check{}, false
+	}
+
+	var tasksTable int
+	err := store.Reader().QueryRowContext(ctx,
+		"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tasks'",
+	).Scan(&tasksTable)
+	if err != nil {
+		// Either the tasks table has not been created yet (ErrNoRows) or the
+		// database itself cannot be queried (already reported by database_integrity).
+		return Check{}, false
+	}
+
+	var taskCount, ftsCount, entryCount int64
+	err = store.ReadTxSQL(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks`).Scan(&taskCount); err != nil {
+			return fmt.Errorf("count tasks: %w", err)
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks_fts`).Scan(&ftsCount); err != nil {
+			return fmt.Errorf("count tasks_fts: %w", err)
+		}
+		// Exercise the FTS5 inverted index read-only so corrupted shadow
+		// segments fail even when row counts appear intact.
+		var probe int64
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks_fts WHERE tasks_fts MATCH 'ws*'`).Scan(&probe); err != nil {
+			return fmt.Errorf("query tasks_fts: %w", err)
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks_fts_entries`).Scan(&entryCount); err != nil {
+			return fmt.Errorf("count tasks_fts_entries: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return Check{
+			ID:      id,
+			Status:  StatusFail,
+			Message: fmt.Sprintf("Tasks search index is unreadable: %s", oneLine(err.Error())),
+			Fix:     tasksFTSReindexFix,
+		}, true
+	}
+
+	if ftsCount != taskCount || entryCount != taskCount {
+		return Check{
+			ID:      id,
+			Status:  StatusWarning,
+			Message: fmt.Sprintf("Tasks search index row counts drifted (%d tasks, %d indexed in tasks_fts, %d mapping entries)", taskCount, ftsCount, entryCount),
+			Fix:     tasksFTSReindexFix,
+		}, true
+	}
+
+	unit := "tasks"
+	if ftsCount == 1 {
+		unit = "task"
+	}
+	return Check{
+		ID:      id,
+		Status:  StatusPass,
+		Message: fmt.Sprintf("Tasks search index is healthy (%d indexed %s)", ftsCount, unit),
+	}, true
 }
 
 func listKnownMigrations(migrationsFS fs.FS) ([]int64, error) {

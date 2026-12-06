@@ -182,6 +182,7 @@ func TestHealthyInstallPassesAllChecks(t *testing.T) {
 		"key_file_permissions",
 		"database_integrity",
 		"migrations",
+		"tasks_fts_index",
 		"master_key",
 		"storage_backend:default",
 		"media_tools",
@@ -1297,4 +1298,203 @@ func selfSignedCert(t *testing.T, host string, notAfter time.Time) tls.Certifica
 		t.Fatal(err)
 	}
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
+}
+
+func seedDoctorTasks(t *testing.T, dataDir string) {
+	t.Helper()
+	ctx := t.Context()
+	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	now := "2026-12-01T12:00:00.000000Z"
+	userID := "usr_01965f00-0000-7000-8000-000000000101"
+	wsID := "ws_01965f00-0000-7000-8000-000000000101"
+	colID := "col_01965f00-0000-7000-8000-000000000101"
+	task1ID := "tsk_01965f00-0000-7000-8000-000000000101"
+	task2ID := "tsk_01965f00-0000-7000-8000-000000000102"
+
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := store.Writer().ExecContext(ctx, query, args...); err != nil {
+			t.Fatalf("exec %q: %v", query, err)
+		}
+	}
+	exec(`INSERT INTO users (id, email, username, display_name, password_hash, is_admin, status, storage_slug, created_at, updated_at)
+		VALUES (?, 'doc-tasks@example.test', 'doctasks', 'Doctor Tasks', 'hash', 0, 'active', 'doctasks', ?, ?)`, userID, now, now)
+	exec(`INSERT INTO workspaces (id, user_id, created_at) VALUES (?, ?, ?)`, wsID, userID, now)
+	exec(`INSERT INTO task_columns (id, workspace_id, name, role, position, version, created_at, updated_at)
+		VALUES (?, ?, 'Inbox', 'inbox', 'C', 1, ?, ?)`, colID, wsID, now, now)
+	exec(`INSERT INTO tasks (id, workspace_id, task_number, column_id, position, title, description, created_at, updated_at)
+		VALUES (?, ?, 1, ?, 'C', 'Doctor task one', 'First body', ?, ?),
+		       (?, ?, 2, ?, 'P', 'Doctor task two', 'Second body', ?, ?)`,
+		task1ID, wsID, colID, now, now,
+		task2ID, wsID, colID, now, now,
+	)
+	if _, err := db.ReindexTasksSearch(ctx, store, nil); err != nil {
+		t.Fatalf("ReindexTasksSearch: %v", err)
+	}
+}
+
+func TestTasksFTSIndexCheck(t *testing.T) {
+	t.Parallel()
+	const wantFix = "Run 'outpost search reindex --pillar tasks' to rebuild the Tasks search index."
+
+	t.Run("healthy indexed tasks pass", func(t *testing.T) {
+		t.Parallel()
+		fix := newHealthyFixture(t)
+		seedDoctorTasks(t, fix.dataDir)
+
+		report := doctor.Run(t.Context(), fix.baseOpts)
+		c := findCheck(t, report, "tasks_fts_index")
+		if c.Status != doctor.StatusPass || c.Fix != "" {
+			t.Fatalf("tasks_fts_index = %+v, want pass with no fix", c)
+		}
+		if !report.OK {
+			t.Fatalf("expected healthy report OK=true, got %+v", report)
+		}
+	})
+
+	t.Run("drifted tasks_fts row count warns with reindex fix", func(t *testing.T) {
+		t.Parallel()
+		fix := newHealthyFixture(t)
+		seedDoctorTasks(t, fix.dataDir)
+
+		store, err := db.Open(t.Context(), db.OpenOptions{DataDir: fix.dataDir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Writer().ExecContext(t.Context(), `DELETE FROM tasks_fts WHERE task_id = 'tsk_01965f00-0000-7000-8000-000000000101'`); err != nil {
+			_ = store.Close()
+			t.Fatal(err)
+		}
+		_ = store.Close()
+
+		report := doctor.Run(t.Context(), fix.baseOpts)
+		c := findCheck(t, report, "tasks_fts_index")
+		if c.Status != doctor.StatusWarning || c.Fix != wantFix {
+			t.Fatalf("tasks_fts_index = %+v, want warning with fix %q", c, wantFix)
+		}
+		if !report.OK || report.Status != doctor.StatusWarning {
+			t.Fatalf("expected warning-only report (OK=true), got ok=%v status=%s", report.OK, report.Status)
+		}
+	})
+
+	t.Run("drifted tasks_fts_entries row count warns with reindex fix", func(t *testing.T) {
+		t.Parallel()
+		fix := newHealthyFixture(t)
+		seedDoctorTasks(t, fix.dataDir)
+
+		store, err := db.Open(t.Context(), db.OpenOptions{DataDir: fix.dataDir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Delete one entry row while re-inserting its tasks_fts row so tasks_fts count matches tasks
+		// but tasks_fts_entries count has drifted.
+		if _, err := store.Writer().ExecContext(t.Context(), `DELETE FROM tasks_fts_entries WHERE task_id = 'tsk_01965f00-0000-7000-8000-000000000101'`); err != nil {
+			_ = store.Close()
+			t.Fatal(err)
+		}
+		if _, err := store.Writer().ExecContext(t.Context(), `
+			INSERT INTO tasks_fts (rowid, ws_token, task_id, task_ref, title, tags, description, waiting_on)
+			VALUES (999, 'ws00', 'tsk_01965f00-0000-7000-8000-000000000101', 'T-01', 'Doctor task one', '', '', '')`); err != nil {
+			_ = store.Close()
+			t.Fatal(err)
+		}
+		_ = store.Close()
+
+		report := doctor.Run(t.Context(), fix.baseOpts)
+		c := findCheck(t, report, "tasks_fts_index")
+		if c.Status != doctor.StatusWarning || c.Fix != wantFix {
+			t.Fatalf("tasks_fts_index = %+v, want warning with fix %q", c, wantFix)
+		}
+	})
+
+	t.Run("missing tasks_fts table fails with reindex fix", func(t *testing.T) {
+		t.Parallel()
+		fix := newHealthyFixture(t)
+		seedDoctorTasks(t, fix.dataDir)
+
+		store, err := db.Open(t.Context(), db.OpenOptions{DataDir: fix.dataDir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Writer().ExecContext(t.Context(), `DROP TABLE tasks_fts`); err != nil {
+			_ = store.Close()
+			t.Fatal(err)
+		}
+		_ = store.Close()
+
+		report := doctor.Run(t.Context(), fix.baseOpts)
+		c := findCheck(t, report, "tasks_fts_index")
+		if c.Status != doctor.StatusFail || c.Fix != wantFix {
+			t.Fatalf("tasks_fts_index = %+v, want fail with fix %q", c, wantFix)
+		}
+		if report.OK || !report.HasFailures() {
+			t.Fatalf("expected failed report, got ok=%v counts=%+v", report.OK, report.Counts)
+		}
+	})
+
+	t.Run("corrupted tasks_fts shadow data fails with reindex fix", func(t *testing.T) {
+		t.Parallel()
+		fix := newHealthyFixture(t)
+		seedDoctorTasks(t, fix.dataDir)
+
+		store, err := db.Open(t.Context(), db.OpenOptions{DataDir: fix.dataDir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Corrupt the FTS5 inverted index payload bytes inside tasks_fts_data while
+		// keeping the SQLite B-tree structurally valid.
+		if _, err := store.Writer().ExecContext(t.Context(), `UPDATE tasks_fts_data SET block = X'FFFFFFFFFFFFFFFF' WHERE id > 10`); err != nil {
+			_ = store.Close()
+			t.Fatal(err)
+		}
+		_ = store.Close()
+
+		report := doctor.Run(t.Context(), fix.baseOpts)
+		c := findCheck(t, report, "tasks_fts_index")
+		if c.Status != doctor.StatusFail || c.Fix != wantFix {
+			t.Fatalf("tasks_fts_index = %+v, want fail with fix %q", c, wantFix)
+		}
+		if report.OK || !report.HasFailures() {
+			t.Fatalf("expected failed report, got ok=%v counts=%+v", report.OK, report.Counts)
+		}
+	})
+
+	t.Run("omitted when tasks table does not exist", func(t *testing.T) {
+		t.Parallel()
+		fix := newHealthyFixture(t)
+
+		store, err := db.Open(t.Context(), db.OpenOptions{DataDir: fix.dataDir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, stmt := range []string{
+			`DROP TRIGGER IF EXISTS delete_tasks_fts_entry`,
+			`DROP TABLE IF EXISTS tasks_fts_entries`,
+			`DROP TABLE IF EXISTS tasks_fts`,
+			`DROP TABLE IF EXISTS task_waiting_on`,
+			`DROP TABLE IF EXISTS task_tag_paths`,
+			`DROP TABLE IF EXISTS task_completion_history`,
+			`DROP TABLE IF EXISTS task_links`,
+			`DROP TABLE IF EXISTS task_reminder_pushes`,
+			`DROP TABLE IF EXISTS tasks`,
+		} {
+			if _, err := store.Writer().ExecContext(t.Context(), stmt); err != nil {
+				_ = store.Close()
+				t.Fatalf("exec %q: %v", stmt, err)
+			}
+		}
+		_ = store.Close()
+
+		report := doctor.Run(t.Context(), fix.baseOpts)
+		for _, c := range report.Checks {
+			if c.ID == "tasks_fts_index" {
+				t.Fatalf("expected tasks_fts_index to be omitted when tasks table is absent, got %+v", c)
+			}
+		}
+	})
 }
