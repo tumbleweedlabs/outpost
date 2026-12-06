@@ -1,5 +1,14 @@
 import type { Page } from '@playwright/test';
-import { addRecipient, admin, connectSendingAccount, expect, test, type FakeMailServer } from './instance';
+import {
+  addRecipient,
+  admin,
+  connectLocalBridgeMailAccount,
+  connectSendingAccount,
+  expect,
+  setPreferences,
+  test,
+  type FakeMailServer,
+} from './instance';
 
 type Draft = { id: string; subject: string; to: { address: string; name?: string }[]; body_html: string };
 
@@ -532,4 +541,220 @@ test('opens Compose pre-filled from a mailto: link, drops unsafe fields, clears 
   await plainBody.fill('');
   await page.keyboard.press('Escape');
   await expect(sheet).toHaveCount(0);
+});
+
+test('opens on the startup inbox, preserves session views, and resolves default From for new mail, mailto:, replies and drafts', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await fakeMail.addAccount('work@example.test', 'work-pw', ['INBOX', 'Sent', 'Drafts']);
+  await fakeMail.addAccount('archive@example.test', 'archive-pw', ['INBOX']);
+  await fakeMail.deliverMessage({
+    from: 'Samira Chen <samira@studio.example>',
+    to: ['Alice <alice@example.test>'],
+    subject: 'Personal weekend hike',
+    body: 'See you Saturday.',
+    headers: { 'Message-ID': '<personal-hike@studio.example>' },
+  });
+  await fakeMail.deliverMessage({
+    username: 'work@example.test',
+    from: 'Ops <ops@company.example>',
+    to: ['Work <work@example.test>'],
+    subject: 'Work deploy window',
+    body: 'Deploying at noon.',
+    headers: { 'Message-ID': '<work-deploy@company.example>' },
+  });
+  await fakeMail.deliverMessage({
+    username: 'archive@example.test',
+    from: 'News <news@archive.example>',
+    to: ['Archive <archive@example.test>'],
+    subject: 'Archive monthly digest',
+    body: 'Monthly summary.',
+    headers: { 'Message-ID': '<archive-digest@archive.example>' },
+  });
+
+  const personal = await connectSendingAccount(context, origin, fakeMail);
+  const work = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Work',
+    email: 'work@example.test',
+    username: 'work@example.test',
+    password: 'work-pw',
+    smtp_host: fakeMail.smtpHost,
+    smtp_port: fakeMail.smtpPort,
+    smtp_security: 'local_bridge',
+  });
+  // Receive-only account (no SMTP).
+  const archive = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Archive',
+    email: 'archive@example.test',
+    username: 'archive@example.test',
+    password: 'archive-pw',
+  });
+
+  const identitiesResp = await context.request.get(`${origin}/api/v1/mail/identities`);
+  expect(identitiesResp.ok()).toBe(true);
+  const allIdentities = ((await identitiesResp.json()) as { items: { id: string; account_id: string; email: string }[] }).items;
+  const personalIdentity = allIdentities.find((i) => i.account_id === personal.id)!;
+  const workIdentity = allIdentities.find((i) => i.account_id === work.id)!;
+
+  // 1) Set Startup inbox to Work.
+  await setPreferences(context, origin, { mail_startup_account_id: work.id });
+
+  await page.goto('/mail');
+  const sidebar = page.getByTestId('mail-sidebar');
+  const accountsNav = sidebar.getByRole('navigation', { name: 'Mail Accounts' });
+  const unifiedNav = sidebar.getByRole('navigation', { name: 'Unified views' });
+  const listPane = page.getByTestId('mail-list-pane');
+  const workGroup = accountsNav.locator(`.mail-account-group[data-account-id="${work.id}"]`);
+  const personalGroup = accountsNav.locator(`.mail-account-group[data-account-id="${personal.id}"]`);
+  const archiveGroup = accountsNav.locator(`.mail-account-group[data-account-id="${archive.id}"]`);
+
+  // Fresh arrival opens on Work's Inbox.
+  await expect(workGroup.getByRole('button', { name: /^Inbox\b/ })).toHaveAttribute('aria-current', 'page');
+  await expect(listPane.getByRole('button', { name: /Work deploy window/ })).toBeVisible();
+  await expect(listPane.getByRole('button', { name: /Personal weekend hike/ })).toHaveCount(0);
+
+  // Picking another view in Mail is preserved across Mail -> Drive -> Mail within the session.
+  await personalGroup.getByRole('button', { name: /^Inbox\b/ }).click();
+  await expect(personalGroup.getByRole('button', { name: /^Inbox\b/ })).toHaveAttribute('aria-current', 'page');
+  await expect(listPane.getByRole('button', { name: /Personal weekend hike/ })).toBeVisible();
+
+  await page.getByTestId('nav-drive').click();
+  await expect(page.getByRole('heading', { name: 'Drive', level: 1, exact: true })).toBeVisible();
+  await page.getByTestId('nav-mail').click();
+  await expect(personalGroup.getByRole('button', { name: /^Inbox\b/ })).toHaveAttribute('aria-current', 'page');
+  await expect(listPane.getByRole('button', { name: /Personal weekend hike/ })).toBeVisible();
+
+  // New messages default From to the startup account (Work), even while viewing Personal's Inbox.
+  const sheet = page.getByTestId('compose-sheet');
+  const fromSelect = sheet.getByTestId('compose-from');
+  await page.getByTestId('header-new-primary').click();
+  await expect(sheet).toBeVisible();
+  await expect(fromSelect).toHaveValue(workIdentity.id);
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+
+  // Keyboard shortcut `c` also defaults From to Work.
+  await page.keyboard.press('c');
+  await expect(sheet).toBeVisible();
+  await expect(fromSelect).toHaveValue(workIdentity.id);
+
+  // Save a draft explicitly under Personal, close it, and verify reopening keeps Personal as From.
+  await fromSelect.selectOption(personalIdentity.id);
+  await sheet.getByLabel('Subject', { exact: true }).fill('Personal draft subject');
+  await sheet.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+  await expect.poll(async () => (await drafts(page)).map((d) => d.subject)).toEqual(['Personal draft subject']);
+
+  await unifiedNav.getByRole('button', { name: /^Drafts\b/ }).click();
+  await page.getByTestId('mail-drafts-view').getByRole('button', { name: /Personal draft subject/ }).click();
+  await expect(sheet).toBeVisible();
+  await expect(fromSelect).toHaveValue(personalIdentity.id);
+  await sheet.getByRole('button', { name: 'Discard draft', exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+
+  // Replies keep the account that received the message (Personal), not the startup account (Work).
+  await personalGroup.getByRole('button', { name: /^Inbox\b/ }).click();
+  await listPane.getByRole('button', { name: /Personal weekend hike/ }).click();
+  const reading = page.getByTestId('mail-reading-pane');
+  await expect(reading).toContainText('See you Saturday.');
+  await reading.getByRole('button', { name: 'Reply', exact: true }).click();
+  await expect(sheet).toHaveAttribute('data-view', 'inline');
+  await sheet.getByRole('button', { name: 'From / Subject' }).click();
+  await expect(fromSelect).toHaveValue(personalIdentity.id);
+  await sheet.getByRole('button', { name: 'Discard draft', exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+
+  // Fresh reload returns to the configured startup inbox (Work).
+  await page.reload();
+  await expect(workGroup.getByRole('button', { name: /^Inbox\b/ })).toHaveAttribute('aria-current', 'page');
+
+  // 2) mailto: links honor the startup account as default From and send through it.
+  await page.goto(`/mail/compose?mailto=${encodeURIComponent('mailto:devon@workshop.example?subject=Mailto%20startup%20from')}`);
+  await expect(page).toHaveURL(origin + '/mail');
+  await expect(sheet).toBeVisible();
+  await expect(fromSelect).toHaveValue(workIdentity.id);
+  await sheet.getByRole('button', { name: /^Send/ }).click();
+  await expect(sheet).toHaveCount(0);
+  await expect(page.getByTestId('compose-notice')).toContainText('Message sent');
+  await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(1);
+  const [sentMailto] = await fakeMail.smtpMessages();
+  expect(sentMailto!.from).toBe('work@example.test');
+
+  // 3) Startup inbox set to receive-only Archive:
+  //    Reorder accounts to [Archive, Work, Personal] so Work is the first sendable account.
+  const reorderResp = await context.request.put(`${origin}/api/v1/mail/accounts/order`, {
+    headers: { Origin: origin },
+    data: { account_ids: [archive.id, work.id, personal.id] },
+  });
+  expect(reorderResp.ok()).toBe(true);
+  await setPreferences(context, origin, { mail_startup_account_id: archive.id });
+
+  await page.goto('/mail');
+  await expect(archiveGroup.getByRole('button', { name: /^Inbox\b/ })).toHaveAttribute('aria-current', 'page');
+  await expect(listPane.getByRole('button', { name: /Archive monthly digest/ })).toBeVisible();
+
+  // Compose falls back quietly to the first sendable account in the chosen order (Work).
+  await page.keyboard.press('c');
+  await expect(sheet).toBeVisible();
+  await expect(fromSelect).toHaveValue(workIdentity.id);
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+
+  // mailto: also falls back to Work when startup account cannot send.
+  await page.goto(`/mail/compose?mailto=${encodeURIComponent('mailto:devon@workshop.example?subject=Fallback%20order')}`);
+  await expect(page).toHaveURL(origin + '/mail');
+  await expect(sheet).toBeVisible();
+  await expect(fromSelect).toHaveValue(workIdentity.id);
+  await sheet.getByRole('button', { name: 'Discard draft', exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+
+  // 4) Startup inbox cleared to All Inboxes (""): opens All Inboxes and picks first sendable account in order (Work).
+  await setPreferences(context, origin, { mail_startup_account_id: '' });
+  await page.goto('/mail');
+  await expect(unifiedNav.getByRole('button', { name: /^All Inboxes\b/ })).toHaveAttribute('aria-current', 'page');
+  await page.keyboard.press('c');
+  await expect(sheet).toBeVisible();
+  await expect(fromSelect).toHaveValue(workIdentity.id);
+
+  // Reordering accounts while Compose is open does not silently switch From on the open draft.
+  const orderUpdated = page.waitForResponse((r) =>
+    r.url().includes('/api/v1/mail/accounts/order') && r.request().method() === 'PUT' && r.ok(),
+  );
+  const workToggle = workGroup.locator('> .mail-account-toggle');
+  await workToggle.focus();
+  await page.keyboard.press('Alt+ArrowDown');
+  await orderUpdated;
+  await expect(accountsNav.locator('.mail-account-label > span')).toHaveText(['Archive', 'Personal', 'Work']);
+  await expect(fromSelect).toHaveValue(workIdentity.id);
+  await sheet.getByRole('combobox', { name: 'To', exact: true }).focus();
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+
+  // Restoring [Archive, Work, Personal] order for the next step.
+  const restoreOrder = await context.request.put(`${origin}/api/v1/mail/accounts/order`, {
+    headers: { Origin: origin },
+    data: { account_ids: [archive.id, work.id, personal.id] },
+  });
+  expect(restoreOrder.ok()).toBe(true);
+
+  // 5) Saved startup account deleted: Mail falls back quietly to All Inboxes without error.
+  await setPreferences(context, origin, { mail_startup_account_id: archive.id });
+  const archiveResp = await context.request.get(`${origin}/api/v1/mail/accounts/${archive.id}`);
+  expect(archiveResp.ok()).toBe(true);
+  const archiveData = (await archiveResp.json()) as { etag: string };
+  const deleteArchive = await context.request.delete(`${origin}/api/v1/mail/accounts/${archive.id}`, {
+    headers: { Origin: origin, 'If-Match': archiveData.etag },
+  });
+  expect(deleteArchive.ok()).toBe(true);
+
+  await page.goto('/mail');
+  await expect(unifiedNav.getByRole('button', { name: /^All Inboxes\b/ })).toHaveAttribute('aria-current', 'page');
+  await expect(listPane.getByRole('button', { name: /Work deploy window/ })).toBeVisible();
+  await expect(listPane.getByRole('button', { name: /Personal weekend hike/ })).toBeVisible();
+  await page.keyboard.press('c');
+  await expect(sheet).toBeVisible();
+  await expect(fromSelect).toHaveValue(workIdentity.id);
 });

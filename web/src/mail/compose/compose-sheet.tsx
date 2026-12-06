@@ -14,7 +14,7 @@ import { attachFromDrive, attachmentFromDraft, isBlank, isUntouchedNewCompose, s
 import { ComposeDriveActions } from './drive-attach';
 import { SaveConflict, SaveStatus, useAutosave, useDraft } from './autosave';
 import { ComposeEditor } from './editor';
-import { chosenIdentity, FromPicker, type FromChoice } from './from-picker';
+import { chosenIdentity, defaultFromAccountID, FromPicker, type FromChoice } from './from-picker';
 import { cannotSendReason, useMailIdentities, useOwnName } from '../identities';
 import { pinCursor } from './inline-image';
 import { hasFormatting, htmlToPlainText, plainTextToHTML, PlainTextBody, PlainTextSwitch, PlainTextWarning } from './plain-text';
@@ -137,7 +137,9 @@ export function ComposeSheet({
     queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/me/capabilities', { signal })),
   }).data;
   const queryClient = useQueryClient();
-  const prefs = useQuery(preferencesQuery(userID)).data;
+  const prefsQuery = useQuery(preferencesQuery(userID));
+  const prefs = prefsQuery.data;
+  const prefsSettled = prefsQuery.isSuccess || prefsQuery.isError;
   const zone = userTimeZone(prefs?.calendar_timezone);
   const maxFileBytes = capabilities?.limits.max_simple_upload_bytes ?? 0;
   // Set while the User is asked to confirm that plain text drops formatting.
@@ -153,7 +155,9 @@ export function ComposeSheet({
   const missingAccount = accounts !== undefined && fields.accountID !== '' && !accounts.some(({ id }) => id === fields.accountID);
   const accountID = fields.accountID !== ''
     ? fields.accountID
-    : sendable.find((option) => cannotSendReason(option) === '')?.id ?? sendable[0]?.id ?? '';
+    : prefsSettled
+      ? defaultFromAccountID(accounts, prefs?.mail_startup_account_id, identities)
+      : '';
   const chosenAccount = (accounts ?? []).find(({ id }) => id === accountID);
   const account = chosenAccount && cannotSendReason(chosenAccount) === '' ? chosenAccount : undefined;
   // Until the User switches, a message starts in its account's default.
@@ -281,23 +285,40 @@ export function ComposeSheet({
     setStatus((value) => (value?.error ? null : value));
   }, []);
 
-  // A new message starts with its identity's signature, once the identities
-  // are known. A reply's comes from the server, and a reopened draft keeps
-  // what it holds.
+  // Pin the resolved default account once accounts, identities and preferences
+  // are known, and insert its signature for a new message. Keeping the chosen
+  // account in fields prevents sidebar reordering or background preference
+  // refreshes from silently changing From mid-composition. A reply's signature
+  // comes from the server, and a reopened draft keeps what it holds.
   const signed = useRef(session.seed.draft !== undefined || session.seed.reply !== undefined);
   useEffect(() => {
     if (signed.current || identities === undefined || accounts === undefined) return;
+    if (fields.accountID === '' && !prefsSettled) return;
     signed.current = true;
-    const value = latest.current;
-    const signature = signatureOf(chosenIdentity(identities, value), false);
-    if (!signature) return;
-    setFields((current) => ({
-      ...current,
-      bodyHTML: swapSignatureHTML(current.bodyHTML, undefined, signature),
-      bodyText: swapSignatureText(current.bodyText, undefined, signature),
-    }));
-    setEditorKey((key) => key + 1);
-  }, [identities, accounts]);
+    const resolvedAccountID = fields.accountID !== ''
+      ? fields.accountID
+      : defaultFromAccountID(accounts, prefs?.mail_startup_account_id, identities);
+    const signature = resolvedAccountID
+      ? signatureOf(chosenIdentity(identities, { accountID: resolvedAccountID, identityID: fields.identityID }), false)
+      : undefined;
+    if (!resolvedAccountID && !signature) return;
+    setFields((current) => {
+      if (fields.accountID === '' && current.accountID !== '') return current;
+      const nextAccountID = current.accountID !== '' ? current.accountID : resolvedAccountID;
+      if (nextAccountID === current.accountID && !signature) return current;
+      return {
+        ...current,
+        accountID: nextAccountID,
+        ...(signature
+          ? {
+              bodyHTML: swapSignatureHTML(current.bodyHTML, undefined, signature),
+              bodyText: swapSignatureText(current.bodyText, undefined, signature),
+            }
+          : {}),
+      };
+    });
+    if (signature) setEditorKey((key) => key + 1);
+  }, [identities, accounts, fields.accountID, fields.identityID, prefsSettled, prefs?.mail_startup_account_id]);
 
   // Changing From keeps everything typed and the plain/HTML mode, and swaps
   // the old identity's signature for the new one's while the User has not
