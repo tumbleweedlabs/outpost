@@ -10,16 +10,6 @@ import (
 	"database/sql"
 )
 
-const deleteTaskFTSEntry = `-- name: DeleteTaskFTSEntry :exec
-DELETE FROM tasks_fts_entries
-WHERE task_id = ?
-`
-
-func (q *Queries) DeleteTaskFTSEntry(ctx context.Context, taskID string) error {
-	_, err := q.db.ExecContext(ctx, deleteTaskFTSEntry, taskID)
-	return err
-}
-
 const ensureTaskFTSEntry = `-- name: EnsureTaskFTSEntry :one
 INSERT INTO tasks_fts_entries (task_id)
 VALUES (?)
@@ -34,20 +24,7 @@ func (q *Queries) EnsureTaskFTSEntry(ctx context.Context, taskID string) (int64,
 	return fts_rowid, err
 }
 
-const getTaskFTSEntryRowID = `-- name: GetTaskFTSEntryRowID :one
-SELECT fts_rowid
-FROM tasks_fts_entries
-WHERE task_id = ?
-`
-
-func (q *Queries) GetTaskFTSEntryRowID(ctx context.Context, taskID string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, getTaskFTSEntryRowID, taskID)
-	var fts_rowid int64
-	err := row.Scan(&fts_rowid)
-	return fts_rowid, err
-}
-
-const getTaskSearchRow = `-- name: GetTaskSearchRow :one
+const listTaskSearchRowsByIDs = `-- name: ListTaskSearchRowsByIDs :many
 SELECT
     t.id,
     t.task_number,
@@ -70,15 +47,16 @@ SELECT
 FROM tasks t
 JOIN task_columns c ON c.id = t.column_id AND c.workspace_id = t.workspace_id
 LEFT JOIN tasks p ON p.id = t.parent_id AND p.workspace_id = t.workspace_id
-WHERE t.workspace_id = ? AND t.id = ?
+WHERE t.workspace_id = ?
+  AND t.id IN (SELECT value FROM json_each(?2))
 `
 
-type GetTaskSearchRowParams struct {
-	WorkspaceID string `json:"workspace_id"`
-	ID          string `json:"id"`
+type ListTaskSearchRowsByIDsParams struct {
+	WorkspaceID string      `json:"workspace_id"`
+	IdsJson     interface{} `json:"ids_json"`
 }
 
-type GetTaskSearchRowRow struct {
+type ListTaskSearchRowsByIDsRow struct {
 	ID               string         `json:"id"`
 	TaskNumber       int64          `json:"task_number"`
 	ParentID         sql.NullString `json:"parent_id"`
@@ -99,90 +77,34 @@ type GetTaskSearchRowRow struct {
 	DeletedAt        sql.NullString `json:"deleted_at"`
 }
 
-func (q *Queries) GetTaskSearchRow(ctx context.Context, arg GetTaskSearchRowParams) (GetTaskSearchRowRow, error) {
-	row := q.db.QueryRowContext(ctx, getTaskSearchRow, arg.WorkspaceID, arg.ID)
-	var i GetTaskSearchRowRow
-	err := row.Scan(
-		&i.ID,
-		&i.TaskNumber,
-		&i.ParentID,
-		&i.ParentTaskNumber,
-		&i.ParentTitle,
-		&i.ColumnID,
-		&i.ColumnName,
-		&i.ColumnRole,
-		&i.Title,
-		&i.Priority,
-		&i.DueDate,
-		&i.DueTime,
-		&i.StartDate,
-		&i.RecurrenceFreq,
-		&i.ReturnDate,
-		&i.CompletedAt,
-		&i.ArchivedAt,
-		&i.DeletedAt,
-	)
-	return i, err
-}
-
-const listTasksForSearchRebuild = `-- name: ListTasksForSearchRebuild :many
-SELECT id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at
-FROM tasks
-WHERE id > ?1
-ORDER BY id ASC
-LIMIT ?2
-`
-
-type ListTasksForSearchRebuildParams struct {
-	AfterID  string `json:"after_id"`
-	PageSize int64  `json:"page_size"`
-}
-
-func (q *Queries) ListTasksForSearchRebuild(ctx context.Context, arg ListTasksForSearchRebuildParams) ([]Task, error) {
-	rows, err := q.db.QueryContext(ctx, listTasksForSearchRebuild, arg.AfterID, arg.PageSize)
+func (q *Queries) ListTaskSearchRowsByIDs(ctx context.Context, arg ListTaskSearchRowsByIDsParams) ([]ListTaskSearchRowsByIDsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listTaskSearchRowsByIDs, arg.WorkspaceID, arg.IdsJson)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Task{}
+	items := []ListTaskSearchRowsByIDsRow{}
 	for rows.Next() {
-		var i Task
+		var i ListTaskSearchRowsByIDsRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.WorkspaceID,
 			&i.TaskNumber,
 			&i.ParentID,
+			&i.ParentTaskNumber,
+			&i.ParentTitle,
 			&i.ColumnID,
-			&i.PreviousColumnID,
-			&i.Position,
+			&i.ColumnName,
+			&i.ColumnRole,
 			&i.Title,
-			&i.Description,
 			&i.Priority,
 			&i.DueDate,
 			&i.DueTime,
-			&i.ScheduledDueDate,
-			&i.ScheduledDueTime,
 			&i.StartDate,
 			&i.RecurrenceFreq,
-			&i.RecurrenceInterval,
-			&i.RecurrenceWeekdays,
-			&i.ShowDaysBeforeDue,
 			&i.ReturnDate,
-			&i.ReminderKind,
-			&i.ReminderOffsetMinutes,
-			&i.ReminderTime,
-			&i.FollowKind,
-			&i.FollowEventID,
-			&i.FollowEventUid,
-			&i.FollowContactID,
-			&i.FollowShowDaysBefore,
-			&i.FollowEventDeleted,
 			&i.CompletedAt,
 			&i.ArchivedAt,
 			&i.DeletedAt,
-			&i.Version,
-			&i.CreatedAt,
-			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}

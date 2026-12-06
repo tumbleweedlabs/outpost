@@ -332,4 +332,10 @@ func TestUnifiedSearchTasksPinningKindsAndLimits(t *testing.T) {
 	if len(disjoint.Tasks) != 0 || len(disjoint.Notes) != 0 {
 		t.Fatalf("disjoint prefix + kinds should return empty arrays, got %+v", disjoint)
 	}
+
+	// 8. An unknown timezone on Unified Search degrades gracefully without failing other pillars.
+	badTZ := searchWorkspace(t, f, f.aliceCookie, nil, url.Values{"q": {"aurora"}, "timezone": {"Mars/Olympus"}})
+	if len(badTZ.Tasks) != 5 || len(badTZ.Notes) != 5 {
+		t.Fatalf("unknown timezone on unified search = (tasks=%d, notes=%d), want (5, 5)", len(badTZ.Tasks), len(badTZ.Notes))
+	}
 }

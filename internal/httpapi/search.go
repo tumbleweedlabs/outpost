@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -197,10 +198,16 @@ func registerWorkspaceSearch(api huma.API, deps Dependencies) {
 		}
 		if tasksSvc != nil {
 			scopedToTasks := pillar == "tasks" || (len(selectedKinds) == 1 && selectedKinds["tasks"])
+			taskTZ := strings.TrimSpace(input.Timezone)
+			if taskTZ != "" {
+				if _, err := time.LoadLocation(taskTZ); err != nil {
+					taskTZ = ""
+				}
+			}
 			wg.Go(func() {
 				taskResults, taskErr = tasksSvc.Search(ctx, principal.WorkspaceID, tasks.SearchParams{
 					Query:         query,
-					Timezone:      input.Timezone,
+					Timezone:      taskTZ,
 					Limit:         input.Limit,
 					ScopedToTasks: scopedToTasks,
 				})
