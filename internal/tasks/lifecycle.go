@@ -59,6 +59,9 @@ func (s *Service) ArchiveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspa
 	if err != nil {
 		return TaskResource{}, fmt.Errorf("tasks: archive task: %w", err)
 	}
+	if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, row.ID); err != nil {
+		return TaskResource{}, err
+	}
 	out, err := taskResourceFromRow(updated)
 	if err != nil {
 		return TaskResource{}, err
@@ -229,6 +232,9 @@ func (s *Service) ArchiveDoneColumnTx(ctx context.Context, q *sqlcgen.Queries, w
 	ids := make([]string, 0, len(archived))
 	for _, item := range archived {
 		ids = append(ids, item.ID)
+		if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, item.ID); err != nil {
+			return ArchiveDoneResult{}, err
+		}
 		if err := s.recordTaskChangeTx(ctx, q, workspaceID, item.ID, item.ParentID.String, TaskETag(item.ID, item.Version), wsync.OpUpsert); err != nil {
 			return ArchiveDoneResult{}, err
 		}
@@ -253,6 +259,9 @@ func (s *Service) cascadeArchiveSubtasksTx(ctx context.Context, q *sqlcgen.Queri
 		return fmt.Errorf("tasks: cascade archive subtasks: %w", err)
 	}
 	for _, sub := range subs {
+		if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, sub.ID); err != nil {
+			return err
+		}
 		if err := s.recordTaskChangeTx(ctx, q, workspaceID, sub.ID, sub.ParentID.String, TaskETag(sub.ID, sub.Version), wsync.OpUpsert); err != nil {
 			return err
 		}

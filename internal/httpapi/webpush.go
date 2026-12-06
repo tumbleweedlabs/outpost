@@ -17,6 +17,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
+	"github.com/tumbleweedlabs/outpost/internal/tasks"
 	"github.com/tumbleweedlabs/outpost/internal/webpush"
 )
 
@@ -58,17 +59,17 @@ type deletePushSubscriptionInput struct {
 }
 
 type getPushNotificationDetailInput struct {
-	ID         string `path:"id" doc:"Opaque Outpost resource ID from the push payload (msg_... or evt_...)."`
-	Type       string `query:"type" required:"false" enum:"mail,calendar_reminder" doc:"Optional event type hint from the push payload."`
+	ID         string `path:"id" doc:"Opaque Outpost resource ID from the push payload (msg_..., evt_..., or tsk_...)."`
+	Type       string `query:"type" required:"false" enum:"mail,calendar_reminder,task_reminder" doc:"Optional event type hint from the push payload."`
 	Occurrence string `query:"occurrence" required:"false" maxLength:"64" doc:"Optional recurrence identifier for recurring Calendar reminders."`
 }
 
 // PushNotificationDetail is the signed-in notification text and destination
 // fetched by the service worker after receiving a zero-content push ping.
 type PushNotificationDetail struct {
-	Type     string `json:"type" enum:"mail,calendar_reminder"`
+	Type     string `json:"type" enum:"mail,calendar_reminder,task_reminder"`
 	ID       string `json:"id"`
-	TargetID string `json:"target_id" doc:"Conversation/message ID or event ID opened on click."`
+	TargetID string `json:"target_id" doc:"Conversation/message ID, event ID, or task ID opened on click."`
 	Title    string `json:"title"`
 	Body     string `json:"body"`
 	URL      string `json:"url" doc:"App-relative URL to open or focus when the notification is clicked."`
@@ -182,7 +183,7 @@ func registerWebPush(api huma.API, deps Dependencies) {
 	})
 
 	detailOp := accountOperation("getPushNotificationDetail", http.MethodGet, "/api/v1/push/notifications/{id}", "Fetch notification details for a zero-content push", pushTag)
-	detailOp.Description = "Called by the service worker with the browser's signed-in session after receiving a zero-content push ping. Returns sender/subject or event title for the authenticated Workspace, or 404 for unknown or cross-Workspace IDs."
+	detailOp.Description = "Called by the service worker with the browser's signed-in session after receiving a zero-content push ping. Returns sender/subject, event title, or task title for the authenticated Workspace, or 404 for unknown or cross-Workspace IDs."
 	detailOp.Errors = []int{http.StatusNotFound}
 	huma.Register(api, detailOp, func(ctx context.Context, input *getPushNotificationDetailInput) (*getPushNotificationDetailOutput, error) {
 		p, err := requirePrincipal(ctx)
@@ -331,6 +332,35 @@ func loadPushNotificationDetail(ctx context.Context, deps Dependencies, store *d
 			Body:     "Calendar reminder",
 			URL:      "/calendar?" + q.Encode(),
 			Tag:      tag,
+		}, nil
+
+	case id.IsValid(id.PrefixTask, resourceID):
+		if typeHint != "" && typeHint != webpush.EventTypeTaskReminder {
+			return PushNotificationDetail{}, NewProblem(http.StatusNotFound, "not_found", "notification target not found")
+		}
+		task, err := store.Queries().GetTaskByID(ctx, sqlcgen.GetTaskByIDParams{
+			WorkspaceID: p.WorkspaceID,
+			ID:          resourceID,
+		})
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && task.DeletedAt.Valid) {
+			return PushNotificationDetail{}, NewProblem(http.StatusNotFound, "not_found", "notification target not found")
+		}
+		if err != nil {
+			return PushNotificationDetail{}, internalWebPushError(ctx, deps, err)
+		}
+		title := strings.TrimSpace(task.Title)
+		if title == "" {
+			title = "Untitled task"
+		}
+		ref := tasks.FormatRef(task.TaskNumber)
+		return PushNotificationDetail{
+			Type:     webpush.EventTypeTaskReminder,
+			ID:       task.ID,
+			TargetID: task.ID,
+			Title:    title,
+			Body:     "Task reminder",
+			URL:      "/tasks/" + ref,
+			Tag:      "outpost-task-" + task.ID,
 		}, nil
 
 	default:

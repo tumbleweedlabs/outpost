@@ -4,6 +4,7 @@ export type ShortcutActionId =
   | 'shell.create'
   | 'shell.toggleSidebar'
   | 'shell.toggleRail'
+  | 'shell.toggleTaskList'
   | 'shell.focusFilter'
   | 'shell.cheatSheet'
   | 'shell.undo'
@@ -176,6 +177,7 @@ export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'shell.create', label: 'New item', scope: 'Shell', description: 'Create a new item in the current app', binding: 'c' },
   { id: 'shell.toggleSidebar', label: 'Toggle sidebar', scope: 'Shell', description: 'Show or hide the app sidebar', binding: '[' },
   { id: 'shell.toggleRail', label: 'Toggle navigation rail', scope: 'Shell', description: 'Show or hide navigation labels', binding: '\\' },
+  { id: 'shell.toggleTaskList', label: 'Toggle Task List', scope: 'Shell', description: 'Show or hide the floating Task List', binding: ']' },
   { id: 'shell.focusFilter', label: 'Focus filter', scope: 'Shell', description: 'Focus Workspace search scoped to the current app', binding: '/' },
   { id: 'nav.email', label: 'Go to Mail', scope: 'Navigation', description: 'Open Mail', binding: 'alt+shift+e' },
   { id: 'nav.drive', label: 'Go to Drive', scope: 'Navigation', description: 'Open Drive', binding: 'alt+shift+d' },
