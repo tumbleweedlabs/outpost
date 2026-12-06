@@ -257,6 +257,18 @@ const tasks = createRoute({
   component: () => <TasksPage userID={tasks.useRouteContext().user.id} search={tasks.useSearch()} />,
 });
 
+const tasksIndex = createRoute({
+  getParentRoute: () => tasks,
+  path: '/',
+  component: () => null,
+});
+
+const taskDetail = createRoute({
+  getParentRoute: () => tasks,
+  path: '/$taskRef',
+  component: () => null,
+});
+
 const notes = createRoute({
   getParentRoute: () => workspace,
   path: '/notes',
@@ -627,7 +639,7 @@ const uiKitSection = createRoute({
 
 const routeTree = root.addChildren([
   workspace.addChildren([
-    home, mail, mailCompose, drive, calendar, calendarSubscribe, contacts, tasks, notes.addChildren([notesIndex, noteDetail]),
+    home, mail, mailCompose, drive, calendar, calendarSubscribe, contacts, tasks.addChildren([tasksIndex, taskDetail]), notes.addChildren([notesIndex, noteDetail]),
     settings.addChildren([appearance, profileSettings, storageSettings, mailSettings, mailAccountSettings, calendarSettings, notesSettings, notificationSettings, syncDAVRedirect, syncDAV, syncConnection, security, securityActivity, shortcutSettings]),
     uiKit.addChildren([uiKitSection]),
     admin.addChildren([adminIndex, adminUsers, adminUser, ...adminRedirectRoutes, adminSystem, adminJobs, adminLogs, adminAudit, adminBackups, adminGeneral, adminSignIn, adminConnectedAccounts, adminStorage, adminEmail]),

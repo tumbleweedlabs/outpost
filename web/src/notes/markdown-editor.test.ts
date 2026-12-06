@@ -1,0 +1,131 @@
+import { CompletionContext } from '@codemirror/autocomplete';
+import { EditorState } from '@codemirror/state';
+import { describe, expect, it } from 'vitest';
+import {
+  completeStandaloneWikilink,
+  createStandaloneMarkdownState,
+  filterTaskWikilinkSuggestions,
+  parseTaskWikilinkRef,
+  standaloneWikilinkScope,
+  type StandaloneWikilinkScope,
+} from './markdown-editor';
+
+function makeScope(overrides: Partial<StandaloneWikilinkScope> = {}): StandaloneWikilinkScope {
+  return {
+    queryClient: {} as StandaloneWikilinkScope['queryClient'],
+    userID: 'usr_1',
+    enableTaskLinks: true,
+    suggestNotes: async (query) => {
+      const notes = [
+        { target: 'Projects/Leaf', label: 'Leaf', path: 'Notes/Projects/Leaf.md' },
+        { target: 'Projects/Leaf|Green', label: 'Green', path: 'Notes/Projects/Leaf.md' },
+        { target: 'Plan', label: 'Plan', path: 'Notes/Plan.md' },
+      ];
+      const q = query.trim().toLowerCase();
+      return notes.filter((n) => !q || n.label.toLowerCase().includes(q) || n.path.toLowerCase().includes(q));
+    },
+    suggestTasks: async (query) =>
+      filterTaskWikilinkSuggestions(
+        [
+          {
+            id: 'tsk_1',
+            ref: 'T-01',
+            title: 'Plan Lisbon trip',
+            subtasks: [
+              { id: 'tsk_2', ref: 'T-02', title: 'Book flights' },
+              { id: 'tsk_3', ref: 'T-03', title: 'Trashed sub', deleted_at: '2026-12-01T00:00:00Z' },
+            ],
+          },
+          { id: 'tsk_12', ref: 'T-12', title: 'Renew passport' },
+          { id: 'tsk_99', ref: 'T-99', title: 'Archived task', archived_at: '2026-12-01T00:00:00Z' },
+        ],
+        query,
+      ),
+    resolveNote: async () => ({ status: 'missing', creatable: false }),
+    resolveTask: async () => null,
+    openNote: () => {},
+    openTask: () => {},
+    ...overrides,
+  };
+}
+
+describe('parseTaskWikilinkRef', () => {
+  it('normalizes valid T- references with optional label or heading', () => {
+    expect(parseTaskWikilinkRef('T-01')).toBe('T-01');
+    expect(parseTaskWikilinkRef('t-1')).toBe('T-01');
+    expect(parseTaskWikilinkRef('T-012')).toBe('T-12');
+    expect(parseTaskWikilinkRef('t-100')).toBe('T-100');
+    expect(parseTaskWikilinkRef('T-12|Renew passport')).toBe('T-12');
+    expect(parseTaskWikilinkRef(' T-5 #details | Short ')).toBe('T-05');
+  });
+
+  it('returns null for non-task wikilink targets', () => {
+    expect(parseTaskWikilinkRef('Leaf')).toBeNull();
+    expect(parseTaskWikilinkRef('Projects/Leaf')).toBeNull();
+    expect(parseTaskWikilinkRef('T-0')).toBeNull();
+    expect(parseTaskWikilinkRef('T-abc')).toBeNull();
+    expect(parseTaskWikilinkRef('')).toBeNull();
+  });
+});
+
+describe('filterTaskWikilinkSuggestions', () => {
+  it('flattens active subtasks, excludes trashed/archived tasks, and ranks ref matches first', () => {
+    const tasks = [
+      {
+        id: 'tsk_1',
+        ref: 'T-01',
+        title: 'Plan trip',
+        subtasks: [
+          { id: 'tsk_2', ref: 'T-02', title: 'Book flights' },
+          { id: 'tsk_3', ref: 'T-03', title: 'Deleted sub', deleted_at: '2026-12-01T00:00:00Z' },
+        ],
+      },
+      { id: 'tsk_12', ref: 'T-12', title: 'Check T-1 notes' },
+      { id: 'tsk_13', ref: 'T-13', title: 'Archived', archived_at: '2026-12-01T00:00:00Z' },
+    ];
+
+    expect(filterTaskWikilinkSuggestions(tasks, 'T-1').map((t) => t.ref)).toEqual(['T-01', 'T-12']);
+    expect(filterTaskWikilinkSuggestions(tasks, 'flights').map((t) => t.ref)).toEqual(['T-02']);
+    expect(filterTaskWikilinkSuggestions(tasks, '').map((t) => t.ref)).toEqual(['T-01', 'T-02', 'T-12']);
+  });
+});
+
+describe('standalone Markdown editor wikilink autocomplete', () => {
+  it('completes [[T- tasks ahead of notes and returns notes for note queries', async () => {
+    const scope = makeScope();
+    const state = createStandaloneMarkdownState({
+      doc: 'See [[T-1',
+      scope,
+    });
+    const ctx = new CompletionContext(state, state.doc.length, true);
+    const result = await completeStandaloneWikilink(ctx);
+    expect(result).not.toBeNull();
+    expect(result?.from).toBe(4);
+    expect(result?.options.map((o) => o.label)).toEqual(['T-01', 'T-12']);
+
+    const noteState = createStandaloneMarkdownState({ doc: 'See [[Gre', scope });
+    const noteRes = await completeStandaloneWikilink(new CompletionContext(noteState, noteState.doc.length, true));
+    expect(noteRes?.options.map((o) => o.label)).toEqual(['Green']);
+  });
+
+  it('keeps #tags and @contacts plain text and ignores [[ inside inline code', async () => {
+    const scope = makeScope();
+    for (const doc of ['Track #work', 'Ask @dana', 'Code `[[T-1`']) {
+      const state = createStandaloneMarkdownState({ doc, scope });
+      const pos = doc.endsWith('`') ? doc.length - 1 : doc.length;
+      const res = await completeStandaloneWikilink(new CompletionContext(state, pos, true));
+      expect(res).toBeNull();
+    }
+  });
+
+  it('omits task completions when enableTaskLinks is false', async () => {
+    const scope = makeScope({ enableTaskLinks: false });
+    const state = createStandaloneMarkdownState({ doc: 'See [[T-1', scope });
+    const res = await completeStandaloneWikilink(new CompletionContext(state, state.doc.length, true));
+    expect(res).toBeNull();
+
+    // Ensure scope facet is wired without requiring note.in_note_folder.
+    const plain = EditorState.create({ doc: '[[Plan', extensions: [standaloneWikilinkScope.of(scope)] });
+    expect(plain.facet(standaloneWikilinkScope)).toBe(scope);
+  });
+});
