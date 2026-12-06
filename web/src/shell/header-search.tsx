@@ -44,7 +44,7 @@ import { preferencesQuery, useCapabilities } from '../api/queries';
 import { HighlightedTextView } from '../components/ui/highlighted-text';
 import { settingsControls, settingsSearchText, settingsSection, settingsSections } from '../settings/sections';
 import { shellNavigationProps } from './chrome';
-import { matchCreateActions } from './create-actions';
+import { CREATE_PILLAR_LABELS, matchCreateActions } from './create-actions';
 import type { HeaderSlotProps } from './header-slots';
 import { pillars } from './pillars';
 import { clearRecentSearches, recordRecentSearch, useRecentSearches } from './recent-searches';
@@ -64,6 +64,7 @@ import {
 import {
   SEARCH_PILLAR_LABELS,
   activePillarForPath,
+  isSearchPillar,
   orderPillarGroups,
   shouldQueryPillar,
   type SearchEntry,
@@ -465,7 +466,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     const seedTitle = createMatch.parsed.title;
     return createMatch.actions.map((action) => {
       const itemState = createAvailability[action.id];
-      const pillarLabel = SEARCH_PILLAR_LABELS[action.pillar];
+      const pillarLabel = CREATE_PILLAR_LABELS[action.pillar];
       const detail = seedTitle && action.seedLabel
         ? `${pillarLabel} · ${action.seedLabel}: ${seedTitle}`
         : itemState?.hint
@@ -476,7 +477,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
         label: action.label,
         path: detail,
         kind: 'create',
-        pillar: action.pillar,
+        pillar: isSearchPillar(action.pillar) ? action.pillar : undefined,
         icon: createActionIcons[action.id],
         createAction: action,
         disabled: Boolean(itemState?.disabled),

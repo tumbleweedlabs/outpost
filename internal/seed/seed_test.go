@@ -155,7 +155,7 @@ func TestRunSmallSeedAllPillars(t *testing.T) {
 	}
 
 	// Verify workspace_changes carries delta-sync rows across every pillar.
-	for _, pillar := range []string{"drive", "notes", "calendar", "contacts", "mail"} {
+	for _, pillar := range []string{"drive", "notes", "calendar", "contacts", "mail", "tasks"} {
 		var ch int
 		if err := store.Reader().QueryRowContext(t.Context(),
 			`SELECT COUNT(*) FROM workspace_changes WHERE workspace_id = ? AND pillar = ?`,

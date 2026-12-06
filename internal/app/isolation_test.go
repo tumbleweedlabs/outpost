@@ -245,13 +245,13 @@ func authenticatedIDOperations(t *testing.T) map[isolationOperation]bool {
 			op := decodeIsolation[operation](t, data)
 			hasResourceID := strings.Contains(path, "{id}")
 			for _, param := range op.Parameters {
-				if param.In == "query" && (param.Name == "parent_id" || param.Name == "item_id" || param.Name == "folder_id" || param.Name == "calendar_id" || param.Name == "address_book_id") {
+				if param.In == "query" && (param.Name == "parent_id" || param.Name == "item_id" || param.Name == "folder_id" || param.Name == "calendar_id" || param.Name == "address_book_id" || param.Name == "target_id" || param.Name == "column_id") {
 					hasResourceID = true
 				}
 			}
 			bodyRef := strings.TrimPrefix(op.RequestBody.Content["application/json"].Schema.Ref, "#/components/schemas/")
 			bodyProps := spec.Components.Schemas[bodyRef].Properties
-			for _, key := range []string{"item_ids", "calendar_id", "item_id", "address_book_id", "contact_ids", "connection_id", "message_ids", "account_id", "account_ids"} {
+			for _, key := range []string{"item_ids", "calendar_id", "item_id", "address_book_id", "contact_ids", "connection_id", "message_ids", "account_id", "account_ids", "task_ids", "column_id"} {
 				if _, ok := bodyProps[key]; ok {
 					hasResourceID = true
 				}

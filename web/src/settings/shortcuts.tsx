@@ -20,10 +20,11 @@ const groupNames: Record<ShortcutScope, string> = {
   Shell: 'Layout',
   Navigation: 'Go to',
   Email: 'Mail',
-  Drive: 'Drive',
-  Notes: 'Notes',
   Calendar: 'Calendar',
   Contacts: 'Contacts',
+  Tasks: 'Tasks',
+  Drive: 'Drive',
+  Notes: 'Notes',
 };
 
 /** How long the recorder waits for the second key of a sequence such as Q then N. */

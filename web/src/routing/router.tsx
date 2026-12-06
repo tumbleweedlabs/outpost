@@ -29,6 +29,7 @@ import {
 } from '../calendar/webcal';
 import { ContactsPage } from '../contacts/contacts-page';
 import { contactsSearchAdapter } from '../contacts/search-adapter';
+import { TasksPage, validateTasksSearch } from '../tasks/tasks-page';
 import { pillars } from '../shell/pillars';
 import { AdminAudit } from '../admin/audit';
 import { AdminBackups } from '../admin/backups';
@@ -247,6 +248,13 @@ const contacts = createRoute({
         void navigate({ search: (current) => ({ ...current, q: query || undefined }), replace: true, resetScroll: false });
       }} />;
   },
+});
+
+const tasks = createRoute({
+  getParentRoute: () => workspace,
+  path: '/tasks',
+  validateSearch: validateTasksSearch,
+  component: () => <TasksPage userID={tasks.useRouteContext().user.id} search={tasks.useSearch()} />,
 });
 
 const notes = createRoute({
@@ -619,7 +627,7 @@ const uiKitSection = createRoute({
 
 const routeTree = root.addChildren([
   workspace.addChildren([
-    home, mail, mailCompose, drive, calendar, calendarSubscribe, contacts, notes.addChildren([notesIndex, noteDetail]),
+    home, mail, mailCompose, drive, calendar, calendarSubscribe, contacts, tasks, notes.addChildren([notesIndex, noteDetail]),
     settings.addChildren([appearance, profileSettings, storageSettings, mailSettings, mailAccountSettings, calendarSettings, notesSettings, notificationSettings, syncDAVRedirect, syncDAV, syncConnection, security, securityActivity, shortcutSettings]),
     uiKit.addChildren([uiKitSection]),
     admin.addChildren([adminIndex, adminUsers, adminUser, ...adminRedirectRoutes, adminSystem, adminJobs, adminLogs, adminAudit, adminBackups, adminGeneral, adminSignIn, adminConnectedAccounts, adminStorage, adminEmail]),
