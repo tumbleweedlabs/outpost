@@ -14,8 +14,8 @@ On the main port, with no sign-in:
 
 Point a load balancer or uptime monitor at `/readyz`.
 
-The Admin **System** screen shows live health, the last 24 hours of load,
-Storage Backend status and a log tail, with no extra setup.
+The Admin **Overview** screen shows live health, the last 24 hours of load, and
+Storage Backend status, and **Logs** shows a live log tail, with no extra setup.
 
 ## Turn on metrics
 
@@ -87,6 +87,6 @@ Counters start from zero when Outpost restarts.
 - `outpost_local_storage_free_bytes / outpost_local_storage_total_bytes < 0.1`
   (less than 10% of the disk free).
 - `delta(outpost_job_queue_jobs{state="failed"}[1h]) > 0` (new failed
-  background jobs in the last hour). The Admin **Jobs**
-  screen shows what failed, with **Retry**.
+  background jobs in the last hour). The Admin **Background jobs**
+  screen shows what failed, with **Retry**, **Clear**, and **Export failed**.
 - `rate(outpost_http_requests_total{status_class="5xx"}[5m]) > 0`.
