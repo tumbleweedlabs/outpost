@@ -582,3 +582,60 @@ describe('Universal Create shortcuts (Ctrl+Alt+N / ⌘⌥N and unified c)', () =
     )).toEqual({ action: 'shell.newMenu' });
   });
 });
+
+describe('Tasks Pillar shortcuts (Stories 4, 42, 44)', () => {
+  it('registers all customizable Tasks shortcuts with zero default conflicts and Delete fallback for trash', () => {
+    expect(validateBindings({})).toEqual({});
+    const matcher = createShortcutMatcher(shortcuts, 'Tasks');
+    expect(matcher.press('n', 0)).toEqual({ action: 'tasks.new' });
+    expect(matcher.press('j', 10)).toEqual({ action: 'tasks.next' });
+    expect(matcher.press('k', 20)).toEqual({ action: 'tasks.previous' });
+    expect(matcher.press('x', 30)).toEqual({ action: 'tasks.complete' });
+    expect(matcher.press('e', 40)).toEqual({ action: 'tasks.archive' });
+    expect(matcher.press('#', 50)).toEqual({ action: 'tasks.trash' });
+    expect(matcher.press('delete', 60)).toEqual({ action: 'tasks.trash' });
+    expect(matcher.press('b', 70)).toEqual({ action: 'tasks.snooze' });
+    expect(matcher.press('w', 80)).toEqual({ action: 'tasks.waitingOn' });
+
+    // Tasks shortcuts do not leak into other Pillars and do not conflict with Mail/Calendar keys.
+    expect(createShortcutMatcher(shortcuts, 'Drive').press('x', 90)).toBeNull();
+    expect(createShortcutMatcher(shortcuts, 'Drive').press('b', 100)).toBeNull();
+    expect(createShortcutMatcher(shortcuts, 'Email').press('b', 110)).toEqual({ action: 'mail.snooze' });
+  });
+
+  it('supports customizing Tasks shortcuts with same-pillar conflict detection and destructive guard', () => {
+    // Conflict within Tasks is caught; conflict with another Pillar is allowed.
+    expect(validateBindings({ 'tasks.complete': 'e' })['tasks.complete']).toMatch(/conflicts with “Archive”/i);
+    expect(validateBindings({ 'tasks.complete': 'r' })).toEqual({});
+
+    const customized = configuredShortcuts({ 'tasks.complete': 'd', 'tasks.trash': 'backspace' });
+    const matcher = createShortcutMatcher(customized, 'Tasks');
+    expect(matcher.press('d', 0)).toEqual({ action: 'tasks.complete' });
+    expect(matcher.press('x', 10)).toBeNull();
+    expect(matcher.press('backspace', 20)).toEqual({ action: 'tasks.trash' });
+    // Customizing tasks.trash clears the default Delete passive fallback.
+    expect(matcher.press('delete', 30)).toBeNull();
+
+    // Contextual ? card lists Tasks shortcuts when inside Tasks.
+    const groups = contextualShortcutGroups(shortcuts, 'Tasks');
+    expect(groups.map((g) => g.title)).toEqual(['Tasks', 'Global', 'Navigation']);
+    expect(groups[0]!.entries.map((e) => e.id)).toEqual(
+      expect.arrayContaining([
+        'tasks.new',
+        'tasks.next',
+        'tasks.previous',
+        'tasks.complete',
+        'tasks.archive',
+        'tasks.trash',
+        'tasks.snooze',
+        'tasks.waitingOn',
+      ]),
+    );
+
+    // Destructive actions (archive, trash) are guarded while the ? shortcut card is open.
+    expect(destructiveShortcutActions.has('tasks.archive')).toBe(true);
+    expect(destructiveShortcutActions.has('tasks.trash')).toBe(true);
+    expect(destructiveShortcutActions.has('tasks.complete')).toBe(false);
+    expect(destructiveShortcutActions.has('tasks.snooze')).toBe(false);
+  });
+});

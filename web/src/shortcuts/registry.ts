@@ -23,6 +23,13 @@ export type ShortcutActionId =
   | 'nav.contacts'
   | 'nav.tasks'
   | 'tasks.new'
+  | 'tasks.next'
+  | 'tasks.previous'
+  | 'tasks.complete'
+  | 'tasks.archive'
+  | 'tasks.trash'
+  | 'tasks.snooze'
+  | 'tasks.waitingOn'
   | 'contacts.next'
   | 'contacts.previous'
   | 'contacts.new'
@@ -108,6 +115,8 @@ export const destructiveShortcutActions: ReadonlySet<ShortcutActionId> = new Set
   'mail.archive',
   'mail.trash',
   'calendar.delete',
+  'tasks.archive',
+  'tasks.trash',
 ]);
 
 const pillarGroupTitles: Record<PillarShortcutScope, string> = {
@@ -184,6 +193,13 @@ export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'nav.contacts', label: 'Go to Contacts', scope: 'Navigation', description: 'Open Contacts', binding: 'alt+shift+k' },
   { id: 'nav.tasks', label: 'Go to Tasks', scope: 'Navigation', description: 'Open Tasks', binding: 'alt+shift+t', fallbackBinding: 'alt+shift+o' },
   { id: 'tasks.new', label: 'New task', scope: 'Tasks', description: 'Add a task to Inbox', binding: 'n' },
+  { id: 'tasks.next', label: 'Next task', scope: 'Tasks', description: 'Select the next task on the Board or list', binding: 'j' },
+  { id: 'tasks.previous', label: 'Previous task', scope: 'Tasks', description: 'Select the previous task on the Board or list', binding: 'k' },
+  { id: 'tasks.complete', label: 'Check off', scope: 'Tasks', description: 'Check off or uncheck the selected task', binding: 'x' },
+  { id: 'tasks.archive', label: 'Archive', scope: 'Tasks', description: 'Archive the selected tasks', binding: 'e' },
+  { id: 'tasks.trash', label: 'Move to Trash', scope: 'Tasks', description: 'Move the selected tasks to Trash (Delete works too)', binding: '#', fallbackBinding: 'delete' },
+  { id: 'tasks.snooze', label: 'Snooze', scope: 'Tasks', description: 'Snooze the selected task', binding: 'b' },
+  { id: 'tasks.waitingOn', label: 'Waiting on', scope: 'Tasks', description: 'Add a Waiting On blocker to the selected task', binding: 'w' },
   { id: 'contacts.next', label: 'Next contact', scope: 'Contacts', description: 'Open the next contact in the list', binding: 'arrowdown' },
   { id: 'contacts.previous', label: 'Previous contact', scope: 'Contacts', description: 'Open the previous contact in the list', binding: 'arrowup' },
   { id: 'contacts.new', label: 'New contact', scope: 'Contacts', description: 'Open the new contact form', binding: 'n' },

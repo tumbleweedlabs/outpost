@@ -7,6 +7,8 @@ import type { components } from '../api/schema';
 
 export type Task = components['schemas']['TaskResource'];
 export type CompleteTaskResult = components['schemas']['CompleteTaskResource'];
+export type BulkTasksInput = components['schemas']['BulkTasksInputBody'];
+export type BulkTasksResult = components['schemas']['BulkTasksResult'];
 export type TaskColumn = components['schemas']['ColumnResource'];
 export type TaskCounts = components['schemas']['CountsResource'];
 export type TasksView = 'board' | 'list' | 'today' | 'upcoming' | 'archive' | 'trash';
@@ -52,6 +54,27 @@ export interface TaskMenuItemSlot {
   label: string;
   danger?: boolean;
   onSelect: (task: Task) => void;
+}
+
+/**
+ * Structured extension hooks for later Tasks slices (Archive/Trash #585,
+ * Snooze #586, Tags #589, Waiting On #590, Make subtask #591) so they plug into
+ * the shared right-click menu, dialog menu, bulk bar, and keyboard shortcuts
+ * without rewriting them.
+ */
+export interface TaskActionExtensions {
+  onWaitingOn?: (task: Task) => void;
+  renderSnoozeSubmenu?: (ctx: { task: Task; portalContainer?: HTMLElement | null }) => ReactNode;
+  onSnooze?: (task: Task) => void;
+  onAddTag?: (tasks: readonly Task[]) => void;
+  onMakeSubtaskOf?: (task: Task) => void;
+  onArchive?: (tasks: readonly Task[]) => void;
+  onDelete?: (tasks: readonly Task[]) => void;
+  renderBulkBarExtra?: (ctx: {
+    selectedTasks: readonly Task[];
+    busy: boolean;
+    clearSelection: () => void;
+  }) => ReactNode;
 }
 
 export function browserTimezone(): string {
@@ -522,6 +545,40 @@ export function useDeleteTask(userID: string) {
       );
     },
     onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+    },
+  });
+}
+
+export function useBulkTasks(userID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: BulkTasksInput): Promise<BulkTasksResult> =>
+      requireData(
+        await apiClient.POST('/api/v1/tasks/bulk', {
+          params: { header: { 'Idempotency-Key': idempotencyKey() } },
+          body,
+        }),
+      ),
+    onSuccess: (result) => {
+      const updatedByID = new Map((result.tasks ?? []).map((t) => [t.id, t]));
+      if (updatedByID.size > 0) {
+        queryClient.setQueriesData<Task[]>(
+          { queryKey: ['tasks', userID, 'list'] },
+          (prev) => prev?.map((item) => {
+            const next = updatedByID.get(item.id);
+            return next ? { ...next, subtasks: next.subtasks ?? item.subtasks } : item;
+          }),
+        );
+        queryClient.setQueriesData<Task>(
+          { queryKey: ['tasks', userID, 'detail'] },
+          (prev) => {
+            if (!prev) return prev;
+            const next = updatedByID.get(prev.id);
+            return next ? { ...next, subtasks: next.subtasks ?? prev.subtasks } : prev;
+          },
+        );
+      }
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
     },
   });
