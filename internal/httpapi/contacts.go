@@ -64,9 +64,10 @@ type contactOutput struct {
 	ETag string `header:"ETag"`
 	Body struct {
 		ContactSummary
-		AddressBookID string            `json:"address_book_id"`
-		Details       []contacts.Detail `json:"details"`
-		HasPhoto      bool              `json:"has_photo,omitempty" doc:"Whether the canonical vCard has a PHOTO property, including photos unavailable for display."`
+		AddressBookID      string            `json:"address_book_id"`
+		Details            []contacts.Detail `json:"details"`
+		HasPhoto           bool              `json:"has_photo,omitempty" doc:"Whether the canonical vCard has a PHOTO property, including photos unavailable for display."`
+		FollowingTaskCount int64             `json:"following_task_count,omitempty" doc:"Number of active Tasks following this Contact's birthday."`
 	}
 }
 type contactVCardOutput struct {
@@ -84,6 +85,10 @@ type createContactInput struct {
 type ChangeContactInput struct {
 	ContactIDInput
 	Match string `header:"If-Match"`
+}
+type deleteContactInput struct {
+	ChangeContactInput
+	FollowingTasksAction string `query:"following_tasks_action" required:"false" enum:"keep,delete" doc:"How to handle Tasks following this Contact's birthday on local delete: omit to detach and flag follow_event_deleted, keep to detach cleanly without flagging, or delete to move following Tasks to Trash."`
 }
 type editContactInput struct {
 	ChangeContactInput
@@ -264,11 +269,13 @@ func registerContacts(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		row, err := svc.GetContact(ctx, p.WorkspaceID, in.ID)
+		detail, err := svc.GetContactDetail(ctx, p.WorkspaceID, in.ID)
 		if err != nil {
 			return nil, contactsError(ctx, deps, err)
 		}
-		return contactResponse(row), nil
+		out := contactResponse(detail.Row)
+		out.Body.FollowingTaskCount = detail.FollowingTaskCount
+		return out, nil
 	})
 	huma.Register(api, contactsOperation("getContactVCard", "GET", cardsPath+"/vcard", "Inspect a Contact's canonical vCard"), func(ctx context.Context, in *ContactIDInput) (*contactVCardOutput, error) {
 		svc, p, err := contactsService(ctx, deps)
@@ -302,12 +309,12 @@ func registerContacts(api huma.API, deps Dependencies) {
 	})
 	remove := contactsOperation("deleteContact", "DELETE", cardsPath, "Delete a Contact")
 	remove.DefaultStatus = 204
-	remove.Errors = append(remove.Errors, 412, 428)
-	huma.Register(api, remove, func(ctx context.Context, in *ChangeContactInput) (*struct{}, error) {
+	remove.Errors = append(remove.Errors, 412, 422, 428)
+	huma.Register(api, remove, func(ctx context.Context, in *deleteContactInput) (*struct{}, error) {
 		svc, p, err := contactsService(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
-		return nil, contactsError(ctx, deps, svc.DeleteContact(ctx, p, contacts.OriginUser(p.UserID), in.ID, in.Match))
+		return nil, contactsError(ctx, deps, svc.DeleteContactWithAction(ctx, p, contacts.OriginUser(p.UserID), in.ID, in.Match, contacts.ContactFollowAction(in.FollowingTasksAction)))
 	})
 }

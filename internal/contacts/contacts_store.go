@@ -51,9 +51,38 @@ func GetContactTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, contactI
 	return row, err
 }
 
+// ContactDetail bundles a Contact row with its active birthday-following task
+// count for single-Contact reads.
+type ContactDetail struct {
+	Row                sqlcgen.Contact
+	FollowingTaskCount int64
+}
+
 // GetContact loads a Contact in workspaceID.
 func (s *Service) GetContact(ctx context.Context, workspaceID, contactID string) (sqlcgen.Contact, error) {
 	return GetContactTx(ctx, s.store.Queries(), workspaceID, contactID)
+}
+
+// GetContactDetail loads a Contact and its active following-task count in one
+// read transaction.
+func (s *Service) GetContactDetail(ctx context.Context, workspaceID, contactID string) (ContactDetail, error) {
+	var detail ContactDetail
+	err := s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		row, err := GetContactTx(ctx, q, workspaceID, contactID)
+		if err != nil {
+			return err
+		}
+		detail.Row = row
+		if hook := s.getContactFollowHook(); hook != nil {
+			count, err := hook.CountBirthdayFollowingTasksTx(ctx, q, workspaceID, row.ID)
+			if err != nil {
+				return err
+			}
+			detail.FollowingTaskCount = count
+		}
+		return nil
+	})
+	return detail, err
 }
 
 // GetContactPhoto loads a Contact's supported embedded raster photo, or returns
@@ -267,8 +296,20 @@ func (s *Service) EditContact(ctx context.Context, p *authctx.Principal, origin 
 // origin.UpdatesGroupMembershipsOnDelete is true) inside an authorized write
 // transaction with ETag precondition checking.
 func (s *Service) DeleteContact(ctx context.Context, p *authctx.Principal, origin Origin, contactID, ifMatch string) error {
+	return s.DeleteContactWithAction(ctx, p, origin, contactID, ifMatch, ContactFollowActionDefault)
+}
+
+// DeleteContactWithAction removes a Contact inside an authorized write
+// transaction with ETag precondition checking and forwards followAction to the
+// birthday-following hook.
+func (s *Service) DeleteContactWithAction(ctx context.Context, p *authctx.Principal, origin Origin, contactID, ifMatch string, followAction ContactFollowAction) error {
 	if err := origin.Validate(); err != nil {
 		return err
+	}
+	switch followAction {
+	case ContactFollowActionDefault, ContactFollowActionKeep, ContactFollowActionDelete:
+	default:
+		return httpx.NewProblem(422, "invalid_following_tasks_action", "following_tasks_action must be keep or delete")
 	}
 	return s.writeTx(ctx, p, func(ctx context.Context, q *sqlcgen.Queries, workspace string) error {
 		current, err := GetContactTx(ctx, q, workspace, contactID)
@@ -283,14 +324,15 @@ func (s *Service) DeleteContact(ctx context.Context, p *authctx.Principal, origi
 		if err := CheckContactMatch(current, ifMatch); err != nil {
 			return err
 		}
-		return s.DeleteContactTx(ctx, q, origin, current)
+		return s.deleteContactTxWithAction(ctx, q, origin, current, followAction)
 	})
 }
 
 // InsertContactTx writes a Contact row, enqueues outbound provider sync (when
-// origin.PushesToProvider is true), updates FTS5, and appends the Workspace
-// change in the caller's single transaction. An empty davName gives the card
-// its default DAV member name (<id>.vcf).
+// origin.PushesToProvider is true), updates FTS5, appends the Workspace
+// change, and notifies the birthday-following hook in the caller's single
+// transaction. An empty davName gives the card its default DAV member name
+// (<id>.vcf).
 func (s *Service) InsertContactTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, workspaceID, bookID, contactID, uid, davName, card string) (sqlcgen.Contact, error) {
 	if err := origin.Validate(); err != nil {
 		return sqlcgen.Contact{}, err
@@ -330,12 +372,21 @@ func (s *Service) InsertContactTx(ctx context.Context, q *sqlcgen.Queries, origi
 			return row, err
 		}
 	}
-	return row, s.RecordContactChangeTx(ctx, q, row, wsync.OpUpsert)
+	if err := s.RecordContactChangeTx(ctx, q, row, wsync.OpUpsert); err != nil {
+		return row, err
+	}
+	if hook := s.getContactFollowHook(); hook != nil {
+		if err := hook.OnContactUpsertTx(ctx, q, origin, row); err != nil {
+			return row, err
+		}
+	}
+	return row, nil
 }
 
 // ReplaceContactTx updates a Contact's canonical card, enqueues outbound
-// provider sync (when origin.PushesToProvider is true), updates FTS5, and
-// appends the Workspace change in the caller's single transaction.
+// provider sync (when origin.PushesToProvider is true), updates FTS5, appends
+// the Workspace change, and notifies the birthday-following hook in the caller's
+// single transaction.
 func (s *Service) ReplaceContactTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, current sqlcgen.Contact, card string) (sqlcgen.Contact, error) {
 	if err := origin.Validate(); err != nil {
 		return sqlcgen.Contact{}, err
@@ -368,13 +419,25 @@ func (s *Service) ReplaceContactTx(ctx context.Context, q *sqlcgen.Queries, orig
 			return row, err
 		}
 	}
-	return row, s.RecordContactChangeTx(ctx, q, row, wsync.OpUpsert)
+	if err := s.RecordContactChangeTx(ctx, q, row, wsync.OpUpsert); err != nil {
+		return row, err
+	}
+	if hook := s.getContactFollowHook(); hook != nil {
+		if err := hook.OnContactUpsertTx(ctx, q, origin, row); err != nil {
+			return row, err
+		}
+	}
+	return row, nil
 }
 
 // DeleteContactTx deletes a Contact row in the caller's transaction, also
 // removing its UID from Contact Groups in the same Address Book when
 // origin.UpdatesGroupMembershipsOnDelete is true.
 func (s *Service) DeleteContactTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, row sqlcgen.Contact) error {
+	return s.deleteContactTxWithAction(ctx, q, origin, row, ContactFollowActionDefault)
+}
+
+func (s *Service) deleteContactTxWithAction(ctx context.Context, q *sqlcgen.Queries, origin Origin, row sqlcgen.Contact, action ContactFollowAction) error {
 	if err := origin.Validate(); err != nil {
 		return err
 	}
@@ -388,7 +451,7 @@ func (s *Service) DeleteContactTx(ctx context.Context, q *sqlcgen.Queries, origi
 			return err
 		}
 	}
-	return s.deleteContactRowTx(ctx, q, origin, row)
+	return s.deleteContactRowTx(ctx, q, origin, row, action)
 }
 
 // DeleteContactByIDTx loads and deletes a Contact by ID inside the caller's
@@ -410,7 +473,7 @@ func (s *Service) DeleteContactByIDTx(ctx context.Context, q *sqlcgen.Queries, o
 	return s.DeleteContactTx(ctx, q, origin, person)
 }
 
-func (s *Service) deleteContactRowTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, row sqlcgen.Contact) error {
+func (s *Service) deleteContactRowTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, row sqlcgen.Contact, action ContactFollowAction) error {
 	if origin.PushesToProvider() {
 		if err := s.outbox.OnContactDeleteTx(ctx, q, row); err != nil {
 			return err
@@ -422,5 +485,13 @@ func (s *Service) deleteContactRowTx(ctx context.Context, q *sqlcgen.Queries, or
 	}); err != nil {
 		return err
 	}
-	return s.RecordContactChangeTx(ctx, q, row, wsync.OpDelete)
+	if err := s.RecordContactChangeTx(ctx, q, row, wsync.OpDelete); err != nil {
+		return err
+	}
+	if hook := s.getContactFollowHook(); hook != nil {
+		if err := hook.OnContactDeleteTx(ctx, q, origin, row, action); err != nil {
+			return err
+		}
+	}
+	return nil
 }
