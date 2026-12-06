@@ -37,6 +37,10 @@ test('Archive view month grouping, detail open, Unarchive with Undo, and Done "A
     title: 'Ship release notes',
     column_id: inboxID,
   })) as { id: string; ref: string };
+  const doneOneSub = (await post(context, origin, '/tasks', {
+    title: 'Draft changelog',
+    parent_id: doneOne.id,
+  })) as { id: string; ref: string };
   const doneTwo = (await post(context, origin, '/tasks', {
     title: 'Verify backups',
     column_id: inboxID,
@@ -87,12 +91,13 @@ test('Archive view month grouping, detail open, Unarchive with Undo, and Done "A
   await expect(group.getByTestId(`tasks-archive-row-${doneOne.ref}`)).toContainText('Ship release notes');
   await expect(group.getByTestId(`tasks-archive-row-${doneTwo.ref}`)).toContainText('Verify backups');
 
-  // Clicking an archived task opens its Task dialog with the archived banner.
+  // Clicking an archived task opens its Task dialog with the archived banner and its archived subtasks.
   await page.getByTestId(`tasks-archive-open-${doneOne.ref}`).click();
   const dialog = page.getByTestId('task-dialog');
   await expect(dialog).toBeVisible();
   await expect(dialog.getByTestId('task-dialog-title')).toHaveValue('Ship release notes');
   await expect(dialog.getByTestId('task-dialog-archived-banner')).toBeVisible();
+  await expect(dialog.getByTestId(`task-dialog-subtask-${doneOneSub.ref}`)).toContainText('Draft changelog');
   await dialog.getByTestId('task-dialog-close').click();
   await expect(dialog).toBeHidden();
 

@@ -715,6 +715,40 @@ export function useArchiveTask(userID: string) {
   });
 }
 
+export async function unarchiveTaskRequest(
+  taskID: string,
+  options?: { etag?: string; skipIfMatch?: boolean },
+): Promise<Task> {
+  return requireData(
+    await apiClient.POST('/api/v1/tasks/{id}/unarchive', {
+      params: {
+        path: { id: taskID },
+        header: {
+          'Idempotency-Key': idempotencyKey(),
+          ...(!options?.skipIfMatch && options?.etag ? { 'If-Match': options.etag } : {}),
+        },
+      },
+    }),
+  );
+}
+
+export async function restoreTaskRequest(
+  taskID: string,
+  options?: { etag?: string; skipIfMatch?: boolean },
+): Promise<Task> {
+  return requireData(
+    await apiClient.POST('/api/v1/tasks/{id}/restore', {
+      params: {
+        path: { id: taskID },
+        header: {
+          'Idempotency-Key': idempotencyKey(),
+          ...(!options?.skipIfMatch && options?.etag ? { 'If-Match': options.etag } : {}),
+        },
+      },
+    }),
+  );
+}
+
 export function useUnarchiveTask(userID: string) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -726,18 +760,7 @@ export function useUnarchiveTask(userID: string) {
       taskID: string;
       etag?: string;
       skipIfMatch?: boolean;
-    }): Promise<Task> =>
-      requireData(
-        await apiClient.POST('/api/v1/tasks/{id}/unarchive', {
-          params: {
-            path: { id: taskID },
-            header: {
-              'Idempotency-Key': idempotencyKey(),
-              ...(!skipIfMatch && etag ? { 'If-Match': etag } : {}),
-            },
-          },
-        }),
-      ),
+    }): Promise<Task> => unarchiveTaskRequest(taskID, { etag, skipIfMatch }),
     onSuccess: (updated) => {
       queryClient.setQueriesData<Task>(
         { queryKey: ['tasks', userID, 'detail'] },
@@ -759,18 +782,7 @@ export function useRestoreTask(userID: string) {
       taskID: string;
       etag?: string;
       skipIfMatch?: boolean;
-    }): Promise<Task> =>
-      requireData(
-        await apiClient.POST('/api/v1/tasks/{id}/restore', {
-          params: {
-            path: { id: taskID },
-            header: {
-              'Idempotency-Key': idempotencyKey(),
-              ...(!skipIfMatch && etag ? { 'If-Match': etag } : {}),
-            },
-          },
-        }),
-      ),
+    }): Promise<Task> => restoreTaskRequest(taskID, { etag, skipIfMatch }),
     onSuccess: (updated) => {
       queryClient.setQueriesData<Task>(
         { queryKey: ['tasks', userID, 'detail'] },
