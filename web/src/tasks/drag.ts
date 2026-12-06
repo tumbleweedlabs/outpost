@@ -249,6 +249,75 @@ export function computeHorizontalColumnMove(
   return columns[nextIdx] ?? null;
 }
 
+/** True when `(clientX, clientY)` lies inside `rect`. */
+export function isPointerInsideRect(
+  clientX: number,
+  clientY: number,
+  rect: { left: number; right: number; top: number; bottom: number },
+): boolean {
+  return clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom;
+}
+
+/**
+ * Optimistically moves a top-level task inside a cached Board/List task array
+ * to `destColumn` at `neighbor` so drops and keyboard moves never jump back
+ * while the mutation refetch is in flight.
+ */
+export function optimisticallyMoveTask(
+  tasks: readonly Task[],
+  taskID: string,
+  destColumn: TaskColumn,
+  neighbor: { before_id?: string; after_id?: string },
+): Task[] {
+  const source = tasks.find((t) => t.id === taskID && !t.parent_id);
+  if (!source) return [...tasks];
+
+  const crossColumn = source.column_id !== destColumn.id;
+  const movedIntoDone = crossColumn && destColumn.role === 'done' && !source.completed_at;
+  const movedOutOfDone = crossColumn && destColumn.role !== 'done' && Boolean(source.completed_at);
+
+  const updated: Task = {
+    ...source,
+    column_id: destColumn.id,
+    ...(movedIntoDone
+      ? {
+          completed_at: new Date().toISOString(),
+          previous_column_id: source.column_id,
+        }
+      : movedOutOfDone
+        ? {
+            completed_at: undefined,
+            previous_column_id: undefined,
+            return_date: undefined,
+          }
+        : {}),
+  };
+
+  const remaining = tasks.filter((t) => t.id !== taskID);
+
+  if (neighbor.before_id) {
+    const idx = remaining.findIndex((t) => t.id === neighbor.before_id);
+    if (idx >= 0) {
+      return [...remaining.slice(0, idx), updated, ...remaining.slice(idx)];
+    }
+  }
+  if (neighbor.after_id) {
+    const idx = remaining.findIndex((t) => t.id === neighbor.after_id);
+    if (idx >= 0) {
+      return [...remaining.slice(0, idx + 1), updated, ...remaining.slice(idx + 1)];
+    }
+  }
+  if (crossColumn) {
+    // Matches backend default placement ("top" on cross-column move without neighbor).
+    const firstInCol = remaining.findIndex((t) => !t.parent_id && t.column_id === destColumn.id);
+    if (firstInCol >= 0) {
+      return [...remaining.slice(0, firstInCol), updated, ...remaining.slice(firstInCol)];
+    }
+    return [updated, ...remaining];
+  }
+  return [...remaining, updated];
+}
+
 /**
  * Announces a drag or keyboard move politely via pragmatic-drag-and-drop's
  * shared `role="status"` live region (tagged with `aria-live="polite"`).
@@ -256,9 +325,14 @@ export function computeHorizontalColumnMove(
 export function announceTaskAction(message: string): void {
   if (typeof document === 'undefined' || !message) return;
   announce(message);
-  const region = document.querySelector('body > div[role="status"]');
-  if (region && !region.hasAttribute('aria-live')) {
-    region.setAttribute('aria-live', 'polite');
+  const candidates = document.querySelectorAll<HTMLElement>('body > div[role="status"]');
+  for (const node of candidates) {
+    if (node.style.position === 'absolute' && node.style.width === '1px') {
+      if (!node.hasAttribute('aria-live')) {
+        node.setAttribute('aria-live', 'polite');
+      }
+      break;
+    }
   }
 }
 

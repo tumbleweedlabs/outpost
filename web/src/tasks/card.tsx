@@ -70,6 +70,7 @@ export function Card({
   tabbable,
   pending,
   draggableEnabled = false,
+  showNestSlot = false,
   armed = false,
   dragging = false,
   dropLine = null,
@@ -87,6 +88,7 @@ export function Card({
   tabbable: boolean;
   pending?: boolean;
   draggableEnabled?: boolean;
+  showNestSlot?: boolean;
   armed?: boolean;
   dragging?: boolean;
   dropLine?: 'before' | 'after' | null;
@@ -253,7 +255,7 @@ export function Card({
               )}
             </ul>
           ))}
-        {draggableEnabled && (
+        {showNestSlot && (
           <div className="task-slot" aria-hidden={!armed} data-testid={`task-nest-slot-${task.ref}`}>
             <div className="task-slot-inner">Drop to make a subtask</div>
           </div>
