@@ -1,6 +1,6 @@
 import { skipToken, useInfiniteQuery } from '@tanstack/react-query';
 import { useLocation, useNavigate } from '@tanstack/react-router';
-import { ListFilter, Paperclip, Star, X } from 'lucide-react';
+import { ListFilter, Paperclip, Pin, Star, X } from 'lucide-react';
 import { useEffect, useMemo, useState, type LiHTMLAttributes } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
@@ -371,6 +371,7 @@ export function MailSearchResults({
                       <bdi>{senderLabel(hit)}</bdi>
                     </span>
                     <span className="mail-row-meta">
+                      {hit.is_pinned && <Pin size={13} strokeWidth={1.75} className="mail-pin-icon" aria-label="Pinned" />}
                       {hit.is_flagged && <Star size={13} strokeWidth={1.75} className="mail-flag-icon" aria-label="Flagged" />}
                       {hit.has_attachments && <Paperclip size={13} strokeWidth={1.75} aria-label="Has attachment" />}
                       <time dateTime={hit.received_at}>{formatShortDate(hit.received_at)}</time>
