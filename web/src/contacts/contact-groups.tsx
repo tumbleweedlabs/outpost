@@ -11,6 +11,8 @@ import { IconButton, Tip } from '../components/ui/icon-button';
 import { closeToast, showToast } from '../components/ui/toast';
 import { openCompose } from '../mail/compose/store';
 import { newIdempotencyKey } from '../notes/api';
+import type { AddressBook } from './contact-bulk-dialog';
+import { groupDropKey, type ContactDropController } from './contact-drag';
 import { useHeldCount } from './held-deletes';
 import './contact-groups.css';
 
@@ -128,8 +130,9 @@ const groupContextActions = defineContextMenuActions<GroupMenuTarget>([
   },
 ]);
 
-export function ContactGroupSidebar({ scope, groupID, disabled, readOnly, synced, suppressContextTouch = false, select, addMembers }: {
+export function ContactGroupSidebar({ scope, book, groupID, disabled, readOnly, synced, suppressContextTouch = false, drop, select, addMembers }: {
   scope: Scope;
+  book?: AddressBook;
   groupID: string;
   disabled: boolean;
   /** A read-only Address Book shows its Groups without the editing actions. */
@@ -138,6 +141,7 @@ export function ContactGroupSidebar({ scope, groupID, disabled, readOnly, synced
   synced?: boolean;
   /** Suppresses right-click menus on touch/phone surfaces where ⋯ is always visible. */
   suppressContextTouch?: boolean;
+  drop?: ContactDropController;
   select: (id: string) => void;
   addMembers: (id: string) => void;
 }) {
@@ -191,7 +195,13 @@ export function ContactGroupSidebar({ scope, groupID, disabled, readOnly, synced
       >
         <ul aria-label="Contact Groups">
           {visibleGroups.map((group) => (
-            <li key={group.id} className="contacts-nav-row" data-group-id={group.id}>
+            <li
+              key={group.id}
+              className="contacts-nav-row"
+              data-group-id={group.id}
+              data-drop={drop?.getDropState(groupDropKey(group.id))}
+              {...(drop?.groupProps(group, book) ?? {})}
+            >
               <button type="button" className="contacts-nav-item" aria-current={groupID === group.id ? 'true' : undefined}
                 aria-describedby={`${countID}-${group.id}`} disabled={disabled} onClick={() => select(group.id)}>
                 <Users size={16} strokeWidth={1.5} aria-hidden="true" />
@@ -368,6 +378,34 @@ export function GroupAssignment({ scope, contactIDs, existing, bulk, initialGrou
   );
 }
 
+export function useAddContactsToGroup(userID: string) {
+  const cache = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ group, contactIDs }: { group: Group; contactIDs: string[] }) =>
+      requireData(await apiClient.PATCH('/api/v1/contact-groups/{id}', {
+        params: { path: { id: group.id } },
+        headers: { 'If-Match': group.etag },
+        body: { add_contact_ids: contactIDs },
+      })),
+    onSuccess: async (_, { group, contactIDs }) => {
+      showToast({
+        message: `Added ${contactIDs.length === 1 ? '1 contact' : contactIDs.length + ' contacts'} to ${group.name}`,
+      });
+      await refreshContactGroups(cache, { userID, bookID: group.address_book_id });
+    },
+    onError: async (error, { group }) => {
+      showToast({
+        tone: 'error',
+        message: `Could not add to ${group.name}`,
+        detail: groupChanged(error) ? 'The group changed somewhere else. Try again.' : error.message,
+      });
+      if (groupChanged(error)) {
+        await refreshContactGroups(cache, { userID, bookID: group.address_book_id });
+      }
+    },
+  });
+}
+
 /** "Add to group": one click opens the Groups, a second adds the selected Contacts. */
 export function AddToGroupMenu({ scope, contactIDs, disabled, complete }: {
   scope: Scope;
@@ -376,24 +414,17 @@ export function AddToGroupMenu({ scope, contactIDs, disabled, complete }: {
   complete: (assigned: string[]) => void;
 }) {
   const { groups, query } = useBookGroups(scope);
-  const mutation = useGroupMutation(scope);
+  const addMembers = useAddContactsToGroup(scope.userID);
   function add(group: Group) {
     const ids = contactIDs;
-    mutation.mutate({ kind: 'edit', group, body: { add_contact_ids: ids } }, {
-      onSuccess: () => {
-        showToast({ message: `Added ${ids.length === 1 ? '1 contact' : ids.length + ' contacts'} to ${group.name}` });
-        complete(ids);
-      },
-      onError: (error) => showToast({
-        tone: 'error', message: `Could not add to ${group.name}`,
-        detail: groupChanged(error) ? 'The group changed somewhere else. Try again.' : error.message,
-      }),
+    addMembers.mutate({ group, contactIDs: ids }, {
+      onSuccess: () => complete(ids),
     });
   }
   return (
     <Menu side="bottom" align="start" label="Add to group" trigger={
       <MenuTrigger render={<IconButton icon={Users} label="Add to group"
-        disabled={disabled || mutation.isPending || !contactIDs.length} />} />}>
+        disabled={disabled || addMembers.isPending || !contactIDs.length} />} />}>
       {groups.map((group) => (
         <MenuItem key={group.id} className="menu-item" onClick={() => add(group)}>{group.name}</MenuItem>
       ))}

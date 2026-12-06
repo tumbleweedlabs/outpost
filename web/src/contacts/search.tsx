@@ -1,5 +1,5 @@
 import { useInfiniteQuery, skipToken } from '@tanstack/react-query';
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState, type DragEvent } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
@@ -74,7 +74,7 @@ export function validateContactSearch({ contact, q, books }: Record<string, unkn
  * without blanking, so typing never empties the pane. `onShowing` says when
  * results have taken the list's place.
  */
-export function ContactSearch({ userID, activeBook, draft, setDraft, books, moreBooks, allBooks = false, onAllBooksTaken, selected, disabled, onSelect, onShowing }: {
+export function ContactSearch({ userID, activeBook, draft, setDraft, books, moreBooks, allBooks = false, onAllBooksTaken, selected, disabled, canDrag = false, draggingIDs, onDragStart, onDragEnd, onSelect, onShowing }: {
   userID: string;
   /** The open Address Book, where a search starts. */
   activeBook: string;
@@ -88,6 +88,10 @@ export function ContactSearch({ userID, activeBook, draft, setDraft, books, more
   onAllBooksTaken?: () => void;
   selected: string;
   disabled: boolean;
+  canDrag?: boolean;
+  draggingIDs?: ReadonlySet<string>;
+  onDragStart?: (event: DragEvent, hit: { id: string; addressBookID: string; name: string }) => void;
+  onDragEnd?: () => void;
   onSelect: (id: string, book: string) => void;
   onShowing: (showing: boolean) => void;
 }) {
@@ -182,8 +186,16 @@ export function ContactSearch({ userID, activeBook, draft, setDraft, books, more
         {hits.map((hit) => {
           const name = splitHighlightedSegments(hit.name_highlight).map(({ text }) => text).join('');
           const line = hitLine(hit.snippet, hit.emails ?? [], hit.organization, name);
+          const draggable = canDrag && !disabled;
           return (
-            <li key={hit.id}>
+            <li
+              key={hit.id}
+              data-contact-id={hit.id}
+              data-dragging={draggingIDs?.has(hit.id) ? 'true' : undefined}
+              draggable={draggable}
+              onDragStart={draggable && onDragStart ? (event) => onDragStart(event, { id: hit.id, addressBookID: hit.address_book_id, name }) : undefined}
+              onDragEnd={onDragEnd}
+            >
               <button type="button" disabled={disabled} aria-current={selected === hit.id || undefined}
                 onClick={() => onSelect(hit.id, hit.address_book_id)}>
                 <ContactAvatar size={36} {...avatarLook(hit.id, name)} />
