@@ -34,18 +34,19 @@ func (f Fields) empty() bool {
 
 // Details exposes the editable fields without replacing the Agenda projections.
 type Details struct {
-	WallStart    string        `json:"wall_start"`
-	WallEnd      string        `json:"wall_end,omitempty" doc:"Exclusive source wall time, empty when no timed end is projected."`
-	Timezone     string        `json:"timezone,omitempty"`
-	EndTimezone  string        `json:"end_timezone,omitempty"`
-	Location     string        `json:"location,omitempty"`
-	URL          string        `json:"url,omitempty"`
-	Description  string        `json:"description,omitempty"`
-	Availability string        `json:"availability" enum:"busy,free"`
-	Organizer    string        `json:"organizer,omitempty" doc:"Organizer email address, empty when the event names none."`
-	Attendees    []string      `json:"attendees"`
-	AlarmOffsets []AlarmOffset `json:"alarm_offsets"`
-	OtherAlarms  int           `json:"other_alarms" doc:"Number of native alarms whose offsets the editor does not change."`
+	WallStart     string        `json:"wall_start"`
+	WallEnd       string        `json:"wall_end,omitempty" doc:"Exclusive source wall time, empty when no timed end is projected."`
+	Timezone      string        `json:"timezone,omitempty"`
+	EndTimezone   string        `json:"end_timezone,omitempty"`
+	Location      string        `json:"location,omitempty"`
+	URL           string        `json:"url,omitempty"`
+	ConferenceURL string        `json:"conference_url,omitempty" doc:"HTTP or HTTPS meeting URL from CONFERENCE or X-GOOGLE-CONFERENCE."`
+	Description   string        `json:"description,omitempty"`
+	Availability  string        `json:"availability" enum:"busy,free"`
+	Organizer     string        `json:"organizer,omitempty" doc:"Organizer email address, empty when the event names none."`
+	Attendees     []string      `json:"attendees"`
+	AlarmOffsets  []AlarmOffset `json:"alarm_offsets"`
+	OtherAlarms   int           `json:"other_alarms" doc:"Number of native alarms whose offsets the editor does not change."`
 }
 
 func propertyZone(prop *ical.Prop) string {
@@ -77,6 +78,7 @@ func eventDetails(event ical.Event) Details {
 	if prop := event.Props.Get(ical.PropURL); prop != nil {
 		d.URL = prop.Value
 	}
+	d.ConferenceURL = conferenceURL(event)
 	if prop := event.Props.Get(ical.PropTransparency); prop != nil && strings.EqualFold(prop.Value, "TRANSPARENT") {
 		d.Availability = "free"
 	}
@@ -91,6 +93,79 @@ func eventDetails(event ical.Event) Details {
 		}
 	}
 	return d
+}
+
+// conferenceURL returns the best HTTP(S) meeting URL from CONFERENCE (RFC 7986)
+// or X-GOOGLE-CONFERENCE properties, preferring video conferences first.
+// CONFERENCE entries explicitly marked as non-call features (such as CHAT, FEED,
+// MODERATOR, PHONE, or SCREEN without VIDEO/AUDIO) are skipped.
+func conferenceURL(event ical.Event) string {
+	var video, audio, unfeatured string
+	for _, prop := range event.Props.Values("CONFERENCE") {
+		href := httpConferenceURL(prop.Value)
+		if href == "" {
+			continue
+		}
+		if conferenceHasFeature(prop.Params, "VIDEO") {
+			if video == "" {
+				video = href
+			}
+			continue
+		}
+		if conferenceHasFeature(prop.Params, "AUDIO") {
+			if audio == "" {
+				audio = href
+			}
+			continue
+		}
+		if len(prop.Params.Values("FEATURE")) == 0 && unfeatured == "" {
+			unfeatured = href
+		}
+	}
+	if video != "" {
+		return video
+	}
+	for _, prop := range event.Props.Values("X-GOOGLE-CONFERENCE") {
+		if href := httpConferenceURL(prop.Value); href != "" {
+			return href
+		}
+	}
+	if audio != "" {
+		return audio
+	}
+	return unfeatured
+}
+
+func conferenceHasFeature(params ical.Params, feature string) bool {
+	for _, raw := range params.Values("FEATURE") {
+		for _, part := range strings.Split(raw, ",") {
+			if strings.EqualFold(strings.TrimSpace(part), feature) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func httpConferenceURL(raw string) string {
+	value := strings.TrimSpace(raw)
+	if value == "" || strings.ContainsAny(value, "\r\n\t ") {
+		return ""
+	}
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f {
+			return ""
+		}
+	}
+	uri, err := url.Parse(value)
+	if err != nil || (uri.Scheme != "https" && uri.Scheme != "http") || uri.User != nil {
+		return ""
+	}
+	host := uri.Hostname()
+	if host == "" || host == "." || host == ".." {
+		return ""
+	}
+	return value
 }
 
 func projectDetails(event ical.Event, start *ical.Prop, startValue, endValue, endZone string) Details {

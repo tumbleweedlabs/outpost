@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { Ellipsis, MapPin, Pencil, Trash2, Video, X } from 'lucide-react';
+import { Ellipsis, Link2, MapPin, Pencil, Trash2, X } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { apiClient } from '../api/client';
 import { checkResponse, requireData } from '../api/result';
@@ -23,6 +23,8 @@ import type { PendingDelete } from './pending-deletes';
 import { AlarmEditor, type AlarmDraft } from './alarm-editor';
 import { AttendeeField } from './attendee-field';
 import { addAttendees, splitAddresses } from './attendees';
+import { EventUrlText, JoinMeetingButton, LinkedText } from './event-links';
+import { findMeetingLink, safeHttpURL } from './links';
 import { RecurrenceEditor, type RecurrenceRule } from './recurrence-editor';
 import { ComposeLink, ComposeLinks } from '../mail/people/compose-link';
 import { defaultSender, invitationPlan, InvitationStep, NoSenderNotice, planIsEmpty, planRecipients, useInvitationSenders, type InvitationPlan } from './invitation-step';
@@ -114,16 +116,6 @@ function payload(draft: Draft, original?: Draft) {
 
 function normalizeWall(value: string) {
   return value.length === 16 ? value + ':00' : value;
-}
-
-function meetingHref(value?: string) {
-  if (!value) return undefined;
-  try {
-    const url = new URL(value);
-    if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) return url.href;
-  } catch {
-    // Imported events can have non-web or malformed URLs.
-  }
 }
 
 function detailTime(value: string, format: TimeFormat, zone?: string) {
@@ -625,7 +617,9 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     </select></label>
   );
   const dateType = draft.allDay ? 'date' : 'datetime-local';
-  const join = meetingHref(shown?.url);
+  const join = shown ? findMeetingLink(shown) : undefined;
+  const urlHref = safeHttpURL(shown?.url);
+  const showUrl = Boolean(shown?.url) && (!join || urlHref !== join.href);
   const importedZone = snapshot?.timezone;
   const zoneOptions = importedZone && !timeZones.includes(importedZone) ? [importedZone, ...timeZones] : timeZones;
 
@@ -688,10 +682,10 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       <span className="calendar-swatch" style={calendarColor(calendar.color)} aria-hidden="true" />
       <span>{calendar.name}{readOnly && ' · Read only'}</span>
     </p>}
-    {shown?.location && <p className="calendar-event-line"><MapPin size={16} strokeWidth={1.5} aria-hidden="true" /><span>{shown.location}</span></p>}
-    {join && <p className="calendar-event-line"><Video size={16} strokeWidth={1.5} aria-hidden="true" />
-      <a href={join} target="_blank" rel="noopener noreferrer">Join meeting</a></p>}
-    {shown?.description && <p className="calendar-event-description">{shown.description}</p>}
+    {shown?.location && <p className="calendar-event-line"><MapPin size={16} strokeWidth={1.5} aria-hidden="true" /><span><LinkedText text={shown.location} /></span></p>}
+    {join && <p className="calendar-event-join"><JoinMeetingButton href={join.href} /></p>}
+    {showUrl && shown?.url && <p className="calendar-event-line"><Link2 size={16} strokeWidth={1.5} aria-hidden="true" /><span><EventUrlText value={shown.url} /></span></p>}
+    {shown?.description && <p className="calendar-event-description"><LinkedText text={shown.description} /></p>}
     {shown && <dl className="calendar-event-details">
       {shown.availability === 'free' && <><dt>Availability</dt><dd>Free</dd></>}
       {shown.organizer && <><dt>Organizer</dt><dd><ComposeLink address={shown.organizer} onOpen={onClose} /></dd></>}
