@@ -6426,7 +6426,10 @@ export interface components {
             is_answered: boolean;
             is_draft: boolean;
             is_flagged: boolean;
+            is_pinned: boolean;
             is_read: boolean;
+            /** @description When the message was pinned inside Outpost (empty when not pinned). */
+            pinned_at?: string;
             received_at: string;
             /** @description When the message last came back from Snooze. */
             resurfaced_at?: string;
@@ -6452,6 +6455,7 @@ export interface components {
             /** @description Conversation identifier (thr_...). */
             id: string;
             is_flagged: boolean;
+            is_pinned: boolean;
             /** @description True when no message in the conversation is unread. */
             is_read: boolean;
             /** @description When the newest message in the folder or view arrived. */
@@ -6465,6 +6469,8 @@ export interface components {
             message_count: number;
             /** @description Distinct senders, oldest first, at most four. */
             participants: components["schemas"]["MailAddress"][] | null;
+            /** @description When the conversation was last pinned inside Outpost (empty when not pinned). */
+            pinned_at?: string;
             /** @description When the conversation last came back from Snooze. */
             resurfaced_at?: string;
             /** @description Preview of the newest message in the folder or view. */
@@ -6734,11 +6740,11 @@ export interface components {
         };
         MailMessageActionRequest: {
             /**
-             * @description What to do. delete removes the messages for good and is allowed only in Trash and Spam. move needs destination_folder_id.
+             * @description What to do. delete removes the messages for good and is allowed only in Trash and Spam. move needs destination_folder_id. pin and unpin are Workspace-local and never reach IMAP.
              * @enum {string}
              */
-            action: "archive" | "trash" | "delete" | "spam" | "not_spam" | "move" | "mark_read" | "mark_unread" | "flag" | "unflag";
-            /** @description Conversations to act on (thr_...). Moves and deletes take only the conversation's messages in folder_id or view; mark and flag take every copy. */
+            action: "archive" | "trash" | "delete" | "spam" | "not_spam" | "move" | "mark_read" | "mark_unread" | "flag" | "unflag" | "pin" | "unpin";
+            /** @description Conversations to act on (thr_...). Moves and deletes take only the conversation's messages in folder_id or view; mark and flag take every copy; pin pins the newest message in scope and unpin clears every message. */
             conversation_ids?: string[] | null;
             /** @description Target folder for move (mfl_...), in the same Mail Account as each message. */
             destination_folder_id?: string;
@@ -6776,8 +6782,11 @@ export interface components {
             is_answered: boolean;
             is_draft: boolean;
             is_flagged: boolean;
+            is_pinned: boolean;
             is_read: boolean;
             message_id?: string;
+            /** @description When the message was pinned inside Outpost (empty when not pinned). */
+            pinned_at?: string;
             received_at: string;
             references: string[] | null;
             reply_to: components["schemas"]["MailAddress"][] | null;
@@ -6846,7 +6855,10 @@ export interface components {
             is_answered: boolean;
             is_draft: boolean;
             is_flagged: boolean;
+            is_pinned: boolean;
             is_read: boolean;
+            /** @description When the message was pinned inside Outpost (empty when not pinned). */
+            pinned_at?: string;
             received_at: string;
             /** @description When the message last came back from Snooze. */
             resurfaced_at?: string;
@@ -7011,7 +7023,10 @@ export interface components {
             is_answered: boolean;
             is_draft: boolean;
             is_flagged: boolean;
+            is_pinned: boolean;
             is_read: boolean;
+            /** @description When the message was pinned inside Outpost (empty when not pinned). */
+            pinned_at?: string;
             received_at: string;
             /** @description When the message last came back from Snooze. */
             resurfaced_at?: string;
@@ -24692,6 +24707,8 @@ export interface operations {
                 folder_id?: string;
                 /** @description Unified view filter when folder_id is omitted (default all_inboxes). */
                 view?: "all_inboxes" | "flagged" | "drafts" | "sent" | "all_mail" | "snoozed";
+                /** @description Ordering for the list. default puts pinned mail first in Inbox and All Inboxes; newest sorts strictly by date, ignoring pins. */
+                sort?: "default" | "newest";
                 /** @description Opaque keyset pagination cursor from the previous page. */
                 cursor?: string;
                 /** @description Maximum messages per page (default 50, max 200). */
