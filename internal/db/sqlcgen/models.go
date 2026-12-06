@@ -568,6 +568,7 @@ type MailAccount struct {
 	Pop3DeleteOnEmptyTrash bool           `json:"pop3_delete_on_empty_trash"`
 	OauthApplicationID     sql.NullString `json:"oauth_application_id"`
 	CredentialGeneration   int64          `json:"credential_generation"`
+	SortPosition           int64          `json:"sort_position"`
 }
 
 type MailAccountSyncState struct {

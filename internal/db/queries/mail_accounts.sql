@@ -5,7 +5,7 @@ INSERT INTO mail_accounts (
     smtp_host, smtp_port, smtp_security, smtp_username,
     saves_sent_mail, tls_pinned_cert_pem, tls_pinned_cert_sha256,
     credential_cipher, state, last_error, last_synced_at,
-    version, created_at, updated_at
+    sort_position, version, created_at, updated_at
 ) VALUES (
     sqlc.arg(id), sqlc.arg(workspace_id), sqlc.arg(name), sqlc.arg(email), sqlc.arg(color),
     sqlc.arg(provider), sqlc.arg(protocol), sqlc.arg(auth_kind),
@@ -13,6 +13,7 @@ INSERT INTO mail_accounts (
     sqlc.arg(smtp_host), sqlc.arg(smtp_port), sqlc.arg(smtp_security), sqlc.arg(smtp_username),
     sqlc.arg(saves_sent_mail), sqlc.arg(tls_pinned_cert_pem), sqlc.arg(tls_pinned_cert_sha256),
     sqlc.arg(credential_cipher), sqlc.arg(state), sqlc.arg(last_error), sqlc.arg(last_synced_at),
+    (SELECT COALESCE(MAX(sort_position) + 1, 0) FROM mail_accounts WHERE workspace_id = sqlc.arg(workspace_id)),
     1, sqlc.arg(created_at), sqlc.arg(updated_at)
 )
 RETURNING *;
@@ -26,9 +27,26 @@ WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id);
 SELECT *
 FROM mail_accounts
 WHERE workspace_id = sqlc.arg(workspace_id)
-  AND (sqlc.arg(after_id) = '' OR id > sqlc.arg(after_id))
-ORDER BY id ASC
+  AND (
+      CAST(sqlc.arg(after_id) AS TEXT) = ''
+      OR sort_position > sqlc.arg(after_sort_position)
+      OR (sort_position = sqlc.arg(after_sort_position) AND id > CAST(sqlc.arg(after_id) AS TEXT))
+  )
+ORDER BY sort_position ASC, id ASC
 LIMIT sqlc.arg(page_size);
+
+-- name: ListAllMailAccounts :many
+SELECT *
+FROM mail_accounts
+WHERE workspace_id = sqlc.arg(workspace_id)
+ORDER BY sort_position ASC, id ASC;
+
+-- name: UpdateMailAccountSortPosition :one
+UPDATE mail_accounts
+SET sort_position = sqlc.arg(sort_position),
+    updated_at = sqlc.arg(updated_at)
+WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id)
+RETURNING *;
 
 -- name: UpdateMailAccount :one
 UPDATE mail_accounts
