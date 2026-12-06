@@ -1,18 +1,19 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
+import { Repeat } from 'lucide-react';
 import { useId, useLayoutEffect, useMemo, useRef, type CSSProperties, type PointerEvent, type ReactNode, type RefObject } from 'react';
 import { ContextMenu, ContextMenuActionList, resolveContextMenuEntries } from '../components/ui/context-menu';
 import { MenuItem, MenuLinkItem, MenuSeparator } from '../components/ui/menu';
 import { Popover } from '../components/ui/popover';
 import {
-  addDays, compactTimeRange, eventCardTime, eventRange, eventDayLabel, eventTimeLabel, formatDate, formatMinutes, layoutDayStrips, layoutTimedEvents, wallMinutes,
-  type CalendarEvent, type CalendarResource, type ScheduledEvent, type ScheduleItem, type TimeFormat,
+  addDays, compactTimeRange, eventCardTime, eventRange, eventDayLabel, eventTimeLabel, formatDate, formatMinutes, isScheduledEvent, isScheduledTask, layoutDayStrips, layoutTimedEvents, wallMinutes,
+  type CalendarEvent, type CalendarResource, type CalendarTask, type ScheduledEvent, type ScheduleItem, type TimeFormat,
 } from './dates';
 import { calendarEventContextActions, calendarSlotContextActions, getCalendarEventActionRules } from './event-actions';
 import { getCalendarEvent } from './event-mutation';
 import type { GridCreateTime, GridTimeChange } from './event-timing';
 import { wallTime } from './quick-time';
-import { timeSlotAtPointer, useTimeGridDrag } from './time-grid-drag';
+import { timeSlotAtPointer, useMonthTaskDrag, useTimeGridDrag } from './time-grid-drag';
 
 /** A new event on the grid: minutes after midnight on its day, and its calendar's colour. */
 export type GridDraft = { day: string; start: number; end: number; allDay: boolean; summary: string; color?: string };
@@ -32,12 +33,19 @@ type ScheduleProps = {
   busy: boolean;
   /** Opens an event; options jump straight to edit, duplicate, or delete. */
   onEvent: (event: CalendarEvent, options?: ScheduleEventActionOptions) => void;
+  /** Opens a task in the Task dialog over the Calendar. */
+  onTask?: (task: CalendarTask) => void;
+  /** Checks off or unchecks a task in place on the Calendar. */
+  onToggleTask?: (task: CalendarTask, nextDone: boolean) => void;
+  /** Snoozes a task to a new due date (and optional due time) on drag. */
+  onSnoozeTask?: (task: CalendarTask, dueDate: string, dueTime?: string) => void;
   /** The event last opened or created, shown highlighted: an event ID, or ID/recurrence ID for one occurrence. */
   selected?: string;
 };
 
 export function occurrenceKey(item: ScheduleItem) {
   if ('contactID' in item) return item.contactID + '/' + item.firstDay;
+  if (isScheduledTask(item)) return 'task/' + item.task.id;
   const { event } = item;
   return event.recurrence_id ? event.id + '/' + event.recurrence_id : event.id;
 }
@@ -46,11 +54,13 @@ export function calendarColor(value: string): CSSProperties {
   return { '--calendar-color': value } as CSSProperties;
 }
 
-function EventButton({ item, format, busy, onEvent, selected, style, showTime = false, showRepeats = true, nested = false, short = false, onDrag }: {
+function EventButton({ item, format, busy, onEvent, onTask, onToggleTask, selected, style, showTime = false, showRepeats = true, nested = false, short = false, onDrag }: {
   item: ScheduleItem;
   format: TimeFormat;
   busy: boolean;
   onEvent: ScheduleProps['onEvent'];
+  onTask?: ScheduleProps['onTask'];
+  onToggleTask?: ScheduleProps['onToggleTask'];
   selected?: string;
   style?: CSSProperties;
   showTime?: boolean;
@@ -60,6 +70,61 @@ function EventButton({ item, format, busy, onEvent, selected, style, showTime = 
   short?: boolean;
   onDrag?: (event: PointerEvent<HTMLButtonElement>) => void;
 }) {
+  if (isScheduledTask(item)) {
+    const { task, done, overdue } = item;
+    const name = task.title || 'Untitled task';
+    const time = eventTimeLabel(item, format);
+    const description = [
+      item.calendar.name,
+      task.parent_title,
+      eventDayLabel(item),
+      time,
+      overdue && 'Overdue',
+      done && 'Done',
+      task.has_recurrence && 'Repeats',
+      'Read only',
+    ].filter(Boolean).join(', ');
+    const color = overdue ? 'var(--status-err)' : item.calendar.color;
+    return (
+      <div
+        className="calendar-event calendar-task"
+        data-task-id={task.id}
+        data-task-ref={task.ref}
+        data-testid={`calendar-task-${task.ref}`}
+        data-overdue={overdue || undefined}
+        data-done={done || undefined}
+        data-nested={nested || undefined}
+        data-draggable={!!onDrag || undefined}
+        style={{ ...calendarColor(color), ...style }}
+        title={[name, description].join(' · ')}
+      >
+        <input
+          type="checkbox"
+          className="calendar-task-check"
+          data-testid={`calendar-task-check-${task.ref}`}
+          checked={done}
+          disabled={busy}
+          aria-label={done ? `Mark ${name} not done` : `Check off ${name}`}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+          onChange={() => onToggleTask?.(task, !done)}
+        />
+        <button
+          type="button"
+          className="calendar-task-open"
+          disabled={busy}
+          aria-label={name}
+          aria-description={description}
+          onPointerDown={onDrag}
+          onClick={() => onTask?.(task)}
+        >
+          <span className="calendar-event-title">{name}</span>
+          {showTime && !item.allDay && <span className="calendar-event-time">{eventCardTime(item, format)}</span>}
+          {task.has_recurrence && <Repeat size={11} className="calendar-task-repeat" aria-hidden="true" />}
+        </button>
+      </div>
+    );
+  }
   const name = item.event.summary || 'Untitled event';
   const time = eventTimeLabel(item, format);
   const sourceZone = item.event.start_zone || item.event.end_zone;
@@ -110,7 +175,7 @@ function openingHour(now: string) {
   return Math.min(18, Math.max(7, Math.floor(wallMinutes(now) / 60) - 1));
 }
 
-export function TimeGrid({ days, events, today, format, busy, onEvent, selected, now, scroll, onDay, canCreate, onCreate, onChange, draft }: ScheduleProps & {
+export function TimeGrid({ days, events, today, format, busy, onEvent, onTask, onToggleTask, onSnoozeTask, selected, now, scroll, onDay, canCreate, onCreate, onChange, draft }: ScheduleProps & {
   now: string;
   /** Where the grid was scrolled, kept by the page so paging keeps the visible hours. */
   scroll: RefObject<number | undefined>;
@@ -142,8 +207,15 @@ export function TimeGrid({ days, events, today, format, busy, onEvent, selected,
   }, []);
 
   const strips = layoutDayStrips(events, days);
-  const { handlers, start: startDrag, preview } = useTimeGridDrag({ enabled: !busy, canCreate, onCreate, onChange });
+  const maxStripRow = strips.reduce((max, { row }) => Math.max(max, row), -1);
+  const { handlers, start: startDrag, preview } = useTimeGridDrag({ enabled: !busy, canCreate, onCreate, onChange, onSnoozeTask });
   function handleFor(item: ScheduleItem) {
+    if (isScheduledTask(item)) {
+      if (item.done || !onSnoozeTask) return;
+      return (event: PointerEvent<HTMLButtonElement>) => {
+        startDrag(event, { kind: 'snooze', item });
+      };
+    }
     if ('contactID' in item || item.calendar.read_only || item.event.start_zone || item.event.end_zone ||
       (item.event.recurring && !item.event.recurrence_id)) return;
     return (event: PointerEvent<HTMLButtonElement>) => {
@@ -153,7 +225,7 @@ export function TimeGrid({ days, events, today, format, busy, onEvent, selected,
   }
   return (
     <div className="calendar-time-scroll" ref={scroller} style={{ '--day-count': dayCount } as CSSProperties}
-      onScroll={(event) => { scroll.current = event.currentTarget.scrollTop; }}>
+      onScroll={(event) => { scroll.current = event.currentTarget.scrollTop; }} {...handlers}>
       <div className="calendar-time-header" ref={header}>
         <div className="calendar-grid-tracks calendar-day-headings">
           {days.map((day, index) => <button key={day} type="button" style={{ gridColumn: index + 2 }}
@@ -165,15 +237,21 @@ export function TimeGrid({ days, events, today, format, busy, onEvent, selected,
         </div>
         <section className="calendar-grid-tracks calendar-day-strips" aria-label="All-day and multi-day events">
           <span className="calendar-hour-label" style={{ gridArea: '1 / 1' }}>All day</span>
-          {strips.map(({ item, row, start, end }) => <EventButton key={occurrenceKey(item)} {...{ item, format, busy, onEvent, selected }}
+          {strips.map(({ item, row, start, end }) => <EventButton key={occurrenceKey(item)}
+            {...{ item, format, busy, onEvent, onTask, onToggleTask, selected }}
+            onDrag={isScheduledTask(item) ? handleFor(item) : undefined}
             style={{ gridColumn: `${start + 2} / ${end + 3}`, gridRow: row + 1 }} />)}
+          {preview?.kind === 'allDay' && days.includes(preview.day) && <div className="calendar-drag-preview calendar-task-drag-preview" aria-hidden="true" style={{
+            ...(preview.color ? calendarColor(preview.color) : {}),
+            gridColumn: days.indexOf(preview.day) + 2, gridRow: maxStripRow + 2,
+          }}>All day</div>}
           {draft?.allDay && days.includes(draft.day) && <div className="calendar-draft" style={{
             ...calendarColor(draft.color ?? 'var(--accent)'),
-            gridColumn: days.indexOf(draft.day) + 2, gridRow: Math.max(0, ...strips.map(({ row }) => row)) + 2,
+            gridColumn: days.indexOf(draft.day) + 2, gridRow: Math.max(0, maxStripRow) + 2,
           }}><span className="calendar-event-title">{draft.summary || 'New event'}</span></div>}
         </section>
       </div>
-      <section className="calendar-grid-tracks calendar-timed" aria-label="Timed events" ref={grid} {...handlers}>
+      <section className="calendar-grid-tracks calendar-timed" aria-label="Timed events" ref={grid}>
         <div aria-hidden="true" className="calendar-hours">
           {Array.from({ length: 24 }, (_, hour) => <div key={hour} className="calendar-hour-label">{hourLabel(hour, format)}</div>)}
         </div>
@@ -185,16 +263,22 @@ export function TimeGrid({ days, events, today, format, busy, onEvent, selected,
               onPointerDown={(event) => {
                 if (canCreate && event.target === event.currentTarget) startDrag(event, { kind: 'create' });
               }}>
-              {blocks.map(({ item, start, end, column, columns, indent }) => <EventButton key={occurrenceKey(item)}
-                {...{ item, format, busy, onEvent, selected }} onDrag={handleFor(item)} showTime={end - start >= 45}
-                short={end - start < 45} showRepeats={end - start >= 75} style={{
-                  '--indent': indent,
-                  insetBlockStart: `${start / 14.4}%`,
-                  blockSize: `${(end - start) / 14.4}%`,
-                  insetInlineStart: `calc(var(--indent) * 0.75rem + (100% - var(--indent) * 0.75rem) * ${column / columns} + 2px)`,
-                  inlineSize: `calc((100% - var(--indent) * 0.75rem) / ${columns} - 4px)`,
-                  zIndex: indent || undefined,
-                } as CSSProperties} nested={indent > 0} />)}
+              {blocks.map(({ item, start, end, column, columns, indent }) => {
+                const isTask = isScheduledTask(item);
+                return <EventButton key={occurrenceKey(item)}
+                  {...{ item, format, busy, onEvent, onTask, onToggleTask, selected }} onDrag={handleFor(item)}
+                  showTime={isTask ? true : end - start >= 45}
+                  short={!isTask && end - start < 45} showRepeats={!isTask && end - start >= 75} style={{
+                    '--indent': indent,
+                    insetBlockStart: isTask
+                      ? `min(${start / 14.4}%, calc(100% - var(--calendar-task-chip-height)))`
+                      : `${start / 14.4}%`,
+                    ...(isTask ? {} : { blockSize: `${(end - start) / 14.4}%` }),
+                    insetInlineStart: `calc(var(--indent) * 0.75rem + (100% - var(--indent) * 0.75rem) * ${column / columns} + 2px)`,
+                    inlineSize: `calc((100% - var(--indent) * 0.75rem) / ${columns} - 4px)`,
+                    zIndex: indent || undefined,
+                  } as CSSProperties} nested={indent > 0} />;
+              })}
               {draft && !draft.allDay && draft.day === day && <div className="calendar-draft" style={{
                 ...calendarColor(draft.color ?? 'var(--accent)'),
                 insetBlockStart: `${draft.start / 14.4}%`,
@@ -203,11 +287,17 @@ export function TimeGrid({ days, events, today, format, busy, onEvent, selected,
                 <span className="calendar-event-title">{draft.summary || 'New event'}</span>
                 <span className="calendar-event-time">{formatMinutes(draft.start, format)} – {formatMinutes(draft.end % 1440, format)}</span>
               </div>}
-              {preview?.day === day && <div className="calendar-drag-preview" aria-hidden="true" style={{
-                ...(preview.color ? calendarColor(preview.color) : {}),
-                insetBlockStart: `${preview.start / 14.4}%`,
-                blockSize: `${Math.max(15, preview.end - preview.start) / 14.4}%`,
-              }}>{formatMinutes(preview.start, format)} – {formatMinutes(preview.end, format)}</div>}
+              {preview?.kind === 'timed' && preview.day === day && <div
+                className={preview.isTask ? 'calendar-drag-preview calendar-task-drag-preview' : 'calendar-drag-preview'}
+                aria-hidden="true" style={{
+                  ...(preview.color ? calendarColor(preview.color) : {}),
+                  insetBlockStart: preview.isTask
+                    ? `min(${preview.start / 14.4}%, calc(100% - var(--calendar-task-chip-height)))`
+                    : `${preview.start / 14.4}%`,
+                  ...(preview.isTask ? {} : { blockSize: `${Math.max(15, preview.end - preview.start) / 14.4}%` }),
+                }}>
+                {preview.isTask ? formatMinutes(preview.start, format) : `${formatMinutes(preview.start, format)} – ${formatMinutes(preview.end, format)}`}
+              </div>}
               {day === today && <time className="calendar-now" dateTime={now}
                 style={{ insetBlockStart: `${wallMinutes(now) / 14.4}%` }} title={formatMinutes(wallMinutes(now), format)}>
                 <span className="sr-only">Current time</span>
@@ -235,37 +325,51 @@ function DayMarks({ items }: { items: ScheduleItem[] }) {
   const shown = items.length > 3 ? 2 : 3;
   return (
     <span className="calendar-month-marks" aria-hidden="true">
-      {items.slice(0, shown).map((item) => <span key={occurrenceKey(item)} className="calendar-month-mark" style={calendarColor(item.calendar.color)} />)}
+      {items.slice(0, shown).map((item) => (
+        <span
+          key={occurrenceKey(item)}
+          className="calendar-month-mark"
+          style={calendarColor(isScheduledTask(item) && item.overdue ? 'var(--status-err)' : item.calendar.color)}
+        />
+      ))}
       {items.length > shown && <span className="calendar-month-more">+{items.length - shown}</span>}
     </span>
   );
 }
 
-export function MonthGrid({ days, events, today, format, busy, onEvent, selected, date, onDay, picked }: ScheduleProps & {
+export function MonthGrid({ days, events, today, format, busy, onEvent, onTask, onToggleTask, onSnoozeTask, selected, date, onDay, picked }: ScheduleProps & {
   date: string;
   onDay: (date: string) => void;
   /** On a phone, the day whose events show under the month. */
   picked?: string;
 }) {
+  const { dropDay, start: startMonthDrag, handlers: monthDragHandlers } = useMonthTaskDrag({
+    enabled: !busy && picked === undefined && !!onSnoozeTask,
+    onSnoozeTask,
+  });
   return (
-    <div className="calendar-month-grid">
+    <div className="calendar-month-grid" {...monthDragHandlers}>
       {days.slice(0, 7).map((day) => (
         <div key={day} className="calendar-month-weekday">{formatDate(day, { weekday: 'short' })}</div>
       ))}
       {days.map((day) => (
         <div className="calendar-month-day" key={day} role="group" aria-label={formatDate(day, { dateStyle: 'full' })}
           data-calendar-day={day}
+          data-drop-target={dropDay === day || undefined}
           data-outside={day.slice(0, 7) !== date.slice(0, 7) || undefined} data-picked={day === picked || undefined}
           onClick={picked === undefined ? undefined : (event) => {
             // On a phone a tap anywhere in the day picks it, as its date button does.
-            if (!(event.target instanceof Element && event.target.closest('button'))) onDay(day);
+            if (!(event.target instanceof Element && event.target.closest('button, input'))) onDay(day);
           }}>
           <button className="calendar-date-button" type="button" aria-label={formatDate(day, { dateStyle: 'full' })}
             aria-current={day === today ? 'date' : undefined} aria-pressed={picked === undefined ? undefined : day === picked}
             aria-description={picked === undefined ? undefined : eventCount(onDayItems(events, day).length)}
             onClick={() => onDay(day)}>{Number(day.slice(-2))}</button>
           {picked === undefined
-            ? onDayItems(events, day).map((item) => <EventButton key={occurrenceKey(item)} {...{ item, format, busy, onEvent, selected }} />)
+            ? onDayItems(events, day).map((item) => <EventButton key={occurrenceKey(item)}
+              {...{ item, format, busy, onEvent, onTask, onToggleTask, selected }}
+              showTime={isScheduledTask(item)}
+              onDrag={isScheduledTask(item) && !item.done && onSnoozeTask ? (event) => startMonthDrag(event, item) : undefined} />)
             : <DayMarks items={onDayItems(events, day)} />}
         </div>
       ))}
@@ -279,7 +383,7 @@ function agendaDay(day: string, today: string) {
   return formatDate(day, { weekday: 'long', month: 'long', day: 'numeric', ...(day.slice(0, 4) !== today.slice(0, 4) && { year: 'numeric' }) });
 }
 
-export function AgendaList({ days, events, today, format, busy, onEvent, selected, loading, empty = 'No events in this period.' }: ScheduleProps & {
+export function AgendaList({ days, events, today, format, busy, onEvent, onTask, onToggleTask, selected, loading, empty = 'No events in this period.' }: ScheduleProps & {
   loading?: boolean;
   /** What shows when the period has no events. */
   empty?: string;
@@ -305,10 +409,18 @@ export function AgendaList({ days, events, today, format, busy, onEvent, selecte
           </h3>
           <ul className="agenda-events">
             {items.map((item) => (
-              <li key={occurrenceKey(item)} data-event-key={'contactID' in item ? undefined : occurrenceKey(item)} style={calendarColor(item.calendar.color)}>
+              <li
+                key={occurrenceKey(item)}
+                data-event-key={isScheduledEvent(item) ? occurrenceKey(item) : undefined}
+                style={calendarColor(isScheduledTask(item) && item.overdue ? 'var(--status-err)' : item.calendar.color)}
+              >
                 {!item.allDay && <time dateTime={item.event.start}>{eventCardTime(item, format)}</time>}
-                <EventButton {...{ item, format, busy, onEvent, selected }} />
-                <span>{item.allDay ? 'All day · ' : ''}{item.calendar.name}</span>
+                <EventButton {...{ item, format, busy, onEvent, onTask, onToggleTask, selected }} />
+                <span>
+                  {item.allDay ? 'All day · ' : ''}
+                  {item.calendar.name}
+                  {isScheduledTask(item) && item.task.parent_title ? ` · ${item.task.parent_title}` : ''}
+                </span>
                 {(item.event.start_zone || item.event.end_zone) && <span>{item.event.start_zone || item.event.end_zone}</span>}
                 {item.allDay && item.firstDay !== item.lastDay && <span>{eventDayLabel(item)}</span>}
               </li>
@@ -444,7 +556,7 @@ export function CalendarScheduleContextMenu({
   const eventsByKey = useMemo(() => {
     const map = new Map<string, ScheduledEvent>();
     for (const item of events) {
-      if ('contactID' in item) continue;
+      if (!isScheduledEvent(item)) continue;
       map.set(occurrenceKey(item), item);
     }
     return map;

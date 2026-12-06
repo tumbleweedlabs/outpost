@@ -17,9 +17,15 @@ import { savePreferences } from '../settings/save-preferences';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { configuredShortcuts, shortcutBinding, type ShortcutActionId } from '../shortcuts/registry';
 import {
-  addDays, birthdaysCalendar, desktopViews, formatDate, phoneViews, preferredCalendarClock, scheduleEvents, stepDate, todayForView, visibleDays, wallMinutes,
+  addDays, birthdaysCalendar, desktopViews, formatDate, isScheduledEvent, isScheduledTask, phoneViews, preferredCalendarClock, scheduleEvents, stepDate, tasksCalendar, todayForView, visibleDays, wallMinutes,
   type BirthdayOccurrence, type CalendarEvent as Event, type CalendarResource as Calendar, type CalendarSearch, type CalendarView, type ScheduledEvent,
 } from './dates';
+import {
+  formatDueDate, formatTaskTime, patchTaskRequest, taskColumnsQuery, useSnoozeTask, useToggleTaskDone,
+  type Task, type TaskActionExtensions,
+} from '../tasks/api';
+import { TaskSnoozeDialog, TaskSnoozeSubmenu } from '../tasks/snooze-menu';
+import { TaskDialogHost } from '../tasks/task-dialog';
 import { EventDialog, type CreateDetails } from './event-dialog';
 import { calendarsQuery } from './calendars-query';
 import { getDefaultCalendarID, getWritableCalendars, type EventStartAction } from './event-actions';
@@ -54,7 +60,6 @@ import { calendarTimeZones, zoneLabel } from './time-zones';
 import './calendar.css';
 
 type Page<T> = { items: T[] | null; next_cursor: string | null };
-const tasksCalendar = { name: 'Tasks', color: '#0891b2' };
 
 function ReadOnlyLock({ id }: { id?: string }) {
   return (
@@ -235,6 +240,40 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     queryFn: ({ signal }) => loadPages<BirthdayOccurrence>(async (after) =>
       requireData(await apiClient.GET('/api/v1/calendar/birthdays', { signal, params: { query: { from, to, after } } }))),
   });
+  const calendarTasks = useQuery({
+    queryKey: ['tasks', userID, 'calendar', from, to, clock.zone],
+    enabled: showTasks,
+    queryFn: async ({ signal }) => {
+      const items: Task[] = [];
+      let after: string | undefined;
+      for (;;) {
+        const page = requireData(await apiClient.GET('/api/v1/tasks', {
+          signal,
+          params: {
+            query: {
+              due_from: from,
+              due_to: to,
+              timezone: clock.zone,
+              limit: 200,
+              ...(after ? { after } : {}),
+            },
+          },
+        }));
+        items.push(...(page.items ?? []));
+        if (!page.has_more || !page.next_cursor) break;
+        after = page.next_cursor;
+      }
+      return items;
+    },
+  });
+  const [openTaskRef, setOpenTaskRef] = useState<string | null>(null);
+  const [snoozeDialogTask, setSnoozeDialogTask] = useState<{ task: Task; mode: 'presets' | 'custom' } | null>(null);
+  const taskColumns = useQuery({
+    ...taskColumnsQuery(userID, clock.zone),
+    enabled: Boolean(openTaskRef),
+  });
+  const toggleTaskDone = useToggleTaskDone(userID);
+  const snoozeTaskMutation = useSnoozeTask(userID);
   const [calendarForm, setCalendarForm] = useState<Calendar | 'new'>();
   const [calendarSeedName, setCalendarSeedName] = useState('');
   // The button the calendar form opened from; its popover sits beside it.
@@ -318,7 +357,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     returnFocus.current = null;
     setFocusRequests((count) => count + 1);
   }, []);
-  const formOpen = !!eventForm || !!calendarForm;
+  const formOpen = !!eventForm || !!calendarForm || !!openTaskRef;
   useEffect(() => {
     const request = focusRequest.current;
     if (!request || pending || formOpen) return;
@@ -358,6 +397,8 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       setEventForm(undefined);
       setDraft(undefined);
       setCalendarForm(undefined);
+      setOpenTaskRef(null);
+      setSnoozeDialogTask(null);
       setError('');
     }
   }, [search.event, search.occurrence]);
@@ -420,9 +461,148 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       selectedEvent.current = selection;
     }
     setCalendarForm(undefined);
+    setOpenTaskRef(null);
+    setSnoozeDialogTask(null);
     if (search.event) closeLinkedEvent();
     setError('');
   }, [closeLinkedEvent, search.event]);
+
+  const openTask = useCallback((task: Task) => {
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    returnFocus.current = active && active !== document.body ? active : null;
+    setEventForm(undefined);
+    setDraft(undefined);
+    setCalendarForm(undefined);
+    setSnoozeDialogTask(null);
+    setOpenTaskRef(task.ref);
+    setError('');
+  }, []);
+
+  const closeTaskDialog = useCallback(() => {
+    setOpenTaskRef(null);
+    setSnoozeDialogTask(null);
+    restoreCalendarFocus();
+  }, [restoreCalendarFocus]);
+
+  const handleToggleTask = useCallback((task: Task, nextDone: boolean) => {
+    toggleTaskDone.mutate(
+      { task, done: nextDone },
+      {
+        onSuccess: (result) => {
+          const cascaded = result.cascaded_subtask_ids ?? [];
+          showToast({
+            id: 'tasks-check-off',
+            message: nextDone ? `Checked off ${task.ref}` : `Reopened ${task.ref}`,
+            detail: nextDone && cascaded.length > 0
+              ? `Also checked off ${cascaded.length} ${cascaded.length === 1 ? 'subtask' : 'subtasks'}`
+              : undefined,
+            action: {
+              label: 'Undo',
+              run: () => {
+                toggleTaskDone.mutate(
+                  {
+                    task: result,
+                    done: !nextDone,
+                    restoreSubtaskIDs: nextDone && cascaded.length > 0 ? cascaded : undefined,
+                    skipIfMatch: true,
+                  },
+                  {
+                    onError: (err) => {
+                      showToast({
+                        message: nextDone ? 'Could not undo check-off' : 'Could not undo reopen',
+                        detail: err instanceof Error ? err.message : undefined,
+                        tone: 'error',
+                      });
+                    },
+                  },
+                );
+              },
+            },
+          });
+        },
+        onError: (err) => {
+          showToast({
+            message: nextDone ? 'Could not check off task' : 'Could not uncheck task',
+            detail: err instanceof Error ? err.message : undefined,
+            tone: 'error',
+          });
+        },
+      },
+    );
+  }, [toggleTaskDone]);
+
+  const handleSnoozeTask = useCallback((task: Task, dueDate: string, dueTime?: string) => {
+    const prevDueDate = task.due_date ?? '';
+    const prevDueTime = task.due_time ?? '';
+    snoozeTaskMutation.mutate(
+      { task, due_date: dueDate, due_time: dueTime },
+      {
+        onSuccess: (updated) => {
+          const labelTime = updated.due_time ? ` ${formatTaskTime(updated.due_time, format)}` : '';
+          showToast({
+            id: 'tasks-snooze',
+            message: `Snoozed ${task.ref} to ${formatDueDate(dueDate, today)}${labelTime}`,
+            action: {
+              label: 'Undo',
+              run: () => {
+                if (prevDueDate) {
+                  snoozeTaskMutation.mutate(
+                    {
+                      task: updated,
+                      due_date: prevDueDate,
+                      due_time: prevDueTime,
+                      skipIfMatch: true,
+                    },
+                    {
+                      onError: (err) => {
+                        showToast({
+                          message: 'Could not undo snooze',
+                          detail: err instanceof Error ? err.message : undefined,
+                          tone: 'error',
+                        });
+                      },
+                    },
+                  );
+                } else {
+                  void patchTaskRequest(updated.id, updated.etag, { due_date: '', due_time: '' })
+                    .then(() => client.invalidateQueries({ queryKey: ['tasks', userID] }))
+                    .catch((err) => {
+                      showToast({
+                        message: 'Could not undo snooze',
+                        detail: err instanceof Error ? err.message : undefined,
+                        tone: 'error',
+                      });
+                    });
+                }
+              },
+            },
+          });
+        },
+        onError: (err) => {
+          showToast({
+            message: 'Could not snooze task',
+            detail: err instanceof Error ? err.message : undefined,
+            tone: 'error',
+          });
+        },
+      },
+    );
+  }, [client, format, snoozeTaskMutation, today, userID]);
+
+  const taskActionExtensions = useMemo<TaskActionExtensions>(() => ({
+    renderSnoozeSubmenu: ({ task, portalContainer }) => (
+      <TaskSnoozeSubmenu
+        task={task}
+        today={today}
+        timezone={clock.zone}
+        timeFormat={format}
+        portalContainer={portalContainer}
+        onSnooze={(dueDate, dueTime) => handleSnoozeTask(task, dueDate, dueTime)}
+        onPickDate={() => setSnoozeDialogTask({ task, mode: 'custom' })}
+      />
+    ),
+    onSnooze: (task) => setSnoozeDialogTask({ task, mode: 'presets' }),
+  }), [clock.zone, format, handleSnoozeTask, today]);
 
   // A form opened from a row's menu returns focus to that menu's button.
   function openCalendar(calendar: Calendar | 'new', from?: HTMLElement | null, seedName = '') {
@@ -433,6 +613,8 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     setCalendarSeedName(calendar === 'new' ? seedName : '');
     setCalendarForm(calendar);
     setEventForm(undefined);
+    setOpenTaskRef(null);
+    setSnoozeDialogTask(null);
     setError('');
   }
 
@@ -443,7 +625,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
 
   // Escape closes an unavailable link first, then the search results.
   useEffect(() => {
-    if (eventForm || calendarForm || (!searchOpen && !search.event)) return;
+    if (eventForm || calendarForm || openTaskRef || (!searchOpen && !search.event)) return;
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
       event.preventDefault();
@@ -452,7 +634,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     };
     window.addEventListener('keydown', onEscape);
     return () => window.removeEventListener('keydown', onEscape);
-  }, [eventForm, calendarForm, searchOpen, search.event, closeLinkedEvent, closeSearch]);
+  }, [eventForm, calendarForm, openTaskRef, searchOpen, search.event, closeLinkedEvent, closeSearch]);
 
   function closeForms() {
     setCalendarForm(undefined);
@@ -494,7 +676,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   }, [draft, prefsSettled, writableCalendars, defaultCalendarID]);
 
   function startDraft({ start, end }: GridCreateTime, anchor?: HTMLElement | null) {
-    if (busy.current || eventForm || calendarForm) return;
+    if (busy.current || eventForm || calendarForm || openTaskRef) return;
     draftAnchor.current = anchor ?? null;
     const day = start.slice(0, 10);
     const from = Math.round(wallMinutes(start));
@@ -565,7 +747,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   });
   calendarCreateRef.current = {
     newEvent: (seed?: CreateActionSeed) => {
-      if (!canCreate || pending || eventForm || calendarForm) return;
+      if (!canCreate || pending || eventForm || calendarForm || openTaskRef) return;
       const seedTitle = seed?.title?.trim();
       if (seedTitle) {
         openEvent('new', { seedTitle });
@@ -606,12 +788,12 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   }, [pendingCreate, calendars.isSuccess, prefsSettled]);
 
   const onShortcut = useCallback((action: ShortcutActionId) => {
-    if (action === 'shell.focusFilter' && (eventForm || calendarForm)) return;
+    if (action === 'shell.focusFilter' && (eventForm || calendarForm || openTaskRef)) return;
     if (!action.startsWith('calendar.')) {
       shellAction(action);
       return;
     }
-    if (pending || eventForm || calendarForm) return;
+    if (pending || eventForm || calendarForm || openTaskRef) return;
     switch (action) {
       case 'calendar.newEvent': if (canCreate) openEvent('new'); break;
       case 'calendar.today': goToDate(todayForView(today, view)); break;
@@ -623,7 +805,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       case 'calendar.agenda': goToView('agenda'); break;
       case 'calendar.delete': deleteSelectedKey.current(); break;
     }
-  }, [shellAction, pending, eventForm, calendarForm, canCreate, openEvent, goToDate, goToView, today, date, view, narrow]);
+  }, [shellAction, pending, eventForm, calendarForm, openTaskRef, canCreate, openEvent, goToDate, goToView, today, date, view, narrow]);
   useShortcuts(onShortcut, false, shortcuts);
 
   async function save(action: () => Promise<void>, scope: 'editor' | 'calendar' | 'preferences' | 'grid' | 'response' = 'editor') {
@@ -737,9 +919,9 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   // while it shows in the current period.
   function deleteSelected(occurrence?: string) {
     const opened = selectedEvent.current;
-    if (!opened || !(selected === opened.id || selected?.startsWith(opened.id + '/')) || busy.current || eventForm || calendarForm) return;
+    if (!opened || !(selected === opened.id || selected?.startsWith(opened.id + '/')) || busy.current || eventForm || calendarForm || openTaskRef) return;
     const recurrenceID = occurrence ?? opened.recurrence_id;
-    const event = scheduled.find((item): item is ScheduledEvent => !('contactID' in item) &&
+    const event = scheduled.find((item): item is ScheduledEvent => isScheduledEvent(item) &&
       item.event.id === opened.id && item.event.recurrence_id === recurrenceID)?.event;
     if (!event) return;
     if (!calendars.data?.some((calendar) => calendar.id === event.calendar_id && !calendar.read_only)) return;
@@ -768,7 +950,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   }
 
   function changeGridTime({ event }: ScheduledEvent, timeChange: GridTimeChange) {
-    if (busy.current || eventForm || !calendars.data?.some((calendar) => calendar.id === event.calendar_id && !calendar.read_only)) return;
+    if (busy.current || eventForm || openTaskRef || !calendars.data?.some((calendar) => calendar.id === event.calendar_id && !calendar.read_only)) return;
     if (event.recurring) {
       openEvent(event, { timeChange });
       return;
@@ -790,10 +972,29 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
 
   const scheduled = useMemo(() => scheduleEvents(
     (events.data?.items ?? []).filter((item) => !deletePending(deletes, item)),
-    calendars.data ?? [], clock.project, showBirthdays ? birthdays.data : undefined,
-  ), [events.data, calendars.data, clock, showBirthdays, birthdays.data, deletes]);
+    calendars.data ?? [],
+    clock.project,
+    showBirthdays ? birthdays.data : undefined,
+    showTasks ? calendarTasks.data : undefined,
+    today,
+  ), [events.data, calendars.data, clock, showBirthdays, birthdays.data, showTasks, calendarTasks.data, today, deletes]);
+  const visibleCalendarTasks = useMemo(
+    () => scheduled.filter(isScheduledTask).map((item) => item.task),
+    [scheduled],
+  );
   const timeZones = useMemo(() => calendarTimeZones(browserZone, clock.zone, prefs?.calendar_timezone), [browserZone, clock.zone, prefs?.calendar_timezone]);
-  const schedule = { days, events: scheduled, today, format, busy: pending, onEvent: openEvent, selected };
+  const schedule = {
+    days,
+    events: scheduled,
+    today,
+    format,
+    busy: pending,
+    onEvent: openEvent,
+    onTask: openTask,
+    onToggleTask: handleToggleTask,
+    onSnoozeTask: handleSnoozeTask,
+    selected,
+  };
   // A new event takes focus once it shows, so the grid scrolls to where it landed.
   useEffect(() => {
     if (!focusSelected.current || !selected || pending) return;
@@ -864,7 +1065,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       { boxShadow: '0 0 0 10px color-mix(in oklab, var(--accent) 0%, transparent)' },
     ], { duration: 700, iterations: 2, easing: 'ease-out' });
     // The Delete key then works on it as on a clicked event.
-    selectedEvent.current = scheduled.find((item): item is ScheduledEvent => !('contactID' in item) &&
+    selectedEvent.current = scheduled.find((item): item is ScheduledEvent => isScheduledEvent(item) &&
       (item.event.recurrence_id ? item.event.id + '/' + item.event.recurrence_id : item.event.id) === selected)?.event;
   }, [selected, scheduled]);
 
@@ -1166,6 +1367,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
           {(calendars.isPending || events.isPending) && <p role="status">Loading Calendar…</p>}
           {showBirthdays && birthdays.isPending && <p role="status">Loading Birthdays…</p>}
           {showBirthdays && birthdays.isError && <p role="alert">Could not load Birthdays.</p>}
+          {showTasks && calendarTasks.isError && <p role="alert">Could not load Tasks.</p>}
           {searchOpen && <CalendarSearchPanel userID={userID} timezone={clock.zone} calendars={calendars.data ?? []}
             query={searchText} format={format} today={today} project={clock.project} picked={selected} side={searchSide}
             close={closeSearch} onPick={pickResult} />}
@@ -1220,7 +1422,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
               onEvent={openEvent}
               onCreate={startDraft}
             >
-              {view === 'agenda' ? <AgendaList {...schedule} loading={showBirthdays && birthdays.isPending} />
+              {view === 'agenda' ? <AgendaList {...schedule} loading={(showBirthdays && birthdays.isPending) || (showTasks && calendarTasks.isPending)} />
                 : view === 'month' ? <>
                   <MonthGrid {...schedule} {...{ date }} onDay={narrow ? pickMonthDay : onDay} picked={narrow ? date : undefined} />
                   {/* On a phone the picked day's events show below the month, with full titles. */}
@@ -1252,6 +1454,35 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
           setDraft(undefined);
           setError('');
         }} onMore={draftOptions} />}
+      {openTaskRef && (
+        <TaskDialogHost
+          userID={userID}
+          taskRef={openTaskRef}
+          view="upcoming"
+          today={today}
+          columns={taskColumns.data ?? []}
+          contextTasks={visibleCalendarTasks}
+          pendingToggle={toggleTaskDone.isPending}
+          paused={Boolean(snoozeDialogTask)}
+          onNavigateTask={(nextRef) => setOpenTaskRef(nextRef)}
+          onClose={closeTaskDialog}
+          onToggleDone={handleToggleTask}
+          actionExtensions={taskActionExtensions}
+        />
+      )}
+      {snoozeDialogTask && (
+        <TaskSnoozeDialog
+          task={snoozeDialogTask.task}
+          initialMode={snoozeDialogTask.mode}
+          today={today}
+          timezone={clock.zone}
+          weekStart={weekStart}
+          timeFormat={format}
+          pending={snoozeTaskMutation.isPending}
+          onSnooze={(dueDate, dueTime) => handleSnoozeTask(snoozeDialogTask.task, dueDate, dueTime)}
+          onClose={() => setSnoozeDialogTask(null)}
+        />
+      )}
     </>
   );
 }
