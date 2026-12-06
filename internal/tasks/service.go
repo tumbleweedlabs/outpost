@@ -49,6 +49,7 @@ type Service struct {
 	reminderDefaults      func(ctx context.Context, workspaceID string) (ReminderDefaults, error)
 	ftsEnabled            bool
 	taskTagsEnabled       bool
+	taskWaitingEnabled    bool
 	noteTagsEnabled       bool
 	reminderPushesEnabled bool
 }
@@ -83,6 +84,7 @@ func NewService(opts Options) (*Service, error) {
 		reminderDefaults:      opts.ReminderDefaults,
 		ftsEnabled:            detectTasksSearch(bgCtx, opts.Store, logger),
 		taskTagsEnabled:       detectTableOrView(bgCtx, opts.Store, "table", "task_tag_paths"),
+		taskWaitingEnabled:    detectTableOrView(bgCtx, opts.Store, "table", "task_waiting_on"),
 		noteTagsEnabled:       detectTableOrView(bgCtx, opts.Store, "view", "indexed_note_metadata"),
 		reminderPushesEnabled: reminderPushesEnabled,
 	}, nil
@@ -989,6 +991,14 @@ func (s *Service) CreateTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 		}
 	}
 
+	var preparedWaiting []preparedTaskWaitingOn
+	if len(params.WaitingOn) > 0 && s.taskWaitingEnabled {
+		preparedWaiting, err = prepareTaskWaitingOnTx(ctx, q, workspaceID, "", params.WaitingOn, nil)
+		if err != nil {
+			return TaskResource{}, err
+		}
+	}
+
 	pos, err := s.computePositionTx(ctx, q, workspaceID, targetCol.ID, parentID.String, "", params.BeforeID, params.AfterID, placement)
 	if err != nil {
 		return TaskResource{}, err
@@ -1085,6 +1095,11 @@ func (s *Service) CreateTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 			return TaskResource{}, err
 		}
 	}
+	if len(preparedWaiting) > 0 {
+		if err := replaceTaskWaitingOnTx(ctx, q, workspaceID, row.ID, preparedWaiting, nowStr); err != nil {
+			return TaskResource{}, err
+		}
+	}
 	if err := s.indexTaskTx(ctx, q, row); err != nil {
 		return TaskResource{}, err
 	}
@@ -1099,6 +1114,11 @@ func (s *Service) CreateTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 	}
 	if len(preparedLinks) > 0 {
 		if err := s.attachTaskLinksTx(ctx, q, workspaceID, &res); err != nil {
+			return TaskResource{}, err
+		}
+	}
+	if len(preparedWaiting) > 0 {
+		if err := s.attachTaskWaitingOnTx(ctx, q, workspaceID, &res); err != nil {
 			return TaskResource{}, err
 		}
 	}
@@ -1633,6 +1653,22 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 			}
 		}
 
+		var preparedWaiting []preparedTaskWaitingOn
+		replaceWaiting := params.WaitingOn != nil && s.taskWaitingEnabled
+		if replaceWaiting {
+			existingWaiting, wErr := q.ListTaskWaitingOnByTask(ctx, sqlcgen.ListTaskWaitingOnByTaskParams{
+				WorkspaceID: principal.WorkspaceID,
+				TaskID:      row.ID,
+			})
+			if wErr != nil {
+				return fmt.Errorf("tasks: list existing waiting_on: %w", wErr)
+			}
+			preparedWaiting, err = prepareTaskWaitingOnTx(ctx, q, principal.WorkspaceID, row.ID, *params.WaitingOn, existingWaiting)
+			if err != nil {
+				return err
+			}
+		}
+
 		reminderKind, reminderOffset, reminderTime, err := resolveReminderOnScheduleChange(
 			s.resolveReminderDefaults(ctx, principal.WorkspaceID),
 			row.DueDate, row.DueTime,
@@ -1720,17 +1756,15 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 				return err
 			}
 		}
+		if replaceWaiting {
+			if err := replaceTaskWaitingOnTx(ctx, q, principal.WorkspaceID, updated.ID, preparedWaiting, nowStr); err != nil {
+				return err
+			}
+		}
 		if err := s.indexTaskTx(ctx, q, updated); err != nil {
 			return err
 		}
-		out, err = taskResourceFromRow(updated)
-		if err != nil {
-			return err
-		}
-		if err := s.enrichTaskResourcesTx(ctx, q, principal.WorkspaceID, &out); err != nil {
-			return err
-		}
-		if err := s.recordTaskChangeTx(ctx, q, principal.WorkspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
+		if err := s.recordTaskChangeTx(ctx, q, principal.WorkspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert); err != nil {
 			return err
 		}
 		if !row.ParentID.Valid && wasReturned {
@@ -1746,11 +1780,26 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 			if err := s.clearTaskReminderPushesTx(ctx, q, principal.WorkspaceID, cascaded...); err != nil {
 				return err
 			}
+			completedIDs := append([]string{row.ID}, cascaded...)
+			touched, err := s.clearWaitingOnBlockedByTasksTx(ctx, q, principal.WorkspaceID, nowStr, completedIDs...)
+			if err != nil {
+				return err
+			}
+			if tRow, ok := touched[updated.ID]; ok {
+				updated = tRow
+			}
 		}
 		if !row.ParentID.Valid && columnID != row.ColumnID {
 			if err := s.syncSubtaskColumnsTx(ctx, q, principal.WorkspaceID, row.ID, columnID, nowStr); err != nil {
 				return err
 			}
+		}
+		out, err = taskResourceFromRow(updated)
+		if err != nil {
+			return err
+		}
+		if err := s.enrichTaskResourcesTx(ctx, q, principal.WorkspaceID, &out); err != nil {
+			return err
 		}
 		return nil
 	})
@@ -1784,13 +1833,18 @@ func (s *Service) DeleteTask(ctx context.Context, principal *authctx.Principal, 
 		if err != nil {
 			return fmt.Errorf("tasks: soft delete: %w", err)
 		}
+		deletedIDs := make([]string, 0, len(deleted))
 		for _, item := range deleted {
+			deletedIDs = append(deletedIDs, item.ID)
 			if err := s.clearTaskReminderPushesTx(ctx, q, principal.WorkspaceID, item.ID); err != nil {
 				return err
 			}
 			if err := s.recordTaskChangeTx(ctx, q, principal.WorkspaceID, item.ID, item.ParentID.String, TaskETag(item.ID, item.Version), wsync.OpDelete); err != nil {
 				return err
 			}
+		}
+		if _, err := s.notifyWaitingTasksForBlockersTx(ctx, q, principal.WorkspaceID, nowStr, deletedIDs...); err != nil {
+			return err
 		}
 		return nil
 	})
@@ -1930,14 +1984,7 @@ func (s *Service) CompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, worksp
 	if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, row.ID); err != nil {
 		return CompleteTaskResource{}, err
 	}
-	out, err := taskResourceFromRow(updated)
-	if err != nil {
-		return CompleteTaskResource{}, err
-	}
-	if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
-		return CompleteTaskResource{}, err
-	}
-	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
+	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert); err != nil {
 		return CompleteTaskResource{}, err
 	}
 	var cascaded []string
@@ -1961,6 +2008,21 @@ func (s *Service) CompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, worksp
 				return CompleteTaskResource{}, err
 			}
 		}
+	}
+	completedIDs := append([]string{row.ID}, cascaded...)
+	touched, err := s.clearWaitingOnBlockedByTasksTx(ctx, q, workspaceID, nowStr, completedIDs...)
+	if err != nil {
+		return CompleteTaskResource{}, err
+	}
+	if tRow, ok := touched[updated.ID]; ok {
+		updated = tRow
+	}
+	out, err := taskResourceFromRow(updated)
+	if err != nil {
+		return CompleteTaskResource{}, err
+	}
+	if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
+		return CompleteTaskResource{}, err
 	}
 	return CompleteTaskResource{
 		TaskResource:       out,
@@ -2300,14 +2362,7 @@ func (s *Service) MoveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 			return CompleteTaskResource{}, err
 		}
 	}
-	out, err := taskResourceFromRow(updated)
-	if err != nil {
-		return CompleteTaskResource{}, err
-	}
-	if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
-		return CompleteTaskResource{}, err
-	}
-	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
+	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert); err != nil {
 		return CompleteTaskResource{}, err
 	}
 	var cascaded []string
@@ -2324,11 +2379,26 @@ func (s *Service) MoveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 		if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, cascaded...); err != nil {
 			return CompleteTaskResource{}, err
 		}
+		completedIDs := append([]string{row.ID}, cascaded...)
+		touched, err := s.clearWaitingOnBlockedByTasksTx(ctx, q, workspaceID, nowStr, completedIDs...)
+		if err != nil {
+			return CompleteTaskResource{}, err
+		}
+		if tRow, ok := touched[updated.ID]; ok {
+			updated = tRow
+		}
 	}
 	if !row.ParentID.Valid && destCol.ID != row.ColumnID {
 		if err := s.syncSubtaskColumnsTx(ctx, q, workspaceID, row.ID, destCol.ID, nowStr); err != nil {
 			return CompleteTaskResource{}, err
 		}
+	}
+	out, err := taskResourceFromRow(updated)
+	if err != nil {
+		return CompleteTaskResource{}, err
+	}
+	if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
+		return CompleteTaskResource{}, err
 	}
 	return CompleteTaskResource{
 		TaskResource:       out,

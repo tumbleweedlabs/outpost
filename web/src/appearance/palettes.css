@@ -14,6 +14,7 @@
   --bg-canvas: light-dark(#ffffff, #14161b);
   --bg-elevated: light-dark(#ffffff, #1a1d24);
   --bg-subtle: light-dark(#f5f6f8, #1c1f27);
+  --waiting-surface: light-dark(#e9ecf1, #12151b);
   --bg-hover: light-dark(rgba(15, 23, 42, 0.045), rgba(255, 255, 255, 0.05));
   --bg-active: light-dark(rgba(15, 23, 42, 0.08), rgba(255, 255, 255, 0.095));
   --bg-code: light-dark(#f6f7f9, #0f1116);
@@ -45,6 +46,7 @@
   --bg-canvas: light-dark(#ffffff, #141923);
   --bg-elevated: light-dark(#ffffff, #1a212e);
   --bg-subtle: light-dark(#f4f6fb, #1c2433);
+  --waiting-surface: light-dark(#e6ebf5, #111621);
   --bg-hover: light-dark(rgba(30, 41, 82, 0.045), rgba(190, 208, 255, 0.055));
   --bg-active: light-dark(rgba(94, 106, 210, 0.11), rgba(124, 134, 245, 0.16));
   --bg-code: light-dark(#f5f7fc, #0e121b);
@@ -76,6 +78,7 @@
   --bg-canvas: light-dark(#ffffff, #16161a);
   --bg-elevated: light-dark(#ffffff, #1c1c22);
   --bg-subtle: light-dark(#f6f5f6, #1f1f26);
+  --waiting-surface: light-dark(#ebe9ec, #131318);
   --bg-hover: light-dark(rgba(24, 24, 27, 0.045), rgba(255, 255, 255, 0.05));
   --bg-active: light-dark(rgba(24, 24, 27, 0.08), rgba(255, 255, 255, 0.09));
   --bg-code: light-dark(#f7f6f7, #101014);
@@ -107,6 +110,7 @@
   --bg-canvas: light-dark(#fdfcfa, #1a1917);
   --bg-elevated: light-dark(#ffffff, #22201d);
   --bg-subtle: light-dark(#f4f1ec, #252320);
+  --waiting-surface: light-dark(#e9e4dc, #171614);
   --bg-hover: light-dark(rgba(41, 37, 36, 0.045), rgba(250, 245, 238, 0.05));
   --bg-active: light-dark(rgba(41, 37, 36, 0.085), rgba(250, 245, 238, 0.095));
   --bg-code: light-dark(#f5f2ec, #141311);
@@ -138,6 +142,7 @@
   --bg-canvas: light-dark(#ffffff, #141c19);
   --bg-elevated: light-dark(#ffffff, #1a2420);
   --bg-subtle: light-dark(#f3f7f5, #1d2824);
+  --waiting-surface: light-dark(#e5ede9, #111816);
   --bg-hover: light-dark(rgba(16, 42, 34, 0.045), rgba(210, 245, 232, 0.05));
   --bg-active: light-dark(rgba(22, 121, 90, 0.1), rgba(52, 211, 153, 0.14));
   --bg-code: light-dark(#f3f7f5, #0f1513);
@@ -169,6 +174,7 @@
   --bg-canvas: light-dark(#fafbfe, #1a1e2e);
   --bg-elevated: light-dark(#ffffff, #21263b);
   --bg-subtle: light-dark(#eff2fa, #23283d);
+  --waiting-surface: light-dark(#e2e7f4, #171b2a);
   --bg-hover: light-dark(rgba(46, 60, 114, 0.05), rgba(169, 177, 214, 0.065));
   --bg-active: light-dark(rgba(61, 89, 161, 0.11), rgba(122, 162, 247, 0.16));
   --bg-code: light-dark(#eef1f9, #141724);
@@ -200,6 +206,7 @@
   --bg-canvas: light-dark(#fafbfe, #1e1e2e);
   --bg-elevated: light-dark(#ffffff, #26273b);
   --bg-subtle: light-dark(#eff1f5, #2b2c40);
+  --waiting-surface: light-dark(#e2e6ef, #1a1b2b);
   --bg-hover: light-dark(rgba(76, 79, 105, 0.05), rgba(205, 214, 244, 0.06));
   --bg-active: light-dark(rgba(30, 102, 245, 0.11), rgba(137, 180, 250, 0.16));
   --bg-code: light-dark(#eff1f5, #161622);
@@ -231,6 +238,7 @@
   --bg-canvas: light-dark(#fafbfd, #2e3440);
   --bg-elevated: light-dark(#ffffff, #3b4252);
   --bg-subtle: light-dark(#eef1f6, #363d4c);
+  --waiting-surface: light-dark(#e1e6ef, #292f3b);
   --bg-hover: light-dark(rgba(46, 52, 64, 0.05), rgba(216, 222, 233, 0.065));
   --bg-active: light-dark(rgba(76, 111, 155, 0.12), rgba(129, 161, 193, 0.18));
   --bg-code: light-dark(#eceff4, #242933);
@@ -262,6 +270,7 @@
   --bg-canvas: light-dark(#ffffff, #1c1c1e);
   --bg-elevated: light-dark(#ffffff, #262629);
   --bg-subtle: light-dark(#f4f4f6, #2c2c2e);
+  --waiting-surface: light-dark(#e8e8ec, #19191c);
   --bg-hover: light-dark(rgba(28, 28, 30, 0.045), rgba(245, 245, 247, 0.06));
   --bg-active: light-dark(rgba(180, 88, 0, 0.11), rgba(255, 159, 10, 0.16));
   --bg-code: light-dark(#f4f4f6, #141416);
@@ -293,6 +302,7 @@
   --bg-canvas: light-dark(#fdfaf4, #05182e);
   --bg-elevated: light-dark(#ffffff, #0a2540);
   --bg-subtle: light-dark(#f3ece0, #0d2d4c);
+  --waiting-surface: light-dark(#e8dfd0, #061b31);
   --bg-hover: light-dark(rgba(5, 24, 46, 0.05), rgba(246, 220, 172, 0.065));
   --bg-active: light-dark(rgba(176, 82, 18, 0.11), rgba(19, 78, 90, 0.55));
   --bg-code: light-dark(#f4eee1, #020e1c);
@@ -324,6 +334,7 @@
   --bg-canvas: light-dark(#fafcfd, #16242d);
   --bg-elevated: light-dark(#ffffff, #1b2d40);
   --bg-subtle: light-dark(#ecf2f6, #1f3346);
+  --waiting-surface: light-dark(#dfe8ef, #13212d);
   --bg-hover: light-dark(rgba(22, 36, 45, 0.045), rgba(214, 226, 238, 0.065));
   --bg-active: light-dark(rgba(27, 109, 150, 0.11), rgba(139, 201, 235, 0.17));
   --bg-code: light-dark(#eef3f7, #0e181e);
@@ -355,6 +366,7 @@
   --bg-canvas: light-dark(#fbfdfc, #142620);
   --bg-elevated: light-dark(#ffffff, #1d352d);
   --bg-subtle: light-dark(#edf4f0, #203b31);
+  --waiting-surface: light-dark(#e0ebe5, #12231d);
   --bg-hover: light-dark(rgba(20, 38, 32, 0.045), rgba(223, 237, 229, 0.06));
   --bg-active: light-dark(rgba(36, 115, 89, 0.11), rgba(139, 203, 177, 0.16));
   --bg-code: light-dark(#eef4f1, #0c1914);
@@ -386,6 +398,7 @@
   --bg-canvas: light-dark(#fafcff, #0b0c16);
   --bg-elevated: light-dark(#ffffff, #121524);
   --bg-subtle: light-dark(#eef3f9, #151828);
+  --waiting-surface: light-dark(#e2e9f4, #0c0e1a);
   --bg-hover: light-dark(rgba(11, 12, 22, 0.045), rgba(221, 247, 255, 0.06));
   --bg-active: light-dark(rgba(14, 122, 67, 0.11), rgba(130, 251, 156, 0.15));
   --bg-code: light-dark(#eef3f9, #06070d);
@@ -417,6 +430,7 @@
   --bg-canvas: light-dark(#fdfbf9, #060b1e);
   --bg-elevated: light-dark(#ffffff, #0f1632);
   --bg-subtle: light-dark(#f3eff6, #131a3a);
+  --waiting-surface: light-dark(#e7e1ef, #080d22);
   --bg-hover: light-dark(rgba(26, 29, 58, 0.045), rgba(255, 206, 173, 0.06));
   --bg-active: light-dark(rgba(85, 89, 181, 0.11), rgba(125, 130, 217, 0.18));
   --bg-code: light-dark(#f4f0f7, #030612);

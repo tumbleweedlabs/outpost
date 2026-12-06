@@ -2253,6 +2253,10 @@
             "description": "Type-prefixed UUIDv7 task identifier (tsk_...).",
             "type": "string"
           },
+          "is_blocked": {
+            "description": "True when this Task currently has at least one Waiting On blocker.",
+            "type": "boolean"
+          },
           "last_completed_at": {
             "description": "UTC timestamp of the most recent recorded completion in history.",
             "format": "date-time",
@@ -2359,6 +2363,16 @@
             "description": "Monotonic row version.",
             "format": "int64",
             "type": "integer"
+          },
+          "waiting_on": {
+            "description": "Active Waiting On blockers attached to this Task, resolved against live targets.",
+            "items": {
+              "$ref": "#/components/schemas/TaskWaitingOnResource"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
@@ -3538,6 +3552,17 @@
             "maxLength": 500,
             "minLength": 1,
             "type": "string"
+          },
+          "waiting_on": {
+            "description": "Optional Waiting On blockers (task, contact, tag, or text) to attach to the new Task.",
+            "items": {
+              "$ref": "#/components/schemas/TaskWaitingOnInput"
+            },
+            "maxItems": 50,
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
@@ -3998,6 +4023,17 @@
           "username",
           "source"
         ],
+        "type": "object"
+      },
+      "DismissDeletedBlockerInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "target_id": {
+            "description": "Optional deleted blocker Task ID (tsk_... or T-...) to dismiss; omit to dismiss all deleted Task blockers on this Task.",
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "DraftAttachmentRef": {
@@ -15224,6 +15260,10 @@
             "description": "Type-prefixed UUIDv7 task identifier (tsk_...).",
             "type": "string"
           },
+          "is_blocked": {
+            "description": "True when this Task currently has at least one Waiting On blocker.",
+            "type": "boolean"
+          },
           "last_completed_at": {
             "description": "UTC timestamp of the most recent recorded completion in history.",
             "format": "date-time",
@@ -15330,6 +15370,16 @@
             "description": "Monotonic row version.",
             "format": "int64",
             "type": "integer"
+          },
+          "waiting_on": {
+            "description": "Active Waiting On blockers attached to this Task, resolved against live targets.",
+            "items": {
+              "$ref": "#/components/schemas/TaskWaitingOnResource"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
@@ -15539,6 +15589,77 @@
         },
         "required": [
           "items"
+        ],
+        "type": "object"
+      },
+      "TaskWaitingOnInput": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "description": "Blocker kind (task, contact, tag, or text).",
+            "enum": [
+              "task",
+              "contact",
+              "tag",
+              "text"
+            ],
+            "type": "string"
+          },
+          "label": {
+            "description": "Optional plain-text blocker label when kind is text (or tag path when target_id is omitted).",
+            "maxLength": 200,
+            "type": "string"
+          },
+          "target_id": {
+            "description": "Target identifier: tsk_ or T- ref (task), cnt_ ID (contact), tag path (tag), or plain text (text; falls back to label if omitted).",
+            "maxLength": 200,
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "TaskWaitingOnResource": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "description": "Blocker kind (task, contact, tag, or text).",
+            "enum": [
+              "task",
+              "contact",
+              "tag",
+              "text"
+            ],
+            "type": "string"
+          },
+          "label": {
+            "description": "Display label (live title/name/tag/text, or last-known snapshot when deleted).",
+            "type": "string"
+          },
+          "status": {
+            "description": "Live resolution status: live, or deleted when a blocking Task is in Trash/purged or a Contact was deleted.",
+            "enum": [
+              "live",
+              "deleted"
+            ],
+            "type": "string"
+          },
+          "target_id": {
+            "description": "Canonical target identifier (tsk_ ID, cnt_ ID, normalized tag path, or plain text).",
+            "type": "string"
+          },
+          "task_ref": {
+            "description": "Formatted T- reference when kind is task.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "target_id",
+          "status",
+          "label"
         ],
         "type": "object"
       },
@@ -16170,6 +16291,17 @@
           "title": {
             "maxLength": 500,
             "type": "string"
+          },
+          "waiting_on": {
+            "description": "Whole-list replacement of Waiting On blockers; omit to leave unchanged, pass an empty array to clear.",
+            "items": {
+              "$ref": "#/components/schemas/TaskWaitingOnInput"
+            },
+            "maxItems": 50,
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "type": "object"
@@ -60056,12 +60188,12 @@
         "operationId": "searchTasks",
         "parameters": [
           {
-            "description": "Search Tasks and Subtasks by T- reference, bare number, title, tags, plain-text description, and Waiting On text. Supports prefixes, quoted phrases, exclusions, and operators tag:, column:, priority:, due: (today, tomorrow, overdue, week, none, or YYYY-MM-DD), before:, after:, is:open|done|recurring, in:archive, and in:trash.",
+            "description": "Search Tasks and Subtasks by T- reference, bare number, title, tags, plain-text description, and Waiting On text. Supports prefixes, quoted phrases, exclusions, and operators tag:, column:, priority:, due: (today, tomorrow, overdue, week, none, or YYYY-MM-DD), before:, after:, is:open|done|blocked|recurring, in:archive, and in:trash.",
             "explode": false,
             "in": "query",
             "name": "q",
             "schema": {
-              "description": "Search Tasks and Subtasks by T- reference, bare number, title, tags, plain-text description, and Waiting On text. Supports prefixes, quoted phrases, exclusions, and operators tag:, column:, priority:, due: (today, tomorrow, overdue, week, none, or YYYY-MM-DD), before:, after:, is:open|done|recurring, in:archive, and in:trash.",
+              "description": "Search Tasks and Subtasks by T- reference, bare number, title, tags, plain-text description, and Waiting On text. Supports prefixes, quoted phrases, exclusions, and operators tag:, column:, priority:, due: (today, tomorrow, overdue, week, none, or YYYY-MM-DD), before:, after:, is:open|done|blocked|recurring, in:archive, and in:trash.",
               "maxLength": 1024,
               "type": "string"
             }
@@ -61375,6 +61507,186 @@
           }
         ],
         "summary": "Check off a Task (cascading to open Subtasks) and move it to Done",
+        "tags": [
+          "Tasks"
+        ]
+      }
+    },
+    "/api/v1/tasks/{id}/dismiss-deleted-blocker": {
+      "post": {
+        "operationId": "dismissDeletedBlocker",
+        "parameters": [
+          {
+            "description": "Task ID (tsk_...) or T- reference.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Task ID (tsk_...) or T- reference.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional current ETag of the task.",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "description": "Optional current ETag of the task.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional UUID retry key retained for 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "description": "Optional UUID retry key retained for 24 hours.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DismissDeletedBlockerInputBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskResource"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Dismiss a deleted or trashed Task blocker chip from a waiting Task",
         "tags": [
           "Tasks"
         ]

@@ -62,20 +62,33 @@ func (s *Service) ArchiveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspa
 	if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, row.ID); err != nil {
 		return TaskResource{}, err
 	}
+	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert); err != nil {
+		return TaskResource{}, err
+	}
+	archivedIDs := []string{row.ID}
+	if !row.ParentID.Valid {
+		cascadedSubs, err := s.cascadeArchiveSubtasksTx(ctx, q, workspaceID, row.ID, nowStr)
+		if err != nil {
+			return TaskResource{}, err
+		}
+		archivedIDs = append(archivedIDs, cascadedSubs...)
+	}
+	// Completed blockers already cleared their dependencies on completion; for
+	// manually archived open blockers, preserve the row so waiting tasks show
+	// "Blocker deleted" and heal back if unarchived.
+	touched, err := s.notifyWaitingTasksForBlockersTx(ctx, q, workspaceID, nowStr, archivedIDs...)
+	if err != nil {
+		return TaskResource{}, err
+	}
+	if tRow, ok := touched[updated.ID]; ok {
+		updated = tRow
+	}
 	out, err := taskResourceFromRow(updated)
 	if err != nil {
 		return TaskResource{}, err
 	}
 	if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
 		return TaskResource{}, err
-	}
-	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
-		return TaskResource{}, err
-	}
-	if !row.ParentID.Valid {
-		if err := s.cascadeArchiveSubtasksTx(ctx, q, workspaceID, row.ID, nowStr); err != nil {
-			return TaskResource{}, err
-		}
 	}
 	return out, nil
 }
@@ -174,16 +187,10 @@ func (s *Service) UnarchiveTaskTx(ctx context.Context, q *sqlcgen.Queries, works
 	if err != nil {
 		return TaskResource{}, err
 	}
-	out, err := taskResourceFromRow(updated)
-	if err != nil {
+	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert); err != nil {
 		return TaskResource{}, err
 	}
-	if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
-		return TaskResource{}, err
-	}
-	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
-		return TaskResource{}, err
-	}
+	unarchivedIDs := []string{updated.ID}
 	if !row.ParentID.Valid {
 		subs, err := q.UnarchiveSubtasksByParentArchivedAt(ctx, sqlcgen.UnarchiveSubtasksByParentArchivedAtParams{
 			ColumnID:    updated.ColumnID,
@@ -196,10 +203,25 @@ func (s *Service) UnarchiveTaskTx(ctx context.Context, q *sqlcgen.Queries, works
 			return TaskResource{}, fmt.Errorf("tasks: unarchive subtasks: %w", err)
 		}
 		for _, sub := range subs {
+			unarchivedIDs = append(unarchivedIDs, sub.ID)
 			if err := s.recordTaskChangeTx(ctx, q, workspaceID, sub.ID, sub.ParentID.String, TaskETag(sub.ID, sub.Version), wsync.OpUpsert); err != nil {
 				return TaskResource{}, err
 			}
 		}
+	}
+	touched, err := s.notifyWaitingTasksForBlockersTx(ctx, q, workspaceID, nowStr, unarchivedIDs...)
+	if err != nil {
+		return TaskResource{}, err
+	}
+	if tRow, ok := touched[updated.ID]; ok {
+		updated = tRow
+	}
+	out, err := taskResourceFromRow(updated)
+	if err != nil {
+		return TaskResource{}, err
+	}
+	if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
+		return TaskResource{}, err
 	}
 	return out, nil
 }
@@ -234,17 +256,24 @@ func (s *Service) ArchiveDoneColumnTx(ctx context.Context, q *sqlcgen.Queries, w
 	}
 
 	ids := make([]string, 0, len(archived))
+	allArchivedIDs := make([]string, 0, len(archived))
 	for _, item := range archived {
 		ids = append(ids, item.ID)
+		allArchivedIDs = append(allArchivedIDs, item.ID)
 		if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, item.ID); err != nil {
 			return ArchiveDoneResult{}, err
 		}
 		if err := s.recordTaskChangeTx(ctx, q, workspaceID, item.ID, item.ParentID.String, TaskETag(item.ID, item.Version), wsync.OpUpsert); err != nil {
 			return ArchiveDoneResult{}, err
 		}
-		if err := s.cascadeArchiveSubtasksTx(ctx, q, workspaceID, item.ID, nowStr); err != nil {
+		cascadedSubs, err := s.cascadeArchiveSubtasksTx(ctx, q, workspaceID, item.ID, nowStr)
+		if err != nil {
 			return ArchiveDoneResult{}, err
 		}
+		allArchivedIDs = append(allArchivedIDs, cascadedSubs...)
+	}
+	if _, err := s.clearWaitingOnBlockedByTasksTx(ctx, q, workspaceID, nowStr, allArchivedIDs...); err != nil {
+		return ArchiveDoneResult{}, err
 	}
 	return ArchiveDoneResult{
 		ArchivedCount:   len(ids),
@@ -252,7 +281,7 @@ func (s *Service) ArchiveDoneColumnTx(ctx context.Context, q *sqlcgen.Queries, w
 	}, nil
 }
 
-func (s *Service) cascadeArchiveSubtasksTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, parentID, nowStr string) error {
+func (s *Service) cascadeArchiveSubtasksTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, parentID, nowStr string) ([]string, error) {
 	subs, err := q.ArchiveSubtasksByParent(ctx, sqlcgen.ArchiveSubtasksByParentParams{
 		ArchivedAt:  sql.NullString{String: nowStr, Valid: true},
 		UpdatedAt:   nowStr,
@@ -260,17 +289,19 @@ func (s *Service) cascadeArchiveSubtasksTx(ctx context.Context, q *sqlcgen.Queri
 		ParentID:    sql.NullString{String: parentID, Valid: true},
 	})
 	if err != nil {
-		return fmt.Errorf("tasks: cascade archive subtasks: %w", err)
+		return nil, fmt.Errorf("tasks: cascade archive subtasks: %w", err)
 	}
+	ids := make([]string, 0, len(subs))
 	for _, sub := range subs {
+		ids = append(ids, sub.ID)
 		if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, sub.ID); err != nil {
-			return err
+			return nil, err
 		}
 		if err := s.recordTaskChangeTx(ctx, q, workspaceID, sub.ID, sub.ParentID.String, TaskETag(sub.ID, sub.Version), wsync.OpUpsert); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return ids, nil
 }
 
 // RestoreTaskTx restores a soft-deleted Task or Subtask from Trash inside the
@@ -396,16 +427,10 @@ func (s *Service) RestoreTaskTx(ctx context.Context, q *sqlcgen.Queries, workspa
 	if err != nil {
 		return TaskResource{}, err
 	}
-	out, err := taskResourceFromRow(updated)
-	if err != nil {
+	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert); err != nil {
 		return TaskResource{}, err
 	}
-	if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
-		return TaskResource{}, err
-	}
-	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
-		return TaskResource{}, err
-	}
+	restoredIDs := []string{updated.ID}
 	if !row.ParentID.Valid {
 		subs, err := q.RestoreSubtasksByParentDeletedAt(ctx, sqlcgen.RestoreSubtasksByParentDeletedAtParams{
 			ColumnID:    updated.ColumnID,
@@ -418,10 +443,25 @@ func (s *Service) RestoreTaskTx(ctx context.Context, q *sqlcgen.Queries, workspa
 			return TaskResource{}, fmt.Errorf("tasks: restore subtasks: %w", err)
 		}
 		for _, sub := range subs {
+			restoredIDs = append(restoredIDs, sub.ID)
 			if err := s.recordTaskChangeTx(ctx, q, workspaceID, sub.ID, sub.ParentID.String, TaskETag(sub.ID, sub.Version), wsync.OpUpsert); err != nil {
 				return TaskResource{}, err
 			}
 		}
+	}
+	touched, err := s.notifyWaitingTasksForBlockersTx(ctx, q, workspaceID, nowStr, restoredIDs...)
+	if err != nil {
+		return TaskResource{}, err
+	}
+	if tRow, ok := touched[updated.ID]; ok {
+		updated = tRow
+	}
+	out, err := taskResourceFromRow(updated)
+	if err != nil {
+		return TaskResource{}, err
+	}
+	if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
+		return TaskResource{}, err
 	}
 	return out, nil
 }
@@ -503,10 +543,16 @@ func (s *Service) PermanentDeleteTask(ctx context.Context, principal *authctx.Pr
 		if err := s.recordTaskChangeTx(ctx, q, principal.WorkspaceID, row.ID, row.ParentID.String, TaskETag(row.ID, row.Version+1), wsync.OpDelete); err != nil {
 			return err
 		}
+		purgedIDs := make([]string, 0, 1+len(cascadedChildren))
+		purgedIDs = append(purgedIDs, row.ID)
 		for _, child := range cascadedChildren {
+			purgedIDs = append(purgedIDs, child.ID)
 			if err := s.recordTaskChangeTx(ctx, q, principal.WorkspaceID, child.ID, child.ParentID.String, TaskETag(child.ID, child.Version+1), wsync.OpDelete); err != nil {
 				return err
 			}
+		}
+		if _, err := s.clearWaitingOnBlockedByTasksTx(ctx, q, principal.WorkspaceID, nowStr, purgedIDs...); err != nil {
+			return err
 		}
 		return nil
 	})
@@ -526,10 +572,16 @@ func (s *Service) EmptyTrashTx(ctx context.Context, q *sqlcgen.Queries, workspac
 	if _, err := q.DeleteAllTrashedTasksInWorkspace(ctx, workspaceID); err != nil {
 		return EmptyTrashResult{}, fmt.Errorf("tasks: empty trash: %w", err)
 	}
+	nowStr := db.FormatTime(s.clock.Now().UTC())
+	purgedIDs := make([]string, 0, len(trashed))
 	for _, item := range trashed {
+		purgedIDs = append(purgedIDs, item.ID)
 		if err := s.recordTaskChangeTx(ctx, q, workspaceID, item.ID, item.ParentID.String, TaskETag(item.ID, item.Version+1), wsync.OpDelete); err != nil {
 			return EmptyTrashResult{}, err
 		}
+	}
+	if _, err := s.clearWaitingOnBlockedByTasksTx(ctx, q, workspaceID, nowStr, purgedIDs...); err != nil {
+		return EmptyTrashResult{}, err
 	}
 	return EmptyTrashResult{DeletedCount: int64(len(trashed))}, nil
 }

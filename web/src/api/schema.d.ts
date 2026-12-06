@@ -4853,6 +4853,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/{id}/dismiss-deleted-blocker": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Dismiss a deleted or trashed Task blocker chip from a waiting Task */
+        post: operations["dismissDeletedBlocker"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{id}/keep-after-event-deleted": {
         parameters: {
             query?: never;
@@ -5955,6 +5972,8 @@ export interface components {
             has_recurrence: boolean;
             /** @description Type-prefixed UUIDv7 task identifier (tsk_...). */
             id: string;
+            /** @description True when this Task currently has at least one Waiting On blocker. */
+            is_blocked?: boolean;
             /**
              * Format: date-time
              * @description UTC timestamp of the most recent recorded completion in history.
@@ -6007,6 +6026,8 @@ export interface components {
              * @description Monotonic row version.
              */
             version: number;
+            /** @description Active Waiting On blockers attached to this Task, resolved against live targets. */
+            waiting_on?: components["schemas"]["TaskWaitingOnResource"][] | null;
         };
         ContactImportAcceptedBody: {
             address_book_id: string;
@@ -6373,6 +6394,8 @@ export interface components {
             tags?: string[] | null;
             /** @description Plain-text task title. */
             title: string;
+            /** @description Optional Waiting On blockers (task, contact, tag, or text) to attach to the new Task. */
+            waiting_on?: components["schemas"]["TaskWaitingOnInput"][] | null;
         };
         CreateWikilinkInputBody: {
             /** @description Wikilink text inside the brackets. */
@@ -6528,6 +6551,10 @@ export interface components {
             source: "autoconfig" | "srv" | "guess";
             /** @description Login name the provider expects, usually the email address. */
             username: string;
+        };
+        DismissDeletedBlockerInputBody: {
+            /** @description Optional deleted blocker Task ID (tsk_... or T-...) to dismiss; omit to dismiss all deleted Task blockers on this Task. */
+            target_id?: string;
         };
         DraftAttachmentRef: {
             /** @description An uploaded file on this draft (att_...). */
@@ -10506,6 +10533,8 @@ export interface components {
             has_recurrence: boolean;
             /** @description Type-prefixed UUIDv7 task identifier (tsk_...). */
             id: string;
+            /** @description True when this Task currently has at least one Waiting On blocker. */
+            is_blocked?: boolean;
             /**
              * Format: date-time
              * @description UTC timestamp of the most recent recorded completion in history.
@@ -10558,6 +10587,8 @@ export interface components {
              * @description Monotonic row version.
              */
             version: number;
+            /** @description Active Waiting On blockers attached to this Task, resolved against live targets. */
+            waiting_on?: components["schemas"]["TaskWaitingOnResource"][] | null;
         };
         TaskSearchHit: {
             /**
@@ -10647,6 +10678,35 @@ export interface components {
         TaskTagList: {
             /** @description Nested Task tags and active task counts ordered alphabetically by path. */
             items: components["schemas"]["TaskTagCount"][];
+        };
+        TaskWaitingOnInput: {
+            /**
+             * @description Blocker kind (task, contact, tag, or text).
+             * @enum {string}
+             */
+            kind: "task" | "contact" | "tag" | "text";
+            /** @description Optional plain-text blocker label when kind is text (or tag path when target_id is omitted). */
+            label?: string;
+            /** @description Target identifier: tsk_ or T- ref (task), cnt_ ID (contact), tag path (tag), or plain text (text; falls back to label if omitted). */
+            target_id?: string;
+        };
+        TaskWaitingOnResource: {
+            /**
+             * @description Blocker kind (task, contact, tag, or text).
+             * @enum {string}
+             */
+            kind: "task" | "contact" | "tag" | "text";
+            /** @description Display label (live title/name/tag/text, or last-known snapshot when deleted). */
+            label: string;
+            /**
+             * @description Live resolution status: live, or deleted when a blocking Task is in Trash/purged or a Contact was deleted.
+             * @enum {string}
+             */
+            status: "live" | "deleted";
+            /** @description Canonical target identifier (tsk_ ID, cnt_ ID, normalized tag path, or plain text). */
+            target_id: string;
+            /** @description Formatted T- reference when kind is task. */
+            task_ref?: string;
         };
         TestMailAccountInputBody: {
             /** @description IMAP server hostname or loopback address. */
@@ -10876,6 +10936,8 @@ export interface components {
             /** @description Whole-list replacement of task tags; omit to leave unchanged, pass an empty array to clear. */
             tags?: string[] | null;
             title?: string;
+            /** @description Whole-list replacement of Waiting On blockers; omit to leave unchanged, pass an empty array to clear. */
+            waiting_on?: components["schemas"]["TaskWaitingOnInput"][] | null;
         };
         UserProfileResponse: {
             /**
@@ -40559,7 +40621,7 @@ export interface operations {
     searchTasks: {
         parameters: {
             query?: {
-                /** @description Search Tasks and Subtasks by T- reference, bare number, title, tags, plain-text description, and Waiting On text. Supports prefixes, quoted phrases, exclusions, and operators tag:, column:, priority:, due: (today, tomorrow, overdue, week, none, or YYYY-MM-DD), before:, after:, is:open|done|recurring, in:archive, and in:trash. */
+                /** @description Search Tasks and Subtasks by T- reference, bare number, title, tags, plain-text description, and Waiting On text. Supports prefixes, quoted phrases, exclusions, and operators tag:, column:, priority:, due: (today, tomorrow, overdue, week, none, or YYYY-MM-DD), before:, after:, is:open|done|blocked|recurring, in:archive, and in:trash. */
                 q?: string;
                 /** @description Optional Board Column ID (col_...) scoping search to that Column. */
                 column_id?: string;
@@ -41412,6 +41474,130 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CompleteTaskResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    dismissDeletedBlocker: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional current ETag of the task. */
+                "If-Match"?: string;
+                /** @description Optional UUID retry key retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                /** @description Task ID (tsk_...) or T- reference. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DismissDeletedBlockerInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskResource"];
                 };
             };
             /** @description Bad Request */

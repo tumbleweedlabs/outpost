@@ -128,7 +128,7 @@ type taskRemindersPageOutput struct {
 }
 
 type searchTasksInput struct {
-	Query    string `query:"q" maxLength:"1024" doc:"Search Tasks and Subtasks by T- reference, bare number, title, tags, plain-text description, and Waiting On text. Supports prefixes, quoted phrases, exclusions, and operators tag:, column:, priority:, due: (today, tomorrow, overdue, week, none, or YYYY-MM-DD), before:, after:, is:open|done|recurring, in:archive, and in:trash."`
+	Query    string `query:"q" maxLength:"1024" doc:"Search Tasks and Subtasks by T- reference, bare number, title, tags, plain-text description, and Waiting On text. Supports prefixes, quoted phrases, exclusions, and operators tag:, column:, priority:, due: (today, tomorrow, overdue, week, none, or YYYY-MM-DD), before:, after:, is:open|done|blocked|recurring, in:archive, and in:trash."`
 	ColumnID string `query:"column_id" maxLength:"64" required:"false" doc:"Optional Board Column ID (col_...) scoping search to that Column."`
 	Timezone string `query:"timezone" maxLength:"128" required:"false" doc:"Optional browser IANA timezone fallback when calendar_timezone is unset."`
 	Cursor   string `query:"cursor" maxLength:"512" required:"false" doc:"Opaque cursor from the previous page."`
@@ -184,6 +184,7 @@ type createTaskInput struct {
 		Follow      *TaskFollowInput     `json:"follow,omitempty" doc:"Optional one-way Calendar event or Contact birthday schedule to follow; mutually exclusive with manual recurrence."`
 		Tags        []string             `json:"tags,omitempty" maxItems:"50" doc:"Optional tags to attach to the new Task (case-folded, leading # stripped)."`
 		Links       []TaskLinkInput      `json:"links,omitempty" maxItems:"100" doc:"Optional structured cross-Pillar links to attach to the new Task."`
+		WaitingOn   []TaskWaitingOnInput `json:"waiting_on,omitempty" maxItems:"50" doc:"Optional Waiting On blockers (task, contact, tag, or text) to attach to the new Task."`
 		Position    string               `json:"position,omitempty" enum:"top,bottom" doc:"Insert placement in the target Column (default top, or bottom for Subtasks)."`
 		BeforeID    string               `json:"before_id,omitempty" maxLength:"64" doc:"Optional sibling task ID to insert immediately before."`
 		AfterID     string               `json:"after_id,omitempty" maxLength:"64" doc:"Optional sibling task ID to insert immediately after."`
@@ -212,6 +213,7 @@ type updateTaskInput struct {
 		Follow      *TaskFollowInput     `json:"follow,omitempty" doc:"Attach or update one-way event/birthday following, or pass kind='none' to stop following."`
 		Tags        []string             `json:"tags,omitempty" maxItems:"50" doc:"Whole-list replacement of task tags; omit to leave unchanged, pass an empty array to clear."`
 		Links       []TaskLinkInput      `json:"links,omitempty" maxItems:"100" doc:"Whole-list replacement of structured cross-Pillar links; omit to leave unchanged, pass an empty array to clear."`
+		WaitingOn   []TaskWaitingOnInput `json:"waiting_on,omitempty" maxItems:"50" doc:"Whole-list replacement of Waiting On blockers; omit to leave unchanged, pass an empty array to clear."`
 	}
 }
 
@@ -258,6 +260,15 @@ type uncompleteTaskInput struct {
 	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key retained for 24 hours."`
 	Body           *struct {
 		RestoreSubtaskIDs []string `json:"restore_subtask_ids,omitempty" maxItems:"500" doc:"Optional IDs of Subtasks checked off by a parent cascade to reopen on Undo."`
+	}
+}
+
+type dismissDeletedBlockerInput struct {
+	ID             string `path:"id" doc:"Task ID (tsk_...) or T- reference."`
+	IfMatch        string `header:"If-Match" required:"false" doc:"Optional current ETag of the task."`
+	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key retained for 24 hours."`
+	Body           *struct {
+		TargetID string `json:"target_id,omitempty" maxLength:"64" doc:"Optional deleted blocker Task ID (tsk_... or T-...) to dismiss; omit to dismiss all deleted Task blockers on this Task."`
 	}
 }
 
@@ -710,6 +721,7 @@ func RegisterRoutes(deps RouteDeps) {
 			Follow:      in.Body.Follow,
 			Tags:        in.Body.Tags,
 			Links:       in.Body.Links,
+			WaitingOn:   in.Body.WaitingOn,
 			Placement:   in.Body.Position,
 			BeforeID:    in.Body.BeforeID,
 			AfterID:     in.Body.AfterID,
@@ -832,6 +844,7 @@ func RegisterRoutes(deps RouteDeps) {
 			Follow:      in.Body.Follow,
 			Tags:        tagsInputParam(in.Body.Tags),
 			Links:       linksInputParam(in.Body.Links),
+			WaitingOn:   waitingOnInputParam(in.Body.WaitingOn),
 			Timezone:    in.Timezone,
 			IfMatch:     in.IfMatch,
 		})
@@ -1062,6 +1075,40 @@ func RegisterRoutes(deps RouteDeps) {
 			return nil, err
 		}
 		task, err := svc.KeepTaskAfterEventDeletedTx(ctx, q, principal.WorkspaceID, in.ID, in.IfMatch)
+		if err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return &taskOutput{
+			ETag:         task.ETag,
+			CacheControl: privateNoStore,
+			Body:         task,
+		}, nil
+	})
+
+	dismissBlockerOp := tasksOperation(
+		"dismissDeletedBlocker",
+		http.MethodPost,
+		tasksBasePath+"/{id}/dismiss-deleted-blocker",
+		"Dismiss a deleted or trashed Task blocker chip from a waiting Task",
+	)
+	dismissBlockerOp.Middlewares = huma.Middlewares{txMW}
+	huma.Register(deps.AuthedAPI, dismissBlockerOp, func(ctx context.Context, in *dismissDeletedBlockerInput) (*taskOutput, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
+		var targetID string
+		if in.Body != nil {
+			targetID = in.Body.TargetID
+		}
+		task, err := svc.DismissDeletedBlockerTx(ctx, q, principal.WorkspaceID, in.ID, DismissDeletedBlockerParams{
+			TargetID: targetID,
+			IfMatch:  in.IfMatch,
+		})
 		if err != nil {
 			return nil, mapTasksError(ctx, deps.Logger, err)
 		}
