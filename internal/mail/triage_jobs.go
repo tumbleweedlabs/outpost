@@ -62,6 +62,12 @@ type moveJobItem struct {
 	UID             int64  `json:"uid"`
 	MessageIDHeader string `json:"message_id_header,omitempty"`
 	PlaceholderUID  int64  `json:"placeholder_uid"`
+	// Seen sets the message's read flag once it is in the destination,
+	// for mail moved to Spam.
+	Seen bool `json:"seen,omitempty"`
+	// WasUnread records whether the message was unread before the move, so a
+	// failed move that restores the message restores its unread state too.
+	WasUnread bool `json:"was_unread,omitempty"`
 	// Unseen clears the message's read flag once it is in the destination,
 	// for mail that comes back from Snooze unread.
 	Unseen bool `json:"unseen,omitempty"`
@@ -770,13 +776,13 @@ func (s *Service) moveMessages(ctx context.Context, rc jobs.RunContext, p moveJo
 			return err
 		}
 	}
-	cleared, clearValidity, err := clearSeenInDest(c, dest.ImapName, p.Items, mapped, condstore)
+	seenUpdated, seenValidity, err := applySeenInDest(c, dest.ImapName, p.Items, mapped, condstore)
 	if err != nil {
 		return err
 	}
-	if cleared {
+	if seenUpdated {
 		destSelected = true
-		destSelValidity = clearValidity
+		destSelValidity = seenValidity
 	}
 	if condstore && len(mapped) > 0 {
 		if !destSelected {
@@ -808,21 +814,18 @@ func (s *Service) moveMessages(ctx context.Context, rc jobs.RunContext, p moveJo
 	return s.settleMove(ctx, ws, p, mapped, preMoveModSeq, false, rc.CompleteTx)
 }
 
-// clearSeenInDest clears the read flag of the moved messages marked Unseen,
-// at their new UIDs in the destination. It reports whether dest was selected
-// and its UIDVALIDITY, so the caller can reuse the selection.
-func clearSeenInDest(c *imapclient.Client, destName string, items []moveJobItem, mapped map[string]destLoc, condstore bool) (bool, uint32, error) {
-	var set imap.UIDSet
-	var validity uint32
+// applySeenInDest updates the \Seen flag of moved messages marked Seen or
+// Unseen, at their new UIDs in the destination. It reports whether dest was
+// selected and its UIDVALIDITY, so the caller can reuse the selection.
+func applySeenInDest(c *imapclient.Client, destName string, items []moveJobItem, mapped map[string]destLoc, condstore bool) (bool, uint32, error) {
+	need := false
 	for _, it := range items {
-		loc, ok := mapped[it.MessageID]
-		if !it.Unseen || !ok {
-			continue
+		if _, ok := mapped[it.MessageID]; ok && (it.Seen || it.Unseen) {
+			need = true
+			break
 		}
-		set.AddNum(loc.uid)
-		validity = loc.uidValidity
 	}
-	if len(set) == 0 {
+	if !need {
 		return false, 0, nil
 	}
 	var opts *imap.SelectOptions
@@ -833,11 +836,27 @@ func clearSeenInDest(c *imapclient.Client, destName string, items []moveJobItem,
 	if err != nil {
 		return false, 0, fmt.Errorf("select %s: %w", destName, err)
 	}
-	if sel.UIDValidity != validity {
-		return true, sel.UIDValidity, nil
+	var addSet, delSet imap.UIDSet
+	for _, it := range items {
+		loc, ok := mapped[it.MessageID]
+		if !ok || loc.uidValidity != sel.UIDValidity {
+			continue
+		}
+		if it.Unseen {
+			delSet.AddNum(loc.uid)
+		} else if it.Seen {
+			addSet.AddNum(loc.uid)
+		}
 	}
-	if err := c.Store(set, &imap.StoreFlags{Op: imap.StoreFlagsDel, Silent: true, Flags: []imap.Flag{imap.FlagSeen}}, nil).Close(); err != nil {
-		return false, 0, fmt.Errorf("imap store -flags \\Seen in %s: %w", destName, err)
+	if len(addSet) > 0 {
+		if err := c.Store(addSet, &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagSeen}}, nil).Close(); err != nil {
+			return false, 0, fmt.Errorf("imap store +flags \\Seen in %s: %w", destName, err)
+		}
+	}
+	if len(delSet) > 0 {
+		if err := c.Store(delSet, &imap.StoreFlags{Op: imap.StoreFlagsDel, Silent: true, Flags: []imap.Flag{imap.FlagSeen}}, nil).Close(); err != nil {
+			return false, 0, fmt.Errorf("imap store -flags \\Seen in %s: %w", destName, err)
+		}
 	}
 	return true, sel.UIDValidity, nil
 }
@@ -877,6 +896,15 @@ func (s *Service) settleMove(
 			return err
 		}
 		resync := false
+		settledIDs := map[string]bool{}
+		var pendingFlags map[string]bool
+		if restore && slices.ContainsFunc(p.Items, func(it moveJobItem) bool { return it.Seen && it.WasUnread }) {
+			var err error
+			pendingFlags, err = pendingFlagWritesTx(ctx, q, ws)
+			if err != nil {
+				return err
+			}
+		}
 		for _, it := range p.Items {
 			row, err := q.GetMailMessage(ctx, sqlcgen.GetMailMessageParams{WorkspaceID: ws, ID: it.MessageID})
 			if errors.Is(err, sql.ErrNoRows) {
@@ -947,7 +975,27 @@ func (s *Service) settleMove(
 				return err
 			}
 			if n > 0 {
-				if err := record(it.MessageID, to.FolderID, row.Version+1, wsync.OpUpsert); err != nil {
+				settledIDs[it.MessageID] = true
+				version := row.Version + 1
+				if restore && it.Seen && it.WasUnread && row.IsRead != 0 && !pendingFlags[it.MessageID] {
+					flags, err := json.Marshal(setIMAPFlag(decodeStringSlice(row.FlagsJson), string(imap.FlagSeen), false))
+					if err != nil {
+						return err
+					}
+					updated, err := q.UpdateMailMessageLocalFlags(ctx, sqlcgen.UpdateMailMessageLocalFlagsParams{
+						FlagsJson:   string(flags),
+						IsRead:      0,
+						IsFlagged:   row.IsFlagged,
+						UpdatedAt:   nowStr,
+						WorkspaceID: ws,
+						ID:          it.MessageID,
+					})
+					if err != nil {
+						return err
+					}
+					version = updated.Version
+				}
+				if err := record(it.MessageID, to.FolderID, version, wsync.OpUpsert); err != nil {
 					return err
 				}
 			}
@@ -962,6 +1010,11 @@ func (s *Service) settleMove(
 		if err := refreshTouchedFolders(ctx, q, s.clock, ws, nowStr, touched, func(ch wsync.Change) { last = ch }); err != nil {
 			return err
 		}
+		if s.jobs != nil && len(settledIDs) > 0 {
+			if err := s.wakePendingFlagWritesTx(ctx, q, ws, settledIDs); err != nil {
+				return err
+			}
+		}
 		if complete != nil {
 			return complete(ctx, q, nil)
 		}
@@ -973,6 +1026,42 @@ func (s *Service) settleMove(
 	s.publishTouchedCounts(ctx, ws, touched)
 	if last.Seq != 0 && s.syncSvc != nil {
 		s.syncSvc.NotifyChange(last)
+	}
+	return nil
+}
+
+// wakePendingFlagWritesTx moves any queued flag write-backs created while one
+// of settledIDs was moving (BaseUIDValidity == 0) forward to run at once, so a
+// flag change queued while a move was in flight (such as Undo restoring unread
+// state) does not sit through a retry backoff.
+func (s *Service) wakePendingFlagWritesTx(ctx context.Context, q *sqlcgen.Queries, ws string, settledIDs map[string]bool) error {
+	rows, err := q.ListPendingMailFlagWrites(ctx, sql.NullString{String: ws, Valid: true})
+	if err != nil {
+		return err
+	}
+	woken := map[string]bool{}
+	for _, r := range rows {
+		if r.DedupeKey == "" || woken[r.DedupeKey] {
+			continue
+		}
+		var pl storeFlagsPayload
+		if json.Unmarshal([]byte(r.PayloadJson), &pl) != nil {
+			continue
+		}
+		matches := false
+		for _, it := range pl.Items {
+			if it.BaseUIDValidity == 0 && settledIDs[it.MessageID] {
+				matches = true
+				break
+			}
+		}
+		if !matches {
+			continue
+		}
+		woken[r.DedupeKey] = true
+		if err := s.jobs.RunNowTx(ctx, q, ws, r.DedupeKey); err != nil {
+			return err
+		}
 	}
 	return nil
 }

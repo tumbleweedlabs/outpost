@@ -465,18 +465,7 @@ func (r *triageRun) markUnreadLocally(ctx context.Context, messageID string) err
 	if err != nil {
 		return err
 	}
-	flags, err := json.Marshal(setIMAPFlag(decodeStringSlice(m.FlagsJson), string(imap.FlagSeen), false))
-	if err != nil {
-		return err
-	}
-	updated, err := r.q.UpdateMailMessageLocalFlags(ctx, sqlcgen.UpdateMailMessageLocalFlagsParams{
-		FlagsJson:   string(flags),
-		IsRead:      0,
-		IsFlagged:   m.IsFlagged,
-		UpdatedAt:   r.nowStr,
-		WorkspaceID: r.ws,
-		ID:          m.ID,
-	})
+	updated, err := r.setLocalReadFlag(ctx, m, false)
 	if err != nil {
 		return err
 	}
