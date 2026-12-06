@@ -558,7 +558,15 @@ func respondToMailInvitation(ctx context.Context, deps Dependencies, messageID, 
 			if row, err = createCalendarEventTx(ctx, deps, q, workspace, cal.ID, eventID, "", payload); err != nil {
 				return struct{}{}, err
 			}
-			address, remember = msg.AccountEmail, true
+			address = msg.AccountEmail
+			if calendarID != "" {
+				prefs, err := invitationCalendarPreferences(ctx, q, workspace)
+				if err != nil {
+					return struct{}{}, err
+				}
+				// Don't overwrite the "last picked" fallback when answering into the Default Calendar.
+				remember = calendarID != prefs.CalendarDefaultID
+			}
 		}
 		if err := rememberInvitation(ctx, deps, q, row, msg, address); err != nil {
 			return struct{}{}, err
@@ -579,36 +587,78 @@ func respondToMailInvitation(ctx context.Context, deps Dependencies, messageID, 
 	return readMailInvitation(ctx, deps, messageID)
 }
 
+type invitationCalendarPrefs struct {
+	CalendarDefaultID    string `json:"calendar_default_id"`
+	MailInviteCalendarID string `json:"mail_invite_calendar_id"`
+}
+
+func invitationCalendarPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string) (invitationCalendarPrefs, error) {
+	row, err := q.GetPreferences(ctx, workspaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return invitationCalendarPrefs{}, nil
+	}
+	if err != nil {
+		return invitationCalendarPrefs{}, err
+	}
+	var prefs invitationCalendarPrefs
+	_ = json.Unmarshal([]byte(row.Document), &prefs)
+	return prefs, nil
+}
+
 // invitationCalendar is the local, writable Calendar a new invitation is saved
-// in: the one asked for, or the one chosen last time.
+// in: the one asked for, or (when omitted) the Default Calendar when it is
+// writable and local, falling back to the one chosen last time.
 func invitationCalendar(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID string) (sqlcgen.Calendar, error) {
-	if calendarID == "" {
-		row, err := q.GetPreferences(ctx, workspaceID)
-		if err == nil {
-			var prefs struct {
-				MailInviteCalendarID string `json:"mail_invite_calendar_id"`
-			}
-			_ = json.Unmarshal([]byte(row.Document), &prefs)
-			calendarID = prefs.MailInviteCalendarID
+	if calendarID != "" {
+		if _, err := id.Parse(id.PrefixCalendar, calendarID); err != nil {
+			return sqlcgen.Calendar{}, NewProblem(422, "calendar_required", "Choose a Calendar to save this invitation in.")
+		}
+		cal, err := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{WorkspaceID: workspaceID, ID: calendarID})
+		if errors.Is(err, sql.ErrNoRows) {
+			return cal, NewProblem(422, "calendar_required", "Choose a Calendar to save this invitation in.")
+		}
+		if err != nil {
+			return cal, err
+		}
+		if cal.ReadOnly || cal.SyncConnectionID.Valid {
+			return cal, NewProblem(422, "local_calendar_required", "Save email invitations in a Calendar that isn't synced or read-only.")
+		}
+		return cal, nil
+	}
+	prefs, err := invitationCalendarPreferences(ctx, q, workspaceID)
+	if err != nil {
+		return sqlcgen.Calendar{}, err
+	}
+	for _, candidate := range []string{prefs.CalendarDefaultID, prefs.MailInviteCalendarID} {
+		cal, ok, err := tryInvitationCalendar(ctx, q, workspaceID, candidate)
+		if err != nil {
+			return sqlcgen.Calendar{}, err
+		}
+		if ok {
+			return cal, nil
 		}
 	}
+	return sqlcgen.Calendar{}, NewProblem(422, "calendar_required", "Choose a Calendar to save this invitation in.")
+}
+
+func tryInvitationCalendar(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID string) (sqlcgen.Calendar, bool, error) {
 	if calendarID == "" {
-		return sqlcgen.Calendar{}, NewProblem(422, "calendar_required", "Choose a Calendar to save this invitation in.")
+		return sqlcgen.Calendar{}, false, nil
 	}
 	if _, err := id.Parse(id.PrefixCalendar, calendarID); err != nil {
-		return sqlcgen.Calendar{}, NewProblem(422, "calendar_required", "Choose a Calendar to save this invitation in.")
+		return sqlcgen.Calendar{}, false, nil
 	}
 	cal, err := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{WorkspaceID: workspaceID, ID: calendarID})
 	if errors.Is(err, sql.ErrNoRows) {
-		return cal, NewProblem(422, "calendar_required", "Choose a Calendar to save this invitation in.")
+		return sqlcgen.Calendar{}, false, nil
 	}
 	if err != nil {
-		return cal, err
+		return sqlcgen.Calendar{}, false, err
 	}
 	if cal.ReadOnly || cal.SyncConnectionID.Valid {
-		return cal, NewProblem(422, "local_calendar_required", "Save email invitations in a Calendar that isn't synced or read-only.")
+		return sqlcgen.Calendar{}, false, nil
 	}
-	return cal, nil
+	return cal, true, nil
 }
 
 // rememberInvitation records which Mail Account and address a local copy was
