@@ -20,7 +20,7 @@ WHERE id = ?2 AND status = 'queued'
 RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
-    created_at, updated_at, cancel_requested_at
+    created_at, updated_at, cancel_requested_at, cleared_at
 `
 
 type AdminCancelQueuedJobParams struct {
@@ -49,6 +49,65 @@ func (q *Queries) AdminCancelQueuedJob(ctx context.Context, arg AdminCancelQueue
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CancelRequestedAt,
+		&i.ClearedAt,
+	)
+	return i, err
+}
+
+const adminClearAllFailedJobs = `-- name: AdminClearAllFailedJobs :execrows
+UPDATE jobs
+SET cleared_at = ?1
+WHERE status = 'failed'
+  AND cleared_at IS NULL
+`
+
+func (q *Queries) AdminClearAllFailedJobs(ctx context.Context, clearedAt sql.NullString) (int64, error) {
+	result, err := q.db.ExecContext(ctx, adminClearAllFailedJobs, clearedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const adminClearFailedJob = `-- name: AdminClearFailedJob :one
+UPDATE jobs
+SET cleared_at = ?1
+WHERE id = ?2
+  AND status = 'failed'
+  AND cleared_at IS NULL
+RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
+    status, attempts, max_attempts, run_at,
+    lease_owner, lease_expires_at, progress_json, last_error,
+    created_at, updated_at, cancel_requested_at, cleared_at
+`
+
+type AdminClearFailedJobParams struct {
+	ClearedAt sql.NullString `json:"cleared_at"`
+	ID        string         `json:"id"`
+}
+
+func (q *Queries) AdminClearFailedJob(ctx context.Context, arg AdminClearFailedJobParams) (Job, error) {
+	row := q.db.QueryRowContext(ctx, adminClearFailedJob, arg.ClearedAt, arg.ID)
+	var i Job
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.Pool,
+		&i.Kind,
+		&i.DedupeKey,
+		&i.PayloadJson,
+		&i.Status,
+		&i.Attempts,
+		&i.MaxAttempts,
+		&i.RunAt,
+		&i.LeaseOwner,
+		&i.LeaseExpiresAt,
+		&i.ProgressJson,
+		&i.LastError,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.CancelRequestedAt,
+		&i.ClearedAt,
 	)
 	return i, err
 }
@@ -61,7 +120,7 @@ WHERE id = ?3 AND status = 'running'
 RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
-    created_at, updated_at, cancel_requested_at
+    created_at, updated_at, cancel_requested_at, cleared_at
 `
 
 type AdminRequestCancelRunningJobParams struct {
@@ -91,6 +150,7 @@ func (q *Queries) AdminRequestCancelRunningJob(ctx context.Context, arg AdminReq
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CancelRequestedAt,
+		&i.ClearedAt,
 	)
 	return i, err
 }
@@ -107,6 +167,7 @@ SET status = 'queued',
     updated_at = ?2
 WHERE jobs.id = ?3
   AND jobs.status = 'failed'
+  AND jobs.cleared_at IS NULL
   AND (
     jobs.dedupe_key IS NULL
     OR NOT EXISTS (
@@ -119,7 +180,7 @@ WHERE jobs.id = ?3
 RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
-    created_at, updated_at, cancel_requested_at
+    created_at, updated_at, cancel_requested_at, cleared_at
 `
 
 type AdminRetryFailedJobParams struct {
@@ -149,6 +210,7 @@ func (q *Queries) AdminRetryFailedJob(ctx context.Context, arg AdminRetryFailedJ
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CancelRequestedAt,
+		&i.ClearedAt,
 	)
 	return i, err
 }
@@ -166,7 +228,7 @@ WHERE pool = ?
 RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
-    created_at, updated_at, cancel_requested_at
+    created_at, updated_at, cancel_requested_at, cleared_at
 `
 
 type CancelExpiredLeasedJobsParams struct {
@@ -202,6 +264,7 @@ func (q *Queries) CancelExpiredLeasedJobs(ctx context.Context, arg CancelExpired
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.CancelRequestedAt,
+			&i.ClearedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -223,7 +286,7 @@ WHERE workspace_id = ?2 AND dedupe_key = ?3 AND status = 'queued'
 RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
-    created_at, updated_at, cancel_requested_at
+    created_at, updated_at, cancel_requested_at, cleared_at
 `
 
 type CancelQueuedJobsByDedupeKeyParams struct {
@@ -259,6 +322,7 @@ func (q *Queries) CancelQueuedJobsByDedupeKey(ctx context.Context, arg CancelQue
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.CancelRequestedAt,
+			&i.ClearedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -311,7 +375,7 @@ WHERE id = ? AND status = 'queued'
 RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
-    created_at, updated_at, cancel_requested_at
+    created_at, updated_at, cancel_requested_at, cleared_at
 `
 
 type ClaimJobParams struct {
@@ -347,6 +411,7 @@ func (q *Queries) ClaimJob(ctx context.Context, arg ClaimJobParams) (Job, error)
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CancelRequestedAt,
+		&i.ClearedAt,
 	)
 	return i, err
 }
@@ -410,6 +475,7 @@ func (q *Queries) CompleteJobAndClearPayload(ctx context.Context, arg CompleteJo
 const countAdminJobsByPoolAndStatus = `-- name: CountAdminJobsByPoolAndStatus :many
 SELECT pool, status, COUNT(*) AS job_count
 FROM jobs
+WHERE status != 'failed' OR cleared_at IS NULL
 GROUP BY pool, status
 ORDER BY pool ASC, status ASC
 `
@@ -453,7 +519,7 @@ WHERE workspace_id = ?3
 RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
-    created_at, updated_at, cancel_requested_at
+    created_at, updated_at, cancel_requested_at, cleared_at
 `
 
 type DelayQueuedJobByDedupeKeyParams struct {
@@ -495,6 +561,7 @@ func (q *Queries) DelayQueuedJobByDedupeKey(ctx context.Context, arg DelayQueued
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.CancelRequestedAt,
+			&i.ClearedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -525,7 +592,7 @@ WHERE pool = ?
 RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
-    created_at, updated_at, cancel_requested_at
+    created_at, updated_at, cancel_requested_at, cleared_at
 `
 
 type FailExpiredLeasedJobsAtMaxAttemptsParams struct {
@@ -561,6 +628,7 @@ func (q *Queries) FailExpiredLeasedJobsAtMaxAttempts(ctx context.Context, arg Fa
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.CancelRequestedAt,
+			&i.ClearedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -610,7 +678,7 @@ const findNextClaimableJob = `-- name: FindNextClaimableJob :one
 SELECT id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
-    created_at, updated_at, cancel_requested_at
+    created_at, updated_at, cancel_requested_at, cleared_at
 FROM jobs
 WHERE pool = ? AND status = 'queued' AND run_at <= ?
 ORDER BY run_at ASC, created_at ASC, id ASC
@@ -643,6 +711,7 @@ func (q *Queries) FindNextClaimableJob(ctx context.Context, arg FindNextClaimabl
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CancelRequestedAt,
+		&i.ClearedAt,
 	)
 	return i, err
 }
@@ -657,7 +726,7 @@ WHERE id = ? AND status = 'running' AND lease_owner = ? AND cancel_requested_at 
 RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
-    created_at, updated_at, cancel_requested_at
+    created_at, updated_at, cancel_requested_at, cleared_at
 `
 
 type FinishCancelledJobParams struct {
@@ -687,6 +756,7 @@ func (q *Queries) FinishCancelledJob(ctx context.Context, arg FinishCancelledJob
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CancelRequestedAt,
+		&i.ClearedAt,
 	)
 	return i, err
 }
@@ -710,7 +780,7 @@ const getActiveJobByDedupeKey = `-- name: GetActiveJobByDedupeKey :one
 SELECT id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
-    created_at, updated_at, cancel_requested_at
+    created_at, updated_at, cancel_requested_at, cleared_at
 FROM jobs
 WHERE COALESCE(workspace_id, '') = CAST(? AS TEXT) AND dedupe_key = ? AND status IN ('queued', 'running')
 LIMIT 1
@@ -742,6 +812,7 @@ func (q *Queries) GetActiveJobByDedupeKey(ctx context.Context, arg GetActiveJobB
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CancelRequestedAt,
+		&i.ClearedAt,
 	)
 	return i, err
 }
@@ -750,7 +821,7 @@ const getJobByID = `-- name: GetJobByID :one
 SELECT id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
-    created_at, updated_at, cancel_requested_at
+    created_at, updated_at, cancel_requested_at, cleared_at
 FROM jobs
 WHERE id = ?
 `
@@ -776,6 +847,7 @@ func (q *Queries) GetJobByID(ctx context.Context, id string) (Job, error) {
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CancelRequestedAt,
+		&i.ClearedAt,
 	)
 	return i, err
 }
@@ -784,7 +856,7 @@ const getJobByIDAndWorkspace = `-- name: GetJobByIDAndWorkspace :one
 SELECT id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
-    created_at, updated_at, cancel_requested_at
+    created_at, updated_at, cancel_requested_at, cleared_at
 FROM jobs
 WHERE id = ? AND workspace_id = ?
 `
@@ -815,6 +887,44 @@ func (q *Queries) GetJobByIDAndWorkspace(ctx context.Context, arg GetJobByIDAndW
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CancelRequestedAt,
+		&i.ClearedAt,
+	)
+	return i, err
+}
+
+const getLatestClearedAdminJob = `-- name: GetLatestClearedAdminJob :one
+SELECT id, workspace_id, pool, kind, dedupe_key, payload_json,
+    status, attempts, max_attempts, run_at,
+    lease_owner, lease_expires_at, progress_json, last_error,
+    created_at, updated_at, cancel_requested_at, cleared_at
+FROM jobs
+WHERE cleared_at = ?1
+ORDER BY id DESC
+LIMIT 1
+`
+
+func (q *Queries) GetLatestClearedAdminJob(ctx context.Context, clearedAt sql.NullString) (Job, error) {
+	row := q.db.QueryRowContext(ctx, getLatestClearedAdminJob, clearedAt)
+	var i Job
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.Pool,
+		&i.Kind,
+		&i.DedupeKey,
+		&i.PayloadJson,
+		&i.Status,
+		&i.Attempts,
+		&i.MaxAttempts,
+		&i.RunAt,
+		&i.LeaseOwner,
+		&i.LeaseExpiresAt,
+		&i.ProgressJson,
+		&i.LastError,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.CancelRequestedAt,
+		&i.ClearedAt,
 	)
 	return i, err
 }
@@ -860,7 +970,7 @@ INSERT INTO jobs (
 RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
-    created_at, updated_at, cancel_requested_at
+    created_at, updated_at, cancel_requested_at, cleared_at
 `
 
 type InsertJobParams struct {
@@ -920,6 +1030,7 @@ func (q *Queries) InsertJob(ctx context.Context, arg InsertJobParams) (Job, erro
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CancelRequestedAt,
+		&i.ClearedAt,
 	)
 	return i, err
 }
@@ -942,9 +1053,152 @@ func (q *Queries) IsJobCancelRequested(ctx context.Context, arg IsJobCancelReque
 	return cancel_requested, err
 }
 
+const listAdminFailedJobs = `-- name: ListAdminFailedJobs :many
+SELECT id, pool, kind, status, attempts, max_attempts, run_at,
+    last_error, cancel_requested_at, cleared_at, created_at, updated_at
+FROM jobs
+WHERE status = 'failed'
+  AND cleared_at IS NULL
+  AND (updated_at, id) < (?1, ?2)
+ORDER BY updated_at DESC, id DESC
+LIMIT ?3
+`
+
+type ListAdminFailedJobsParams struct {
+	BeforeTime string `json:"before_time"`
+	BeforeID   string `json:"before_id"`
+	PageSize   int64  `json:"page_size"`
+}
+
+type ListAdminFailedJobsRow struct {
+	ID                string         `json:"id"`
+	Pool              string         `json:"pool"`
+	Kind              string         `json:"kind"`
+	Status            string         `json:"status"`
+	Attempts          int64          `json:"attempts"`
+	MaxAttempts       int64          `json:"max_attempts"`
+	RunAt             string         `json:"run_at"`
+	LastError         sql.NullString `json:"last_error"`
+	CancelRequestedAt sql.NullString `json:"cancel_requested_at"`
+	ClearedAt         sql.NullString `json:"cleared_at"`
+	CreatedAt         string         `json:"created_at"`
+	UpdatedAt         string         `json:"updated_at"`
+}
+
+func (q *Queries) ListAdminFailedJobs(ctx context.Context, arg ListAdminFailedJobsParams) ([]ListAdminFailedJobsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAdminFailedJobs, arg.BeforeTime, arg.BeforeID, arg.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAdminFailedJobsRow{}
+	for rows.Next() {
+		var i ListAdminFailedJobsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Pool,
+			&i.Kind,
+			&i.Status,
+			&i.Attempts,
+			&i.MaxAttempts,
+			&i.RunAt,
+			&i.LastError,
+			&i.CancelRequestedAt,
+			&i.ClearedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAdminFailedJobsByPool = `-- name: ListAdminFailedJobsByPool :many
+SELECT id, pool, kind, status, attempts, max_attempts, run_at,
+    last_error, cancel_requested_at, cleared_at, created_at, updated_at
+FROM jobs
+WHERE pool = ?1
+  AND status = 'failed'
+  AND cleared_at IS NULL
+  AND (updated_at, id) < (?2, ?3)
+ORDER BY updated_at DESC, id DESC
+LIMIT ?4
+`
+
+type ListAdminFailedJobsByPoolParams struct {
+	Pool       string `json:"pool"`
+	BeforeTime string `json:"before_time"`
+	BeforeID   string `json:"before_id"`
+	PageSize   int64  `json:"page_size"`
+}
+
+type ListAdminFailedJobsByPoolRow struct {
+	ID                string         `json:"id"`
+	Pool              string         `json:"pool"`
+	Kind              string         `json:"kind"`
+	Status            string         `json:"status"`
+	Attempts          int64          `json:"attempts"`
+	MaxAttempts       int64          `json:"max_attempts"`
+	RunAt             string         `json:"run_at"`
+	LastError         sql.NullString `json:"last_error"`
+	CancelRequestedAt sql.NullString `json:"cancel_requested_at"`
+	ClearedAt         sql.NullString `json:"cleared_at"`
+	CreatedAt         string         `json:"created_at"`
+	UpdatedAt         string         `json:"updated_at"`
+}
+
+func (q *Queries) ListAdminFailedJobsByPool(ctx context.Context, arg ListAdminFailedJobsByPoolParams) ([]ListAdminFailedJobsByPoolRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAdminFailedJobsByPool,
+		arg.Pool,
+		arg.BeforeTime,
+		arg.BeforeID,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAdminFailedJobsByPoolRow{}
+	for rows.Next() {
+		var i ListAdminFailedJobsByPoolRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Pool,
+			&i.Kind,
+			&i.Status,
+			&i.Attempts,
+			&i.MaxAttempts,
+			&i.RunAt,
+			&i.LastError,
+			&i.CancelRequestedAt,
+			&i.ClearedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAdminJobs = `-- name: ListAdminJobs :many
 SELECT id, pool, kind, status, attempts, max_attempts, run_at,
-    last_error, cancel_requested_at, created_at, updated_at
+    last_error, cancel_requested_at, cleared_at, created_at, updated_at
 FROM jobs
 WHERE (updated_at, id) < (?1, ?2)
 ORDER BY updated_at DESC, id DESC
@@ -967,6 +1221,7 @@ type ListAdminJobsRow struct {
 	RunAt             string         `json:"run_at"`
 	LastError         sql.NullString `json:"last_error"`
 	CancelRequestedAt sql.NullString `json:"cancel_requested_at"`
+	ClearedAt         sql.NullString `json:"cleared_at"`
 	CreatedAt         string         `json:"created_at"`
 	UpdatedAt         string         `json:"updated_at"`
 }
@@ -990,6 +1245,7 @@ func (q *Queries) ListAdminJobs(ctx context.Context, arg ListAdminJobsParams) ([
 			&i.RunAt,
 			&i.LastError,
 			&i.CancelRequestedAt,
+			&i.ClearedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -1008,7 +1264,7 @@ func (q *Queries) ListAdminJobs(ctx context.Context, arg ListAdminJobsParams) ([
 
 const listAdminJobsByPool = `-- name: ListAdminJobsByPool :many
 SELECT id, pool, kind, status, attempts, max_attempts, run_at,
-    last_error, cancel_requested_at, created_at, updated_at
+    last_error, cancel_requested_at, cleared_at, created_at, updated_at
 FROM jobs
 WHERE pool = ?1
   AND (updated_at, id) < (?2, ?3)
@@ -1033,6 +1289,7 @@ type ListAdminJobsByPoolRow struct {
 	RunAt             string         `json:"run_at"`
 	LastError         sql.NullString `json:"last_error"`
 	CancelRequestedAt sql.NullString `json:"cancel_requested_at"`
+	ClearedAt         sql.NullString `json:"cleared_at"`
 	CreatedAt         string         `json:"created_at"`
 	UpdatedAt         string         `json:"updated_at"`
 }
@@ -1061,6 +1318,7 @@ func (q *Queries) ListAdminJobsByPool(ctx context.Context, arg ListAdminJobsByPo
 			&i.RunAt,
 			&i.LastError,
 			&i.CancelRequestedAt,
+			&i.ClearedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -1079,10 +1337,11 @@ func (q *Queries) ListAdminJobsByPool(ctx context.Context, arg ListAdminJobsByPo
 
 const listAdminJobsByPoolAndStatus = `-- name: ListAdminJobsByPoolAndStatus :many
 SELECT id, pool, kind, status, attempts, max_attempts, run_at,
-    last_error, cancel_requested_at, created_at, updated_at
+    last_error, cancel_requested_at, cleared_at, created_at, updated_at
 FROM jobs
 WHERE pool = ?1
   AND status = ?2
+  AND (status != 'failed' OR cleared_at IS NULL)
   AND (updated_at, id) < (?3, ?4)
 ORDER BY updated_at DESC, id DESC
 LIMIT ?5
@@ -1106,6 +1365,7 @@ type ListAdminJobsByPoolAndStatusRow struct {
 	RunAt             string         `json:"run_at"`
 	LastError         sql.NullString `json:"last_error"`
 	CancelRequestedAt sql.NullString `json:"cancel_requested_at"`
+	ClearedAt         sql.NullString `json:"cleared_at"`
 	CreatedAt         string         `json:"created_at"`
 	UpdatedAt         string         `json:"updated_at"`
 }
@@ -1135,6 +1395,7 @@ func (q *Queries) ListAdminJobsByPoolAndStatus(ctx context.Context, arg ListAdmi
 			&i.RunAt,
 			&i.LastError,
 			&i.CancelRequestedAt,
+			&i.ClearedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -1153,9 +1414,10 @@ func (q *Queries) ListAdminJobsByPoolAndStatus(ctx context.Context, arg ListAdmi
 
 const listAdminJobsByStatus = `-- name: ListAdminJobsByStatus :many
 SELECT id, pool, kind, status, attempts, max_attempts, run_at,
-    last_error, cancel_requested_at, created_at, updated_at
+    last_error, cancel_requested_at, cleared_at, created_at, updated_at
 FROM jobs
 WHERE status = ?1
+  AND (status != 'failed' OR cleared_at IS NULL)
   AND (updated_at, id) < (?2, ?3)
 ORDER BY updated_at DESC, id DESC
 LIMIT ?4
@@ -1178,6 +1440,7 @@ type ListAdminJobsByStatusRow struct {
 	RunAt             string         `json:"run_at"`
 	LastError         sql.NullString `json:"last_error"`
 	CancelRequestedAt sql.NullString `json:"cancel_requested_at"`
+	ClearedAt         sql.NullString `json:"cleared_at"`
 	CreatedAt         string         `json:"created_at"`
 	UpdatedAt         string         `json:"updated_at"`
 }
@@ -1206,6 +1469,7 @@ func (q *Queries) ListAdminJobsByStatus(ctx context.Context, arg ListAdminJobsBy
 			&i.RunAt,
 			&i.LastError,
 			&i.CancelRequestedAt,
+			&i.ClearedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -1385,7 +1649,7 @@ WHERE pool = ?
 RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
-    created_at, updated_at, cancel_requested_at
+    created_at, updated_at, cancel_requested_at, cleared_at
 `
 
 type RequeueExpiredLeasedJobsParams struct {
@@ -1427,6 +1691,7 @@ func (q *Queries) RequeueExpiredLeasedJobs(ctx context.Context, arg RequeueExpir
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.CancelRequestedAt,
+			&i.ClearedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1443,7 +1708,7 @@ func (q *Queries) RequeueExpiredLeasedJobs(ctx context.Context, arg RequeueExpir
 
 const requeueFailedDriveS3Job = `-- name: RequeueFailedDriveS3Job :execrows
 UPDATE jobs
-SET status = 'queued', max_attempts = jobs.attempts + ?1, run_at = ?2, updated_at = ?3, last_error = NULL, cancel_requested_at = NULL
+SET status = 'queued', max_attempts = jobs.attempts + ?1, run_at = ?2, updated_at = ?3, last_error = NULL, cancel_requested_at = NULL, cleared_at = NULL
 WHERE jobs.id = ?4 AND jobs.workspace_id = ?5 AND jobs.kind = 'drive.s3_mutation' AND jobs.status = 'failed'
   AND NOT EXISTS (
     SELECT 1 FROM jobs AS active
@@ -1483,7 +1748,7 @@ WHERE workspace_id = ?3
 RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
-    created_at, updated_at, cancel_requested_at
+    created_at, updated_at, cancel_requested_at, cleared_at
 `
 
 type RescheduleQueuedJobByDedupeKeyParams struct {
@@ -1525,6 +1790,7 @@ func (q *Queries) RescheduleQueuedJobByDedupeKey(ctx context.Context, arg Resche
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.CancelRequestedAt,
+			&i.ClearedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1580,7 +1846,7 @@ WHERE workspace_id = ?3 AND dedupe_key = ?4
 RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
-    created_at, updated_at, cancel_requested_at
+    created_at, updated_at, cancel_requested_at, cleared_at
 `
 
 type RunQueuedJobNowByDedupeKeyParams struct {
@@ -1622,6 +1888,7 @@ func (q *Queries) RunQueuedJobNowByDedupeKey(ctx context.Context, arg RunQueuedJ
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.CancelRequestedAt,
+			&i.ClearedAt,
 		); err != nil {
 			return nil, err
 		}
