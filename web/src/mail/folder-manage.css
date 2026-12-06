@@ -106,13 +106,6 @@
     @apply min-w-0 truncate;
   }
 
-  /* A folder that takes the messages being dragged over it. */
-  .mail-folder-row[data-drop="true"] {
-    background: var(--selection-bg);
-    color: var(--accent-text);
-    box-shadow: inset 0 0 0 2px var(--accent);
-  }
-
   /* Folder actions: a button on each row that opens the shared folder menu. */
   .mail-folder-more {
     @apply grid size-7 shrink-0 place-items-center rounded-md p-0;
