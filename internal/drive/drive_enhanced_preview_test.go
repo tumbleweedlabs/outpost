@@ -1,4 +1,4 @@
-package app_test
+package drive_test
 
 import (
 	"bytes"
@@ -20,18 +20,32 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/fakes3"
 )
 
 func itemDisplayPreviewPath(id string) string { return driveItemsPath + "/" + id + "/preview" }
 
+func getDisplayPreview(t *testing.T, f driveFixture, endpoint string) (*http.Response, []byte) {
+	t.Helper()
+	var res *http.Response
+	var data []byte
+	eventuallyDrive(t, "display preview ready for "+endpoint, func() bool {
+		res, data = apiclient.DoJSON(t, f.TI, http.MethodGet, endpoint, nil, f.AliceCookie, nil)
+		return res.StatusCode != http.StatusAccepted
+	})
+	apiclient.AssertStatus(t, res, data, http.StatusOK, "")
+	return res, data
+}
+
 func TestDriveSelectsDisplayPreviewOnlyForOversizedNativeImages(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newDriveFixture(t)
 	png := makeTestPNG(t, 2000, 100)
 	small := seedPreviewBytes(t, f, "small.png", png)
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), driveWaitLimit)
 	defer cancel()
-	events := openWorkspaceStream(t, ctx, f.ti, f.aliceCookie, nil, 0)
+	events := apiclient.OpenWorkspaceStream(t, ctx, f.TI, f.AliceCookie, nil, 0)
 	big := successfulUpload(t, f, "", "large.png", append(png, make([]byte, 10_000_001)...), nil)
 	ready := make(map[bool]bool)
 	for range 2 {
@@ -45,34 +59,34 @@ func TestDriveSelectsDisplayPreviewOnlyForOversizedNativeImages(t *testing.T) {
 		t.Fatalf("thumbnail and display preview must each signal readiness, got %v", ready)
 	}
 
-	res, raw := doJSONReq(t, f.ti, http.MethodGet, itemDisplayPreviewPath(small.ID), nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, raw, http.StatusUnsupportedMediaType, "preview_unsupported")
+	res, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, itemDisplayPreviewPath(small.ID), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, raw, http.StatusUnsupportedMediaType, "preview_unsupported")
 
-	res, raw = doJSONReq(t, f.ti, http.MethodGet, itemMetadataPath(big.ID), nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, raw, http.StatusOK, "")
-	if meta := decodeIsolation[drive.PreviewMetadata](t, raw); !meta.DisplayPreviewSupported || meta.Handler != "image" {
+	res, raw = apiclient.DoJSON(t, f.TI, http.MethodGet, itemMetadataPath(big.ID), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
+	if meta := apiclient.Decode[drive.PreviewMetadata](t, raw); !meta.DisplayPreviewSupported || meta.Handler != "image" {
 		t.Fatalf("oversized native photo should retain original handler and offer a display preview: %s", raw)
 	}
-	res, raw = doJSONReq(t, f.ti, http.MethodGet, itemDisplayPreviewPath(big.ID), nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	res, raw = apiclient.DoJSON(t, f.TI, http.MethodGet, itemDisplayPreviewPath(big.ID), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
 	picture, err := webp.Decode(bytes.NewReader(raw))
 	if err != nil || picture.Bounds().Size() != image.Pt(1920, 96) || res.Header.Get("Content-Type") != "image/webp" {
 		t.Fatalf("expected a 1920 × 96 WebP display preview: %v (%v)", picture, err)
 	}
 
-	_, _ = getThumbnail(t, f, big.ID)
-	res, raw = doJSONReq(t, f.ti, http.MethodGet, itemDisplayPreviewPath(big.ID), nil, f.aliceCookie, map[string]string{"If-None-Match": res.Header.Get("ETag")})
-	assertAccountStatus(t, res, raw, http.StatusNotModified, "")
+	_, _ = getReadyThumbnail(t, f, big.ID)
+	res, raw = apiclient.DoJSON(t, f.TI, http.MethodGet, itemDisplayPreviewPath(big.ID), nil, f.AliceCookie, map[string]string{"If-None-Match": res.Header.Get("ETag")})
+	apiclient.AssertStatus(t, res, raw, http.StatusNotModified, "")
 
 	gif := append(makeTestGIF(t, 2, 2), make([]byte, 10_000_001)...)
 	animated := seedPreviewBytes(t, f, "animation.gif", gif)
-	res, raw = doJSONReq(t, f.ti, http.MethodGet, itemDisplayPreviewPath(animated.ID), nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, raw, http.StatusUnsupportedMediaType, "preview_unsupported")
+	res, raw = apiclient.DoJSON(t, f.TI, http.MethodGet, itemDisplayPreviewPath(animated.ID), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, raw, http.StatusUnsupportedMediaType, "preview_unsupported")
 	for _, height := range []int{4000, 4001} {
 		item := seedPreviewBytes(t, f, fmt.Sprintf("photo-%d.webp", height), makeTestWebPVP8X(6000, height))
-		res, raw = doJSONReq(t, f.ti, http.MethodGet, itemMetadataPath(item.ID), nil, f.aliceCookie, nil)
-		assertAccountStatus(t, res, raw, http.StatusOK, "")
-		if meta := decodeIsolation[drive.PreviewMetadata](t, raw); meta.DisplayPreviewSupported != (height > 4000) {
+		res, raw = apiclient.DoJSON(t, f.TI, http.MethodGet, itemMetadataPath(item.ID), nil, f.AliceCookie, nil)
+		apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
+		if meta := apiclient.Decode[drive.PreviewMetadata](t, raw); meta.DisplayPreviewSupported != (height > 4000) {
 			t.Fatalf("expected display preview eligibility only above 24 MP, got %s", raw)
 		}
 	}
@@ -80,7 +94,7 @@ func TestDriveSelectsDisplayPreviewOnlyForOversizedNativeImages(t *testing.T) {
 
 func TestDriveRawDisplayUsesEmbeddedJPEGPixels(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newDriveFixture(t)
 	jpeg := orientedJPEG(t)
 	rawTIFF := func(jpeg []byte) []byte {
 		order := binary.LittleEndian
@@ -118,38 +132,37 @@ func TestDriveRawDisplayUsesEmbeddedJPEGPixels(t *testing.T) {
 	} {
 		t.Run(sample.name, func(t *testing.T) {
 			item := seedPreviewBytes(t, f, sample.name, sample.data)
-			res, raw := doJSONReq(t, f.ti, http.MethodGet, itemMetadataPath(item.ID), nil, f.aliceCookie, nil)
-			assertAccountStatus(t, res, raw, http.StatusOK, "")
-			meta := decodeIsolation[drive.PreviewMetadata](t, raw)
+			res, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, itemMetadataPath(item.ID), nil, f.AliceCookie, nil)
+			apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
+			meta := apiclient.Decode[drive.PreviewMetadata](t, raw)
 			if meta.Handler != "fallback" || meta.MediaType != "image/x-camera-raw" || !meta.DisplayPreviewSupported {
 				t.Fatalf("wrong RAW metadata: %s", raw)
 			}
-			res, raw = doJSONReq(t, f.ti, http.MethodGet, itemDisplayPreviewPath(item.ID)+"?version="+url.QueryEscape(meta.ETag), nil, f.aliceCookie, nil)
-			assertAccountStatus(t, res, raw, http.StatusOK, "")
+			res, raw = getDisplayPreview(t, f, itemDisplayPreviewPath(item.ID)+"?version="+url.QueryEscape(meta.ETag))
 			cfg, err := webp.DecodeConfig(bytes.NewReader(raw))
 			if err != nil || cfg.Width != 200 || cfg.Height != 800 || bytes.Contains(raw, []byte("private camera data")) {
 				t.Fatalf("preview should contain the re-encoded, rotated JPEG: %+v, %v", cfg, err)
 			}
-			res, raw = doJSONReq(t, f.ti, http.MethodGet, itemDisplayPreviewPath(item.ID)+"?version=stale", nil, f.aliceCookie, nil)
-			assertAccountStatus(t, res, raw, http.StatusPreconditionFailed, "version_conflict")
+			res, raw = apiclient.DoJSON(t, f.TI, http.MethodGet, itemDisplayPreviewPath(item.ID)+"?version=stale", nil, f.AliceCookie, nil)
+			apiclient.AssertStatus(t, res, raw, http.StatusPreconditionFailed, "version_conflict")
 		})
 	}
 
 	missing := seedPreviewBytes(t, f, "no-preview.dng", rawTIFF(nil))
-	res, raw := doJSONReq(t, f.ti, http.MethodGet, itemDisplayPreviewPath(missing.ID), nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, raw, http.StatusUnsupportedMediaType, "preview_unsupported")
+	res, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, itemDisplayPreviewPath(missing.ID), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, raw, http.StatusUnsupportedMediaType, "preview_unsupported")
 }
 
 func TestDrivePDFCoverWithOptionalTool(t *testing.T) {
 	bin := t.TempDir()
 	t.Setenv("PATH", bin)
-	f := newIsolationFixture(t)
+	f := newDriveFixture(t)
 	item := seedPreviewBytes(t, f, "report.pdf", []byte("%PDF-1.7\n"))
-	res, raw := doJSONReq(t, f.ti, http.MethodGet, itemThumbnailPath(item.ID), nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, raw, http.StatusUnsupportedMediaType, "thumbnail_unsupported")
-	res, raw = doJSONReq(t, f.ti, http.MethodGet, itemMetadataPath(item.ID), nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, raw, http.StatusOK, "")
-	if meta := decodeIsolation[drive.PreviewMetadata](t, raw); meta.ThumbnailSupported || meta.Handler != "pdf" {
+	res, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, itemThumbnailPath(item.ID), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, raw, http.StatusUnsupportedMediaType, "thumbnail_unsupported")
+	res, raw = apiclient.DoJSON(t, f.TI, http.MethodGet, itemMetadataPath(item.ID), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
+	if meta := apiclient.Decode[drive.PreviewMetadata](t, raw); meta.ThumbnailSupported || meta.Handler != "pdf" {
 		t.Fatalf("standalone PDF viewer should remain available without a cover: %s", raw)
 	}
 
@@ -161,11 +174,11 @@ func TestDrivePDFCoverWithOptionalTool(t *testing.T) {
 	writePreviewTool(t, bin, "pdftoppm", `
 		test "$1 $2 $3 $4 $5 $6 $7 $8" = "-f 1 -l 1 -scale-to 400 -singlefile -png"
 		/bin/cp "`+png+`" "${10}.png"`)
-	f = newIsolationFixture(t)
+	f = newDriveFixture(t)
 	item = seedPreviewBytes(t, f, "report.pdf", []byte("%PDF-1.7\n"))
-	res, raw = doJSONReq(t, f.ti, http.MethodGet, itemMetadataPath(item.ID), nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, raw, http.StatusOK, "")
-	if meta := decodeIsolation[drive.PreviewMetadata](t, raw); !meta.ThumbnailSupported || meta.Handler != "pdf" {
+	res, raw = apiclient.DoJSON(t, f.TI, http.MethodGet, itemMetadataPath(item.ID), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
+	if meta := apiclient.Decode[drive.PreviewMetadata](t, raw); !meta.ThumbnailSupported || meta.Handler != "pdf" {
 		t.Fatalf("installed tool should advertise a cover and preserve the PDF viewer: %s", raw)
 	}
 	_, raw = getThumbnail(t, f, item.ID)
@@ -223,7 +236,7 @@ func TestDriveS3VideoPosterAndMetadataReadBoundedPinnedRanges(t *testing.T) {
 		"`+curl+`" -fs --range 0-7 "$source" >/dev/null
 		/bin/cp "`+png+`" "$output"`)
 
-	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, "poster")
+	s3 := fakes3.New(t, fakes3.TestAccessKey, fakes3.TestSecretKey, fakes3.TestRegion, "poster")
 	video := make([]byte, 12<<20)
 	copy(video, previewFixture(t, "seek.webm"))
 	copy(video[len(video)-4:], "tail")
@@ -237,9 +250,9 @@ func TestDriveS3VideoPosterAndMetadataReadBoundedPinnedRanges(t *testing.T) {
 		}
 		return transport.RoundTrip(req)
 	})
-	f := newIsolationFixture(t, testutil.WithS3HTTPClient(client))
-	attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, "poster", "ws")
-	item := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "scene.webm")
+	f := newDriveFixture(t, testutil.WithS3HTTPClient(client))
+	attachWorkspaceS3(t, f.TI, f.AdminCookie, f.Alice.ID, s3, "poster", "ws")
+	item := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "").Items, "scene.webm")
 	s3.ResetStats()
 
 	_, raw := getThumbnail(t, f, item.ID)
@@ -254,8 +267,8 @@ func TestDriveS3VideoPosterAndMetadataReadBoundedPinnedRanges(t *testing.T) {
 	}
 
 	s3.ResetStats()
-	res, raw := doJSONReq(t, f.ti, http.MethodGet, itemMetadataPath(item.ID), nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	res, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, itemMetadataPath(item.ID), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
 	type videoResponse struct {
 		Video struct {
 			Width           int
@@ -265,7 +278,7 @@ func TestDriveS3VideoPosterAndMetadataReadBoundedPinnedRanges(t *testing.T) {
 			AudioCodec      string  `json:"audio_codec"`
 		}
 	}
-	meta := decodeIsolation[videoResponse](t, raw)
+	meta := apiclient.Decode[videoResponse](t, raw)
 	if v := meta.Video; v.Width != 1280 || v.Height != 720 || v.DurationSeconds != 12.25 ||
 		v.VideoCodec != "vp9" || v.AudioCodec != "opus" {
 		t.Fatalf("wrong video metadata: %s", raw)
@@ -287,8 +300,8 @@ func TestDriveRejectsOversizedTIFFBeforeDecoding(t *testing.T) {
 		test "$(ulimit -v)" -eq 1048576
 		printf '10001\n'`)
 	writePreviewTool(t, bin, "vips", `exit 1`)
-	f := newIsolationFixture(t)
+	f := newDriveFixture(t)
 	item := seedPreviewBytes(t, f, "oversized.tiff", []byte("II\x2a\x00\x08\x00\x00\x00"))
-	res, raw := doJSONReq(t, f.ti, http.MethodGet, itemDisplayPreviewPath(item.ID), nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, raw, http.StatusRequestEntityTooLarge, "preview_input_too_large")
+	res, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, itemDisplayPreviewPath(item.ID), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, raw, http.StatusRequestEntityTooLarge, "preview_input_too_large")
 }
