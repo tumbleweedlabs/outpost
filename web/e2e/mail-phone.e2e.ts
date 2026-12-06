@@ -27,17 +27,17 @@ async function openMail(page: Page, context: Parameters<typeof post>[0], origin:
   await page.goto('/mail');
 }
 
-/** A finger on `selector`'s first match: down at its middle, then moved by `dx`. */
+/** A finger on `selector`'s first match: down at its middle, then moved by `(dx, dy)`. */
 async function touch(page: Page, selector: string) {
   const cdp = await page.context().newCDPSession(page);
   const target = page.locator(selector).first();
   await target.waitFor();
   const box = (await target.boundingBox())!;
   const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-  const point = (dx: number) => [{ x: at.x + dx, y: at.y, id: 1 }];
+  const point = (dx: number, dy: number) => [{ x: at.x + dx, y: at.y + dy, id: 1 }];
   return {
-    down: () => cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: point(0) }),
-    move: (dx: number) => cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: point(dx) }),
+    down: () => cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: point(0, 0) }),
+    move: (dx: number, dy = 0) => cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: point(dx, dy) }),
     up: () => cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }),
   };
 }
@@ -192,21 +192,53 @@ test('swiping a row left archives it; a short swipe springs back', async ({ page
   await expect(page.getByTestId('mail-reading-pane')).toBeHidden();
 });
 
-test('pressing and holding a row starts selecting; taps then add rows', async ({ page, context, origin, fakeMail }) => {
+test('pressing and holding a row enters touch multi-select with Done; scroll cancels long-press', async ({ page, context, origin, fakeMail }) => {
+  await page.clock.install();
   await openMail(page, context, origin, fakeMail, 3);
   const listPane = page.getByTestId('mail-list-pane');
   const bulkBar = page.getByTestId('mail-bulk-bar');
+  await expect(listPane.locator('.mail-message-row')).toHaveCount(3);
+  await expect(listPane.getByRole('checkbox')).toHaveCount(0);
 
+  // Moving vertically (scrolling) beyond slop cancels the pending long-press.
+  const scrollCancel = await touch(page, 'li.mail-row-item:has-text("Trail note 01")');
+  await scrollCancel.down();
+  await scrollCancel.move(0, -24);
+  await page.clock.fastForward(600);
+  await scrollCancel.up();
+  await expect(bulkBar).toHaveCount(0);
+  await expect(page.getByTestId('mail-reading-pane')).toBeHidden();
+
+  // Holding still enters touch multi-select mode with a visible "N selected · Done" bar.
   const hold = await touch(page, 'li.mail-row-item:has-text("Trail note 01")');
   await hold.down();
+  await page.clock.fastForward(550);
   await expect(bulkBar).toContainText('1 selected');
+  const doneButton = bulkBar.getByRole('button', { name: 'Done', exact: true });
+  await expect(doneButton).toBeVisible();
   await hold.up();
   await expect(page.getByTestId('mail-reading-pane')).toBeHidden();
 
-  // While selecting, a tap checks a row instead of opening it.
+  // While in touch multi-select mode, taps toggle rows instead of opening them.
   await listPane.locator('.mail-message-row', { hasText: 'Trail note 02' }).tap();
   await expect(bulkBar).toContainText('2 selected');
   await expect(page.getByTestId('mail-reading-pane')).toBeHidden();
+
+  await listPane.locator('.mail-message-row', { hasText: 'Trail note 02' }).tap();
+  await expect(bulkBar).toContainText('1 selected');
+
+  // Done exits touch multi-select mode cleanly.
+  await doneButton.click();
+  await expect(bulkBar).toHaveCount(0);
+
+  // Re-enter via long-press, add a second row, and archive both from the bulk bar.
+  const holdAgain = await touch(page, 'li.mail-row-item:has-text("Trail note 01")');
+  await holdAgain.down();
+  await page.clock.fastForward(550);
+  await expect(bulkBar).toContainText('1 selected');
+  await holdAgain.up();
+  await listPane.locator('.mail-message-row', { hasText: 'Trail note 02' }).tap();
+  await expect(bulkBar).toContainText('2 selected');
 
   await bulkBar.getByRole('button', { name: 'Archive', exact: true }).click();
   await expect(listPane.locator('.mail-message-row')).toHaveCount(1);
