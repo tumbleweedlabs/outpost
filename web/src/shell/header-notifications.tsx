@@ -56,15 +56,17 @@ function BellTrigger({ count, tone, popoverOpen, ...props }: BellTriggerProps) {
         data-count={count}
         aria-label={label}
       >
-        <Bell size={16} strokeWidth={1.5} aria-hidden="true" />
-        {count > 0 && (
-          <span
-            className="header-notifications-dot"
-            data-testid="notification-bell-indicator"
-            data-tone={tone ?? 'info'}
-            aria-hidden="true"
-          />
-        )}
+        <span className="header-notifications-circle" aria-hidden="true">
+          <Bell size={16} strokeWidth={1.5} aria-hidden="true" />
+          {count > 0 && (
+            <span
+              className="header-notifications-dot"
+              data-testid="notification-bell-indicator"
+              data-tone={tone ?? 'info'}
+              aria-hidden="true"
+            />
+          )}
+        </span>
       </Tooltip.Trigger>
       <Tooltip.Portal>
         <Tooltip.Positioner side="bottom" sideOffset={6} className="ui-tooltip-positioner">

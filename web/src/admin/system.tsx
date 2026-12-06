@@ -21,13 +21,22 @@ interface ChartSeries {
   summary: string;
   description: string;
   points: number[];
-  secondaryPoints?: number[];
-  secondaryTone?: 'ok' | 'err';
-  scaleMax?: number;
-  sharedSecondaryScale?: boolean;
+  average: number | null;
+  scaleMax: number;
+  yTicks: readonly [string, string, string];
+  tone?: 'err';
 }
 
 const DEFAULT_READINGS_CAPACITY = 1440;
+const CHART_WIDTH = 320;
+const CHART_HEIGHT = 96;
+const CHART_PAD = 6;
+
+function valueToY(value: number, scaleMax: number, height: number, pad: number): number {
+  const span = Math.max(scaleMax, 1);
+  const clamped = Math.max(0, Math.min(value, span));
+  return height - pad - (clamped / span) * (height - pad * 2);
+}
 
 function buildSparklinePath(
   points: number[],
@@ -39,9 +48,7 @@ function buildSparklinePath(
   if (points.length === 0) return { line: '', area: '', end: null as readonly [number, number] | null };
   const rawMax = Math.max(...points, 0);
   const max = Math.max(explicitMax ?? rawMax, rawMax, 1);
-  const min = 0;
-  const span = Math.max(max - min, 1);
-  const toY = (value: number) => height - pad - ((Math.max(value, 0) - min) / span) * (height - pad * 2);
+  const toY = (value: number) => valueToY(value, max, height, pad);
 
   if (points.length === 1) {
     const y = toY(points[0]!);
@@ -63,6 +70,51 @@ function buildSparklinePath(
   const line = coords.map(([x, y], index) => `${index === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
   const area = `${line} L${last[0].toFixed(1)},${(height - pad).toFixed(1)} L${first[0].toFixed(1)},${(height - pad).toFixed(1)} Z`;
   return { line, area, end: last };
+}
+
+function meanOf(points: number[]): number | null {
+  if (points.length === 0) return null;
+  let total = 0;
+  for (const value of points) total += value;
+  return total / points.length;
+}
+
+function niceLinearCeiling(peak: number, minScale = 1): number {
+  const target = Math.max(peak, minScale);
+  const exponent = Math.floor(Math.log10(target));
+  const base = 10 ** exponent;
+  const normalized = target / base;
+  const step = normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 5 ? 5 : 10;
+  return step * base;
+}
+
+function niceByteCeiling(peak: number, minScale = 1024): number {
+  const target = Math.max(peak, minScale);
+  const unit = 1024;
+  let scale = 1;
+  while (target > scale * unit && scale < unit ** 4) scale *= unit;
+  const normalized = target / scale;
+  const steps = [1, 2, 4, 8, 10, 20, 50, 100, 200, 500, 1024];
+  const step = steps.find((candidate) => normalized <= candidate) ?? 1024;
+  return step * scale;
+}
+
+function formatAxisRate(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '0';
+  if (value >= 10_000) return `${(value / 1000).toFixed(0)}k`;
+  if (value >= 1000) return `${(value / 1000).toFixed(value % 1000 === 0 ? 0 : 1)}k`;
+  if (Number.isInteger(value)) return String(value);
+  return value.toFixed(1);
+}
+
+function formatAxisBytes(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '0 B';
+  return formatSize(value);
+}
+
+function formatAxisPercent(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '0%';
+  return `${Math.round(value)}%`;
 }
 
 function formatPercent(value: number): string {
@@ -129,36 +181,82 @@ function buildCharts(readings: SystemReading[]): ChartSeries[] {
   if (readings.length === 0) {
     return [
       {
-        id: 'cpu-memory',
-        title: 'Processor & memory',
+        id: 'cpu',
+        title: 'Processor',
         current: '—',
         summary: 'Waiting for first reading',
-        description: 'Processor and resident memory chart: no monitoring readings collected yet after restart.',
+        description: 'Processor chart: no monitoring readings collected yet after restart.',
         points: [],
+        average: null,
+        scaleMax: 100,
+        yTicks: ['100%', '50%', '0%'],
       },
       {
-        id: 'requests-errors',
-        title: 'Requests & errors',
+        id: 'memory',
+        title: 'Memory',
         current: '—',
         summary: 'Waiting for first reading',
-        description: 'HTTP request and error rate chart: no monitoring readings collected yet after restart.',
+        description: 'Resident memory chart: no monitoring readings collected yet after restart.',
         points: [],
+        average: null,
+        scaleMax: 1024 * 1024,
+        yTicks: [formatAxisBytes(1024 * 1024), formatAxisBytes(512 * 1024), '0 B'],
       },
       {
-        id: 'bandwidth',
-        title: 'Bandwidth',
+        id: 'requests',
+        title: 'Requests',
         current: '—',
         summary: 'Waiting for first reading',
-        description: 'Network ingress and egress bandwidth chart: no monitoring readings collected yet after restart.',
+        description: 'HTTP request rate chart: no monitoring readings collected yet after restart.',
         points: [],
+        average: null,
+        scaleMax: 10,
+        yTicks: ['10', '5', '0'],
+      },
+      {
+        id: 'errors',
+        title: 'Errors (5xx)',
+        current: '—',
+        summary: 'Waiting for first reading',
+        description: 'HTTP 5xx error rate chart: no monitoring readings collected yet after restart.',
+        points: [],
+        average: null,
+        scaleMax: 10,
+        yTicks: ['10', '5', '0'],
+        tone: 'err',
+      },
+      {
+        id: 'bandwidth-in',
+        title: 'Bandwidth in',
+        current: '—',
+        summary: 'Waiting for first reading',
+        description: 'Ingress bandwidth chart: no monitoring readings collected yet after restart.',
+        points: [],
+        average: null,
+        scaleMax: 1024,
+        yTicks: [formatAxisBytes(1024), formatAxisBytes(512), '0 B'],
+      },
+      {
+        id: 'bandwidth-out',
+        title: 'Bandwidth out',
+        current: '—',
+        summary: 'Waiting for first reading',
+        description: 'Egress bandwidth chart: no monitoring readings collected yet after restart.',
+        points: [],
+        average: null,
+        scaleMax: 1024,
+        yTicks: [formatAxisBytes(1024), formatAxisBytes(512), '0 B'],
       },
       {
         id: 'sync-throughput',
-        title: 'Background sync activity',
+        title: 'Sync throughput',
         current: '—',
         summary: 'Waiting for first reading',
-        description: 'Background sync throughput chart: no monitoring readings collected yet after restart.',
+        description: 'Sync throughput chart: no monitoring readings collected yet after restart.',
         points: [],
+        average: null,
+        scaleMax: 10,
+        yTicks: ['10', '5', '0'],
       },
     ];
   }
@@ -168,11 +266,12 @@ function buildCharts(readings: SystemReading[]): ChartSeries[] {
 
   const cpuPoints = readings.map((r) => r.cpu_percent);
   const rssPoints = readings.map((r) => r.rss_bytes);
-  const peakCPU = Math.max(...cpuPoints, 0);
-  const peakRSS = Math.max(...rssPoints, 0);
-
   const reqRatePoints = readings.map((r) => r.requests_per_min);
   const errRatePoints = readings.map((r) => (r.interval_seconds > 0 ? (r.requests_5xx * 60) / r.interval_seconds : 0));
+  const bytesInRates = readings.map((r) => r.bytes_in_per_min);
+  const bytesOutRates = readings.map((r) => r.bytes_out_per_min);
+  const syncRatePoints = readings.map((r) => r.sync_items_per_min);
+
   let sum2xx = 0;
   let sum3xx = 0;
   let sum4xx = 0;
@@ -200,71 +299,137 @@ function buildCharts(readings: SystemReading[]): ChartSeries[] {
     sumSyncErrors += r.sync_errors;
   }
   const totalReqs = sum2xx + sum3xx + sum4xx + sum5xx + sumOther;
-  const latestTotalReqs = latest.requests_2xx + latest.requests_3xx + latest.requests_4xx + latest.requests_5xx + latest.requests_other;
-  const latestErrPct = latestTotalReqs > 0 ? (latest.requests_5xx / latestTotalReqs) * 100 : 0;
+  const latestErrRate = errRatePoints[errRatePoints.length - 1] ?? 0;
 
-  const bytesInRates = readings.map((r) => r.bytes_in_per_min);
-  const bytesOutRates = readings.map((r) => r.bytes_out_per_min);
-  const maxBandwidth = Math.max(...bytesInRates, ...bytesOutRates, 1);
+  const peakCPU = Math.max(...cpuPoints, 0);
+  const avgCPU = meanOf(cpuPoints) ?? 0;
+  const cpuMax = peakCPU <= 100 ? 100 : niceLinearCeiling(peakCPU, 100);
 
-  const syncRatePoints = readings.map((r) => r.sync_items_per_min);
+  const peakRSS = Math.max(...rssPoints, 0);
+  const avgRSS = meanOf(rssPoints) ?? 0;
+  const rssMax = niceByteCeiling(peakRSS, 1024 * 1024);
 
-  const cpuCurrent = `${formatPercent(latest.cpu_percent)} CPU · ${formatSize(latest.rss_bytes)} RSS`;
-  const cpuSummary = `Peak ${formatPercent(peakCPU)} CPU · ${formatSize(peakRSS)} RSS · ${formatSize(latest.heap_alloc_bytes)} heap`;
+  const peakReq = Math.max(...reqRatePoints, 0);
+  const avgReq = meanOf(reqRatePoints) ?? 0;
+  const reqMax = niceLinearCeiling(peakReq, 10);
 
-  const reqCurrent = `${formatRate(latest.requests_per_min)} req/min · ${formatPercent(latestErrPct)} 5xx`;
-  const reqSummary = `${totalReqs.toLocaleString()} req · 2xx ${sum2xx.toLocaleString()} · 4xx ${sum4xx.toLocaleString()} · 5xx ${sum5xx.toLocaleString()}`;
+  const peakErr = Math.max(...errRatePoints, 0);
+  const avgErr = meanOf(errRatePoints) ?? 0;
+  const errMax = niceLinearCeiling(peakErr, 5);
 
-  const bwCurrent = `${formatSize(latest.bytes_in_per_min)}/min in · ${formatSize(latest.bytes_out_per_min)}/min out`;
-  const bwSummary = `${formatSize(sumBytesIn)} in · ${formatSize(sumBytesOut)} out`;
+  const peakIn = Math.max(...bytesInRates, 0);
+  const avgIn = meanOf(bytesInRates) ?? 0;
+  const inMax = niceByteCeiling(peakIn, 1024);
+
+  const peakOut = Math.max(...bytesOutRates, 0);
+  const avgOut = meanOf(bytesOutRates) ?? 0;
+  const outMax = niceByteCeiling(peakOut, 1024);
+
+  const peakSync = Math.max(...syncRatePoints, 0);
+  const avgSync = meanOf(syncRatePoints) ?? 0;
+  const syncMax = niceLinearCeiling(peakSync, 10);
+
+  const cpuCurrent = formatPercent(latest.cpu_percent);
+  const cpuSummary = `Avg ${formatPercent(avgCPU)} · Peak ${formatPercent(peakCPU)}`;
+
+  const memCurrent = formatSize(latest.rss_bytes);
+  const memSummary = `Avg ${formatSize(avgRSS)} · Peak ${formatSize(peakRSS)} · ${formatSize(latest.heap_alloc_bytes)} heap`;
+
+  const reqCurrent = `${formatRate(latest.requests_per_min)} req/min`;
+  const reqSummary = `Avg ${formatRate(avgReq)}/min · ${totalReqs.toLocaleString()} req · 2xx ${sum2xx.toLocaleString()} · 4xx ${sum4xx.toLocaleString()}`;
+
+  const errCurrent = `${formatRate(latestErrRate)} 5xx/min`;
+  const errSummary = `Avg ${formatRate(avgErr)}/min · ${sum5xx.toLocaleString()} 5xx`;
+
+  const bwInCurrent = `${formatSize(latest.bytes_in_per_min)}/min`;
+  const bwInSummary = `Avg ${formatSize(avgIn)}/min · ${formatSize(sumBytesIn)} total`;
+
+  const bwOutCurrent = `${formatSize(latest.bytes_out_per_min)}/min`;
+  const bwOutSummary = `Avg ${formatSize(avgOut)}/min · ${formatSize(sumBytesOut)} total`;
 
   const syncCurrent = `${formatRate(latest.sync_items_per_min)} items/min${sumSyncErrors > 0 ? ` · ${sumSyncErrors.toLocaleString()} err` : ''}`;
   const syncSummary = sumSyncItems > 0
-    ? `${sumSyncItems.toLocaleString()} items · Mail ${sumSyncMail.toLocaleString()} · Cal ${sumSyncCal.toLocaleString()} · Contacts ${sumSyncContacts.toLocaleString()}`
-    : 'Mail, CalDAV & CardDAV workers · 0 items';
+    ? `Avg ${formatRate(avgSync)}/min · ${sumSyncItems.toLocaleString()} items · Mail ${sumSyncMail.toLocaleString()} · Cal ${sumSyncCal.toLocaleString()} · Contacts ${sumSyncContacts.toLocaleString()}`
+    : `Avg ${formatRate(avgSync)}/min · 0 items`;
 
   return [
     {
-      id: 'cpu-memory',
-      title: 'Processor & memory',
+      id: 'cpu',
+      title: 'Processor',
       current: cpuCurrent,
       summary: cpuSummary,
-      description: `Processor and memory trend ${sampleLabel}: currently ${cpuCurrent}, ${cpuSummary}, ${latest.goroutines} goroutines.`,
+      description: `Processor usage ${sampleLabel}: currently ${cpuCurrent}, ${cpuSummary}, scale 0% to ${formatAxisPercent(cpuMax)}.`,
       points: cpuPoints,
-      secondaryPoints: rssPoints,
-      secondaryTone: 'ok',
-      scaleMax: Math.max(peakCPU, 10),
+      average: avgCPU,
+      scaleMax: cpuMax,
+      yTicks: [formatAxisPercent(cpuMax), formatAxisPercent(cpuMax / 2), '0%'],
     },
     {
-      id: 'requests-errors',
-      title: 'Requests & errors',
+      id: 'memory',
+      title: 'Memory',
+      current: memCurrent,
+      summary: memSummary,
+      description: `Resident memory ${sampleLabel}: currently ${memCurrent}, ${memSummary}, ${latest.goroutines} background tasks.`,
+      points: rssPoints,
+      average: avgRSS,
+      scaleMax: rssMax,
+      yTicks: [formatAxisBytes(rssMax), formatAxisBytes(rssMax / 2), '0 B'],
+    },
+    {
+      id: 'requests',
+      title: 'Requests',
       current: reqCurrent,
       summary: reqSummary,
-      description: `HTTP request and error rate ${sampleLabel}: currently ${reqCurrent}, totals ${reqSummary}.`,
+      description: `HTTP request rate ${sampleLabel}: currently ${reqCurrent}, ${reqSummary}.`,
       points: reqRatePoints,
-      secondaryPoints: sum5xx > 0 ? errRatePoints : undefined,
-      secondaryTone: 'err',
-      sharedSecondaryScale: true,
+      average: avgReq,
+      scaleMax: reqMax,
+      yTicks: [formatAxisRate(reqMax), formatAxisRate(reqMax / 2), '0'],
     },
     {
-      id: 'bandwidth',
-      title: 'Bandwidth',
-      current: bwCurrent,
-      summary: bwSummary,
-      description: `Network bandwidth ${sampleLabel}: currently ${bwCurrent}, window totals ${bwSummary}.`,
+      id: 'errors',
+      title: 'Errors (5xx)',
+      current: errCurrent,
+      summary: errSummary,
+      description: `HTTP 5xx error rate ${sampleLabel}: currently ${errCurrent}, ${errSummary}.`,
+      points: errRatePoints,
+      average: avgErr,
+      scaleMax: errMax,
+      yTicks: [formatAxisRate(errMax), formatAxisRate(errMax / 2), '0'],
+      tone: 'err',
+    },
+    {
+      id: 'bandwidth-in',
+      title: 'Bandwidth in',
+      current: bwInCurrent,
+      summary: bwInSummary,
+      description: `Ingress bandwidth ${sampleLabel}: currently ${bwInCurrent}, ${bwInSummary}.`,
+      points: bytesInRates,
+      average: avgIn,
+      scaleMax: inMax,
+      yTicks: [formatAxisBytes(inMax), formatAxisBytes(inMax / 2), '0 B'],
+    },
+    {
+      id: 'bandwidth-out',
+      title: 'Bandwidth out',
+      current: bwOutCurrent,
+      summary: bwOutSummary,
+      description: `Egress bandwidth ${sampleLabel}: currently ${bwOutCurrent}, ${bwOutSummary}.`,
       points: bytesOutRates,
-      secondaryPoints: bytesInRates,
-      secondaryTone: 'ok',
-      scaleMax: maxBandwidth,
-      sharedSecondaryScale: true,
+      average: avgOut,
+      scaleMax: outMax,
+      yTicks: [formatAxisBytes(outMax), formatAxisBytes(outMax / 2), '0 B'],
     },
     {
       id: 'sync-throughput',
-      title: 'Background sync activity',
+      title: 'Sync throughput',
       current: syncCurrent,
       summary: syncSummary,
-      description: `Background sync throughput ${sampleLabel}: currently ${syncCurrent}, ${syncSummary}.`,
+      description: `Sync throughput ${sampleLabel}: currently ${syncCurrent}, ${syncSummary}.`,
       points: syncRatePoints,
+      average: avgSync,
+      scaleMax: syncMax,
+      yTicks: [formatAxisRate(syncMax), formatAxisRate(syncMax / 2), '0'],
     },
   ];
 }
@@ -660,66 +825,67 @@ export function AdminSystem({ userID }: { userID: string }) {
 
         <div className="admin-system-charts">
           {charts.map((chart) => {
-            const primary = buildSparklinePath(chart.points, 320, 88, 6, chart.scaleMax);
-            const secondary = chart.secondaryPoints
-              ? buildSparklinePath(
-                  chart.secondaryPoints,
-                  320,
-                  88,
-                  6,
-                  chart.sharedSecondaryScale ? chart.scaleMax : undefined,
-                )
+            const primary = buildSparklinePath(chart.points, CHART_WIDTH, CHART_HEIGHT, CHART_PAD, chart.scaleMax);
+            const avgY = chart.average !== null
+              ? valueToY(chart.average, chart.scaleMax, CHART_HEIGHT, CHART_PAD)
               : null;
-            const secondaryStroke = chart.secondaryTone === 'err' ? 'var(--status-err)' : 'var(--status-ok)';
+            const strokeColor = chart.tone === 'err' ? 'var(--status-err)' : 'var(--accent)';
+            const fillColor = chart.tone === 'err'
+              ? 'color-mix(in oklab, var(--status-err) 14%, transparent)'
+              : 'var(--accent-soft)';
+            const midY = CHART_HEIGHT / 2;
+            const bottomY = CHART_HEIGHT - CHART_PAD;
             return (
               <figure key={chart.id} className="admin-system-chart-card" data-testid={`system-chart-${chart.id}`}>
                 <div className="admin-system-chart-header">
                   <figcaption>{chart.title}</figcaption>
-                  <span className="admin-system-chart-value" data-testid={`system-chart-value-${chart.id}`}>
+                  <span className="admin-system-chart-value" data-tone={chart.tone} data-testid={`system-chart-value-${chart.id}`}>
                     {chart.current}
                   </span>
                 </div>
-                <svg
-                  className="admin-system-chart-svg"
-                  viewBox="0 0 320 88"
-                  preserveAspectRatio="none"
-                  role="img"
-                  aria-label={chart.description}
-                >
-                  {primary.area && <path d={primary.area} fill="var(--accent-soft)" />}
-                  {secondary?.line && (
-                    <path
-                      d={secondary.line}
-                      fill="none"
-                      stroke={secondaryStroke}
-                      strokeWidth="1.5"
-                      strokeDasharray="4 3"
-                      vectorEffect="non-scaling-stroke"
-                    />
-                  )}
-                  {primary.line ? (
-                    <path d={primary.line} fill="none" stroke="var(--accent)" strokeWidth="2" vectorEffect="non-scaling-stroke" />
-                  ) : (
-                    <line
-                      x1="6"
-                      y1="82"
-                      x2="314"
-                      y2="82"
-                      stroke="var(--border-hairline)"
-                      strokeWidth="1.5"
-                      strokeDasharray="4 4"
-                      vectorEffect="non-scaling-stroke"
-                    />
-                  )}
-                  {primary.end && (
-                    <circle
-                      cx={primary.end[0]}
-                      cy={primary.end[1]}
-                      r="3"
-                      fill="var(--accent)"
-                    />
-                  )}
-                </svg>
+                <div className="admin-system-chart-plot">
+                  <div className="admin-system-chart-y-axis" aria-hidden="true" data-testid={`system-chart-yaxis-${chart.id}`}>
+                    <span>{chart.yTicks[0]}</span>
+                    <span>{chart.yTicks[1]}</span>
+                    <span>{chart.yTicks[2]}</span>
+                  </div>
+                  <svg
+                    className="admin-system-chart-svg"
+                    viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
+                    preserveAspectRatio="none"
+                    role="img"
+                    aria-label={chart.description}
+                  >
+                    <line x1={CHART_PAD} y1={CHART_PAD} x2={CHART_WIDTH - CHART_PAD} y2={CHART_PAD} stroke="var(--border-hairline)" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+                    <line x1={CHART_PAD} y1={midY} x2={CHART_WIDTH - CHART_PAD} y2={midY} stroke="var(--border-hairline)" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+                    <line x1={CHART_PAD} y1={bottomY} x2={CHART_WIDTH - CHART_PAD} y2={bottomY} stroke="var(--border-hairline)" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+                    {primary.area && <path d={primary.area} fill={fillColor} />}
+                    {avgY !== null && (
+                      <line
+                        x1={CHART_PAD}
+                        y1={avgY.toFixed(1)}
+                        x2={CHART_WIDTH - CHART_PAD}
+                        y2={avgY.toFixed(1)}
+                        stroke="var(--text-secondary)"
+                        strokeWidth="1.5"
+                        strokeDasharray="4 3"
+                        vectorEffect="non-scaling-stroke"
+                        data-testid={`system-chart-avg-${chart.id}`}
+                      />
+                    )}
+                    {primary.line && (
+                      <path d={primary.line} fill="none" stroke={strokeColor} strokeWidth="2" vectorEffect="non-scaling-stroke" />
+                    )}
+                    {primary.end && (
+                      <circle
+                        cx={primary.end[0]}
+                        cy={primary.end[1]}
+                        r="3"
+                        fill={strokeColor}
+                      />
+                    )}
+                  </svg>
+                </div>
                 <div className="admin-system-chart-axis">
                   <span>{readings.length === 0 ? '—' : windowStartLabel}</span>
                   <span className="admin-system-chart-summary">{chart.summary}</span>
