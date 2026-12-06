@@ -1,4 +1,4 @@
-package app_test
+package calendar_test
 
 import (
 	"bufio"
@@ -14,9 +14,8 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
-
-const calendarImportsPath = "/api/v1/calendar/imports"
 
 const transferEnvelope = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nX-WR-CALNAME:Imported sample\r\n" +
 	"BEGIN:VTIMEZONE\r\nTZID:Fixture/Zone\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0200\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n"
@@ -60,23 +59,23 @@ type importProgress struct {
 
 func TestCalendarTransferHTTP(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
-	headers := sameOriginHeaders(f.ti)
+	f := newCalendarFixture(t)
+	headers := apiclient.SameOriginHeaders(f.TI)
 	post := func(path string, payload map[string]any, status int, code string) (*http.Response, []byte) {
 		t.Helper()
-		res, body := doJSONReq(t, f.ti, http.MethodPost, path, payload, f.aliceCookie, headers)
-		assertAccountStatus(t, res, body, status, code)
+		res, body := apiclient.DoJSON(t, f.TI, http.MethodPost, path, payload, f.AliceCookie, headers)
+		apiclient.AssertStatus(t, res, body, status, code)
 		return res, body
 	}
 	preview := func(payload map[string]any) importPreview {
 		t.Helper()
 		_, body := post(calendarImportsPath+"/preview", payload, 200, "")
-		return decodeIsolation[importPreview](t, body)
+		return apiclient.Decode[importPreview](t, body)
 	}
 	enqueue := func(payload map[string]any) string {
 		t.Helper()
 		res, body := post(calendarImportsPath, payload, 202, "")
-		job := decodeIsolation[struct {
+		job := apiclient.Decode[struct {
 			ID string `json:"job_id"`
 		}](t, body)
 		location := res.Header.Get("Location")
@@ -87,8 +86,8 @@ func TestCalendarTransferHTTP(t *testing.T) {
 	}
 	download := func(path string) string {
 		t.Helper()
-		res, body := doJSONReq(t, f.ti, http.MethodGet, path+"/export", nil, f.aliceCookie, nil)
-		assertAccountStatus(t, res, body, 200, "")
+		res, body := apiclient.DoJSON(t, f.TI, http.MethodGet, path+"/export", nil, f.AliceCookie, nil)
+		apiclient.AssertStatus(t, res, body, 200, "")
 		if !strings.HasPrefix(res.Header.Get("Content-Type"), "text/calendar") ||
 			!strings.Contains(res.Header.Get("Content-Disposition"), ".ics") ||
 			!strings.Contains(res.Header.Get("Cache-Control"), "no-store") {
@@ -106,7 +105,7 @@ func TestCalendarTransferHTTP(t *testing.T) {
 		len(before.Warnings) != 1 || before.Warnings[0].Entry != 2 {
 		t.Fatalf("unexpected preview: %+v", before)
 	}
-	_, listed := doJSONReq(t, f.ti, http.MethodGet, calendarsPath, nil, f.aliceCookie, nil)
+	_, listed := apiclient.DoJSON(t, f.TI, http.MethodGet, calendarsPath, nil, f.AliceCookie, nil)
 	if strings.Contains(string(listed), "Imported") {
 		t.Fatal("preview created its destination")
 	}
@@ -118,14 +117,14 @@ func TestCalendarTransferHTTP(t *testing.T) {
 		t.Fatalf("expected repeated masters and exceptions to be reported entry by entry: %+v", duplicated)
 	}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), calendarWaitLimit)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.ti.URL+"/api/v1/events?pillars=calendar", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.TI.URL+"/api/v1/events?pillars=calendar", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.AddCookie(f.aliceCookie)
-	stream, err := f.ti.Client.Do(req)
+	req.AddCookie(f.AliceCookie)
+	stream, err := f.TI.Client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,8 +145,8 @@ func TestCalendarTransferHTTP(t *testing.T) {
 		t.Fatalf("unexpected import result: %+v", progress)
 	}
 
-	_, body := doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath, nil, f.aliceCookie, nil)
-	rows := decodeIsolation[struct {
+	_, body := apiclient.DoJSON(t, f.TI, http.MethodGet, calendarEventsPath, nil, f.AliceCookie, nil)
+	rows := apiclient.Decode[struct {
 		Items []httpapi.CalendarEventResource
 	}](t, body).Items
 	var series httpapi.CalendarEventResource
@@ -173,8 +172,8 @@ func TestCalendarTransferHTTP(t *testing.T) {
 			t.Fatalf("Calendar export changed component:\n%s", collection)
 		}
 	}
-	res, body := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/calendar/occurrences?start=2027-03-14&end=2027-03-17&timezone=UTC", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, body, 200, "")
+	res, body := apiclient.DoJSON(t, f.TI, http.MethodGet, "/api/v1/calendar/occurrences?start=2027-03-14&end=2027-03-17&timezone=UTC", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, body, 200, "")
 	if !strings.Contains(string(body), "Moved occurrence") || !strings.Contains(string(body), "2027-03-15T08:00:00Z") {
 		t.Fatalf("override or its custom timezone was lost: %s", body)
 	}
@@ -246,16 +245,16 @@ func TestCalendarTransferHTTP(t *testing.T) {
 		t.Fatalf("could not re-import distinct calendar envelopes: %+v", mixed)
 	}
 
-	res, body = doJSONReq(t, f.ti, http.MethodGet, seriesPath, nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, body, 200, "")
+	res, body = apiclient.DoJSON(t, f.TI, http.MethodGet, seriesPath, nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, body, 200, "")
 	headers["If-Match"] = res.Header.Get("ETag")
-	res, body = doJSONReq(t, f.ti, http.MethodDelete, seriesPath+"?scope=series", nil, f.aliceCookie, headers)
-	assertAccountStatus(t, res, body, 204, "")
-	res, body = doJSONReq(t, f.ti, http.MethodGet, seriesPath+"/export", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, body, 404, "not_found")
-	res, body = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/sync/changes?pillars=calendar", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, body, 200, "")
-	delta := decodeIsolation[struct{ Items []httpapi.SyncChangeItem }](t, body).Items
+	res, body = apiclient.DoJSON(t, f.TI, http.MethodDelete, seriesPath+"?scope=series", nil, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, res, body, 204, "")
+	res, body = apiclient.DoJSON(t, f.TI, http.MethodGet, seriesPath+"/export", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, body, 404, "not_found")
+	res, body = apiclient.DoJSON(t, f.TI, http.MethodGet, "/api/v1/sync/changes?pillars=calendar", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, body, 200, "")
+	delta := apiclient.Decode[struct{ Items []httpapi.SyncChangeItem }](t, body).Items
 	var operations []string
 	for _, change := range delta {
 		if change.ResourceID == series.ID {
@@ -267,18 +266,18 @@ func TestCalendarTransferHTTP(t *testing.T) {
 	}
 }
 
-func awaitCalendarImport(t *testing.T, f isolationFixture, location string) importProgress {
+func awaitCalendarImport(t *testing.T, f calendarFixture, location string) importProgress {
 	t.Helper()
 	var progress importProgress
-	driveUploadEventually(t, "Calendar import job", func() bool {
-		res, raw := doJSONReq(t, f.ti, http.MethodGet, location, nil, f.aliceCookie, nil)
-		assertAccountStatus(t, res, raw, 200, "")
-		job := decodeIsolation[httpapi.JobResponseBody](t, raw)
+	eventuallyCalendar(t, "Calendar import job", func() bool {
+		res, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, location, nil, f.AliceCookie, nil)
+		apiclient.AssertStatus(t, res, raw, 200, "")
+		job := apiclient.Decode[httpapi.JobResponseBody](t, raw)
 		switch job.Status {
 		case "failed", "cancelled":
 			t.Fatalf("import job stopped: %s", raw)
 		case "succeeded":
-			progress = decodeIsolation[importProgress](t, job.Progress)
+			progress = apiclient.Decode[importProgress](t, job.Progress)
 			return true
 		}
 		return false
@@ -317,7 +316,7 @@ func TestCalendarImportResumesAfterCommittedBatchHTTP(t *testing.T) {
 	start := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	probeStarted := make(chan struct{})
 	aborted := make(chan struct{})
-	f := newIsolationFixture(t, testutil.WithDataDir(dataDir), testutil.WithStartTime(start),
+	f := newCalendarFixture(t, testutil.WithDataDir(dataDir), testutil.WithStartTime(start),
 		testutil.WithJobLeaseDuration(jobs.DefaultLeaseDuration),
 		testutil.WithJobRegistrar(func(manager *jobs.Manager) error {
 			return manager.Register("test.import_abort_probe", jobs.PoolIO, func(ctx context.Context, _ jobs.RunContext) error {
@@ -328,19 +327,23 @@ func TestCalendarImportResumesAfterCommittedBatchHTTP(t *testing.T) {
 			})
 		}),
 	)
-	if _, err := f.ti.Jobs.Enqueue(t.Context(), jobs.EnqueueInput{Kind: "test.import_abort_probe"}); err != nil {
+	if _, err := f.TI.Jobs.Enqueue(t.Context(), jobs.EnqueueInput{Kind: "test.import_abort_probe"}); err != nil {
 		t.Fatal(err)
 	}
+	probeTimer := time.NewTimer(calendarWaitLimit)
+	defer probeTimer.Stop()
 	select {
 	case <-probeStarted:
-	case <-time.After(5 * time.Second):
+	case <-t.Context().Done():
+		t.Fatalf("context cancelled waiting for job cancellation probe: %v", t.Context().Err())
+	case <-probeTimer.C:
 		t.Fatal("job cancellation probe did not start")
 	}
 
 	checkpointReached := make(chan importProgress, 1)
 	unblock := make(chan struct{})
 	defer close(unblock)
-	f.ti.Jobs.SetOnJobUpdated(func(job jobs.Job) {
+	f.TI.Jobs.SetOnJobUpdated(func(job jobs.Job) {
 		if job.Kind != "calendar.import" || job.Status != jobs.StatusRunning {
 			return
 		}
@@ -359,39 +362,43 @@ func TestCalendarImportResumesAfterCommittedBatchHTTP(t *testing.T) {
 		file.WriteString(strings.Replace(transferOther, "one@example.test", fmt.Sprintf("event-%d@example.test", i), 1))
 	}
 	file.WriteString(transferEnd)
-	res, body := doJSONReq(t, f.ti, http.MethodPost, calendarImportsPath, map[string]string{
+	res, body := apiclient.DoJSON(t, f.TI, http.MethodPost, calendarImportsPath, map[string]string{
 		"new_calendar_name": "Resumable import", "icalendar": file.String(), "duplicate_policy": "duplicate",
-	}, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, res, body, 202, "")
+	}, f.AliceCookie, apiclient.SameOriginHeaders(f.TI))
+	apiclient.AssertStatus(t, res, body, 202, "")
 	location := res.Header.Get("Location")
 	var first importProgress
+	checkpointTimer := time.NewTimer(calendarWaitLimit)
+	defer checkpointTimer.Stop()
 	select {
 	case first = <-checkpointReached:
-	case <-time.After(5 * time.Second):
+	case <-t.Context().Done():
+		t.Fatalf("context cancelled waiting for durable checkpoint: %v", t.Context().Err())
+	case <-checkpointTimer.C:
 		t.Fatal("Calendar import did not reach its first durable checkpoint")
 	}
-	f.ti.Jobs.Abort()
-	f.ti.Server.Close()
-	if err := f.ti.Instance.Close(); err != nil {
+	f.TI.Jobs.Abort()
+	f.TI.Server.Close()
+	if err := f.TI.Instance.Close(); err != nil {
 		t.Fatal(err)
 	}
 
-	f.ti = testutil.NewTestInstance(t, testutil.WithDataDir(dataDir),
+	f.TI = testutil.NewTestInstance(t, testutil.WithDataDir(dataDir),
 		testutil.WithJobLeaseDuration(jobs.DefaultLeaseDuration),
 		testutil.WithStartTime(start.Add(jobs.DefaultLeaseDuration+time.Second)))
-	f.aliceCookie = loginAccount(t, f.ti, "alice", isolationPassword)
+	f.AliceCookie = apiclient.Login(t, f.TI, "alice", testPassword)
 	got := awaitCalendarImport(t, f, location)
 	if got.CalendarID != first.CalendarID || got.Created != 23 || got.Processed != 23 {
 		t.Fatalf("unexpected resumed progress: first=%+v final=%+v", first, got)
 	}
-	res, body = doJSONReq(t, f.ti, http.MethodGet, calendarsPath+"/"+got.CalendarID+"/export", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, body, 200, "")
+	res, body = apiclient.DoJSON(t, f.TI, http.MethodGet, calendarsPath+"/"+got.CalendarID+"/export", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, body, 200, "")
 	if count := strings.Count(string(body), "BEGIN:VEVENT"); count != 23 {
 		t.Fatalf("recovery wrote %d events, want 23", count)
 	}
-	res, body = doJSONReq(t, f.ti, http.MethodGet, location, nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, body, 200, "")
-	if job := decodeIsolation[httpapi.JobResponseBody](t, body); job.Attempts != 2 {
+	res, body = apiclient.DoJSON(t, f.TI, http.MethodGet, location, nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, body, 200, "")
+	if job := apiclient.Decode[httpapi.JobResponseBody](t, body); job.Attempts != 2 {
 		t.Fatalf("expected the recovered job to have two attempts: %s", body)
 	}
 }
@@ -401,25 +408,25 @@ func TestCalendarImportResumesAfterCommittedBatchHTTP(t *testing.T) {
 // detached occurrence, Skip keeps it, and Update replaces the whole series.
 func TestCalendarImportOverDetachedOccurrenceHTTP(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
-	headers := sameOriginHeaders(f.ti)
+	f := newCalendarFixture(t)
+	headers := apiclient.SameOriginHeaders(f.TI)
 	enqueue := func(payload map[string]any) importProgress {
 		t.Helper()
-		res, body := doJSONReq(t, f.ti, http.MethodPost, calendarImportsPath, payload, f.aliceCookie, headers)
-		assertAccountStatus(t, res, body, 202, "")
+		res, body := apiclient.DoJSON(t, f.TI, http.MethodPost, calendarImportsPath, payload, f.AliceCookie, headers)
+		apiclient.AssertStatus(t, res, body, 202, "")
 		return awaitCalendarImport(t, f, res.Header.Get("Location"))
 	}
 	occurrences := func() string {
 		t.Helper()
-		res, body := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/calendar/occurrences?start=2027-03-14&end=2027-03-17&timezone=UTC", nil, f.aliceCookie, nil)
-		assertAccountStatus(t, res, body, 200, "")
+		res, body := apiclient.DoJSON(t, f.TI, http.MethodGet, "/api/v1/calendar/occurrences?start=2027-03-14&end=2027-03-17&timezone=UTC", nil, f.AliceCookie, nil)
+		apiclient.AssertStatus(t, res, body, 200, "")
 		return string(body)
 	}
 
 	original := transferEnvelope + transferOverride + transferMaster + transferEnd
 	imported := enqueue(map[string]any{"new_calendar_name": "Detached", "icalendar": original})
-	_, body := doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath, nil, f.aliceCookie, nil)
-	rows := decodeIsolation[struct {
+	_, body := apiclient.DoJSON(t, f.TI, http.MethodGet, calendarEventsPath, nil, f.AliceCookie, nil)
+	rows := apiclient.Decode[struct {
 		Items []httpapi.CalendarEventResource
 	}](t, body).Items
 	if len(rows) != 1 {
@@ -428,7 +435,7 @@ func TestCalendarImportOverDetachedOccurrenceHTTP(t *testing.T) {
 	series := readScopedEvent(t, f, rows[0].ID)
 	headers["If-Match"] = series.ETag
 	var first string
-	for _, item := range decodeIsolation[struct {
+	for _, item := range apiclient.Decode[struct {
 		Items []httpapi.CalendarEventResource
 	}](t, []byte(occurrences())).Items {
 		if item.Summary == "Workshop" {
@@ -438,13 +445,13 @@ func TestCalendarImportOverDetachedOccurrenceHTTP(t *testing.T) {
 	if first == "" {
 		t.Fatal("no unmodified occurrence to detach")
 	}
-	res, body := doJSONReq(t, f.ti, http.MethodPatch, scopedEventPath(series.ID, "occurrence", first),
-		map[string]string{"summary": "Detached here"}, f.aliceCookie, headers)
-	assertAccountStatus(t, res, body, 200, "")
+	res, body := apiclient.DoJSON(t, f.TI, http.MethodPatch, scopedEventPath(series.ID, "occurrence", first),
+		map[string]string{"summary": "Detached here"}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, res, body, 200, "")
 	delete(headers, "If-Match")
 
-	res, body = doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath+"/"+series.ID+"/export", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, body, 200, "")
+	res, body = apiclient.DoJSON(t, f.TI, http.MethodGet, calendarEventsPath+"/"+series.ID+"/export", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, body, 200, "")
 	exported := string(body)
 	for _, want := range []string{"SUMMARY:Detached here", "SUMMARY:Moved occurrence", "X-OVERRIDE:keep me", "X-ORIGINAL;X-DETAIL=\"a:b\":folded\r\n value"} {
 		if !strings.Contains(exported, want) {
@@ -462,10 +469,10 @@ func TestCalendarImportOverDetachedOccurrenceHTTP(t *testing.T) {
 
 	// Updating from the original source removes the occurrence detached in
 	// Outpost and keeps the source's own exception.
-	res, body = doJSONReq(t, f.ti, http.MethodPost, calendarImportsPath+"/preview",
-		map[string]any{"calendar_id": imported.CalendarID, "icalendar": original}, f.aliceCookie, headers)
-	assertAccountStatus(t, res, body, 200, "")
-	collisions := decodeIsolation[importPreview](t, body).Collisions
+	res, body = apiclient.DoJSON(t, f.TI, http.MethodPost, calendarImportsPath+"/preview",
+		map[string]any{"calendar_id": imported.CalendarID, "icalendar": original}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, res, body, 200, "")
+	collisions := apiclient.Decode[importPreview](t, body).Collisions
 	if len(collisions) != 1 || collisions[0].UID != "series@example.test" {
 		t.Fatalf("expected the series to match: %s", body)
 	}
@@ -479,16 +486,16 @@ func TestCalendarImportOverDetachedOccurrenceHTTP(t *testing.T) {
 	if got := occurrences(); strings.Contains(got, "Detached here") || !strings.Contains(got, "Moved occurrence") {
 		t.Fatalf("update kept the Outpost-only detached occurrence: %s", got)
 	}
-	res, body = doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath+"/"+series.ID+"/export", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, body, 200, "")
+	res, body = apiclient.DoJSON(t, f.TI, http.MethodGet, calendarEventsPath+"/"+series.ID+"/export", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, body, 200, "")
 	if string(body) != original {
 		t.Fatalf("update did not restore the source bytes:\n%s", body)
 	}
 
-	res, body = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/sync/changes?pillars=calendar", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, body, 200, "")
+	res, body = apiclient.DoJSON(t, f.TI, http.MethodGet, "/api/v1/sync/changes?pillars=calendar", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, body, 200, "")
 	var operations []string
-	for _, change := range decodeIsolation[struct{ Items []httpapi.SyncChangeItem }](t, body).Items {
+	for _, change := range apiclient.Decode[struct{ Items []httpapi.SyncChangeItem }](t, body).Items {
 		if change.ResourceID == series.ID {
 			operations = append(operations, string(change.Op))
 		}
@@ -503,37 +510,37 @@ func TestCalendarImportOverDetachedOccurrenceHTTP(t *testing.T) {
 // could not write the event back.
 func TestCalendarImportKeepsOnlyEventDataHTTP(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newCalendarFixture(t)
 	todo := "BEGIN:VTODO\r\nUID:task@example.test\r\nDTSTAMP:20260101T000000Z\r\nSUMMARY:Task\r\nEND:VTODO\r\n"
 	envelope := strings.Replace(transferEnvelope, "PRODID:-//Test//EN\r\n", "PRODID:-//Test//EN\r\nMETHOD:PUBLISH\r\n", 1)
 	file := envelope + todo + transferOther + todo + transferEnd
-	res, body := doJSONReq(t, f.ti, http.MethodPost, calendarImportsPath,
-		map[string]any{"new_calendar_name": "Client export", "icalendar": file}, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, res, body, 202, "")
+	res, body := apiclient.DoJSON(t, f.TI, http.MethodPost, calendarImportsPath,
+		map[string]any{"new_calendar_name": "Client export", "icalendar": file}, f.AliceCookie, apiclient.SameOriginHeaders(f.TI))
+	apiclient.AssertStatus(t, res, body, 202, "")
 	if got := awaitCalendarImport(t, f, res.Header.Get("Location")); got.Created != 1 || got.Warnings != 0 {
 		t.Fatalf("unexpected import result: %+v", got)
 	}
-	_, body = doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath, nil, f.aliceCookie, nil)
-	rows := decodeIsolation[struct {
+	_, body = apiclient.DoJSON(t, f.TI, http.MethodGet, calendarEventsPath, nil, f.AliceCookie, nil)
+	rows := apiclient.Decode[struct {
 		Items []httpapi.CalendarEventResource
 	}](t, body).Items
 	if len(rows) != 1 {
 		t.Fatalf("expected one imported event: %s", body)
 	}
-	res, body = doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath+"/"+rows[0].ID+"/export", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, body, 200, "")
+	res, body = apiclient.DoJSON(t, f.TI, http.MethodGet, calendarEventsPath+"/"+rows[0].ID+"/export", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, body, 200, "")
 	if want := transferEnvelope + transferOther + transferEnd; string(body) != want {
 		t.Fatalf("stored event kept non-event data:\n%s", body)
 	}
 
 	// An unclosed task at the end of the file must not leak into the event.
 	unclosed := transferEnvelope + strings.Replace(transferOther, "one@", "two@", 1) + "BEGIN:VTODO\r\nUID:open-task\r\n" + transferEnd
-	res, body = doJSONReq(t, f.ti, http.MethodPost, calendarImportsPath,
-		map[string]any{"new_calendar_name": "Unclosed task", "icalendar": unclosed}, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, res, body, 202, "")
+	res, body = apiclient.DoJSON(t, f.TI, http.MethodPost, calendarImportsPath,
+		map[string]any{"new_calendar_name": "Unclosed task", "icalendar": unclosed}, f.AliceCookie, apiclient.SameOriginHeaders(f.TI))
+	apiclient.AssertStatus(t, res, body, 202, "")
 	second := awaitCalendarImport(t, f, res.Header.Get("Location"))
-	res, body = doJSONReq(t, f.ti, http.MethodGet, calendarsPath+"/"+second.CalendarID+"/export", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, body, 200, "")
+	res, body = apiclient.DoJSON(t, f.TI, http.MethodGet, calendarsPath+"/"+second.CalendarID+"/export", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, body, 200, "")
 	if want := transferEnvelope + strings.Replace(transferOther, "one@", "two@", 1) + transferEnd; string(body) != want {
 		t.Fatalf("stored event kept an unclosed task:\n%s", body)
 	}
