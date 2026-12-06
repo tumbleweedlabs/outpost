@@ -54,6 +54,7 @@ import {
   useDeleteTask,
   useDeleteTaskColumn,
   useDismissDeletedBlocker,
+  useKeepTaskAfterEventDeleted,
   useEmptyTaskTrash,
   useLocalToday,
   useMoveTask,
@@ -255,6 +256,7 @@ export function TasksPage({
   const updateColumn = useUpdateTaskColumn(userID);
   const deleteColumn = useDeleteTaskColumn(userID);
   const dismissDeletedBlocker = useDismissDeletedBlocker(userID);
+  const keepAfterEventDeleted = useKeepTaskAfterEventDeleted(userID);
 
   const [addingColumnID, setAddingColumnID] = useState<string | null>(null);
   const [quickAddSeed, setQuickAddSeed] = useState('');
@@ -1759,6 +1761,24 @@ export function TasksPage({
     [dismissDeletedBlocker],
   );
 
+  const handleKeepAfterEventDeleted = useCallback(
+    (task: Task) => {
+      void keepAfterEventDeleted
+        .mutateAsync({ task })
+        .then(() => {
+          showToast({ message: `Kept ${task.ref}` });
+        })
+        .catch((err) => {
+          showToast({
+            message: 'Could not keep task',
+            detail: err instanceof Error ? err.message : undefined,
+            tone: 'error',
+          });
+        });
+    },
+    [keepAfterEventDeleted],
+  );
+
   const actionExtensions = useMemo<TaskActionExtensions>(
     () => ({
       onWaitingOn: (task) => setWaitingDialogTask(task),
@@ -2214,7 +2234,7 @@ export function TasksPage({
                 addingColumnID={effectiveAddingColumnID}
                 quickAddSeed={quickAddSeed}
                 quickAddInputRef={quickAddInputRef}
-                pendingToggle={toggleDone.isPending || dismissDeletedBlocker.isPending}
+                pendingToggle={toggleDone.isPending || dismissDeletedBlocker.isPending || keepAfterEventDeleted.isPending}
                 onOpen={openTask}
                 onToggleAdd={(colID) => {
                   setQuickAddSeed('');
@@ -2235,6 +2255,8 @@ export function TasksPage({
                 onDragReorderColumn={handleDragReorderColumn}
                 onRequestDeleteColumn={(column, cardCount) => setDeletingColumn({ column, cardCount })}
                 onDismissDeletedBlocker={handleDismissDeletedBlocker}
+                onKeepAfterEventDeleted={handleKeepAfterEventDeleted}
+                onDeleteTask={handleDeleteTask}
                 cardSlots={extensions?.cardSlots}
                 columnMenuExtra={mergedColumnMenuExtra}
               />
@@ -2251,10 +2273,12 @@ export function TasksPage({
                 onToggleDoneOpen={() => setListDoneOpen((open) => !open)}
                 activeID={activeID}
                 selection={selection}
-                pendingToggle={toggleDone.isPending || dismissDeletedBlocker.isPending}
+                pendingToggle={toggleDone.isPending || dismissDeletedBlocker.isPending || keepAfterEventDeleted.isPending}
                 onOpen={openTask}
                 onToggleDone={(task, nextDone) => handleToggleDone(task, nextDone)}
                 onDismissDeletedBlocker={handleDismissDeletedBlocker}
+                onKeepAfterEventDeleted={handleKeepAfterEventDeleted}
+                onDeleteTask={handleDeleteTask}
                 onDropMove={handleDropMoveTask}
               />
             ) : effectiveView === 'today' ? (
@@ -2266,10 +2290,12 @@ export function TasksPage({
                 loading={tasksLoading}
                 activeID={activeID}
                 selection={selection}
-                pendingToggle={toggleDone.isPending || dismissDeletedBlocker.isPending}
+                pendingToggle={toggleDone.isPending || dismissDeletedBlocker.isPending || keepAfterEventDeleted.isPending}
                 onOpen={openTask}
                 onToggleDone={(task, nextDone) => handleToggleDone(task, nextDone)}
                 onDismissDeletedBlocker={handleDismissDeletedBlocker}
+                onKeepAfterEventDeleted={handleKeepAfterEventDeleted}
+                onDeleteTask={handleDeleteTask}
               />
             ) : (
               <UpcomingView
@@ -2280,12 +2306,14 @@ export function TasksPage({
                 loading={tasksLoading}
                 activeID={activeID}
                 selection={selection}
-                pendingToggle={toggleDone.isPending || dismissDeletedBlocker.isPending}
+                pendingToggle={toggleDone.isPending || dismissDeletedBlocker.isPending || keepAfterEventDeleted.isPending}
                 pendingShowNow={showTaskNow.isPending}
                 onOpen={openTask}
                 onToggleDone={(task, nextDone) => handleToggleDone(task, nextDone)}
                 onShowNow={handleShowTaskNow}
                 onDismissDeletedBlocker={handleDismissDeletedBlocker}
+                onKeepAfterEventDeleted={handleKeepAfterEventDeleted}
+                onDeleteTask={handleDeleteTask}
               />
             )}
           </TasksContextMenu>
@@ -2786,6 +2814,8 @@ function Board({
   onDragReorderColumn,
   onRequestDeleteColumn,
   onDismissDeletedBlocker,
+  onKeepAfterEventDeleted,
+  onDeleteTask,
   cardSlots,
   columnMenuExtra,
 }: {
@@ -2822,6 +2852,8 @@ function Board({
   onDragReorderColumn: (column: TaskColumn, neighbor: { before_id?: string; after_id?: string }) => void;
   onRequestDeleteColumn: (column: TaskColumn, cardCount: number) => void;
   onDismissDeletedBlocker?: (task: Task, blocker: TaskWaitingOn) => void;
+  onKeepAfterEventDeleted?: (task: Task) => void;
+  onDeleteTask?: (task: Task) => void;
   cardSlots?: TaskCardSlots;
   columnMenuExtra?: (column: TaskColumn) => ReactNode;
 }) {
@@ -3180,6 +3212,8 @@ function Board({
             onReorderColumn={onReorderColumn}
             onRequestDeleteColumn={onRequestDeleteColumn}
             onDismissDeletedBlocker={onDismissDeletedBlocker}
+            onKeepAfterEventDeleted={onKeepAfterEventDeleted}
+            onDeleteTask={onDeleteTask}
             cardSlots={cardSlots}
             columnMenuExtra={columnMenuExtra}
           />
@@ -3303,6 +3337,8 @@ function BoardColumn({
   onReorderColumn,
   onRequestDeleteColumn,
   onDismissDeletedBlocker,
+  onKeepAfterEventDeleted,
+  onDeleteTask,
   cardSlots,
   columnMenuExtra,
 }: {
@@ -3350,6 +3386,8 @@ function BoardColumn({
   onReorderColumn: (column: TaskColumn, direction: 'left' | 'right') => void;
   onRequestDeleteColumn: (column: TaskColumn, cardCount: number) => void;
   onDismissDeletedBlocker?: (task: Task, blocker: TaskWaitingOn) => void;
+  onKeepAfterEventDeleted?: (task: Task) => void;
+  onDeleteTask?: (task: Task) => void;
   cardSlots?: TaskCardSlots;
   columnMenuExtra?: (column: TaskColumn) => ReactNode;
 }) {
@@ -3644,6 +3682,8 @@ function BoardColumn({
             onOpen={onOpen}
             onToggleDone={onToggleDone}
             onDismissDeletedBlocker={onDismissDeletedBlocker}
+            onKeepAfterEventDeleted={onKeepAfterEventDeleted}
+            onDeleteTask={onDeleteTask}
             slots={cardSlots}
           />
         ))}

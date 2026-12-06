@@ -88,16 +88,29 @@ type TaskFloatPreferencePatch = Pick<
   'tasks_float_shown' | 'tasks_float_source'
 >;
 
-type SerializableQuickAddPrefill = Omit<TaskQuickAddPrefill, 'extraChips'>;
+type SerializableQuickAddPrefill = TaskQuickAddPrefill;
 
 function toSerializablePrefill(prefill?: TaskQuickAddPrefill | null): SerializableQuickAddPrefill | undefined {
   if (!prefill) return undefined;
+  const serializableChips = prefill.extraChips
+    ?.filter((chip) => !chip.render)
+    .map((chip) => ({
+      id: chip.id,
+      label: chip.label,
+      ...(chip.ariaLabel ? { ariaLabel: chip.ariaLabel } : {}),
+      ...(chip.removable !== undefined ? { removable: chip.removable } : {}),
+      ...(chip.options?.length ? { options: chip.options.map((opt) => ({ ...opt })) } : {}),
+      ...(chip.defaultOptionValue !== undefined ? { defaultOptionValue: chip.defaultOptionValue } : {}),
+      ...(chip.createExtras ? { createExtras: chip.createExtras } : {}),
+      ...(chip.omitCreateExtras?.length ? { omitCreateExtras: [...chip.omitCreateExtras] } : {}),
+    }));
   return {
     ...(prefill.title !== undefined ? { title: prefill.title } : {}),
     ...(prefill.links?.length ? { links: [...prefill.links] } : {}),
     ...(prefill.waitingOn?.length ? { waitingOn: [...prefill.waitingOn] } : {}),
     ...(prefill.dueDate ? { dueDate: prefill.dueDate } : {}),
     ...(prefill.dueTime ? { dueTime: prefill.dueTime } : {}),
+    ...(serializableChips?.length ? { extraChips: serializableChips } : {}),
     ...(prefill.createExtras ? { createExtras: prefill.createExtras } : {}),
   };
 }

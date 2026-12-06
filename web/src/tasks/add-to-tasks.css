@@ -49,6 +49,32 @@
     align-items: center;
   }
 
+  .tasks-quick-add-chip[data-extra-chip="shows"] {
+    background: var(--accent-soft);
+    border: 1px solid color-mix(in oklab, var(--accent) 26%, transparent);
+    color: var(--accent-text);
+  }
+
+  .tasks-quick-add-chip-select {
+    appearance: auto;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-weight: 500;
+    line-height: inherit;
+    padding: 0;
+    margin: 0;
+    cursor: pointer;
+    max-inline-size: 13rem;
+  }
+
+  .tasks-quick-add-chip-select:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+    border-radius: 0.2rem;
+  }
+
   /* ------------------------------------------------------------ Add to existing task picker dialog */
   .add-to-task-dialog {
     margin: auto;

@@ -6,6 +6,7 @@ import { ContextMenu, ContextMenuActionList, resolveContextMenuEntries } from '.
 import { MenuItem, MenuLinkItem, MenuSeparator } from '../components/ui/menu';
 import { Popover } from '../components/ui/popover';
 import { AddToTasksMenu, type AddToTasksQuickAddExtra } from '../tasks/add-to-tasks';
+import { buildBirthdayFollowQuickAddExtra } from '../tasks/follow';
 import { LinkedTasksList } from '../tasks/linked-tasks';
 import { openTaskDialog } from '../tasks/task-float';
 import {
@@ -141,7 +142,11 @@ function BirthdayPopoverButton({
             extraQuickAdd={
               birthdayAddToTasksExtra
                 ? () => birthdayAddToTasksExtra(item.contactID, item.firstDay)
-                : undefined
+                : () =>
+                    buildBirthdayFollowQuickAddExtra({
+                      contactID: item.contactID,
+                      dueDate: item.firstDay,
+                    })
             }
             onBeforeNewTask={() => setOpen(false)}
             onBeforeExistingPicker={() => setOpen(false)}
