@@ -36,6 +36,12 @@ type taskOutput struct {
 	Body         TaskResource
 }
 
+type completeTaskOutput struct {
+	ETag         string `header:"ETag"`
+	CacheControl string `header:"Cache-Control"`
+	Body         CompleteTaskResource
+}
+
 type taskCreateOutput struct {
 	Location     string `header:"Location"`
 	ETag         string `header:"ETag"`
@@ -48,11 +54,50 @@ type taskPageOutput struct {
 	Body         pagination.Page[TaskResource]
 }
 
+type columnOutput struct {
+	ETag         string `header:"ETag"`
+	CacheControl string `header:"Cache-Control"`
+	Body         ColumnResource
+}
+
+type columnCreateOutput struct {
+	Location     string `header:"Location"`
+	ETag         string `header:"ETag"`
+	CacheControl string `header:"Cache-Control"`
+	Body         ColumnResource
+}
+
 type columnsListOutput struct {
 	CacheControl string `header:"Cache-Control"`
 	Body         struct {
 		Items []ColumnResource `json:"items" doc:"Board Columns in display order."`
 	}
+}
+
+type createColumnInput struct {
+	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key retained for 24 hours."`
+	Body           struct {
+		Name     string `json:"name" minLength:"1" maxLength:"120" doc:"Display name of the new Column."`
+		BeforeID string `json:"before_id,omitempty" maxLength:"64" doc:"Optional sibling Column ID to place immediately before."`
+		AfterID  string `json:"after_id,omitempty" maxLength:"64" doc:"Optional sibling Column ID to place immediately after."`
+	}
+}
+
+type updateColumnInput struct {
+	ID       string `path:"id" doc:"Column identifier (col_...)."`
+	Timezone string `query:"timezone" maxLength:"64" required:"false" doc:"Optional browser IANA timezone fallback when calendar_timezone is unset."`
+	IfMatch  string `header:"If-Match" required:"false" doc:"Required current ETag of the Column."`
+	Body     struct {
+		Name     *string `json:"name,omitempty" maxLength:"120" doc:"Updated Column name."`
+		BeforeID *string `json:"before_id,omitempty" maxLength:"64" doc:"Optional sibling Column ID to place immediately before."`
+		AfterID  *string `json:"after_id,omitempty" maxLength:"64" doc:"Optional sibling Column ID to place immediately after."`
+	}
+}
+
+type deleteColumnInput struct {
+	ID                 string `path:"id" doc:"Column identifier (col_...)."`
+	TransferToColumnID string `query:"transfer_to_column_id" maxLength:"64" required:"false" doc:"Optional destination Column ID for the deleted Column's cards; defaults to Inbox."`
+	IfMatch            string `header:"If-Match" required:"false" doc:"Optional current ETag of the Column."`
 }
 
 type countsOutput struct {
@@ -123,6 +168,15 @@ type taskActionInput struct {
 	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key retained for 24 hours."`
 }
 
+type uncompleteTaskInput struct {
+	ID             string `path:"id" doc:"Task ID (tsk_...) or T- reference."`
+	IfMatch        string `header:"If-Match" required:"false" doc:"Optional current ETag of the task."`
+	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key retained for 24 hours."`
+	Body           *struct {
+		RestoreSubtaskIDs []string `json:"restore_subtask_ids,omitempty" maxItems:"500" doc:"Optional IDs of Subtasks checked off by a parent cascade to reopen on Undo."`
+	}
+}
+
 type moveTaskInput struct {
 	ID             string `path:"id" doc:"Task ID (tsk_...) or T- reference."`
 	IfMatch        string `header:"If-Match" required:"false" doc:"Optional current ETag of the task."`
@@ -131,6 +185,7 @@ type moveTaskInput struct {
 		ColumnID *string `json:"column_id,omitempty" maxLength:"64" doc:"Target Column ID (col_...)."`
 		BeforeID *string `json:"before_id,omitempty" maxLength:"64" doc:"Sibling task ID to place immediately before."`
 		AfterID  *string `json:"after_id,omitempty" maxLength:"64" doc:"Sibling task ID to place immediately after."`
+		ParentID *string `json:"parent_id,omitempty" maxLength:"64" doc:"Optional target parent ID (tsk_... or T-...) to nest under, or empty string to promote a Subtask to top-level."`
 	}
 }
 
@@ -214,6 +269,87 @@ func RegisterRoutes(deps RouteDeps) {
 		out := &columnsListOutput{CacheControl: privateNoStore}
 		out.Body.Items = items
 		return out, nil
+	})
+
+	createColOp := tasksOperation(
+		"createTaskColumn",
+		http.MethodPost,
+		tasksBasePath+"/columns",
+		"Create a Board Column for the authenticated Workspace",
+	)
+	createColOp.DefaultStatus = http.StatusCreated
+	createColOp.Middlewares = huma.Middlewares{txMW}
+	huma.Register(deps.AuthedAPI, createColOp, func(ctx context.Context, in *createColumnInput) (*columnCreateOutput, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
+		col, err := svc.CreateColumnTx(ctx, q, principal.WorkspaceID, CreateColumnParams{
+			Name:     in.Body.Name,
+			BeforeID: in.Body.BeforeID,
+			AfterID:  in.Body.AfterID,
+		})
+		if err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return &columnCreateOutput{
+			Location:     tasksBasePath + "/columns/" + col.ID,
+			ETag:         col.ETag,
+			CacheControl: privateNoStore,
+			Body:         col,
+		}, nil
+	})
+
+	huma.Register(deps.AuthedAPI, tasksOperation(
+		"updateTaskColumn",
+		http.MethodPatch,
+		tasksBasePath+"/columns/{id}",
+		"Rename or reorder a Board Column (requires If-Match)",
+	), func(ctx context.Context, in *updateColumnInput) (*columnOutput, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		col, err := svc.UpdateColumn(ctx, principal, in.ID, UpdateColumnParams{
+			Name:     in.Body.Name,
+			BeforeID: in.Body.BeforeID,
+			AfterID:  in.Body.AfterID,
+			Timezone: in.Timezone,
+			IfMatch:  in.IfMatch,
+		})
+		if err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return &columnOutput{
+			ETag:         col.ETag,
+			CacheControl: privateNoStore,
+			Body:         col,
+		}, nil
+	})
+
+	deleteColOp := tasksOperation(
+		"deleteTaskColumn",
+		http.MethodDelete,
+		tasksBasePath+"/columns/{id}",
+		"Delete a non-protected Board Column and transfer its cards (default Inbox)",
+	)
+	deleteColOp.DefaultStatus = http.StatusNoContent
+	huma.Register(deps.AuthedAPI, deleteColOp, func(ctx context.Context, in *deleteColumnInput) (*struct{}, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		if err := svc.DeleteColumn(ctx, principal, in.ID, DeleteColumnParams{
+			TransferToColumnID: in.TransferToColumnID,
+			IfMatch:            in.IfMatch,
+		}); err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return nil, nil
 	})
 
 	huma.Register(deps.AuthedAPI, tasksOperation(
@@ -377,10 +513,10 @@ func RegisterRoutes(deps RouteDeps) {
 		"completeTask",
 		http.MethodPost,
 		tasksBasePath+"/{id}/complete",
-		"Check off a Task and move it to Done",
+		"Check off a Task (cascading to open Subtasks) and move it to Done",
 	)
 	completeOp.Middlewares = huma.Middlewares{txMW}
-	huma.Register(deps.AuthedAPI, completeOp, func(ctx context.Context, in *taskActionInput) (*taskOutput, error) {
+	huma.Register(deps.AuthedAPI, completeOp, func(ctx context.Context, in *taskActionInput) (*completeTaskOutput, error) {
 		svc, principal, err := requireTasksService(ctx, deps)
 		if err != nil {
 			return nil, err
@@ -389,14 +525,14 @@ func RegisterRoutes(deps RouteDeps) {
 		if err != nil {
 			return nil, err
 		}
-		task, err := svc.CompleteTaskTx(ctx, q, principal.WorkspaceID, in.ID, in.IfMatch)
+		res, err := svc.CompleteTaskTx(ctx, q, principal.WorkspaceID, in.ID, in.IfMatch)
 		if err != nil {
 			return nil, mapTasksError(ctx, deps.Logger, err)
 		}
-		return &taskOutput{
-			ETag:         task.ETag,
+		return &completeTaskOutput{
+			ETag:         res.ETag,
 			CacheControl: privateNoStore,
-			Body:         task,
+			Body:         res,
 		}, nil
 	})
 
@@ -407,7 +543,7 @@ func RegisterRoutes(deps RouteDeps) {
 		"Uncheck a Task and restore it to its previous Column (or Inbox)",
 	)
 	uncompleteOp.Middlewares = huma.Middlewares{txMW}
-	huma.Register(deps.AuthedAPI, uncompleteOp, func(ctx context.Context, in *taskActionInput) (*taskOutput, error) {
+	huma.Register(deps.AuthedAPI, uncompleteOp, func(ctx context.Context, in *uncompleteTaskInput) (*taskOutput, error) {
 		svc, principal, err := requireTasksService(ctx, deps)
 		if err != nil {
 			return nil, err
@@ -416,7 +552,14 @@ func RegisterRoutes(deps RouteDeps) {
 		if err != nil {
 			return nil, err
 		}
-		task, err := svc.UncompleteTaskTx(ctx, q, principal.WorkspaceID, in.ID, in.IfMatch)
+		var restoreIDs []string
+		if in.Body != nil {
+			restoreIDs = in.Body.RestoreSubtaskIDs
+		}
+		task, err := svc.UncompleteTaskTx(ctx, q, principal.WorkspaceID, in.ID, UncompleteTaskParams{
+			RestoreSubtaskIDs: restoreIDs,
+			IfMatch:           in.IfMatch,
+		})
 		if err != nil {
 			return nil, mapTasksError(ctx, deps.Logger, err)
 		}
@@ -431,7 +574,7 @@ func RegisterRoutes(deps RouteDeps) {
 		"moveTask",
 		http.MethodPost,
 		tasksBasePath+"/{id}/move",
-		"Move a Task to another Column or reorder it relative to its neighbours",
+		"Move a Task to another Column, reorder it, or change its Subtask parent",
 	)
 	moveOp.Middlewares = huma.Middlewares{txMW}
 	huma.Register(deps.AuthedAPI, moveOp, func(ctx context.Context, in *moveTaskInput) (*taskOutput, error) {
@@ -447,6 +590,7 @@ func RegisterRoutes(deps RouteDeps) {
 			ColumnID: in.Body.ColumnID,
 			BeforeID: in.Body.BeforeID,
 			AfterID:  in.Body.AfterID,
+			ParentID: in.Body.ParentID,
 			IfMatch:  in.IfMatch,
 		})
 		if err != nil {
