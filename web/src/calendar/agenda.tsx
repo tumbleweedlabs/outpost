@@ -1085,6 +1085,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   );
   const timeZones = useMemo(() => calendarTimeZones(browserZone, clock.zone, prefs?.calendar_timezone), [browserZone, clock.zone, prefs?.calendar_timezone]);
   const schedule = {
+    userID,
     days,
     events: scheduled,
     today,

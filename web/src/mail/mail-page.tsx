@@ -6,9 +6,11 @@ import {
   ChevronLeft,
   ChevronRight,
   GripVertical,
+  ListPlus,
   Mail,
   Paperclip,
   Pin,
+  Plus,
   RefreshCw,
   Star,
 } from 'lucide-react';
@@ -16,7 +18,10 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import { preferencesQuery } from '../api/queries';
 import { useSelectionController } from '../components/selection';
 import { ContextMenu, ContextMenuActionList } from '../components/ui/context-menu';
+import { MenuItem } from '../components/ui/menu';
 import { useMailAccounts } from '../settings/mail';
+import { AddToTasksMenu, useAddToTasksController, type AddToTasksTarget } from '../tasks/add-to-tasks';
+import { LinkedTasksList } from '../tasks/linked-tasks';
 import { AccountReconnectHint } from './account-reconnect-hint';
 import { openDraft, useCompose, type ReplyKind } from './compose/store';
 import { PillarBar, PillarBarLead, PillarLayout } from '../shell/pillar-frame';
@@ -263,6 +268,12 @@ export function MailPage({
   // A message opened from search or a link stays open when it leaves the
   // results, as when reading it takes it out of is:unread.
   const [pinnedMessageID, setPinnedMessageID] = useState<string | null>(null);
+  const [focusedMessage, setFocusedMessage] = useState<{
+    messageID: string;
+    threadID: string | null;
+    inTrash: boolean;
+  } | null>(null);
+  const mailTasks = useAddToTasksController(userID, null);
   const [selectionSeq, setSelectionSeq] = useState(0);
   // A message the User did not pick (the next one after Archive, or one
   // reached with j/k) stays unread until they act on it in the reader.
@@ -387,11 +398,16 @@ export function MailPage({
   );
   const visibleRows = search.active ? searchRows : allRows;
 
-  // A Command Palette result opens its message through ?message=.
+  // A Command Palette result or Task email link opens its message through ?message=.
   useEffect(() => {
     if (!openMessageID) return;
     setSelectedMessageID(openMessageID);
     setPinnedMessageID(openMessageID);
+    setFocusedMessage(
+      openMessageID.startsWith('msg_')
+        ? { messageID: openMessageID, threadID: null, inTrash: false }
+        : null,
+    );
     setSelectionSeq((n) => n + 1);
     setOpenedPassively(false);
     setSourceOpen(false);
@@ -413,6 +429,42 @@ export function MailPage({
 
   const activeMessageQuery = useMailMessage(userID, readingConversation ? null : (selectedSummary?.id ?? null));
   const activeMessage = activeMessageQuery.data ?? null;
+
+  // When conversation grouping is enabled and a ?message=msg_... link arrives
+  // (e.g. from a Task's email link), open its full conversation scrolled to
+  // that specific message (Story 65, ADR-0030).
+  useEffect(() => {
+    if (!grouping || !focusedMessage || focusedMessage.threadID) return;
+    if (!activeMessage || activeMessage.id !== focusedMessage.messageID) return;
+    if (!activeMessage.thread_id || !activeMessage.thread_id.startsWith('thr_')) return;
+    const msgFolderRole = folders.find((f) => f.id === activeMessage.folder_id)?.role;
+    const inTrash = msgFolderRole === 'trash' || msgFolderRole === 'spam';
+    setFocusedMessage({
+      messageID: activeMessage.id,
+      threadID: activeMessage.thread_id,
+      inTrash,
+    });
+    setSelectedMessageID(activeMessage.thread_id);
+    setPinnedMessageID(activeMessage.thread_id);
+  }, [activeMessage, focusedMessage, folders, grouping]);
+
+  // Clear focused link state as soon as the User moves to any other conversation or closes the reader.
+  useEffect(() => {
+    if (!focusedMessage) return;
+    if (
+      selectedMessageID !== focusedMessage.messageID &&
+      selectedMessageID !== focusedMessage.threadID
+    ) {
+      setFocusedMessage(null);
+    }
+  }, [focusedMessage, selectedMessageID]);
+
+  const activeFocusMessageID =
+    focusedMessage &&
+    (selectedSummary?.id === focusedMessage.threadID || selectedSummary?.id === focusedMessage.messageID)
+      ? focusedMessage.messageID
+      : null;
+  const focusMessageInTrash = Boolean(activeFocusMessageID && focusedMessage?.inTrash);
 
   useEffect(() => {
     if (!activeMessage) return;
@@ -1864,7 +1916,8 @@ export function MailPage({
                       key={selectedSummary.id}
                       userID={userID}
                       threadID={selectedSummary.id}
-                      includeTrash={includeTrash}
+                      focusMessageID={activeFocusMessageID}
+                      includeTrash={includeTrash || focusMessageInTrash}
                       selectionSeq={selectionSeq}
                       markReadDelay={markReadDelay}
                       readArmed={readArmed}
@@ -1873,24 +1926,63 @@ export function MailPage({
                       backTo={backTo}
                       lead={readerSolePane && !selecting ? <PillarBarLead hideOnPhone /> : undefined}
                       barReplaced={readerBarReplaced}
-                      bar={(reader) => (
-                        <MailThreadBar
-                          phone={phoneBar(reader.messages)}
-                          label="Conversation actions"
-                          available={selectedRow ? readerActions : new Set()}
-                          pinned={reader.pinned ?? selectedRow?.isPinned ?? false}
-                          flagged={selectedRow?.isFlagged ?? false}
-                          unread={reader.unread}
-                          pending={mailAction.isPending}
-                          shortcuts={shortcutBindings}
-                          onAction={(action) => selectedRow && runAction(action, [selectedRow], readerActions)}
-                          onToggleRead={reader.onToggleRead}
-                          onMove={selectedRow ? () => setMoveRows([selectedRow]) : undefined}
-                          snooze={selectedRow ? snoozeMenu('toolbar', [selectedRow]) : undefined}
-                          onViewSource={reader.onViewSource}
-                          onPrint={reader.onPrint}
-                        />
-                      )}
+                      bar={(reader) => {
+                        const taskTarget: AddToTasksTarget | null = reader.targetMessage
+                          ? {
+                              kind: 'email',
+                              id: reader.targetMessage.id,
+                              title: reader.targetMessage.subject || '(No subject)',
+                            }
+                          : null;
+                        return (
+                          <MailThreadBar
+                            phone={phoneBar(reader.messages)}
+                            label="Conversation actions"
+                            available={selectedRow ? readerActions : new Set()}
+                            pinned={reader.pinned ?? selectedRow?.isPinned ?? false}
+                            flagged={selectedRow?.isFlagged ?? false}
+                            unread={reader.unread}
+                            pending={mailAction.isPending}
+                            shortcuts={shortcutBindings}
+                            onAction={(action) => selectedRow && runAction(action, [selectedRow], readerActions)}
+                            onToggleRead={reader.onToggleRead}
+                            onMove={selectedRow ? () => setMoveRows([selectedRow]) : undefined}
+                            snooze={selectedRow ? snoozeMenu('toolbar', [selectedRow]) : undefined}
+                            addToTasks={
+                              taskTarget ? (
+                                <AddToTasksMenu
+                                  userID={userID}
+                                  target={taskTarget}
+                                  variant="icon"
+                                  testID="mail-add-to-tasks"
+                                />
+                              ) : undefined
+                            }
+                            addToTasksPhoneItems={
+                              taskTarget ? (
+                                <>
+                                  <MenuItem
+                                    className="menu-item"
+                                    onClick={() => mailTasks.startNewTask(taskTarget)}
+                                  >
+                                    <Plus size={16} strokeWidth={1.5} aria-hidden="true" />
+                                    Add to Tasks: New task
+                                  </MenuItem>
+                                  <MenuItem
+                                    className="menu-item"
+                                    onClick={() => mailTasks.openExistingPicker(taskTarget)}
+                                  >
+                                    <ListPlus size={16} strokeWidth={1.5} aria-hidden="true" />
+                                    Add to a task…
+                                  </MenuItem>
+                                </>
+                              ) : undefined
+                            }
+                            onViewSource={reader.onViewSource}
+                            onPrint={reader.onPrint}
+                          />
+                        );
+                      }}
                       toggleReadRef={conversationToggleReadRef}
                       onBack={() => {
                         setSelectedMessageID(null);
@@ -1927,6 +2019,52 @@ export function MailPage({
                             if (target) setMoveRows([target]);
                           }}
                           snooze={snoozeMenu('toolbar', selectedRow ? [selectedRow] : activeMessage ? [messageRow(activeMessage)] : [])}
+                          addToTasks={
+                            activeMessage && !activeMessage.is_draft ? (
+                              <AddToTasksMenu
+                                userID={userID}
+                                target={{
+                                  kind: 'email',
+                                  id: activeMessage.id,
+                                  title: activeMessage.subject || '(No subject)',
+                                }}
+                                variant="icon"
+                                testID="mail-add-to-tasks"
+                              />
+                            ) : undefined
+                          }
+                          addToTasksPhoneItems={
+                            activeMessage && !activeMessage.is_draft ? (
+                              <>
+                                <MenuItem
+                                  className="menu-item"
+                                  onClick={() =>
+                                    mailTasks.startNewTask({
+                                      kind: 'email',
+                                      id: activeMessage.id,
+                                      title: activeMessage.subject || '(No subject)',
+                                    })
+                                  }
+                                >
+                                  <Plus size={16} strokeWidth={1.5} aria-hidden="true" />
+                                  Add to Tasks: New task
+                                </MenuItem>
+                                <MenuItem
+                                  className="menu-item"
+                                  onClick={() =>
+                                    mailTasks.openExistingPicker({
+                                      kind: 'email',
+                                      id: activeMessage.id,
+                                      title: activeMessage.subject || '(No subject)',
+                                    })
+                                  }
+                                >
+                                  <ListPlus size={16} strokeWidth={1.5} aria-hidden="true" />
+                                  Add to a task…
+                                </MenuItem>
+                              </>
+                            ) : undefined
+                          }
                           onViewSource={activeMessage ? () => setSourceOpen(true) : undefined}
                           onPrint={activeMessage ? printReader : undefined}
                         />
@@ -1963,6 +2101,15 @@ export function MailPage({
                               </div>
                               <MessageReplyButtons userID={userID} threadID={selectedSummary.id} message={activeMessage} />
                             </div>
+                            {!activeMessage.is_draft && (
+                              <LinkedTasksList
+                                userID={userID}
+                                kind="email"
+                                targetID={activeMessage.id}
+                                compact
+                                testID="mail-linked-tasks"
+                              />
+                            )}
                           </header>
 
                           {activeMessage.has_html ? (
@@ -2020,6 +2167,7 @@ export function MailPage({
           onClose={() => setSourceOpen(false)}
         />
       )}
+      {mailTasks.pickerDialog}
       {folderDialog && (
         <FolderDialog
           userID={userID}

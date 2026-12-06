@@ -483,6 +483,15 @@
     color: var(--accent-text);
   }
   .drive-lightbox-banner { @apply px-4 py-2 text-xs; border-block-end: 1px solid var(--border-hairline); }
+  .drive-lightbox-task-notice {
+    @apply flex items-center justify-between gap-3 px-4 py-2 text-xs;
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    border-block-end: 1px solid var(--border-hairline);
+  }
+  .drive-lightbox-task-notice-text { @apply flex min-w-0 items-center gap-2; }
+  .drive-lightbox-task-notice-detail { color: var(--text-muted); @apply truncate; }
+  .drive-lightbox-task-notice-actions { @apply flex shrink-0 items-center gap-1.5; }
   .drive-lightbox-body {
     @apply grid min-h-0 min-w-0;
     grid-row: 3;

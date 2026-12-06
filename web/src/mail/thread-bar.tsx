@@ -6,6 +6,7 @@ import {
   Flag,
   FolderInput,
   Forward,
+  ListTodo,
   Reply,
   ReplyAll,
   MailCheck,
@@ -53,6 +54,10 @@ interface MailThreadBarProps {
   onMove?: () => void;
   /** The Snooze menu, or nothing when this mail can't be snoozed. */
   snooze?: ReactNode;
+  /** Cross-Pillar "Add to Tasks" menu for the active email message. */
+  addToTasks?: ReactNode;
+  /** Phone More-menu items for "Add to Tasks" on narrow viewports. */
+  addToTasksPhoneItems?: ReactNode;
   onViewSource?: () => void;
   onPrint?: () => void;
   /**
@@ -81,6 +86,7 @@ type DesktopActionID =
   | 'trash'
   | 'move'
   | 'snooze'
+  | 'add_to_tasks'
   | 'pin'
   | 'flag'
   | 'toggle_read'
@@ -122,12 +128,14 @@ function MailDesktopBar({
   onToggleRead,
   onMove,
   snooze,
+  addToTasks,
   onViewSource,
   onPrint,
 }: MailThreadBarProps) {
   const barRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
   const snoozeHostRef = useRef<HTMLSpanElement>(null);
+  const addToTasksHostRef = useRef<HTMLSpanElement>(null);
 
   const first = available.has('not_spam') ? notSpamSlot : archiveSlot;
   const second = !available.has('trash') && available.has('delete') ? deleteSlot : trashSlot;
@@ -138,6 +146,12 @@ function MailDesktopBar({
     const trigger = snoozeHostRef.current?.querySelector<HTMLButtonElement>('button');
     if (!trigger) return;
     // Wait a frame so Base UI finishes dismissing the overflow menu before the native popover opens.
+    requestAnimationFrame(() => trigger.click());
+  }, []);
+
+  const openAddToTasksFromOverflow = useCallback(() => {
+    const trigger = addToTasksHostRef.current?.querySelector<HTMLButtonElement>('button');
+    if (!trigger) return;
     requestAnimationFrame(() => trigger.click());
   }, []);
 
@@ -232,6 +246,25 @@ function MailDesktopBar({
         </MenuItem>
       ),
     },
+    ...(addToTasks
+      ? [
+          {
+            id: 'add_to_tasks' as const,
+            group: 'mark' as const,
+            renderInline: () => (
+              <span ref={addToTasksHostRef} className="mail-thread-bar-tasks-slot">
+                {addToTasks}
+              </span>
+            ),
+            renderMenuItem: () => (
+              <MenuItem key="add_to_tasks" className="menu-item" onClick={openAddToTasksFromOverflow}>
+                <ListTodo size={16} strokeWidth={1.5} aria-hidden="true" />
+                Add to Tasks
+              </MenuItem>
+            ),
+          },
+        ]
+      : []),
     {
       id: 'pin',
       group: 'mark',
@@ -342,7 +375,7 @@ function MailDesktopBar({
   const actionSpec = useMemo(
     () => actions.map((action) => ({ id: action.id, group: action.group, labelled: Boolean(action.labelled) })),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [first.label, second.label, Boolean(onMove), hasSpam, hasSecondaryDelete, Boolean(onPrint), Boolean(onViewSource)],
+    [first.label, second.label, Boolean(onMove), Boolean(addToTasks), hasSpam, hasSecondaryDelete, Boolean(onPrint), Boolean(onViewSource)],
   );
 
   const [layout, setLayout] = useState<ThreadBarLayoutResult>(() => ({
@@ -430,6 +463,7 @@ function MailDesktopBar({
   const inlineActions = actions.slice(0, inlineCount);
   const overflowActions = actions.slice(inlineCount);
   const snoozeInline = inlineActions.some((action) => action.id === 'snooze');
+  const addToTasksInline = inlineActions.some((action) => action.id === 'add_to_tasks');
 
   const inlineGroups: { group: ThreadBarGroup; items: DesktopAction[] }[] = [];
   for (const action of inlineActions) {
@@ -491,6 +525,13 @@ function MailDesktopBar({
         </span>
       )}
 
+      {/* Keep AddToTasksMenu mounted when folded into overflow so its menu and picker dialog stay live. */}
+      {!addToTasksInline && addToTasks && (
+        <span ref={addToTasksHostRef} className="mail-thread-bar-tasks-parked" aria-hidden="true">
+          {addToTasks}
+        </span>
+      )}
+
       {overflowActions.length > 0 && (
         <>
           {layout.separatorBeforeOverflow && (
@@ -530,6 +571,7 @@ function MailPhoneBar({
   onToggleRead,
   onMove,
   snooze,
+  addToTasksPhoneItems,
   onViewSource,
   onPrint,
   phone,
@@ -594,6 +636,12 @@ function MailPhoneBar({
           Forward
         </MenuItem>
         <MenuSeparator className="menu-separator" />
+        {addToTasksPhoneItems && (
+          <>
+            {addToTasksPhoneItems}
+            <MenuSeparator className="menu-separator" />
+          </>
+        )}
         {onMove && (
           <MenuItem className="menu-item" disabled={pending} onClick={onMove}>
             <FolderInput size={16} strokeWidth={1.5} aria-hidden="true" />
