@@ -5,6 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
+import { useHasActiveWebPush } from '../notifications/web-push';
 import './calendar.css';
 
 type Reminder = components['schemas']['CalendarReminderResource'];
@@ -92,6 +93,8 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
   desktop: boolean;
 }) {
   const navigate = useNavigate();
+  const hasActiveWebPush = useHasActiveWebPush(userID);
+  const inTabDesktop = desktop && !hasActiveWebPush;
   const storageKey = 'outpost.calendar.reminder-state.' + userID;
   const [remembered] = useState(() => readReminderState(storageKey));
   const presented = useRef(new Set<string>());
@@ -195,7 +198,7 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
     }
     if (stateChanged) writeReminderState(storageKey, remembered);
     if (fresh.length) setActive((current) => [...current, ...fresh]);
-    if (!desktop || !window.isSecureContext || window.Notification?.permission !== 'granted') return;
+    if (!inTabDesktop || !window.isSecureContext || window.Notification?.permission !== 'granted') return;
     for (const { reminder, key } of desktopAlerts) {
       try {
         const notification = new Notification(title(reminder), { body: 'Calendar reminder', tag: storageKey + key });
@@ -213,7 +216,7 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
         // Some browsers expose the API but cannot construct tab notifications.
       }
     }
-  }, [data, desktop, dismiss, navigate, remembered, storageKey]);
+  }, [data, inTabDesktop, dismiss, navigate, remembered, storageKey]);
 
   useEffect(() => {
     const shown = notifications.current;
@@ -221,7 +224,7 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
       shown.forEach((notification) => notification.close());
       shown.clear();
     };
-  }, [desktop]);
+  }, [inTabDesktop]);
 
   const hasToasts = active.length > 0;
   useLayoutEffect(() => {

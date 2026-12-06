@@ -3805,6 +3805,78 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/push/notifications/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Fetch notification details for a zero-content push
+         * @description Called by the service worker with the browser's signed-in session after receiving a zero-content push ping. Returns sender/subject or event title for the authenticated Workspace, or 404 for unknown or cross-Workspace IDs.
+         */
+        get: operations["getPushNotificationDetail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/push/subscriptions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List browsers signed up for Web Push notifications */
+        get: operations["listPushSubscriptions"];
+        put?: never;
+        /** Register a browser for Web Push notifications */
+        post: operations["createPushSubscription"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/push/subscriptions/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove a browser's Web Push sign-up */
+        delete: operations["deletePushSubscription"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/push/vapid-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get the Instance VAPID public key for Web Push */
+        get: operations["getWebPushVAPIDKey"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/search": {
         parameters: {
             query?: never;
@@ -5418,6 +5490,16 @@ export interface components {
             /** @description IANA time zone for template placeholders. Defaults to UTC. */
             time_zone?: string;
         };
+        CreatePushSubscriptionInputBody: {
+            /** @description Base64url-encoded 16-byte client authentication secret. */
+            auth: string;
+            /** @description Optional human-readable browser label shown in Settings. */
+            device_label?: string;
+            /** @description HTTPS push service endpoint URL from PushManager.subscribe(). */
+            endpoint: string;
+            /** @description Base64url-encoded 65-byte uncompressed P-256 client public key. */
+            p256dh: string;
+        };
         CreateResetLinkInputBody: {
             /** @enum {string} */
             kind: "password" | "totp";
@@ -5728,6 +5810,8 @@ export interface components {
             share_links: boolean;
             soft_quota: boolean;
             uploads: boolean;
+            /** @description True when background desktop notifications (Web Push) are enabled on this Instance. */
+            web_push: boolean;
         };
         FeedTestOutputBody: {
             /**
@@ -5791,6 +5875,8 @@ export interface components {
              */
             shares_max_lifetime_hours?: number;
             storage_local_root?: string;
+            /** @description Send desktop notifications through browser push services when no Outpost tab is open. */
+            web_push_enabled?: boolean;
         };
         GoogleAccountInput: {
             /** @description Completed Google sign-in from the shared OAuth flow. */
@@ -6009,6 +6095,9 @@ export interface components {
         };
         ListMailFoldersOutputBody: {
             items: components["schemas"]["MailFolderResource"][] | null;
+        };
+        ListPushSubscriptionsOutputBody: {
+            items: components["schemas"]["Subscription"][] | null;
         };
         ListSyncOAuthApplicationsResponse: {
             items: components["schemas"]["SyncOAuthApplication"][] | null;
@@ -7773,6 +7862,19 @@ export interface components {
             /** @description Resolved file path relative to the shared folder. */
             path: string;
         };
+        PushNotificationDetail: {
+            body: string;
+            id: string;
+            /** @description Stable notification tag for deduplication. */
+            tag: string;
+            /** @description Conversation/message ID or event ID opened on click. */
+            target_id: string;
+            title: string;
+            /** @enum {string} */
+            type: "mail" | "calendar_reminder";
+            /** @description App-relative URL to open or focus when the notification is clicked. */
+            url: string;
+        };
         ReauthorizeSyncConnectionRequest: {
             password: string;
             username: string;
@@ -8510,6 +8612,16 @@ export interface components {
             threshold_bytes: number;
             /** Format: int64 */
             total_bytes: number;
+        };
+        Subscription: {
+            /** Format: date-time */
+            created_at: string;
+            current: boolean;
+            device_label: string;
+            endpoint_host: string;
+            id: string;
+            /** Format: date-time */
+            last_used_at?: string;
         };
         SuggestMailRecipientsBody: {
             /** @description Saved Contacts first, then recent correspondents. Each address appears once. */
@@ -9402,6 +9514,12 @@ export interface components {
              * @description Use -1 to inherit the Instance default or zero for unlimited.
              */
             threshold_bytes: number;
+        };
+        VapidKeyOutputBody: {
+            /** @description True when Web Push notifications are enabled on this Instance. */
+            enabled: boolean;
+            /** @description Base64url-encoded P-256 VAPID application server public key, omitted when Web Push is off. */
+            public_key?: string;
         };
         VideoPreviewMetadata: {
             audio_codec?: string;
@@ -32555,6 +32673,222 @@ export interface operations {
             };
             /** @description Internal Server Error */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getPushNotificationDetail: {
+        parameters: {
+            query?: {
+                /** @description Optional event type hint from the push payload. */
+                type?: "mail" | "calendar_reminder";
+                /** @description Optional recurrence identifier for recurring Calendar reminders. */
+                occurrence?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Opaque Outpost resource ID from the push payload (msg_... or evt_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushNotificationDetail"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listPushSubscriptions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListPushSubscriptionsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createPushSubscription: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreatePushSubscriptionInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Subscription"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deletePushSubscription: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Type-prefixed push subscription identifier (psb_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getWebPushVAPIDKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VapidKeyOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
                 headers: {
                     [name: string]: unknown;
                 };
