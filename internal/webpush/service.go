@@ -41,6 +41,10 @@ const (
 	defaultPushTTLSeconds = 86400
 	reminderPushTTLSecs   = 3600
 	defaultMaxAttempts    = 5
+	// MaxMailPushesPerBatch caps separate new-mail push notifications queued
+	// from one sync run (matching the tab's 3-notification cap so an overnight
+	// backlog never floods browsers with hundreds of notifications).
+	MaxMailPushesPerBatch = 3
 )
 
 var (
@@ -471,7 +475,63 @@ func (s *Service) EnqueueNotification(ctx context.Context, workspaceID string, p
 	if len(subs) == 0 {
 		return 0, nil
 	}
+	return s.enqueueForSubscriptions(ctx, workspaceID, subs, payload, dedupeKey)
+}
 
+// NotifyNewMail queues zero-content Web Push delivery jobs for newly arrived
+// unread mail message IDs in workspaceID (ordered oldest-to-newest). Duplicate
+// IDs within messageIDs are collapsed, and bursts larger than
+// MaxMailPushesPerBatch keep only the newest MaxMailPushesPerBatch messages so
+// reconnects after downtime never flood browsers. Returns 0 without error when
+// Web Push is off, messageIDs is empty, or the Workspace has no active
+// subscriptions.
+func (s *Service) NotifyNewMail(ctx context.Context, workspaceID string, messageIDs []string) (int, error) {
+	if !s.Enabled() || s.jobs == nil || len(messageIDs) == 0 {
+		return 0, nil
+	}
+	unique := make([]string, 0, len(messageIDs))
+	seen := make(map[string]struct{}, len(messageIDs))
+	for _, msgID := range messageIDs {
+		if _, dup := seen[msgID]; dup {
+			continue
+		}
+		if err := (Payload{Type: EventTypeMail, ID: msgID}).Validate(); err != nil {
+			return 0, err
+		}
+		seen[msgID] = struct{}{}
+		unique = append(unique, msgID)
+	}
+	if len(unique) > MaxMailPushesPerBatch {
+		unique = unique[len(unique)-MaxMailPushesPerBatch:]
+	}
+	subs, err := s.store.Queries().ListActivePushSubscriptionsByWorkspace(ctx, workspaceID)
+	if err != nil {
+		return 0, fmt.Errorf("webpush: list active subscriptions: %w", err)
+	}
+	if len(subs) == 0 {
+		return 0, nil
+	}
+	total := 0
+	for _, msgID := range unique {
+		n, err := s.enqueueForSubscriptions(ctx, workspaceID, subs, Payload{
+			Type: EventTypeMail,
+			ID:   msgID,
+		}, "mail:"+msgID)
+		total += n
+		if err != nil {
+			return total, err
+		}
+	}
+	return total, nil
+}
+
+func (s *Service) enqueueForSubscriptions(
+	ctx context.Context,
+	workspaceID string,
+	subs []sqlcgen.PushSubscription,
+	payload Payload,
+	dedupeKey string,
+) (int, error) {
 	enqueued := 0
 	for _, sub := range subs {
 		raw, err := json.Marshal(deliverJobPayload{
