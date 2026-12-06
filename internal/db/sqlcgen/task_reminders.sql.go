@@ -43,7 +43,7 @@ func (q *Queries) HasExpiredTaskReminderPushes(ctx context.Context, dueAt string
 }
 
 const listTaskReminderCandidates = `-- name: ListTaskReminderCandidates :many
-SELECT t.id, t.workspace_id, t.task_number, t.parent_id, t.column_id, t.previous_column_id, t.position, t.title, t.description, t.priority, t.due_date, t.due_time, t.scheduled_due_date, t.scheduled_due_time, t.start_date, t.recurrence_freq, t.recurrence_interval, t.recurrence_weekdays, t.show_days_before_due, t.return_date, t.reminder_kind, t.reminder_offset_minutes, t.reminder_time, t.follow_kind, t.follow_event_id, t.follow_event_uid, t.follow_contact_id, t.follow_show_days_before, t.follow_event_deleted, t.completed_at, t.archived_at, t.deleted_at, t.version, t.created_at, t.updated_at, t.recurrence_anchor_date
+SELECT t.id, t.workspace_id, t.task_number, t.parent_id, t.column_id, t.previous_column_id, t.position, t.title, t.description, t.priority, t.due_date, t.due_time, t.scheduled_due_date, t.scheduled_due_time, t.start_date, t.recurrence_freq, t.recurrence_interval, t.recurrence_weekdays, t.show_days_before_due, t.return_date, t.reminder_kind, t.reminder_offset_minutes, t.reminder_time, t.follow_kind, t.follow_event_id, t.follow_event_uid, t.follow_contact_id, t.follow_show_days_before, t.follow_event_deleted, t.completed_at, t.archived_at, t.deleted_at, t.version, t.created_at, t.updated_at, t.recurrence_anchor_date, t.follow_timezone
 FROM tasks t
 WHERE t.workspace_id = ?1
   AND t.archived_at IS NULL
@@ -129,6 +129,7 @@ func (q *Queries) ListTaskReminderCandidates(ctx context.Context, arg ListTaskRe
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.RecurrenceAnchorDate,
+			&i.FollowTimezone,
 		); err != nil {
 			return nil, err
 		}
@@ -243,7 +244,7 @@ SET reminder_kind = ?,
     reminder_offset_minutes = ?,
     reminder_time = ?
 WHERE workspace_id = ? AND id = ?
-RETURNING id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date
+RETURNING id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date, follow_timezone
 `
 
 type UpdateTaskReminderParams struct {
@@ -300,6 +301,7 @@ func (q *Queries) UpdateTaskReminder(ctx context.Context, arg UpdateTaskReminder
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.RecurrenceAnchorDate,
+		&i.FollowTimezone,
 	)
 	return i, err
 }

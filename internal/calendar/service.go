@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"strconv"
+	"sync"
 
 	sqlite "modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
@@ -63,6 +64,8 @@ type Service struct {
 	onWorkspaceChange func(wsync.Change)
 	onSyncStatus      func(workspaceID, connectionID, state, detail string)
 	onSyncActivity    func(items, errs int64)
+	hookMu            sync.RWMutex
+	eventFollowHook   EventFollowHook
 }
 
 // NewService constructs a Calendar Service with explicit typed dependencies.
@@ -130,6 +133,22 @@ func (s *Service) Store() *db.Store {
 // Clock returns the Service's Clock.
 func (s *Service) Clock() clock.Clock {
 	return s.clock
+}
+
+// SetEventFollowHook registers a transactional hook notified on every canonical
+// Calendar event insert, replace, or delete (and consulted for following-task
+// counts on event reads).
+func (s *Service) SetEventFollowHook(hook EventFollowHook) {
+	s.hookMu.Lock()
+	s.eventFollowHook = hook
+	s.hookMu.Unlock()
+}
+
+func (s *Service) getEventFollowHook() EventFollowHook {
+	s.hookMu.RLock()
+	h := s.eventFollowHook
+	s.hookMu.RUnlock()
+	return h
 }
 
 // writeTx authorizes p inside a SQLite write transaction and executes work.
