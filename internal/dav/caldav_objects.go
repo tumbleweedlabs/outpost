@@ -1,4 +1,4 @@
-package httpapi
+package dav
 
 import (
 	"context"
@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/tumbleweedlabs/outpost/internal/calendar"
-	"github.com/tumbleweedlabs/outpost/internal/dav"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 )
@@ -22,20 +21,14 @@ func (d calDAVRequest) event(ctx context.Context, q *sqlcgen.Queries, calendarID
 	})
 }
 
-func davEventSegment(id string, name sql.NullString) string {
-	return url.PathEscape(davEventName(id, name))
-}
-
-func davMemberSegment(name string) string { return url.PathEscape(name) }
-
-func davEventName(id string, name sql.NullString) string {
-	return calendar.DAVEventName(id, name)
+func davEventSegment(eventID string, name sql.NullString) string {
+	return url.PathEscape(calendar.DAVEventName(eventID, name))
 }
 
 func (d calDAVRequest) readEvent(w http.ResponseWriter, r *http.Request) error {
 	var event sqlcgen.CalendarEvent
 	var tag string
-	err := d.store.ReadTx(r.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+	err := d.handler.store.ReadTx(r.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
 		cal, err := d.calendar(ctx, q)
 		if err != nil {
 			return err
@@ -44,7 +37,7 @@ func (d calDAVRequest) readEvent(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		tag = calendarETag(event.ID, event.Version)
+		tag = calendar.CollectionETag(event.ID, event.Version)
 		_, err = d.checkDAVIf(r, q, cal, tag)
 		return err
 	})
@@ -77,7 +70,7 @@ func (d calDAVRequest) writeEvent(w http.ResponseWriter, r *http.Request) error 
 	}
 	var row sqlcgen.CalendarEvent
 	var created bool
-	err := d.store.WriteTx(r.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+	err := d.handler.store.WriteTx(r.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
 		if err := d.authorizeWrite(ctx, q); err != nil {
 			return err
 		}
@@ -98,7 +91,7 @@ func (d calDAVRequest) writeEvent(w http.ResponseWriter, r *http.Request) error 
 		}
 		tag := ""
 		if !created {
-			tag = calendarETag(current.ID, current.Version)
+			tag = calendar.CollectionETag(current.ID, current.Version)
 		}
 		ifMatch, err := d.checkDAVIf(r, q, cal, tag)
 		if err != nil {
@@ -107,23 +100,19 @@ func (d calDAVRequest) writeEvent(w http.ResponseWriter, r *http.Request) error 
 		if status := davPreconditionStatus(r, tag, true, ifMatch); status != 0 {
 			return davFailure{status: status}
 		}
-		calSvc, err := requireCalendarService(d.deps)
-		if err != nil {
-			return err
-		}
 		if r.Method == http.MethodDelete {
-			return calSvc.DeleteEventTx(ctx, q, calendar.OriginDAV(), current)
+			return d.handler.calendar.DeleteEventTx(ctx, q, calendar.OriginDAV(), current)
 		}
 		if payloadErr != nil {
 			return payloadErr
 		}
 		if created {
-			row, err = d.createEvent(ctx, q, calSvc, cal.ID, payload)
+			row, err = d.createEvent(ctx, q, cal.ID, payload)
 		} else {
 			if current.Uid != payload.UID {
 				return calDAVError(http.StatusForbidden, "no-uid-conflict")
 			}
-			row, err = calSvc.ReplaceEventTx(ctx, q, calendar.OriginDAV(), current, cal.ID, payload)
+			row, err = d.handler.calendar.ReplaceEventTx(ctx, q, calendar.OriginDAV(), current, cal.ID, payload)
 		}
 		return err
 	})
@@ -131,7 +120,7 @@ func (d calDAVRequest) writeEvent(w http.ResponseWriter, r *http.Request) error 
 		return err
 	}
 	if r.Method == http.MethodPut {
-		w.Header().Set("ETag", calendarETag(row.ID, row.Version))
+		w.Header().Set("ETag", calendar.CollectionETag(row.ID, row.Version))
 	}
 	if created {
 		w.Header().Set("Location", d.target.href)
@@ -144,9 +133,9 @@ func (d calDAVRequest) writeEvent(w http.ResponseWriter, r *http.Request) error 
 
 func (d calDAVRequest) authorizeWrite(ctx context.Context, q *sqlcgen.Queries) error {
 	if d.caller.bearer != nil {
-		return d.accounts.AuthorizeMutation(ctx, q, d.caller.bearer, false, false)
+		return d.handler.auth.AuthorizeBearerWriteTx(ctx, q, d.caller.bearer)
 	}
-	canWrite, err := d.accounts.AuthorizeDAVPasswordWrite(ctx, q, d.caller.basic)
+	canWrite, err := d.handler.auth.AuthorizePasswordWriteTx(ctx, q, d.caller.basic)
 	if err != nil {
 		return err
 	}
@@ -156,13 +145,13 @@ func (d calDAVRequest) authorizeWrite(ctx context.Context, q *sqlcgen.Queries) e
 	return nil
 }
 
-func (d calDAVRequest) createEvent(ctx context.Context, q *sqlcgen.Queries, calSvc *calendar.Service, calendarID string, payload calendar.Payload) (sqlcgen.CalendarEvent, error) {
+func (d calDAVRequest) createEvent(ctx context.Context, q *sqlcgen.Queries, calendarID string, payload calendar.Payload) (sqlcgen.CalendarEvent, error) {
 	other, err := q.GetDAVEventUIDConflict(ctx, sqlcgen.GetDAVEventUIDConflictParams{
 		WorkspaceID: d.caller.workspaceID, CalendarID: calendarID, Uid: payload.UID,
 	})
 	if err == nil {
 		href := davCalendarPath(d.handle, d.target.slug) + davEventSegment(other.ID, other.DavName)
-		return sqlcgen.CalendarEvent{}, calDAVError(http.StatusForbidden, "no-uid-conflict", dav.TextProperty("href", href))
+		return sqlcgen.CalendarEvent{}, calDAVError(http.StatusForbidden, "no-uid-conflict", TextProperty("href", href))
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return sqlcgen.CalendarEvent{}, err
@@ -171,7 +160,7 @@ func (d calDAVRequest) createEvent(ctx context.Context, q *sqlcgen.Queries, calS
 	if err != nil {
 		return sqlcgen.CalendarEvent{}, err
 	}
-	return calSvc.InsertEventTx(ctx, q, calendar.OriginDAV(), d.caller.workspaceID, calendarID, eventID, d.target.name, payload)
+	return d.handler.calendar.InsertEventTx(ctx, q, calendar.OriginDAV(), d.caller.workspaceID, calendarID, eventID, d.target.name, payload)
 }
 
 func readDAVEvent(w http.ResponseWriter, r *http.Request) (calendar.Payload, error) {
