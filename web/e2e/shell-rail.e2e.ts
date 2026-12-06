@@ -200,3 +200,67 @@ test('hides scrollbars on navigation chrome and reveals thin themed scrollbars o
   await expect(page.getByRole('navigation', { name: 'Workspace navigation' })).toHaveCSS('scrollbar-width', 'none');
   await expect(header).toHaveCSS('scrollbar-width', 'none');
 });
+
+test('Tasks rail badge honors Count, Dot, and Off modes, hides at zero, and skips counts fetches when Off', async ({
+  page,
+  context,
+  origin,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, { calendar_timezone: 'UTC' });
+
+  const rail = page.getByTestId('navigation-rail');
+  const navTasks = page.getByTestId('nav-tasks');
+
+  // With zero tasks due today, the badge stays hidden.
+  await page.goto('/drive');
+  await expect(navTasks).toBeVisible();
+  await expect(rail.getByTestId('tasks-rail-count')).toHaveCount(0);
+  await expect(rail.getByTestId('tasks-rail-dot')).toHaveCount(0);
+  await expect(navTasks).toHaveAccessibleName('Tasks');
+
+  // Create two tasks due today (UTC) and verify Count mode shows "2".
+  const todayUTC = new Date().toISOString().slice(0, 10);
+  await post(context, origin, '/tasks', { title: 'First due task', due_date: todayUTC });
+  await post(context, origin, '/tasks', { title: 'Second due task', due_date: todayUTC });
+
+  await page.reload();
+  await expect(rail.getByTestId('tasks-rail-count')).toHaveText('2');
+  await expect(rail.getByTestId('tasks-rail-dot')).toHaveCount(0);
+  await expect(navTasks).toHaveAccessibleName('Tasks, 2 due today');
+
+  // Dot mode shows a subtle dot in both collapsed and pinned rail, and on phone.
+  await setPreferences(context, origin, { tasks_badge_mode: 'dot' });
+  await page.reload();
+  await expect(rail.getByTestId('tasks-rail-dot')).toBeVisible();
+  await expect(rail.getByTestId('tasks-rail-count')).toHaveCount(0);
+  await expect(navTasks).toHaveAccessibleName('Tasks, tasks due today');
+
+  await page.getByTestId('rail-toggle').click();
+  await expect(rail).toHaveAttribute('data-expanded', 'true');
+  await expect(rail.getByTestId('tasks-rail-dot')).toBeVisible();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(rail.getByTestId('tasks-rail-dot')).toBeVisible();
+
+  // Off mode hides the badge completely and avoids querying /api/v1/tasks/counts outside Tasks.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await setPreferences(context, origin, { tasks_badge_mode: 'off' });
+
+  let countsRequests = 0;
+  page.on('request', (req) => {
+    if (req.url().includes('/api/v1/tasks/counts')) countsRequests++;
+  });
+
+  const prefsLoaded = page.waitForResponse((response) =>
+    response.url().endsWith('/api/v1/me/preferences') && response.request().method() === 'GET' && response.ok(),
+  );
+  await page.goto('/drive');
+  await prefsLoaded;
+  await expect(navTasks).toBeVisible();
+  await expect(rail.getByTestId('tasks-rail-count')).toHaveCount(0);
+  await expect(rail.getByTestId('tasks-rail-dot')).toHaveCount(0);
+  await expect(navTasks).toHaveAccessibleName('Tasks');
+  expect(countsRequests).toBe(0);
+});
