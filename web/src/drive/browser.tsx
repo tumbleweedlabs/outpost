@@ -24,7 +24,7 @@ import { useFixedKeys } from '../shortcuts/fixed-keys';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { downloadItemURL, downloadSelectionURL, useDriveDownload } from './download';
 import { DriveEntries, type DropTarget } from './entries';
-import { DriveFolderDialog } from './folder-picker';
+import { DriveFolderDialog, DriveMoveFilterDialog } from './folder-picker';
 import { arrowDirections, nearestInDirection } from './list-keys';
 import { DriveLightbox } from './lightbox';
 import { DriveFolderTree } from './folder-tree';
@@ -189,6 +189,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
   const selectedItems = selection.selectedItems;
   const singleItem = selectedItems.length === 1 ? selectedItems[0] : undefined;
   const [dialog, setDialog] = useState<{ location?: string; action: Exclude<DriveAction, { kind: 'trash' }> }>();
+  const [movePicker, setMovePicker] = useState<{ location?: string; items: Item[] }>();
   const [shareDialog, setShareDialog] = useState<{ location?: string; item: Item }>();
   const [trashWarning, setTrashWarning] = useState<{ location?: string; items: Item[]; impact?: TrashImpact }>();
   const [notice, setNotice] = useState('');
@@ -197,6 +198,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
   const dragItems = useRef<Item[]>([]);
   const [dropHighlight, setDropHighlight] = useState<string>();
   const dialogAction = dialog && dialog.location === selectionLocation ? dialog.action : undefined;
+  const movePickerItems = movePicker && movePicker.location === selectionLocation ? movePicker.items : undefined;
   // Names are edited in their row on desktop; a phone gets a small sheet instead.
   const [editing, setEditing] = useState<{ location?: string; id?: string; initialName?: string }>();
   const phone = useMediaQuery('(width < 768px)');
@@ -266,7 +268,15 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
   const listContainerRef = useRef<HTMLDivElement>(null);
 
   useShortcuts((action) => {
-    if (inTrash || inShared || editingMarkdown || searchActive) return;
+    if (inTrash || inShared || editingMarkdown) return;
+    if (action === 'drive.move') {
+      if (canDelete && canMutateSelection && !busy && !editing && (!searchActive || selectableSearch)) {
+        setNotice('');
+        setMovePicker({ location: selectionLocation, items: selectedItems });
+      }
+      return;
+    }
+    if (searchActive) return;
     if (action === 'drive.details') toggleDetails();
     if (action === 'drive.hiddenFiles' && prefs.canSave) setHidden(!prefs.showHidden);
   }, false, prefs.shortcuts);
@@ -674,6 +684,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
   const previousLocation = useRef(location);
   useEffect(() => {
     setDialog(undefined);
+    setMovePicker(undefined);
     setShareDialog(undefined);
     setTrashWarning(undefined);
     setPreviewID(undefined);
@@ -998,6 +1009,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
   );
   const settingsFooter = <SidebarSettingsLink to="/settings/storage" label="Drive settings" testID="drive-settings-link" />;
   const detailsShortcut = shortcutBinding('drive.details', prefs.shortcuts);
+  const moveShortcut = shortcutBinding('drive.move', prefs.shortcuts);
   const parentCrumb = crumbs.length > 1 ? crumbs.at(-2) : undefined;
   const backTo = phone && folder && !view && !searchActive ? { id: parentCrumb?.id, name: parentCrumb?.name ?? 'All files' } : undefined;
 
@@ -1018,7 +1030,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
       />
       <IconButton icon={Download} label={downloadLabel} disabled={!canDownload || download.checking} onClick={downloadSelection} />
       {canShare && <IconButton icon={Link2} label="Share" disabled={busy} onClick={shareSelection} />}
-      {canDelete && !searchActive && <IconButton icon={FolderInput} label="Move" aria-label="Move to…" disabled={busy || !canMutateSelection}
+      {canDelete && !searchActive && <IconButton icon={FolderInput} label="Move" aria-label="Move to…" shortcut={moveShortcut} disabled={busy || !canMutateSelection}
         onClick={() => open({ kind: 'move', items: selectedItems })} />}
       {canDelete && !searchActive && <IconButton icon={Trash2} label="Move to Trash" tone="danger" disabled={busy || !canMutateSelection}
         onClick={() => void moveSelectionToTrash()} />}
@@ -1165,6 +1177,10 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
       )}
       {dialogAction && <DriveOrganizeDialog userID={userID} action={dialogAction}
         close={() => setDialog(undefined)} submit={submit} sheet={phone}
+        refresh={() => queryClient.invalidateQueries({ queryKey: ['drive', userID] })} />}
+      {movePickerItems && <DriveMoveFilterDialog userID={userID} items={movePickerItems}
+        close={() => setMovePicker(undefined)}
+        submit={(destination) => submit({ kind: 'move', items: movePickerItems }, destination)}
         refresh={() => queryClient.invalidateQueries({ queryKey: ['drive', userID] })} />}
       {shareDialogItem && <DriveShareDialog userID={userID} item={shareDialogItem} close={() => setShareDialog(undefined)} />}
       {pendingTrashWarning && <TrashRevokeWarningDialog items={pendingTrashWarning.items} impact={pendingTrashWarning.impact}
