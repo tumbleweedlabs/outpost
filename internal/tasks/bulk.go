@@ -18,6 +18,8 @@ const (
 	BulkActionMove     = "move"
 	BulkActionPriority = "priority"
 	BulkActionDueDate  = "due_date"
+	BulkActionArchive  = "archive"
+	BulkActionDelete   = "delete"
 )
 
 // BulkTasksParams holds validated inputs for POST /api/v1/tasks/bulk.
@@ -32,7 +34,7 @@ type BulkTasksParams struct {
 
 // BulkTasksResult is the response payload of POST /api/v1/tasks/bulk.
 type BulkTasksResult struct {
-	Action             string         `json:"action" enum:"move,priority,due_date" doc:"Bulk action applied to the selected Tasks."`
+	Action             string         `json:"action" enum:"move,priority,due_date,archive,delete" doc:"Bulk action applied to the selected Tasks."`
 	UpdatedCount       int            `json:"updated_count" doc:"Number of target Tasks modified."`
 	Tasks              []TaskResource `json:"tasks" doc:"Resulting Task resources in request order."`
 	CascadedSubtaskIDs []string       `json:"cascaded_subtask_ids,omitempty" doc:"IDs of open Subtasks checked off as a cascade when moving parents into Done, for Undo."`
@@ -51,7 +53,7 @@ func (s *Service) BulkTasksTx(ctx context.Context, q *sqlcgen.Queries, workspace
 
 	action := strings.ToLower(strings.TrimSpace(params.Action))
 	switch action {
-	case BulkActionMove, BulkActionPriority, BulkActionDueDate:
+	case BulkActionMove, BulkActionPriority, BulkActionDueDate, BulkActionArchive, BulkActionDelete:
 	default:
 		return BulkTasksResult{}, fmt.Errorf("%w: unknown bulk action %q", ErrValidation, params.Action)
 	}
@@ -125,7 +127,7 @@ func (s *Service) BulkTasksTx(ctx context.Context, q *sqlcgen.Queries, workspace
 		if err != nil {
 			return BulkTasksResult{}, err
 		}
-		if row.DeletedAt.Valid || row.ArchivedAt.Valid {
+		if row.DeletedAt.Valid || (action != BulkActionDelete && row.ArchivedAt.Valid) {
 			return BulkTasksResult{}, ErrNotFound
 		}
 		if _, dup := seen[row.ID]; dup {
@@ -146,6 +148,10 @@ func (s *Service) BulkTasksTx(ctx context.Context, q *sqlcgen.Queries, workspace
 		return s.bulkPriorityTx(ctx, q, workspaceID, rows, targetPriority, nowStr)
 	case BulkActionDueDate:
 		return s.bulkDueDateTx(ctx, q, workspaceID, rows, targetDueDate, hasDueTime, targetDueTime, nowStr)
+	case BulkActionArchive:
+		return s.bulkArchiveTx(ctx, q, workspaceID, rows, nowStr)
+	case BulkActionDelete:
+		return s.bulkDeleteTx(ctx, q, workspaceID, rows, nowStr)
 	default:
 		return BulkTasksResult{}, fmt.Errorf("%w: unknown bulk action %q", ErrValidation, params.Action)
 	}
@@ -369,6 +375,138 @@ func (s *Service) bulkDueDateTx(
 			return BulkTasksResult{}, err
 		}
 		if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, res.ETag, wsync.OpUpsert); err != nil {
+			return BulkTasksResult{}, err
+		}
+		out.UpdatedCount++
+		out.Tasks = append(out.Tasks, res)
+	}
+	return out, nil
+}
+
+func (s *Service) bulkArchiveTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	workspaceID string,
+	rows []sqlcgen.Task,
+	nowStr string,
+) (BulkTasksResult, error) {
+	out := BulkTasksResult{
+		Action: BulkActionArchive,
+		Tasks:  make([]TaskResource, 0, len(rows)),
+	}
+	cascaded := make(map[string]struct{})
+	for _, row := range rows {
+		if _, already := cascaded[row.ID]; already {
+			fresh, err := q.GetTaskByID(ctx, sqlcgen.GetTaskByIDParams{
+				WorkspaceID: workspaceID,
+				ID:          row.ID,
+			})
+			if err != nil {
+				return BulkTasksResult{}, fmt.Errorf("tasks: bulk archive reload task %s: %w", row.ID, err)
+			}
+			res, err := taskResourceFromRow(fresh)
+			if err != nil {
+				return BulkTasksResult{}, err
+			}
+			out.UpdatedCount++
+			out.Tasks = append(out.Tasks, res)
+			continue
+		}
+		updated, err := q.ArchiveTask(ctx, sqlcgen.ArchiveTaskParams{
+			ArchivedAt:  sql.NullString{String: nowStr, Valid: true},
+			UpdatedAt:   nowStr,
+			WorkspaceID: workspaceID,
+			ID:          row.ID,
+		})
+		if err != nil {
+			return BulkTasksResult{}, fmt.Errorf("tasks: bulk archive task %s: %w", row.ID, err)
+		}
+		res, err := taskResourceFromRow(updated)
+		if err != nil {
+			return BulkTasksResult{}, err
+		}
+		if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, res.ETag, wsync.OpUpsert); err != nil {
+			return BulkTasksResult{}, err
+		}
+		if !row.ParentID.Valid {
+			subs, err := q.ArchiveSubtasksByParent(ctx, sqlcgen.ArchiveSubtasksByParentParams{
+				ArchivedAt:  sql.NullString{String: nowStr, Valid: true},
+				UpdatedAt:   nowStr,
+				WorkspaceID: workspaceID,
+				ParentID:    sql.NullString{String: row.ID, Valid: true},
+			})
+			if err != nil {
+				return BulkTasksResult{}, fmt.Errorf("tasks: bulk archive subtasks of %s: %w", row.ID, err)
+			}
+			for _, sub := range subs {
+				cascaded[sub.ID] = struct{}{}
+				if err := s.recordTaskChangeTx(ctx, q, workspaceID, sub.ID, sub.ParentID.String, TaskETag(sub.ID, sub.Version), wsync.OpUpsert); err != nil {
+					return BulkTasksResult{}, err
+				}
+			}
+		}
+		out.UpdatedCount++
+		out.Tasks = append(out.Tasks, res)
+	}
+	return out, nil
+}
+
+func (s *Service) bulkDeleteTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	workspaceID string,
+	rows []sqlcgen.Task,
+	nowStr string,
+) (BulkTasksResult, error) {
+	out := BulkTasksResult{
+		Action: BulkActionDelete,
+		Tasks:  make([]TaskResource, 0, len(rows)),
+	}
+	cascaded := make(map[string]struct{})
+	for _, row := range rows {
+		if _, already := cascaded[row.ID]; already {
+			fresh, err := q.GetTaskByID(ctx, sqlcgen.GetTaskByIDParams{
+				WorkspaceID: workspaceID,
+				ID:          row.ID,
+			})
+			if err != nil {
+				return BulkTasksResult{}, fmt.Errorf("tasks: bulk delete reload task %s: %w", row.ID, err)
+			}
+			res, err := taskResourceFromRow(fresh)
+			if err != nil {
+				return BulkTasksResult{}, err
+			}
+			out.UpdatedCount++
+			out.Tasks = append(out.Tasks, res)
+			continue
+		}
+		deleted, err := q.SoftDeleteTaskTree(ctx, sqlcgen.SoftDeleteTaskTreeParams{
+			DeletedAt:   sql.NullString{String: nowStr, Valid: true},
+			UpdatedAt:   nowStr,
+			WorkspaceID: workspaceID,
+			ID:          row.ID,
+			ParentID:    sql.NullString{String: row.ID, Valid: true},
+		})
+		if err != nil {
+			return BulkTasksResult{}, fmt.Errorf("tasks: bulk delete task %s: %w", row.ID, err)
+		}
+		for _, item := range deleted {
+			if item.ID != row.ID {
+				cascaded[item.ID] = struct{}{}
+			}
+			if err := s.recordTaskChangeTx(ctx, q, workspaceID, item.ID, item.ParentID.String, TaskETag(item.ID, item.Version), wsync.OpDelete); err != nil {
+				return BulkTasksResult{}, err
+			}
+		}
+		fresh, err := q.GetTaskByID(ctx, sqlcgen.GetTaskByIDParams{
+			WorkspaceID: workspaceID,
+			ID:          row.ID,
+		})
+		if err != nil {
+			return BulkTasksResult{}, fmt.Errorf("tasks: bulk delete load task %s: %w", row.ID, err)
+		}
+		res, err := taskResourceFromRow(fresh)
+		if err != nil {
 			return BulkTasksResult{}, err
 		}
 		out.UpdatedCount++
