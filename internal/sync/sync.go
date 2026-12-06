@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	stdsync "sync"
 	"time"
 
@@ -127,14 +128,20 @@ func AppendChangeTx(ctx context.Context, q *sqlcgen.Queries, clk clock.Clock, in
 	return changeFromRow(row)
 }
 
+type changeSubscriber struct {
+	id uint64
+	fn func(Change)
+}
+
 // Service manages the unified per-Workspace workspace_changes log, delta queries,
 // SSE Last-Event-ID replay, and atomic retention pruning.
 type Service struct {
 	store *db.Store
 	clock clock.Clock
 
-	mu       stdsync.RWMutex
-	onChange func(Change)
+	mu          stdsync.RWMutex
+	nextSubID   uint64
+	subscribers []changeSubscriber
 }
 
 // NewService creates a delta-sync Service backed by store and clk.
@@ -148,16 +155,44 @@ func NewService(store *db.Store, clk clock.Clock) *Service {
 	}
 }
 
-// SetOnChange registers an optional post-commit callback invoked whenever
-// AppendChange commits a new Change (used to fan out thin signals to SSE).
-func (s *Service) SetOnChange(fn func(Change)) {
+// Subscribe registers a post-commit listener invoked whenever a Change is
+// committed and dispatched via AppendChange or NotifyChange. Listeners run
+// synchronously in registration order. Calling the returned unsubscribe
+// function removes only this listener and is safe to call more than once.
+func (s *Service) Subscribe(fn func(Change)) func() {
+	if fn == nil {
+		return func() {}
+	}
 	s.mu.Lock()
-	s.onChange = fn
+	s.nextSubID++
+	id := s.nextSubID
+	next := make([]changeSubscriber, len(s.subscribers)+1)
+	copy(next, s.subscribers)
+	next[len(s.subscribers)] = changeSubscriber{id: id, fn: fn}
+	s.subscribers = next
 	s.mu.Unlock()
+
+	var once stdsync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			idx := slices.IndexFunc(s.subscribers, func(sub changeSubscriber) bool {
+				return sub.id == id
+			})
+			if idx < 0 {
+				return
+			}
+			next := make([]changeSubscriber, 0, len(s.subscribers)-1)
+			next = append(next, s.subscribers[:idx]...)
+			next = append(next, s.subscribers[idx+1:]...)
+			s.subscribers = next
+		})
+	}
 }
 
 // AppendChange appends a change inside its own writer-pool transaction and,
-// after commit, dispatches the post-commit change callback if configured.
+// after commit, dispatches the post-commit change listeners in registration order.
 func (s *Service) AppendChange(ctx context.Context, in AppendInput) (Change, error) {
 	var ch Change
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
@@ -172,14 +207,14 @@ func (s *Service) AppendChange(ctx context.Context, in AppendInput) (Change, err
 	return ch, nil
 }
 
-// NotifyChange invokes the registered post-commit listener for a Change that
-// was committed inside a caller-managed WriteTx via AppendChangeTx.
+// NotifyChange invokes all registered post-commit listeners in registration
+// order for a Change committed inside a caller-managed WriteTx via AppendChangeTx.
 func (s *Service) NotifyChange(ch Change) {
 	s.mu.RLock()
-	fn := s.onChange
+	subs := s.subscribers
 	s.mu.RUnlock()
-	if fn != nil {
-		fn(ch)
+	for _, sub := range subs {
+		sub.fn(ch)
 	}
 }
 

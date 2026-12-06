@@ -1,0 +1,218 @@
+package contacts
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"fmt"
+	"math"
+	netmail "net/mail"
+	"strconv"
+	"strings"
+
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/fts"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
+	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/pagination"
+)
+
+// SearchParams configures FTS5 Contact search in a Workspace.
+type SearchParams struct {
+	Query         string
+	AddressBookID string
+	GroupID       string
+	HasEmail      bool
+	Cursor        string
+	Limit         int
+}
+
+// SearchHit is one relevance-ranked Contact match with highlight spans.
+type SearchHit struct {
+	ID            string
+	AddressBookID string
+	AddressBook   string
+	Organization  string
+	NameHighlight fts.HighlightedText
+	Snippet       *fts.HighlightedText
+	Emails        []string
+}
+
+// SearchResults is a paginated Contact FTS5 search response.
+type SearchResults struct {
+	pagination.Page[SearchHit]
+	TotalCount int
+}
+
+// Search executes a Workspace-scoped FTS5 search across Contacts.
+func (s *Service) Search(ctx context.Context, workspaceID string, params SearchParams) (SearchResults, error) {
+	result := SearchResults{Page: pagination.Page[SearchHit]{Items: []SearchHit{}}}
+	params.Query = strings.TrimSpace(params.Query)
+	scope := fmt.Sprintf("%x:", sha256.Sum256([]byte(workspaceID+"\x00"+params.AddressBookID+"\x00"+params.GroupID+"\x00"+strconv.FormatBool(params.HasEmail)+"\x00"+params.Query)))
+	cursor, err := ReadCursor(params.Cursor, scope, id.PrefixContact)
+	if err != nil {
+		return result, err
+	}
+	var rank float64
+	if params.Cursor != "" {
+		rank, err = strconv.ParseFloat(strings.TrimPrefix(cursor.Timestamp, scope), 64)
+		if err != nil || math.IsNaN(rank) || math.IsInf(rank, 0) {
+			return result, httpx.NewProblem(400, "invalid_cursor", "Invalid pagination cursor")
+		}
+	}
+
+	var positive, excluded []fts.Term
+	for _, lex := range fts.Lex(params.Query) {
+		tokens := fts.Tokenize(lex.Text)
+		if len(tokens) == 0 {
+			continue
+		}
+		term := fts.Term{Tokens: tokens, Phrase: lex.Quoted}
+		if lex.Negated {
+			excluded = append(excluded, term)
+		} else {
+			positive = append(positive, term)
+		}
+	}
+	match := fts.Match(fts.WorkspaceToken(workspaceID), "{display_name aliases emails phones org_title groups categories notes}", positive, excluded)
+	err = s.store.ReadTxSQL(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		book := params.AddressBookID
+		q := sqlcgen.New(tx)
+		if book != "" {
+			if err := CheckAddressBookTx(ctx, q, workspaceID, book); err != nil {
+				return err
+			}
+		}
+		if params.GroupID != "" {
+			group, err := GetContactGroupTx(ctx, q, workspaceID, params.GroupID)
+			if err != nil {
+				return err
+			}
+			if book != "" && book != group.AddressBookID {
+				return httpx.NewProblem(404, "not_found", "Contact Group not found")
+			}
+			book = group.AddressBookID
+		}
+		if len(positive)+len(excluded) == 0 && book == "" {
+			return nil
+		}
+		fromWhere := `
+FROM contacts_fts
+JOIN contacts_fts_entries e ON e.fts_rowid = contacts_fts.rowid
+JOIN contacts c ON c.id = e.contact_id AND c.id = contacts_fts.contact_id
+JOIN address_books b ON b.workspace_id = c.workspace_id AND b.id = c.address_book_id
+WHERE contacts_fts MATCH ? AND c.workspace_id = ?`
+		args := []any{match, workspaceID}
+		if book != "" {
+			fromWhere += " AND c.address_book_id = ?"
+			args = append(args, book)
+		}
+		if params.HasEmail {
+			fromWhere += " AND contacts_fts.emails <> ''"
+		}
+		if params.GroupID != "" {
+			fromWhere += " AND EXISTS (SELECT 1 FROM contact_group_members m WHERE m.group_id = ? AND m.member_uid = c.uid)"
+			args = append(args, params.GroupID)
+		}
+		if err := tx.QueryRowContext(ctx, "SELECT count(*) "+fromWhere, args...).Scan(&result.TotalCount); err != nil {
+			return err
+		}
+
+		type rankedHit struct {
+			hit  SearchHit
+			rank float64
+		}
+		// Target user fields explicitly. Automatic snippet selection can
+		// pick the Workspace token because it is also part of MATCH.
+		query := `WITH matched AS (
+SELECT c.id, b.id AS book_id, b.name AS book_name, c.organization, contacts_fts.display_name, contacts_fts.emails AS email_list,
+    CASE WHEN ?1 THEN bm25(contacts_fts, 0, 0, 12, 5, 5, 4, 4, 3, 3, 1) ELSE 0 END AS score,
+    highlight(contacts_fts, 2, ?2, ?3) AS name_marked,
+    CASE WHEN ?1 THEN snippet(contacts_fts, 3, ?2, ?3, '…', 20) ELSE '' END AS aliases,
+    CASE WHEN ?1 THEN snippet(contacts_fts, 4, ?2, ?3, '…', 20) ELSE '' END AS emails,
+    CASE WHEN ?1 THEN snippet(contacts_fts, 5, ?2, ?3, '…', 20) ELSE '' END AS phones,
+    CASE WHEN ?1 THEN snippet(contacts_fts, 6, ?2, ?3, '…', 20) ELSE '' END AS org_title,
+    CASE WHEN ?1 THEN snippet(contacts_fts, 7, ?2, ?3, '…', 20) ELSE '' END AS groups,
+    CASE WHEN ?1 THEN snippet(contacts_fts, 8, ?2, ?3, '…', 20) ELSE '' END AS categories,
+    CASE WHEN ?1 THEN snippet(contacts_fts, 9, ?2, ?3, '…', 20) ELSE '' END AS notes
+` + fromWhere + `
+)
+SELECT id, book_id, book_name, organization, display_name, email_list, score, name_marked, aliases, emails, phones, org_title, groups, categories, notes FROM matched`
+		hasTerms := len(positive) != 0
+		args = append([]any{hasTerms, fts.HighlightStart, fts.HighlightEnd}, args...)
+		if params.Cursor != "" {
+			query += " WHERE (score, id) > (?, ?)"
+			args = append(args, rank, cursor.ID)
+		}
+		query += " ORDER BY score, id LIMIT ?"
+		rows, err := tx.QueryContext(ctx, query, append(args, params.Limit+1)...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		var hits []rankedHit
+		for rows.Next() {
+			var row rankedHit
+			var name, emailList, marked, aliases, emails, phones, orgTitle, groups, categories, notes string
+			if err := rows.Scan(&row.hit.ID, &row.hit.AddressBookID, &row.hit.AddressBook, &row.hit.Organization, &name, &emailList, &row.rank, &marked, &aliases, &emails, &phones, &orgTitle, &groups, &categories, &notes); err != nil {
+				return err
+			}
+			row.hit.NameHighlight = fts.Highlights(marked, name)
+			row.hit.Emails = usableEmails(emailList)
+			for _, text := range []string{emails, phones, orgTitle, groups, categories, notes} {
+				if row.hit.Snippet = fts.Snippet(text); row.hit.Snippet != nil {
+					break
+				}
+			}
+			if row.hit.Snippet == nil && len(row.hit.NameHighlight.Spans) == 0 {
+				row.hit.Snippet = fts.Snippet(aliases)
+			}
+			hits = append(hits, row)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		page, err := pagination.BuildPage(hits, params.Limit, func(row rankedHit) pagination.Cursor {
+			return pagination.Cursor{ID: row.hit.ID, Timestamp: scope + strconv.FormatFloat(row.rank, 'g', -1, 64)}
+		})
+		if err != nil {
+			return err
+		}
+		result.HasMore, result.NextCursor = page.HasMore, page.NextCursor
+		for _, row := range page.Items {
+			result.Items = append(result.Items, row.hit)
+		}
+		return nil
+	})
+	return result, err
+}
+
+// usableEmails keeps valid RFC 5322 bare email addresses (matching Calendar's
+// attendee rules without importing internal/calendar), deduplicated across
+// domain case in card order.
+func usableEmails(list string) []string {
+	emails := []string{}
+	seen := make(map[string]bool)
+	for _, email := range strings.Split(list, "\n") {
+		email = strings.TrimSpace(email)
+		if !validInviteEmail(email) {
+			continue
+		}
+		key := emailDedupKey(email)
+		if !seen[key] {
+			seen[key] = true
+			emails = append(emails, email)
+		}
+	}
+	return emails
+}
+
+func validInviteEmail(value string) bool {
+	address, err := netmail.ParseAddress(value)
+	return err == nil && address.Address == value && !strings.ContainsAny(value, "\r\n,;")
+}
+
+func emailDedupKey(address string) string {
+	at := strings.LastIndexByte(address, '@') + 1
+	return address[:at] + strings.ToLower(address[at:])
+}

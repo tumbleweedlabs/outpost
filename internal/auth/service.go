@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -26,10 +25,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
-	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/id"
-	"github.com/tumbleweedlabs/outpost/internal/jobs"
-	"github.com/tumbleweedlabs/outpost/internal/mailer"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
@@ -85,11 +81,37 @@ func (e *RateLimitedError) Unwrap() error { return ErrRateLimited }
 // leaves no half-made account behind.
 type WorkspaceProvisioner func(ctx context.Context, q *sqlcgen.Queries, workspaceID string) error
 
+// WorkspaceStorageLifecycle is the narrow Drive seam authentication uses when
+// creating or deleting a Workspace.
+type WorkspaceStorageLifecycle interface {
+	AllocateSlug(ctx context.Context, q *sqlcgen.Queries, username string) (string, error)
+	ProvisionNewTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, slug string) error
+	RequireIdleS3StorageTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) error
+	DeleteWorkspaceSearchIndexTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) error
+}
+
+// OperationalSettingsLocker serializes operational settings read-modify-write
+// transitions shared between OIDC settings in authentication and the Instance
+// settings module.
+type OperationalSettingsLocker interface {
+	WithOperationalSettingsLock(fn func() error) error
+}
+
+type localSettingsLocker struct {
+	mu sync.Mutex
+}
+
+func (l *localSettingsLocker) WithOperationalSettingsLock(fn func() error) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return fn()
+}
+
 // Options configures the auth Service.
 type Options struct {
 	Store  *db.Store
 	Crypto *crypto.Service
-	Drive  *drive.Service
+	Drive  WorkspaceStorageLifecycle
 	// Provisioners run in order for every new Workspace, whichever way its
 	// account is created: first-run setup, an Admin creating a User,
 	// registration, or a first single sign-on.
@@ -98,6 +120,7 @@ type Options struct {
 	Config             func() *config.Config
 	ReloadConfig       func(ctx context.Context) error
 	ApplyConfig        func(*config.Config)
+	SettingsLock       OperationalSettingsLocker
 	Logger             *slog.Logger
 	Argon2Params       Argon2Params
 	RateLimit          RateLimitConfig
@@ -105,7 +128,6 @@ type Options struct {
 	OnWorkspaceRevoked func(workspaceID string)
 	OnAdminRevoked     func(workspaceID string)
 	OnWorkspaceChange  func(wsync.Change)
-	Mailer             *mailer.Sender
 	OIDCHTTPClient     *http.Client
 }
 
@@ -244,12 +266,13 @@ type TOTPEnrollmentResult struct {
 type Service struct {
 	store                *db.Store
 	crypto               *crypto.Service
-	drive                *drive.Service
+	drive                WorkspaceStorageLifecycle
 	provisioners         []WorkspaceProvisioner
 	clock                clock.Clock
 	cfgFn                func() *config.Config
 	reloadConfig         func(ctx context.Context) error
 	applyConfig          func(*config.Config)
+	settingsLock         OperationalSettingsLocker
 	logger               *slog.Logger
 	argon2               Argon2Params
 	limiter              *LoginRateLimiter
@@ -257,10 +280,7 @@ type Service struct {
 	onWorkspaceRevoked   func(workspaceID string)
 	onAdminRevoked       func(workspaceID string)
 	onWorkspaceChange    func(wsync.Change)
-	mailer               *mailer.Sender
-	jobs                 atomic.Pointer[jobs.Manager]
 	oidcHTTPClient       *http.Client
-	settingsMu           sync.Mutex
 	masterKeyDownloadsMu sync.Mutex
 	masterKeyDownloads   map[string]time.Time
 
@@ -292,6 +312,13 @@ func NewService(opts Options) (*Service, error) {
 		}
 		cfgFn = func() *config.Config { return defCfg }
 	}
+	settingsLock := opts.SettingsLock
+	if settingsLock == nil {
+		if opts.ApplyConfig != nil {
+			return nil, errors.New("auth: operational settings lock is required when ApplyConfig is configured")
+		}
+		settingsLock = &localSettingsLocker{}
+	}
 	params := opts.Argon2Params.withDefaults()
 
 	return &Service{
@@ -303,6 +330,7 @@ func NewService(opts Options) (*Service, error) {
 		cfgFn:              cfgFn,
 		reloadConfig:       opts.ReloadConfig,
 		applyConfig:        opts.ApplyConfig,
+		settingsLock:       settingsLock,
 		logger:             logger,
 		argon2:             params,
 		limiter:            NewLoginRateLimiter(clk, opts.RateLimit),
@@ -310,9 +338,12 @@ func NewService(opts Options) (*Service, error) {
 		onWorkspaceRevoked: opts.OnWorkspaceRevoked,
 		onAdminRevoked:     opts.OnAdminRevoked,
 		onWorkspaceChange:  opts.OnWorkspaceChange,
-		mailer:             opts.Mailer,
 		oidcHTTPClient:     oidcHTTPClient(opts.OIDCHTTPClient),
 	}, nil
+}
+
+func (s *Service) withSettingsLock(fn func() error) error {
+	return s.settingsLock.WithOperationalSettingsLock(fn)
 }
 
 func (s *Service) getDummyHash() string {

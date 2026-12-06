@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
@@ -13,15 +12,6 @@ import (
 
 	_ "golang.org/x/image/webp"
 )
-
-// PhotoURL returns the same-origin URL for a Contact's embedded photo at the
-// given version, or empty string when the Contact has no embedded photo.
-func PhotoURL(id string, version int64) string {
-	if id == "" || version <= 0 {
-		return ""
-	}
-	return fmt.Sprintf("/api/v1/contacts/%s/photo?v=%d", id, version)
-}
 
 const (
 	maxPhotoBytes      = 1 << 20

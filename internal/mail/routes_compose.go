@@ -394,7 +394,7 @@ func mapComposeError(ctx context.Context, deps RouteDeps, err error) error {
 	switch {
 	case errors.As(err, &conflict):
 		return newProblem(ctx, http.StatusPreconditionFailed, "version_conflict", "This draft was changed by another save. Reload it and try again.").
-			withExtension("current_etag", conflict.CurrentETag)
+			WithExtension("current_etag", conflict.CurrentETag)
 	case errors.Is(err, ErrDraftNotFound), errors.Is(err, ErrOutboxNotFound), errors.Is(err, ErrDraftAttachmentNotFound):
 		return newProblem(ctx, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, ErrInvalidDraft), errors.Is(err, ErrInvalidCompose):

@@ -44,12 +44,8 @@ export function toMarkdownFilename(rawTitle: string): string {
   return trimmed + '.md';
 }
 
-export function newIdempotencyKey(): string {
-  const random = crypto.getRandomValues(new Uint8Array(16));
-  random[6] = (random[6]! & 15) | 64;
-  random[8] = (random[8]! & 63) | 128;
-  const hex = Array.from(random, (byte) => byte.toString(16).padStart(2, '0')).join('');
-  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+export async function getNoteFoldersRequest(signal?: AbortSignal): Promise<components['schemas']['NoteFolderList']> {
+  return requireData(await apiClient.GET('/api/v1/notes/folders', { signal }));
 }
 
 export function useNoteFolderStatus(userID: string, enabled = true) {
@@ -58,7 +54,7 @@ export function useNoteFolderStatus(userID: string, enabled = true) {
     enabled,
     retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
     refetchInterval: (query) => (isIndexing(query.state.error) ? 1000 : false),
-    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/notes/folders', { signal })),
+    queryFn: ({ signal }) => getNoteFoldersRequest(signal),
   });
 }
 

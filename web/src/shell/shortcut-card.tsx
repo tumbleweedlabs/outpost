@@ -20,6 +20,8 @@ import {
 } from '../shortcuts/registry';
 import { dispatchFixedKeys } from '../shortcuts/fixed-keys';
 import { isEditingTarget, useShortcutCardGuard } from '../shortcuts/use-shortcuts';
+import { shellNavigationProps } from './chrome';
+import { useShellState } from './state';
 import './shortcut-card.css';
 
 interface FixedShortcut {
@@ -172,6 +174,7 @@ export function ShortcutCard({
       className="shortcut-card"
       data-testid="shortcut-guide"
       data-has-pillar={Boolean(pillarGroup)}
+      {...shellNavigationProps}
     >
       <header className="shortcut-card-head">
         <h2 id={titleID}>Keyboard shortcuts</h2>

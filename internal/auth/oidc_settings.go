@@ -76,93 +76,99 @@ func (s *Service) UpdateOIDCSettings(ctx context.Context, p *authctx.Principal, 
 	if err != nil {
 		return OIDCSettingsView{}, err
 	}
-	s.settingsMu.Lock()
-	defer s.settingsMu.Unlock()
-	if err := s.AuthorizeMutation(ctx, s.store.Queries(), p, true, true); err != nil {
-		return OIDCSettingsView{}, err
-	}
-	current := s.cfgFn()
-	for key := range changes {
-		if field, _ := current.Setting(key); field.Locked {
-			return OIDCSettingsView{}, fmt.Errorf("%w: %s", config.ErrSettingLocked, key)
-		}
-	}
-	if patch.ClientSecret != nil && *patch.ClientSecret != "" {
-		changes[oidcSecretKey], err = s.crypto.EncryptForInstance(ctx, "oidc_provider", oidcSecretKey, []byte(*patch.ClientSecret))
-		if err != nil {
-			return OIDCSettingsView{}, err
-		}
-	}
-	next, err := current.WithOperationalSettings(changes)
-	if err != nil {
-		return OIDCSettingsView{}, fmt.Errorf("%w: %v", ErrValidation, err)
-	}
-	if current.OIDC.ClientSecret != "" && patch.ClientSecret == nil &&
-		(current.OIDC.Issuer != next.OIDC.Issuer || current.OIDC.ClientID != next.OIDC.ClientID) {
-		return OIDCSettingsView{}, fmt.Errorf("%w: explicitly replace or clear the client secret when changing its issuer or client ID", ErrValidation)
-	}
-	if next.AuthLoginMode != "built_in" && !next.OIDCConfigured() {
-		return OIDCSettingsView{}, fmt.Errorf("%w: an issuer and client ID are required to enable OIDC", ErrValidation)
-	}
-	// A new provider, or turning single sign-on on, waits for an Admin test
-	// sign-in before anyone sees the button.
-	awaitTest := next.OIDCConfigured() && (oidcProviderChanged(current, next, patch) ||
-		(current.AuthLoginMode == "built_in" && next.AuthLoginMode != "built_in"))
-	if awaitTest {
-		next = next.WithOIDCAwaitingTest(true)
-		// A provider set wholly in env or TOML never waits (see config).
-		awaitTest = next.OIDCAwaitingTest()
-	}
-	if next.AuthLoginMode == "oidc_only" && current.AuthLoginMode != "oidc_only" && next.OIDCAwaitingTest() {
-		return OIDCSettingsView{}, fmt.Errorf("%w: a test sign-in must pass before password sign-in can be turned off", ErrValidation)
-	}
-	// Untested, oidc_only keeps the button so nobody is locked out; hybrid
-	// would hide it from people who sign in only with the provider.
-	if next.AuthLoginMode == "hybrid" && current.AuthLoginMode == "oidc_only" && next.OIDCAwaitingTest() {
-		return OIDCSettingsView{}, fmt.Errorf("%w: a test sign-in must pass before password sign-in is turned back on, or the single sign-on button would be hidden", ErrValidation)
-	}
-	if next.OIDCConfigured() && (!current.OIDCConfigured() || current.OIDC.Issuer != next.OIDC.Issuer) {
-		if _, err := s.discoverOIDC(ctx, next.OIDC.Issuer); err != nil {
-			return OIDCSettingsView{}, err
-		}
-	}
-	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		if err := s.AuthorizeMutation(ctx, q, p, true, true); err != nil {
+	var view OIDCSettingsView
+	err = s.withSettingsLock(func() error {
+		if err := s.AuthorizeMutation(ctx, s.store.Queries(), p, true, true); err != nil {
 			return err
 		}
-		if next.AuthLoginMode == "oidc_only" && (current.AuthLoginMode != "oidc_only" || current.OIDC.Issuer != next.OIDC.Issuer) {
-			linked, err := q.HasLinkedOIDCAdmin(ctx, next.OIDC.Issuer)
+		current := s.cfgFn()
+		for key := range changes {
+			if field, _ := current.Setting(key); field.Locked {
+				return fmt.Errorf("%w: %s", config.ErrSettingLocked, key)
+			}
+		}
+		if patch.ClientSecret != nil && *patch.ClientSecret != "" {
+			changes[oidcSecretKey], err = s.crypto.EncryptForInstance(ctx, "oidc_provider", oidcSecretKey, []byte(*patch.ClientSecret))
 			if err != nil {
 				return err
 			}
-			if !linked {
-				return fmt.Errorf("%w: link an active Admin to this issuer before enabling OIDC-only login", ErrValidation)
-			}
 		}
-		if len(changes) == 0 {
-			return nil
+		next, err := current.WithOperationalSettings(changes)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrValidation, err)
 		}
-		now := db.FormatTime(s.clock.Now())
+		if current.OIDC.ClientSecret != "" && patch.ClientSecret == nil &&
+			(current.OIDC.Issuer != next.OIDC.Issuer || current.OIDC.ClientID != next.OIDC.ClientID) {
+			return fmt.Errorf("%w: explicitly replace or clear the client secret when changing its issuer or client ID", ErrValidation)
+		}
+		if next.AuthLoginMode != "built_in" && !next.OIDCConfigured() {
+			return fmt.Errorf("%w: an issuer and client ID are required to enable OIDC", ErrValidation)
+		}
+		// A new provider, or turning single sign-on on, waits for an Admin test
+		// sign-in before anyone sees the button.
+		awaitTest := next.OIDCConfigured() && (oidcProviderChanged(current, next, patch) ||
+			(current.AuthLoginMode == "built_in" && next.AuthLoginMode != "built_in"))
 		if awaitTest {
-			if err := q.UpsertSetting(ctx, sqlcgen.UpsertSettingParams{Key: config.OIDCAwaitingTestKey, Value: "true", UpdatedAt: now}); err != nil {
+			next = next.WithOIDCAwaitingTest(true)
+			// A provider set wholly in env or TOML never waits (see config).
+			awaitTest = next.OIDCAwaitingTest()
+		}
+		if next.AuthLoginMode == "oidc_only" && current.AuthLoginMode != "oidc_only" && next.OIDCAwaitingTest() {
+			return fmt.Errorf("%w: a test sign-in must pass before password sign-in can be turned off", ErrValidation)
+		}
+		// Untested, oidc_only keeps the button so nobody is locked out; hybrid
+		// would hide it from people who sign in only with the provider.
+		if next.AuthLoginMode == "hybrid" && current.AuthLoginMode == "oidc_only" && next.OIDCAwaitingTest() {
+			return fmt.Errorf("%w: a test sign-in must pass before password sign-in is turned back on, or the single sign-on button would be hidden", ErrValidation)
+		}
+		if next.OIDCConfigured() && (!current.OIDCConfigured() || current.OIDC.Issuer != next.OIDC.Issuer) {
+			if _, err := s.discoverOIDC(ctx, next.OIDC.Issuer); err != nil {
 				return err
 			}
 		}
-		for key, value := range changes {
-			if err := q.UpsertSetting(ctx, sqlcgen.UpsertSettingParams{Key: key, Value: value, UpdatedAt: now}); err != nil {
+		err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			if err := s.AuthorizeMutation(ctx, q, p, true, true); err != nil {
 				return err
 			}
-		}
-		return insertAuditLog(ctx, q, now, auditEntry{
-			WorkspaceID: p.WorkspaceID, ActorType: "user", ActorID: p.UserID, ClientIP: clientIP,
-			Action: "admin.oidc_settings_updated", TargetType: "instance",
+			if next.AuthLoginMode == "oidc_only" && (current.AuthLoginMode != "oidc_only" || current.OIDC.Issuer != next.OIDC.Issuer) {
+				linked, err := q.HasLinkedOIDCAdmin(ctx, next.OIDC.Issuer)
+				if err != nil {
+					return err
+				}
+				if !linked {
+					return fmt.Errorf("%w: link an active Admin to this issuer before enabling OIDC-only login", ErrValidation)
+				}
+			}
+			if len(changes) == 0 {
+				return nil
+			}
+			now := db.FormatTime(s.clock.Now())
+			if awaitTest {
+				if err := q.UpsertSetting(ctx, sqlcgen.UpsertSettingParams{Key: config.OIDCAwaitingTestKey, Value: "true", UpdatedAt: now}); err != nil {
+					return err
+				}
+			}
+			for key, value := range changes {
+				if err := q.UpsertSetting(ctx, sqlcgen.UpsertSettingParams{Key: key, Value: value, UpdatedAt: now}); err != nil {
+					return err
+				}
+			}
+			return insertAuditLog(ctx, q, now, auditEntry{
+				WorkspaceID: p.WorkspaceID, ActorType: "user", ActorID: p.UserID, ClientIP: clientIP,
+				Action: "admin.oidc_settings_updated", TargetType: "instance",
+			})
 		})
+		if err != nil {
+			return err
+		}
+		s.applyConfig(next)
+		view = OIDCSettings(next)
+		return nil
 	})
 	if err != nil {
 		return OIDCSettingsView{}, err
 	}
-	s.applyConfig(next)
-	return OIDCSettings(next), nil
+	return view, nil
 }
 
 // oidcProviderChanged reports whether a patch changes what decides that the

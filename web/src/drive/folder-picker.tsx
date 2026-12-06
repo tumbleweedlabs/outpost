@@ -4,8 +4,9 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type Keybo
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import { Dialog } from '../components/ui/dialog';
+import { HighlightedTextView, type HighlightedText } from '../components/ui/highlighted-text';
 import { isIndexing, useListing, type Breadcrumb, type Item } from './listing';
-import { HighlightedTextView, searchDriveRequest, type HighlightedText, type SearchResults } from './search';
+import { searchDriveRequest, type SearchResults } from './search';
 import { canTransferTo } from './transfer';
 import { folderPath } from './views';
 import './drive.css';

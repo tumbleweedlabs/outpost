@@ -6,6 +6,7 @@ import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
 import { Menu as BaseMenu } from '@base-ui/react/menu';
+import { HighlightedTextView, splitHighlightedSegments } from '../components/ui/highlighted-text';
 import { IconButton } from '../components/ui/icon-button';
 import { Menu, MenuTrigger } from '../components/ui/menu';
 import {
@@ -28,8 +29,6 @@ import './drive.css';
 
 export type SearchResults = components['schemas']['SearchResults'];
 export type SearchHit = components['schemas']['SearchHit'];
-export type HighlightedText = components['schemas']['HighlightedText'];
-export type HighlightSpan = components['schemas']['HighlightSpan'];
 type SearchQuery = NonNullable<operations['searchDriveItems']['parameters']['query']>;
 
 export async function searchDriveRequest(query: SearchQuery, signal: AbortSignal): Promise<SearchResults> {
@@ -45,6 +44,47 @@ export interface DriveSearchParams {
   scope?: DriveSearchScope;
   hidden?: boolean;
   sort?: DriveSearchSort;
+}
+
+export type DriveRouteParams = DriveSearchParams & {
+  folder?: string;
+  view?: DriveRouteView;
+  file?: string;
+  preview?: string;
+  select?: string;
+};
+
+const validDriveSearchSorts = new Set<DriveSearchSort>(['relevance', 'newest', 'oldest', 'name', 'size']);
+
+/**
+ * Single-source URL search validator for `/drive`, shared between TanStack
+ * Router, Drive's in-page search controls, and the Workspace Header search bar.
+ */
+export function validateDriveSearch(search: Record<string, unknown>): DriveRouteParams {
+  const out: DriveRouteParams = {};
+  if (typeof search.folder === 'string' && search.folder) {
+    out.folder = search.folder;
+  }
+  if (typeof search.file === 'string' && search.file) {
+    return { ...out, file: search.file };
+  }
+  if (search.hidden === true || search.hidden === 'true') out.hidden = true;
+  if (typeof search.preview === 'string' && search.preview) {
+    return { ...out, preview: search.preview };
+  }
+  if (!out.folder && (search.view === 'recent' || search.view === 'starred' || search.view === 'trash' || search.view === 'shared')) {
+    out.view = search.view;
+  }
+  // A search result's path opens its folder with that item selected.
+  if (typeof search.select === 'string' && search.select && !out.view) out.select = search.select;
+  if (typeof search.q === 'string' && search.q.trim()) out.q = search.q;
+  if (typeof search.type === 'string' && search.type.trim()) out.type = search.type.trim();
+  if (search.scope === 'trash' && out.view !== 'trash') out.scope = 'trash';
+  if (search.scope === 'folder' && out.folder) out.scope = 'folder';
+  if (typeof search.sort === 'string' && validDriveSearchSorts.has(search.sort as DriveSearchSort)) {
+    out.sort = search.sort as DriveSearchSort;
+  }
+  return out;
 }
 
 const typeChips: readonly { value: string; label: string }[] = [
@@ -64,49 +104,6 @@ export function isDriveSearchActive(params: DriveSearchParams): boolean {
     params.type ||
     params.scope ||
     params.hidden,
-  );
-}
-
-export function splitHighlightedSegments(value: HighlightedText): Array<{ text: string; highlighted: boolean }> {
-  const chars = Array.from(value.text);
-  const validSpans = [...(value.spans ?? [])]
-    .filter((span) => Number.isInteger(span.start) && Number.isInteger(span.end) && span.start >= 0 && span.end > span.start && span.end <= chars.length)
-    .sort((a, b) => a.start - b.start);
-
-  if (validSpans.length === 0) {
-    return value.text ? [{ text: value.text, highlighted: false }] : [];
-  }
-
-  // Spans that touch or overlap are one match, so they draw as one mark.
-  const merged: Array<{ start: number; end: number }> = [];
-  for (const span of validSpans) {
-    const last = merged.at(-1);
-    if (last && span.start <= last.end) last.end = Math.max(last.end, span.end);
-    else merged.push({ start: span.start, end: span.end });
-  }
-  const segments: Array<{ text: string; highlighted: boolean }> = [];
-  let cursor = 0;
-  for (const span of merged) {
-    if (span.start > cursor) {
-      segments.push({ text: chars.slice(cursor, span.start).join(''), highlighted: false });
-    }
-    segments.push({ text: chars.slice(span.start, span.end).join(''), highlighted: true });
-    cursor = span.end;
-  }
-  if (cursor < chars.length) {
-    segments.push({ text: chars.slice(cursor).join(''), highlighted: false });
-  }
-  return segments;
-}
-
-export function HighlightedTextView({ value, markClassName = 'drive-search-mark' }: { value: HighlightedText; markClassName?: string }) {
-  const segments = splitHighlightedSegments(value);
-  return (
-    <>
-      {segments.map((segment, index) => segment.highlighted
-        ? <mark key={index} className={markClassName}>{segment.text}</mark>
-        : <Fragment key={index}>{segment.text}</Fragment>)}
-    </>
   );
 }
 
@@ -142,7 +139,7 @@ function HitFolderPath({ hit }: { hit: SearchHit }) {
       {folders.map((segment, index) => {
         const text = segment.text.replaceAll('/', ' › ');
         return segment.highlighted
-          ? <mark key={index} className="drive-search-mark">{text}</mark>
+          ? <mark key={index} className="search-highlight-mark">{text}</mark>
           : <Fragment key={index}>{text}</Fragment>;
       })}
     </>
@@ -311,25 +308,19 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
     void navigate({
       to: '/drive',
       search: (previous) => {
-        const prev = previous as Record<string, unknown>;
-        const folder = typeof prev.folder === 'string' && prev.folder ? prev.folder : undefined;
-        const view = (prev.view === 'recent' || prev.view === 'starred' || prev.view === 'trash' || prev.view === 'shared')
-          ? (prev.view as DriveRouteView)
-          : undefined;
+        const valid = validateDriveSearch(previous as Record<string, unknown>);
         const current: DriveSearchParams = {
-          q: typeof prev.q === 'string' && prev.q.trim() ? prev.q : undefined,
-          type: typeof prev.type === 'string' && prev.type.trim() ? prev.type.trim() : undefined,
-          scope: prev.scope === 'folder' || prev.scope === 'trash' ? (prev.scope as DriveSearchScope) : undefined,
-          hidden: prev.hidden === true ? true : undefined,
-          sort: (prev.sort === 'relevance' || prev.sort === 'newest' || prev.sort === 'oldest' || prev.sort === 'name' || prev.sort === 'size')
-            ? (prev.sort as DriveSearchSort)
-            : undefined,
+          q: valid.q,
+          type: valid.type,
+          scope: valid.scope,
+          hidden: valid.preview ? undefined : valid.hidden,
+          sort: valid.sort,
         };
         const next = updater(current);
         if (!isDriveSearchActive(next)) {
-          return { folder, view };
+          return { folder: valid.folder, view: valid.view };
         }
-        return { folder, view, ...next };
+        return { folder: valid.folder, view: valid.view, ...next };
       },
       replace: true,
       resetScroll: false,

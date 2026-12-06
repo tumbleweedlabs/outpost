@@ -4,7 +4,7 @@ import { IconButton } from '../components/ui/icon-button';
 import { Popover } from '../components/ui/popover';
 import { useNarrowScreen } from './narrow';
 import { formatDate, formatMinutes, type CalendarResource, type TimeFormat } from './dates';
-import { isShellNavigationEvent } from './event-draft-store';
+import { isShellNavigationEvent } from '../shell/chrome';
 import { endSuggestions, parseClockTime, startSuggestions } from './quick-time';
 import { calendarColor } from './schedule';
 

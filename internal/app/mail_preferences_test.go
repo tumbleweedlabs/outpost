@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/tumbleweedlabs/outpost/internal/auth"
+	"github.com/tumbleweedlabs/outpost/internal/settings"
 )
 
 func TestMailPreferencesHTTP(t *testing.T) {
@@ -12,14 +12,14 @@ func TestMailPreferencesHTTP(t *testing.T) {
 	f := newIsolationFixture(t)
 	const path = "/api/v1/me/preferences"
 
-	getPrefs := func(cookie *http.Cookie) auth.Preferences {
+	getPrefs := func(cookie *http.Cookie) settings.Preferences {
 		t.Helper()
 		resp, body := doJSONReq(t, f.ti, http.MethodGet, path, nil, cookie, nil)
 		assertAccountStatus(t, resp, body, 200, "")
-		return decodeIsolation[auth.Preferences](t, body)
+		return decodeIsolation[settings.Preferences](t, body)
 	}
 
-	assertDefaults := func(t *testing.T, prefs auth.Preferences) {
+	assertDefaults := func(t *testing.T, prefs settings.Preferences) {
 		t.Helper()
 		if prefs.MailLayout != "right_split" {
 			t.Errorf("MailLayout = %q, want right_split", prefs.MailLayout)

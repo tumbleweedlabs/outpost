@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,15 +33,20 @@ var (
 	ErrIndexing    = errors.New("drive: Workspace indexing")
 )
 
+// NoteAutoUpdateLinksFunc reports whether incoming Note links should be
+// rewritten automatically when items in workspaceID are renamed or moved.
+type NoteAutoUpdateLinksFunc func(ctx context.Context, workspaceID string) (bool, error)
+
 // Options configures Drive service initialization.
 type Options struct {
-	Config       *config.Config
-	Store        *db.Store
-	Crypto       *crypto.Service
-	Clock        clock.Clock
-	Sync         *wsync.Service
-	Logger       *slog.Logger
-	S3HTTPClient *http.Client
+	Config              *config.Config
+	Store               *db.Store
+	Crypto              *crypto.Service
+	Clock               clock.Clock
+	Sync                *wsync.Service
+	Logger              *slog.Logger
+	S3HTTPClient        *http.Client
+	NoteAutoUpdateLinks NoteAutoUpdateLinksFunc
 }
 
 // Service owns the pinned users directory, root provisioning, and all writes
@@ -60,8 +66,7 @@ type Service struct {
 	clock          clock.Clock
 	sync           *wsync.Service
 	jobs           *jobs.Manager
-	thumbnails     *thumbnailPool
-	previewTools   previewTools
+	previews       *previewWorkerPool
 	searchEnabled  bool
 	logger         *slog.Logger
 
@@ -92,22 +97,43 @@ type Service struct {
 
 	localMissingGrace atomic.Int64 // Nanoseconds; zero means LocalMissingGrace.
 
-	scanMu             sync.Mutex
-	scanCtx            context.Context
-	scanCancel         context.CancelFunc
-	scanWG             sync.WaitGroup
-	monitors           map[string]*workspaceMonitor
-	newWatcher         func() (*fsnotify.Watcher, error)
-	onWatchStatus      func(string, WatchStatus)
-	hasActiveSession   func(string) bool
-	lastActivity       sync.Map // Workspace ID -> time.Time
-	onItemsInvalidated func(ctx context.Context, q *sqlcgen.Queries, workspaceID string, itemIDs []string, reason string) ([]wsync.Change, error)
+	scanMu              sync.Mutex
+	scanCtx             context.Context
+	scanCancel          context.CancelFunc
+	scanWG              sync.WaitGroup
+	monitors            map[string]*workspaceMonitor
+	newWatcher          func() (*fsnotify.Watcher, error)
+	onWatchStatus       func(string, WatchStatus)
+	hasActiveSession    func(string) bool
+	lastActivity        sync.Map // Workspace ID -> time.Time
+	onItemsInvalidated  func(ctx context.Context, q *sqlcgen.Queries, workspaceID string, itemIDs []string, reason string) ([]wsync.Change, error)
+	noteAutoUpdateLinks atomic.Pointer[NoteAutoUpdateLinksFunc]
 }
 
 // SetOnItemsInvalidated registers a transactional hook invoked whenever Drive
 // items are moved to Trash or permanently expired from the index.
 func (s *Service) SetOnItemsInvalidated(fn func(ctx context.Context, q *sqlcgen.Queries, workspaceID string, itemIDs []string, reason string) ([]wsync.Change, error)) {
 	s.onItemsInvalidated = fn
+}
+
+// SetNoteAutoUpdateLinks registers the preference reader Drive consults when
+// renaming or moving items to decide whether incoming Note links should be
+// rewritten automatically. When unset, automatic link updates default to true
+// to match the Workspace preference default.
+func (s *Service) SetNoteAutoUpdateLinks(fn NoteAutoUpdateLinksFunc) {
+	if fn == nil {
+		s.noteAutoUpdateLinks.Store(nil)
+		return
+	}
+	s.noteAutoUpdateLinks.Store(&fn)
+}
+
+func (s *Service) shouldAutoUpdateNoteLinks(ctx context.Context, workspaceID string) (bool, error) {
+	fn := s.noteAutoUpdateLinks.Load()
+	if fn == nil || *fn == nil {
+		return true, nil
+	}
+	return (*fn)(ctx, workspaceID)
 }
 
 func Open(ctx context.Context, cfg *config.Config, store *db.Store, clk clock.Clock, changes *wsync.Service, logger *slog.Logger) (*Service, error) {
@@ -178,6 +204,7 @@ func OpenWithOptions(ctx context.Context, opts Options) (*Service, error) {
 		monitors:       make(map[string]*workspaceMonitor),
 		newWatcher:     func() (*fsnotify.Watcher, error) { return fsnotify.NewBufferedWatcher(256) },
 	}
+	s.SetNoteAutoUpdateLinks(opts.NoteAutoUpdateLinks)
 	s.searchEnabled = detectDriveSearchTables(ctx, opts.Store)
 	s.noteMetadataEnabled = detectNoteMetadata(ctx, opts.Store)
 	s.notePreviewEnabled = detectNotePreview(ctx, opts.Store)
@@ -196,14 +223,18 @@ func OpenWithOptions(ctx context.Context, opts Options) (*Service, error) {
 		}
 		return nil, fmt.Errorf("clean up upload staging: %w", err)
 	}
-	s.previewTools = detectPreviewTools()
-	s.startThumbnailPool(cfg.DrivePreviewWorkers, cfg.DrivePreviewCacheBytes)
+	s.previews = newPreviewWorkerPool(previewPoolOptions{
+		cacheDir:    filepath.Join(s.dataDir, "cache", "previews"),
+		cacheBytes:  cfg.DrivePreviewCacheBytes,
+		workers:     cfg.DrivePreviewWorkers,
+		logger:      s.logger,
+		openContent: s.openThumbnailInput,
+	})
 	return s, nil
 }
 
 func (s *Service) Close() error {
-	s.thumbnails.cancel()
-	s.thumbnails.wg.Wait()
+	s.previews.Close()
 	s.scanMu.Lock()
 	if s.scanCancel != nil {
 		s.scanCancel()

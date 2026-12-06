@@ -28,9 +28,6 @@ func (e *TransferNameError) Error() string { return e.Cause.Error() }
 func (e *TransferNameError) Unwrap() error { return e.Cause }
 
 func (m *storageMutation) createFolder(ctx context.Context, parentID, rawName string, reuseExisting bool) (*foundItem, error) {
-	if m.s3 != nil {
-		return m.createS3Folder(ctx, parentID, rawName, reuseExisting)
-	}
 	name, err := normalizeName(rawName)
 	if err != nil {
 		return nil, err
@@ -39,51 +36,15 @@ func (m *storageMutation) createFolder(ctx context.Context, parentID, rawName st
 	if err != nil {
 		return nil, err
 	}
-	parent, err := m.openFolder(parentPath)
+	res, err := m.backend.CreateFolder(ctx, parentPath, name, reuseExisting)
+	if res.Created != nil {
+		m.createdFolderToken = res.DeleteToken
+		m.applied = append(m.applied, appliedMutation{entries: []foundItem{*res.Created}})
+	}
 	if err != nil {
 		return nil, err
 	}
-	defer parent.Close()
-	existing, err := findEquivalentName(parent, name)
-	if err != nil {
-		return nil, err
-	}
-	if existing != "" {
-		if !reuseExisting {
-			return nil, ErrNameTaken
-		}
-		info, err := parent.Lstat(existing)
-		if err != nil {
-			return nil, err
-		}
-		if !info.IsDir() {
-			return nil, ErrNameTaken
-		}
-		return &foundItem{
-			relPath: itemPath(parentPath, existing), info: info, class: classify(existing, true, visible),
-			localID: localIdentityIn(parent, existing, info),
-		}, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if err := parent.Mkdir(name, 0o750); errors.Is(err, fs.ErrExist) {
-		return nil, ErrNameTaken
-	} else if err != nil {
-		return nil, err
-	}
-	info, err := parent.Lstat(name)
-	if err != nil {
-		return nil, err
-	}
-	if !info.IsDir() {
-		return nil, ErrUnsafePath
-	}
-	m.applied = append(m.applied, appliedMutation{entries: []foundItem{{
-		relPath: itemPath(parentPath, name), info: info, class: classify(name, true, visible),
-		localID: localIdentityIn(parent, name, info),
-	}}})
-	return nil, syncDirectory(parent)
+	return res.Existing, nil
 }
 
 type RenameResult struct {
@@ -91,7 +52,27 @@ type RenameResult struct {
 	LinkUpdates *LinkUpdateSummary `json:"link_updates,omitempty"`
 }
 
-func (s *Service) Rename(ctx context.Context, workspaceID, itemID, rawName string, updateLinks bool) (RenameResult, error) {
+// Rename renames a folder or file inside its current parent. Local Workspaces
+// complete immediately; S3 Workspaces queue a durable background storage job.
+func (s *Service) Rename(ctx context.Context, workspaceID, itemID, rawName string) (MutationOutcome[RenameResult], error) {
+	updateLinks, err := s.shouldAutoUpdateNoteLinks(ctx, workspaceID)
+	if err != nil {
+		return MutationOutcome[RenameResult]{}, err
+	}
+	jobID, err := s.queueS3Mutation(ctx, workspaceID, s3MutationRequest{
+		Action: S3Rename, ItemIDs: []string{itemID}, Name: rawName, UpdateLinks: updateLinks,
+	})
+	if err != nil {
+		return MutationOutcome[RenameResult]{}, err
+	}
+	if jobID != "" {
+		return MutationOutcome[RenameResult]{JobID: jobID}, nil
+	}
+	res, err := s.renameLocal(ctx, workspaceID, itemID, rawName, updateLinks)
+	return MutationOutcome[RenameResult]{Immediate: res}, err
+}
+
+func (s *Service) renameLocal(ctx context.Context, workspaceID, itemID, rawName string, updateLinks bool) (RenameResult, error) {
 	name, err := normalizeName(rawName)
 	if err != nil {
 		return RenameResult{}, err
@@ -143,7 +124,33 @@ type TransferResult struct {
 
 // Transfer moves or copies a selection into one destination. Validate the
 // entire selection before changing paths, including collisions between items.
-func (s *Service) Transfer(ctx context.Context, workspaceID, folderID string, ids []string, copyItems, updateLinks bool) (TransferResult, error) {
+// Local Workspaces complete immediately; S3 Workspaces queue a durable job.
+func (s *Service) Transfer(ctx context.Context, workspaceID, folderID string, ids []string, copyItems bool) (MutationOutcome[TransferResult], error) {
+	action := S3Move
+	var updateLinks bool
+	if copyItems {
+		action = S3Copy
+	} else {
+		var err error
+		updateLinks, err = s.shouldAutoUpdateNoteLinks(ctx, workspaceID)
+		if err != nil {
+			return MutationOutcome[TransferResult]{}, err
+		}
+	}
+	jobID, err := s.queueS3Mutation(ctx, workspaceID, s3MutationRequest{
+		Action: action, ItemIDs: ids, DestinationID: folderID, UpdateLinks: updateLinks,
+	})
+	if err != nil {
+		return MutationOutcome[TransferResult]{}, err
+	}
+	if jobID != "" {
+		return MutationOutcome[TransferResult]{JobID: jobID}, nil
+	}
+	res, err := s.transferLocal(ctx, workspaceID, folderID, ids, copyItems, updateLinks)
+	return MutationOutcome[TransferResult]{Immediate: res}, err
+}
+
+func (s *Service) transferLocal(ctx context.Context, workspaceID, folderID string, ids []string, copyItems, updateLinks bool) (TransferResult, error) {
 	if len(ids) == 0 || len(ids) > MaxTransferItems {
 		return TransferResult{}, ErrInvalidSelection
 	}

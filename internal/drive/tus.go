@@ -242,47 +242,18 @@ func (s *Service) preflightTUSUpload(ctx context.Context, workspaceID, parentID,
 	if err != nil {
 		return err
 	}
-	if m.s3 != nil {
-		if err := m.s3.requireFolder(ctx, parentPath); err != nil {
-			return err
-		}
-		conflict, _, err := m.s3.uploadConflict(ctx, parentPath, name, ifMatch != "")
-		if err != nil {
-			return err
-		}
-		if ifMatch != "" && conflict.ETag != ifMatch || ifMatch == "" && collision == "" && conflict.Name != "" {
-			return conflict
-		}
+	if err := m.backend.RequireFolder(ctx, parentPath); err != nil {
+		return err
+	}
+	if ifMatch == "" && collision != "" {
 		return nil
 	}
-	parent, err := m.openFolder(parentPath)
+	conflict, err := uploadConflictFromBackend(ctx, m.backend, parentPath, name, ifMatch != "")
 	if err != nil {
 		return err
 	}
-	defer parent.Close()
-
-	if ifMatch != "" {
-		current, err := liveUploadConflict(parent, workspaceID, parentPath, name, true)
-		if err != nil {
-			return err
-		}
-		if current.ETag != ifMatch {
-			return current
-		}
-		return nil
-	}
-	if collision == "" {
-		existing, err := findEquivalentName(parent, name)
-		if err != nil {
-			return err
-		}
-		if existing != "" {
-			conflict, err := liveUploadConflict(parent, workspaceID, parentPath, name, false)
-			if err != nil {
-				return err
-			}
-			return conflict
-		}
+	if ifMatch != "" && conflict.ETag != ifMatch || ifMatch == "" && conflict.Name != "" {
+		return conflict
 	}
 	return nil
 }

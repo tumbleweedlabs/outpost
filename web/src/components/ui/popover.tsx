@@ -45,6 +45,8 @@ interface PopoverProps {
   finalFocus?: RefObject<HTMLElement | null> | ((closeType: string) => void | boolean | HTMLElement | null);
   testID?: string;
   className?: string;
+  /** Additional semantic data attributes spread onto the popup element. */
+  popupProps?: Readonly<Record<`data-${string}`, string | undefined>>;
   children: ReactNode | ((close: () => void) => ReactNode);
 }
 
@@ -59,7 +61,7 @@ function virtualAnchor(anchor: Anchor | null | undefined) {
 
 export function Popover({
   label, title, trigger, anchor, open, onOpenChange, side = 'bottom', align = 'start',
-  initialFocus, finalFocus, testID, className, children,
+  initialFocus, finalFocus, testID, className, popupProps, children,
 }: PopoverProps) {
   const [uncontrolled, setUncontrolled] = useState(false);
   const isOpen = open ?? uncontrolled;
@@ -85,7 +87,7 @@ export function Popover({
         <BasePopover.Positioner className="popover-positioner" side={side} align={align} sideOffset={6}
           anchor={positioned} collisionPadding={8}>
           <BasePopover.Popup className={'popover' + (className ? ' ' + className : '')} aria-label={title ? undefined : label}
-            data-testid={testID} initialFocus={initialFocus}
+            data-testid={testID} {...popupProps} initialFocus={initialFocus}
             finalFocus={finalFocus ?? (trigger ? undefined : opener)}>
             {title && <BasePopover.Title className="popover-title">{title}</BasePopover.Title>}
             {typeof children === 'function' ? children(close) : children}

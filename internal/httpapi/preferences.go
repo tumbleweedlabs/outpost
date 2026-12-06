@@ -6,18 +6,18 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
+	"github.com/tumbleweedlabs/outpost/internal/settings"
 )
 
 type preferencesOutput struct {
 	ETag string `header:"ETag"`
-	Body auth.Preferences
+	Body settings.Preferences
 }
 
 type patchPreferencesInput struct {
 	IfMatch string `header:"If-Match" required:"false"`
-	Body    auth.PreferencePatch
+	Body    settings.PreferencePatch
 }
 
 type replaceShortcutsInput struct {
@@ -62,13 +62,13 @@ type capabilityOutput struct {
 func registerPreferences(api huma.API, deps Dependencies) {
 	const path = "/api/v1/me/preferences"
 	huma.Register(api, accountOperation("getMyPreferences", http.MethodGet, path, "Get User preferences", "Preferences"), func(ctx context.Context, _ *struct{}) (*preferencesOutput, error) {
-		svc, p, err := accountService(ctx, deps)
+		svc, p, err := settingsService(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
 		prefs, err := svc.Preferences(ctx, p.WorkspaceID)
 		if err != nil {
-			return nil, mapAuthError(ctx, deps.Logger, err)
+			return nil, mapSettingsError(ctx, deps.Logger, err)
 		}
 		return &preferencesOutput{ETag: prefs.ETag, Body: prefs}, nil
 	})
@@ -80,7 +80,7 @@ func registerPreferences(api huma.API, deps Dependencies) {
 	shortcutsOp := accountOperation("replaceMyShortcuts", http.MethodPut, path+"/shortcuts", "Replace User shortcut overrides", "Preferences")
 	shortcutsOp.Errors = []int{http.StatusPreconditionFailed, http.StatusPreconditionRequired}
 	huma.Register(api, shortcutsOp, func(ctx context.Context, input *replaceShortcutsInput) (*preferencesOutput, error) {
-		return updatePreferences(ctx, deps, input.IfMatch, auth.PreferencePatch{}, &input.Body.Shortcuts)
+		return updatePreferences(ctx, deps, input.IfMatch, settings.PreferencePatch{}, &input.Body.Shortcuts)
 	})
 	huma.Register(api, accountOperation("getMyCapabilities", http.MethodGet, "/api/v1/me/capabilities", "Get Workspace limits and feature flags", "Discovery"), func(ctx context.Context, _ *struct{}) (*capabilityOutput, error) {
 		out := &capabilityOutput{CacheControl: "private, no-store"}
@@ -129,14 +129,14 @@ func registerPreferences(api huma.API, deps Dependencies) {
 	})
 }
 
-func updatePreferences(ctx context.Context, deps Dependencies, ifMatch string, patch auth.PreferencePatch, shortcuts *map[string]string) (*preferencesOutput, error) {
-	svc, p, err := accountService(ctx, deps)
+func updatePreferences(ctx context.Context, deps Dependencies, ifMatch string, patch settings.PreferencePatch, shortcuts *map[string]string) (*preferencesOutput, error) {
+	svc, p, err := settingsService(ctx, deps)
 	if err != nil {
 		return nil, err
 	}
 	prefs, err := svc.UpdatePreferences(ctx, p, ifMatch, patch, shortcuts)
 	if err != nil {
-		return nil, mapAuthError(ctx, deps.Logger, err)
+		return nil, mapSettingsError(ctx, deps.Logger, err)
 	}
 	return &preferencesOutput{ETag: prefs.ETag, Body: prefs}, nil
 }

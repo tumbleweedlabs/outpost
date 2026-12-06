@@ -5,10 +5,9 @@ import { RelativeTime } from '../components/ui/relative-time';
 import { SavedMark, SwitchRow, useSavedMarks } from '../components/ui/switch-row';
 import { showToast } from '../components/ui/toast';
 import { apiClient } from '../api/client';
-import { preferencesQuery } from '../api/queries';
+import { preferencesQuery, useCapabilities } from '../api/queries';
 import { checkResponse } from '../api/result';
 import type { components } from '../api/schema';
-import { useDriveCapabilities } from '../drive/uploads';
 import type { MailBadgeMode } from '../mail/shell-slots';
 import {
   isWebPushSupported,
@@ -90,7 +89,7 @@ function useNotificationPermission(userID: string, webPushEnabled: boolean, curr
 }
 
 export function NotificationSettings({ userID }: { userID: string }) {
-  const { data: capabilities } = useDriveCapabilities(userID);
+  const { data: capabilities } = useCapabilities(userID);
   const webPushEnabled = capabilities?.features.web_push !== false;
   const subscriptions = useQuery(pushSubscriptionsQuery(userID));
   const currentBrowserSignedUp = Boolean(subscriptions.data?.items?.some((item) => item.current));

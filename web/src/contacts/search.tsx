@@ -2,8 +2,8 @@ import { useInfiniteQuery, skipToken } from '@tanstack/react-query';
 import { Fragment, useEffect, useRef, useState, type DragEvent } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
-import type { components, operations } from '../api/schema';
-import { HighlightedTextView, splitHighlightedSegments } from '../drive/search';
+import type { operations } from '../api/schema';
+import { HighlightedTextView, splitHighlightedSegments, type HighlightedText } from '../components/ui/highlighted-text';
 import { useBookGroups } from './contact-groups';
 import { avatarLook } from './contact-list';
 import { ContactAvatar } from './contact-photo';
@@ -15,12 +15,10 @@ export async function searchContactsRequest(query: SearchQuery, signal: AbortSig
   return requireData(await apiClient.GET('/api/v1/contacts/search', { params: { query }, signal }));
 }
 
-type Highlighted = components['schemas']['HighlightedText'];
-
 // splitWords cuts a highlighted snippet at its spaces, keeping each word's highlights.
-function splitWords(value: Highlighted): Highlighted[] {
+function splitWords(value: HighlightedText): HighlightedText[] {
   const chars = Array.from(value.text);
-  const words: Highlighted[] = [];
+  const words: HighlightedText[] = [];
   let start = 0;
   for (let i = 0; i <= chars.length; i++) {
     if (i < chars.length && !/\s/.test(chars[i]!)) continue;
@@ -40,14 +38,14 @@ function splitWords(value: Highlighted): Highlighted[] {
 // the company, else the first email, and adds the matched field when that is
 // something else. Several matching addresses each get their own place, the
 // matching ones first, instead of running together.
-export function hitLine(snippet: Highlighted | undefined, emails: string[], organization = '', name = ''): Highlighted[] {
+export function hitLine(snippet: HighlightedText | undefined, emails: string[], organization = '', name = ''): HighlightedText[] {
   const usual = organization && organization !== name ? organization : emails[0] ?? '';
-  const plain = (text: string): Highlighted => ({ text, spans: [] });
+  const plain = (text: string): HighlightedText => ({ text, spans: [] });
   if (!snippet || !splitHighlightedSegments(snippet).some(({ highlighted }) => highlighted)) {
     return usual ? [plain(usual)] : [];
   }
   const words = splitWords(snippet);
-  const bare = (word: Highlighted) => word.text.replace(/^…|…$/g, '');
+  const bare = (word: HighlightedText) => word.text.replace(/^…|…$/g, '');
   let matched = [snippet];
   if (words.length > 1 && words.every((word) => bare(word) === '' || bare(word).includes('@'))) {
     const hits = words.filter((word) => word.spans?.length);

@@ -3,21 +3,16 @@ package drive
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
-	"sync/atomic"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/tumbleweedlabs/outpost/internal/config"
-	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 )
 
 var errS3Condition = errors.New("S3 object changed before the write")
@@ -283,46 +278,6 @@ func (c *s3Client) doWrite(ctx context.Context, op string, build func() (*http.R
 	return uncertain, parseS3Error(resp)
 }
 
-type s3Mutation struct {
-	target      s3WorkspaceTarget
-	client      *s3Client
-	folderToken string
-}
-
-type s3Child struct {
-	name   string
-	folder bool
-}
-
-// List sibling names to enforce the same case-folded collision rule as local
-// storage. The eventual PUT still checks the exact key atomically.
-func (m *s3Mutation) children(ctx context.Context, parent string, visit func(s3Child) bool) (bool, error) {
-	prefix := m.target.listPrefix()
-	if parent != "." {
-		prefix = m.target.objectKey(parent + "/")
-	}
-	var found bool
-	err := m.client.walkObjects(ctx, prefix, "/", func(page s3ListPage) bool {
-		for _, obj := range page.Objects {
-			name, ok := strings.CutPrefix(obj.Key, prefix)
-			if ok && name != "" && !strings.Contains(name, "/") && visit(s3Child{name: name}) {
-				found = true
-				return true
-			}
-		}
-		for _, common := range page.CommonPrefixes {
-			name, ok := strings.CutPrefix(common, prefix)
-			name = strings.TrimSuffix(name, "/")
-			if ok && name != "" && !strings.Contains(name, "/") && visit(s3Child{name: name, folder: true}) {
-				found = true
-				return true
-			}
-		}
-		return false
-	})
-	return found, err
-}
-
 func (c *s3Client) walkObjects(ctx context.Context, prefix, delimiter string, visit func(s3ListPage) bool) error {
 	var token string
 	tokens := make(map[string]bool)
@@ -342,298 +297,12 @@ func (c *s3Client) walkObjects(ctx context.Context, prefix, delimiter string, vi
 	}
 }
 
-func (m *s3Mutation) equivalentChild(ctx context.Context, parent, name, except string) (s3Child, error) {
-	var match s3Child
-	_, err := m.children(ctx, parent, func(child s3Child) bool {
-		if equivalentName(child.name) != equivalentName(name) || child.name == except {
-			return false
-		}
-		// Prefer an exact match. Otherwise a different spelling also collides.
-		if match.name == "" || child.name == name || child.name < match.name {
-			match = child
-		}
-		return child.name == name && child.folder
-	})
-	return match, err
-}
-
-func (m *s3Mutation) requireFolder(ctx context.Context, rel string) error {
-	if rel == "." {
-		return nil
-	}
-	page, err := m.client.ListObjectsV2(ctx, m.target.objectKey(rel+"/"), "", 1)
-	if err != nil {
-		return err
-	}
-	if len(page.Objects) == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
 func s3FileObservation(rel, class string, meta s3ObjectMeta) foundItem {
 	modified := meta.LastModified.Truncate(time.Second).UnixNano()
 	return foundItem{
 		relPath: rel, class: class, sizeBytes: meta.Size, modifiedNs: modified,
 		etag: meta.ETag, contentHash: s3ETagHash(meta.ETag), remoteVersion: s3Version(meta.Size, modified, meta.ETag),
 	}
-}
-
-func (m *storageMutation) createS3Folder(ctx context.Context, parentID, rawName string, reuse bool) (*foundItem, error) {
-	name, err := normalizeName(rawName)
-	if err != nil {
-		return nil, err
-	}
-	parent, err := m.folderPath(ctx, parentID)
-	if err != nil {
-		return nil, err
-	}
-	if err := m.s3.requireFolder(ctx, parent); err != nil {
-		return nil, err
-	}
-	existing, err := m.s3.equivalentChild(ctx, parent, name, "")
-	if err != nil {
-		return nil, err
-	}
-	if existing.name != "" {
-		if reuse && existing.folder {
-			return &foundItem{relPath: itemPath(parent, existing.name), isDir: true, class: s3Class(itemPath(parent, existing.name), true)}, nil
-		}
-		return nil, ErrNameTaken
-	}
-	rel := itemPath(parent, name)
-	token := uuid.NewString()
-	if err := m.s3.client.putObject(ctx, m.s3.target.objectKey(rel+"/"), nil, 0, "", token, ""); err != nil {
-		if errors.Is(err, errS3Condition) {
-			return nil, ErrNameTaken
-		}
-		return nil, err
-	}
-	m.s3.folderToken = token
-	m.applied = append(m.applied, appliedMutation{entries: []foundItem{s3FolderObservation(rel)}})
-	return nil, nil
-}
-
-func (m *s3Mutation) uploadConflict(ctx context.Context, parent, name string, stale bool) (*UploadConflict, s3ObjectMeta, error) {
-	conflict := &UploadConflict{Stale: stale}
-	existing, err := m.equivalentChild(ctx, parent, name, "")
-	if err != nil || existing.name == "" {
-		return conflict, s3ObjectMeta{}, err
-	}
-	conflict.Name = existing.name
-	if existing.folder {
-		return conflict, s3ObjectMeta{}, nil
-	}
-	meta, err := m.client.HeadObject(ctx, m.target.objectKey(itemPath(parent, existing.name)))
-	if errors.Is(err, ErrNotFound) {
-		return &UploadConflict{Stale: stale}, s3ObjectMeta{}, nil
-	}
-	if err != nil {
-		return conflict, s3ObjectMeta{}, err
-	}
-	conflict.ETag = s3ContentETag(meta)
-	conflict.ModifiedAt = meta.LastModified
-	return conflict, meta, nil
-}
-
-func (m *storageMutation) commitS3File(ctx context.Context, staging *os.Root, stage, parent, name string, options FileCommitOptions) (string, error) {
-	if err := m.s3.requireFolder(ctx, parent); err != nil {
-		return "", err
-	}
-	file, err := staging.Open(stage)
-	if err != nil {
-		return "", err
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return "", err
-	}
-
-	// The verified S3 publication uses these same staged bytes. Prepare its
-	// projection before remote I/O, then publish it with the Drive row.
-	var projection *noteProjection
-	if rel := itemPath(parent, name); m.noteProjections.metadata && IsMarkdownName(name) && s3Class(rel, false) == visible {
-		folders, err := m.queries.ListRegisteredNoteFolders(ctx, m.workspaceID)
-		if err != nil {
-			return "", err
-		}
-		if _, ok := owningNoteFolder(rel, folders); ok {
-			parsed, err := readNoteMetadata(io.NewSectionReader(file, 0, info.Size()), info.Size(), m.noteProjections)
-			if err != nil {
-				return "", err
-			}
-			projection = &parsed
-		}
-	}
-
-	target := name
-	token := uuid.NewString()
-	lookup := m.s3.uploadConflict
-	if options.exactName {
-		lookup = m.s3.exactFileConflict
-	}
-	for n := 2; ; n++ {
-		replacing := options.IfMatch != ""
-		conflict, current, err := lookup(ctx, parent, target, replacing)
-		if err != nil {
-			return "", err
-		}
-		if replacing {
-			if current.ETag == "" || conflict.ETag != options.IfMatch {
-				return "", conflict
-			}
-			target = conflict.Name
-		} else if conflict.Name != "" {
-			if !options.KeepBoth {
-				return "", conflict
-			}
-			target = numberedUploadName(name, n)
-			continue
-		}
-
-		rel := itemPath(parent, target)
-		key := m.s3.target.objectKey(rel)
-		err = m.s3.putFile(ctx, key, file, info.Size(), current.ETag, token, "")
-		if errors.Is(err, errS3Condition) {
-			if options.KeepBoth && !replacing {
-				target = numberedUploadName(name, n)
-				continue
-			}
-			latest, _, lookupErr := lookup(ctx, parent, target, replacing)
-			if lookupErr != nil {
-				return "", lookupErr
-			}
-			return "", latest
-		}
-		meta, err := m.s3.verifyWrite(ctx, key, token, info.Size(), err)
-		if err != nil {
-			m.needsScan = errors.Is(err, ErrPartialMutation)
-			return "", err
-		}
-		found := s3FileObservation(rel, s3Class(rel, false), meta)
-		found.noteMetadata = projection
-		if replacing {
-			row, err := m.queries.GetDriveItemByPath(ctx, sqlcgen.GetDriveItemByPathParams{WorkspaceID: m.workspaceID, RelPath: rel})
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				m.needsScan = true
-				return "", err
-			}
-			found.preserveIdentity = row.Kind == "file"
-		}
-		m.applied = append(m.applied, appliedMutation{entries: []foundItem{found}, uploaded: true})
-		return s3ContentETag(meta), nil
-	}
-}
-
-func (m *s3Mutation) exactFileConflict(ctx context.Context, parent, name string, stale bool) (*UploadConflict, s3ObjectMeta, error) {
-	meta, err := m.liveFile(ctx, sqlcgen.DriveItem{RelPath: itemPath(parent, name)})
-	if err != nil {
-		return nil, s3ObjectMeta{}, err
-	}
-	return &UploadConflict{Stale: stale, Name: name, ETag: s3ContentETag(meta), ModifiedAt: meta.LastModified}, meta, nil
-}
-
-func (m *s3Mutation) putFile(ctx context.Context, key string, src io.ReaderAt, size int64, match, mutation, contentType string) error {
-	client := m.client
-	if size > s3MaxPutSize {
-		var err error
-		if client, err = m.largeUploadClient(ctx); err != nil {
-			return err
-		}
-	}
-	return client.putObject(ctx, key, src, size, match, mutation, contentType)
-}
-
-// largeUploadClient returns the client for an upload too large for one PUT.
-// The write check covers PutObject and DeleteObject, and a provider can honor
-// conditions there and ignore them on CompleteMultipartUpload (iDrive e2).
-// So the first such upload tests multipart completion, and finding a condition
-// ignored puts the assignment's writes on the locked compare.
-//
-// An upload that starts on the locked compare stays on it: the client returned
-// for it no longer follows the assignment's write check, which could otherwise
-// send this upload's completion with a condition nothing has tested.
-func (m *s3Mutation) largeUploadClient(ctx context.Context) (*s3Client, error) {
-	if !m.client.fallbackWrites() {
-		cleanupEnabled := m.target.permissions != s3Write
-		probe := m.target.objectKey(".outpost/multipart-write")
-		if cleanupEnabled {
-			probe = m.target.objectKey(".outpost/multipart-" + uuid.NewString())
-		}
-		err := m.client.verifyMultipartConditions(ctx, probe, cleanupEnabled)
-		if err == nil {
-			return m.client, nil
-		}
-		if !errors.Is(err, errS3ConditionIgnored) || m.client.mode == nil {
-			return nil, err
-		}
-		m.client.mode.Or(s3NoMultipartConditions)
-		if m.client.logger != nil {
-			m.client.logger.InfoContext(ctx, "S3 provider ignores conditions on multipart completion; using locked compare-and-write",
-				"endpoint", m.target.cfg.Endpoint, "bucket", m.target.cfg.Bucket, "prefix", m.target.prefix,
-				"condition_step", "complete_multipart", "condition_problem", "ignored", "condition_status", http.StatusOK)
-		}
-	}
-	locked := *m.client
-	locked.mode = new(atomic.Uint32)
-	locked.mode.Store(s3NoMultipartConditions)
-	return &locked, nil
-}
-
-// A transport failure can arrive after S3 committed the body. Our write token
-// lets us finish indexing that exact publication without replaying an overwrite.
-func (m *s3Mutation) verifyWrite(ctx context.Context, key, token string, size int64, writeErr error) (s3ObjectMeta, error) {
-	if writeErr != nil || ctx.Err() != nil {
-		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		ctx = check
-	}
-	meta, err := m.client.HeadObject(ctx, key)
-	if err == nil && meta.Mutation == token && meta.ETag != "" && meta.Size == size {
-		return meta, nil
-	}
-	if writeErr != nil {
-		return s3ObjectMeta{}, writeErr
-	}
-	return s3ObjectMeta{}, errors.Join(ErrPartialMutation, err)
-}
-
-func (m *s3Mutation) rollbackFolder(ctx context.Context, rel string) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	key := m.target.objectKey(rel + "/")
-	meta, err := m.client.HeadObject(ctx, key)
-	if errors.Is(err, ErrNotFound) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if meta.Mutation != m.folderToken || meta.ETag == "" {
-		return ErrDestinationChanged
-	}
-	return m.client.deleteObject(ctx, key, meta.ETag)
-}
-
-func (m *storageMutation) commitStagedAt(ctx context.Context, staging *os.Root, stage, sibling, parentPath, name string, options FileCommitOptions) (string, error) {
-	if m.s3 != nil {
-		return m.commitS3File(ctx, staging, stage, parentPath, name, options)
-	}
-	parent, err := m.openFolder(parentPath)
-	if err != nil {
-		return "", err
-	}
-	defer parent.Close()
-	return m.commitFile(ctx, staging, parent, parentPath, stage, sibling, name, options)
-}
-
-func (m *s3Mutation) liveFile(ctx context.Context, row sqlcgen.DriveItem) (s3ObjectMeta, error) {
-	meta, err := m.client.HeadObject(ctx, m.target.objectKey(row.RelPath))
-	if err == nil && meta.ETag == "" {
-		return s3ObjectMeta{}, ErrUnavailable
-	}
-	return meta, err
 }
 
 func s3Class(rel string, folder bool) string {
