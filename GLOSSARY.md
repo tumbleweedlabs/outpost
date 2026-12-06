@@ -116,7 +116,7 @@ A Task nested one level beneath a parent Task, shown as a single checkbox line i
 _Avoid_: Checklist item, child card, sub-item
 
 **Task List**:
-The persistent workspace-wide floating pop-up that can be dragged across Pillars, minimized to a slim bar, or hidden, for quick-adding and working through Tasks from anywhere in Outpost.
+The small floating list in the bottom-right corner of every Pillar except Tasks, for quick-adding and checking off Tasks from anywhere in Outpost. Like the Mail composer, it can be minimized to a slim bar, expanded to a centred sheet, popped out into its own window, or hidden.
 _Avoid_: Quick tasks, task drawer, mini board
 
 **Tag**:

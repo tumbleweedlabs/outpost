@@ -2,7 +2,7 @@
 status: accepted
 ---
 
-# Tasks open in a dialog over a minimal Board
+# Tasks open in a dialog over a minimal Board, with a fixed floating Task List
 
 The Tasks Pillar is a Kanban Board of compact Cards, also viewable as a List. Two layouts were possible. The Board could keep a detail pane beside it, which makes it quick to go from card to card. Or each task could open in a focused dialog over the Board. Tasks picks the dialog and makes up for it with next and previous controls. Everything else follows the shell in [ADR-0008](0008-web-ui-shell-navigation-and-design-system.md) and the storage rules in [ADR-0028](0028-tasks-storage-api-and-realtime.md).
 
@@ -56,6 +56,25 @@ The Tasks Pillar is a Kanban Board of compact Cards, also viewable as a List. Tw
 - **Next and previous.** ↑/↓ buttons in the header open the previous or next card in the same Column or list. `j`/`k` and the arrow keys do the same while nobody is typing.
 - **Subtasks open in the same dialog** with a breadcrumb back to the parent ("T-12 Plan trip › T-15 Book flights"). `Esc` returns to the parent first, then closes. Dialogs never stack.
 
+### The floating Task List
+
+- **One fixed place: the bottom-right corner.** It can't be dragged or resized. Other floating pieces line up to its left, from the right edge: Task List, Mail composer, then the Activity & Uploads tray. When the window is too narrow for them side by side, the Task List folds to its bar while the composer is open, and comes back when the composer closes.
+- **States, copied from the Mail composer:**
+  - **Docked:** 320px wide, growing with the list to about 420px tall and then scrolling.
+  - **Minimized:** a slim bar reading "Tasks · 3 today".
+  - **Expanded:** a large centred sheet for focused work. It is still a list, with room for each row's tags and Column.
+  - **Popped out:** its own browser window.
+  - **Hidden.**
+
+  Only one thing is expanded at a time: expanding the Task List sends an expanded composer back to its corner, and the reverse.
+- **`]` and the header icon** show or hide it and put the cursor in quick-add. `Esc` steps back one level at a time: it closes an open Task dialog first, then shrinks an expanded list, then returns focus to the page without hiding the list.
+- **What it lists:** Today (the default), Inbox, any Column or any tag, picked from a menu in its header.
+- **Quick-add always lands in Inbox.** A task added while another list is showing flashes "Added to Inbox · T-42", which opens the task when clicked. A typed date gives the task a due date.
+- **It stays small.** You can quick-add, check off with Undo, and click a task to open the Task dialog over the current Pillar. Each row shows the checkbox, title, due date, and small blocked and repeat icons. Dragging, Subtask expanding and inline editing happen only on the Board. The header has Minimize, Expand, Pop out, Hide and "Open Board".
+- **Hidden in the Tasks Pillar.** Going to Tasks hides both the list and the header icon, and `]` does nothing there. Leaving Tasks brings them back as they were.
+- **Remembered per device:** whether it is docked, minimized, expanded or hidden, and which list it shows. It starts hidden for a new User.
+- **Phones** have no floating Task List. Quick-add lives in `+`.
+
 ### Selection, menus and shortcuts
 
 - **Selection** is click, Cmd-click and Shift-click, as in Mail, Drive and Notes. The round checkbox only completes a task. With several selected, the toolbar offers Move, Tag, Priority, Due date, Archive and Delete.
@@ -73,4 +92,6 @@ The Tasks Pillar is a Kanban Board of compact Cards, also viewable as a List. Tw
 - **A full page per task.** Losing sight of the Board for every edit was too heavy.
 - **Nesting on any drop over a card.** Quick drags across the Board would nest cards by accident, so nesting waits for a short pause.
 - **A plain grey for blocked cards.** It doesn't adapt to the theme, and it reads as "disabled" when the card is still the User's work.
+- **A Task List you can drag anywhere and resize.** It added saved positions and sizes per device for little gain. One fixed corner is easier to find, and it sits beside the composer the way Gmail places several compose windows in a row.
+- **A mini Board in the Task List.** Dragging and nesting in a 320px list repeats the Board badly. The list is for capture and checking off.
 - **A scroll area inside cards.** It makes a scroll inside a scroll, which is fiddly with a trackpad.
