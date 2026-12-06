@@ -37,6 +37,8 @@ var labels = map[string]string{
 	"admin.user_share_links_revoked":            "Turned off someone's share links",
 	"admin.user_suspended":                      "Suspended a user",
 	"admin.user_unsuspended":                    "Let a suspended user back in",
+	"admin.web_push_disabled":                   "Turned off Web Push notifications",
+	"admin.web_push_enabled":                    "Turned on Web Push notifications",
 	"admin.workspace_storage_threshold_updated": "Changed someone's storage warning",
 	"admin.workspace_storage_updated":           "Changed where someone's files are stored",
 

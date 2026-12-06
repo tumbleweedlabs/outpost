@@ -368,6 +368,9 @@ func revokeAccountCredentials(ctx context.Context, q *sqlcgen.Queries, userID, w
 			return err
 		}
 	}
+	if err := deletePushSubscriptionsForUserTx(ctx, q, userID); err != nil {
+		return err
+	}
 	return q.DeleteWorkspaceIdempotencyKeys(ctx, workspaceID)
 }
 
