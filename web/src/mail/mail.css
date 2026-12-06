@@ -336,6 +336,22 @@
     color: var(--text-primary);
   }
 
+  .mail-empty-folder-bar {
+    @apply flex items-center justify-between gap-2 px-3.5 py-2 text-xs;
+    background: var(--bg-subtle);
+    border-block-end: 1px solid var(--border-hairline);
+    color: var(--text-secondary);
+  }
+
+  .mail-empty-folder-summary {
+    @apply min-w-0 truncate tabular-nums;
+  }
+
+  .mail-empty-folder-button {
+    @apply shrink-0 px-2.5 py-1 text-xs font-medium;
+    color: var(--status-err);
+  }
+
   .mail-sync-banner a {
     color: var(--accent-text);
     text-decoration: underline;

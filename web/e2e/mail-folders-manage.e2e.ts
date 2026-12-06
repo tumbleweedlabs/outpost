@@ -467,13 +467,19 @@ test('opens the shared folder actions on right-click with protected guards and S
   await expect(projectsRow).not.toHaveAttribute('data-menu-target');
   await expect(projectsBtn).toBeFocused();
 
-  // Protected folders offer only New folder inside via right-click (matching ⋯).
-  for (const special of ['Inbox', 'Sent', 'Trash']) {
+  // Protected folders offer only New folder inside via right-click (matching ⋯);
+  // empty Trash also shows Empty Trash disabled.
+  for (const special of ['Inbox', 'Sent']) {
     const menu = await side.contextActions(special);
     await expect(menu.getByRole('menuitem')).toHaveText(['New folder inside']);
     await page.keyboard.press('Escape');
     await expect(menu).toBeHidden();
   }
+  const emptyTrashCtx = await side.contextActions('Trash');
+  await expect(emptyTrashCtx.getByRole('menuitem')).toHaveText(['New folder inside', 'Empty Trash']);
+  await expect(emptyTrashCtx.getByRole('menuitem', { name: 'Empty Trash' })).toHaveAttribute('aria-disabled', 'true');
+  await page.keyboard.press('Escape');
+  await expect(emptyTrashCtx).toBeHidden();
 
   // Creating a subfolder and renaming a folder work directly from the right-click menu.
   const dialog = page.getByTestId('mail-folder-dialog');
@@ -508,4 +514,105 @@ test('opens the shared folder actions on right-click with protected guards and S
   await expect(rows).toHaveCount(0);
   await side.folder('Receipts').click();
   await expect(rows).toHaveCount(2);
+});
+
+test('empties Trash and Spam from the folder view button, ⋯ menu, and right-click menu with confirmation counts', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, {
+    mail_mark_read_delay: 'manual',
+    mail_conversation_grouping: false,
+  });
+  await fakeMail.createMailbox('Junk', { specialUse: ['\\Junk'] });
+  await fakeMail.deliverMessage({ mailbox: 'INBOX', subject: 'Keep inbox mail', body: 'Inbox stays.' });
+  await fakeMail.deliverMessage({ mailbox: 'Trash', subject: 'Trashed memo 1', body: 'Trash 1.' });
+  await fakeMail.deliverMessage({ mailbox: 'Trash', subject: 'Trashed memo 2', body: 'Trash 2.' });
+  await fakeMail.deliverMessage({ mailbox: 'Junk', subject: 'Spam pitch 1', body: 'Spam 1.' });
+  await fakeMail.deliverMessage({ mailbox: 'Junk', subject: 'Spam pitch 2', body: 'Spam 2.' });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+  await page.goto('/mail');
+  const side = sidebar(page);
+  const listPane = page.getByTestId('mail-list-pane');
+  const rows = listPane.locator('.mail-message-row');
+  const dialog = page.getByTestId('mail-folder-dialog');
+  const emptyBar = page.getByTestId('mail-empty-folder-bar');
+
+  // Inbox has no Empty button or menu entry.
+  await expect(rows).toHaveCount(1);
+  await expect(emptyBar).toHaveCount(0);
+  const inboxMenu = await side.actions('Inbox');
+  await expect(inboxMenu.getByRole('menuitem', { name: /Empty/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  // 1. Open Spam view: the Empty Spam button appears with the message count.
+  //    Canceling leaves Spam intact; confirming deletes Spam permanently without moving to Trash.
+  await side.folder('Spam').click();
+  await expect(rows).toHaveCount(2);
+  await expect(emptyBar).toBeVisible();
+  await expect(emptyBar).toContainText('2 messages in Spam');
+  await emptyBar.getByRole('button', { name: 'Empty Spam' }).click();
+  await expect(dialog).toHaveAttribute('role', 'alertdialog');
+  await expect(dialog.getByRole('heading', { name: 'Empty Spam?' })).toBeVisible();
+  await expect(dialog).toContainText('Permanently delete all 2 messages in Spam?');
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(rows).toHaveCount(2);
+
+  // Confirm via the view button; once the in-view button unmounts, focus lands on the Spam sidebar item rather than body.
+  await emptyBar.getByRole('button', { name: 'Empty Spam' }).click();
+  await dialog.getByRole('button', { name: 'Empty Spam' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(rows).toHaveCount(0);
+  await expect(emptyBar).toHaveCount(0);
+  await expect(side.folder('Spam')).toBeFocused();
+
+  // Empty Spam is now disabled in both ⋯ and right-click menus.
+  const spamDot = await side.actions('Spam');
+  await expect(spamDot.getByRole('menuitem', { name: 'Empty Spam' })).toHaveAttribute('aria-disabled', 'true');
+  await page.keyboard.press('Escape');
+  const spamCtx = await side.contextActions('Spam');
+  await expect(spamCtx.getByRole('menuitem', { name: 'Empty Spam' })).toHaveAttribute('aria-disabled', 'true');
+  await page.keyboard.press('Escape');
+
+  // Trash still holds only its original 2 messages (Empty Spam never moved Spam to Trash).
+  await side.folder('Trash').click();
+  await expect(rows).toHaveCount(2);
+  await expect(emptyBar).toContainText('2 messages in Trash');
+
+  // 2. Empty Trash from its right-click context menu.
+  const trashCtx = await side.contextActions('Trash');
+  await expect(trashCtx.getByRole('menuitem', { name: 'Empty Trash' })).not.toHaveAttribute('aria-disabled', 'true');
+  await trashCtx.getByRole('menuitem', { name: 'Empty Trash' }).click();
+  await expect(dialog.getByRole('heading', { name: 'Empty Trash?' })).toBeVisible();
+  await expect(dialog).toContainText('Permanently delete all 2 messages in Trash?');
+  await dialog.getByRole('button', { name: 'Empty Trash' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(rows).toHaveCount(0);
+  await expect(emptyBar).toHaveCount(0);
+
+  // 3. Deliver 1 new message to Trash, sync, and empty it via the ⋯ menu.
+  await fakeMail.deliverMessage({ mailbox: 'Trash', subject: 'Late arrival', body: 'Arrived after empty.' });
+  await listPane.getByRole('button', { name: 'Sync now' }).click();
+  await expect(rows).toHaveCount(1);
+  await expect(listPane.getByRole('button', { name: /Late arrival/ })).toBeVisible();
+  await expect(emptyBar).toContainText('1 message in Trash');
+
+  const trashDot = await side.actions('Trash');
+  await trashDot.getByRole('menuitem', { name: 'Empty Trash' }).click();
+  await expect(dialog).toContainText('Permanently delete 1 message in Trash?');
+  await dialog.getByRole('button', { name: 'Empty Trash' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(rows).toHaveCount(0);
+  await expect(emptyBar).toHaveCount(0);
+
+  // Inbox remained untouched throughout.
+  await side.folder('Inbox').click();
+  await expect(rows).toHaveCount(1);
+  await expect(listPane.getByRole('button', { name: /Keep inbox mail/ })).toBeVisible();
 });

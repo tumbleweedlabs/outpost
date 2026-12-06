@@ -17,7 +17,7 @@ import (
 type MailAccountPOP3 struct {
 	Retention          string `json:"retention" enum:"keep,days,immediate" doc:"keep leaves mail on the server (the default); days deletes it retention_days after Outpost downloads it; immediate deletes it once it is saved in Outpost."`
 	RetentionDays      int64  `json:"retention_days" minimum:"1" maximum:"3650" doc:"Days mail stays on the server when retention is days."`
-	DeleteOnEmptyTrash bool   `json:"delete_on_empty_trash" doc:"True when deleting a message for good in Outpost (emptying Trash) also deletes it from the server. Off by default."`
+	DeleteOnEmptyTrash bool   `json:"delete_on_empty_trash" doc:"True when deleting a message for good in Outpost (emptying Trash or Spam) also deletes it from the server. Off by default."`
 }
 
 func pop3FromRow(r sqlcgen.MailAccount) *MailAccountPOP3 {
