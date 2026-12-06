@@ -186,7 +186,7 @@ func NewService(opts Options) (*Service, error) {
 		providerNetwork:           opts.ProviderNetwork,
 		calendarPrefsFn:           opts.CalendarPreferences,
 		tasksPrefsFn:              opts.TasksPreferences,
-		taskReminderPushesEnabled: detectTableExists(context.Background(), opts.Store, "task_reminder_pushes"),
+		taskReminderPushesEnabled: detectTableExists(context.Background(), opts.Store, logger, "task_reminder_pushes"),
 	}, nil
 }
 

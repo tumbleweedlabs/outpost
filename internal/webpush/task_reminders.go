@@ -2,8 +2,11 @@ package webpush
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -283,7 +286,7 @@ func (s *Service) pruneExpiredTaskReminderPushes(ctx context.Context, now time.T
 	})
 }
 
-func detectTableExists(ctx context.Context, store *db.Store, name string) bool {
+func detectTableExists(ctx context.Context, store *db.Store, logger *slog.Logger, name string) bool {
 	if store == nil || store.Reader() == nil {
 		return false
 	}
@@ -292,5 +295,15 @@ func detectTableExists(ctx context.Context, store *db.Store, name string) bool {
 		`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`,
 		name,
 	).Scan(&found)
-	return err == nil && found == name
+	if err != nil {
+		if logger != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				logger.InfoContext(ctx, "webpush: task reminder table not present; task reminder poller disabled until migrated", "table", name)
+			} else {
+				logger.WarnContext(ctx, "webpush: failed to check task reminder table; task reminder poller disabled", "table", name, "error", err)
+			}
+		}
+		return false
+	}
+	return found == name
 }

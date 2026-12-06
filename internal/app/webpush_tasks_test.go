@@ -742,3 +742,88 @@ func TestTasksRemindersWindowedEndpointHTTP(t *testing.T) {
 		t.Fatalf("expected dateTask on inclusive through boundary, got %+v", pageDate)
 	}
 }
+
+func TestWebPushTaskRemindersReturnedRecurringHTTP(t *testing.T) {
+	t.Parallel()
+
+	// Start on Day 1 (2027-08-01 08:00:00Z).
+	startTime := time.Date(2027, 8, 1, 8, 0, 0, 0, time.UTC)
+	pushHosts := []string{"fcm.googleapis.com"}
+	fakePush := newFakePushService(t, pushHosts, nil)
+
+	f := newIsolationFixture(t,
+		testutil.WithStartTime(startTime),
+		testutil.WithProviderNetwork(fakePush.network(pushHosts)),
+	)
+	setTaskReminderPrefsHTTP(t, f.ti, f.aliceCookie, true, "UTC", "at_time", "none", "09:00")
+	_, alicePriv, aliceAuth := createTestPushSubscriptionHTTP(t, f.ti, f.aliceCookie, "https://fcm.googleapis.com/fcm/send/alice-recurring", "Alice Chrome")
+
+	// Daily recurring parent due 2027-08-01 09:00 with a dated subtask due 2027-08-02 09:00.
+	parent := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+		"title":    "Daily Backup Check",
+		"due_date": "2027-08-01",
+		"due_time": "09:00",
+		"recurrence": map[string]any{
+			"frequency": "daily",
+			"interval":  1,
+		},
+	})
+	sub := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+		"title":     "Verify Offsite Snapshot",
+		"parent_id": parent.ID,
+		"due_date":  "2027-08-02",
+		"due_time":  "09:00",
+	})
+
+	// Complete parent on Day 1 -> cascades to subtask; parent moves to Done with
+	// next due 2027-08-02 09:00 and return_date 2027-08-02.
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/"+parent.ID+"/complete", nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	completed := decodeIsolation[tasks.CompleteTaskResource](t, body)
+	if completed.ReturnDate == nil || *completed.ReturnDate != "2027-08-02" {
+		t.Fatalf("expected return_date 2027-08-02, got %v", completed.ReturnDate)
+	}
+
+	adminCtx, cancelAdmin := context.WithCancel(t.Context())
+	defer cancelAdmin()
+	adminResp, adminReader := openSSEWithCookie(t, f.ti, adminCtx, adminEventsPath, f.adminCookie)
+	defer adminResp.Body.Close()
+
+	// Advance to Day 2 09:00:00Z (25 hours): parent has returned (return_date <= today)
+	// lazily without any write, so BOTH parent and subtask reminders MUST fire once.
+	f.ti.Clock.Advance(25 * time.Hour)
+	waitTaskReminderPollCycle(t, adminReader)
+	assertTaskPushQueueState(t, f.ti, 2, 2)
+	reqs := fakePush.waitForPath(t, "/fcm/send/alice-recurring", 2)
+	fired := map[string]bool{}
+	for _, r := range reqs {
+		p := decodeTaskPushPayload(t, alicePriv, aliceAuth, r, "Daily Backup Check", "Verify Offsite Snapshot")
+		fired[p.ID] = true
+	}
+	if !fired[parent.ID] || !fired[sub.ID] {
+		t.Fatalf("expected both returned recurring parent and subtask to fire, got %v", fired)
+	}
+
+	// First edit (title-only PATCH) on the lazily-returned recurring task inside the
+	// 15-minute lookback window MUST materialize the return WITHOUT clearing the
+	// recorded push dedupe row or re-sending the 09:00 reminder.
+	freshParent := getTaskHTTP(t, f, f.aliceCookie, parent.ID)
+	h := sameOriginHeaders(f.ti)
+	h["If-Match"] = freshParent.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, tasksAPIPath+"/"+parent.ID, map[string]any{
+		"title": "Daily Backup Check (Edited)",
+	}, f.aliceCookie, h)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+
+	if n := countTaskReminderPushRowsForTask(t, f.ti, parent.ID); n != 1 {
+		t.Fatalf("title-only edit on returned recurring task cleared dedupe row: got %d, want 1", n)
+	}
+
+	// Advance 30s (still inside 15m lookback): zero duplicate pushes!
+	f.ti.Clock.Advance(webpush.TaskReminderPollInterval)
+	waitTaskReminderPollCycle(t, adminReader)
+	assertTaskPushQueueState(t, f.ti, 2, 2)
+	if got := fakePush.count(); got != 2 {
+		t.Fatalf("editing returned recurring task caused duplicate push: total=%d, want 2", got)
+	}
+}
