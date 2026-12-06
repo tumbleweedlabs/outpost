@@ -1,4 +1,4 @@
-package httpapi
+package syncconn
 
 import (
 	"context"
@@ -9,7 +9,6 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/providersync"
-	"github.com/tumbleweedlabs/outpost/internal/syncconn"
 )
 
 // googleSessionInfo is what a sync run learns once about a Google account
@@ -21,9 +20,9 @@ type googleSessionInfo struct {
 }
 
 // googleSessionInfoFor lists the account's calendars once per sync run.
-func googleSessionInfoFor(ctx context.Context, s *syncconn.Session, client *providersync.GoogleClient) (*googleSessionInfo, error) {
-	if cached, ok := s.GoogleData.(*googleSessionInfo); ok && cached != nil {
-		return cached, nil
+func googleSessionInfoFor(ctx context.Context, s *Session, client *providersync.GoogleClient) (*googleSessionInfo, error) {
+	if s.googleInfo != nil {
+		return s.googleInfo, nil
 	}
 	calendars, err := client.Calendars(ctx)
 	if err != nil {
@@ -38,8 +37,19 @@ func googleSessionInfoFor(ctx context.Context, s *syncconn.Session, client *prov
 			info.account = c.ID
 		}
 	}
-	s.GoogleData = info
+	s.googleInfo = info
 	return info, nil
+}
+
+func (s *Service) sendGoogleDispatch(ctx context.Context, session *Session, collection sqlcgen.DavCollection, push sqlcgen.DavPush) PushResult {
+	switch push.ItemKind {
+	case ItemContact:
+		return s.sendGoogleContactPush(ctx, session, collection, push)
+	case ItemGroup:
+		return s.sendGoogleGroupPush(ctx, session, collection, push)
+	default:
+		return s.sendGooglePush(ctx, session, collection, push)
+	}
 }
 
 // storedGooglePieces reads the stored Google events behind one object href.
@@ -121,16 +131,16 @@ func googlePieceUpdate(stored, now []providersync.GoogleEvent) *googleItemUpdate
 // the fields the change touched, each request conditional on the Google
 // version Outpost last stored, so Google keeps what Outpost does not map and
 // a change made on Google in between is never overwritten. When Google
-// refuses, it reads Google's copy so recordPush can settle the change the
+// refuses, it reads Google's copy so recordPushTx can settle the change the
 // same way it settles a CalDAV one.
-func sendGooglePush(ctx context.Context, deps Dependencies, session *syncconn.Session, collection sqlcgen.DavCollection, push sqlcgen.DavPush) syncconn.PushResult {
-	stored, err := storedGooglePieces(ctx, deps.Store().Queries(), collection.ID, push.Href)
+func (s *Service) sendGooglePush(ctx context.Context, session *Session, collection sqlcgen.DavCollection, push sqlcgen.DavPush) PushResult {
+	stored, err := storedGooglePieces(ctx, s.store.Queries(), collection.ID, push.Href)
 	if err != nil {
-		return syncconn.PushResult{Err: err}
+		return PushResult{Err: err}
 	}
 	pieces := stored
 	progress, replanned := false, false
-	var result syncconn.PushResult
+	var result PushResult
 	result.Err = session.DoGoogle(ctx, func(client *providersync.GoogleClient) error {
 		info, err := googleSessionInfoFor(ctx, session, client)
 		if err != nil {
@@ -161,7 +171,7 @@ func sendGooglePush(ctx context.Context, deps Dependencies, session *syncconn.Se
 			return err
 		}
 		local := push.Ical
-		deleting := push.Op == syncconn.PushDelete
+		deleting := push.Op == PushDelete
 		var rejected providersync.RejectedError
 		send := func() error {
 			steps, err := providersync.PlanGoogleWrite(pieces, push.Href, local, deleting, defaults, info.account)

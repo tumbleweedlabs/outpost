@@ -45,14 +45,11 @@ type Options struct {
 	OnSyncStatus       func(workspaceID, connectionID, state, detail string)
 	OnSyncActivity     func(calendarItems, contactItems, errs int64)
 	WorkspaceConnected func(workspaceID string) bool
-	// GoogleBridge is an optional temporary seam wiring Google sync/push/webhooks
-	// from httpapi until Ticket #501 moves Google directly into syncconn.
-	GoogleBridge GoogleBridge
 }
 
 // Service owns Sync Connection CRUD, credential sealing, OAuth callback
 // completion, collection/object sync state, outbound push queues, Sync Conflict
-// resolution, and background polling/sync jobs.
+// resolution, Google webhooks, and background polling/sync jobs.
 type Service struct {
 	store              *db.Store
 	crypto             *crypto.Service
@@ -68,7 +65,6 @@ type Service struct {
 	onSyncStatus       func(workspaceID, connectionID, state, detail string)
 	onSyncActivity     func(calendarItems, contactItems, errs int64)
 	workspaceConnected func(workspaceID string) bool
-	google             GoogleBridge
 
 	// testsInFlight allows one outbound feed or connection test per User at a
 	// time, so test endpoints cannot be used to fan out requests from the
@@ -136,12 +132,7 @@ func NewService(opts Options) (*Service, error) {
 		onSyncStatus:       opts.OnSyncStatus,
 		onSyncActivity:     opts.OnSyncActivity,
 		workspaceConnected: wsConnected,
-		google:             opts.GoogleBridge,
 	}, nil
-}
-
-func (s *Service) googleBridge() GoogleBridge {
-	return s.google
 }
 
 // Store returns the Service's underlying database Store.
@@ -191,11 +182,7 @@ func (s *Service) recordChangeTx(ctx context.Context, q *sqlcgen.Queries, worksp
 }
 
 func (s *Service) googleWebhookAddress() (string, string) {
-	b := s.googleBridge()
-	if b == nil {
-		return "", ""
-	}
-	return b.WebhookAddress(s.config())
+	return GoogleWebhookAddress(s.config())
 }
 
 func (s *Service) googleWebhooksOn(settings sqlcgen.SyncProviderSetting) (string, bool) {

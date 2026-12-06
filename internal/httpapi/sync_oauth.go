@@ -5,15 +5,11 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
 
-	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
-	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/provideroauth"
-	"github.com/tumbleweedlabs/outpost/internal/providersync"
 	"github.com/tumbleweedlabs/outpost/internal/syncconn"
 )
 
@@ -287,37 +283,4 @@ func registerSyncOAuthFlow(root chi.Router, api huma.API, deps Dependencies) {
 		})
 		http.Redirect(w, r, redirect, http.StatusFound)
 	})
-}
-
-// googleAccountChanged checks that reauthorizing a Google connection signed in
-// to the account it already follows. Google's account chooser lets a User pick
-// another account, which would mix two accounts' Calendars in one connection.
-// The account is known once a sync has named it after the primary calendar.
-// Moves into internal/syncconn with the rest of Google sync in #501.
-func googleAccountChanged(ctx context.Context, deps Dependencies, policy outbound.Policy,
-	app provideroauth.Application, grant provideroauth.Grant, accessToken string) string {
-	row, err := deps.Store().Queries().GetDAVConnection(ctx, sqlcgen.GetDAVConnectionParams{WorkspaceID: grant.WorkspaceID, ID: grant.ConnectionID})
-	if err != nil {
-		return "expired"
-	}
-	if row.Kind != syncconn.KindGoogle || row.LastSuccessAt == "" || !strings.Contains(row.AccountLabel, "@") {
-		return ""
-	}
-	server, err := syncconn.OAuthServer(app)
-	if err != nil {
-		return "unavailable"
-	}
-	calendars, err := providersync.NewGoogleClient(policy, server, providersync.BearerToken(accessToken)).Calendars(ctx)
-	if err != nil {
-		return "unavailable"
-	}
-	for _, c := range calendars {
-		if c.Primary {
-			if c.ID == row.AccountLabel {
-				return ""
-			}
-			break
-		}
-	}
-	return "account"
 }

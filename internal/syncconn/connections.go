@@ -99,11 +99,9 @@ func (s *Service) listDAVConnectionResourcesTx(ctx context.Context, q *sqlcgen.Q
 			resource.Collections = append(resource.Collections, item)
 		}
 		if row.Kind == KindGoogle {
-			if bridge := s.googleBridge(); bridge != nil {
-				resource.Webhooks, resource.WebhooksDetail, err = bridge.WebhookStateTx(ctx, q, workspace, row.ID, webhooks, collections, now)
-				if err != nil {
-					return nil, err
-				}
+			resource.Webhooks, resource.WebhooksDetail, err = googleWebhookStateTx(ctx, q, workspace, row.ID, webhooks, collections, now)
+			if err != nil {
+				return nil, err
 			}
 		}
 		items = append(items, resource)
@@ -339,11 +337,7 @@ func (s *Service) DisconnectConnection(ctx context.Context, p *authctx.Principal
 			}
 		}
 		if kind == KindGoogle {
-			bridge := s.googleBridge()
-			if bridge == nil {
-				return errors.New("Google sync backend is unavailable.")
-			}
-			if err := bridge.StopChannelsOnDisconnectTx(ctx, q, workspace, connectionID); err != nil {
+			if err := s.stopGoogleChannelsOnDisconnectTx(ctx, q, workspace, connectionID); err != nil {
 				return err
 			}
 		}
