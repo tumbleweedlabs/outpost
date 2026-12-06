@@ -1,4 +1,4 @@
-package app_test
+package contacts_test
 
 import (
 	"bufio"
@@ -14,10 +14,11 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
 func TestContactImportExport(t *testing.T) {
-	f := newIsolationFixture(t)
+	f := newContactsFixture(t)
 	const transfer = contactsPath + "/import"
 	const baseCard = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada Lovelace\r\nN:Lovelace;Ada;;;\r\nUID:urn:uuid:12345678-abcd-4444-8888-123456789abc\r\nitem1.EMAIL:ada@example.test\r\nitem1.X-ABLABEL:Personal\r\nCATEGORIES:Family,Research\r\nX-OUTPOST-TEST:Keep me\r\nEND:VCARD\r\n"
 	// A folded embedded photo can push FN beyond the fast list projection.
@@ -26,39 +27,39 @@ func TestContactImportExport(t *testing.T) {
 	card := strings.Replace(baseCard, "FN:Ada", photo+"FN:Ada", 1)
 	const group = "BEGIN:VCARD\nVERSION:4.0\nKIND:group\nFN:Surveyors\nUID:urn:uuid:12345678-abcd-4444-8888-123456789def\nMEMBER;X-KEEP=yes:urn:uuid:12345678-abcd-4444-8888-123456789abc\nX-OUTPOST-TEST:Group\nEND:VCARD\n"
 	const broken = "BEGIN:VCARD\nVERSION:5.0\nEND:VCARD\n"
-	headers := sameOriginHeaders(f.ti)
+	headers := apiclient.SameOriginHeaders(f.TI)
 	payload := map[string]string{"new_address_book_name": "Imported", "vcard": group + broken + card}
-	resp, body := doJSONReq(t, f.ti, "POST", transfer+"/preview", payload, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, 200, "")
+	resp, body := apiclient.DoJSON(t, f.TI, "POST", transfer+"/preview", payload, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 200, "")
 	type summary struct {
 		Contacts, Groups, Malformed, Collisions int
 		Entries                                 []struct{ Warnings []string }
 	}
-	preview := decodeIsolation[summary](t, body)
+	preview := apiclient.Decode[summary](t, body)
 	if preview.Contacts != 1 || preview.Groups != 1 || preview.Malformed != 1 ||
 		len(preview.Entries) != 3 || len(preview.Entries[1].Warnings) == 0 {
 		t.Fatalf("bad preview: %s", body)
 	}
-	resp, body = doJSONReq(t, f.ti, "GET", addressBooksPath, nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
+	resp, body = apiclient.DoJSON(t, f.TI, "GET", addressBooksPath, nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
 	// The Address Book the Workspace started with is still the only one.
-	if len(decodeIsolation[struct{ Items []any }](t, body).Items) != 1 {
+	if len(apiclient.Decode[struct{ Items []any }](t, body).Items) != 1 {
 		t.Fatalf("preview created an Address Book: %s", body)
 	}
 
-	streamCtx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	streamCtx, cancel := context.WithTimeout(t.Context(), contactsWaitLimit)
 	defer cancel()
-	req, err := http.NewRequestWithContext(streamCtx, "GET", f.ti.URL+"/api/v1/events", nil)
+	req, err := http.NewRequestWithContext(streamCtx, "GET", f.TI.URL+"/api/v1/events", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.AddCookie(f.aliceCookie)
-	stream, err := f.ti.Client.Do(req)
+	req.AddCookie(f.AliceCookie)
+	stream, err := f.TI.Client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer stream.Body.Close()
-	waitUntilApp(t, func() bool { return f.ti.SSE.WorkspaceConnections(f.alice.WorkspaceID) == 1 }, "import SSE connected")
+	eventuallyContacts(t, "import SSE connected", func() bool { return f.TI.SSE.WorkspaceConnections(f.Alice.WorkspaceID) == 1 })
 
 	type accepted struct {
 		JobID         string `json:"job_id"`
@@ -66,9 +67,9 @@ func TestContactImportExport(t *testing.T) {
 	}
 	start := func() accepted {
 		t.Helper()
-		res, raw := doJSONReq(t, f.ti, "POST", transfer, payload, f.aliceCookie, headers)
-		assertAccountStatus(t, res, raw, 202, "")
-		job := decodeIsolation[accepted](t, raw)
+		res, raw := apiclient.DoJSON(t, f.TI, "POST", transfer, payload, f.AliceCookie, headers)
+		apiclient.AssertStatus(t, res, raw, 202, "")
+		job := apiclient.Decode[accepted](t, raw)
 		if res.Header.Get("Location") != "/api/v1/jobs/"+job.JobID || job.AddressBookID == "" {
 			t.Fatalf("bad job reply: %s (%s)", raw, res.Header.Get("Location"))
 		}
@@ -76,10 +77,10 @@ func TestContactImportExport(t *testing.T) {
 	}
 	finish := func(job accepted, want string) {
 		t.Helper()
-		waitUntilApp(t, func() bool {
-			res, raw := doJSONReq(t, f.ti, "GET", "/api/v1/jobs/"+job.JobID, nil, f.aliceCookie, nil)
-			assertAccountStatus(t, res, raw, 200, "")
-			result := decodeIsolation[jobs.Job](t, raw)
+		eventuallyContacts(t, "Contact import job complete", func() bool {
+			res, raw := apiclient.DoJSON(t, f.TI, "GET", "/api/v1/jobs/"+job.JobID, nil, f.AliceCookie, nil)
+			apiclient.AssertStatus(t, res, raw, 200, "")
+			result := apiclient.Decode[jobs.Job](t, raw)
 			if result.Status == jobs.StatusFailed {
 				t.Fatalf("job failed: %s", raw)
 			}
@@ -90,7 +91,7 @@ func TestContactImportExport(t *testing.T) {
 				t.Fatalf("bad job progress: %s", raw)
 			}
 			return true
-		}, "Contact import job complete")
+		})
 	}
 
 	headers["Idempotency-Key"] = "bf274b52-5031-47e6-b083-c4b6d3512588"
@@ -119,22 +120,22 @@ func TestContactImportExport(t *testing.T) {
 	}
 
 	cancel()
-	resp, body = doJSONReq(t, f.ti, "GET", "/api/v1/jobs/"+job.JobID, nil, f.bobCookie, nil)
-	assertAccountStatus(t, resp, body, 404, "not_found")
+	resp, body = apiclient.DoJSON(t, f.TI, "GET", "/api/v1/jobs/"+job.JobID, nil, f.BobCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 404, "not_found")
 
 	bookPath := addressBooksPath + "/" + job.AddressBookID
 	groupPath := func() string {
-		res, raw := doJSONReq(t, f.ti, "GET", bookPath+"/groups", nil, f.aliceCookie, nil)
-		assertAccountStatus(t, res, raw, 200, "")
-		items := decodeIsolation[struct{ Items []struct{ ID string } }](t, raw).Items
+		res, raw := apiclient.DoJSON(t, f.TI, "GET", bookPath+"/groups", nil, f.AliceCookie, nil)
+		apiclient.AssertStatus(t, res, raw, 200, "")
+		items := apiclient.Decode[struct{ Items []struct{ ID string } }](t, raw).Items
 		if len(items) == 0 {
 			t.Fatalf("group missing: %s", raw)
 		}
 		return contactGroupsPath + "/" + items[0].ID
 	}()
-	resp, body = doJSONReq(t, f.ti, "GET", bookPath+"/contacts", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	item := decodeIsolation[struct {
+	resp, body = apiclient.DoJSON(t, f.TI, "GET", bookPath+"/contacts", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	item := apiclient.Decode[struct {
 		Items []struct {
 			ID          string
 			DisplayName string `json:"display_name"`
@@ -145,8 +146,8 @@ func TestContactImportExport(t *testing.T) {
 	}
 	export := func(path string, want string) {
 		t.Helper()
-		res, raw := doJSONReq(t, f.ti, "GET", path+"/export", nil, f.aliceCookie, nil)
-		assertAccountStatus(t, res, raw, 200, "")
+		res, raw := apiclient.DoJSON(t, f.TI, "GET", path+"/export", nil, f.AliceCookie, nil)
+		apiclient.AssertStatus(t, res, raw, 200, "")
 		if string(raw) != want || !strings.Contains(res.Header.Get("Content-Disposition"), ".vcf") ||
 			!strings.HasPrefix(res.Header.Get("Content-Type"), "text/vcard") {
 			t.Fatalf("bad export %s: %q %v", path, raw, res.Header)
@@ -160,19 +161,19 @@ func TestContactImportExport(t *testing.T) {
 	renamedGroup := strings.Replace(group, "FN:Surveyors", "FN:Observatory", 1)
 
 	payload = map[string]string{"address_book_id": job.AddressBookID, "vcard": group + strings.Replace(card, "Ada Lovelace", "Augusta Lovelace", 1)}
-	resp, body = doJSONReq(t, f.ti, "POST", transfer+"/preview", payload, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, 200, "")
-	if got := decodeIsolation[summary](t, body); got.Collisions != 2 {
+	resp, body = apiclient.DoJSON(t, f.TI, "POST", transfer+"/preview", payload, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	if got := apiclient.Decode[summary](t, body); got.Collisions != 2 {
 		t.Fatalf("bad collision counts: %s", body)
 	}
 	for _, path := range []string{transfer + "/preview", transfer} {
-		resp, body = doJSONReq(t, f.ti, "POST", path, payload, f.bobCookie, headers)
-		assertAccountStatus(t, resp, body, 404, "not_found")
+		resp, body = apiclient.DoJSON(t, f.TI, "POST", path, payload, f.BobCookie, headers)
+		apiclient.AssertStatus(t, resp, body, 404, "not_found")
 	}
-	resp, body = doJSONReq(t, f.ti, "POST", contactsPath+"/export", map[string]any{"contact_ids": []string{item.ID}}, f.bobCookie, headers)
-	assertAccountStatus(t, resp, body, 404, "not_found")
-	resp, body = doJSONReq(t, f.ti, "POST", contactsPath+"/export", map[string]any{"contact_ids": []string{item.ID, item.ID}}, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, 200, "")
+	resp, body = apiclient.DoJSON(t, f.TI, "POST", contactsPath+"/export", map[string]any{"contact_ids": []string{item.ID}}, f.BobCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 404, "not_found")
+	resp, body = apiclient.DoJSON(t, f.TI, "POST", contactsPath+"/export", map[string]any{"contact_ids": []string{item.ID, item.ID}}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 200, "")
 	if string(body) != card {
 		t.Fatalf("selection changed source: %q", body)
 	}
@@ -206,9 +207,9 @@ func TestContactImportExport(t *testing.T) {
 	export(groupPath, emptyGroup)
 	assertContactSearchIDs(t, f, "planetarium", job.AddressBookID)
 	groupList := bookPath + "/contacts?group_id=" + strings.TrimPrefix(groupPath, contactGroupsPath+"/")
-	resp, body = doJSONReq(t, f.ti, "GET", groupList, nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	if len(decodeIsolation[struct{ Items []any }](t, body).Items) != 0 {
+	resp, body = apiclient.DoJSON(t, f.TI, "GET", groupList, nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	if len(apiclient.Decode[struct{ Items []any }](t, body).Items) != 0 {
 		t.Fatalf("updated group left a stale membership: %s", body)
 	}
 	payload["vcard"] = group
@@ -218,8 +219,8 @@ func TestContactImportExport(t *testing.T) {
 
 	payload["duplicate_policy"] = "duplicate"
 	finish(start(), `"created":2`)
-	resp, body = doJSONReq(t, f.ti, "GET", bookPath+"/export", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
+	resp, body = apiclient.DoJSON(t, f.TI, "GET", bookPath+"/export", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
 	if strings.Count(string(body), "BEGIN:VCARD") != 4 || strings.Count(string(body), "MEMBER;X-KEEP=yes:") != 2 ||
 		strings.Count(string(body), "MEMBER;X-KEEP=yes:urn:uuid:12345678-abcd-4444-8888-123456789abc") != 1 {
 		t.Fatalf("duplicated group lost its member linkage or metadata: %s", body)
@@ -230,37 +231,27 @@ func TestContactImportExport(t *testing.T) {
 	withoutUID := strings.Replace(card, "UID:urn:uuid:12345678-abcd-4444-8888-123456789abc\r\n", "", 1)
 	unclosed := "BEGIN:VCARD\nVERSION:4.0\nFN:Incomplete\n"
 	payload = map[string]string{"new_address_book_name": "Mixed", "vcard": card + changed + unclosed + withoutUID}
-	resp, body = doJSONReq(t, f.ti, "POST", transfer+"/preview", payload, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, 200, "")
-	mixed := decodeIsolation[summary](t, body)
+	resp, body = apiclient.DoJSON(t, f.TI, "POST", transfer+"/preview", payload, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	mixed := apiclient.Decode[summary](t, body)
 	if mixed.Contacts != 3 || mixed.Malformed != 1 || mixed.Collisions != 1 || len(mixed.Entries[3].Warnings) != 1 {
 		t.Fatalf("missing collision, malformed boundary, or missing UID warning: %s", body)
 	}
 	finish(start(), `"created":2`)
 
-	resp, body = doJSONReq(t, f.ti, "GET", contactsPath+"/"+item.ID, nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
+	resp, body = apiclient.DoJSON(t, f.TI, "GET", contactsPath+"/"+item.ID, nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
 	headers["If-Match"] = resp.Header.Get("ETag")
-	resp, body = doJSONReq(t, f.ti, "DELETE", contactsPath+"/"+item.ID, nil, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, 204, "")
+	resp, body = apiclient.DoJSON(t, f.TI, "DELETE", contactsPath+"/"+item.ID, nil, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 204, "")
 	export(groupPath, strings.Replace(group, "MEMBER;X-KEEP=yes:urn:uuid:12345678-abcd-4444-8888-123456789abc\n", "", 1))
 }
 
-func contactImportIsolationTarget(t *testing.T, f isolationFixture) isolationTarget {
-	t.Helper()
-	target := contactIsolationTarget(false)(t, f)
-	target.payload = map[string]string{
-		"address_book_id": target.id,
-		"vcard":           "BEGIN:VCARD\nVERSION:4.0\nFN:Private\nUID:urn:example:private\nEND:VCARD\n",
-	}
-	return target
-}
-
 func TestContactImportRetriesWithoutLeavingPartialData(t *testing.T) {
-	f := newIsolationFixture(t)
+	f := newContactsFixture(t)
 	exec := func(statement string) {
 		t.Helper()
-		if _, err := f.ti.DB.Writer().ExecContext(t.Context(), statement); err != nil {
+		if _, err := f.TI.DB.Writer().ExecContext(t.Context(), statement); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -271,41 +262,41 @@ func TestContactImportRetriesWithoutLeavingPartialData(t *testing.T) {
 		BEGIN SELECT RAISE(IGNORE); END`)
 	const card = "BEGIN:VCARD\nVERSION:4.0\nFN:Ada\nUID:ada\nEND:VCARD\n"
 	second := strings.NewReplacer("FN:Ada", "FN:Lin", "UID:ada", "UID:lin").Replace(card)
-	headers := sameOriginHeaders(f.ti)
-	resp, body := doJSONReq(t, f.ti, "POST", contactsPath+"/import", map[string]string{
+	headers := apiclient.SameOriginHeaders(f.TI)
+	resp, body := apiclient.DoJSON(t, f.TI, "POST", contactsPath+"/import", map[string]string{
 		"new_address_book_name": "Retry import", "vcard": card + second,
-	}, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, 202, "")
-	job := decodeIsolation[struct {
+	}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 202, "")
+	job := apiclient.Decode[struct {
 		JobID  string `json:"job_id"`
 		BookID string `json:"address_book_id"`
 	}](t, body)
 	readJob := func() jobs.Job {
-		res, raw := doJSONReq(t, f.ti, "GET", "/api/v1/jobs/"+job.JobID, nil, f.aliceCookie, nil)
-		assertAccountStatus(t, res, raw, 200, "")
-		return decodeIsolation[jobs.Job](t, raw)
+		res, raw := apiclient.DoJSON(t, f.TI, "GET", "/api/v1/jobs/"+job.JobID, nil, f.AliceCookie, nil)
+		apiclient.AssertStatus(t, res, raw, 200, "")
+		return apiclient.Decode[jobs.Job](t, raw)
 	}
-	waitUntilApp(t, func() bool {
+	eventuallyContacts(t, "rolled-back import queued for retry", func() bool {
 		state := readJob()
 		return state.Status == jobs.StatusQueued && state.Attempts == 1 &&
 			state.LastError != nil && *state.LastError == jobs.ErrLeaseLost.Error()
-	}, "rolled-back import queued for retry")
+	})
 	path := addressBooksPath + "/" + job.BookID + "/contacts"
-	resp, body = doJSONReq(t, f.ti, "GET", path, nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 404, "not_found")
+	resp, body = apiclient.DoJSON(t, f.TI, "GET", path, nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 404, "not_found")
 
 	exec("DROP TRIGGER test_import_completion")
-	f.ti.Clock.Advance(time.Minute)
-	waitUntilApp(t, func() bool {
+	f.TI.Clock.Advance(time.Minute)
+	eventuallyContacts(t, "retried Contact import succeeded", func() bool {
 		return readJob().Status == jobs.StatusSucceeded
-	}, "retried Contact import succeeded")
-	resp, body = doJSONReq(t, f.ti, "GET", path, nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	if len(decodeIsolation[struct{ Items []any }](t, body).Items) != 2 {
+	})
+	resp, body = apiclient.DoJSON(t, f.TI, "GET", path, nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	if len(apiclient.Decode[struct{ Items []any }](t, body).Items) != 2 {
 		t.Fatalf("retried import did not commit its Contacts once: %s", body)
 	}
 	var payload string
-	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), "SELECT payload_json FROM jobs WHERE id = ?", job.JobID).Scan(&payload); err != nil {
+	if err := f.TI.DB.Reader().QueryRowContext(t.Context(), "SELECT payload_json FROM jobs WHERE id = ?", job.JobID).Scan(&payload); err != nil {
 		t.Fatal(err)
 	}
 	if payload != "{}" {
@@ -314,24 +305,24 @@ func TestContactImportRetriesWithoutLeavingPartialData(t *testing.T) {
 }
 
 func TestContactImportDiscardsSourceAfterPermanentFailure(t *testing.T) {
-	f := newIsolationFixture(t)
+	f := newContactsFixture(t)
 	// Simulate an Address Book disappearing after an otherwise valid job
 	// was accepted. The worker must discard the input when the retry ends.
-	job, err := f.ti.Jobs.Enqueue(t.Context(), jobs.EnqueueInput{
-		WorkspaceID: f.alice.WorkspaceID, Kind: "contacts.import",
+	job, err := f.TI.Jobs.Enqueue(t.Context(), jobs.EnqueueInput{
+		WorkspaceID: f.Alice.WorkspaceID, Kind: "contacts.import",
 		Payload: []byte(`{"address_book_id":"abk_00000000-0000-7000-8000-000000000000","vcard":"BEGIN:VCARD\nVERSION:4.0\nFN:Private\nEND:VCARD\n"}`),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitUntilApp(t, func() bool {
-		res, body := doJSONReq(t, f.ti, "GET", "/api/v1/jobs/"+job.ID, nil, f.aliceCookie, nil)
-		assertAccountStatus(t, res, body, 200, "")
-		state := decodeIsolation[jobs.Job](t, body)
+	eventuallyContacts(t, "unavailable Address Book fails the import", func() bool {
+		res, body := apiclient.DoJSON(t, f.TI, "GET", "/api/v1/jobs/"+job.ID, nil, f.AliceCookie, nil)
+		apiclient.AssertStatus(t, res, body, 200, "")
+		state := apiclient.Decode[jobs.Job](t, body)
 		return state.Status == jobs.StatusFailed
-	}, "unavailable Address Book fails the import")
+	})
 	var payload string
-	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), "SELECT payload_json FROM jobs WHERE id = ?", job.ID).Scan(&payload); err != nil {
+	if err := f.TI.DB.Reader().QueryRowContext(t.Context(), "SELECT payload_json FROM jobs WHERE id = ?", job.ID).Scan(&payload); err != nil {
 		t.Fatal(err)
 	}
 	if payload != "{}" {
@@ -343,7 +334,7 @@ func TestContactImportUpgradePreservesGroups(t *testing.T) {
 	migrations := testutil.MigrationsBefore(t, "preserve_imported_group_names")
 	dataDir := t.TempDir()
 	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
-	user, cookie := setupAdminHTTP(t, older, "import-upgrade@example.test", "import-upgrade", isolationPassword)
+	user, cookie := apiclient.SetupAdmin(t, older, "import-upgrade@example.test", "import-upgrade", testPassword)
 	bookID := seedLegacyAddressBook(t, older, user.WorkspaceID, "existing", "Existing")
 	book := addressBooksPath + "/" + bookID
 	// Seed the old schema without invoking the current search-index writers.
@@ -369,17 +360,17 @@ func TestContactImportUpgradePreservesGroups(t *testing.T) {
 	if err != nil || len(backups) != 1 {
 		t.Fatalf("expected one pre-migration backup, got %v (%v)", backups, err)
 	}
-	resp, body := doJSONReq(t, upgraded, "GET", path, nil, cookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	after := decodeIsolation[groupDocument](t, body)
+	resp, body := apiclient.DoJSON(t, upgraded, "GET", path, nil, cookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	after := apiclient.Decode[groupDocument](t, body)
 	if before != after {
 		t.Fatalf("group changed across upgrade: %+v vs %+v", before, after)
 	}
-	resp, body = doJSONReq(t, upgraded, "GET", book+"/contacts?group_id="+group.ID, nil, cookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	members := decodeIsolation[struct{ Items []struct{ ID string } }](t, body).Items
+	resp, body = apiclient.DoJSON(t, upgraded, "GET", book+"/contacts?group_id="+group.ID, nil, cookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	members := apiclient.Decode[struct{ Items []struct{ ID string } }](t, body).Items
 	if len(members) != 1 || members[0].ID != person.ID {
 		t.Fatalf("group membership lost across upgrade: %s", body)
 	}
-	assertContactSearchIDs(t, isolationFixture{ti: upgraded, aliceCookie: cookie}, `"existing group"`, bookID, person.ID)
+	assertContactSearchIDs(t, contactsFixture{TI: upgraded, AliceCookie: cookie}, `"existing group"`, bookID, person.ID)
 }
