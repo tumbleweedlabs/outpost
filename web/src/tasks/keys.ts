@@ -32,6 +32,10 @@ export type TaskKeyCommand =
   | { type: 'open' }
   | { type: 'clear-selection' };
 
+export type TaskReorderCommand =
+  | { type: 'reorder-vertical'; direction: 'up' | 'down' }
+  | { type: 'move-column'; direction: 'left' | 'right' };
+
 export function isTaskKeyBlockedTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   return Boolean(target.isContentEditable || target.closest(BLOCKED_TARGET_SELECTOR));
@@ -128,6 +132,38 @@ export function resolveTaskKeyCommand(
   }
 }
 
+/**
+ * Maps `Shift+Arrow` keyboard shortcuts on the Tasks surface to Card/row
+ * reordering within a Column (`Shift+↑/↓`) or moving across Columns
+ * (`Shift+←/→`) per Story 27.
+ */
+export function resolveTaskReorderCommand(
+  event: TaskKeyEventLike,
+  options: {
+    canReorderVertical: boolean;
+    canMoveColumn: boolean;
+    hasActiveTask: boolean;
+  },
+): TaskReorderCommand | null {
+  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || !event.shiftKey) {
+    return null;
+  }
+  if (event.isBlockedTarget || !options.hasActiveTask) return null;
+
+  switch (event.key) {
+    case 'ArrowUp':
+      return options.canReorderVertical ? { type: 'reorder-vertical', direction: 'up' } : null;
+    case 'ArrowDown':
+      return options.canReorderVertical ? { type: 'reorder-vertical', direction: 'down' } : null;
+    case 'ArrowLeft':
+      return options.canMoveColumn ? { type: 'move-column', direction: 'left' } : null;
+    case 'ArrowRight':
+      return options.canMoveColumn ? { type: 'move-column', direction: 'right' } : null;
+    default:
+      return null;
+  }
+}
+
 /** Focuses a task Card or row inside `.tasks-surface` and scrolls it cleanly into view. */
 export function focusTaskElement(id: string): void {
   requestAnimationFrame(() => {
@@ -143,16 +179,21 @@ export interface UseTaskKeysOptions {
   activeTask: Task | undefined;
   enableHorizontal: boolean;
   canClearSelection: boolean;
+  canReorderVertical?: boolean;
+  canMoveColumn?: boolean;
   paused: boolean;
   onSelect: (id: string) => void;
   onOpen: (task: Task) => void;
   onClearSelection: () => void;
+  onReorderVertical?: (direction: 'up' | 'down') => void;
+  onMoveColumn?: (direction: 'left' | 'right') => void;
 }
 
 /**
  * Page-load keyboard navigation for Tasks (Board, List, Today): arrow keys walk
  * Cards immediately without clicking first, `Enter` opens the selected Card,
- * and `Escape` clears multi-selection.
+ * `Escape` clears multi-selection, and `Shift+Arrow` reorders or moves across
+ * Columns.
  */
 export function useTaskKeys(options: UseTaskKeysOptions): void {
   const latestRef = useRef(options);
@@ -163,23 +204,38 @@ export function useTaskKeys(options: UseTaskKeysOptions): void {
       const latest = latestRef.current;
       if (latest.paused || isTaskKeyOverlayOpen()) return;
       const target = event.target instanceof HTMLElement ? event.target : null;
-      const command = resolveTaskKeyCommand(
-        {
-          key: event.key,
-          metaKey: event.metaKey,
-          ctrlKey: event.ctrlKey,
-          altKey: event.altKey,
-          shiftKey: event.shiftKey,
-          defaultPrevented: event.defaultPrevented,
-          isBlockedTarget: isTaskKeyBlockedTarget(target),
-          isInteractiveTarget: Boolean(target?.closest('button, a')),
-        },
-        {
-          enableHorizontal: latest.enableHorizontal,
+      const keyLike: TaskKeyEventLike = {
+        key: event.key,
+        metaKey: event.metaKey,
+        ctrlKey: event.ctrlKey,
+        altKey: event.altKey,
+        shiftKey: event.shiftKey,
+        defaultPrevented: event.defaultPrevented,
+        isBlockedTarget: isTaskKeyBlockedTarget(target),
+        isInteractiveTarget: Boolean(target?.closest('button, a')),
+      };
+
+      if (event.shiftKey) {
+        const reorder = resolveTaskReorderCommand(keyLike, {
+          canReorderVertical: Boolean(latest.canReorderVertical && latest.onReorderVertical),
+          canMoveColumn: Boolean(latest.canMoveColumn && latest.onMoveColumn),
           hasActiveTask: Boolean(latest.activeTask),
-          canClearSelection: latest.canClearSelection,
-        },
-      );
+        });
+        if (!reorder) return;
+        event.preventDefault();
+        if (reorder.type === 'reorder-vertical') {
+          latest.onReorderVertical?.(reorder.direction);
+        } else {
+          latest.onMoveColumn?.(reorder.direction);
+        }
+        return;
+      }
+
+      const command = resolveTaskKeyCommand(keyLike, {
+        enableHorizontal: latest.enableHorizontal,
+        hasActiveTask: Boolean(latest.activeTask),
+        canClearSelection: latest.canClearSelection,
+      });
       if (!command) return;
 
       if (command.type === 'open') {
