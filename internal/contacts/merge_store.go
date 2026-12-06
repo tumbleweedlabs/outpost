@@ -95,6 +95,11 @@ func (s *Service) MergeContacts(ctx context.Context, p *authctx.Principal, origi
 		if err != nil {
 			return err
 		}
+		if hook := s.getContactFollowHook(); hook != nil {
+			if err := hook.OnContactsMergedTx(ctx, q, origin, survivor, duplicates); err != nil {
+				return err
+			}
+		}
 		if err := s.transferMergedContactGroupsTx(ctx, q, origin, survivor, duplicates); err != nil {
 			return err
 		}

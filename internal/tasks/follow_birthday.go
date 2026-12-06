@@ -246,119 +246,321 @@ func (s *Service) OnContactUpsertTx(ctx context.Context, q *sqlcgen.Queries, _ c
 	defaults := s.resolveReminderDefaults(ctx, row.WorkspaceID)
 
 	for _, t := range candidates {
-		today, loc, _ := s.resolveFollowTodayAndLoc(ctx, row.WorkspaceID, t.FollowTimezone, "")
-		restingInDone := t.CompletedAt.Valid && t.ReturnDate.Valid && !IsReturnedRecurring(t, today)
-		openOrReturned := !t.CompletedAt.Valid || IsReturnedRecurring(t, today)
-		if !restingInDone && !openOrReturned {
-			continue
-		}
-
-		// If the Contact's birthday month/day did not change (e.g. only name,
-		// phone, email, or birth year changed), leave the task untouched so
-		// snoozes and overdue tasks are preserved with no spurious version bump.
-		if t.ScheduledDueDate.Valid && matchesBirthdayMonthDay(t.ScheduledDueDate.String, month, day) {
-			continue
-		}
-
-		var (
-			nextDue       string
-			newStartDate  = t.StartDate
-			newReturnDate = t.ReturnDate
-		)
-		if restingInDone {
-			completedDay := today
-			if ts, pErr := time.Parse(time.RFC3339Nano, t.CompletedAt.String); pErr == nil {
-				completedDay = ts.In(loc).Format(time.DateOnly)
-			}
-			minExclusive := completedDay
-			if hist, hErr := q.GetLatestTaskCompletionHistoryForTask(ctx, sqlcgen.GetLatestTaskCompletionHistoryForTaskParams{
-				WorkspaceID: row.WorkspaceID,
-				TaskID:      t.ID,
-			}); hErr == nil {
-				histSched := hist.ScheduledDueDate.String
-				if strings.TrimSpace(histSched) == "" {
-					histSched = hist.DueDate
-				}
-				if histSched > minExclusive {
-					minExclusive = histSched
-				}
-			} else if !errors.Is(hErr, sql.ErrNoRows) {
-				return hErr
-			}
-			nextDue, err = nextBirthdayOccurrence(month, day, minExclusive, false)
-			if err != nil {
-				return err
-			}
-			retStr, rErr := computeFollowReturnDate(nextDue, completedDay, t.FollowShowDaysBefore, weekStart)
-			if rErr != nil {
-				return rErr
-			}
-			newStartDate = sql.NullString{}
-			newReturnDate = sql.NullString{String: retStr, Valid: true}
-		} else {
-			nextDue, err = nextBirthdayOccurrence(month, day, today, true)
-			if err != nil {
-				return err
-			}
-			if !t.CompletedAt.Valid {
-				newStartDate = computeFollowStartDate(nextDue, t.FollowShowDaysBefore)
-			}
-		}
-
-		newDueDate := sql.NullString{String: nextDue, Valid: true}
-		newDueTime := sql.NullString{}
-		newSchedDate := newDueDate
-		newSchedTime := sql.NullString{}
-
-		reminderKind, reminderOffset, reminderTime, rErr := resolveReminderOnScheduleChange(
-			defaults,
-			t.DueDate, t.DueTime,
-			t.ReminderKind, t.ReminderOffsetMinutes, t.ReminderTime,
-			newDueDate, newDueTime,
-			nil,
-		)
-		if rErr != nil {
-			return rErr
-		}
-
-		unchanged := t.DueDate == newDueDate &&
-			t.DueTime == newDueTime &&
-			t.ScheduledDueDate == newSchedDate &&
-			t.ScheduledDueTime == newSchedTime &&
-			t.StartDate == newStartDate &&
-			t.ReturnDate == newReturnDate &&
-			t.ReminderKind == reminderKind &&
-			t.ReminderOffsetMinutes == reminderOffset &&
-			t.ReminderTime == reminderTime
-		if unchanged {
-			continue
-		}
-
-		updated, sErr := q.SyncBirthdayFollowingTaskSchedule(ctx, sqlcgen.SyncBirthdayFollowingTaskScheduleParams{
-			DueDate:               newDueDate,
-			DueTime:               newDueTime,
-			ScheduledDueDate:      newSchedDate,
-			ScheduledDueTime:      newSchedTime,
-			StartDate:             newStartDate,
-			ReturnDate:            newReturnDate,
-			ReminderKind:          reminderKind,
-			ReminderOffsetMinutes: reminderOffset,
-			ReminderTime:          reminderTime,
-			UpdatedAt:             nowStr,
-			WorkspaceID:           row.WorkspaceID,
-			ID:                    t.ID,
-		})
+		updated, changed, sErr := s.syncSingleBirthdayFollowingTaskTx(ctx, q, row.WorkspaceID, t, month, day, weekStart, defaults, nowStr)
 		if sErr != nil {
-			return fmt.Errorf("tasks: sync birthday-following task schedule: %w", sErr)
+			return sErr
 		}
-
-		if newDueDate != t.DueDate || newDueTime != t.DueTime ||
-			reminderKind != t.ReminderKind || reminderOffset != t.ReminderOffsetMinutes || reminderTime != t.ReminderTime {
-			if err := s.clearTaskReminderPushesTx(ctx, q, row.WorkspaceID, t.ID); err != nil {
-				return err
-			}
+		if !changed {
+			continue
 		}
 		if err := s.recordTaskChangeTx(ctx, q, row.WorkspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// syncSingleBirthdayFollowingTaskTx reconciles one birthday-following task's
+// schedule to (month, day). It returns (updatedRow, true, nil) if the row was
+// modified, or (t, false, nil) when no change was needed.
+func (s *Service) syncSingleBirthdayFollowingTaskTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	workspaceID string,
+	t sqlcgen.Task,
+	month time.Month,
+	day int,
+	weekStart string,
+	defaults ReminderDefaults,
+	nowStr string,
+) (sqlcgen.Task, bool, error) {
+	today, loc, _ := s.resolveFollowTodayAndLoc(ctx, workspaceID, t.FollowTimezone, "")
+	restingInDone := t.CompletedAt.Valid && t.ReturnDate.Valid && !IsReturnedRecurring(t, today)
+	openOrReturned := !t.CompletedAt.Valid || IsReturnedRecurring(t, today)
+	if !restingInDone && !openOrReturned {
+		return t, false, nil
+	}
+
+	// If the Contact's birthday month/day did not change (e.g. only name,
+	// phone, email, or birth year changed), leave the task untouched so
+	// snoozes and overdue tasks are preserved with no spurious version bump.
+	if t.ScheduledDueDate.Valid && matchesBirthdayMonthDay(t.ScheduledDueDate.String, month, day) {
+		return t, false, nil
+	}
+
+	var (
+		nextDue       string
+		newStartDate  = t.StartDate
+		newReturnDate = t.ReturnDate
+		err           error
+	)
+	if restingInDone {
+		completedDay := today
+		if ts, pErr := time.Parse(time.RFC3339Nano, t.CompletedAt.String); pErr == nil {
+			completedDay = ts.In(loc).Format(time.DateOnly)
+		}
+		minExclusive := completedDay
+		if hist, hErr := q.GetLatestTaskCompletionHistoryForTask(ctx, sqlcgen.GetLatestTaskCompletionHistoryForTaskParams{
+			WorkspaceID: workspaceID,
+			TaskID:      t.ID,
+		}); hErr == nil {
+			histSched := hist.ScheduledDueDate.String
+			if strings.TrimSpace(histSched) == "" {
+				histSched = hist.DueDate
+			}
+			if histSched > minExclusive {
+				minExclusive = histSched
+			}
+		} else if !errors.Is(hErr, sql.ErrNoRows) {
+			return sqlcgen.Task{}, false, hErr
+		}
+		nextDue, err = nextBirthdayOccurrence(month, day, minExclusive, false)
+		if err != nil {
+			return sqlcgen.Task{}, false, err
+		}
+		retStr, rErr := computeFollowReturnDate(nextDue, completedDay, t.FollowShowDaysBefore, weekStart)
+		if rErr != nil {
+			return sqlcgen.Task{}, false, rErr
+		}
+		newStartDate = sql.NullString{}
+		newReturnDate = sql.NullString{String: retStr, Valid: true}
+	} else {
+		nextDue, err = nextBirthdayOccurrence(month, day, today, true)
+		if err != nil {
+			return sqlcgen.Task{}, false, err
+		}
+		if !t.CompletedAt.Valid {
+			newStartDate = computeFollowStartDate(nextDue, t.FollowShowDaysBefore)
+		}
+	}
+
+	newDueDate := sql.NullString{String: nextDue, Valid: true}
+	newDueTime := sql.NullString{}
+	newSchedDate := newDueDate
+	newSchedTime := sql.NullString{}
+
+	reminderKind, reminderOffset, reminderTime, rErr := resolveReminderOnScheduleChange(
+		defaults,
+		t.DueDate, t.DueTime,
+		t.ReminderKind, t.ReminderOffsetMinutes, t.ReminderTime,
+		newDueDate, newDueTime,
+		nil,
+	)
+	if rErr != nil {
+		return sqlcgen.Task{}, false, rErr
+	}
+
+	unchanged := t.DueDate == newDueDate &&
+		t.DueTime == newDueTime &&
+		t.ScheduledDueDate == newSchedDate &&
+		t.ScheduledDueTime == newSchedTime &&
+		t.StartDate == newStartDate &&
+		t.ReturnDate == newReturnDate &&
+		t.ReminderKind == reminderKind &&
+		t.ReminderOffsetMinutes == reminderOffset &&
+		t.ReminderTime == reminderTime
+	if unchanged {
+		return t, false, nil
+	}
+
+	updated, sErr := q.SyncBirthdayFollowingTaskSchedule(ctx, sqlcgen.SyncBirthdayFollowingTaskScheduleParams{
+		DueDate:               newDueDate,
+		DueTime:               newDueTime,
+		ScheduledDueDate:      newSchedDate,
+		ScheduledDueTime:      newSchedTime,
+		StartDate:             newStartDate,
+		ReturnDate:            newReturnDate,
+		ReminderKind:          reminderKind,
+		ReminderOffsetMinutes: reminderOffset,
+		ReminderTime:          reminderTime,
+		UpdatedAt:             nowStr,
+		WorkspaceID:           workspaceID,
+		ID:                    t.ID,
+	})
+	if sErr != nil {
+		return sqlcgen.Task{}, false, fmt.Errorf("tasks: sync birthday-following task schedule: %w", sErr)
+	}
+
+	if newDueDate != t.DueDate || newDueTime != t.DueTime ||
+		reminderKind != t.ReminderKind || reminderOffset != t.ReminderOffsetMinutes || reminderTime != t.ReminderTime {
+		if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, t.ID); err != nil {
+			return sqlcgen.Task{}, false, err
+		}
+	}
+	return updated, true, nil
+}
+
+// reconcileBirthdayFollowOnReactivateTx re-checks a birthday-following task
+// when it is unarchived or restored from Trash: if the followed Contact was
+// deleted or its birthday was removed while the task was inactive, the task is
+// detached and flagged follow_event_deleted = true; if the birthday moved, its
+// schedule is synced to the current birthday.
+func (s *Service) reconcileBirthdayFollowOnReactivateTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	workspaceID string,
+	row sqlcgen.Task,
+	nowStr string,
+) (sqlcgen.Task, error) {
+	if row.FollowKind != FollowKindBirthday {
+		return row, nil
+	}
+	if !row.FollowContactID.Valid || strings.TrimSpace(row.FollowContactID.String) == "" {
+		detached, err := q.DetachBirthdayFollowingTask(ctx, sqlcgen.DetachBirthdayFollowingTaskParams{
+			FollowEventDeleted: 1,
+			UpdatedAt:          nowStr,
+			WorkspaceID:        workspaceID,
+			ID:                 row.ID,
+		})
+		if err != nil {
+			return sqlcgen.Task{}, fmt.Errorf("tasks: detach orphaned birthday task on reactivate: %w", err)
+		}
+		return detached, nil
+	}
+	contact, err := q.GetFollowContactByID(ctx, sqlcgen.GetFollowContactByIDParams{
+		WorkspaceID: workspaceID,
+		ID:          row.FollowContactID.String,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		detached, dErr := q.DetachBirthdayFollowingTask(ctx, sqlcgen.DetachBirthdayFollowingTaskParams{
+			FollowEventDeleted: 1,
+			UpdatedAt:          nowStr,
+			WorkspaceID:        workspaceID,
+			ID:                 row.ID,
+		})
+		if dErr != nil {
+			return sqlcgen.Task{}, fmt.Errorf("tasks: detach deleted-contact birthday task on reactivate: %w", dErr)
+		}
+		return detached, nil
+	}
+	if err != nil {
+		return sqlcgen.Task{}, fmt.Errorf("tasks: load followed contact on reactivate: %w", err)
+	}
+	month, day := contacts.Birthday(contact.Card)
+	if day == 0 {
+		detached, dErr := q.DetachBirthdayFollowingTask(ctx, sqlcgen.DetachBirthdayFollowingTaskParams{
+			FollowEventDeleted: 1,
+			UpdatedAt:          nowStr,
+			WorkspaceID:        workspaceID,
+			ID:                 row.ID,
+		})
+		if dErr != nil {
+			return sqlcgen.Task{}, fmt.Errorf("tasks: detach birthday-removed task on reactivate: %w", dErr)
+		}
+		return detached, nil
+	}
+	weekStart := s.resolveWeekStart(ctx, workspaceID)
+	defaults := s.resolveReminderDefaults(ctx, workspaceID)
+	updated, _, sErr := s.syncSingleBirthdayFollowingTaskTx(ctx, q, workspaceID, row, month, day, weekStart, defaults, nowStr)
+	if sErr != nil {
+		return sqlcgen.Task{}, sErr
+	}
+	return updated, nil
+}
+
+// OnContactsMergedTx implements contacts.ContactFollowHook. Before MergeContacts
+// deletes duplicate Contacts, any Task following a duplicate's birthday is
+// rebound to survivor (and synced to survivor's birthday, with a survivor link
+// added if missing) so merging duplicate Contacts never falsely flags tasks as
+// deleted.
+func (s *Service) OnContactsMergedTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	_ contacts.Origin,
+	survivor sqlcgen.Contact,
+	duplicates []sqlcgen.Contact,
+) error {
+	if len(duplicates) == 0 {
+		return nil
+	}
+	dupIDs := make([]sql.NullString, 0, len(duplicates))
+	for _, d := range duplicates {
+		if d.ID != "" && d.ID != survivor.ID {
+			dupIDs = append(dupIDs, sql.NullString{String: d.ID, Valid: true})
+		}
+	}
+	if len(dupIDs) == 0 {
+		return nil
+	}
+	candidates, err := q.ListAllTasksFollowingContacts(ctx, sqlcgen.ListAllTasksFollowingContactsParams{
+		WorkspaceID: survivor.WorkspaceID,
+		ContactIds:  dupIDs,
+	})
+	if err != nil {
+		return fmt.Errorf("tasks: list tasks following merged contacts: %w", err)
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+
+	nowStr := db.FormatTime(s.clock.Now().UTC())
+	month, day := contacts.Birthday(survivor.Card)
+	weekStart := s.resolveWeekStart(ctx, survivor.WorkspaceID)
+	defaults := s.resolveReminderDefaults(ctx, survivor.WorkspaceID)
+
+	for _, t := range candidates {
+		rebound, err := q.RebindBirthdayFollowingTaskContact(ctx, sqlcgen.RebindBirthdayFollowingTaskContactParams{
+			FollowContactID: sql.NullString{String: survivor.ID, Valid: true},
+			UpdatedAt:       nowStr,
+			WorkspaceID:     survivor.WorkspaceID,
+			ID:              t.ID,
+		})
+		if err != nil {
+			return fmt.Errorf("tasks: rebind merged contact birthday task: %w", err)
+		}
+		// Archived or trashed tasks are rebound quietly and reconciled if later reactivated.
+		if rebound.ArchivedAt.Valid || rebound.DeletedAt.Valid {
+			continue
+		}
+
+		// Ensure the active task links to the surviving Contact as well.
+		existingLinks, lErr := q.ListTaskLinksByTask(ctx, sqlcgen.ListTaskLinksByTaskParams{
+			WorkspaceID: survivor.WorkspaceID,
+			TaskID:      rebound.ID,
+		})
+		if lErr != nil {
+			return fmt.Errorf("tasks: list links on merge rebind: %w", lErr)
+		}
+		hasSurvivorLink := false
+		for _, el := range existingLinks {
+			if el.TargetKind == LinkKindContact && el.TargetID == survivor.ID {
+				hasSurvivorLink = true
+				break
+			}
+		}
+		if !hasSurvivorLink {
+			incoming := make([]TaskLinkInput, 0, len(existingLinks)+1)
+			for _, el := range existingLinks {
+				incoming = append(incoming, TaskLinkInput{Kind: el.TargetKind, TargetID: el.TargetID})
+			}
+			incoming = append(incoming, TaskLinkInput{Kind: LinkKindContact, TargetID: survivor.ID})
+			prepared, pErr := prepareTaskLinksTx(ctx, q, survivor.WorkspaceID, rebound.ID, incoming, existingLinks)
+			if pErr != nil {
+				return pErr
+			}
+			if err := replaceTaskLinksTx(ctx, q, survivor.WorkspaceID, rebound.ID, prepared, nowStr); err != nil {
+				return err
+			}
+		}
+
+		finalRow := rebound
+		if day == 0 {
+			finalRow, err = q.DetachBirthdayFollowingTask(ctx, sqlcgen.DetachBirthdayFollowingTaskParams{
+				FollowEventDeleted: 1,
+				UpdatedAt:          nowStr,
+				WorkspaceID:        survivor.WorkspaceID,
+				ID:                 rebound.ID,
+			})
+			if err != nil {
+				return fmt.Errorf("tasks: detach merged task without survivor birthday: %w", err)
+			}
+		} else {
+			finalRow, _, err = s.syncSingleBirthdayFollowingTaskTx(ctx, q, survivor.WorkspaceID, rebound, month, day, weekStart, defaults, nowStr)
+			if err != nil {
+				return err
+			}
+		}
+		if err := s.recordTaskChangeTx(ctx, q, survivor.WorkspaceID, finalRow.ID, finalRow.ParentID.String, TaskETag(finalRow.ID, finalRow.Version), wsync.OpUpsert); err != nil {
 			return err
 		}
 	}

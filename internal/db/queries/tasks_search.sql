@@ -20,6 +20,7 @@ SELECT
     t.due_time,
     t.start_date,
     t.recurrence_freq,
+    t.follow_kind,
     t.return_date,
     t.completed_at,
     t.archived_at,

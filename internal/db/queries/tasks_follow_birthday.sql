@@ -65,3 +65,19 @@ SET follow_kind = '',
     updated_at = ?
 WHERE workspace_id = ? AND id = ?
 RETURNING *;
+
+-- name: ListAllTasksFollowingContacts :many
+SELECT *
+FROM tasks
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND follow_kind = 'birthday'
+  AND follow_contact_id IN (sqlc.slice(contact_ids))
+ORDER BY id ASC;
+
+-- name: RebindBirthdayFollowingTaskContact :one
+UPDATE tasks
+SET follow_contact_id = ?,
+    version = version + 1,
+    updated_at = ?
+WHERE workspace_id = ? AND id = ?
+RETURNING *;
