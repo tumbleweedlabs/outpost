@@ -16,6 +16,9 @@ import { formatMinutes, type TimeFormat, type WeekStart } from '../calendar/date
 export type Task = components['schemas']['TaskResource'];
 export type TaskRecurrence = components['schemas']['TaskRecurrence'];
 export type TaskRecurrenceInput = components['schemas']['TaskRecurrenceInput'];
+export type TaskReminder = components['schemas']['TaskReminder'];
+export type TaskReminderInput = components['schemas']['TaskReminderInput'];
+export type TaskReminderItem = components['schemas']['TaskReminderItem'];
 export type TasksPageResult = components['schemas']['PageTaskResource'];
 export type CompleteTaskResult = components['schemas']['CompleteTaskResource'];
 export type ArchiveDoneResult = components['schemas']['ArchiveDoneResult'];
@@ -270,6 +273,36 @@ export const taskPagedListKey = (
 ) => ['tasks', userID, 'paged', view, timezone, limit] as const;
 export const taskDetailKey = (userID: string, idOrRef: string) =>
   ['tasks', userID, 'detail', idOrRef] as const;
+export const taskRemindersKey = (userID: string, timezone: string) =>
+  ['tasks', userID, 'reminders', timezone] as const;
+
+export async function fetchTaskReminders(params: {
+  from: string;
+  through: string;
+  timezone?: string;
+  signal?: AbortSignal;
+}): Promise<TaskReminderItem[]> {
+  const items: TaskReminderItem[] = [];
+  let after: string | undefined;
+  do {
+    const page = requireData(
+      await apiClient.GET('/api/v1/tasks/reminders', {
+        signal: params.signal,
+        params: {
+          query: {
+            from: params.from,
+            through: params.through,
+            ...(params.timezone ? { timezone: params.timezone } : {}),
+            ...(after ? { after } : {}),
+          },
+        },
+      }),
+    );
+    items.push(...(page.items ?? []));
+    after = page.has_more && page.next_cursor ? page.next_cursor : undefined;
+  } while (after);
+  return items;
+}
 
 export function taskColumnsQuery(userID: string, timezone: string) {
   return queryOptions({
@@ -517,6 +550,7 @@ export function useCreateTask(userID: string) {
       due_time?: string;
       start_date?: string;
       recurrence?: TaskRecurrenceInput;
+      reminder?: TaskReminderInput;
       priority?: 'none' | 'low' | 'medium' | 'high';
       tags?: string[];
     }) =>
