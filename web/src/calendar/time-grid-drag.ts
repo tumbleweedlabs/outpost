@@ -34,6 +34,17 @@ function gridPosition(target: Element, clientY: number): Position | undefined {
   return { day, minute: clamp((clientY - top) / height * dayMinutes, 0, dayMinutes) };
 }
 
+/** Resolves a pointer position on a time-grid column to its snapped 15-minute slot. */
+export function timeSlotAtPointer(
+  target: Element,
+  clientY: number,
+): { day: string; minute: number; start: string } | undefined {
+  const position = gridPosition(target, clientY);
+  if (!position) return;
+  const minute = floorSlot(position.minute);
+  return { day: position.day, minute, start: wallTime(position.day, minute) };
+}
+
 function proposedTime({ action, origin }: Drag, position: Position): Preview {
   if (action.kind === 'create') {
     // An empty-slot selection belongs to its starting day.
@@ -62,6 +73,7 @@ export function useTimeGridDrag({ enabled, canCreate, onCreate, onChange }: {
 }) {
   const active = useRef<Drag | null>(null);
   const suppressClick = useRef(false);
+  const suppressTouchContext = useRef(false);
   const press = useRef<{ pointer: number; x: number; y: number; timer: number } | null>(null);
   const [preview, setPreview] = useState<Preview>();
 
@@ -100,7 +112,7 @@ export function useTimeGridDrag({ enabled, canCreate, onCreate, onChange }: {
   }, []);
 
   function start(event: PointerEvent<HTMLElement>, action: Drag['action']) {
-    if (!enabled || active.current || !event.isPrimary || event.button !== 0) return;
+    if (!enabled || active.current || !event.isPrimary || event.button !== 0 || event.ctrlKey) return;
     if (event.pointerType === 'touch') {
       if (action.kind !== 'create' || !canCreate || event.target !== event.currentTarget) return;
       const slot = gridPosition(event.currentTarget, event.clientY);
@@ -109,6 +121,7 @@ export function useTimeGridDrag({ enabled, canCreate, onCreate, onChange }: {
       const timer = window.setTimeout(() => {
         press.current = null;
         suppressClick.current = true;
+        suppressTouchContext.current = true;
         onCreate({ start: wallTime(slot.day, floorSlot(slot.minute)) });
       }, longPressDelay);
       press.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, timer };
@@ -133,7 +146,10 @@ export function useTimeGridDrag({ enabled, canCreate, onCreate, onChange }: {
     preview, start,
     handlers: {
       onPointerDownCapture(event: PointerEvent<HTMLElement>) {
-        if (event.isPrimary && event.button === 0 && !active.current) suppressClick.current = false;
+        if (event.isPrimary && event.button === 0 && !active.current) {
+          suppressClick.current = false;
+          suppressTouchContext.current = false;
+        }
       },
       onPointerMove(event: PointerEvent<HTMLElement>) {
         const held = press.current;
@@ -172,9 +188,18 @@ export function useTimeGridDrag({ enabled, canCreate, onCreate, onChange }: {
       onLostPointerCapture(event: PointerEvent<HTMLElement>) {
         if (active.current?.pointer === event.pointerId) finish(true);
       },
-      // A held finger would otherwise open the browser's own menu.
+      // A held finger would otherwise open the browser's own menu. Mouse right-click
+      // and Shift+right-click pass through so the Calendar ContextMenu (or browser) owns them.
       onContextMenu(event: MouseEvent<HTMLElement>) {
-        if (suppressClick.current || press.current) event.preventDefault();
+        if (active.current) finish(true);
+        if (event.shiftKey) {
+          suppressTouchContext.current = false;
+          return;
+        }
+        if (press.current || suppressTouchContext.current) {
+          suppressTouchContext.current = false;
+          event.preventDefault();
+        }
       },
       onClickCapture(event: MouseEvent<HTMLElement>) {
         if (event.detail === 0 || !suppressClick.current) return;
