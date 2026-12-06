@@ -4,23 +4,7 @@ VALUES (?)
 ON CONFLICT(task_id) DO UPDATE SET task_id = excluded.task_id
 RETURNING fts_rowid;
 
--- name: GetTaskFTSEntryRowID :one
-SELECT fts_rowid
-FROM tasks_fts_entries
-WHERE task_id = ?;
-
--- name: DeleteTaskFTSEntry :exec
-DELETE FROM tasks_fts_entries
-WHERE task_id = ?;
-
--- name: ListTasksForSearchRebuild :many
-SELECT *
-FROM tasks
-WHERE id > sqlc.arg(after_id)
-ORDER BY id ASC
-LIMIT sqlc.arg(page_size);
-
--- name: GetTaskSearchRow :one
+-- name: ListTaskSearchRowsByIDs :many
 SELECT
     t.id,
     t.task_number,
@@ -43,4 +27,5 @@ SELECT
 FROM tasks t
 JOIN task_columns c ON c.id = t.column_id AND c.workspace_id = t.workspace_id
 LEFT JOIN tasks p ON p.id = t.parent_id AND p.workspace_id = t.workspace_id
-WHERE t.workspace_id = ? AND t.id = ?;
+WHERE t.workspace_id = ?
+  AND t.id IN (SELECT value FROM json_each(sqlc.arg(ids_json)));

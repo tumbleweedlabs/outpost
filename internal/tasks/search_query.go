@@ -51,7 +51,6 @@ type taskSearchQuery struct {
 	columns    []taskSearchPredicate
 	priorities []taskSearchPredicate
 	inScopes   []taskSearchPredicate
-	anywhere   bool
 
 	// includeTags and excludeTags are normalized via notemeta.NormalizeTag so
 	// tag: never leaks as literal text and #589 can plug task_tag_paths straight
@@ -69,8 +68,7 @@ func (q taskSearchQuery) empty() bool {
 		len(q.priorities) == 0 &&
 		len(q.inScopes) == 0 &&
 		len(q.includeTags) == 0 &&
-		len(q.excludeTags) == 0 &&
-		!q.anywhere
+		len(q.excludeTags) == 0
 }
 
 func (q taskSearchQuery) hasText() bool {
@@ -94,7 +92,7 @@ func (q taskSearchQuery) conditions(wsToken string) []taskSearchPredicate {
 			args: args,
 		})
 	}
-	if len(q.inScopes) == 0 && !q.anywhere {
+	if len(q.inScopes) == 0 {
 		out = append(out, taskSearchPredicate{sql: "(t.archived_at IS NULL AND t.deleted_at IS NULL)"})
 	}
 	for _, tag := range q.includeTags {
@@ -341,12 +339,6 @@ func (q *taskSearchQuery) applyOperator(key, value string, _ bool, negated bool,
 			} else {
 				q.inScopes = append(q.inScopes, p)
 			}
-			return true
-		case "anywhere", "all":
-			if negated {
-				return false
-			}
-			q.anywhere = true
 			return true
 		default:
 			return false

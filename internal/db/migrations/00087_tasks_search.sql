@@ -45,7 +45,7 @@ SELECT
     END,
     t.title,
     '',
-    t.description,
+    outpost_task_description_plain_text(t.description),
     ''
 FROM tasks t
 JOIN tasks_fts_entries e ON e.task_id = t.id;

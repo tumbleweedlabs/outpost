@@ -67,7 +67,7 @@ func NewService(opts Options) (*Service, error) {
 		authorizeMutation: opts.AuthorizeMutation,
 		onWorkspaceChange: opts.OnWorkspaceChange,
 		timezone:          opts.Timezone,
-		ftsEnabled:        detectTasksSearch(context.Background(), opts.Store),
+		ftsEnabled:        detectTasksSearch(context.Background(), opts.Store, logger),
 	}, nil
 }
 

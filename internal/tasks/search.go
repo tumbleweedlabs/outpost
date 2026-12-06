@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"strconv"
 	"strings"
@@ -33,6 +35,10 @@ const (
 )
 
 var taskMarkdownParser = goldmark.New(goldmark.WithExtensions(extension.GFM))
+
+func init() {
+	db.RegisterTaskDescriptionPlainText(taskDescriptionPlainText)
+}
 
 // TaskSearchExtra supplies optional cross-table text indexed alongside a task
 // row (tags from #589 and plain-text/Contact Waiting On labels).
@@ -84,13 +90,20 @@ type TaskSearchResults struct {
 	TotalCount int `json:"total_count" doc:"Total matching Tasks in the authenticated Workspace."`
 }
 
-func detectTasksSearch(ctx context.Context, store *db.Store) bool {
+func detectTasksSearch(ctx context.Context, store *db.Store, logger *slog.Logger) bool {
 	if store == nil || store.Reader() == nil {
 		return false
 	}
 	var name string
-	return store.Reader().QueryRowContext(ctx,
-		"SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tasks_fts_entries'").Scan(&name) == nil
+	err := store.Reader().QueryRowContext(ctx,
+		"SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tasks_fts_entries'").Scan(&name)
+	if err == nil {
+		return true
+	}
+	if !errors.Is(err, sql.ErrNoRows) && logger != nil {
+		logger.WarnContext(ctx, "tasks search index detection failed; synchronous indexing disabled", "error", err)
+	}
+	return false
 }
 
 // IndexTaskTx synchronously upserts one Task row into tasks_fts inside the
@@ -267,9 +280,9 @@ func (s *Service) Search(ctx context.Context, workspaceID string, params SearchP
 		return result, fmt.Errorf("%w: limit must be between 1 and %d", ErrValidation, maxSearchLimit)
 	}
 
-	today, loc := s.resolveToday(ctx, workspaceID, params.Timezone)
+	_, loc := s.resolveToday(ctx, workspaceID, params.Timezone)
 	scope := fmt.Sprintf("%x:", sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%s\x00%t\x00%s",
-		workspaceID, today, colID, params.ScopedToTasks, raw))))
+		workspaceID, loc.String(), colID, params.ScopedToTasks, raw))))
 
 	ref := s.clock.Now().UTC()
 	var after *taskSearchCursor
@@ -280,6 +293,7 @@ func (s *Service) Search(ctx context.Context, workspaceID string, params SearchP
 		}
 		ref, after = c.ref, &c
 	}
+	today := ref.In(loc).Format("2006-01-02")
 
 	parsed := parseTaskSearch(raw, today, loc, params.ScopedToTasks)
 
@@ -473,6 +487,30 @@ WHERE t.workspace_id = ?` + condSQL.String()
 		}
 		result.HasMore, result.NextCursor = page.HasMore, page.NextCursor
 
+		if len(page.Items) == 0 {
+			return nil
+		}
+
+		ids := make([]string, len(page.Items))
+		for i, r := range page.Items {
+			ids[i] = r.id
+		}
+		idsJSON, err := json.Marshal(ids)
+		if err != nil {
+			return fmt.Errorf("tasks: marshal search hit ids: %w", err)
+		}
+		loadedRows, err := q.ListTaskSearchRowsByIDs(ctx, sqlcgen.ListTaskSearchRowsByIDsParams{
+			WorkspaceID: workspaceID,
+			IdsJson:     string(idsJSON),
+		})
+		if err != nil {
+			return fmt.Errorf("tasks: batch load search hits: %w", err)
+		}
+		byID := make(map[string]sqlcgen.ListTaskSearchRowsByIDsRow, len(loadedRows))
+		for _, row := range loadedRows {
+			byID[row.ID] = row
+		}
+
 		for _, r := range page.Items {
 			// If this row was pinned via exact task_number lookup and the query
 			// had FTS text terms (e.g. "T-12 plumber" or bare "12" matching title),
@@ -482,7 +520,7 @@ WHERE t.workspace_id = ?` + condSQL.String()
 				if len(parsed.extraPositive) > 0 {
 					matchExpr = fts.MatchColumns(wsToken, parsed.extraPositive, parsed.excluded)
 				}
-				_ = tx.QueryRowContext(ctx, `
+				err := tx.QueryRowContext(ctx, `
 					SELECT
 						highlight(tasks_fts, 3, ?, ?),
 						snippet(tasks_fts, 5, ?, ?, '…', 16),
@@ -497,14 +535,14 @@ WHERE t.workspace_id = ?` + condSQL.String()
 					fts.HighlightStart, fts.HighlightEnd,
 					r.id, matchExpr,
 				).Scan(&r.titleMarked, &r.excerpts[0], &r.excerpts[1], &r.excerpts[2])
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return fmt.Errorf("tasks: highlight pinned hit %s: %w", r.id, err)
+				}
 			}
 
-			row, err := q.GetTaskSearchRow(ctx, sqlcgen.GetTaskSearchRowParams{
-				WorkspaceID: workspaceID,
-				ID:          r.id,
-			})
-			if err != nil {
-				return fmt.Errorf("tasks: load search hit %s: %w", r.id, err)
+			row, ok := byID[r.id]
+			if !ok {
+				continue
 			}
 			hit, err := taskSearchHitFromRow(row, today, r.pinRank == 0, r.titleMarked, r.excerpts)
 			if err != nil {
@@ -517,7 +555,7 @@ WHERE t.workspace_id = ?` + condSQL.String()
 	return result, err
 }
 
-func taskSearchHitFromRow(row sqlcgen.GetTaskSearchRowRow, today string, pinned bool, titleMarked string, excerpts [3]string) (TaskSearchHit, error) {
+func taskSearchHitFromRow(row sqlcgen.ListTaskSearchRowsByIDsRow, today string, pinned bool, titleMarked string, excerpts [3]string) (TaskSearchHit, error) {
 	hit := TaskSearchHit{
 		ID:             row.ID,
 		TaskNumber:     row.TaskNumber,

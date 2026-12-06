@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -395,13 +396,13 @@ func TestTasksSearchUpgradeMigrationBackfillsExistingTasks(t *testing.T) {
 	pre := isolationFixture{ti: older}
 	created := createTaskHTTP(t, pre, adminCookie, map[string]any{
 		"title":       "Pre-upgrade lantern task",
-		"description": "Backfill verification payload",
+		"description": "# Setup\n\nCheck **copper** wick and [[HiddenTarget|VisibleManual]] <img src=x>.",
 	})
 	if err := older.Instance.Close(); err != nil {
 		t.Fatalf("close pre-upgrade instance: %v", err)
 	}
 
-	// Upgrade to current schema: migration backfills tasks_fts & tasks_fts_entries.
+	// Upgrade to current schema: migration backfills tasks_fts & tasks_fts_entries with plain text.
 	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
 	cookie := loginAccount(t, upgraded, "tasks-upgrade", isolationPassword)
 	post := isolationFixture{ti: upgraded}
@@ -409,6 +410,18 @@ func TestTasksSearchUpgradeMigrationBackfillsExistingTasks(t *testing.T) {
 	res := searchTasksHTTP(t, post, cookie, url.Values{"q": {"lantern"}})
 	if res.TotalCount != 1 || len(res.Items) != 1 || res.Items[0].ID != created.ID {
 		t.Fatalf("post-upgrade search lantern = %+v, want %s", res, created.ID)
+	}
+	res = searchTasksHTTP(t, post, cookie, url.Values{"q": {"VisibleManual"}})
+	if len(res.Items) != 1 || res.Items[0].ID != created.ID || res.Items[0].Excerpt == nil {
+		t.Fatalf("post-upgrade search VisibleManual = %+v, want %s with excerpt", res, created.ID)
+	}
+	for _, unwanted := range []string{"**", "[[", "<img"} {
+		if strings.Contains(res.Items[0].Excerpt.Text, unwanted) {
+			t.Fatalf("unexpected raw markup %q in backfilled excerpt: %q", unwanted, res.Items[0].Excerpt.Text)
+		}
+	}
+	if res := searchTasksHTTP(t, post, cookie, url.Values{"q": {"HiddenTarget"}}); len(res.Items) != 0 {
+		t.Fatalf("hidden wiki-link target should not be searchable after plain-text backfill: %+v", res)
 	}
 	res = searchTasksHTTP(t, post, cookie, url.Values{"q": {created.Ref}})
 	if len(res.Items) != 1 || res.Items[0].ID != created.ID || !res.Items[0].Pinned {
