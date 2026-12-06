@@ -4615,11 +4615,30 @@ export interface paths {
         /** List Board Columns for the authenticated Workspace */
         get: operations["listTaskColumns"];
         put?: never;
-        post?: never;
+        /** Create a Board Column for the authenticated Workspace */
+        post: operations["createTaskColumn"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/columns/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete a non-protected Board Column and transfer its cards (default Inbox) */
+        delete: operations["deleteTaskColumn"];
+        options?: never;
+        head?: never;
+        /** Rename or reorder a Board Column (requires If-Match) */
+        patch: operations["updateTaskColumn"];
         trace?: never;
     };
     "/api/v1/tasks/counts": {
@@ -4667,7 +4686,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Check off a Task and move it to Done */
+        /** Check off a Task (cascading to open Subtasks) and move it to Done */
         post: operations["completeTask"];
         delete?: never;
         options?: never;
@@ -4684,7 +4703,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Move a Task to another Column or reorder it relative to its neighbours */
+        /** Move a Task to another Column, reorder it, or change its Subtask parent */
         post: operations["moveTask"];
         delete?: never;
         options?: never;
@@ -5544,6 +5563,80 @@ export interface components {
             /** @description Single-use recovery code. */
             recovery_code?: string;
         };
+        CompleteTaskResource: {
+            /**
+             * Format: date-time
+             * @description UTC timestamp when archived.
+             */
+            archived_at?: string;
+            /** @description IDs of open Subtasks that were checked off alongside this parent Task, for Undo. */
+            cascaded_subtask_ids?: string[] | null;
+            /** @description Current Board Column ID (col_...). */
+            column_id: string;
+            /**
+             * Format: date-time
+             * @description UTC timestamp when checked off.
+             */
+            completed_at?: string;
+            /** Format: date-time */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @description UTC timestamp when moved to Trash.
+             */
+            deleted_at?: string;
+            /** @description Markdown task description. */
+            description: string;
+            /** @description Current due date (YYYY-MM-DD). */
+            due_date?: string;
+            /** @description Optional floating local clock time (HH:MM). */
+            due_time?: string;
+            /** @description Opaque strong ETag for If-Match. */
+            etag: string;
+            /** @description True when the task repeats on a schedule. */
+            has_recurrence: boolean;
+            /** @description Type-prefixed UUIDv7 task identifier (tsk_...). */
+            id: string;
+            /** @description Parent task ID when this row is a Subtask. */
+            parent_id?: string;
+            /** @description Parent task title when this row is a Subtask. */
+            parent_title?: string;
+            /** @description Lexicographically sortable order key within its Column or parent. */
+            position: string;
+            /** @description Column the task belonged to before completion. */
+            previous_column_id?: string;
+            /**
+             * @description Task priority.
+             * @enum {string}
+             */
+            priority: "none" | "low" | "medium" | "high";
+            /** @description Permanent human-readable reference (T-01..T-99, then T-100+). */
+            ref: string;
+            /** @description Date a finished recurring task returns to its previous Column (YYYY-MM-DD). */
+            return_date?: string;
+            /** @description Scheduled due date before Snooze (YYYY-MM-DD). */
+            scheduled_due_date?: string;
+            /** @description Scheduled due time before Snooze (HH:MM). */
+            scheduled_due_time?: string;
+            /** @description Optional 'Show on Board from' date (YYYY-MM-DD). */
+            start_date?: string;
+            /** @description Active 1-level Subtasks of this Task in display order (populated on Board and single-task responses). */
+            subtasks?: components["schemas"]["TaskResource"][] | null;
+            /**
+             * Format: int64
+             * @description Workspace-scoped monotonic task number.
+             */
+            task_number: number;
+            /** @description Plain-text task title. */
+            title: string;
+            /** Format: date-time */
+            updated_at: string;
+            /**
+             * Format: int64
+             * @description Monotonic row version.
+             */
+            version: number;
+        };
         ContactImportAcceptedBody: {
             address_book_id: string;
             job_id: string;
@@ -5729,6 +5822,14 @@ export interface components {
         CreateCalendarSubscriptionRequest: {
             name: string;
             url: string;
+        };
+        CreateColumnInputBody: {
+            /** @description Optional sibling Column ID to place immediately after. */
+            after_id?: string;
+            /** @description Optional sibling Column ID to place immediately before. */
+            before_id?: string;
+            /** @description Display name of the new Column. */
+            name: string;
         };
         CreateDriveFolderInputBody: {
             name: string;
@@ -7483,6 +7584,8 @@ export interface components {
             before_id?: string;
             /** @description Target Column ID (col_...). */
             column_id?: string;
+            /** @description Optional target parent ID (tsk_... or T-...) to nest under, or empty string to promote a Subtask to top-level. */
+            parent_id?: string;
         };
         MovedMessage: {
             /** @description The folder (mfld_...) the message was in before the move. */
@@ -9765,6 +9868,8 @@ export interface components {
             id: string;
             /** @description Parent task ID when this row is a Subtask. */
             parent_id?: string;
+            /** @description Parent task title when this row is a Subtask. */
+            parent_title?: string;
             /** @description Lexicographically sortable order key within its Column or parent. */
             position: string;
             /** @description Column the task belonged to before completion. */
@@ -9784,6 +9889,8 @@ export interface components {
             scheduled_due_time?: string;
             /** @description Optional 'Show on Board from' date (YYYY-MM-DD). */
             start_date?: string;
+            /** @description Active 1-level Subtasks of this Task in display order (populated on Board and single-task responses). */
+            subtasks?: components["schemas"]["TaskResource"][] | null;
             /**
              * Format: int64
              * @description Workspace-scoped monotonic task number.
@@ -9913,6 +10020,10 @@ export interface components {
              */
             retention_days: number;
         };
+        UncompleteTaskInputBody: {
+            /** @description Optional IDs of Subtasks checked off by a parent cascade to reopen on Undo. */
+            restore_subtask_ids?: string[] | null;
+        };
         UnfollowSyncCollectionRequest: {
             /**
              * Format: int64
@@ -9926,6 +10037,14 @@ export interface components {
         UnlockShareInputBody: {
             /** @description Password set by the Share Link owner. */
             password: string;
+        };
+        UpdateColumnInputBody: {
+            /** @description Optional sibling Column ID to place immediately after. */
+            after_id?: string;
+            /** @description Optional sibling Column ID to place immediately before. */
+            before_id?: string;
+            /** @description Updated Column name. */
+            name?: string;
         };
         UpdateMailAccountInputBody: {
             /** @description Updated display color as #rrggbb. */
@@ -38633,6 +38752,368 @@ export interface operations {
             };
         };
     };
+    createTaskColumn: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional UUID retry key retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateColumnInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ColumnResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteTaskColumn: {
+        parameters: {
+            query?: {
+                /** @description Optional destination Column ID for the deleted Column's cards; defaults to Inbox. */
+                transfer_to_column_id?: string;
+            };
+            header?: {
+                /** @description Optional current ETag of the Column. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Column identifier (col_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    updateTaskColumn: {
+        parameters: {
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
+            header?: {
+                /** @description Required current ETag of the Column. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Column identifier (col_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateColumnInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ColumnResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     getTaskCounts: {
         parameters: {
             query?: {
@@ -39123,7 +39604,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TaskResource"];
+                    "application/json": components["schemas"]["CompleteTaskResource"];
                 };
             };
             /** @description Bad Request */
@@ -39247,7 +39728,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TaskResource"];
+                    "application/json": components["schemas"]["CompleteTaskResource"];
                 };
             };
             /** @description Bad Request */
@@ -39357,7 +39838,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["UncompleteTaskInputBody"];
+            };
+        };
         responses: {
             /** @description OK */
             200: {

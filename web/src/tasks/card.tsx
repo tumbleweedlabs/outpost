@@ -1,5 +1,8 @@
 import { AlignLeft, Check, Repeat } from 'lucide-react';
+import { useState } from 'react';
 import { formatDueDate, type Task, type TaskCardSlots } from './api';
+
+const MAX_INLINE_OPEN_SUBTASKS = 5;
 
 export function TaskCheck({
   task,
@@ -67,10 +70,18 @@ export function Card({
   slots?: TaskCardSlots;
 }) {
   const done = Boolean(task.completed_at);
+  const [expanded, setExpanded] = useState(false);
+  const [showDone, setShowDone] = useState(false);
+
+  const subtasks = (task.subtasks ?? []).filter((s) => !s.deleted_at && !s.archived_at);
+  const openSubs = subtasks.filter((s) => !s.completed_at);
+  const doneSubs = subtasks.filter((s) => Boolean(s.completed_at));
+  const visibleOpen = expanded ? openSubs : openSubs.slice(0, MAX_INLINE_OPEN_SUBTASKS);
+
   const slotCtx = { task, today };
   const hasMetaChips = slots?.metaChips?.(slotCtx);
   const tagsSlot = slots?.tags?.(slotCtx);
-  const subtasksSlot = slots?.subtasks?.(slotCtx);
+  const customSubtasksSlot = slots?.subtasks?.(slotCtx);
   const footerSlot = slots?.footer?.(slotCtx);
 
   return (
@@ -112,9 +123,95 @@ export function Card({
           <span className="task-number">{task.ref}</span>
         </div>
         {tagsSlot}
-        {subtasksSlot}
+        {customSubtasksSlot ??
+          (subtasks.length > 0 && (
+            <ul
+              className="task-subtasks"
+              data-testid={`task-subtasks-${task.ref}`}
+              onClick={(event) => event.stopPropagation()}
+              onDoubleClick={(event) => event.stopPropagation()}
+            >
+              {visibleOpen.map((subtask) => (
+                <SubtaskLine
+                  key={subtask.id}
+                  task={subtask}
+                  today={today}
+                  pending={pending}
+                  onOpen={onOpen}
+                  onToggleDone={onToggleDone}
+                />
+              ))}
+              {!expanded && openSubs.length > MAX_INLINE_OPEN_SUBTASKS && (
+                <li>
+                  <button
+                    type="button"
+                    className="task-more"
+                    data-testid={`task-subtasks-more-${task.ref}`}
+                    onClick={() => setExpanded(true)}
+                  >
+                    +{openSubs.length - MAX_INLINE_OPEN_SUBTASKS} more
+                  </button>
+                </li>
+              )}
+              {showDone &&
+                doneSubs.map((subtask) => (
+                  <SubtaskLine
+                    key={subtask.id}
+                    task={subtask}
+                    today={today}
+                    pending={pending}
+                    onOpen={onOpen}
+                    onToggleDone={onToggleDone}
+                  />
+                ))}
+              {doneSubs.length > 0 && (
+                <li>
+                  <button
+                    type="button"
+                    className="task-more"
+                    data-testid={`task-subtasks-done-${task.ref}`}
+                    aria-expanded={showDone}
+                    onClick={() => setShowDone((open) => !open)}
+                  >
+                    {doneSubs.length}/{subtasks.length} done
+                  </button>
+                </li>
+              )}
+            </ul>
+          ))}
         {footerSlot}
       </article>
     </div>
+  );
+}
+
+function SubtaskLine({
+  task,
+  today,
+  pending,
+  onOpen,
+  onToggleDone,
+}: {
+  task: Task;
+  today: string;
+  pending?: boolean;
+  onOpen?: (id: string) => void;
+  onToggleDone: (task: Task, nextDone: boolean) => void;
+}) {
+  const done = Boolean(task.completed_at);
+  return (
+    <li
+      className="task-subtask"
+      data-subtask-id={task.id}
+      data-subtask-ref={task.ref}
+      data-testid={`task-subtask-${task.ref}`}
+      data-done={done || undefined}
+    >
+      <TaskCheck task={task} size="sm" disabled={pending} onToggle={onToggleDone} />
+      <span className="task-subtask-title" onDoubleClick={() => onOpen?.(task.id)}>
+        {task.title}
+      </span>
+      {task.due_date && <DueChip task={task} today={today} />}
+    </li>
   );
 }

@@ -59,28 +59,42 @@ type ColumnResource struct {
 type TaskResource struct {
 	ID               string     `json:"id" doc:"Type-prefixed UUIDv7 task identifier (tsk_...)."`
 	TaskNumber       int64      `json:"task_number" doc:"Workspace-scoped monotonic task number."`
-	Ref              string     `json:"ref" doc:"Permanent human-readable reference (T-01..T-99, then T-100+)."`
-	ParentID         *string    `json:"parent_id,omitempty" doc:"Parent task ID when this row is a Subtask."`
-	ColumnID         string     `json:"column_id" doc:"Current Board Column ID (col_...)."`
-	PreviousColumnID *string    `json:"previous_column_id,omitempty" doc:"Column the task belonged to before completion."`
-	Position         string     `json:"position" doc:"Lexicographically sortable order key within its Column or parent."`
-	Title            string     `json:"title" doc:"Plain-text task title."`
-	Description      string     `json:"description" doc:"Markdown task description."`
-	Priority         string     `json:"priority" enum:"none,low,medium,high" doc:"Task priority."`
-	DueDate          *string    `json:"due_date,omitempty" doc:"Current due date (YYYY-MM-DD)."`
-	DueTime          *string    `json:"due_time,omitempty" doc:"Optional floating local clock time (HH:MM)."`
-	ScheduledDueDate *string    `json:"scheduled_due_date,omitempty" doc:"Scheduled due date before Snooze (YYYY-MM-DD)."`
-	ScheduledDueTime *string    `json:"scheduled_due_time,omitempty" doc:"Scheduled due time before Snooze (HH:MM)."`
-	StartDate        *string    `json:"start_date,omitempty" doc:"Optional 'Show on Board from' date (YYYY-MM-DD)."`
-	ReturnDate       *string    `json:"return_date,omitempty" doc:"Date a finished recurring task returns to its previous Column (YYYY-MM-DD)."`
-	HasRecurrence    bool       `json:"has_recurrence" doc:"True when the task repeats on a schedule."`
-	CompletedAt      *time.Time `json:"completed_at,omitempty" doc:"UTC timestamp when checked off."`
-	ArchivedAt       *time.Time `json:"archived_at,omitempty" doc:"UTC timestamp when archived."`
-	DeletedAt        *time.Time `json:"deleted_at,omitempty" doc:"UTC timestamp when moved to Trash."`
-	Version          int64      `json:"version" doc:"Monotonic row version."`
-	ETag             string     `json:"etag" doc:"Opaque strong ETag for If-Match."`
-	CreatedAt        time.Time  `json:"created_at"`
-	UpdatedAt        time.Time  `json:"updated_at"`
+	Ref              string         `json:"ref" doc:"Permanent human-readable reference (T-01..T-99, then T-100+)."`
+	ParentID         *string        `json:"parent_id,omitempty" doc:"Parent task ID when this row is a Subtask."`
+	ParentTitle      *string        `json:"parent_title,omitempty" doc:"Parent task title when this row is a Subtask."`
+	ColumnID         string         `json:"column_id" doc:"Current Board Column ID (col_...)."`
+	PreviousColumnID *string        `json:"previous_column_id,omitempty" doc:"Column the task belonged to before completion."`
+	Position         string         `json:"position" doc:"Lexicographically sortable order key within its Column or parent."`
+	Title            string         `json:"title" doc:"Plain-text task title."`
+	Description      string         `json:"description" doc:"Markdown task description."`
+	Priority         string         `json:"priority" enum:"none,low,medium,high" doc:"Task priority."`
+	DueDate          *string        `json:"due_date,omitempty" doc:"Current due date (YYYY-MM-DD)."`
+	DueTime          *string        `json:"due_time,omitempty" doc:"Optional floating local clock time (HH:MM)."`
+	ScheduledDueDate *string        `json:"scheduled_due_date,omitempty" doc:"Scheduled due date before Snooze (YYYY-MM-DD)."`
+	ScheduledDueTime *string        `json:"scheduled_due_time,omitempty" doc:"Scheduled due time before Snooze (HH:MM)."`
+	StartDate        *string        `json:"start_date,omitempty" doc:"Optional 'Show on Board from' date (YYYY-MM-DD)."`
+	ReturnDate       *string        `json:"return_date,omitempty" doc:"Date a finished recurring task returns to its previous Column (YYYY-MM-DD)."`
+	HasRecurrence    bool           `json:"has_recurrence" doc:"True when the task repeats on a schedule."`
+	CompletedAt      *time.Time     `json:"completed_at,omitempty" doc:"UTC timestamp when checked off."`
+	ArchivedAt       *time.Time     `json:"archived_at,omitempty" doc:"UTC timestamp when archived."`
+	DeletedAt        *time.Time     `json:"deleted_at,omitempty" doc:"UTC timestamp when moved to Trash."`
+	Subtasks         []TaskResource `json:"subtasks,omitempty" doc:"Active 1-level Subtasks of this Task in display order (populated on Board and single-task responses)."`
+	Version          int64          `json:"version" doc:"Monotonic row version."`
+	ETag             string         `json:"etag" doc:"Opaque strong ETag for If-Match."`
+	CreatedAt        time.Time      `json:"created_at"`
+	UpdatedAt        time.Time      `json:"updated_at"`
+}
+
+// CompleteTaskResource is the response body of POST /api/v1/tasks/{id}/complete.
+type CompleteTaskResource struct {
+	TaskResource
+	CascadedSubtaskIDs []string `json:"cascaded_subtask_ids,omitempty" doc:"IDs of open Subtasks that were checked off alongside this parent Task, for Undo."`
+}
+
+// UncompleteTaskParams holds optional inputs for POST /api/v1/tasks/{id}/uncomplete.
+type UncompleteTaskParams struct {
+	RestoreSubtaskIDs []string
+	IfMatch           string
 }
 
 // CountsResource is the payload of GET /api/v1/tasks/counts.

@@ -1,6 +1,8 @@
 import { useNavigate } from '@tanstack/react-router';
-import { Archive, CalendarClock, Columns3, List, Plus, Sun, Trash2 } from 'lucide-react';
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Archive, CalendarClock, Columns3, List, MoreHorizontal, Plus, Sun, Trash2 } from 'lucide-react';
+import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Dialog } from '../components/ui/dialog';
+import { Menu, MenuItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
 import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
 import { showToast } from '../components/ui/toast';
 import { registerCreateHandlers, useCreateRegistry, type CreateActionSeed } from '../shell/create-actions';
@@ -11,11 +13,14 @@ import { useShortcuts } from '../shortcuts/use-shortcuts';
 import {
   todayDateString,
   useCreateTask,
+  useCreateTaskColumn,
+  useDeleteTaskColumn,
   useTaskColumns,
   useTaskCounts,
   useTasksList,
   useTasksTimezone,
   useToggleTaskDone,
+  useUpdateTaskColumn,
   type Task,
   type TaskCardSlots,
   type TaskColumn,
@@ -42,8 +47,13 @@ export interface TasksPageExtensionSlots {
   cardSlots?: TaskCardSlots;
   toolbarSlot?: ReactNode;
   sidebarTagsSlot?: ReactNode;
+  columnMenuExtra?: (column: TaskColumn) => ReactNode;
   dialogSections?: readonly TaskDialogSectionSlot[];
   menuItems?: readonly TaskMenuItemSlot[];
+}
+
+function columnSlug(column: TaskColumn): string {
+  return column.role || column.name.toLowerCase().replace(/\s+/g, '-');
 }
 
 const tasksPillar = () => pillars.find((p) => p.path === '/tasks')!;
@@ -67,10 +77,14 @@ export function TasksPage({
   const { data: counts } = useTaskCounts(userID);
   const createTask = useCreateTask(userID);
   const toggleDone = useToggleTaskDone(userID);
+  const createColumn = useCreateTaskColumn(userID);
+  const updateColumn = useUpdateTaskColumn(userID);
+  const deleteColumn = useDeleteTaskColumn(userID);
 
   const [selectedID, setSelectedID] = useState<string | null>(null);
   const [addingColumnID, setAddingColumnID] = useState<string | null>(null);
   const [quickAddSeed, setQuickAddSeed] = useState('');
+  const [deletingColumn, setDeletingColumn] = useState<{ column: TaskColumn; cardCount: number } | null>(null);
   const quickAddInputRef = useRef<HTMLInputElement>(null);
 
   const inboxColumn = useMemo(
@@ -139,6 +153,40 @@ export function TasksPage({
       toggleDone.mutate(
         { task, done: nextDone },
         {
+          onSuccess: (result) => {
+            if (!nextDone) return;
+            const cascaded = result.cascaded_subtask_ids ?? [];
+            showToast({
+              id: 'tasks-check-off',
+              message: `Checked off ${task.ref}`,
+              detail:
+                cascaded.length > 0
+                  ? `Also checked off ${cascaded.length} ${cascaded.length === 1 ? 'subtask' : 'subtasks'}`
+                  : undefined,
+              action: {
+                label: 'Undo',
+                run: () => {
+                  toggleDone.mutate(
+                    {
+                      task: result,
+                      done: false,
+                      restoreSubtaskIDs: cascaded.length > 0 ? cascaded : undefined,
+                      skipIfMatch: true,
+                    },
+                    {
+                      onError: (err) => {
+                        showToast({
+                          message: 'Could not undo check-off',
+                          detail: err instanceof Error ? err.message : undefined,
+                          tone: 'error',
+                        });
+                      },
+                    },
+                  );
+                },
+              },
+            });
+          },
           onError: (err) => {
             showToast({
               message: nextDone ? 'Could not check off task' : 'Could not uncheck task',
@@ -150,6 +198,79 @@ export function TasksPage({
       );
     },
     [toggleDone],
+  );
+
+  const handleCreateColumn = useCallback(
+    async (name: string) => {
+      const trimmed = name.trim();
+      if (!trimmed) return false;
+      try {
+        await createColumn.mutateAsync({ name: trimmed });
+        return true;
+      } catch (err) {
+        showToast({
+          message: 'Could not add column',
+          detail: err instanceof Error ? err.message : undefined,
+          tone: 'error',
+        });
+        return false;
+      }
+    },
+    [createColumn],
+  );
+
+  const handleRenameColumn = useCallback(
+    async (column: TaskColumn, nextName: string) => {
+      const trimmed = nextName.trim();
+      if (!trimmed || trimmed === column.name) return true;
+      try {
+        await updateColumn.mutateAsync({ column, name: trimmed });
+        return true;
+      } catch (err) {
+        showToast({
+          message: 'Could not rename column',
+          detail: err instanceof Error ? err.message : undefined,
+          tone: 'error',
+        });
+        return false;
+      }
+    },
+    [updateColumn],
+  );
+
+  const handleReorderColumn = useCallback(
+    (column: TaskColumn, direction: 'left' | 'right') => {
+      const idx = columns.findIndex((c) => c.id === column.id);
+      if (idx < 0) return;
+      const target = direction === 'left' ? columns[idx - 1] : columns[idx + 1];
+      if (!target) return;
+      updateColumn.mutate(
+        direction === 'left'
+          ? { column, before_id: target.id }
+          : { column, after_id: target.id },
+        {
+          onError: (err) => {
+            showToast({
+              message: 'Could not reorder column',
+              detail: err instanceof Error ? err.message : undefined,
+              tone: 'error',
+            });
+          },
+        },
+      );
+    },
+    [columns, updateColumn],
+  );
+
+  const handleDeleteColumn = useCallback(
+    async (column: TaskColumn, transferToColumnID: string) => {
+      await deleteColumn.mutateAsync({ column, transferToColumnID });
+      setDeletingColumn(null);
+      if (addingColumnID === column.id) {
+        setAddingColumnID(null);
+      }
+    },
+    [addingColumnID, deleteColumn],
   );
 
   const handleQuickAdd = useCallback(
@@ -269,7 +390,12 @@ export function TasksPage({
             }}
             onSubmitAdd={handleQuickAdd}
             onToggleDone={handleToggleDone}
+            onCreateColumn={handleCreateColumn}
+            onRenameColumn={handleRenameColumn}
+            onReorderColumn={handleReorderColumn}
+            onRequestDeleteColumn={(column, cardCount) => setDeletingColumn({ column, cardCount })}
             cardSlots={extensions?.cardSlots}
+            columnMenuExtra={extensions?.columnMenuExtra}
           />
         ) : view === 'list' ? (
           <ListView
@@ -301,6 +427,17 @@ export function TasksPage({
           </p>
         )}
       </div>
+      {deletingColumn && (
+        <DeleteColumnDialog
+          column={deletingColumn.column}
+          cardCount={deletingColumn.cardCount}
+          columns={columns}
+          defaultTargetID={inboxColumn?.id ?? ''}
+          pending={deleteColumn.isPending}
+          onConfirm={(targetID) => handleDeleteColumn(deletingColumn.column, targetID)}
+          close={() => setDeletingColumn(null)}
+        />
+      )}
     </PillarLayout>
   );
 }
@@ -346,7 +483,12 @@ function Board({
   onCloseAdd,
   onSubmitAdd,
   onToggleDone,
+  onCreateColumn,
+  onRenameColumn,
+  onReorderColumn,
+  onRequestDeleteColumn,
   cardSlots,
+  columnMenuExtra,
 }: {
   columns: readonly TaskColumn[];
   tasks: readonly Task[];
@@ -361,8 +503,23 @@ function Board({
   onCloseAdd: () => void;
   onSubmitAdd: (columnID: string, title: string) => Promise<boolean>;
   onToggleDone: (task: Task, nextDone: boolean) => void;
+  onCreateColumn: (name: string) => Promise<boolean>;
+  onRenameColumn: (column: TaskColumn, name: string) => Promise<boolean>;
+  onReorderColumn: (column: TaskColumn, direction: 'left' | 'right') => void;
+  onRequestDeleteColumn: (column: TaskColumn, cardCount: number) => void;
   cardSlots?: TaskCardSlots;
+  columnMenuExtra?: (column: TaskColumn) => ReactNode;
 }) {
+  const [renamingColumnID, setRenamingColumnID] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const renameSettledRef = useRef(false);
+  const renamingColumnRef = useRef<string | null>(null);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [addingColumn, setAddingColumn] = useState(false);
+  const [newColumnName, setNewColumnName] = useState('');
+  const [creatingColumn, setCreatingColumn] = useState(false);
+
   const tasksByColumn = useMemo(() => {
     const map = new Map<string, Task[]>();
     for (const col of columns) map.set(col.id, []);
@@ -384,10 +541,37 @@ function Board({
 
   const anySelected = selectedID !== null && tasks.some((t) => t.id === selectedID);
 
+  const startRename = (column: TaskColumn) => {
+    renameSettledRef.current = false;
+    renamingColumnRef.current = column.id;
+    setRenamingColumnID(column.id);
+    setRenameValue(column.name);
+  };
+
+  const cancelRename = () => {
+    renameSettledRef.current = true;
+    renamingColumnRef.current = null;
+    setRenamingColumnID(null);
+    setRenameValue('');
+  };
+
+  const commitRename = async (column: TaskColumn) => {
+    if (renameSettledRef.current) return;
+    renameSettledRef.current = true;
+    renamingColumnRef.current = null;
+    const next = renameValue.trim();
+    setRenamingColumnID(null);
+    setRenameValue('');
+    if (!next || next === column.name) return;
+    await onRenameColumn(column, next);
+  };
+
   return (
     <div className="tasks-board" data-testid="tasks-board">
-      {columns.map((column) => {
+      {columns.map((column, index) => {
         const cards = tasksByColumn.get(column.id) ?? [];
+        const slug = columnSlug(column);
+        const renaming = renamingColumnID === column.id;
         return (
           <section
             key={column.id}
@@ -395,10 +579,43 @@ function Board({
             aria-label={column.name}
             data-column-id={column.id}
             data-column-role={column.role || undefined}
-            data-testid={`tasks-column-${column.role || column.name.toLowerCase().replace(/\s+/g, '-')}`}
+            data-testid={`tasks-column-${slug}`}
           >
             <header className="tasks-column-header">
-              <h2>{column.name}</h2>
+              {renaming ? (
+                <input
+                  ref={renameInputRef}
+                  type="text"
+                  className="tasks-column-rename"
+                  data-testid="tasks-column-rename-input"
+                  aria-label={`Rename ${column.name}`}
+                  maxLength={120}
+                  autoFocus
+                  value={renameValue}
+                  onFocus={(event) => event.currentTarget.select()}
+                  onChange={(event) => setRenameValue(event.target.value)}
+                  onBlur={() => {
+                    void commitRename(column);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      void commitRename(column);
+                    } else if (event.key === 'Escape') {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      cancelRename();
+                    }
+                  }}
+                />
+              ) : (
+                <h2
+                  title="Double-click to rename"
+                  onDoubleClick={() => startRename(column)}
+                >
+                  {column.name}
+                </h2>
+              )}
               <span className="tasks-column-count" data-testid="tasks-column-count">
                 {cards.length}
               </span>
@@ -410,6 +627,56 @@ function Board({
               >
                 <Plus size={14} aria-hidden="true" />
               </button>
+              <Menu
+                side="bottom"
+                align="end"
+                sideOffset={4}
+                label={`Actions for ${column.name}`}
+                finalFocus={() =>
+                  renamingColumnRef.current === column.id
+                    ? (renameInputRef.current ?? false)
+                    : true
+                }
+                trigger={
+                  <MenuTrigger
+                    className="tasks-column-menu-trigger"
+                    aria-label={`Column actions for ${column.name}`}
+                    data-testid={`tasks-column-menu-${slug}`}
+                  >
+                    <MoreHorizontal size={14} aria-hidden="true" />
+                  </MenuTrigger>
+                }
+              >
+                <MenuItem className="menu-item" onClick={() => startRename(column)}>
+                  Rename
+                </MenuItem>
+                <MenuItem
+                  className="menu-item"
+                  disabled={index === 0}
+                  onClick={() => onReorderColumn(column, 'left')}
+                >
+                  Move left
+                </MenuItem>
+                <MenuItem
+                  className="menu-item"
+                  disabled={index === columns.length - 1}
+                  onClick={() => onReorderColumn(column, 'right')}
+                >
+                  Move right
+                </MenuItem>
+                {columnMenuExtra?.(column)}
+                {!column.role && (
+                  <>
+                    <MenuSeparator className="menu-separator" />
+                    <MenuItem
+                      className="menu-item tasks-menu-danger"
+                      onClick={() => onRequestDeleteColumn(column, cards.length)}
+                    >
+                      Delete column…
+                    </MenuItem>
+                  </>
+                )}
+              </Menu>
             </header>
             {addingColumnID === column.id && (
               <QuickAdd
@@ -439,7 +706,177 @@ function Board({
           </section>
         );
       })}
+      {addingColumn ? (
+        <form
+          className="tasks-new-column"
+          data-testid="tasks-add-column-form"
+          onSubmit={async (event) => {
+            event.preventDefault();
+            if (creatingColumn || !newColumnName.trim()) return;
+            setCreatingColumn(true);
+            try {
+              const ok = await onCreateColumn(newColumnName);
+              if (ok) {
+                setNewColumnName('');
+                setAddingColumn(false);
+              }
+            } finally {
+              setCreatingColumn(false);
+            }
+          }}
+        >
+          <input
+            type="text"
+            autoFocus
+            maxLength={120}
+            disabled={creatingColumn}
+            placeholder="Column name…"
+            aria-label="New column name"
+            data-testid="tasks-add-column-input"
+            value={newColumnName}
+            onChange={(event) => setNewColumnName(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                setNewColumnName('');
+                setAddingColumn(false);
+              }
+            }}
+          />
+          <div className="tasks-new-column-actions">
+            <button
+              type="submit"
+              className="primary-button"
+              disabled={creatingColumn || !newColumnName.trim()}
+            >
+              Add
+            </button>
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={creatingColumn}
+              onClick={() => {
+                setNewColumnName('');
+                setAddingColumn(false);
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      ) : (
+        <button
+          type="button"
+          className="tasks-add-column"
+          data-testid="tasks-add-column"
+          onClick={() => setAddingColumn(true)}
+        >
+          <Plus size={14} aria-hidden="true" /> Column
+        </button>
+      )}
     </div>
+  );
+}
+
+function DeleteColumnDialog({
+  column,
+  cardCount,
+  columns,
+  defaultTargetID,
+  pending,
+  onConfirm,
+  close,
+}: {
+  column: TaskColumn;
+  cardCount: number;
+  columns: readonly TaskColumn[];
+  defaultTargetID: string;
+  pending: boolean;
+  onConfirm: (transferToColumnID: string) => Promise<void>;
+  close: () => void;
+}) {
+  const destinations = useMemo(
+    () => columns.filter((c) => c.id !== column.id),
+    [column.id, columns],
+  );
+  const [transferToID, setTransferToID] = useState(
+    destinations.find((c) => c.id === defaultTargetID)?.id ?? destinations[0]?.id ?? '',
+  );
+  const [error, setError] = useState<string>();
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const selectID = useId();
+
+  return (
+    <Dialog
+      title={`Delete “${column.name}”?`}
+      testID="tasks-delete-column-dialog"
+      close={() => {
+        if (!pending) close();
+      }}
+      initialFocus={cancelRef}
+    >
+      <form
+        className="tasks-delete-column-form"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          if (pending || !transferToID) return;
+          setError(undefined);
+          try {
+            await onConfirm(transferToID);
+          } catch (err) {
+            setError(err instanceof Error ? err.message : 'Could not delete column.');
+          }
+        }}
+      >
+        <p className="tasks-delete-column-copy">
+          {cardCount > 0
+            ? `Move ${cardCount} ${cardCount === 1 ? 'card' : 'cards'} from “${column.name}” to:`
+            : `Choose where any cards belonging to “${column.name}” should move:`}
+        </p>
+        <div className="tasks-delete-column-field">
+          <label htmlFor={selectID}>Destination column</label>
+          <select
+            id={selectID}
+            data-testid="tasks-delete-column-transfer"
+            value={transferToID}
+            disabled={pending}
+            onChange={(event) => setTransferToID(event.target.value)}
+          >
+            {destinations.map((dest) => (
+              <option key={dest.id} value={dest.id}>
+                {dest.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        {error && (
+          <p className="inline-error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="confirm-dialog-actions">
+          <button
+            ref={cancelRef}
+            type="button"
+            className="secondary-button"
+            disabled={pending}
+            onClick={close}
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            className="primary-button"
+            data-tone="danger"
+            disabled={pending || !transferToID}
+            aria-busy={pending || undefined}
+          >
+            Delete column
+          </button>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 
@@ -663,7 +1100,10 @@ function TaskRow({
       onClick={() => onSelect(task.id)}
     >
       <TaskCheck task={task} disabled={pending} onToggle={onToggleDone} />
-      <span className="tasks-row-title">{task.title}</span>
+      <span className="tasks-row-title">
+        {task.title}
+        {task.parent_title && <span className="tasks-row-parent"> · {task.parent_title}</span>}
+      </span>
       <DueChip task={task} today={today} />
       <span className="task-number">{task.ref}</span>
     </li>
