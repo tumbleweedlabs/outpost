@@ -1,5 +1,56 @@
 # Changelog
 
+## v1.0.0-rc.4
+
+The fourth release candidate for v1.0.0. It introduces a shared selection model
+and right-click menus across every app, background Web Push notifications for
+new mail and Calendar reminders, major Mail upgrades (Pin, Empty Trash/Spam,
+Comfortable rows with Contacts avatars and verified BIMI logos, account order,
+startup inbox and default From), workflow improvements across Drive, Notes,
+Calendar and Contacts, six new paired Light/Dark themes, Admin failed-job
+cleanup and export, and an internal architecture refactoring (#490). See the
+[v1.0.0-rc.4 release verification](docs/releases/v1.0.0-rc.4.md) for the
+upgrade steps.
+
+- **Shared selection, shortcuts & right-click menus:** unified click,
+  `Ctrl/⌘`-click, `Shift`-click, keyboard and touch long-press selection across
+  Drive, Mail, Notes and Contacts with row checkboxes removed; selection-aware
+  right-click menus across all five apps while keeping `Shift`+right-click and
+  text inputs on the browser's native menu; `?` shortcuts card pass-through for
+  fixed keys; tighter workspace shell spacing.
+- **Background desktop notifications (Web Push):** zero-content push delivery
+  through an allowlisted push service for new mail (IMAP and POP3) and Calendar
+  reminders (timezone-aware and deduplicated across restarts and focused tabs),
+  with automatic sign-out cleanup and an Admin `web_push.enabled` switch.
+- **Mail:** Workspace-local Pin sorting pinned mail first without masking
+  new-mail alerts; snapshot-based Empty Trash and Empty Spam with IMAP retry
+  and POP3 `delete_on_empty_trash` / seen-UID retention; Spam marks mail read
+  (restored on Undo); Compact/Comfortable row density, mixed-view account colour
+  tags, batched Contacts avatars, and VMC/CMC-verified BIMI logos gated on
+  trusted provider DMARC pass and the remote-image allowlist; drag mail onto
+  folders, Spam, Trash and Flagged; sidebar drag-to-reorder for Mail Accounts;
+  startup inbox and default From preferences; compose focus and backdrop fixes;
+  and a `mailto:` protocol handler.
+- **Drive, Notes, Calendar & Contacts:** Drive `v` type-to-filter Move picker;
+  Activity panel auto-closing on success; aligned left-side folder trees with
+  double-click expand/collapse across Drive, Mail and Notes; Notes
+  drag-and-drop parity with Drive, indexed Comfortable previews, styled
+  checklist fix, and Show in Drive auto-paging selection; clickable Calendar
+  links with a **Join meeting** button, `webcal:` handler, and Default Calendar
+  for quick-create, event editor and email invites; dragging Contacts onto
+  Contact Groups or writable Address Books (Copy/Move with ETag conflict
+  checks).
+- **Themes:** six new paired Light/Dark palettes (Starship, Retro 82, Lumon,
+  Jade Horse, Hackerman and Ethereal), Nordic Frost renamed to Nord, and tuned
+  Nord and Catppuccin palettes.
+- **Admin:** updated Monitoring charts, Clear / Clear all failed jobs, JSON and
+  CSV failed-job export with formula escaping and Admin content-privacy
+  coverage, and automatic 30-day job pruning.
+- **Architecture (#490):** extracted standalone Calendar, Contacts, DAV,
+  Provider OAuth, Sync Connections, Settings, Unified Search adapters, shared
+  SSE dispatcher, and headless Note Editing Session modules.
+- Built with Go 1.27.4.
+
 ## v1.0.0-rc.3
 
 The third release candidate for v1.0.0. It adds a shared Workspace Header with
