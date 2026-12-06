@@ -1,0 +1,76 @@
+---
+status: accepted
+---
+
+# Tasks open in a dialog over a minimal Board
+
+The Tasks Pillar is a Kanban Board of compact Cards, also viewable as a List. Two layouts were possible. The Board could keep a detail pane beside it, which makes it quick to go from card to card. Or each task could open in a focused dialog over the Board. Tasks picks the dialog and makes up for it with next and previous controls. Everything else follows the shell in [ADR-0008](0008-web-ui-shell-navigation-and-design-system.md) and the storage rules in [ADR-0028](0028-tasks-storage-api-and-realtime.md).
+
+## Decision
+
+### Layout and sidebar
+
+- **The usual Pillar shape:** a toolbar row, a collapsible sidebar and the main area. A Board / List switch sits in the toolbar.
+- **The sidebar** lists Board, then Today, Upcoming, Archive and Trash, then a Tags section with nested tags and counts, as in Notes.
+- **Tag filter.** Clicking a tag filters the Board or List to tasks carrying that tag or a tag nested under it, and a chip with × appears in the toolbar. Cmd-clicking a second tag shows tasks with either tag. Anything more complex goes through search.
+- **Phones** get List view only, and a task opens full screen.
+
+### Board and Columns
+
+- "+ Column" sits at the end of the Board. Double-click a Column's name to rename it, and drag its header to reorder it. Each header shows a count and a menu with Delete. Done's menu also holds "Archive all done".
+- **Quick-add in a Column.** A "+" in each header opens a quick-add box at the top of that Column. Enter adds the card and keeps the box open for the next one. The box understands `#tag`, `@contact`, `[[link]]` and dates like "fri" or "tomorrow 5pm", and those tokens become chips.
+- **The Card face** shows:
+  - the title
+  - one meta row: due date (red when overdue), a priority mark for High and Medium only, a repeat icon, small icons for a description or links, and the `T-` number in faint text at the end
+  - up to two tags, then "+N"
+  - a finished recurring card waiting in Done shows "Back <date>"
+- **Subtasks on the card** are checkbox lines that can be checked off in place. Up to five open ones show, and "+N more" opens the card up to show the rest until you leave the Board. Finished Subtasks are hidden behind a "2/7 done" toggle. The card never scrolls on its own. Subtasks are added in the dialog or by dragging.
+- **Blocked cards** stay in their Column, show "Waiting on T-14 · Dana" (with "+N" for more) on a bottom line, and use a new theme colour, the *waiting surface*: a slightly sunken background that works in light and dark mode and with any accent colour. The text stays at full contrast.
+- **Dragging:**
+  - Dropping between cards moves the card there, with a line marking where it lands.
+  - Holding a dragged card over the middle of another card for about half a second arms "Make subtask". The target card then grows smoothly to show an empty Subtask slot, and shrinks back if you move away. When the system asks for less motion, it grows without animating.
+  - Every drag has a keyboard or menu way to do the same: `Shift+arrows` to move, and "Make subtask of…" to nest.
+
+### Views
+
+- **Today** lists everything due today or overdue, the same set the Rail badge counts, grouped into Overdue and Today. Subtasks appear on their own lines with their parent's name. Tasks checked off today stay visible, crossed out, until tomorrow.
+- **Upcoming** lists tasks waiting to show on the Board, grouped by the day they will show and with the due date beside each. That covers tasks with a future Start date and finished recurring tasks waiting to come back. "Show now" brings one onto the Board early.
+- **List** shows the same tasks as rows, grouped by Column in Board order by default, with Done collapsed. It can instead be grouped by due date, priority, tag or nothing, and sorted by manual order, due date, priority or newest. It remembers the choice.
+- **Archive** is a list grouped by month finished, with Unarchive. **Trash** is a list with Restore, Delete forever and Empty Trash.
+
+### The task dialog
+
+- **A wide, centred dialog** up to about 85% of the window's height. `Esc` or a click outside closes it. Each task has its own address (`/tasks/T-12`), so links and search results open the dialog directly.
+- **Left column:**
+  - the `T-` number and title
+  - the description, in the Notes Markdown editor in a lighter mode
+  - the Subtask list with "+ Add subtask"
+  - the links, each showing "In Trash" or "Deleted" when that applies
+- **Right column:**
+  - Column, Due date, Show on Board from, Repeat, Priority, Tags and Waiting On
+  - Date fields reuse Calendar's mini-month and quick time entry, and Repeat is a simpler version of Calendar's recurrence editor.
+  - Contact, Tag and text blockers each have an × to clear them.
+- **Footer:** created and updated dates, and "Done 14 times · last on 2 Dec" for recurring tasks. The menu holds Archive, Delete and Copy link.
+- **"Show on Board from"** is the dialog's label for the Start date, because "Start date" reads like when the work must begin. A one-off task takes a date or none. A recurring task offers "Start of the week it's due" (the default) or "N days before due".
+- **No Save button.** Every change saves as it is made. Closing after clearing the title puts the old title back, and a new task closed without any text is dropped.
+- **Next and previous.** ↑/↓ buttons in the header open the previous or next card in the same Column or list. `j`/`k` and the arrow keys do the same while nobody is typing.
+- **Subtasks open in the same dialog** with a breadcrumb back to the parent ("T-12 Plan trip › T-15 Book flights"). `Esc` returns to the parent first, then closes. Dialogs never stack.
+
+### Selection, menus and shortcuts
+
+- **Selection** is click, Cmd-click and Shift-click, as in Mail, Drive and Notes. The round checkbox only completes a task. With several selected, the toolbar offers Move, Tag, Priority, Due date, Archive and Delete.
+- **The right-click menu** on a card or row holds Open, Check off, Move to ▸, Waiting on…, Snooze ▸, Priority ▸, Add tag…, Make subtask of…, Copy link, Copy `T-12`, Archive and Delete. The dialog's menu holds the same items, minus Open.
+- **Shortcuts,** customizable like the others:
+  - `j`/`k` or the arrow keys move between cards. `Enter` opens one, and `Esc` closes it.
+  - `x` checks off, `e` archives, `#` or `Delete` trashes, `s` snoozes, `w` opens "Waiting on…".
+  - `Shift+←/→` moves a card between Columns, and `Shift+↑/↓` moves it within a Column.
+  - `c` or `n` adds to Inbox.
+- **Undo** follows every check-off, move, archive and delete.
+
+## Tried and dropped
+
+- **A detail pane beside the Board.** It makes moving between cards quicker, but it squeezes the Columns. The dialog with next and previous controls gives focus without that cost.
+- **A full page per task.** Losing sight of the Board for every edit was too heavy.
+- **Nesting on any drop over a card.** Quick drags across the Board would nest cards by accident, so nesting waits for a short pause.
+- **A plain grey for blocked cards.** It doesn't adapt to the theme, and it reads as "disabled" when the card is still the User's work.
+- **A scroll area inside cards.** It makes a scroll inside a scroll, which is fiddly with a trackpad.

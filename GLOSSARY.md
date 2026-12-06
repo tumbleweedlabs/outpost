@@ -108,7 +108,7 @@ A unit of personal work in a User's Workspace carrying a permanent sequential `T
 _Avoid_: Ticket, issue, to-do item
 
 **Card**:
-The visual representation of a top-level Task on a Board — compact on the board surface, expanding into the full Task detail view on click or when double-clicking a Subtask.
+The visual representation of a top-level Task on a Board — compact on the board surface, opening the Task in a dialog on click.
 _Avoid_: Tile, note card, task wrapper
 
 **Subtask**:
