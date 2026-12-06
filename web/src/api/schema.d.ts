@@ -8618,6 +8618,8 @@ export interface components {
             created_at: string;
             current: boolean;
             device_label: string;
+            /** @description SHA-256 hex digest of the push endpoint URL for matching this browser after session re-sign-in without exposing the endpoint token. */
+            endpoint_hash: string;
             endpoint_host: string;
             id: string;
             /** Format: date-time */

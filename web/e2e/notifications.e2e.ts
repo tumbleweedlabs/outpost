@@ -479,9 +479,18 @@ test('delivers Web Push via CDP ServiceWorker.deliverPushMessage, opens target o
     type CapturedNotification = { title: string; body: string; tag: string; data: unknown; closed: boolean; close: () => void };
     const swGlobal = self as unknown as {
       registration: ServiceWorkerRegistration;
+      clients: { matchAll: (options?: unknown) => Promise<unknown[]> };
       __shownNotifications: CapturedNotification[];
+      __checkedClientsCount: number;
     };
     swGlobal.__shownNotifications = [];
+    swGlobal.__checkedClientsCount = 0;
+    const origMatchAll = swGlobal.clients.matchAll.bind(swGlobal.clients);
+    swGlobal.clients.matchAll = async (options?: unknown) => {
+      const result = await origMatchAll(options);
+      swGlobal.__checkedClientsCount++;
+      return result;
+    };
     const origShow = swGlobal.registration.showNotification.bind(swGlobal.registration);
     swGlobal.registration.showNotification = async (title: string, options?: NotificationOptions) => {
       const record: CapturedNotification = {
@@ -557,13 +566,20 @@ test('delivers Web Push via CDP ServiceWorker.deliverPushMessage, opens target o
   await expect.poll(async () => (await getNotifications()).length).toBe(0);
 
   // No duplicate when the focused Outpost tab is already showing firstEvent:
-  // deliver a push for firstEvent (should be skipped) followed by secondEvent (should show).
+  // deliver a push for firstEvent and wait deterministically until /sw.js
+  // finishes checking focused clients, confirming zero notifications were shown,
+  // then deliver secondEvent and verify it DOES show.
   await page.bringToFront();
+  const checksBefore = await sw.evaluate(() => (self as unknown as { __checkedClientsCount: number }).__checkedClientsCount);
   await cdp.send('ServiceWorker.deliverPushMessage', {
     origin,
     registrationId,
     data: JSON.stringify({ type: 'calendar_reminder', id: firstEvent.id }),
   });
+  await expect.poll(() => sw.evaluate(() => (self as unknown as { __checkedClientsCount: number }).__checkedClientsCount))
+    .toBeGreaterThan(checksBefore);
+  expect(await getNotifications()).toEqual([]);
+
   await cdp.send('ServiceWorker.deliverPushMessage', {
     origin,
     registrationId,

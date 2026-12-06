@@ -1,4 +1,5 @@
-import { queryOptions, useQuery } from '@tanstack/react-query';
+import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useRef } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
@@ -6,6 +7,15 @@ import { useDriveCapabilities } from '../drive/uploads';
 import { deviceName } from '../settings/devices';
 
 export type PushSubscriptionItem = components['schemas']['Subscription'];
+export type WebPushPillar = 'mail' | 'calendar';
+
+// Server-side triggers (#544 for mail, #545 for calendar reminders) flip these
+// on once they ship. Until a pillar's server trigger is active, open tabs keep
+// showing in-tab desktop notifications so Users never lose notifications.
+const serverPushTriggers: Record<WebPushPillar, boolean> = {
+  mail: false,
+  calendar: false,
+};
 
 export function pushSubscriptionsQueryKey(userID: string) {
   return ['settings', 'push-subscriptions', userID] as const;
@@ -29,18 +39,71 @@ export function isWebPushSupported(): boolean {
 }
 
 /**
- * True when Web Push is enabled on the Instance and this browser session has
- * an active sign-up. While true, the service worker owns desktop notifications
- * so open tabs skip showing duplicate `new Notification(...)` popups.
+ * True when Web Push is enabled on the Instance, the server trigger for pillar
+ * is active, and this browser session has an active sign-up. While true, the
+ * service worker owns desktop notifications so open tabs skip showing
+ * duplicate `new Notification(...)` popups.
  */
-export function useHasActiveWebPush(userID: string): boolean {
+export function useHasActiveWebPush(userID: string, pillar: WebPushPillar): boolean {
   const { data: capabilities } = useDriveCapabilities(userID);
-  const enabled = capabilities?.features.web_push === true;
+  const enabled = serverPushTriggers[pillar] && capabilities?.features.web_push === true;
   const { data } = useQuery({
     ...pushSubscriptionsQuery(userID),
     enabled,
   });
   return Boolean(enabled && data?.items?.some((item) => item.current));
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Re-binds an already-registered browser PushSubscription to the current
+ * session after a session expires and the User signs back in, so `current`
+ * stays true and sign-out cleanup continues to work without requiring another
+ * click in Settings. Never prompts for permission or subscribes a browser that
+ * the User explicitly removed.
+ */
+export function useSyncWebPushSubscription(userID: string) {
+  const queryClient = useQueryClient();
+  const { data: capabilities } = useDriveCapabilities(userID);
+  const webPushEnabled = capabilities?.features.web_push === true;
+  const { data } = useQuery({
+    ...pushSubscriptionsQuery(userID),
+    enabled: webPushEnabled,
+  });
+  const syncedRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!webPushEnabled || !data?.items?.length || !isWebPushSupported()) return;
+    if (Notification.permission !== 'granted') return;
+    if (data.items.some((item) => item.current)) return;
+    const key = userID + ':' + data.items.map((item) => item.id).join(',');
+    if (syncedRef.current === key) return;
+    syncedRef.current = key;
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const registration = await navigator.serviceWorker.getRegistration('/');
+        const existing = await registration?.pushManager?.getSubscription();
+        if (cancelled || !existing?.endpoint) return;
+        const hash = await sha256Hex(existing.endpoint);
+        if (cancelled || !data.items.some((item) => item.endpoint_hash === hash)) return;
+        await subscribeCurrentBrowser();
+        if (!cancelled) {
+          await queryClient.invalidateQueries({ queryKey: pushSubscriptionsQueryKey(userID) });
+        }
+      } catch {
+        // Leave tab-open notifications unaffected if re-binding fails.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [data, queryClient, userID, webPushEnabled]);
 }
 
 export function urlBase64ToUint8Array(base64URL: string): Uint8Array<ArrayBuffer> {

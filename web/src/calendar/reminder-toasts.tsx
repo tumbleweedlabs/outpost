@@ -93,7 +93,7 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
   desktop: boolean;
 }) {
   const navigate = useNavigate();
-  const hasActiveWebPush = useHasActiveWebPush(userID);
+  const hasActiveWebPush = useHasActiveWebPush(userID, 'calendar');
   const inTabDesktop = desktop && !hasActiveWebPush;
   const storageKey = 'outpost.calendar.reminder-state.' + userID;
   const [remembered] = useState(() => readReminderState(storageKey));

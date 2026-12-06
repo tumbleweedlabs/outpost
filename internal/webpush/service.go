@@ -3,8 +3,10 @@ package webpush
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -107,6 +109,7 @@ type Subscription struct {
 	ID           string     `json:"id"`
 	DeviceLabel  string     `json:"device_label"`
 	EndpointHost string     `json:"endpoint_host"`
+	EndpointHash string     `json:"endpoint_hash" doc:"SHA-256 hex digest of the push endpoint URL for matching this browser after session re-sign-in without exposing the endpoint token."`
 	Current      bool       `json:"current"`
 	CreatedAt    time.Time  `json:"created_at"`
 	LastUsedAt   *time.Time `json:"last_used_at,omitempty"`
@@ -341,6 +344,29 @@ func (s *Service) Subscribe(ctx context.Context, in SubscribeInput) (Subscriptio
 	endpoint := endpointURL.String()
 	nowStr := db.FormatTime(s.clock.Now())
 
+	// Pre-encrypt outside WriteTx using the User's existing DEK so we never open
+	// a nested WriteTx (which would deadlock SQLite's single writer connection)
+	// or recreate a DEK that was shredded during account deletion.
+	preID := ""
+	if existing, gerr := s.store.Queries().GetPushSubscriptionByEndpoint(ctx, sqlcgen.GetPushSubscriptionByEndpointParams{
+		WorkspaceID: in.WorkspaceID,
+		Endpoint:    endpoint,
+	}); gerr == nil {
+		preID = existing.ID
+	} else if !errors.Is(gerr, sql.ErrNoRows) {
+		return Subscription{}, fmt.Errorf("webpush: lookup subscription: %w", gerr)
+	} else {
+		newID, ierr := id.New(id.PrefixPushSub)
+		if ierr != nil {
+			return Subscription{}, ierr
+		}
+		preID = newID
+	}
+	cipherText, cerr := s.crypto.EncryptWithExistingUserDEK(ctx, in.UserID, preID, subKeysCryptoPurpose, keysJSON)
+	if cerr != nil {
+		return Subscription{}, fmt.Errorf("webpush: encrypt subscription keys: %w", cerr)
+	}
+
 	var saved sqlcgen.PushSubscription
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		existing, gerr := q.GetPushSubscriptionByEndpoint(ctx, sqlcgen.GetPushSubscriptionByEndpointParams{
@@ -348,14 +374,20 @@ func (s *Service) Subscribe(ctx context.Context, in SubscribeInput) (Subscriptio
 			Endpoint:    endpoint,
 		})
 		if gerr == nil {
-			cipherText, cerr := s.crypto.EncryptForUser(ctx, in.UserID, existing.ID, subKeysCryptoPurpose, keysJSON)
-			if cerr != nil {
-				return fmt.Errorf("webpush: encrypt subscription keys: %w", cerr)
+			ct := cipherText
+			if existing.ID != preID {
+				// Concurrent insert won with a different ID; re-seal with the
+				// existing DEK (read-only lookup, never opens a WriteTx).
+				var rerr error
+				ct, rerr = s.crypto.EncryptWithExistingUserDEK(ctx, in.UserID, existing.ID, subKeysCryptoPurpose, keysJSON)
+				if rerr != nil {
+					return fmt.Errorf("webpush: encrypt subscription keys: %w", rerr)
+				}
 			}
 			var uerr error
 			saved, uerr = q.UpdatePushSubscription(ctx, sqlcgen.UpdatePushSubscriptionParams{
 				SessionID:   in.SessionID,
-				KeysCipher:  cipherText,
+				KeysCipher:  ct,
 				DeviceLabel: label,
 				WorkspaceID: in.WorkspaceID,
 				ID:          existing.ID,
@@ -366,17 +398,9 @@ func (s *Service) Subscribe(ctx context.Context, in SubscribeInput) (Subscriptio
 			return gerr
 		}
 
-		subID, ierr := id.New(id.PrefixPushSub)
-		if ierr != nil {
-			return ierr
-		}
-		cipherText, cerr := s.crypto.EncryptForUser(ctx, in.UserID, subID, subKeysCryptoPurpose, keysJSON)
-		if cerr != nil {
-			return fmt.Errorf("webpush: encrypt subscription keys: %w", cerr)
-		}
-		var err error
-		saved, err = q.InsertPushSubscription(ctx, sqlcgen.InsertPushSubscriptionParams{
-			ID:          subID,
+		var ierr error
+		saved, ierr = q.InsertPushSubscription(ctx, sqlcgen.InsertPushSubscriptionParams{
+			ID:          preID,
 			UserID:      in.UserID,
 			WorkspaceID: in.WorkspaceID,
 			SessionID:   in.SessionID,
@@ -385,7 +409,7 @@ func (s *Service) Subscribe(ctx context.Context, in SubscribeInput) (Subscriptio
 			DeviceLabel: label,
 			CreatedAt:   nowStr,
 		})
-		return err
+		return ierr
 	})
 	if err != nil {
 		return Subscription{}, err
@@ -579,6 +603,9 @@ func (s *Service) deliverToSubscription(ctx context.Context, sub sqlcgen.PushSub
 	resp, err := client.Do(req)
 	if err != nil {
 		// Never embed the full endpoint URL (capability token) in job errors.
+		if errors.Is(err, outbound.ErrDestination) {
+			return jobs.Permanent(fmt.Errorf("webpush: push service %s destination blocked", endpointURL.Hostname()))
+		}
 		return fmt.Errorf("webpush: push service %s unreachable", endpointURL.Hostname())
 	}
 	defer resp.Body.Close()
@@ -654,10 +681,12 @@ func subscriptionFromRow(row sqlcgen.PushSubscription, currentSessionID string) 
 	if u, err := ValidateEndpoint(row.Endpoint); err == nil {
 		host = u.Hostname()
 	}
+	sum := sha256.Sum256([]byte(row.Endpoint))
 	return Subscription{
 		ID:           row.ID,
 		DeviceLabel:  row.DeviceLabel,
 		EndpointHost: host,
+		EndpointHash: hex.EncodeToString(sum[:]),
 		Current:      currentSessionID != "" && row.SessionID == currentSessionID,
 		CreatedAt:    createdAt.UTC(),
 		LastUsedAt:   lastUsedAt,
