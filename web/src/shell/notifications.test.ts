@@ -7,12 +7,18 @@ import {
   buildCalendarReminderNotifications,
   buildMailSyncNotifications,
   buildSyncConnectionNotifications,
+  buildTaskNoticeNotifications,
+  buildTaskReminderNotifications,
   buildWorkspaceStorageNotifications,
+  clearTaskNotifications,
   filterDismissedNotifications,
   groupNotifications,
   highestNotificationTone,
   pruneDismissedForLoadedSources,
+  publishTaskNotifications,
+  readTaskNotificationsSnapshot,
   type NotificationItem,
+  type TaskNotificationNotice,
 } from './notifications';
 
 type StorageUsage = components['schemas']['StorageUsage'];
@@ -229,6 +235,120 @@ describe('workspace notification builders', () => {
       },
     });
   });
+
+  it('builds unacknowledged Task reminder alerts with Open task destination and subtask parent detail', () => {
+    const items = buildTaskReminderNotifications([
+      {
+        key: '["tsk_1","2027-03-10T10:00:00Z"]',
+        due: Date.parse('2027-03-10T10:00:00Z'),
+        reminder: {
+          task_id: 'tsk_1',
+          ref: 'T-12',
+          title: 'Send quarterly deck',
+          due_date: '2027-03-10',
+          due_time: '10:00',
+          due_at: '2027-03-10T10:00:00Z',
+          url: '/tasks/T-12',
+        },
+      },
+      {
+        key: '["tsk_2","2027-03-10T10:05:00Z"]',
+        due: Date.parse('2027-03-10T10:05:00Z'),
+        reminder: {
+          task_id: 'tsk_2',
+          ref: 'T-13',
+          title: '',
+          parent_id: 'tsk_1',
+          parent_title: 'Send quarterly deck',
+          due_date: '2027-03-10',
+          due_at: '2027-03-10T10:05:00Z',
+          url: '/tasks/T-13',
+        },
+      },
+    ]);
+    expect(items).toHaveLength(2);
+    expect(items[0]).toMatchObject({
+      id: 'task-reminder:["tsk_1","2027-03-10T10:00:00Z"]',
+      group: 'tasks',
+      tone: 'info',
+      title: 'Send quarterly deck',
+      detail: 'Task reminder',
+      actionLabel: 'Open task',
+      taskReminderKey: '["tsk_1","2027-03-10T10:00:00Z"]',
+      destination: { to: '/tasks/$taskRef', params: { taskRef: 'T-12' } },
+      testID: 'notification-task-reminder-tsk_1',
+    });
+    expect(items[1]).toMatchObject({
+      group: 'tasks',
+      title: 'Untitled task',
+      detail: 'Task reminder · Send quarterly deck',
+      actionLabel: 'Open task',
+      destination: { to: '/tasks/$taskRef', params: { taskRef: 'T-13' } },
+    });
+  });
+
+  it('builds extensible Tasks group notices (e.g. detached event-following tasks for #602)', () => {
+    const notices: TaskNotificationNotice[] = [
+      {
+        id: 'event-deleted:tsk_9',
+        revision: 'v3',
+        taskID: 'tsk_9',
+        taskRef: 'T-09',
+        title: 'Prepare board slides',
+        detail: 'Its event was deleted',
+      },
+    ];
+    const items = buildTaskNoticeNotifications(notices);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      id: 'tasks:event-deleted:tsk_9',
+      revision: 'v3',
+      group: 'tasks',
+      tone: 'warn',
+      title: 'Prepare board slides',
+      detail: 'Its event was deleted',
+      actionLabel: 'Open task',
+      destination: { to: '/tasks/$taskRef', params: { taskRef: 'T-09' } },
+      testID: 'notification-task-tsk_9',
+    });
+  });
+
+  it('publishes and clears extensible Tasks group notices per user and source', () => {
+    const userID = 'usr_task_slot_test';
+    clearTaskNotifications(userID, 'event-deleted');
+    expect(readTaskNotificationsSnapshot(userID)).toEqual({ notices: [], loadedPrefixes: [] });
+
+    publishTaskNotifications(userID, 'event-deleted', [
+      {
+        id: 'event-deleted:tsk_22',
+        revision: '2',
+        taskID: 'tsk_22',
+        taskRef: 'T-22',
+        title: 'Buy flowers',
+        detail: 'Its event was deleted',
+      },
+    ]);
+    expect(readTaskNotificationsSnapshot(userID)).toEqual({
+      notices: [
+        expect.objectContaining({
+          id: 'event-deleted:tsk_22',
+          taskRef: 'T-22',
+          detail: 'Its event was deleted',
+        }),
+      ],
+      loadedPrefixes: ['tasks:event-deleted:'],
+    });
+
+    // Publishing empty list keeps the source marked loaded so stale dismissals prune.
+    publishTaskNotifications(userID, 'event-deleted', []);
+    expect(readTaskNotificationsSnapshot(userID)).toEqual({
+      notices: [],
+      loadedPrefixes: ['tasks:event-deleted:'],
+    });
+
+    clearTaskNotifications(userID, 'event-deleted');
+    expect(readTaskNotificationsSnapshot(userID)).toEqual({ notices: [], loadedPrefixes: [] });
+  });
 });
 
 describe('notification filtering, grouping, tone, and dismissal pruning', () => {
@@ -274,12 +394,34 @@ describe('notification filtering, grouping, tone, and dismissal pruning', () => 
       destination: { to: '/calendar', search: { date: '2027-03-10', view: 'agenda', event: 'e1' } },
       calendarReminderKey: 'k1',
     },
+    {
+      id: 'task-reminder:tk1',
+      revision: '456',
+      group: 'tasks',
+      tone: 'info',
+      title: 'Submit invoice',
+      detail: 'Task reminder',
+      actionLabel: 'Open task',
+      destination: { to: '/tasks/$taskRef', params: { taskRef: 'T-04' } },
+      taskReminderKey: 'tk1',
+    },
+    {
+      id: 'tasks:event-deleted:tsk_9',
+      revision: 'v1',
+      group: 'tasks',
+      tone: 'warn',
+      title: 'Prep meeting notes',
+      detail: 'Its event was deleted',
+      actionLabel: 'Open task',
+      destination: { to: '/tasks/$taskRef', params: { taskRef: 'T-09' } },
+    },
   ];
 
-  it('orders groups cleanly: Calendar reminders, Sync errors, Storage, Admin', () => {
+  it('orders groups cleanly: Calendar reminders, Tasks, Sync errors, Storage, Admin', () => {
     const groups = groupNotifications(sampleItems);
     expect(groups.map((g) => [g.id, g.label])).toEqual([
       ['calendar', 'Calendar reminders'],
+      ['tasks', 'Tasks'],
       ['sync', 'Sync errors'],
       ['storage', 'Storage'],
       ['admin', 'Admin'],
@@ -290,10 +432,17 @@ describe('notification filtering, grouping, tone, and dismissal pruning', () => 
     const dismissed = {
       'storage:workspace': 'warning',
       'mail:acc_1': 'error:old error',
+      'task-reminder:tk1': '456',
+      'tasks:event-deleted:tsk_9': 'v1',
     };
     const { active, dismissedCount } = filterDismissedNotifications(sampleItems, dismissed);
-    expect(dismissedCount).toBe(1);
-    expect(active.map((i) => i.id)).toEqual(['admin:insecure-http', 'mail:acc_1', 'calendar:k1']);
+    expect(dismissedCount).toBe(2);
+    expect(active.map((i) => i.id)).toEqual([
+      'admin:insecure-http',
+      'mail:acc_1',
+      'calendar:k1',
+      'task-reminder:tk1',
+    ]);
   });
 
   it('computes the highest attention tone across active alerts', () => {
