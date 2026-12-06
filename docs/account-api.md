@@ -1,4 +1,4 @@
-# Phase 0 account API and recovery
+# Account API and Admin recovery
 
 Generate the full OpenAPI contract with `outpost openapi dump`. Web session mutations require the same-origin CSRF headers used by the existing session API. Sensitive mutations also require a session verified within the last 15 minutes by a fresh sign-in, password step-up at `POST /api/v1/auth/step-up` or the OIDC step-up flow below.
 
@@ -21,13 +21,13 @@ Generate the full OpenAPI contract with `outpost openapi dump`. Web session muta
 
 Creation of an App Password or invite accepts an optional `Idempotency-Key`. Supply a UUID. An authorized retry with the same key and exact request body replays the original success response for 24 hours, even after the step-up window has expired. Reusing the key with different body bytes returns 422. Retry replies that contain credentials are encrypted at rest. Paginated lists use `limit` and the previous page's `next_cursor`.
 
-Links use the configured public URL and carry tokens in URL fragments. Browser forms are tracked in #35. An API client reads the fragment and sends the token in the JSON request body. Invites and resets require no SMTP configuration.
+Links use the configured public URL and carry tokens in URL fragments. An API client reads the fragment and sends the token in the JSON request body. Invites and resets require no SMTP configuration.
 
 ## Drive storage usage and thresholds
 
 Drive shows a storage meter and a link to the breakdown in User Settings. Outpost totals indexed file bytes by top-level folder, with separate categories for files at the Workspace root and files in Trash. Files continue to count while in Trash. Missing files stop counting once reconciliation observes the deletion. Upload staging and preview caches are outside the Workspace index.
 
-Admins can set the Instance default under **Admin → Storage** and edit per-User thresholds under **Admin → Users → Storage usage**. Admin reports combine custom folders into **Other folders** and show standard categories and byte totals. Workspace owners see their own custom folder names. Drive and User Settings group hidden folder usage into **Other folders** until the owner enables **Show hidden files**. In-app notices appear at 85% and at 100%. Uploads continue when either notice is present.
+Admins can set the Instance default under **Admin → Storage** and edit per-User thresholds under **Admin → Users & invites** (open a User → **Storage usage**). Admin reports combine custom folders into **Other folders** and show standard categories and byte totals. Workspace owners see their own custom folder names. Drive and User Settings group hidden folder usage into **Other folders** until the owner enables **Show hidden files**. In-app notices appear at 85% and at 100%. Uploads continue when either notice is present.
 
 | Route | Behavior |
 | --- | --- |
@@ -55,19 +55,19 @@ Use `GET /api/v1/notes/{id}` to load the latest source bytes and ETag. Send that
 ## Unified Workspace search
 
 `GET /api/v1/search` uses a web session or OAuth Bearer token with
-`workspace:read` to search the caller's Workspace. Pass the search in `q`.
-A leading `drive:` or `notes:` selects one pillar, regardless of case. Each
-pillar uses its existing query grammar for phrases, exclusions, and filters.
-Use `drive:` with Drive-specific filters such as `ext:` and `notes:` with
-Notes-specific filters such as `tag:`. An unprefixed query goes to both
-parsers, so an operator one pillar does not recognize may match as text.
-If either parser rejects a query, the request returns `422`.
+`workspace:read` to search Email, Drive, Notes, Calendar and Contacts in the
+caller's Workspace. Pass the search in `q`. A leading `mail:`, `drive:`,
+`notes:`, `calendar:` or `contacts:` selects one pillar, regardless of case.
+Each pillar uses its own query grammar for phrases, exclusions, and filters
+(such as `ext:` in Drive or `tag:` in Notes). An unprefixed query goes to all
+five pillars, so an operator one pillar does not recognize may match as text.
+If a parser rejects a query, the request returns `422`.
 
-The response has `drive` and `notes` arrays in each pillar's relevance order.
-`limit` caps each array at one to five results and defaults to five. When
-both arrays would include the same item ID, the Notes hit takes precedence.
-Blank queries and unselected pillars return empty arrays. For full paginated
-results, use `GET /api/v1/drive/search` and `GET /api/v1/notes/search`.
+The response has `mail`, `drive`, `notes`, `calendar` and `contacts` arrays in
+each pillar's relevance order. `limit` caps each array at one to five results
+and defaults to five. When both `drive` and `notes` would include the same item
+ID, the Notes hit takes precedence. Blank queries and unselected pillars return
+empty arrays. For full paginated results, use each pillar's own search route.
 
 Excerpts contain plain text and half-open Unicode code point spans. Render
 the text as text, including any literal HTML characters.
@@ -107,7 +107,7 @@ Register `<PUBLIC_URL>/api/v1/auth/oidc/callback` with the provider. Admins read
 
 ## Native clients and OAuth 2.0 PKCE
 
-`GET /api/v1/meta` advertises the authorization, token and revocation URLs. Open the authorization URL in the system browser with `response_type=code`, the registered `client_id` and `redirect_uri`, a random client `state`, and an S256 `code_challenge`. The browser uses Outpost's normal sign-in methods and asks the User to approve the requested permissions. Approving `admin` requires a fresh step-up. The callback echoes `state` and returns a single-use code that expires after five minutes. The signed-out flow resumes through `/login?next=…`; the browser sign-in UI is tracked in [#35](https://github.com/tumbleweedlabs/outpost/issues/35). The first-party registrations are:
+`GET /api/v1/meta` advertises the authorization, token and revocation URLs. Open the authorization URL in the system browser with `response_type=code`, the registered `client_id` and `redirect_uri`, a random client `state`, and an S256 `code_challenge`. The browser uses Outpost's normal sign-in methods and asks the User to approve the requested permissions. Approving `admin` requires a fresh step-up. The callback echoes `state` and returns a single-use code that expires after five minutes. The signed-out flow resumes through `/login?next=…`. The first-party registrations are:
 
 | Client ID | Callback |
 | --- | --- |
@@ -149,7 +149,8 @@ Omit `--config` if you do not use a config file. The command permanently discard
 - Users with a lost TOTP secret sign in with their existing password and re-enroll TOTP. The reset also clears pending enrollments and invalidates affected recovery codes and MFA challenges.
 - Recovery revokes App Passwords whose signing key IDs are absent from the loaded ring. Reissue these App Passwords. App Passwords signed with surviving keys still work. A readable saved creation response can still replay the original success after its App Password has been revoked.
 - If the reset removes the SQLite-stored OIDC client secret, supply it again through `OUTPOST_OIDC_CLIENT_SECRET` or `[auth.oidc].client_secret` before restarting an Instance that depends on it for sign-in. Admins with working sign-in can also re-enter it in the Admin UI. Use the offline Admin commands above if you need to regain built-in Admin access in OIDC-only mode.
-- CalDAV and Google Sync Connections whose saved credentials became unreadable keep their mirrored Calendars and ask the User to reauthorize. The reset also removes provider OAuth client secrets sealed under a lost Instance key; Admins enter them again under **Settings → Sync & DAV**.
+- CalDAV and Google Sync Connections whose saved credentials became unreadable keep their mirrored Calendars and ask the User to reauthorize. The reset also removes provider OAuth client secrets sealed under a lost Instance key; Admins enter them again under **Admin → Connected accounts**.
+- Web Push VAPID keys and browser push subscriptions sealed under a lost key are cleared; Outpost generates a new VAPID key pair on restart and Users can re-enable background desktop notifications in Settings.
 - An affected idempotent creation may have completed before recovery. An exact retry returns 409 `idempotency_response_unavailable` until the original key expires. Check the existing resource before submitting a new request.
 
 The command reports counts and records a redacted audit event when it changes credentials.
