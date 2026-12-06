@@ -59,8 +59,8 @@ describe('buildTaskSnoozePresets', () => {
     });
     expect(morning[0]?.disabled).toBeUndefined();
 
-    // 2026-12-06 19:00 in America/Los_Angeles (2026-12-07 03:00 UTC) -> past 6 PM, disabled.
-    const evening = buildTaskSnoozePresets({
+    // 2026-12-06 19:00 in America/Los_Angeles (2026-12-07 03:00 UTC) -> past 6 PM, disabled with formatted cutoff.
+    const evening12h = buildTaskSnoozePresets({
       today: '2026-12-06',
       now: new Date('2026-12-07T03:00:00Z'),
       timezone: 'America/Los_Angeles',
@@ -68,11 +68,42 @@ describe('buildTaskSnoozePresets', () => {
       taskDueDate: '2026-12-06',
       taskDueTime: '17:00',
     });
-    expect(evening[0]).toMatchObject({
+    expect(evening12h[0]).toMatchObject({
       id: 'later_today',
       dueDate: null,
       disabled: true,
-      hint: 'Not offered after 6 PM',
+      hint: 'Not offered after 6:00 PM',
+    });
+
+    const evening24h = buildTaskSnoozePresets({
+      today: '2026-12-06',
+      now: new Date('2026-12-07T03:00:00Z'),
+      timezone: 'America/Los_Angeles',
+      timeFormat: '24h',
+      taskDueDate: '2026-12-06',
+      taskDueTime: '17:00',
+    });
+    expect(evening24h[0]).toMatchObject({
+      id: 'later_today',
+      dueDate: null,
+      disabled: true,
+      hint: 'Not offered after 18:00',
+    });
+
+    // Before 6 PM, but the task itself is already due at 21:00 today -> explains why it is disabled.
+    const lateDue = buildTaskSnoozePresets({
+      today: '2026-12-06',
+      now: new Date('2026-12-06T18:15:00Z'),
+      timezone: 'America/Los_Angeles',
+      timeFormat: '24h',
+      taskDueDate: '2026-12-06',
+      taskDueTime: '21:00',
+    });
+    expect(lateDue[0]).toMatchObject({
+      id: 'later_today',
+      dueDate: null,
+      disabled: true,
+      hint: 'Due late today',
     });
   });
 

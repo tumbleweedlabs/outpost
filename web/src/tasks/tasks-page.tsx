@@ -32,12 +32,12 @@ import {
   formatTaskTime,
   isTaskEffectivelyDone,
   patchTaskRequest,
-  todayDateString,
   useBulkTasks,
   useCreateTask,
   useCreateTaskColumn,
   useDeleteTask,
   useDeleteTaskColumn,
+  useLocalToday,
   useMoveTask,
   useShowTaskNow,
   useSnoozeTask,
@@ -123,7 +123,7 @@ export function TasksPage({
   const view: TasksView = search.view ?? 'board';
   const effectiveView: TasksView = isPhone && view === 'board' ? 'list' : view;
   const { timezone, weekStart, timeFormat } = useTasksCalendarPrefs(userID);
-  const today = todayDateString(timezone);
+  const today = useLocalToday(userID, timezone);
 
   const { data: columns = [], isLoading: columnsLoading } = useTaskColumns(userID);
   const { data: tasks = [], isLoading: tasksLoading } = useTasksList(userID, effectiveView);
@@ -1164,6 +1164,7 @@ export function TasksPage({
         columns={columns}
         contextTasks={tasks}
         pendingToggle={toggleDone.isPending}
+        paused={Boolean(snoozeDialog)}
         onNavigateTask={openTask}
         onClose={closeDialog}
         onToggleDone={(task, nextDone) => handleToggleDone(task, nextDone)}
