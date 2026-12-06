@@ -12,8 +12,10 @@ import {
   isTaskEffectivelyDone,
   type Task,
   type TaskColumn,
+  type TaskWaitingOn,
 } from './api';
 import { DueChip, TaskCheck } from './card';
+import { isTaskBlocked, WaitingLine } from './waiting-picker';
 import {
   dropLines,
   dropPoint,
@@ -312,6 +314,7 @@ export function ListView({
   pendingToggle,
   onOpen,
   onToggleDone,
+  onDismissDeletedBlocker,
   onDropMove,
 }: {
   columns: readonly TaskColumn[];
@@ -328,6 +331,7 @@ export function ListView({
   pendingToggle: boolean;
   onOpen: (task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
+  onDismissDeletedBlocker?: (task: Task, blocker: TaskWaitingOn) => void;
   onDropMove: (task: Task, destColumn: TaskColumn, neighbor: { before_id?: string; after_id?: string }) => void;
 }) {
   const groupSelectID = useId();
@@ -495,6 +499,7 @@ export function ListView({
             onUpdateDrop={updateDrop}
             onOpen={onOpen}
             onToggleDone={onToggleDone}
+            onDismissDeletedBlocker={onDismissDeletedBlocker}
           />
         ))
       )}
@@ -523,6 +528,7 @@ function ListGroupSection({
   onUpdateDrop,
   onOpen,
   onToggleDone,
+  onDismissDeletedBlocker,
 }: {
   group: ListGroup;
   columnNameByID: ReadonlyMap<string, string>;
@@ -544,6 +550,7 @@ function ListGroupSection({
   onUpdateDrop: (next: DropSpot | null) => void;
   onOpen: (task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
+  onDismissDeletedBlocker?: (task: Task, blocker: TaskWaitingOn) => void;
 }) {
   const sectionRef = useRef<HTMLElement | null>(null);
   const collapsed = Boolean(group.collapsible && !doneOpen);
@@ -657,6 +664,7 @@ function ListGroupSection({
             selectionProps={isPhone ? undefined : selection.getItemProps(task)}
             onOpen={onOpen}
             onToggleDone={onToggleDone}
+            onDismissDeletedBlocker={onDismissDeletedBlocker}
           />
         ))}
       </ul>
@@ -679,6 +687,7 @@ function DraggableListRow({
   selectionProps,
   onOpen,
   onToggleDone,
+  onDismissDeletedBlocker,
 }: {
   task: Task;
   today: string;
@@ -694,9 +703,11 @@ function DraggableListRow({
   selectionProps?: ReturnType<SelectionController<Task>['getItemProps']>;
   onOpen: (task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
+  onDismissDeletedBlocker?: (task: Task, blocker: TaskWaitingOn) => void;
 }) {
   const rowRef = useRef<HTMLLIElement | null>(null);
   const done = isTaskEffectivelyDone(task, today);
+  const blocked = isTaskBlocked(task);
 
   useEffect(() => {
     const el = rowRef.current;
@@ -722,6 +733,7 @@ function DraggableListRow({
       data-task-id={task.id}
       data-task-ref={task.ref}
       data-testid={`tasks-row-${task.ref}`}
+      data-blocked={blocked || undefined}
       data-done={done || undefined}
       data-selected={selected ? 'true' : undefined}
       data-dragging={dragging ? 'true' : undefined}
@@ -739,6 +751,14 @@ function DraggableListRow({
         {task.title}
         {task.parent_title && <span className="tasks-row-parent"> · {task.parent_title}</span>}
       </span>
+      {blocked && (
+        <WaitingLine
+          task={task}
+          variant="row"
+          pendingDismiss={pending}
+          onDismissDeletedBlocker={onDismissDeletedBlocker}
+        />
+      )}
       {columnName && <span className="tasks-row-column">{columnName}</span>}
       {(task.tags?.length ?? 0) > 0 && (
         <span className="tasks-row-tags">

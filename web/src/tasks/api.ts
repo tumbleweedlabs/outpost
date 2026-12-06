@@ -17,6 +17,9 @@ export type Task = components['schemas']['TaskResource'];
 export type TaskLink = components['schemas']['TaskLinkResource'];
 export type TaskLinkInput = components['schemas']['TaskLinkInput'];
 export type TaskLinkKind = TaskLink['kind'];
+export type TaskWaitingOn = components['schemas']['TaskWaitingOnResource'];
+export type TaskWaitingOnInput = components['schemas']['TaskWaitingOnInput'];
+export type TaskWaitingOnKind = TaskWaitingOn['kind'];
 export type ResolveTaskLinkResult = components['schemas']['ResolveTaskLinkResult'];
 export type WorkspaceSearchResults = components['schemas']['WorkspaceSearchResults'];
 export type TaskRecurrence = components['schemas']['TaskRecurrence'];
@@ -559,6 +562,7 @@ export function useCreateTask(userID: string) {
       priority?: 'none' | 'low' | 'medium' | 'high';
       tags?: string[];
       links?: TaskLinkInput[];
+      waiting_on?: TaskWaitingOnInput[];
     }) =>
       requireData(
         await apiClient.POST('/api/v1/tasks', {
@@ -1249,6 +1253,68 @@ export function useResolveTaskLink(userID: string) {
         );
         void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
       }
+    },
+  });
+}
+
+export function toTaskWaitingOnInputs(
+  items: readonly Pick<TaskWaitingOn, 'kind' | 'target_id' | 'label'>[],
+): TaskWaitingOnInput[] {
+  const seen = new Set<string>();
+  const out: TaskWaitingOnInput[] = [];
+  for (const item of items) {
+    const targetID = item.target_id.trim();
+    const label = item.label.trim();
+    const key = `${item.kind}:${targetID || label}`;
+    if (!targetID && !label) continue;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (item.kind === 'text') {
+      out.push({ kind: 'text', target_id: targetID || label, label: label || targetID });
+    } else {
+      out.push({ kind: item.kind, target_id: targetID });
+    }
+  }
+  return out;
+}
+
+export async function dismissDeletedBlockerRequest(
+  idOrRef: string,
+  etag?: string,
+  targetID?: string,
+): Promise<Task> {
+  return requireData(
+    await apiClient.POST('/api/v1/tasks/{id}/dismiss-deleted-blocker', {
+      params: {
+        path: { id: idOrRef },
+        header: {
+          ...(etag ? { 'If-Match': etag } : {}),
+          'Idempotency-Key': idempotencyKey(),
+        },
+      },
+      ...(targetID ? { body: { target_id: targetID } } : {}),
+    }),
+  );
+}
+
+export function useDismissDeletedBlocker(userID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      task,
+      targetID,
+      etag,
+    }: {
+      task: Pick<Task, 'id' | 'ref' | 'etag'>;
+      targetID?: string;
+      etag?: string;
+    }): Promise<Task> => dismissDeletedBlockerRequest(task.id, etag ?? task.etag, targetID),
+    onSuccess: (updated) => {
+      queryClient.setQueriesData<Task>(
+        { queryKey: ['tasks', userID, 'detail'] },
+        (prev) => (prev && prev.id === updated.id ? { ...updated, subtasks: updated.subtasks ?? prev.subtasks } : prev),
+      );
+      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
     },
   });
 }

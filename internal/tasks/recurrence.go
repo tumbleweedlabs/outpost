@@ -794,13 +794,16 @@ func (s *Service) attachCompletionSummariesTx(ctx context.Context, q *sqlcgen.Qu
 	return nil
 }
 
-// enrichTaskResourcesTx attaches tags, cross-Pillar links, follow metadata, and
-// completion history summaries in batch to avoid N+1 queries.
+// enrichTaskResourcesTx attaches tags, cross-Pillar links, Waiting On blockers,
+// follow metadata, and completion history summaries in batch to avoid N+1 queries.
 func (s *Service) enrichTaskResourcesTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, targets ...*TaskResource) error {
 	if err := s.attachTaskTagsTx(ctx, q, workspaceID, targets...); err != nil {
 		return err
 	}
 	if err := s.attachTaskLinksTx(ctx, q, workspaceID, targets...); err != nil {
+		return err
+	}
+	if err := s.attachTaskWaitingOnTx(ctx, q, workspaceID, targets...); err != nil {
 		return err
 	}
 	if err := s.attachTaskFollowInfoTx(ctx, q, workspaceID, targets...); err != nil {

@@ -3,8 +3,9 @@ import { AlignLeft, Check, Link2, Repeat } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { TimeFormat } from '../calendar/dates';
 import type { SelectionItemProps } from '../components/selection';
-import { formatDueDate, formatTaskTime, isTaskEffectivelyDone, type Task, type TaskCardSlots } from './api';
+import { formatDueDate, formatTaskTime, isTaskEffectivelyDone, type Task, type TaskCardSlots, type TaskWaitingOn } from './api';
 import type { TaskCardDragData, TaskSubtaskDragData } from './drag';
+import { isTaskBlocked, WaitingLine } from './waiting-picker';
 
 const MAX_INLINE_OPEN_SUBTASKS = 5;
 
@@ -79,6 +80,7 @@ export function Card({
   onSelect,
   onOpen,
   onToggleDone,
+  onDismissDeletedBlocker,
   slots,
 }: {
   task: Task;
@@ -97,10 +99,12 @@ export function Card({
   onSelect?: (id: string) => void;
   onOpen?: (task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
+  onDismissDeletedBlocker?: (task: Task, blocker: TaskWaitingOn) => void;
   slots?: TaskCardSlots;
 }) {
   const cardRef = useRef<HTMLElement | null>(null);
   const done = isTaskEffectivelyDone(task, today);
+  const blocked = isTaskBlocked(task);
   const [expanded, setExpanded] = useState(false);
   const [showDone, setShowDone] = useState(false);
 
@@ -140,6 +144,7 @@ export function Card({
         data-task-id={task.id}
         data-task-ref={task.ref}
         data-testid={`task-card-${task.ref}`}
+        data-blocked={blocked || undefined}
         data-done={done || undefined}
         data-selected={selected ? 'true' : undefined}
         data-armed={armed ? 'true' : undefined}
@@ -270,6 +275,14 @@ export function Card({
           <div className="task-slot" aria-hidden={!armed} data-testid={`task-nest-slot-${task.ref}`}>
             <div className="task-slot-inner">Drop to make a subtask</div>
           </div>
+        )}
+        {blocked && (
+          <WaitingLine
+            task={task}
+            variant="card"
+            pendingDismiss={pending}
+            onDismissDeletedBlocker={onDismissDeletedBlocker}
+          />
         )}
         {footerSlot}
       </article>

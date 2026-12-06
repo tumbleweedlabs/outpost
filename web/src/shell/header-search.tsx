@@ -85,6 +85,7 @@ const TASK_FILTER_CHIPS = [
   { operator: 'priority:high', label: 'High priority' },
   { operator: 'is:open', label: 'Open' },
   { operator: 'is:done', label: 'Done' },
+  { operator: 'is:blocked', label: 'Blocked' },
   { operator: 'is:recurring', label: 'Recurring' },
   { operator: 'in:archive', label: 'Archive' },
   { operator: 'in:trash', label: 'Trash' },

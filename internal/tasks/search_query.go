@@ -307,6 +307,11 @@ func (q *taskSearchQuery) applyOperator(key, value string, _ bool, negated bool,
 				args: []any{today},
 			}, negated)
 			return true
+		case "blocked":
+			q.addWhere(taskSearchPredicate{
+				sql: "(EXISTS (SELECT 1 FROM task_waiting_on w WHERE w.workspace_id = t.workspace_id AND w.task_id = t.id))",
+			}, negated)
+			return true
 		case "recurring":
 			q.addWhere(taskSearchPredicate{
 				sql: "(t.recurrence_freq IS NOT NULL AND t.recurrence_freq <> '')",

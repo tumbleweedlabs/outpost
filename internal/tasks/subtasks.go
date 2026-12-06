@@ -184,6 +184,11 @@ func (s *Service) moveTaskParentTx(
 		if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, "", out.ETag, wsync.OpUpsert); err != nil {
 			return TaskResource{}, err
 		}
+		if destCol.Role == ColumnRoleDone && !row.CompletedAt.Valid {
+			if err := s.clearWaitingOnBlockedByTasksTx(ctx, q, workspaceID, nowStr, row.ID); err != nil {
+				return TaskResource{}, err
+			}
+		}
 		return out, nil
 	}
 

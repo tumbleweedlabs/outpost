@@ -7,8 +7,10 @@ import {
   formatDueDate,
   isTaskEffectivelyDone,
   type Task,
+  type TaskWaitingOn,
 } from './api';
 import { DueChip, TaskCheck } from './card';
+import { isTaskBlocked, WaitingLine } from './waiting-picker';
 
 export function TaskRow({
   task,
@@ -21,6 +23,7 @@ export function TaskRow({
   selectionProps,
   onOpen,
   onToggleDone,
+  onDismissDeletedBlocker,
   extra,
 }: {
   task: Task;
@@ -33,15 +36,18 @@ export function TaskRow({
   selectionProps?: ReturnType<SelectionController<Task>['getItemProps']>;
   onOpen: (task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
+  onDismissDeletedBlocker?: (task: Task, blocker: TaskWaitingOn) => void;
   extra?: ReactNode;
 }) {
   const done = isTaskEffectivelyDone(task, today);
+  const blocked = isTaskBlocked(task);
   return (
     <li
       className="tasks-row"
       data-task-id={task.id}
       data-task-ref={task.ref}
       data-testid={`tasks-row-${task.ref}`}
+      data-blocked={blocked || undefined}
       data-done={done || undefined}
       data-selected={selected ? 'true' : undefined}
       tabIndex={tabbable ? 0 : -1}
@@ -57,6 +63,14 @@ export function TaskRow({
         {task.title}
         {task.parent_title && <span className="tasks-row-parent"> · {task.parent_title}</span>}
       </span>
+      {blocked && (
+        <WaitingLine
+          task={task}
+          variant="row"
+          pendingDismiss={pending}
+          onDismissDeletedBlocker={onDismissDeletedBlocker}
+        />
+      )}
       {(task.priority === 'high' || task.priority === 'medium') && (
         <span
           className="task-priority"
@@ -90,6 +104,7 @@ export function TodayView({
   pendingToggle,
   onOpen,
   onToggleDone,
+  onDismissDeletedBlocker,
 }: {
   tasks: readonly Task[];
   today: string;
@@ -101,6 +116,7 @@ export function TodayView({
   pendingToggle: boolean;
   onOpen: (task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
+  onDismissDeletedBlocker?: (task: Task, blocker: TaskWaitingOn) => void;
 }) {
   if (loading) return <p className="tasks-empty" role="status">Loading Today…</p>;
 
@@ -139,6 +155,7 @@ export function TodayView({
                 selectionProps={isPhone ? undefined : selection.getItemProps(task)}
                 onOpen={onOpen}
                 onToggleDone={onToggleDone}
+                onDismissDeletedBlocker={onDismissDeletedBlocker}
               />
             ))}
           </ul>

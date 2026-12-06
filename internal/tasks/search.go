@@ -142,7 +142,11 @@ func (s *Service) indexTaskTx(ctx context.Context, q *sqlcgen.Queries, row sqlcg
 	if err != nil {
 		return err
 	}
-	return IndexTaskTx(ctx, q, row, TaskSearchExtra{Tags: tagsText})
+	waitingText, err := s.loadTaskSearchWaitingOnTx(ctx, q, row.WorkspaceID, row.ID)
+	if err != nil {
+		return err
+	}
+	return IndexTaskTx(ctx, q, row, TaskSearchExtra{Tags: tagsText, WaitingOn: waitingText})
 }
 
 // taskDescriptionPlainText converts Markdown task descriptions into clean
