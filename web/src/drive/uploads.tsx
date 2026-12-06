@@ -185,6 +185,7 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
             item: outcome.result,
             reportDetail(detail) {
               updateByID(jobID, { detail });
+              setOpen(true);
               setAnnouncement('Uploaded ' + name + '. ' + detail);
             },
           });
@@ -362,8 +363,11 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
 
     const currentJobs = jobsRef.current;
     const currentStorage = storageJobsRef.current;
-    const uploadsOK = !currentJobs.some((job) => job.status === 'failed' || job.status === 'canceled')
-      && uploadIDs.every((id) => currentJobs.find((job) => job.id === id)?.status === 'complete');
+    const uploadsOK = !currentJobs.some((job) => job.status === 'failed' || job.status === 'canceled' || Boolean(job.detail))
+      && uploadIDs.every((id) => {
+        const job = currentJobs.find((entry) => entry.id === id);
+        return job?.status === 'complete' && !job.detail;
+      });
     const storageOK = (!storageErrorRef.current || storageIDs.length === 0)
       && storageIDs.every((id) => currentStorage.find((job) => job.id === id)?.status === 'succeeded');
 

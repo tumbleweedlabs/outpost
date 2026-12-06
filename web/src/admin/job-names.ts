@@ -36,6 +36,8 @@ const JOB_NAMES: Record<string, string> = {
   'maintenance.scheduled_backup': 'Scheduled backup',
   'search.reindex': 'Rebuild search',
   'storage.send_warning_email': 'Send a storage warning email',
+  'webpush.deliver': 'Send a desktop notification',
+  'webpush.poll_calendar_reminders': 'Check calendar reminders',
 };
 
 /**
@@ -54,6 +56,7 @@ const RECURRING = new Set([
   'maintenance.prune_pre_migration_backups',
   'maintenance.prune_workspace_changes',
   'maintenance.scheduled_backup',
+  'webpush.poll_calendar_reminders',
 ]);
 
 /** A job kind's plain name; an unknown kind shows its raw code. */

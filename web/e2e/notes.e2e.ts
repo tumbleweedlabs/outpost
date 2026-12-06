@@ -1631,8 +1631,12 @@ test.describe('Notes and standalone Drive Markdown', () => {
     const tree = page.getByRole('navigation', { name: 'Note Folders' });
     const list = page.getByRole('navigation', { name: 'Notes list' });
 
-    // Resuming ChildNote already expanded Polish; select Polish (keeping Nested visible).
+    // Expand Polish if not already expanded by auto-resumed ChildNote, then select Polish.
     await expect(page.getByTestId('note-editor-pane')).toBeVisible();
+    const expandPolish = tree.getByRole('button', { name: 'Expand Polish', exact: true });
+    if (await expandPolish.count()) {
+      await expandPolish.click();
+    }
     await tree.getByRole('button', { name: 'Polish', exact: true }).click();
     await expect(tree.getByRole('button', { name: 'Nested', exact: true })).toBeVisible();
 

@@ -327,7 +327,6 @@ func TestMailCorrespondentsUpgradeBackfill(t *testing.T) {
 	alterOlder(`ALTER TABLE mail_accounts ADD COLUMN oauth_application_id TEXT`)
 	alterOlder(`ALTER TABLE mail_accounts ADD COLUMN credential_generation INTEGER NOT NULL DEFAULT 0`)
 	undoSnooze := snoozeSchemaForOlderSync(alterOlder)
-	undoAuth := authResultsSchemaForOlderSync(alterOlder)
 	stream := openMailSSE(t, older, older.aliceCookie)
 	acct := createMailAccountHTTP(t, older, older.aliceCookie, map[string]any{
 		"name": "Work", "email": "alice@example.test",
@@ -348,7 +347,6 @@ func TestMailCorrespondentsUpgradeBackfill(t *testing.T) {
 		older.alice.WorkspaceID, acct.ID, accepted, accepted, accepted, accepted); err != nil {
 		t.Fatal(err)
 	}
-	undoAuth()
 	undoSnooze()
 	alterOlder(`ALTER TABLE mail_messages DROP COLUMN modseq`)
 	alterOlder(`ALTER TABLE mail_accounts DROP COLUMN plain_text_default`)

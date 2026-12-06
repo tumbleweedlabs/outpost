@@ -67,6 +67,9 @@ WHERE user_id = ? AND session_id <> '' AND session_id <> ?;
 DELETE FROM push_subscriptions
 WHERE user_id = ?;
 
+-- name: DeleteAllPushSubscriptions :execrows
+DELETE FROM push_subscriptions;
+
 -- name: ListWorkspacesWithActivePushSubscriptions :many
 SELECT DISTINCT ps.workspace_id
 FROM push_subscriptions ps

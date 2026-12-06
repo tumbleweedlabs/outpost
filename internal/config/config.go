@@ -32,6 +32,9 @@ const (
 	SharesMaxLifetimeHoursKey = "shares.max_lifetime_hours"
 	MailRemoteImageProxyKey   = "mail.remote_image_proxy"
 	WebPushEnabledKey         = "web_push.enabled"
+	// WebPushVAPIDKeySetting is the instance_settings key holding the Instance's
+	// encrypted Web Push VAPID private key envelope.
+	WebPushVAPIDKeySetting    = "internal.web_push.vapid_key"
 	MaxShareLifetimeHours     = int((1<<63 - 1) / time.Hour)
 )
 

@@ -81,6 +81,12 @@ func ResetUnreadableOffline(ctx context.Context, store *db.Store, ring *KeyRing)
 				if err := q.ClearAllOAuthRetryEnvelopes(ctx); err != nil {
 					return err
 				}
+				if err := q.DeleteSetting(ctx, config.WebPushVAPIDKeySetting); err != nil {
+					return err
+				}
+				if _, err := q.DeleteAllPushSubscriptions(ctx); err != nil {
+					return err
+				}
 			} else {
 				n, clearedShares, resetMail, err := resetUserCiphertext(ctx, q, row.OwnerID, now)
 				if err != nil {
@@ -178,6 +184,9 @@ func resetUserCiphertext(ctx context.Context, q *sqlcgen.Queries, userID, now st
 		return 0, 0, 0, err
 	}
 	if err := q.InvalidateWorkspaceIdempotencyResponses(ctx, user.WorkspaceID); err != nil {
+		return 0, 0, 0, err
+	}
+	if _, err := q.DeletePushSubscriptionsForUser(ctx, userID); err != nil {
 		return 0, 0, 0, err
 	}
 	return n, clearedShares, resetMail, nil

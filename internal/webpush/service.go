@@ -33,7 +33,7 @@ const (
 
 	JobKindDeliverPush = "webpush.deliver"
 
-	vapidSettingKey       = "internal.web_push.vapid_key"
+	vapidSettingKey       = config.WebPushVAPIDKeySetting
 	vapidRecordID         = "vapid"
 	vapidCryptoPurpose    = "web_push_vapid_key"
 	subKeysCryptoPurpose  = "web_push_subscription_keys"
