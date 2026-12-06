@@ -24,6 +24,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
+	"github.com/tumbleweedlabs/outpost/internal/dav"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
@@ -39,6 +40,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/shares"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+	"github.com/tumbleweedlabs/outpost/internal/syncconn"
 	"github.com/tumbleweedlabs/outpost/internal/system"
 )
 
@@ -131,6 +133,8 @@ type Instance struct {
 	driveSvc               *drive.Service
 	calendarSvc            *calendar.Service
 	contactsSvc            *contacts.Service
+	davHandler             *dav.Handler
+	syncConnSvc            *syncconn.Service
 	mailSvc                *mail.Service
 	sharesSvc              *shares.Service
 	syncSvc                *wsync.Service
@@ -218,6 +222,8 @@ func New(opts Options) (*Instance, error) {
 		Drive:           inst.Drive,
 		Calendar:        inst.Calendar,
 		Contacts:        inst.Contacts,
+		DAV:             inst.DAV,
+		SyncConn:        inst.SyncConn,
 		Mail:            inst.Mail,
 		Shares:          inst.Shares,
 		Store:           inst.DB,
@@ -506,21 +512,6 @@ func (i *Instance) Start(ctx context.Context) error {
 		_ = i.Close()
 		return fmt.Errorf("app: init provider oauth service: %w", err)
 	}
-	httpapi.RegisterSyncOAuthCompleter(providerOAuthSvc, httpapi.Dependencies{
-		Config:          i.Config,
-		Logger:          i.logger,
-		Clock:           i.clock,
-		Auth:            i.Auth,
-		Calendar:        i.Calendar,
-		Contacts:        i.Contacts,
-		ProviderOAuth:   func() *provideroauth.Service { return providerOAuthSvc },
-		Store:           i.DB,
-		Crypto:          i.Crypto,
-		Jobs:            i.Jobs,
-		Sync:            i.Sync,
-		SSE:             i.SSE,
-		ProviderNetwork: i.opts.ProviderNetwork,
-	})
 	i.mu.Lock()
 	i.providerOAuthSvc = providerOAuthSvc
 	i.mu.Unlock()
@@ -568,14 +559,6 @@ func (i *Instance) Start(ctx context.Context) error {
 	// Subscribed after sseHub.PublishChange so SSE fan-out always runs before
 	// storage quota warning checks.
 	syncSvc.Subscribe(settingsSvc.OnWorkspaceChange)
-	// Jobs lets a sync run queue the next one for a change saved meanwhile.
-	if err := httpapi.RegisterDAVJobs(jobsMgr, httpapi.Dependencies{
-		Store: i.DB, Clock: i.clock, Crypto: i.Crypto, Calendar: i.Calendar, Contacts: i.Contacts, ProviderOAuth: i.ProviderOAuth, SSE: i.SSE, ProviderNetwork: i.opts.ProviderNetwork, Config: i.Config,
-		Jobs: i.Jobs, SystemCounters: i.systemCounters,
-	}); err != nil {
-		_ = i.Close()
-		return fmt.Errorf("app: register DAV sync jobs: %w", err)
-	}
 	if err := driveSvc.RegisterS3Jobs(jobsMgr); err != nil {
 		_ = i.Close()
 		return fmt.Errorf("app: register S3 Drive jobs: %w", err)
@@ -664,6 +647,7 @@ func (i *Instance) Start(ctx context.Context) error {
 		_ = i.Close()
 		return fmt.Errorf("app: register mail jobs: %w", err)
 	}
+	syncConnOutbox := &syncConnOutboxAdapter{}
 	calendarSvc, err := calendar.NewService(calendar.Options{
 		Store:  store,
 		Crypto: cryptoSvc,
@@ -677,9 +661,7 @@ func (i *Instance) Start(ctx context.Context) error {
 			}
 			return svc.AuthorizeMutation(ctx, q, p, admin, stepUp)
 		},
-		ProviderOutbox: httpapi.NewCalendarProviderOutbox(httpapi.Dependencies{
-			Store: i.DB, Clock: i.clock, SSE: i.SSE, Jobs: i.Jobs,
-		}),
+		ProviderOutbox:    syncConnOutbox,
 		InvitationMailer:  mailInvitationAdapter{mailFn: i.Mail},
 		FeedFetcher:       providerFeedFetcher{},
 		ProviderNetwork:   i.opts.ProviderNetwork,
@@ -724,9 +706,7 @@ func (i *Instance) Start(ctx context.Context) error {
 			}
 			return svc.AuthorizeMutation(ctx, q, p, admin, stepUp)
 		},
-		ProviderOutbox: httpapi.NewContactsProviderOutbox(httpapi.Dependencies{
-			Store: i.DB, Clock: i.clock, Calendar: i.Calendar, SSE: i.SSE, Jobs: i.Jobs,
-		}),
+		ProviderOutbox:    syncConnOutbox,
 		OnWorkspaceChange: syncSvc.NotifyChange,
 	})
 	if err != nil {
@@ -740,6 +720,74 @@ func (i *Instance) Start(ctx context.Context) error {
 		_ = i.Close()
 		return fmt.Errorf("app: register Contacts jobs: %w", err)
 	}
+	syncConnSvc, err := syncconn.NewService(syncconn.Options{
+		Store:         store,
+		Crypto:        cryptoSvc,
+		Jobs:          jobsMgr,
+		ProviderOAuth: providerOAuthSvc,
+		Calendar:      calendarSvc,
+		Contacts:      contactsSvc,
+		Config:        i.Config,
+		Clock:         i.clock,
+		Logger:        logging.WithSubsystem(i.logger, "syncconn"),
+		AuthorizeMutation: func(ctx context.Context, q *sqlcgen.Queries, p *authctx.Principal, admin, stepUp bool) error {
+			svc := i.Auth()
+			if svc == nil {
+				return authctx.ErrUnauthenticated
+			}
+			return svc.AuthorizeMutation(ctx, q, p, admin, stepUp)
+		},
+		ProviderNetwork: i.opts.ProviderNetwork,
+		OnSyncStatus: func(workspaceID, connectionID, state, detail string) {
+			for _, pillar := range []string{"calendar", "contacts"} {
+				sseHub.PublishSyncStatus(workspaceID, sse.SyncStatusEvent{
+					Pillar:       pillar,
+					ConnectionID: connectionID,
+					State:        state,
+					Detail:       detail,
+				})
+			}
+		},
+		OnSyncActivity: func(calendarItems, contactItems, errs int64) {
+			if calendarItems > 0 {
+				i.systemCounters.AddSyncItems(system.SyncPillarCalendar, calendarItems)
+			}
+			if contactItems > 0 {
+				i.systemCounters.AddSyncItems(system.SyncPillarContacts, contactItems)
+			}
+			if errs > 0 {
+				i.systemCounters.AddSyncErrors(errs)
+			}
+		},
+		WorkspaceConnected: sseHub.WorkspaceConnected,
+	})
+	if err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: init sync connections service: %w", err)
+	}
+	syncConnOutbox.bind(syncConnSvc)
+	i.mu.Lock()
+	i.syncConnSvc = syncConnSvc
+	i.mu.Unlock()
+	syncConnSvc.RegisterOAuthCompleter()
+	if err := syncConnSvc.RegisterJobs(jobsMgr); err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: register Sync Connections jobs: %w", err)
+	}
+	davHandler, err := dav.NewHandler(dav.Options{
+		Store:    store,
+		Auth:     davAuthAdapter{auth: authSvc},
+		Calendar: calendarSvc,
+		Contacts: contactsSvc,
+		Logger:   logging.WithSubsystem(i.logger, "dav"),
+	})
+	if err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: init DAV handler: %w", err)
+	}
+	i.mu.Lock()
+	i.davHandler = davHandler
+	i.mu.Unlock()
 	if i.opts.RegisterJobs != nil {
 		if err := i.opts.RegisterJobs(jobsMgr); err != nil {
 			_ = i.Close()
@@ -1001,6 +1049,20 @@ func (i *Instance) Contacts() *contacts.Service {
 	return i.contactsSvc
 }
 
+// DAV returns the embedded CalDAV/CardDAV HTTP Handler (nil before Start).
+func (i *Instance) DAV() *dav.Handler {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.davHandler
+}
+
+// SyncConn returns the Sync Connections domain Service (nil before Start).
+func (i *Instance) SyncConn() *syncconn.Service {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.syncConnSvc
+}
+
 // Mail returns the Email domain Service (nil before Start).
 func (i *Instance) Mail() *mail.Service {
 	i.mu.Lock()
@@ -1255,6 +1317,8 @@ func (i *Instance) Close() error {
 	i.driveSvc = nil
 	i.calendarSvc = nil
 	i.contactsSvc = nil
+	i.davHandler = nil
+	i.syncConnSvc = nil
 	i.mailSvc = nil
 	i.sharesSvc = nil
 	i.syncSvc = nil
