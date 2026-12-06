@@ -235,8 +235,14 @@ function isFocusedOnTarget(client, detail, occurrence) {
 function sanitizeAppURL(raw) {
   if (typeof raw !== 'string') return '/';
   const trimmed = raw.trim();
-  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return '/';
-  return trimmed;
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.startsWith('/\\')) return '/';
+  try {
+    const resolved = new URL(trimmed, self.location.origin);
+    if (resolved.origin !== self.location.origin) return '/';
+    return resolved.pathname + resolved.search + resolved.hash;
+  } catch {
+    return '/';
+  }
 }
 
 async function openOrFocusApp(targetPath) {

@@ -47,6 +47,7 @@ type reminderPushKey struct {
 type pendingCalendarReminder struct {
 	key     reminderPushKey
 	payload Payload
+	subIDs  map[string]struct{}
 }
 
 type timezoneSubGroup struct {
@@ -138,86 +139,78 @@ func (s *Service) pollWorkspaceCalendarReminders(ctx context.Context, workspaceI
 		}] = struct{}{}
 	}
 
-	totalEnqueued := 0
+	// Collect due reminders across all zone groups first and merge by key.
+	// A timed event is due at the same UTC instant in every browser time zone,
+	// so merging ensures we record each reminder once while queueing a push for
+	// every eligible device across all zones that produced that key.
+	byKey := make(map[reminderPushKey]*pendingCalendarReminder)
 	for _, group := range groups {
-		n, err := s.pollWorkspaceZoneGroup(ctx, workspaceID, group, from, now, nowStr, sent)
+		window := calendar.ReminderWindow{
+			From:    from,
+			Through: now,
+			Zone:    group.zone,
+		}
+		dueList, err := calendar.ListWorkspaceDueReminders(ctx, s.store.Queries(), workspaceID, window)
 		if err != nil {
-			return totalEnqueued, err
+			return 0, fmt.Errorf("list due reminders: %w", err)
 		}
-		totalEnqueued += n
+		if len(dueList) == 0 {
+			continue
+		}
+		for _, item := range dueList {
+			for _, at := range item.DueAt {
+				dueAtStr := db.FormatTime(at)
+				key := reminderPushKey{
+					eventID:      item.EventID,
+					recurrenceID: item.RecurrenceID,
+					dueAt:        dueAtStr,
+				}
+				if _, alreadySent := sent[key]; alreadySent {
+					continue
+				}
+				payload := Payload{
+					Type:       EventTypeCalendarReminder,
+					ID:         item.EventID,
+					Occurrence: item.RecurrenceID,
+				}
+				if err := payload.Validate(); err != nil {
+					continue
+				}
+				// Only consider subscriptions in this group that existed when the
+				// reminder became due, so signing up a fresh browser never replays
+				// reminders missed in the preceding 15-minute lookback window.
+				var groupEligible []string
+				for _, sub := range group.subs {
+					if dueAtStr >= sub.CreatedAt {
+						groupEligible = append(groupEligible, sub.ID)
+					}
+				}
+				if len(groupEligible) == 0 {
+					continue
+				}
+				entry, ok := byKey[key]
+				if !ok {
+					entry = &pendingCalendarReminder{
+						key:     key,
+						payload: payload,
+						subIDs:  make(map[string]struct{}, len(groupEligible)),
+					}
+					byKey[key] = entry
+				}
+				for _, subID := range groupEligible {
+					entry.subIDs[subID] = struct{}{}
+				}
+			}
+		}
 	}
-	return totalEnqueued, nil
-}
-
-func (s *Service) pollWorkspaceZoneGroup(
-	ctx context.Context,
-	workspaceID string,
-	group timezoneSubGroup,
-	from, now time.Time,
-	nowStr string,
-	sent map[reminderPushKey]struct{},
-) (int, error) {
-	window := calendar.ReminderWindow{
-		From:    from,
-		Through: now,
-		Zone:    group.zone,
-	}
-	dueList, err := calendar.ListWorkspaceDueReminders(ctx, s.store.Queries(), workspaceID, window)
-	if err != nil {
-		return 0, fmt.Errorf("list due reminders: %w", err)
-	}
-	if len(dueList) == 0 {
+	if len(byKey) == 0 {
 		return 0, nil
 	}
 
-	// Only consider reminders that became due at or after at least one active
-	// subscription in this group existed, so signing up a fresh browser never
-	// replays reminders missed in the preceding 15-minute lookback window.
-	earliestSubCreatedAt := group.subs[0].CreatedAt
-	for _, sub := range group.subs[1:] {
-		if sub.CreatedAt < earliestSubCreatedAt {
-			earliestSubCreatedAt = sub.CreatedAt
-		}
+	pending := make([]pendingCalendarReminder, 0, len(byKey))
+	for _, entry := range byKey {
+		pending = append(pending, *entry)
 	}
-
-	pending := make([]pendingCalendarReminder, 0, len(dueList))
-	seen := make(map[reminderPushKey]struct{}, len(dueList))
-	for _, item := range dueList {
-		for _, at := range item.DueAt {
-			dueAtStr := db.FormatTime(at)
-			if dueAtStr < earliestSubCreatedAt {
-				continue
-			}
-			key := reminderPushKey{
-				eventID:      item.EventID,
-				recurrenceID: item.RecurrenceID,
-				dueAt:        dueAtStr,
-			}
-			if _, alreadySent := sent[key]; alreadySent {
-				continue
-			}
-			if _, dup := seen[key]; dup {
-				continue
-			}
-			payload := Payload{
-				Type:       EventTypeCalendarReminder,
-				ID:         item.EventID,
-				Occurrence: item.RecurrenceID,
-			}
-			if err := payload.Validate(); err != nil {
-				continue
-			}
-			seen[key] = struct{}{}
-			pending = append(pending, pendingCalendarReminder{
-				key:     key,
-				payload: payload,
-			})
-		}
-	}
-	if len(pending) == 0 {
-		return 0, nil
-	}
-
 	slices.SortFunc(pending, func(a, b pendingCalendarReminder) int {
 		if c := strings.Compare(a.key.dueAt, b.key.dueAt); c != 0 {
 			return c
@@ -237,19 +230,13 @@ func (s *Service) pollWorkspaceZoneGroup(
 		if err != nil {
 			return fmt.Errorf("list active subscriptions: %w", err)
 		}
-		activeGroupSubs := make([]sqlcgen.PushSubscription, 0, len(group.subs))
-		for _, sub := range freshSubs {
-			if _, ok := group.subIDs[sub.ID]; ok {
-				activeGroupSubs = append(activeGroupSubs, sub)
-			}
-		}
-		if len(activeGroupSubs) == 0 {
+		if len(freshSubs) == 0 {
 			return nil
 		}
 		for _, item := range pending {
-			eligible := make([]sqlcgen.PushSubscription, 0, len(activeGroupSubs))
-			for _, sub := range activeGroupSubs {
-				if item.key.dueAt >= sub.CreatedAt {
+			eligible := make([]sqlcgen.PushSubscription, 0, len(item.subIDs))
+			for _, sub := range freshSubs {
+				if _, ok := item.subIDs[sub.ID]; ok && item.key.dueAt >= sub.CreatedAt {
 					eligible = append(eligible, sub)
 				}
 			}

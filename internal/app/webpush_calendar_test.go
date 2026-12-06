@@ -592,3 +592,93 @@ func TestWebPushCalendarRemindersDefaultTimezoneAndPreSignupHTTP(t *testing.T) {
 		t.Fatalf("expected notification detail URL to resolve 2027-03-16T02:00Z to LA date=2027-03-15, got %+v", detail)
 	}
 }
+
+func TestWebPushCalendarRemindersMultiTimezoneDevicesHTTP(t *testing.T) {
+	t.Parallel()
+	pushHosts := []string{"fcm.googleapis.com"}
+	fakePush := newFakePushService(t, pushHosts, nil)
+	start := time.Date(2027, 4, 10, 14, 40, 0, 0, time.UTC)
+
+	f := newIsolationFixture(t,
+		testutil.WithStartTime(start),
+		testutil.WithProviderNetwork(fakePush.network(pushHosts)),
+	)
+	cal := createCalendarHTTP(t, f)
+
+	// Enable Calendar desktop notifications while leaving calendar_timezone on
+	// its default empty ("Browser time zone") setting.
+	setCalendarReminderPrefsHTTP(t, f.ti, f.aliceCookie, true, "")
+
+	// Sign up two devices for Alice in different browser time zones.
+	laPriv, laAuth, laP256, laAuthB64 := generateTestPushKeys(t)
+	laHeaders := sameOriginHeaders(f.ti)
+	laHeaders["X-Outpost-Timezone"] = "America/Los_Angeles"
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, pushSubscriptionsPath, map[string]any{
+		"endpoint":     "https://fcm.googleapis.com/fcm/send/alice-multi-tz-la",
+		"p256dh":       laP256,
+		"auth":         laAuthB64,
+		"device_label": "Desktop LA",
+	}, f.aliceCookie, laHeaders)
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
+
+	ldnPriv, ldnAuth, ldnP256, ldnAuthB64 := generateTestPushKeys(t)
+	ldnHeaders := sameOriginHeaders(f.ti)
+	ldnHeaders["X-Outpost-Timezone"] = "Europe/London"
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, pushSubscriptionsPath, map[string]any{
+		"endpoint":     "https://fcm.googleapis.com/fcm/send/alice-multi-tz-london",
+		"p256dh":       ldnP256,
+		"auth":         ldnAuthB64,
+		"device_label": "Laptop London",
+	}, f.aliceCookie, ldnHeaders)
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
+
+	// Create one UTC timed event starting at 15:00Z with a 15-minute reminder (due at 14:45Z).
+	timedICS := strings.Join([]string{
+		"BEGIN:VCALENDAR",
+		"VERSION:2.0",
+		"PRODID:-//Test//EN",
+		"BEGIN:VEVENT",
+		"UID:multi-tz-timed@example.test",
+		"DTSTAMP:20270401T000000Z",
+		"SUMMARY:Cross-Timezone Sync",
+		"DTSTART:20270410T150000Z",
+		"DTEND:20270410T153000Z",
+		"BEGIN:VALARM",
+		"ACTION:DISPLAY",
+		"TRIGGER:-PT15M",
+		"DESCRIPTION:Sync starts soon",
+		"END:VALARM",
+		"END:VEVENT",
+		"END:VCALENDAR",
+		"",
+	}, "\r\n")
+	ev := createCalendarEventHTTP(t, f, map[string]any{
+		"calendar_id": cal.ID,
+		"icalendar":   timedICS,
+	}, "")
+
+	adminCtx, cancelAdmin := context.WithCancel(t.Context())
+	defer cancelAdmin()
+	adminResp, adminReader := openSSEWithCookie(t, f.ti, adminCtx, adminEventsPath, f.adminCookie)
+	defer adminResp.Body.Close()
+
+	// Advance to 14:45:00Z: both LA and London devices MUST receive the push,
+	// with a single recorded calendar_reminder_pushes row and 2 deliver jobs.
+	f.ti.Clock.Advance(5 * time.Minute)
+	waitCalendarReminderPollCycle(t, adminReader)
+	assertCalendarPushQueueState(t, f.ti, 2, 1)
+
+	laReqs := fakePush.waitForPath(t, "/fcm/send/alice-multi-tz-la", 1)
+	ldnReqs := fakePush.waitForPath(t, "/fcm/send/alice-multi-tz-london", 1)
+	if got := decodeCalendarPushPayload(t, laPriv, laAuth, laReqs[0], "Cross-Timezone Sync"); got.ID != ev.ID {
+		t.Fatalf("LA device payload ID = %q, want %q", got.ID, ev.ID)
+	}
+	if got := decodeCalendarPushPayload(t, ldnPriv, ldnAuth, ldnReqs[0], "Cross-Timezone Sync"); got.ID != ev.ID {
+		t.Fatalf("London device payload ID = %q, want %q", got.ID, ev.ID)
+	}
+
+	// Next poll tick must not enqueue duplicate pushes for either device.
+	f.ti.Clock.Advance(webpush.CalendarReminderPollInterval)
+	waitCalendarReminderPollCycle(t, adminReader)
+	assertCalendarPushQueueState(t, f.ti, 2, 1)
+}
