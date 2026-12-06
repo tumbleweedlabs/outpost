@@ -250,8 +250,14 @@ test.describe('Drive', () => {
     await summary.click({ modifiers: ['ControlOrMeta'] });
     await expect(page.getByText('1 selected', { exact: true })).toBeVisible();
     await summary.click({ modifiers: ['ControlOrMeta'] });
-    await summary.click({ button: 'right' });
+    // Shift+right-click lets the browser's own context menu through without opening Outpost's menu or changing selection.
+    await summary.click({ button: 'right', modifiers: ['Shift'] });
     const menu = page.getByRole('menu', { name: 'Drive item actions' });
+    await expect(menu).toHaveCount(0);
+    await expect(page.getByText('2 selected', { exact: true })).toBeVisible();
+    expect(await summary.evaluate((el) => el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, shiftKey: true })))).toBe(true);
+
+    await summary.click({ button: 'right' });
     await expect(menu.getByRole('menuitem', { name: 'Move to Trash' })).toBeEnabled();
     await expect(menu.getByRole('menuitem', { name: 'Rename' })).toBeDisabled();
     const download = page.waitForEvent('download');
@@ -261,6 +267,12 @@ test.describe('Drive', () => {
     expect(zip.includes('Summary.txt')).toBe(true);
 
     await selectRow('Budget [draft].txt');
+    // Shift+right-click on an unselected row also keeps selection untouched and leaves the native menu unblocked.
+    await summary.click({ button: 'right', modifiers: ['Shift'] });
+    await expect(menu).toHaveCount(0);
+    await expect(rowOf('Budget [draft].txt')).toHaveAttribute('data-selected', 'true');
+    await expect(rowOf('Summary.txt')).not.toHaveAttribute('data-selected');
+
     await summary.click({ button: 'right' });
     await expect(menu.getByRole('menuitem', { name: 'Rename' })).toBeEnabled();
     await expect(menu.getByRole('menuitem', { name: 'Share' })).toBeEnabled();
@@ -268,6 +280,19 @@ test.describe('Drive', () => {
     await expect(summary).toBeFocused();
     await expect(rowOf('Summary.txt')).toHaveAttribute('data-selected', 'true');
     await expect(rowOf('Budget [draft].txt')).not.toHaveAttribute('data-selected');
+
+    // Right-clicking inside an inline text input keeps the browser's native menu instead of opening Drive's menu.
+    await summary.click({ button: 'right' });
+    await menu.getByRole('menuitem', { name: 'Rename' }).click();
+    const renameInput = reports.getByRole('textbox', { name: 'Rename Summary.txt', exact: true });
+    await expect(renameInput).toBeFocused();
+    await renameInput.click({ button: 'right' });
+    await expect(menu).toHaveCount(0);
+    await expect(renameInput).toBeVisible();
+    expect(await renameInput.evaluate((el) => el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })))).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(summary).toBeFocused();
+
     await summary.press('Enter');
     await expect(page.getByTestId('drive-lightbox').getByRole('heading', { name: 'Summary.txt', exact: true })).toBeVisible();
     await page.keyboard.press('Escape');
