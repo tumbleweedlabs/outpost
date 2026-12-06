@@ -1241,6 +1241,17 @@ type TaskTagPath struct {
 	UpdatedAt   string `json:"updated_at"`
 }
 
+type TaskWaitingOn struct {
+	WorkspaceID    string `json:"workspace_id"`
+	TaskID         string `json:"task_id"`
+	Kind           string `json:"kind"`
+	TargetID       string `json:"target_id"`
+	Position       int64  `json:"position"`
+	LastKnownLabel string `json:"last_known_label"`
+	CreatedAt      string `json:"created_at"`
+	UpdatedAt      string `json:"updated_at"`
+}
+
 type TasksFt struct {
 	WsToken     string `json:"ws_token"`
 	TaskID      string `json:"task_id"`

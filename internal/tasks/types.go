@@ -84,9 +84,11 @@ type TaskResource struct {
 	CompletedAt        *time.Time         `json:"completed_at,omitempty" doc:"UTC timestamp when checked off."`
 	ArchivedAt         *time.Time         `json:"archived_at,omitempty" doc:"UTC timestamp when archived."`
 	DeletedAt          *time.Time         `json:"deleted_at,omitempty" doc:"UTC timestamp when moved to Trash."`
-	Tags               []string           `json:"tags,omitempty" doc:"Normalized explicit tags attached to this Task (without leading #)."`
-	Links              []TaskLinkResource `json:"links,omitempty" doc:"Structured cross-Pillar links attached to this Task, resolved against live targets."`
-	Subtasks           []TaskResource     `json:"subtasks,omitempty" doc:"Active 1-level Subtasks of this Task in display order (populated on Board and single-task responses)."`
+	Tags               []string                `json:"tags,omitempty" doc:"Normalized explicit tags attached to this Task (without leading #)."`
+	Links              []TaskLinkResource      `json:"links,omitempty" doc:"Structured cross-Pillar links attached to this Task, resolved against live targets."`
+	WaitingOn          []TaskWaitingOnResource `json:"waiting_on,omitempty" doc:"Active Waiting On blockers attached to this Task, resolved against live targets."`
+	IsBlocked          bool                    `json:"is_blocked,omitempty" doc:"True when this Task currently has at least one Waiting On blocker."`
+	Subtasks           []TaskResource          `json:"subtasks,omitempty" doc:"Active 1-level Subtasks of this Task in display order (populated on Board and single-task responses)."`
 	Version            int64              `json:"version" doc:"Monotonic row version."`
 	ETag               string             `json:"etag" doc:"Opaque strong ETag for If-Match."`
 	CreatedAt          time.Time          `json:"created_at"`
@@ -142,6 +144,7 @@ type CreateTaskParams struct {
 	Follow      *TaskFollowInput
 	Tags        []string
 	Links       []TaskLinkInput
+	WaitingOn   []TaskWaitingOnInput
 	Placement   string // "top" (default) or "bottom"
 	BeforeID    string
 	AfterID     string
@@ -162,6 +165,7 @@ type UpdateTaskParams struct {
 	Follow      *TaskFollowInput
 	Tags        *[]string
 	Links       *[]TaskLinkInput
+	WaitingOn   *[]TaskWaitingOnInput
 	Timezone    string
 	IfMatch     string
 }

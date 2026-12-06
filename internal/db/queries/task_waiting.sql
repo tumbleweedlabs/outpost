@@ -1,0 +1,72 @@
+-- name: ListTaskWaitingOnByTask :many
+SELECT *
+FROM task_waiting_on
+WHERE workspace_id = ? AND task_id = ?
+ORDER BY position ASC, created_at ASC, kind ASC, target_id ASC;
+
+-- name: ListTaskWaitingOnByTaskIDs :many
+SELECT w.*
+FROM task_waiting_on w
+WHERE w.workspace_id = sqlc.arg(workspace_id)
+  AND w.task_id IN (SELECT value FROM json_each(sqlc.arg(task_ids_json)))
+ORDER BY w.task_id ASC, w.position ASC, w.created_at ASC, w.kind ASC, w.target_id ASC;
+
+-- name: ListWorkspaceTaskWaitingEdges :many
+SELECT task_id, target_id
+FROM task_waiting_on
+WHERE workspace_id = ? AND kind = 'task';
+
+-- name: ListTaskIDsWaitingOnTask :many
+SELECT DISTINCT task_id
+FROM task_waiting_on
+WHERE workspace_id = ? AND kind = 'task' AND target_id = ?
+ORDER BY task_id ASC;
+
+-- name: ListTasksWaitingOnContact :many
+SELECT DISTINCT t.*
+FROM task_waiting_on w
+JOIN tasks t ON t.id = w.task_id AND t.workspace_id = w.workspace_id
+WHERE w.workspace_id = ?
+  AND w.kind = 'contact'
+  AND w.target_id = ?
+  AND t.archived_at IS NULL
+  AND t.deleted_at IS NULL
+ORDER BY (t.completed_at IS NOT NULL) ASC, t.updated_at DESC, t.id ASC;
+
+-- name: InsertTaskWaitingOn :exec
+INSERT INTO task_waiting_on (
+    workspace_id, task_id, kind, target_id, position, last_known_label, created_at, updated_at
+) VALUES (
+    ?, ?, ?, ?, ?, ?, ?, ?
+);
+
+-- name: DeleteTaskWaitingOnByTask :exec
+DELETE FROM task_waiting_on
+WHERE workspace_id = ? AND task_id = ?;
+
+-- name: DeleteTaskWaitingOnOne :execrows
+DELETE FROM task_waiting_on
+WHERE workspace_id = ? AND task_id = ? AND kind = ? AND target_id = ?;
+
+-- name: DeleteTaskWaitingOnByTarget :execrows
+DELETE FROM task_waiting_on
+WHERE workspace_id = ? AND kind = ? AND target_id = ?;
+
+-- name: ListTasksByIDsInWorkspace :many
+SELECT t.*
+FROM tasks t
+WHERE t.workspace_id = sqlc.arg(workspace_id)
+  AND t.id IN (SELECT value FROM json_each(sqlc.arg(task_ids_json)));
+
+-- name: ListContactsByIDsInWorkspace :many
+SELECT id, first_name, last_name, organization, card
+FROM contacts
+WHERE contacts.workspace_id = sqlc.arg(workspace_id)
+  AND contacts.id IN (SELECT value FROM json_each(sqlc.arg(contact_ids_json)));
+
+-- name: TouchTaskRow :one
+UPDATE tasks
+SET version = version + 1,
+    updated_at = ?
+WHERE workspace_id = ? AND id = ?
+RETURNING *;
