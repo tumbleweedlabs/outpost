@@ -127,6 +127,10 @@ _Avoid_: Category, badge, keyword
 A blocker recorded on a Task or Subtask — either a live dependency on another Task or Subtask that clears automatically on completion, a Contact (`@`), a Tag (`#`), or plain text.
 _Avoid_: Blocker note, dependency tag, hold reason
 
+**Snooze**:
+Putting a Mail conversation or a Task out of the way until a chosen time. A snoozed conversation is hidden and returns to its inbox at that time; a snoozed Task keeps its place on the Board and its due date moves to that time.
+_Avoid_: Postpone, defer, reschedule
+
 **Spec Branch**:
 The shared git branch (`spec/<issue>-<slug>`) that every ticket of one spec is merged into as it finishes, and that lands on `master` as a single PR. The spec issue names it on its `Branch:` line.
 _Avoid_: Integration branch, feature branch, dev branch
