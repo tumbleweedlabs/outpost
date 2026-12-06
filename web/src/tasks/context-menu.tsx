@@ -69,6 +69,7 @@ export function TaskActionMenuContent({
 }: TaskActionMenuContentProps) {
   const effectiveTargets = targets.length > 0 ? targets : [task];
   const isMulti = effectiveTargets.length > 1;
+  const overBulkLimit = effectiveTargets.length > 100;
   const done = Boolean(task.completed_at);
   const canMove = effectiveTargets.every((t) => !t.parent_id) && columns.length > 0;
   const hasWaitingOn = !isMulti && Boolean(extensions?.onWaitingOn);
@@ -110,7 +111,7 @@ export function TaskActionMenuContent({
 
       {canMove && (
         <BaseMenu.SubmenuRoot>
-          <BaseMenu.SubmenuTrigger className="menu-item tasks-submenu-trigger">
+          <BaseMenu.SubmenuTrigger className="menu-item tasks-submenu-trigger" disabled={overBulkLimit}>
             <span>Move to</span>
             <ChevronRight size={14} aria-hidden="true" />
           </BaseMenu.SubmenuTrigger>
@@ -156,7 +157,7 @@ export function TaskActionMenuContent({
       )}
 
       <BaseMenu.SubmenuRoot>
-        <BaseMenu.SubmenuTrigger className="menu-item tasks-submenu-trigger">
+        <BaseMenu.SubmenuTrigger className="menu-item tasks-submenu-trigger" disabled={overBulkLimit}>
           <span>Priority</span>
           <ChevronRight size={14} aria-hidden="true" />
         </BaseMenu.SubmenuTrigger>
@@ -305,10 +306,21 @@ export function TasksContextMenu({
     return undefined;
   };
 
+  // Subtasks are not in top-level selection items, so right-clicking an inline
+  // Subtask keeps its parent Card selected instead of stranding selection on an
+  // untracked ID.
+  const menuSelection: ContextMenuSelection = {
+    selectedIds: selection.selectedIds,
+    setSingle: (id) => {
+      const target = findTaskByID(id);
+      selection.setSingle(target?.parent_id ?? id);
+    },
+  };
+
   return (
     <ContextMenu<Task>
       disabled={disabled}
-      selection={selection}
+      selection={menuSelection}
       markTarget
       popupClassName="tasks-context-menu"
       label={(state) =>
