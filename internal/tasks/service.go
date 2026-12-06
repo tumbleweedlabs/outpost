@@ -532,14 +532,23 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 			} else if view == "archive" || view == "trash" {
 				// If the anchor item was restored/purged between pages, seek past its sort key.
 				start = len(filtered)
+				cursorPrimary, cursorSecondary, _ := strings.Cut(cursor.Timestamp, "|")
 				for i, r := range filtered {
-					key := r.DeletedAt.String
 					if view == "archive" {
-						key = archiveSortKey(r)
-					}
-					if key < cursor.Timestamp || (key == cursor.Timestamp && r.ID < cursor.ID) {
-						start = i
-						break
+						rk := archiveSortKey(r)
+						ra := r.ArchivedAt.String
+						if rk < cursorPrimary ||
+							(rk == cursorPrimary && ra < cursorSecondary) ||
+							(rk == cursorPrimary && ra == cursorSecondary && r.ID < cursor.ID) {
+							start = i
+							break
+						}
+					} else {
+						rd := r.DeletedAt.String
+						if rd < cursorPrimary || (rd == cursorPrimary && r.ID < cursor.ID) {
+							start = i
+							break
+						}
 					}
 				}
 			}
@@ -591,10 +600,17 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 			var key string
 			switch view {
 			case "archive":
+				var primary, secondary string
+				if t.ArchivedAt != nil {
+					secondary = db.FormatTime(*t.ArchivedAt)
+				}
 				if t.CompletedAt != nil {
-					key = db.FormatTime(*t.CompletedAt)
-				} else if t.ArchivedAt != nil {
-					key = db.FormatTime(*t.ArchivedAt)
+					primary = db.FormatTime(*t.CompletedAt)
+				} else {
+					primary = secondary
+				}
+				if primary != "" {
+					key = primary + "|" + secondary
 				}
 			case "trash":
 				if t.DeletedAt != nil {

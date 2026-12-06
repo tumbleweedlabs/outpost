@@ -122,11 +122,9 @@ func (s *Service) UnarchiveTaskTx(ctx context.Context, q *sqlcgen.Queries, works
 			}
 		} else {
 			columnID = parent.ColumnID
-			if !IsValidOrderKey(position) {
-				position, err = s.computePositionTx(ctx, q, workspaceID, columnID, parent.ID, row.ID, "", "", "bottom")
-				if err != nil {
-					return TaskResource{}, err
-				}
+			position, err = s.computePositionTx(ctx, q, workspaceID, columnID, parent.ID, row.ID, "", "", "bottom")
+			if err != nil {
+				return TaskResource{}, err
 			}
 		}
 	} else {
@@ -302,11 +300,9 @@ func (s *Service) RestoreTaskTx(ctx context.Context, q *sqlcgen.Queries, workspa
 			}
 		} else {
 			columnID = parent.ColumnID
-			if !IsValidOrderKey(position) {
-				position, err = s.computePositionTx(ctx, q, workspaceID, columnID, parent.ID, row.ID, "", "", "bottom")
-				if err != nil {
-					return TaskResource{}, err
-				}
+			position, err = s.computePositionTx(ctx, q, workspaceID, columnID, parent.ID, row.ID, "", "", "bottom")
+			if err != nil {
+				return TaskResource{}, err
 			}
 		}
 	} else {
@@ -416,9 +412,9 @@ func (s *Service) PermanentDeleteTask(ctx context.Context, principal *authctx.Pr
 			}
 			var inboxColID string
 			for _, child := range children {
-				if child.DeletedAt.Valid && child.DeletedAt.String != row.DeletedAt.String {
-					// Child was trashed separately before its parent; keep it in Trash
-					// detached so restoring it later brings it back to Inbox.
+				if !child.DeletedAt.Valid || child.DeletedAt.String != row.DeletedAt.String {
+					// Child was not trashed alongside its parent; detach it to Inbox
+					// so ON DELETE CASCADE never removes a live or separately-trashed Subtask.
 					if inboxColID == "" {
 						inboxCol, iErr := q.GetTaskColumnByRole(ctx, sqlcgen.GetTaskColumnByRoleParams{
 							WorkspaceID: principal.WorkspaceID,

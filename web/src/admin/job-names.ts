@@ -21,6 +21,7 @@ const JOB_NAMES: Record<string, string> = {
   'mail.sync_draft': 'Save a draft to the mail server',
   'mail.sync_inbox': 'Sync an inbox',
   'mail.wake_snooze': 'Bring back snoozed email',
+  'maintenance.auto_archive_tasks': 'Auto-archive finished tasks',
   'maintenance.mail_thread_backfill': 'Group mail into conversations',
   'maintenance.manual_backup': 'Back up now',
   'maintenance.poll_calendar_feeds': 'Check calendar subscriptions',
@@ -33,6 +34,7 @@ const JOB_NAMES: Record<string, string> = {
   'maintenance.prune_jobs': 'Clean up old background jobs',
   'maintenance.prune_pre_migration_backups': 'Remove old upgrade backups',
   'maintenance.prune_workspace_changes': 'Clean up old sync history',
+  'maintenance.purge_trashed_tasks': 'Clean up old trashed tasks',
   'maintenance.scheduled_backup': 'Scheduled backup',
   'search.reindex': 'Rebuild search',
   'storage.send_warning_email': 'Send a storage warning email',
@@ -45,6 +47,7 @@ const JOB_NAMES: Record<string, string> = {
  * and it comes back on the next tick, so the list offers no Cancel for them.
  */
 const RECURRING = new Set([
+  'maintenance.auto_archive_tasks',
   'maintenance.poll_calendar_feeds',
   'maintenance.poll_dav_connections',
   'maintenance.poll_mail_accounts',
@@ -55,6 +58,7 @@ const RECURRING = new Set([
   'maintenance.prune_jobs',
   'maintenance.prune_pre_migration_backups',
   'maintenance.prune_workspace_changes',
+  'maintenance.purge_trashed_tasks',
   'maintenance.scheduled_backup',
   'webpush.poll_calendar_reminders',
 ]);
