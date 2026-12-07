@@ -39,6 +39,40 @@ type DeleteColumnParams struct {
 	IfMatch            string
 }
 
+// ListColumns returns all Board Columns for workspaceID in display order,
+// along with each Column's active Board task count.
+func (s *Service) ListColumns(ctx context.Context, workspaceID, queryTZ string) ([]ColumnResource, error) {
+	today, _ := s.resolveToday(ctx, workspaceID, queryTZ)
+	var out []ColumnResource
+	err := s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		cols, err := q.ListTaskColumns(ctx, workspaceID)
+		if err != nil {
+			return err
+		}
+		counts, err := q.CountBoardTasksByColumn(ctx, sqlcgen.CountBoardTasksByColumnParams{
+			WorkspaceID: workspaceID,
+			Today:       sql.NullString{String: today, Valid: true},
+		})
+		if err != nil {
+			return err
+		}
+		countByCol := make(map[string]int64, len(counts))
+		for _, c := range counts {
+			countByCol[c.ColumnID] = c.TaskCount
+		}
+		out = make([]ColumnResource, 0, len(cols))
+		for _, row := range cols {
+			res, err := columnResourceFromRow(row, countByCol[row.ID])
+			if err != nil {
+				return err
+			}
+			out = append(out, res)
+		}
+		return nil
+	})
+	return out, err
+}
+
 // CreateColumnTx creates a new user Board Column inside the caller's write
 // transaction, appending to the end of the Board unless before_id/after_id
 // specifies a position.
