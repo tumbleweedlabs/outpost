@@ -45,7 +45,7 @@ GitHub's machines. It runs when a `v*` tag is pushed, and by hand. Its jobs:
   prerelease.
 
 The API-break check runs elsewhere: on every PR, in the required `contract`
-check (README, "API contract"), so a release never finds a break for the
+check ([development.md](development.md#api-contract)), so a release never finds a break for the
 first time.
 
 `make build-release TAG=v1.0.0` builds the same binary archives on your own
@@ -402,7 +402,7 @@ For each:
 
 ## Calendar and contacts apps (CalDAV and CardDAV)
 
-`make test-interop` (README, "Protocol interop (DAV and mail)") already runs Radicale and
+`make test-interop` ([development.md](development.md#protocol-interop-dav-and-mail)) already runs Radicale and
 vdirsyncer. This section covers the apps people use every day: Apple Calendar
 and Contacts on macOS and iOS, DAVx⁵ on Android, and Thunderbird.
 
@@ -607,7 +607,7 @@ Write a failure up as a GitHub issue labeled `needs-triage` and link it in
 
 ## Mail accounts
 
-`make test-interop` (README, "Protocol interop") already tests Outpost's mail
+`make test-interop` ([development.md](development.md#protocol-interop-dav-and-mail)) already tests Outpost's mail
 client against Dovecot and Mailpit, and the Chromium suite drives a local fake
 mail server. This section runs Mail against real providers and checks that
 other mail apps see what Outpost does. The checks send, move and delete real

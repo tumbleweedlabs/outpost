@@ -80,6 +80,7 @@ export const BANNED_LAZY_MODULES = new Set([
   'src/tasks/task-dialog.tsx',
   'src/tasks/task-float.tsx',
   'src/tasks/tasks-page.tsx',
+  'src/workbench/workbench-drawer.tsx',
 ]);
 
 // Explicit allowlist of lightweight leaf modules that web/src/routing/
@@ -159,6 +160,8 @@ export const SHELL_ALLOWED_SRC_IMPORTS = new Set([
   'src/tasks/search-params.ts',
   'src/tasks/task-float-bar.tsx',
   'src/tasks/task-float-store.ts',
+  'src/workbench/workbench-store.ts',
+  'src/workbench/workbench-stub.tsx',
 ]);
 
 export const SHELL_ALLOWED_PACKAGES = new Set([

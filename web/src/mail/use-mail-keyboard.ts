@@ -21,6 +21,7 @@ const MAIL_KEY_BLOCK_SELECTOR = [
   '[role="dialog"]',
   'dialog[open]',
   '[popover]:popover-open',
+  '[data-workbench]',
   '.compose-sheet',
   '.mail-composer-mount',
   '.mail-reading-pane',
@@ -220,6 +221,7 @@ export function useMailKeyboard({
   );
 
   useShortcuts((action: ShortcutActionId) => {
+    if (document.activeElement instanceof Element && document.activeElement.closest('[data-workbench]')) return;
     const rows = triage.actionTargets();
     switch (action) {
       case 'mail.next': moveOpenRow(1); break;

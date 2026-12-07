@@ -1,6 +1,9 @@
 import { CompletionContext } from '@codemirror/autocomplete';
-import { EditorState } from '@codemirror/state';
+import { EditorSelection, EditorState } from '@codemirror/state';
+import { EditorView } from '@codemirror/view';
 import { describe, expect, it } from 'vitest';
+import { serializeEditorDoc } from './editor-buffer';
+import { transformListPaste } from './list-paste';
 import {
   completeStandaloneWikilink,
   createStandaloneMarkdownState,
@@ -150,5 +153,31 @@ describe('standalone Markdown editor wikilink autocomplete', () => {
       expect(res).toBeNull();
     }
     expect(noteCalls).toBe(0);
+  });
+});
+
+describe('standalone Markdown editor cursor theme, list paste, and hanging indents', () => {
+  it('emits theme-aware cursor colors and hanging-indent .cm-line rules via EditorView.theme', () => {
+    const state = createStandaloneMarkdownState({ doc: '- item' });
+    const css = state.facet(EditorView.styleModule).map((m) => m.getRules()).join('\n');
+    expect(css).toContain('border-left-color: var(--accent)');
+    expect(css).toContain('caret-color: var(--accent)');
+    expect(css).toContain('.cm-line.cm-styled-list-line');
+    expect(css).toContain('padding-inline:');
+    expect(css).toContain('text-indent:');
+  });
+
+  it('wires listPaste into StandaloneMarkdownEditor for double-bullet stripping and skips fenced code', () => {
+    const base = createStandaloneMarkdownState({ doc: '- ' });
+    const state = base.update({ selection: EditorSelection.cursor(2) }).state;
+
+    const insert = transformListPaste(state, '• Scratchpad item\n  - Subtask');
+    expect(insert).not.toBeNull();
+    const next = state.update({ changes: { from: 2, to: 2, insert: insert! } }).state;
+    expect(serializeEditorDoc(next)).toBe('- Scratchpad item\n  - Subtask');
+
+    const fenced = createStandaloneMarkdownState({ doc: '```\n- \n```' })
+      .update({ selection: EditorSelection.cursor(6) }).state;
+    expect(transformListPaste(fenced, '- inside code')).toBeNull();
   });
 });

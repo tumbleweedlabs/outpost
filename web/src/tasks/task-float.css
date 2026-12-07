@@ -59,7 +59,10 @@
   .task-float {
     --task-float-width: 20rem;
     position: fixed;
-    inset: auto 1rem 1rem auto;
+    inset-block-start: auto;
+    inset-block-end: 1rem;
+    inset-inline-start: auto;
+    inset-inline-end: calc(1rem + var(--workbench-offset, 0px));
     z-index: 24;
     display: flex;
     flex-direction: column;
@@ -331,14 +334,14 @@
     /* Docked / minimized composer shifts left of the docked / minimized Task List. */
     :root:has(.task-float:not([data-view="expanded"], [data-view="window"]))
       .compose-sheet:not([data-view="expanded"], [data-view="window"], [data-view="inline"]) {
-      inset-inline-end: calc(1rem + 20rem + 0.75rem);
+      inset-inline-end: calc(1rem + 20rem + 0.75rem + var(--workbench-offset, 0px));
     }
 
     /* Folded Task List on narrow desktop windows (< 85rem): composer sits left of the 11rem bar and never overlaps. */
     :root:has(.task-float[data-folded="true"])
       .compose-sheet:not([data-view="expanded"], [data-view="window"], [data-view="inline"]) {
-      inset-inline-end: calc(1rem + 11rem + 0.75rem);
-      inline-size: min(36rem, calc(100vw - 13.75rem));
+      inset-inline-end: calc(1rem + 11rem + 0.75rem + var(--workbench-offset, 0px));
+      inline-size: min(36rem, calc(100vw - 13.75rem - var(--workbench-offset, 0px)));
     }
 
     /* On narrow/standard desktop windows (< 85rem) when Task List is minimized and composer is docked, compact the minimized bar too so the composer clears the Mail list pane and never overlaps. */
@@ -351,13 +354,13 @@
 
       :root:has(.compose-sheet:popover-open:not([data-view="minimized"], [data-view="expanded"])):has(.task-float[data-view="minimized"])
         .compose-sheet:not([data-view="expanded"], [data-view="window"], [data-view="inline"]) {
-        inset-inline-end: calc(1rem + 11rem + 0.75rem);
-        inline-size: min(36rem, calc(100vw - 13.75rem));
+        inset-inline-end: calc(1rem + 11rem + 0.75rem + var(--workbench-offset, 0px));
+        inline-size: min(36rem, calc(100vw - 13.75rem - var(--workbench-offset, 0px)));
       }
 
       :root:has(.compose-sheet:popover-open:not([data-view="minimized"], [data-view="expanded"])):has(.task-float[data-view="minimized"])
         .upload-tray {
-        inset-inline-end: calc(1rem + 11rem + 0.75rem + var(--tray-end));
+        inset-inline-end: calc(1rem + 11rem + 0.75rem + var(--workbench-offset, 0px) + var(--tray-end));
       }
     }
 
@@ -376,11 +379,11 @@
 
     /* Activity & Uploads tray lines up to the left of both the Task List and any open composer. */
     :root:has(.task-float:not([data-view="expanded"], [data-view="window"])) .upload-tray {
-      inset-inline-end: calc(1rem + 20rem + 0.75rem + var(--tray-end));
+      inset-inline-end: calc(1rem + 20rem + 0.75rem + var(--workbench-offset, 0px) + var(--tray-end));
     }
 
     :root:has(.task-float[data-folded="true"]) .upload-tray {
-      inset-inline-end: calc(1rem + 11rem + 0.75rem + var(--tray-end));
+      inset-inline-end: calc(1rem + 11rem + 0.75rem + var(--workbench-offset, 0px) + var(--tray-end));
     }
   }
 

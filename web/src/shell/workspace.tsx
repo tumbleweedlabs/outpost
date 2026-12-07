@@ -23,7 +23,9 @@ import { ToastHost } from '../components/ui/toast';
 import { openCompose } from '../mail/compose/store';
 import { TaskReminderToasts } from '../tasks/reminder-toasts';
 import { TaskFloatBar } from '../tasks/task-float-bar';
-import { isTasksPath, requestToggleTaskList, useTaskFloatStore } from '../tasks/task-float-store';
+import { useTaskFloatStore } from '../tasks/task-float-store';
+import { requestToggleWorkbench, useWorkbenchStore } from '../workbench/workbench-store';
+import { WorkbenchStub } from '../workbench/workbench-stub';
 import { createPillarForPath, primaryCreateAction, runRegisteredCreateHandler, useCreateRegistry } from './create-actions';
 import { clearAllDraftsForUser, useCrossPillarUnloadGuard } from './drafts';
 import { flushHeldDeletes } from './held-deletes';
@@ -92,6 +94,7 @@ function WorkspaceChrome({ user }: { user: User }) {
       setShortcutCardOpen(false);
       useMailShellSlots.getState().resetMailShellSlots();
       useTaskFloatStore.getState().reset();
+      useWorkbenchStore.getState().reset(user.id);
       clearAllDraftsForUser(user.id);
     };
   }, [setShortcutCardOpen, user.id]);
@@ -115,7 +118,7 @@ function WorkspaceChrome({ user }: { user: User }) {
       }
       case 'shell.cheatSheet': toggleShortcutCard(); break;
       case 'shell.toggleRail': toggleRail(); break;
-      case 'shell.toggleTaskList': if (!isTasksPath(path)) requestToggleTaskList(); break;
+      case 'shell.toggleWorkbench': requestToggleWorkbench(); break;
       case 'shell.toggleSidebar': if (currentPillar) setSidebarOpen(!sidebarOpen); break;
       case 'shell.focusFilter':
         if (currentPillar) {
@@ -195,6 +198,7 @@ function WorkspaceChrome({ user }: { user: User }) {
             </ShellShortcuts.Provider>
             <MailDockedComposerMount userID={user.id} />
             <TaskFloatBar userID={user.id} />
+            <WorkbenchStub userID={user.id} />
             {capabilities?.features.mail && <MailLiveHost userID={user.id} />}
             {capabilities?.features.calendar && prefs && <CalendarReminderToasts userID={user.id}
               timezone={prefs.calendar_timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'}

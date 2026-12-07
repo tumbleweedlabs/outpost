@@ -338,4 +338,34 @@ func TestUnifiedSearchTasksPinningKindsAndLimits(t *testing.T) {
 	if len(badTZ.Tasks) != 5 || len(badTZ.Notes) != 5 {
 		t.Fatalf("unknown timezone on unified search = (tasks=%d, notes=%d), want (5, 5)", len(badTZ.Tasks), len(badTZ.Notes))
 	}
+
+	// 9. Partial T-0 prefix matches T-01..T-09 in Unified Search (unpinned, capped by limit),
+	//    and T-1 pins T-01 while matching T-10..T-19 (with kinds=task allowing higher limits).
+	t0 := searchWorkspace(t, f, f.aliceCookie, nil, url.Values{"q": {"T-0"}, "kinds": {"task"}, "limit": {"20"}})
+	wantT0 := []string{"T-01", "T-02", "T-03", "T-04", "T-05", "T-06", "T-07", "T-08", "T-09"}
+	gotT0 := make([]string, len(t0.Tasks))
+	for i, hit := range t0.Tasks {
+		gotT0[i] = hit.Ref
+		if hit.Pinned {
+			t.Fatalf("unified search T-0 should not pin %s", hit.Ref)
+		}
+	}
+	slices.Sort(gotT0)
+	if !slices.Equal(gotT0, wantT0) {
+		t.Fatalf("unified search T-0 = %v, want %v", gotT0, wantT0)
+	}
+
+	t1Res := searchWorkspace(t, f, f.aliceCookie, nil, url.Values{"q": {"T-1"}, "kinds": {"task"}, "limit": {"20"}})
+	if len(t1Res.Tasks) == 0 || t1Res.Tasks[0].ID != t1.ID || !t1Res.Tasks[0].Pinned {
+		t.Fatalf("unified search T-1 first hit = %+v, want pinned %s", t1Res.Tasks, t1.Ref)
+	}
+	gotT1 := make([]string, len(t1Res.Tasks))
+	for i, hit := range t1Res.Tasks {
+		gotT1[i] = hit.Ref
+	}
+	for _, wantRef := range []string{"T-01", "T-02", "T-10", "T-11", "T-19"} {
+		if !slices.Contains(gotT1, wantRef) {
+			t.Fatalf("unified search T-1 missing %s in %v", wantRef, gotT1)
+		}
+	}
 }

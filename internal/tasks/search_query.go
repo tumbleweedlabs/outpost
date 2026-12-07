@@ -147,18 +147,31 @@ func parseTaskSearch(raw, today string, loc *time.Location, scopedToTasks bool) 
 			}
 			if num, ok := parseTaskRefToken(lex.Text); ok {
 				if lex.Negated {
-					q.where = append(q.where, taskSearchPredicate{
-						sql:  "(t.task_number <> ?)",
-						args: []any{num},
-					})
-					q.addText(taskRefAndTextColumns, FormatRef(num), true, true, false)
+					if num > 0 {
+						q.where = append(q.where, taskSearchPredicate{
+							sql:  "(t.task_number <> ?)",
+							args: []any{num},
+						})
+						q.addText(taskRefAndTextColumns, FormatRef(num), true, true, false)
+					} else {
+						q.addText(taskRefAndTextColumns, lex.Text, true, true, false)
+					}
 					continue
 				}
-				isPin := q.pinnedNumber == 0
+				isPin := num > 0 && q.pinnedNumber == 0
 				if isPin {
 					q.pinnedNumber = num
 				}
-				q.addText(taskRefAndTextColumns, FormatRef(num), false, false, !isPin)
+				var alts []fts.Term
+				if num > 0 {
+					canonical := FormatRef(num)
+					if !strings.EqualFold(lex.Text, canonical) {
+						if altTokens := fts.Tokenize(canonical); len(altTokens) > 0 {
+							alts = []fts.Term{{Tokens: altTokens, Phrase: true}}
+						}
+					}
+				}
+				q.addTextWithAlts(taskRefAndTextColumns, lex.Text, false, false, !isPin, alts)
 				continue
 			}
 			if scopedToTasks && !lex.Negated {
@@ -178,11 +191,15 @@ func parseTaskSearch(raw, today string, loc *time.Location, scopedToTasks bool) 
 }
 
 func (q *taskSearchQuery) addText(columns, text string, phrase, negated, isExtra bool) {
+	q.addTextWithAlts(columns, text, phrase, negated, isExtra, nil)
+}
+
+func (q *taskSearchQuery) addTextWithAlts(columns, text string, phrase, negated, isExtra bool, alts []fts.Term) {
 	tokens := fts.Tokenize(text)
 	if len(tokens) == 0 {
 		return
 	}
-	term := fts.ColumnTerm{Columns: columns, Term: fts.Term{Tokens: tokens, Phrase: phrase}}
+	term := fts.ColumnTerm{Columns: columns, Term: fts.Term{Tokens: tokens, Phrase: phrase}, Alternatives: alts}
 	if negated {
 		q.excluded = append(q.excluded, term)
 		return
@@ -364,6 +381,10 @@ func (q *taskSearchQuery) applyOperator(key, value string, _ bool, negated bool,
 	}
 }
 
+// parseTaskRefToken recognizes unquoted T-<digits> tokens (case-insensitive),
+// including zero-leading partial prefixes such as T-0 and T-00. It returns
+// (num, true) with num > 0 for positive task numbers and (0, true) for
+// zero-only (or int64-overflow) digit prefixes that still query task_ref.
 func parseTaskRefToken(raw string) (int64, bool) {
 	if len(raw) < 3 {
 		return 0, false
@@ -371,7 +392,14 @@ func parseTaskRefToken(raw string) (int64, bool) {
 	if (raw[0] != 'T' && raw[0] != 't') || raw[1] != '-' {
 		return 0, false
 	}
-	return parseBareTaskNumber(raw[2:])
+	digits := raw[2:]
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return 0, false
+		}
+	}
+	num, _ := parseBareTaskNumber(digits)
+	return num, true
 }
 
 func parseBareTaskNumber(digits string) (int64, bool) {

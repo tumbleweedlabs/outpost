@@ -1,0 +1,358 @@
+/*
+ * Lazy-loaded Workbench right-edge drawer.
+ *
+ * Non-modal overlay below WorkspaceHeader with zero backdrop and zero layout
+ * shift, an accessible left-edge resize handle reusing split-pane-math.ts,
+ * Mini Calendar at top, and a compact Tasks/Scratchpad tab switcher below.
+ */
+import { useLocation } from '@tanstack/react-router';
+import { X } from 'lucide-react';
+import {
+  useCallback,
+  useContext,
+  useId,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
+import { Tip } from '../components/ui/icon-button';
+import { splitKeyAction } from '../components/ui/split-pane-math';
+import { ShellShortcuts } from '../shell/shortcut-actions';
+import { shortcutBinding } from '../shortcuts/registry';
+import { WorkbenchMiniCalendar } from './workbench-mini-calendar';
+import {
+  clampWorkbenchWidth,
+  effectiveWorkbenchTab,
+  isTasksPath,
+  useWorkbenchStore,
+  WORKBENCH_DRAWER_ID,
+  workbenchWidthBounds,
+  type WorkbenchTab,
+} from './workbench-store';
+import './workbench-drawer.css';
+
+const INNER_OVERLAY_SELECTOR = [
+  '.popover',
+  '.menu-popup',
+  '[role="menu"]',
+  '[role="listbox"]',
+  'dialog[open]',
+  '[data-workbench] [popover]:popover-open',
+].join(', ');
+
+interface EscapeTargetLike {
+  type?: string;
+  value?: string;
+  tagName?: string;
+  closest?: (selector: string) => unknown;
+}
+
+export function shouldCloseWorkbenchOnEscape(
+  event: Pick<KeyboardEvent, 'key' | 'defaultPrevented' | 'isComposing' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'> & {
+    target: EventTarget | null;
+  },
+  doc: Pick<Document, 'querySelector'> | null = typeof document !== 'undefined' ? document : null,
+): boolean {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return false;
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+  const target = event.target && typeof event.target === 'object' ? (event.target as EscapeTargetLike) : null;
+  if (target?.tagName?.toUpperCase() === 'INPUT' && target.type === 'search' && typeof target.value === 'string' && target.value.length > 0) {
+    return false;
+  }
+  if (typeof target?.closest === 'function' && target.closest('[role="combobox"][aria-expanded="true"], [role="listbox"], [role="menu"]')) {
+    return false;
+  }
+  if (doc?.querySelector(INNER_OVERLAY_SELECTOR)) {
+    return false;
+  }
+  return true;
+}
+
+export interface WorkbenchDrawerProps {
+  userID: string;
+  viewportWidth: number;
+  isPhone: boolean;
+}
+
+export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDrawerProps) {
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const shortcuts = useContext(ShellShortcuts);
+  const open = useWorkbenchStore((s) => s.open);
+  const activeTab = useWorkbenchStore((s) => s.activeTab);
+  const width = useWorkbenchStore((s) => s.width);
+  const closeWorkbench = useWorkbenchStore((s) => s.closeWorkbench);
+  const setActiveTab = useWorkbenchStore((s) => s.setActiveTab);
+  const setWidth = useWorkbenchStore((s) => s.setWidth);
+  const resetWidth = useWorkbenchStore((s) => s.resetWidth);
+
+  const headingId = useId();
+  const tasksTabId = useId();
+  const scratchpadTabId = useId();
+  const tasksPanelId = useId();
+  const scratchpadPanelId = useId();
+
+  const drawerRef = useRef<HTMLElement>(null);
+  const tasksTabRef = useRef<HTMLButtonElement>(null);
+  const scratchpadTabRef = useRef<HTMLButtonElement>(null);
+
+  const dragStartXRef = useRef(0);
+  const dragStartWidthRef = useRef(width);
+  const dragRtlRef = useRef(false);
+  const dragMovedRef = useRef(false);
+  const draggingRef = useRef(false);
+  const latestWidthRef = useRef(width);
+  const [dragging, setDragging] = useState(false);
+
+  const bounds = workbenchWidthBounds(viewportWidth);
+  const effectiveWidth = clampWorkbenchWidth(width, viewportWidth);
+  const inTasks = isTasksPath(pathname);
+  const shownTab: WorkbenchTab = effectiveWorkbenchTab(activeTab, pathname);
+  const toggleBinding = shortcutBinding('shell.toggleWorkbench', shortcuts);
+
+  const handleDrawerKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLElement>) => {
+      if (
+        !shouldCloseWorkbenchOnEscape({
+          key: event.key,
+          defaultPrevented: event.defaultPrevented,
+          isComposing: event.nativeEvent.isComposing,
+          altKey: event.altKey,
+          ctrlKey: event.ctrlKey,
+          metaKey: event.metaKey,
+          shiftKey: event.shiftKey,
+          target: event.target,
+        })
+      ) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      closeWorkbench();
+    },
+    [closeWorkbench],
+  );
+
+  function handleSeparatorPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const drawer = drawerRef.current;
+    dragRtlRef.current = drawer !== null && getComputedStyle(drawer).direction === 'rtl';
+    dragStartXRef.current = event.clientX;
+    dragStartWidthRef.current = effectiveWidth;
+    latestWidthRef.current = effectiveWidth;
+    dragMovedRef.current = false;
+    draggingRef.current = true;
+    setDragging(true);
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // Synthetic pointer events in unit tests may not have an active pointer ID.
+    }
+    event.currentTarget.focus({ preventScroll: true });
+  }
+
+  function handleSeparatorPointerMove(event: ReactPointerEvent<HTMLDivElement>) {
+    if (!draggingRef.current) return;
+    const delta = dragRtlRef.current
+      ? event.clientX - dragStartXRef.current
+      : dragStartXRef.current - event.clientX;
+    const nextWidth = clampWorkbenchWidth(dragStartWidthRef.current + delta, window.innerWidth || viewportWidth);
+    dragMovedRef.current = true;
+    latestWidthRef.current = nextWidth;
+    setWidth(nextWidth, { persist: false, viewportWidth: window.innerWidth || viewportWidth, userID });
+  }
+
+  function finishDrag() {
+    if (!draggingRef.current) return;
+    draggingRef.current = false;
+    setDragging(false);
+    if (dragMovedRef.current) {
+      dragMovedRef.current = false;
+      setWidth(latestWidthRef.current, { persist: true, viewportWidth: window.innerWidth || viewportWidth, userID });
+    }
+  }
+
+  function handleSeparatorKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    const drawer = drawerRef.current;
+    const isRtl = drawer !== null && getComputedStyle(drawer).direction === 'rtl';
+    // Invert rtl for splitKeyAction because Workbench is anchored to the inline-end edge:
+    // in LTR, ArrowLeft grows the drawer and ArrowRight shrinks it.
+    const result = splitKeyAction(event.key, {
+      orientation: 'vertical',
+      rtl: !isRtl,
+      shiftKey: event.shiftKey,
+      current: effectiveWidth,
+    });
+    if (!result.handled) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (result.next === null) {
+      resetWidth({ userID });
+      return;
+    }
+    setWidth(result.next, { persist: true, viewportWidth, userID });
+  }
+
+  function handleTabListKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    let next: WorkbenchTab | null = null;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+      next = shownTab === 'tasks' ? 'scratchpad' : 'tasks';
+    } else if (event.key === 'Home') {
+      next = 'tasks';
+    } else if (event.key === 'End') {
+      next = 'scratchpad';
+    }
+    if (!next) return;
+    event.preventDefault();
+    setActiveTab(next);
+    (next === 'tasks' ? tasksTabRef : scratchpadTabRef).current?.focus();
+  }
+
+  if (!open || isPhone) {
+    return null;
+  }
+
+  const style: CSSProperties = {
+    '--workbench-width': `${effectiveWidth}px`,
+  } as CSSProperties;
+
+  return (
+    <aside
+      ref={drawerRef}
+      id={WORKBENCH_DRAWER_ID}
+      className="workbench-drawer"
+      data-workbench="true"
+      data-testid="workbench-drawer"
+      data-dragging={dragging ? 'true' : undefined}
+      aria-labelledby={headingId}
+      style={style}
+      onKeyDown={handleDrawerKeyDown}
+    >
+      <div
+        className="workbench-resize-handle"
+        role="separator"
+        tabIndex={0}
+        aria-label="Resize Workbench"
+        aria-controls={WORKBENCH_DRAWER_ID}
+        aria-orientation="vertical"
+        aria-valuemin={bounds.min}
+        aria-valuemax={bounds.max}
+        aria-valuenow={effectiveWidth}
+        aria-valuetext={`${effectiveWidth} pixels`}
+        title="Drag to resize. Double-click to reset."
+        data-testid="workbench-resize-handle"
+        onPointerDown={handleSeparatorPointerDown}
+        onPointerMove={handleSeparatorPointerMove}
+        onPointerUp={finishDrag}
+        onPointerCancel={finishDrag}
+        onLostPointerCapture={finishDrag}
+        onDoubleClick={() => resetWidth({ userID })}
+        onKeyDown={handleSeparatorKeyDown}
+      />
+
+      <header className="workbench-header">
+        <h2 id={headingId} className="workbench-title">
+          Workbench
+        </h2>
+        <Tip side="bottom" label="Close Workbench" shortcut={toggleBinding}>
+          <button
+            type="button"
+            className="icon-button workbench-close"
+            data-testid="workbench-close"
+            aria-label="Close Workbench"
+            onClick={closeWorkbench}
+          >
+            <X size={15} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        </Tip>
+      </header>
+
+      <div className="workbench-content">
+        <WorkbenchMiniCalendar userID={userID} />
+
+        {inTasks ? (
+          <div className="workbench-section-header" data-testid="workbench-scratchpad-heading">
+            <span>Scratchpad</span>
+          </div>
+        ) : (
+          <div
+            className="workbench-tabs"
+            role="tablist"
+            aria-label="Workbench panels"
+            data-testid="workbench-tabs"
+            onKeyDown={handleTabListKeyDown}
+          >
+            <button
+              ref={tasksTabRef}
+              id={tasksTabId}
+              type="button"
+              role="tab"
+              className="workbench-tab"
+              data-testid="workbench-tab-tasks"
+              aria-selected={shownTab === 'tasks'}
+              aria-controls={shownTab === 'tasks' ? tasksPanelId : undefined}
+              tabIndex={shownTab === 'tasks' ? 0 : -1}
+              onClick={() => setActiveTab('tasks')}
+            >
+              Tasks
+            </button>
+            <button
+              ref={scratchpadTabRef}
+              id={scratchpadTabId}
+              type="button"
+              role="tab"
+              className="workbench-tab"
+              data-testid="workbench-tab-scratchpad"
+              aria-selected={shownTab === 'scratchpad'}
+              aria-controls={shownTab === 'scratchpad' ? scratchpadPanelId : undefined}
+              tabIndex={shownTab === 'scratchpad' ? 0 : -1}
+              onClick={() => setActiveTab('scratchpad')}
+            >
+              Scratchpad
+            </button>
+          </div>
+        )}
+
+        <div className="workbench-body">
+          {shownTab === 'tasks' ? (
+            <div
+              id={tasksPanelId}
+              role="tabpanel"
+              aria-labelledby={tasksTabId}
+              className="workbench-panel"
+              data-testid="workbench-panel-tasks"
+            >
+              <div className="workbench-placeholder">
+                <p className="workbench-placeholder-title">Tasks</p>
+                <p className="workbench-placeholder-copy">
+                  Quick tasks grouped by Column, Today, and Upcoming will appear here.
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div
+              id={scratchpadPanelId}
+              role={inTasks ? 'region' : 'tabpanel'}
+              aria-labelledby={inTasks ? undefined : scratchpadTabId}
+              aria-label={inTasks ? 'Scratchpad' : undefined}
+              className="workbench-panel"
+              data-testid="workbench-panel-scratchpad"
+            >
+              <div className="workbench-placeholder">
+                <p className="workbench-placeholder-title">Scratchpad</p>
+                <p className="workbench-placeholder-copy">
+                  Your pinned Scratchpad note for quick jotting across Pillars will appear here.
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </aside>
+  );
+}
+
+export default WorkbenchDrawer;
