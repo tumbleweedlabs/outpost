@@ -22,6 +22,7 @@ const CONTACTS_KEY_BLOCK_SELECTOR = [
   '[role="separator"]',
   'dialog[open]',
   '[popover]:popover-open',
+  '[data-workbench]',
   '.compose-sheet',
   '.mail-composer-mount',
   '.contacts-detail',
@@ -89,6 +90,7 @@ export function useContactsShortcuts({
 
   useShortcuts((action: ShortcutActionId) => {
     if (busy) return;
+    if (document.activeElement instanceof Element && document.activeElement.closest('[data-workbench]')) return;
     switch (action) {
       case 'contacts.next': if (!mode && !searchShowing) listHandleRef.current?.step(1); break;
       case 'contacts.previous': if (!mode && !searchShowing) listHandleRef.current?.step(-1); break;
