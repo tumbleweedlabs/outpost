@@ -159,6 +159,11 @@ function createPassingFixture(overrides = {}) {
           'src/tasks/search-params.ts',
         ],
       },
+      'src/routing/chunk-reload.ts': {
+        importedIds: [
+          'src/shell/unload-guard.ts',
+        ],
+      },
       'src/shell/workspace.tsx': {
         importedIds: [
           'node_modules/react/index.js',
@@ -351,9 +356,29 @@ describe('check-bundle', () => {
     expect(mailRes.violations.some((v) => v.code === 'banned-pillar-css' && v.message.includes('[mail]') && v.message.includes('src/tasks/board.css'))).toBe(true);
     expect(mailRes.violations.some((v) => v.code === 'banned-pillar-css' && v.message.includes('[mail]') && v.message.includes('src/tasks/dialog/dialog.css'))).toBe(true);
     expect(mailRes.violations.some((v) => v.code === 'banned-pillar-css' && v.message.includes('[mail]') && v.message.includes('src/calendar/calendar.css'))).toBe(true);
+
+    const workspaceDir = createPassingFixture({
+      chunks: {
+        'assets/workspace.js': {
+          moduleIds: [
+            'src/shell/workspace.tsx',
+            'src/shell/rail.tsx',
+            'src/shell/rail.css',
+            'src/contacts/contacts.css',
+            'node_modules/@tiptap/react/dist/index.js',
+          ],
+          imports: ['assets/index.js'],
+          css: ['assets/workspace.css'],
+        },
+      },
+    });
+    const workspaceRes = checkBundle({ buildDir: workspaceDir });
+    expect(workspaceRes.ok).toBe(false);
+    expect(workspaceRes.violations.some((v) => v.code === 'banned-pillar-css' && v.message.includes('[workspace]') && v.message.includes('src/contacts/contacts.css'))).toBe(true);
+    expect(workspaceRes.violations.some((v) => v.code === 'banned-library' && v.message.includes('[workspace]') && v.message.includes('@tiptap/*'))).toBe(true);
   });
 
-  it('fails when router.tsx statically imports outside its allowlist', () => {
+  it('fails when router.tsx or a transitive src/routing/ module imports outside its allowlist', () => {
     const dir = createPassingFixture({
       modules: {
         'src/routing/router.tsx': {
@@ -361,6 +386,13 @@ describe('check-bundle', () => {
             'node_modules/react/index.js',
             'node_modules/zustand/esm/index.mjs',
             'src/mail/mail-page.tsx',
+            'src/routing/loaders.ts',
+          ],
+        },
+        'src/routing/loaders.ts': {
+          importedIds: [
+            'src/settings/layout.tsx',
+            'node_modules/yaml/dist/index.js',
           ],
         },
       },
@@ -369,6 +401,30 @@ describe('check-bundle', () => {
     expect(result.ok).toBe(false);
     expect(result.violations.some((v) => v.code === 'router-import-disallowed' && v.message.includes('src/mail/mail-page.tsx'))).toBe(true);
     expect(result.violations.some((v) => v.code === 'router-import-disallowed' && v.message.includes('zustand'))).toBe(true);
+    expect(result.violations.some((v) => v.code === 'router-import-disallowed' && v.message.includes('src/routing/loaders.ts') && v.message.includes('src/settings/layout.tsx'))).toBe(true);
+    expect(result.violations.some((v) => v.code === 'router-import-disallowed' && v.message.includes('src/routing/loaders.ts') && v.message.includes('yaml'))).toBe(true);
+  });
+
+  it('fails when a lazy page or surface leaks transitively into entry or workspace', () => {
+    const dir = createPassingFixture({
+      chunks: {
+        'assets/workspace.js': {
+          moduleIds: [
+            'src/shell/workspace.tsx',
+            'src/shell/rail.tsx',
+            'src/shell/rail.css',
+            'src/tasks/tasks-page.tsx',
+            'src/mail/compose/compose-sheet.tsx',
+          ],
+          imports: ['assets/index.js'],
+          css: ['assets/workspace.css'],
+        },
+      },
+    });
+    const result = checkBundle({ buildDir: dir });
+    expect(result.ok).toBe(false);
+    expect(result.violations.some((v) => v.code === 'banned-lazy-module' && v.message.includes('[workspace]') && v.message.includes('src/tasks/tasks-page.tsx'))).toBe(true);
+    expect(result.violations.some((v) => v.code === 'banned-lazy-module' && v.message.includes('[workspace]') && v.message.includes('src/mail/compose/compose-sheet.tsx'))).toBe(true);
   });
 
   it('fails when an always-loaded shell module statically imports outside its allowlist', () => {
