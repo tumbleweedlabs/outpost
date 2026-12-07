@@ -91,6 +91,7 @@ type MovedMessage struct {
 	MessageID    string `json:"message_id" doc:"The stored message (msg_...) that moved. It keeps this ID in its new folder."`
 	FromFolderID string `json:"from_folder_id" doc:"The folder (mfld_...) the message was in before the move."`
 	WasUnread    bool   `json:"was_unread" doc:"The message was unread before the move."`
+	WasFlagged   bool   `json:"was_flagged,omitempty" doc:"The message was flagged before the move."`
 }
 
 // triageScope is the folder or unified view the User is looking at.
@@ -219,7 +220,12 @@ func (s *Service) ActOnMessages(ctx context.Context, workspaceID, userID string,
 
 // noteMove remembers where a message was before this run moved it.
 func (r *triageRun) noteMove(m sqlcgen.MailMessage) {
-	r.moved = append(r.moved, MovedMessage{MessageID: m.ID, FromFolderID: m.FolderID, WasUnread: m.IsRead == 0})
+	r.moved = append(r.moved, MovedMessage{
+		MessageID:    m.ID,
+		FromFolderID: m.FolderID,
+		WasUnread:    m.IsRead == 0,
+		WasFlagged:   m.IsFlagged != 0,
+	})
 }
 
 // movedList is never nil, so the result always lists moved messages.
@@ -411,7 +417,6 @@ func (r *triageRun) move(ctx context.Context, p MessageActionParams, rows []tria
 			return err
 		}
 	}
-	markRead := p.Action == ActionSpam
 	dests := map[string]sqlcgen.MailFolder{}
 	groups := map[string]*moveJobPayload{}
 	var order []string
@@ -436,9 +441,11 @@ func (r *triageRun) move(ctx context.Context, p MessageActionParams, rows []tria
 		if m.Uidvalidity == 0 {
 			return ErrMessageMoving
 		}
+		markRead := hiddenRole(dest.Role)
+		clearFlag := hiddenRole(dest.Role)
 		if local, err := r.localAccount(ctx, m.MailAccountID); err != nil || local != nil {
 			if err == nil {
-				err = r.moveLocal(ctx, m, dest, markRead)
+				err = r.moveLocal(ctx, m, dest, markRead, clearFlag)
 			}
 			if err != nil {
 				return err
@@ -468,13 +475,9 @@ func (r *triageRun) move(ctx context.Context, p MessageActionParams, rows []tria
 			continue
 		}
 		r.noteMove(m)
-		version := m.Version + 1
-		if markRead && m.IsRead == 0 {
-			updated, err := r.setLocalReadFlag(ctx, m, true)
-			if err != nil {
-				return err
-			}
-			version = updated.Version
+		version, err := r.applyMoveLocalFlags(ctx, m, markRead, clearFlag)
+		if err != nil {
+			return err
 		}
 		key := m.MailAccountID + "|" + m.FolderID + "|" + fmt.Sprint(m.Uidvalidity) + "|" + dest.ID
 		g, ok := groups[key]
@@ -495,6 +498,8 @@ func (r *triageRun) move(ctx context.Context, p MessageActionParams, rows []tria
 			PlaceholderUID:  placeholder,
 			Seen:            markRead,
 			WasUnread:       m.IsRead == 0,
+			Unflag:          clearFlag,
+			WasFlagged:      m.IsFlagged != 0,
 			Unseen:          r.unseen[m.ID],
 		})
 		r.touch(m.MailAccountID, m.FolderID, dest.ID)
@@ -508,6 +513,43 @@ func (r *triageRun) move(ctx context.Context, p MessageActionParams, rows []tria
 		}
 	}
 	return r.refreshCounts(ctx)
+}
+
+// applyMoveLocalFlags applies the read and flag updates a move carries (such
+// as marking read and clearing flags when moving to Trash or Spam) in one DB
+// write without queueing a separate flag job. It returns the message's version
+// after the move and any local flag update.
+func (r *triageRun) applyMoveLocalFlags(ctx context.Context, m sqlcgen.MailMessage, markRead, clearFlag bool) (int64, error) {
+	needRead := markRead && m.IsRead == 0
+	needUnflag := clearFlag && m.IsFlagged != 0
+	if !needRead && !needUnflag {
+		return m.Version + 1, nil
+	}
+	read := m.IsRead != 0 || needRead
+	flagged := m.IsFlagged != 0 && !needUnflag
+	flags := decodeStringSlice(m.FlagsJson)
+	if needRead {
+		flags = setIMAPFlag(flags, string(imap.FlagSeen), true)
+	}
+	if needUnflag {
+		flags = setIMAPFlag(flags, string(imap.FlagFlagged), false)
+	}
+	raw, err := json.Marshal(flags)
+	if err != nil {
+		return 0, err
+	}
+	updated, err := r.q.UpdateMailMessageLocalFlags(ctx, sqlcgen.UpdateMailMessageLocalFlagsParams{
+		FlagsJson:   string(raw),
+		IsRead:      boolToInt64(read),
+		IsFlagged:   boolToInt64(flagged),
+		UpdatedAt:   r.nowStr,
+		WorkspaceID: r.ws,
+		ID:          m.ID,
+	})
+	if err != nil {
+		return 0, err
+	}
+	return updated.Version, nil
 }
 
 // setLocalReadFlag updates a message's local \Seen flag and is_read column
@@ -625,11 +667,92 @@ func markTargets(action string, rows []triageRow, sc triageScope) []sqlcgen.Mail
 	return out
 }
 
+// pendingFlagPrior records which \Seen and \Flagged values appear in pending
+// store_flags jobs' PriorFlags for one message.
+type pendingFlagPrior struct {
+	hasSeenTrue, hasSeenFalse       bool
+	hasFlaggedTrue, hasFlaggedFalse bool
+}
+
+// pendingFlagPriorsTx reads the PriorFlags carried by every queued or running
+// mail.store_flags job in ws so a second flag action queued before the first
+// reaches IMAP does not treat the first action's unapplied flag as a server
+// conflict (for example Undo calling mark_unread immediately followed by flag).
+func pendingFlagPriorsTx(ctx context.Context, q *sqlcgen.Queries, ws string) (map[string]pendingFlagPrior, error) {
+	rows, err := q.ListPendingMailFlagWrites(ctx, sql.NullString{String: ws, Valid: true})
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]pendingFlagPrior)
+	for _, r := range rows {
+		var p storeFlagsPayload
+		if json.Unmarshal([]byte(r.PayloadJson), &p) != nil {
+			continue
+		}
+		for _, it := range p.Items {
+			if it.FolderID == "" {
+				continue
+			}
+			fp := flagPairOf(it.PriorFlags)
+			cur := out[it.MessageID]
+			if fp.seen {
+				cur.hasSeenTrue = true
+			} else {
+				cur.hasSeenFalse = true
+			}
+			if fp.flagged {
+				cur.hasFlaggedTrue = true
+			} else {
+				cur.hasFlaggedFalse = true
+			}
+			out[it.MessageID] = cur
+		}
+	}
+	return out, nil
+}
+
+// priorFlagsWithPending builds the PriorFlags baseline for a new store_flags
+// item. For the flag this action leaves untouched, if a pending store_flags job
+// still has an unapplied change on that flag, prior carries the pre-change
+// server value so the new job reconciles both flags instead of misreading the
+// unapplied server flag as another device's conflict.
+func priorFlagsWithPending(flagsJSON string, origRead, origFlagged, changingRead, changingFlagged bool, pend pendingFlagPrior, hasPending bool) []string {
+	prior := storedFlags(flagsJSON)
+	if !hasPending {
+		return prior
+	}
+	if !changingRead {
+		if origRead && pend.hasSeenFalse {
+			prior = setIMAPFlag(prior, string(imap.FlagSeen), false)
+		} else if !origRead && pend.hasSeenTrue {
+			prior = setIMAPFlag(prior, string(imap.FlagSeen), true)
+		}
+	}
+	if !changingFlagged {
+		if origFlagged && pend.hasFlaggedFalse {
+			prior = setIMAPFlag(prior, string(imap.FlagFlagged), false)
+		} else if !origFlagged && pend.hasFlaggedTrue {
+			prior = setIMAPFlag(prior, string(imap.FlagFlagged), true)
+		}
+	}
+	return prior
+}
+
 func (r *triageRun) mark(ctx context.Context, action string, rows []triageRow, sc triageScope) error {
+	targets := markTargets(action, rows, sc)
+	var pendingPriors map[string]pendingFlagPrior
+	if len(targets) > 0 {
+		var err error
+		pendingPriors, err = pendingFlagPriorsTx(ctx, r.q, r.ws)
+		if err != nil {
+			return err
+		}
+	}
 	jobsByAccount := map[string]*storeFlagsPayload{}
 	var order []string
-	for _, m := range markTargets(action, rows, sc) {
-		read, flagged := m.IsRead != 0, m.IsFlagged != 0
+	for _, m := range targets {
+		origRead, origFlagged := m.IsRead != 0, m.IsFlagged != 0
+		read, flagged := origRead, origFlagged
 		switch action {
 		case ActionMarkRead:
 			read = true
@@ -640,10 +763,11 @@ func (r *triageRun) mark(ctx context.Context, action string, rows []triageRow, s
 		case ActionUnflag:
 			flagged = false
 		}
-		if read == (m.IsRead != 0) && flagged == (m.IsFlagged != 0) {
+		if read == origRead && flagged == origFlagged {
 			continue
 		}
-		prior := storedFlags(m.FlagsJson)
+		pend, hasPending := pendingPriors[m.ID]
+		prior := priorFlagsWithPending(m.FlagsJson, origRead, origFlagged, read != origRead, flagged != origFlagged, pend, hasPending)
 		flags := setIMAPFlag(setIMAPFlag(decodeStringSlice(m.FlagsJson), string(imap.FlagSeen), read), string(imap.FlagFlagged), flagged)
 		flagsJSON, err := json.Marshal(flags)
 		if err != nil {

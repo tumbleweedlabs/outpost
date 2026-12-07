@@ -1,6 +1,8 @@
+import type { QueryClient } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
+import { apiClient } from '../api/client';
 import type { UndoPoint } from './mail-list-rows';
-import { claimMoves, restoreUndoPoint, stillUndoable, type UndoRestoreTargets } from './undo';
+import { claimMoves, restoreUndoPoint, stillUndoable, undoMoves, type UndoRestoreTargets } from './undo';
 import { mailSelectionScopeKey } from './unified-nav';
 
 function makeTargets(): UndoRestoreTargets {
@@ -218,5 +220,84 @@ describe('claimMoves / stillUndoable', () => {
     claimMoves([{ message_id: 'msg_undo_2', from_folder_id: 'mfl_archive', was_unread: false }]);
 
     expect(stillUndoable(token, first)).toEqual([first[0]]);
+  });
+});
+
+describe('undoMoves', () => {
+  it('moves messages back, marks previously-unread messages unread, and re-flags previously-flagged messages', async () => {
+    const postSpy = vi.spyOn(apiClient, 'POST').mockResolvedValue({
+      data: { message_ids: [], moved: [] },
+      error: undefined,
+      response: new Response(null, { status: 200 }),
+    } as never);
+    const invalidateQueries = vi.fn().mockResolvedValue(undefined);
+    const queryClient = { invalidateQueries } as unknown as QueryClient;
+
+    try {
+      await undoMoves(
+        queryClient,
+        'usr_1',
+        [
+          { message_id: 'msg_both', from_folder_id: 'mfl_inbox', was_unread: true, was_flagged: true },
+          { message_id: 'msg_flagged_only', from_folder_id: 'mfl_inbox', was_unread: false, was_flagged: true },
+          { message_id: 'msg_unread_only', from_folder_id: 'mfl_inbox', was_unread: true, was_flagged: false },
+          { message_id: 'msg_neither', from_folder_id: 'mfl_inbox', was_unread: false },
+        ],
+        false,
+      );
+
+      expect(postSpy).toHaveBeenCalledTimes(3);
+      expect(postSpy).toHaveBeenNthCalledWith(1, '/api/v1/mail/messages/actions', {
+        body: {
+          action: 'move',
+          message_ids: ['msg_both', 'msg_flagged_only', 'msg_unread_only', 'msg_neither'],
+          destination_folder_id: 'mfl_inbox',
+        },
+      });
+      expect(postSpy).toHaveBeenNthCalledWith(2, '/api/v1/mail/messages/actions', {
+        body: {
+          action: 'mark_unread',
+          message_ids: ['msg_both', 'msg_unread_only'],
+        },
+      });
+      expect(postSpy).toHaveBeenNthCalledWith(3, '/api/v1/mail/messages/actions', {
+        body: {
+          action: 'flag',
+          message_ids: ['msg_both', 'msg_flagged_only'],
+        },
+      });
+      expect(invalidateQueries).toHaveBeenCalled();
+    } finally {
+      postSpy.mockRestore();
+    }
+  });
+
+  it('skips mark_unread and flag requests when no moved message was unread or flagged', async () => {
+    const postSpy = vi.spyOn(apiClient, 'POST').mockResolvedValue({
+      data: { message_ids: [], moved: [] },
+      error: undefined,
+      response: new Response(null, { status: 200 }),
+    } as never);
+    const queryClient = { invalidateQueries: vi.fn().mockResolvedValue(undefined) } as unknown as QueryClient;
+
+    try {
+      await undoMoves(
+        queryClient,
+        'usr_1',
+        [{ message_id: 'msg_plain', from_folder_id: 'mfl_inbox', was_unread: false, was_flagged: false }],
+        false,
+      );
+
+      expect(postSpy).toHaveBeenCalledTimes(1);
+      expect(postSpy).toHaveBeenCalledWith('/api/v1/mail/messages/actions', {
+        body: {
+          action: 'move',
+          message_ids: ['msg_plain'],
+          destination_folder_id: 'mfl_inbox',
+        },
+      });
+    } finally {
+      postSpy.mockRestore();
+    }
   });
 });
