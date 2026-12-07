@@ -108,3 +108,144 @@ test('saves an event with attendees and says why nobody is emailed without a Mai
   await expect(page.getByRole('button', { name: 'Solo hike', exact: true })).toBeVisible();
   expect(await fakeMail.smtpMessages()).toEqual([]);
 });
+
+test('shows Calendar attendee suggestions across keystrokes without stale Enter picks', async ({
+  page,
+  context,
+  origin,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await post(context, origin, '/calendars', { name: 'Personal' });
+  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  await post(context, origin, `/address-books/${book.id}/contacts`, {
+    first_name: 'Daniel',
+    last_name: 'Contact',
+    details: [{ line: -1, kind: 'EMAIL', label: '', value: 'daniel@corp.example' }],
+  });
+  await post(context, origin, `/address-books/${book.id}/contacts`, {
+    first_name: 'Dana',
+    last_name: 'Reed',
+    details: [{ line: -1, kind: 'EMAIL', label: '', value: 'dana@corp.example' }],
+  });
+
+  const gates = new Map<string, {
+    markRequested: () => void;
+    requested: Promise<void>;
+    release: () => void;
+    released: Promise<void>;
+    failStatus?: number;
+  }>();
+  function addGate(query: string, failStatus?: number) {
+    let markRequested!: () => void;
+    let release!: () => void;
+    const requested = new Promise<void>((resolve) => {
+      markRequested = resolve;
+    });
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const gate = { markRequested, requested, release, released, failStatus };
+    gates.set(query, gate);
+    return gate;
+  }
+
+  const danGate = addGate('dan');
+  const dazGate = addGate('daz');
+  const typedEmailGate = addGate('newguest@example.test');
+  const errorGate = addGate('failquery', 500);
+
+  await page.route('**/api/v1/contacts/search*', async (route) => {
+    const q = new URL(route.request().url()).searchParams.get('q') ?? '';
+    const gate = gates.get(q);
+    if (!gate) {
+      await route.continue().catch(() => {});
+      return;
+    }
+    gate.markRequested();
+    await gate.released;
+    if (gate.failStatus) {
+      await route.fulfill({
+        status: gate.failStatus,
+        contentType: 'application/json',
+        body: JSON.stringify({ code: 'internal', message: 'search failed' }),
+      }).catch(() => {});
+      return;
+    }
+    await route.continue().catch(() => {});
+  });
+
+  try {
+    await page.goto('/calendar?view=week&date=2027-03-15');
+    await page.getByRole('button', { name: 'New event', exact: true }).click();
+    const quick = page.getByRole('dialog', { name: 'New event' });
+    await quick.getByLabel('Event title').fill('Lunch sync');
+    await quick.getByRole('button', { name: 'More options' }).click();
+    const full = page.getByRole('dialog', { name: 'Event options' });
+    const input = full.getByRole('combobox', { name: 'Add attendee' });
+    const list = full.getByRole('listbox');
+
+    // 1. Matching suggestions stay visible across keystrokes while a newer
+    // search is in flight (no dropdown wipe).
+    await input.fill('da');
+    await expect(list.getByRole('option')).toHaveCount(2);
+    await input.fill('dan');
+    await danGate.requested;
+    await expect(list.getByRole('option')).toHaveCount(2);
+    danGate.release();
+
+    // 2. Typing non-matching characters drops stale Contacts while in flight,
+    // so Enter never picks a stale Contact from the previous keystroke.
+    await input.fill('daz');
+    await dazGate.requested;
+    await expect(list.getByRole('option')).toHaveCount(0);
+    await input.press('Enter');
+    await expect(full.getByRole('list', { name: 'Attendees' })).toHaveCount(0);
+    dazGate.release();
+
+    // 3. A complete typed email stays selectable ("Add <email>") even while
+    // its Contacts search is still in flight.
+    await input.fill('newguest@example.test');
+    await typedEmailGate.requested;
+    await expect(list.getByRole('option', { name: 'Add newguest@example.test' })).toBeVisible();
+    await input.press('Enter');
+    await expect(full.getByRole('list', { name: 'Attendees' })).toContainText('newguest@example.test');
+    await expect(input).toHaveValue('');
+    await expect(list.getByRole('option')).toHaveCount(0);
+    typedEmailGate.release();
+
+    // 4. Picking a Contact clears input and closes suggestions cleanly,
+    // Escape closes only the list, and comma-separated addresses split cleanly.
+    await input.fill('dana');
+    await expect(list.getByRole('option')).toHaveCount(1);
+    await expect(list.getByRole('option').first()).toContainText('dana@corp.example');
+    await input.press('Enter');
+    await expect(full.getByRole('list', { name: 'Attendees' })).toContainText('dana@corp.example');
+    await expect(input).toHaveValue('');
+    await expect(list.getByRole('option')).toHaveCount(0);
+
+    await input.fill('daniel');
+    await expect(list.getByRole('option')).toHaveCount(1);
+    await input.press('Escape');
+    await expect(list.getByRole('option')).toHaveCount(0);
+    await expect(full).toBeVisible();
+
+    await input.fill('one@example.test, two@example.test;');
+    await expect(full.getByRole('list', { name: 'Attendees' })).toContainText('one@example.test');
+    await expect(full.getByRole('list', { name: 'Attendees' })).toContainText('two@example.test');
+    await expect(input).toHaveValue('');
+
+    // 5. Error alert only shows for the current failing query and clears when
+    // the input changes.
+    errorGate.release();
+    await input.fill('failquery');
+    await errorGate.requested;
+    await expect(full.getByRole('alert')).toHaveText('Could not search Contacts.');
+    await input.fill('');
+    await expect(full.getByRole('alert')).toHaveCount(0);
+  } finally {
+    for (const gate of gates.values()) {
+      gate.release();
+    }
+    await page.unroute('**/api/v1/contacts/search*');
+  }
+});
