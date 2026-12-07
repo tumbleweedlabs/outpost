@@ -175,11 +175,11 @@ export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'shell.cheatSheet', label: 'Keyboard shortcuts', scope: 'Global', description: 'Open the shortcut guide', binding: '?' },
   { id: 'shell.undo', label: 'Undo', scope: 'Global', description: 'Undo the action in the latest notice', binding: 'z' },
   { id: 'shell.create', label: 'New item', scope: 'Shell', description: 'Create a new item in the current app', binding: 'c' },
-  { id: 'shell.toggleSidebar', label: 'Toggle sidebar', scope: 'Shell', description: 'Show or hide the app sidebar', binding: '[' },
+  { id: 'shell.toggleSidebar', label: 'Toggle App Drawer', scope: 'Shell', description: 'Show or hide the app sidebar', binding: 'ctrl+[' },
   { id: 'shell.toggleRail', label: 'Toggle navigation rail', scope: 'Shell', description: 'Show or hide navigation labels', binding: '\\' },
-  { id: 'shell.toggleTaskList', label: 'Toggle Task List', scope: 'Shell', description: 'Show or hide the floating Task List', binding: ']' },
+  { id: 'shell.toggleTaskList', label: 'Toggle Task List', scope: 'Shell', description: 'Show or hide the floating Task List', binding: 'ctrl+]' },
   { id: 'shell.focusFilter', label: 'Focus filter', scope: 'Shell', description: 'Focus Workspace search scoped to the current app', binding: '/' },
-  { id: 'nav.email', label: 'Go to Mail', scope: 'Navigation', description: 'Open Mail', binding: 'alt+shift+e' },
+  { id: 'nav.email', label: 'Go to Mail', scope: 'Navigation', description: 'Open Mail', binding: 'alt+shift+m' },
   { id: 'nav.drive', label: 'Go to Drive', scope: 'Navigation', description: 'Open Drive', binding: 'alt+shift+d' },
   { id: 'nav.notes', label: 'Go to Notes', scope: 'Navigation', description: 'Open Notes', binding: 'alt+shift+n' },
   { id: 'nav.calendar', label: 'Go to Calendar', scope: 'Navigation', description: 'Open Calendar', binding: 'alt+shift+c' },
@@ -250,7 +250,7 @@ export function parseBinding(binding: string): string[] | null {
   return normalized;
 }
 
-function equivalentStroke(a: string, b: string): boolean {
+export function equivalentStroke(a: string, b: string): boolean {
   const expand = (stroke: string) => stroke.startsWith('mod+')
     ? [stroke.replace('mod+', 'ctrl+'), stroke.replace('mod+', 'meta+')]
     : [stroke];
@@ -438,13 +438,22 @@ function stroke(event: KeyPress, key: string): string {
   ].filter(Boolean).join('+');
 }
 
+const physicalBracketKeys: Record<string, string> = {
+  BracketLeft: '[',
+  BracketRight: ']',
+};
+
 /**
  * The strokes one key press can stand for, in the order the matcher tries
- * them. The first is the character the key typed (`event.key`). While Alt is
- * held, that character is often not the one printed on the key: macOS Option
- * turns E into a dead key and Shift+Option+D into Î. So a second stroke names
- * the physical key (`event.code`, read through the keyboard layout), and
- * `alt+shift+d` matches whatever Option made of it.
+ * them. The first is the character the key typed (`event.key`).
+ *
+ * - While Ctrl is held on physical `BracketLeft` / `BracketRight` (without
+ *   Shift or AltGr), a second stroke names the US bracket symbol (`[` / `]`)
+ *   so `ctrl+[` and `ctrl+]` work on European layouts (German/French/Nordic).
+ * - While Alt is held, that character is often not the one printed on the key:
+ *   macOS Option turns E into a dead key and Shift+Option+D into Î. So a second
+ *   stroke names the physical key (`event.code`, read through the keyboard
+ *   layout), and `alt+shift+d` matches whatever Option made of it.
  *
  * AltGr gets no second stroke. It is how European keyboards type @, € and [,
  * and Windows reports it as Ctrl+Alt, so its character is the one that counts.
@@ -452,9 +461,15 @@ function stroke(event: KeyPress, key: string): string {
 export function keyboardStrokes(event: KeyPress, layout?: KeyboardLayout): string[] {
   const key = event.key === ' ' ? 'space' : event.key.toLowerCase();
   const typed = stroke(event, key);
+  if (event.getModifierState?.('AltGraph')) return [typed];
+  const bracket = event.ctrlKey && !event.shiftKey ? physicalBracketKeys[event.code] : undefined;
+  if (bracket) {
+    const physical = stroke(event, bracket);
+    return physical === typed ? [typed] : [typed, physical];
+  }
   // A named key (Enter, ArrowLeft) is the same key whatever Alt does to letters.
   const character = [...key].length === 1 || key === 'dead' || key === 'unidentified';
-  if (!event.altKey || !character || event.getModifierState?.('AltGraph')) return [typed];
+  if (!event.altKey || !character) return [typed];
   const printed = physicalKey(event.code, layout);
   // Shift with a symbol key types a different symbol, which the layout does not tell us.
   if (!printed || (event.shiftKey && printableSymbol.test(printed))) return [typed];
