@@ -209,20 +209,15 @@ func (s *Service) LookupSenderPhotos(ctx context.Context, workspaceID string, ad
 		for start := 0; start < len(allContactAddrs); start += senderPhotoFTSChunkSize {
 			chunk := allContactAddrs[start:min(start+senderPhotoFTSChunkSize, len(allContactAddrs))]
 			chunkSet := make(map[string]struct{}, len(chunk))
-			phrases := make([]string, 0, len(chunk))
 			for _, addr := range chunk {
-				tokens := fts.Tokenize(addr)
-				if len(tokens) == 0 {
-					continue
+				if len(fts.Tokenize(addr)) > 0 {
+					chunkSet[addr] = struct{}{}
 				}
-				chunkSet[addr] = struct{}{}
-				phrases = append(phrases, `{emails} : ("`+strings.Join(tokens, `" + "`)+`")`)
 			}
-			if len(phrases) == 0 {
+			matchExpr := contactEmailMatchExpr(wsToken, chunk)
+			if matchExpr == "" {
 				continue
 			}
-
-			matchExpr := "ws_token : " + wsToken + " AND (" + strings.Join(phrases, " OR ") + ")"
 			if err := lookupContactPhotosChunk(ctx, tx, workspaceID, matchExpr, chunkSet, contactMatches); err != nil {
 				return err
 			}
@@ -533,6 +528,22 @@ WHERE workspace_id = ? AND address IN (`+placeholders+`)`,
 	return out, rows.Err()
 }
 
+const contactPhotosChunkQuery = `SELECT id, photo_version, emails
+FROM (
+	SELECT c.id AS id,
+	       CASE WHEN c.card NOT GLOB '*[Pp][Hh][Oo][Tt][Oo]*' THEN 0
+	            WHEN outpost_contact_has_embedded_photo(c.card) THEN c.version ELSE 0 END AS photo_version,
+	       contacts_fts.emails AS emails
+	FROM contacts_fts
+	CROSS JOIN contacts_fts_entries e ON e.fts_rowid = contacts_fts.rowid
+	CROSS JOIN contacts c ON c.id = e.contact_id AND c.id = contacts_fts.contact_id
+	WHERE contacts_fts MATCH ?
+	  AND c.workspace_id = ?
+	  AND contacts_fts.emails <> ''
+)
+WHERE photo_version > 0
+ORDER BY id ASC`
+
 func lookupContactPhotosChunk(
 	ctx context.Context,
 	tx *sql.Tx,
@@ -540,21 +551,7 @@ func lookupContactPhotosChunk(
 	wanted map[string]struct{},
 	matches map[string]contactPhotoMatch,
 ) error {
-	rows, err := tx.QueryContext(ctx, `SELECT id, photo_version, emails
-FROM (
-	SELECT c.id AS id,
-	       CASE WHEN c.card NOT GLOB '*[Pp][Hh][Oo][Tt][Oo]*' THEN 0
-	            WHEN outpost_contact_has_embedded_photo(c.card) THEN c.version ELSE 0 END AS photo_version,
-	       contacts_fts.emails AS emails
-	FROM contacts_fts
-	JOIN contacts_fts_entries e ON e.fts_rowid = contacts_fts.rowid
-	JOIN contacts c ON c.id = e.contact_id AND c.id = contacts_fts.contact_id
-	WHERE contacts_fts MATCH ?
-	  AND c.workspace_id = ?
-	  AND contacts_fts.emails <> ''
-)
-WHERE photo_version > 0
-ORDER BY id ASC`, matchExpr, workspaceID)
+	rows, err := tx.QueryContext(ctx, contactPhotosChunkQuery, matchExpr, workspaceID)
 	if err != nil {
 		return fmt.Errorf("lookup sender contact photos: %w", err)
 	}

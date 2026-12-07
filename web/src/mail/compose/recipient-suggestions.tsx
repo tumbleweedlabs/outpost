@@ -1,6 +1,6 @@
 import { skipToken, useQuery } from '@tanstack/react-query';
 import { BookUser, Clock } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { apiClient } from '../../api/client';
 import { requireData } from '../../api/result';
 import type { components } from '../../api/schema';
@@ -11,6 +11,33 @@ const suggestionLimit = 8;
 const fetchLimit = 20;
 
 export type RecipientSuggestion = components['schemas']['RecipientSuggestion'];
+
+export type RecipientSuggestionsState = {
+  items: RecipientSuggestion[];
+  // True when items came from a completed query for the current input text.
+  // False while a newer query is in flight and items are carried over from the
+  // previous keystroke so the dropdown does not flash empty.
+  isFresh: boolean;
+};
+
+type LastSuggestions = {
+  userID: string;
+  items: RecipientSuggestion[];
+};
+
+function normalizeForMatch(value: string): string {
+  return value.normalize('NFKD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+}
+
+// suggestionMatchesQuery checks whether a carried-over suggestion still matches
+// every typed word in name or address, so Enter never auto-picks a stale
+// non-matching item while a newer search is in flight.
+export function suggestionMatchesQuery(item: RecipientSuggestion, query: string): boolean {
+  const words = normalizeForMatch(query).trim().split(/\s+/u).filter(Boolean);
+  if (words.length === 0) return false;
+  const haystack = normalizeForMatch(`${item.name} ${item.address}`);
+  return words.every((word) => haystack.includes(word));
+}
 
 // formatRecipient makes the chip text for a picked suggestion. A name with
 // characters that mean something in an address header is quoted, so
@@ -23,28 +50,54 @@ export function formatRecipient({ name, address }: { name: string; address: stri
 }
 
 // useRecipientSuggestions asks for Contacts and recent correspondents that
-// match what the user is typing, once typing pauses. Addresses in `taken`
-// (lowercased) are left out.
-export function useRecipientSuggestions(userID: string, text: string, taken: Set<string>): RecipientSuggestion[] {
+// match what the user is typing right away (superseded requests cancel via
+// AbortSignal), keeping the previous keystroke's list visible until fresh
+// results arrive. Addresses in `taken` (lowercased) are left out.
+export function useRecipientSuggestions(
+  userID: string,
+  text: string,
+  taken: Set<string>,
+): RecipientSuggestionsState {
   const q = text.trim();
-  const [settled, setSettled] = useState(q);
-  useEffect(() => {
-    const timer = window.setTimeout(() => setSettled(q), 150);
-    return () => window.clearTimeout(timer);
-  }, [q]);
-  const ready = q !== '' && q === settled;
+  const [last, setLast] = useState<LastSuggestions | null>(null);
   const results = useQuery({
-    queryKey: ['mail', userID, 'recipient-suggestions', settled],
-    queryFn: ready ? async ({ signal }) => {
+    queryKey: ['mail', userID, 'recipient-suggestions', q],
+    queryFn: q !== '' ? async ({ signal }) => {
       const page = requireData(await apiClient.GET('/api/v1/mail/recipient-suggestions', {
-        params: { query: { q: settled, limit: fetchLimit } }, signal,
+        params: { query: { q, limit: fetchLimit } }, signal,
       }));
       return page.items;
     } : skipToken,
     staleTime: 30_000,
   });
-  if (!ready) return [];
-  return (results.data ?? []).filter(({ address }) => !taken.has(address.toLowerCase())).slice(0, suggestionLimit);
+
+  if (q === '' || results.isError) {
+    if (last !== null) setLast(null);
+    return { items: [], isFresh: q === '' };
+  }
+
+  const freshData = results.data;
+  if (freshData !== undefined) {
+    if (last === null || last.userID !== userID || last.items !== freshData) {
+      setLast({ userID, items: freshData });
+    }
+    return {
+      items: freshData.filter(({ address }) => !taken.has(address.toLowerCase())).slice(0, suggestionLimit),
+      isFresh: true,
+    };
+  }
+
+  if (last !== null && last.userID !== userID) {
+    setLast(null);
+    return { items: [], isFresh: false };
+  }
+  if (last === null) {
+    return { items: [], isFresh: false };
+  }
+  return {
+    items: last.items.filter(({ address }) => !taken.has(address.toLowerCase())).slice(0, suggestionLimit),
+    isFresh: false,
+  };
 }
 
 export function suggestionOptionID(listID: string, index: number) {
