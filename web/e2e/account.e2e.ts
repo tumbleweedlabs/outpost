@@ -143,3 +143,31 @@ test('DAV settings provide copyable credentials for live discovery', async ({ pa
   expect(response.status()).toBe(207);
   expect(await response.text()).toContain(serverURL.pathname + 'calendars/');
 });
+
+test('/login requests no Workspace or Pillar chunks', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await context.clearCookies();
+
+  const assetRequests: string[] = [];
+  page.on('request', (req) => {
+    const pathname = new URL(req.url()).pathname;
+    if (pathname.startsWith('/assets/')) assetRequests.push(pathname);
+  });
+
+  await page.goto('/login');
+  await expect(page.getByTestId('standalone-shell')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
+
+  expect(assetRequests.some((path) => /^\/assets\/index-[^/]+\.js$/.test(path))).toBe(true);
+  expect(assetRequests.some((path) => /^\/assets\/auth-[^/]+\.js$/.test(path))).toBe(true);
+  expect(
+    assetRequests.filter((path) =>
+      /^\/assets\/(workspace|mail-page|mail|agenda|calendar|contacts-page|tasks-page|task-dialog|task-float|tasks|notes-page|notes|browser|drive|markdown-editor|compose|compose-sheet|compose-window|pdf|layout|users|general|system|jobs|logs|audit|backups|smtp|oidc|connected-accounts|sync-dav|security|shortcuts|notifications|storage|kit)-[^/]+\.(js|css)$/.test(path),
+    ),
+    'Unauthenticated /login must not fetch Workspace, Pillar, Settings, Admin, or heavy vendor chunks',
+  ).toEqual([]);
+  expect(
+    assetRequests.filter((path) => path.endsWith('.css') && !/^\/assets\/(index|controls|icon-button|key-chips)-[^/]+\.css$/.test(path)),
+    'Unauthenticated /login must not fetch Pillar, Settings, or Admin stylesheets',
+  ).toEqual([]);
+});
