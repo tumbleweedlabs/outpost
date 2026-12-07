@@ -4,28 +4,70 @@ import { keyboardLayout, refreshKeyboardLayout } from './keyboard-layout';
 import {
   createShortcutMatcher,
   destructiveShortcutActions,
+  equivalentStroke,
   isScopeActive,
+  isSharedShortcutScope,
   keyboardStrokes,
+  parseBinding,
   pillarScopeForPath,
   type PillarShortcutScope,
   type ShortcutActionId,
   type ShortcutDefinition,
+  type ShortcutScope,
 } from './registry';
 
-export function isEditingTarget(target: EventTarget | undefined): boolean {
-  const element = target instanceof HTMLElement
-    ? target
-    : target instanceof Node
-      ? target.parentElement
-      : null;
+export const TEXT_ENTRY_TARGET_SELECTOR =
+  'input:not([type="checkbox"], [type="radio"], [type="button"], [type="submit"], [type="reset"]), ' +
+  'textarea, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="combobox"], .cm-editor';
+
+export const SELECT_TARGET_SELECTOR = 'select';
+
+export type ShortcutTargetKind = 'none' | 'text' | 'select';
+
+interface ElementLike {
+  isContentEditable?: boolean;
+  closest: (selector: string) => unknown;
+}
+
+function resolveTargetElement(target: EventTarget | undefined): ElementLike | null {
+  if (!target || typeof target !== 'object') return null;
+  if ('closest' in target && typeof (target as { closest?: unknown }).closest === 'function') {
+    return target as unknown as ElementLike;
+  }
+  if ('parentElement' in target) {
+    const parent = (target as { parentElement?: unknown }).parentElement;
+    if (parent && typeof parent === 'object' && 'closest' in parent && typeof (parent as { closest?: unknown }).closest === 'function') {
+      return parent as unknown as ElementLike;
+    }
+  }
+  return null;
+}
+
+/**
+ * True when focus is inside a text-entry control (text inputs, textareas,
+ * contenteditable regions, ARIA textboxes/comboboxes, or CodeMirror editors).
+ * Excludes native `<select>` dropdowns.
+ */
+export function isTextEntryTarget(target: EventTarget | undefined): boolean {
+  const element = resolveTargetElement(target);
   if (!element) return false;
-  return (
-    element.isContentEditable ||
-    !!element.closest(
-      'input:not([type="checkbox"], [type="radio"], [type="button"], [type="submit"], [type="reset"]), ' +
-      'textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="combobox"], .cm-editor',
-    )
-  );
+  return Boolean(element.isContentEditable || element.closest(TEXT_ENTRY_TARGET_SELECTOR));
+}
+
+/** True when focus is inside a native `<select>` dropdown control. */
+export function isSelectTarget(target: EventTarget | undefined): boolean {
+  const element = resolveTargetElement(target);
+  return Boolean(element?.closest(SELECT_TARGET_SELECTOR));
+}
+
+export function shortcutTargetKind(target: EventTarget | undefined): ShortcutTargetKind {
+  if (isTextEntryTarget(target)) return 'text';
+  if (isSelectTarget(target)) return 'select';
+  return 'none';
+}
+
+export function isEditingTarget(target: EventTarget | undefined): boolean {
+  return shortcutTargetKind(target) !== 'none';
 }
 
 export interface ShortcutRegistration<Id extends string = ShortcutActionId> {
@@ -36,10 +78,35 @@ export interface ShortcutRegistration<Id extends string = ShortcutActionId> {
 }
 
 /**
- * Actions allowed to run even while focus is inside an editable field.
- * `palette.open` (Ctrl/⌘+K) and `shell.newMenu` (Ctrl+Alt+N / ⌘⌥N) work from anywhere.
+ * Actions allowed to run even while focus is inside a text-entry target,
+ * provided the key press includes a non-Shift modifier (`Alt`, `Ctrl`, or `Meta`)
+ * so user-rebound plain-letter chords never hijack typing.
  */
-const editingAllowedActions: ReadonlySet<string> = new Set(['palette.open', 'shell.newMenu']);
+function isEditingAllowedAction(action: string): boolean {
+  return (
+    action === 'palette.open' ||
+    action === 'shell.newMenu' ||
+    action === 'shell.toggleSidebar' ||
+    action === 'shell.toggleTaskList' ||
+    action.startsWith('nav.')
+  );
+}
+
+function strokeHasNonShiftModifier(stroke: string): boolean {
+  return /^(?:mod|ctrl|meta|alt)\+/u.test(stroke);
+}
+
+/**
+ * Early-return gate for `onGlobalKeyDown`: inside text-entry targets, skip
+ * unmodified or Shift-only keystrokes so typing never touches the coordinator.
+ * `<select>` dropdowns do not return early so shell shortcuts pass through.
+ */
+export function shouldSkipGlobalKeyDownForTarget(
+  targetKind: ShortcutTargetKind,
+  event: Pick<KeyboardEvent, 'altKey' | 'ctrlKey' | 'metaKey'>,
+): boolean {
+  return targetKind === 'text' && !event.altKey && !event.ctrlKey && !event.metaKey;
+}
 
 /**
  * Returns true when a global keydown event must be ignored by the shortcut
@@ -57,12 +124,15 @@ export function shouldIgnoreShortcutKeyEvent(
 export function createShortcutCoordinator<Id extends string = ShortcutActionId>() {
   const registrations = new Set<ShortcutRegistration<Id>>();
   let handlers = new Map<Id, (action: Id) => void>();
+  let scopes = new Map<Id, ShortcutScope>();
+  let sharedChordPrefixes: string[] = [];
   let matcher = createShortcutMatcher<Id>([], null);
 
   function rebuild() {
     const sorted = [...registrations].sort((a, b) => a.order - b.order);
     const activeDefinitions = new Map<Id, ShortcutDefinition<Id>>();
     const nextHandlers = new Map<Id, (action: Id) => void>();
+    const nextScopes = new Map<Id, ShortcutScope>();
     let activePillar: PillarShortcutScope | null = null;
     for (const registration of sorted) {
       if (registration.activePillar !== null) activePillar = registration.activePillar;
@@ -70,9 +140,21 @@ export function createShortcutCoordinator<Id extends string = ShortcutActionId>(
         if (!isScopeActive(definition.scope, registration.activePillar)) continue;
         activeDefinitions.set(definition.id, definition);
         nextHandlers.set(definition.id, registration.onAction);
+        nextScopes.set(definition.id, definition.scope);
+      }
+    }
+    const nextSharedChordPrefixes: string[] = [];
+    for (const definition of activeDefinitions.values()) {
+      if (!isSharedShortcutScope(definition.scope)) continue;
+      for (const raw of [definition.binding, definition.fallbackBinding]) {
+        if (!raw) continue;
+        const parsed = parseBinding(raw);
+        if (parsed && parsed.length > 1) nextSharedChordPrefixes.push(parsed[0]!);
       }
     }
     handlers = nextHandlers;
+    scopes = nextScopes;
+    sharedChordPrefixes = nextSharedChordPrefixes;
     matcher = createShortcutMatcher([...activeDefinitions.values()], activePillar);
   }
 
@@ -95,19 +177,37 @@ export function createShortcutCoordinator<Id extends string = ShortcutActionId>(
     dispatch(
       strokes: string | readonly string[],
       now: number,
-      editing: boolean,
+      editing: boolean | ShortcutTargetKind,
       beforeAction?: () => void,
       options?: {
         blockedActions?: ReadonlySet<Id>;
         onActionDispatched?: (action: Id) => void;
       },
     ): boolean {
-      if (editing) matcher.reset();
+      const targetKind: ShortcutTargetKind =
+        editing === true ? 'text' : editing === false ? 'none' : editing;
+      const candidates = typeof strokes === 'string' ? [strokes] : strokes;
+      if (targetKind === 'text') {
+        matcher.reset();
+        if (!candidates.some(strokeHasNonShiftModifier)) return false;
+      }
       const match = matcher.press(strokes, now);
       if (!match) return false;
-      if (editing && (!('action' in match) || !editingAllowedActions.has(match.action))) {
+      if (targetKind === 'text' && (!('action' in match) || !isEditingAllowedAction(match.action))) {
         matcher.reset();
         return false;
+      }
+      if (targetKind === 'select') {
+        if ('action' in match) {
+          const scope = scopes.get(match.action);
+          if (!scope || !isSharedShortcutScope(scope)) {
+            matcher.reset();
+            return false;
+          }
+        } else if (!sharedChordPrefixes.some((prefix) => candidates.some((candidate) => equivalentStroke(prefix, candidate)))) {
+          matcher.reset();
+          return false;
+        }
       }
       if ('action' in match && options?.blockedActions?.has(match.action)) {
         beforeAction?.();
@@ -140,17 +240,17 @@ function onGlobalKeyDown(event: KeyboardEvent) {
     globalCoordinator.reset();
     return;
   }
-  const strokes = keyboardStrokes(event, keyboardLayout());
-  const editing = isEditingTarget(event.composedPath()[0]);
-  if (editing && !event.ctrlKey && !event.metaKey) {
+  const targetKind = shortcutTargetKind(event.composedPath()[0]);
+  if (shouldSkipGlobalKeyDownForTarget(targetKind, event)) {
     globalCoordinator.reset();
     return;
   }
+  const strokes = keyboardStrokes(event, keyboardLayout());
   const guard = activeShortcutGuard;
   globalCoordinator.dispatch(
     strokes,
     performance.now(),
-    editing,
+    targetKind,
     () => event.preventDefault(),
     guard ? { blockedActions: guard.blockedActions, onActionDispatched: guard.onAction } : undefined,
   );

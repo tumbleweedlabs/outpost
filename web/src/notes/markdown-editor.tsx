@@ -5,7 +5,7 @@ import {
   type Completion,
   type CompletionSource,
 } from '@codemirror/autocomplete';
-import { defaultKeymap, history, historyKeymap, isolateHistory } from '@codemirror/commands';
+import { history, historyKeymap, isolateHistory } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { syntaxTree } from '@codemirror/language';
 import { Compartment, EditorSelection, EditorState, Facet, Text, type Range } from '@codemirror/state';
@@ -36,6 +36,7 @@ import {
   createRawExtension,
   createStyledExtension,
   detectLineSeparator,
+  editorDefaultKeymap,
   outpostSyntaxTheme,
   propertyEdit,
   serializeEditorDoc,
@@ -429,7 +430,7 @@ export function createStandaloneMarkdownState({
     autocompletion({ override: [completeStandaloneWikilink], interactionDelay: 0 }),
     standaloneWikilinkWidgets,
     keymap.of([
-      ...defaultKeymap,
+      ...editorDefaultKeymap,
       ...historyKeymap,
     ]),
     EditorView.domEventHandlers({
