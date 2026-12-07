@@ -42,7 +42,7 @@ import { isShellNavigationEvent } from '../shell/chrome';
 import { AddToTasksMenu, type AddToTasksQuickAddExtra } from '../tasks/add-to-tasks';
 import { buildEventFollowQuickAddExtra, deleteEventWithFollowingTasksLabel } from '../tasks/follow';
 import { LinkedTasksList } from '../tasks/linked-tasks';
-import { openTaskDialog } from '../tasks/task-float';
+import { openTaskDialog } from '../tasks/task-float-store';
 import {
   createCalendarDraftFields,
   createCalendarEventDraftSession,
