@@ -758,3 +758,184 @@ test('opens on the startup inbox, preserves session views, and resolves default 
   await expect(sheet).toBeVisible();
   await expect(fromSelect).toHaveValue(workIdentity.id);
 });
+
+test('discards blank signature-only new drafts on Escape, Close, flush, and pop-out close while preserving edited, reopened, and reply/forward drafts', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await fakeMail.deliverMessage({
+    from: 'Samira Chen <samira@studio.example>',
+    to: ['Alice <alice@example.test>'],
+    subject: 'Signature check',
+    body: 'Checking signature drafts.',
+    headers: { 'Message-ID': '<sig-check-1@studio.example>' },
+  });
+  const account = await connectSendingAccount(context, origin, fakeMail);
+
+  const identitiesResp = await context.request.get(`${origin}/api/v1/mail/identities`);
+  await expect(identitiesResp).toBeOK();
+  const primary = ((await identitiesResp.json()) as { items: { id: string; account_id: string; etag: string }[] }).items
+    .find((item) => item.account_id === account.id)!;
+  const sigPatch = await context.request.patch(`${origin}/api/v1/mail/identities/${primary.id}`, {
+    headers: { Origin: origin, 'If-Match': primary.etag },
+    data: {
+      signature_html: '<p>Best,<br>Alice</p>',
+      signature_on_replies: true,
+    },
+  });
+  await expect(sigPatch).toBeOK();
+
+  await page.goto('/mail');
+  await expect(page.getByRole('button', { name: 'Compose', exact: true })).toBeVisible();
+
+  const sheet = page.getByTestId('compose-sheet');
+  const toInput = sheet.getByRole('combobox', { name: 'To', exact: true });
+  const body = sheet.getByTestId('compose-body');
+  const signature = body.locator('[data-signature]');
+  const subjectInput = sheet.getByLabel('Subject', { exact: true });
+  const status = sheet.locator('.compose-status');
+
+  // 1) Brand new signature-only draft closes cleanly on Escape and Close without saving.
+  await page.keyboard.press('c');
+  await expect(signature).toContainText('Alice');
+  await expect(toInput).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+  expect(await drafts(page)).toEqual([]);
+
+  await page.keyboard.press('c');
+  await expect(signature).toContainText('Alice');
+  await sheet.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+  expect(await drafts(page)).toEqual([]);
+
+  // 2) Autosaved-then-cleared signature-only new draft is discarded on Escape.
+  await page.keyboard.press('c');
+  await expect(signature).toContainText('Alice');
+  await subjectInput.fill('Temporary autosaved subject');
+  await expect(status).toHaveText('Saved');
+  await expect.poll(async () => (await drafts(page)).length).toBe(1);
+  await subjectInput.fill('');
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+  await expect.poll(async () => (await drafts(page)).length).toBe(0);
+
+  // 3) Autosaved-then-cleared signature-only new draft (body typed then deleted) is discarded on Close (X).
+  await page.keyboard.press('c');
+  await expect(signature).toContainText('Alice');
+  await body.locator('p').first().click();
+  await page.keyboard.type('Short note');
+  await expect(status).toHaveText('Saved');
+  await expect.poll(async () => (await drafts(page)).length).toBe(1);
+  for (let i = 0; i < 'Short note'.length; i += 1) {
+    await page.keyboard.press('Backspace');
+  }
+  await expect(signature).toContainText('Alice');
+  await sheet.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+  await expect.poll(async () => (await drafts(page)).length).toBe(0);
+
+  // 4) Stored-then-cleared signature-only new draft is discarded on outgoing composer flush.
+  await page.keyboard.press('c');
+  await expect(signature).toContainText('Alice');
+  await subjectInput.fill('Flush target');
+  await sheet.getByRole('button', { name: 'Minimize', exact: true }).click();
+  await expect.poll(async () => (await drafts(page)).map((d) => d.subject)).toEqual(['Flush target']);
+  await sheet.getByRole('button', { name: 'Restore', exact: true }).click();
+  await subjectInput.fill('');
+  await page.getByRole('button', { name: 'Compose', exact: true }).click();
+  await expect(sheet).toBeVisible();
+  await expect(signature).toContainText('Alice');
+  await expect.poll(async () => (await drafts(page)).length).toBe(0);
+
+  // 5) Pop-out window close (both in-page Close and browser window close) discards a blank signature-only new draft,
+  //    and strips ?new=1 from the URL after first read.
+  const popupPromise = context.waitForEvent('page');
+  await sheet.getByRole('button', { name: 'Pop out', exact: true }).click();
+  const popup = await popupPromise;
+  await expect(sheet).toHaveCount(0);
+  const popupSheet = popup.getByTestId('compose-sheet');
+  await expect(popupSheet.getByTestId('compose-body').locator('[data-signature]')).toContainText('Alice');
+  await expect(popup).toHaveURL(/\/compose\/drf_[^?]+$/u);
+  await expect.poll(async () => (await drafts(page)).length).toBe(1);
+  const popupClosed = popup.waitForEvent('close');
+  await popupSheet.getByRole('button', { name: 'Close', exact: true }).click();
+  await popupClosed;
+  await expect.poll(async () => (await drafts(page)).length).toBe(0);
+
+  await page.keyboard.press('c');
+  await expect(signature).toContainText('Alice');
+  const popup2Promise = context.waitForEvent('page');
+  await sheet.getByRole('button', { name: 'Pop out', exact: true }).click();
+  const popup2 = await popup2Promise;
+  await expect(sheet).toHaveCount(0);
+  await expect(popup2.getByTestId('compose-sheet').getByTestId('compose-body').locator('[data-signature]')).toContainText('Alice');
+  await expect.poll(async () => (await drafts(page)).length).toBe(1);
+  await popup2.close();
+  await expect.poll(async () => (await drafts(page)).length).toBe(0);
+
+  // 6) Editing the signature itself counts as content: Escape minimizes and preserves it.
+  await page.keyboard.press('c');
+  await expect(signature).toContainText('Alice');
+  await signature.locator('p').click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('!');
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveAttribute('data-view', 'minimized');
+  await expect.poll(async () => (await drafts(page)).length).toBe(1);
+  await sheet.getByRole('button', { name: 'Restore', exact: true }).click();
+  await sheet.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+  await expect.poll(async () => (await drafts(page)).length).toBe(1);
+
+  // 7) Reopened draft (even when cleared to untouched signature) is never silently discarded on Escape, Close, or pop-out close.
+  const unifiedNav = page.getByRole('navigation', { name: 'Unified views' });
+  await unifiedNav.getByRole('button', { name: /^Drafts/u }).click();
+  await page.getByTestId('mail-drafts-view').getByRole('button').first().click();
+  await expect(sheet).toBeVisible();
+  await signature.locator('p').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveAttribute('data-view', 'minimized');
+  await sheet.getByRole('button', { name: 'Restore', exact: true }).click();
+
+  const reopenedPopupPromise = context.waitForEvent('page');
+  await sheet.getByRole('button', { name: 'Pop out', exact: true }).click();
+  const reopenedPopup = await reopenedPopupPromise;
+  await expect(sheet).toHaveCount(0);
+  const reopenedPopupSheet = reopenedPopup.getByTestId('compose-sheet');
+  await expect(reopenedPopupSheet.getByTestId('compose-body').locator('[data-signature]')).toContainText('Alice');
+  const reopenedPopupClosed = reopenedPopup.waitForEvent('close');
+  await reopenedPopupSheet.getByRole('button', { name: 'Close', exact: true }).click();
+  await reopenedPopupClosed;
+  await expect.poll(async () => (await drafts(page)).length).toBe(1);
+
+  // 8) Replies and forwards with auto-inserted signature still minimize on Escape.
+  await unifiedNav.getByRole('button', { name: /^All Inboxes/u }).click();
+  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Signature check/ }).click();
+  const reading = page.getByTestId('mail-reading-pane');
+  await expect(reading).toContainText('Checking signature drafts.');
+
+  await reading.getByRole('button', { name: 'Reply', exact: true }).click();
+  await expect(sheet).toHaveAttribute('data-view', 'inline');
+  await expect(signature).toContainText('Alice');
+  await expect(body).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveAttribute('data-view', 'minimized');
+  await sheet.getByRole('button', { name: 'Restore', exact: true }).click();
+  await sheet.getByRole('button', { name: 'Discard draft', exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+
+  await reading.getByRole('button', { name: 'Forward', exact: true }).click();
+  await expect(sheet).toHaveAttribute('data-view', 'inline');
+  await expect(signature).toContainText('Alice');
+  await expect(toInput).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveAttribute('data-view', 'minimized');
+  await sheet.getByRole('button', { name: 'Restore', exact: true }).click();
+  await sheet.getByRole('button', { name: 'Discard draft', exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+});
