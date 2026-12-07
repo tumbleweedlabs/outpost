@@ -342,7 +342,7 @@ func (s *Service) stopGoogleChannelsOnDisconnectTx(ctx context.Context, q *sqlcg
 	db.AfterCommit(ctx, func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer cancel()
-		session, err := s.OpenSession(ctx, settings, row)
+		session, err := s.openDetachedSession(ctx, settings, row)
 		if err != nil {
 			s.logGoogleChannelError(connectionID, err)
 			return
