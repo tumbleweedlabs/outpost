@@ -11,8 +11,7 @@ import {
   SquareCheckBig,
   X,
 } from 'lucide-react';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { DriveItemPicker } from '../drive/item-picker';
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { Item as DriveItem } from '../drive/listing';
 import { useRecentItems, type RecentItem } from '../shell/recent-items';
 import {
@@ -22,6 +21,10 @@ import {
   type WorkspaceSearchResults,
 } from './api';
 import './link-picker.css';
+
+const LazyDriveItemPicker = lazy(() =>
+  import('../drive/item-picker').then((m) => ({ default: m.DriveItemPicker })),
+);
 
 export type LinkKindFilter = 'all' | TaskLinkKind;
 
@@ -781,15 +784,17 @@ function TaskLinkPicker({
               </button>
             </div>
             <div className="task-link-drive-dialog-body">
-              <DriveItemPicker
-                userID={userID}
-                selection="file"
-                confirmLabel="Link file"
-                rememberAs="tasks-link-drive"
-                itemHint={(item) => (linkedKeys.has(linkKey('file', item.id)) ? 'Linked' : undefined)}
-                close={() => setDriveOpen(false)}
-                submit={handleDrivePick}
-              />
+              <Suspense fallback={<p className="muted" role="status">Loading Drive…</p>}>
+                <LazyDriveItemPicker
+                  userID={userID}
+                  selection="file"
+                  confirmLabel="Link file"
+                  rememberAs="tasks-link-drive"
+                  itemHint={(item) => (linkedKeys.has(linkKey('file', item.id)) ? 'Linked' : undefined)}
+                  close={() => setDriveOpen(false)}
+                  submit={handleDrivePick}
+                />
+              </Suspense>
             </div>
           </>
         )}

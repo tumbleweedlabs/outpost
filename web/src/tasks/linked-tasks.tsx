@@ -12,7 +12,7 @@ import {
   type Task,
   type TaskLinkKind,
 } from './api';
-import { DueChip, TaskCheck } from './card';
+import { DueChip, TaskCheck } from './card-primitives';
 import type { TaskSurfaceNotice } from './add-to-tasks';
 import { openTaskDialog } from './task-float-store';
 import './add-to-tasks.css';
