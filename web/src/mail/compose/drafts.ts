@@ -223,6 +223,18 @@ export async function deleteDraft(ref: DraftRef): Promise<void> {
   checkResponse(result);
 }
 
+// Best-effort delete during pop-out window teardown (pagehide), where a normal
+// fetch would be cancelled before reaching the server. Still carries If-Match
+// so a newer edit from another device is never deleted.
+export function deleteDraftKeepalive(ref: DraftRef): void {
+  void fetch(`/api/v1/mail/drafts/${encodeURIComponent(ref.id)}`, {
+    method: 'DELETE',
+    headers: { 'If-Match': ref.etag },
+    credentials: 'same-origin',
+    keepalive: true,
+  }).catch(() => undefined);
+}
+
 // sendDraft hands the saved draft to the Outbox. Pass deliverAt to schedule it
 // for a future time instead of the Undo Send delay. The same key on a retried
 // request returns the same Outbox entry, so a flaky network never sends twice.

@@ -252,11 +252,14 @@ export function ComposeSheet({
   useEffect(() => {
     if (mode === 'window') return undefined;
     setFlush(async () => {
-      const discarding = isBlankNewDraft();
+      let discarding = isBlankNewDraft();
       try {
         if (discarding) {
           await draft.discard();
-          return;
+          if (isBlankNewDraft()) return;
+          // The user typed while the empty draft was being deleted: resume and save it.
+          discarding = false;
+          draft.resume();
         }
         await draft.save(latest.current);
         // Store anything typed while the first save was on its way.
@@ -307,11 +310,26 @@ export function ComposeSheet({
 
   useEffect(() => {
     const onHide = () => {
-      if (document.visibilityState === 'hidden') void draft.save(latest.current).catch(() => undefined);
+      if (document.visibilityState === 'hidden' && !isBlankNewDraft()) {
+        void draft.save(latest.current).catch(() => undefined);
+      }
     };
     document.addEventListener('visibilitychange', onHide);
     return () => document.removeEventListener('visibilitychange', onHide);
-  }, [draft]);
+  }, [draft, isBlankNewDraft]);
+
+  // If the user closes a popped-out new composer via the browser window's own
+  // close button or Cmd+W while it is still blank/signature-only, discard the
+  // server draft created by Pop out using a keepalive DELETE.
+  useEffect(() => {
+    if (mode !== 'window') return undefined;
+    const onPageHide = () => {
+      if (sendingNow.current || closingNow.current || !isBlankNewDraft()) return;
+      draft.discardKeepalive();
+    };
+    window.addEventListener('pagehide', onPageHide);
+    return () => window.removeEventListener('pagehide', onPageHide);
+  }, [draft, isBlankNewDraft, mode]);
 
   const update = useCallback((patch: Partial<ComposeFields>) => {
     setFields((value) => ({ ...value, ...patch }));
@@ -469,11 +487,19 @@ export function ComposeSheet({
     if (closingNow.current) return;
     // A file still uploading is added to this sheet only, so it waits.
     if (uploading.current > 0) return setStatus({ text: 'Wait for the files to finish attaching.', error: true });
-    const discarding = isBlankNewDraft();
+    let discarding = isBlankNewDraft();
     closingNow.current = true;
     try {
       if (discarding) {
         await draft.discard();
+        if (!isBlankNewDraft()) {
+          // The user typed while the empty draft was being deleted: keep the
+          // composer open and save their new content instead of closing.
+          discarding = false;
+          draft.resume();
+          await draft.save(latest.current);
+          return;
+        }
       } else {
         await draft.save(latest.current);
       }
@@ -550,6 +576,11 @@ export function ComposeSheet({
         void draft.discard().then(
           () => {
             closingNow.current = false;
+            if (!isBlankNewDraft(root)) {
+              draft.resume();
+              void draft.save(latest.current).catch(() => undefined);
+              return;
+            }
             finish();
           },
           (error) => {
@@ -849,7 +880,7 @@ export function ComposeSheet({
           onChange={(bodyHTML) => update(latest.current.plainText === null && latest.current.bodyText !== ''
             ? { bodyHTML, bodyText: '' }
             : { bodyHTML })} onSubmit={() => void send()}
-          onEscape={() => handleEscape(mode === 'window' ? windowRef.current : mode === 'inline' ? inlineRef.current : dialogRef.current)}
+          onEscape={() => handleEscape(mode === 'inline' ? inlineRef.current : dialogRef.current)}
           onImages={addImages} onReady={(editor) => { editorRef.current = editor; }} />
       )}
       {fields.quoteHTML && (
