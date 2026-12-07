@@ -328,7 +328,9 @@ describe('floating Task List state & helpers', () => {
     ];
     const forbidden = [
       /^tasks\/task-float\.tsx$/,
+      /^tasks\/float\//,
       /^tasks\/quick-add\.tsx$/,
+      /^tasks\/quick-add\//,
       /^tasks\/task-dialog\.tsx$/,
       /^tasks\/tasks\.css$/,
     ];
