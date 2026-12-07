@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { durationLabel, endSuggestions, parseClockTime, wallTime } from './quick-time';
+import { createCalendarClock } from './dates';
+import { durationLabel, endSuggestions, nextWholeHourRange, parseClockTime, wallTime } from './quick-time';
 
 describe('quick create times', () => {
   it('reads typed times', () => {
@@ -27,5 +28,43 @@ describe('quick create times', () => {
   it('writes wall times, with the end of the day on the next day', () => {
     expect(wallTime('2027-03-16', 675)).toBe('2027-03-16T11:15:00');
     expect(wallTime('2027-03-16', 1440)).toBe('2027-03-17T00:00:00');
+  });
+
+  it('computes the next whole hour with a 1-hour duration across midnight, year boundaries, and DST changes', () => {
+    const utc = createCalendarClock('UTC').wallClock;
+    expect(nextWholeHourRange(new Date('2027-03-16T13:29:27Z'), utc)).toEqual({
+      start: '2027-03-16T14:00:00',
+      end: '2027-03-16T15:00:00',
+    });
+    expect(nextWholeHourRange(new Date('2027-03-16T13:00:00Z'), utc)).toEqual({
+      start: '2027-03-16T14:00:00',
+      end: '2027-03-16T15:00:00',
+    });
+    expect(nextWholeHourRange(new Date('2027-03-16T22:45:00Z'), utc)).toEqual({
+      start: '2027-03-16T23:00:00',
+      end: '2027-03-17T00:00:00',
+    });
+    expect(nextWholeHourRange(new Date('2027-03-16T23:15:00Z'), utc)).toEqual({
+      start: '2027-03-17T00:00:00',
+      end: '2027-03-17T01:00:00',
+    });
+    expect(nextWholeHourRange(new Date('2026-12-31T23:59:59.500Z'), utc)).toEqual({
+      start: '2027-01-01T00:00:00',
+      end: '2027-01-01T01:00:00',
+    });
+
+    // Spring-forward in America/New_York (2027-03-14 01:30 EST -> 03:00 EDT; 02:00 does not exist).
+    const ny = createCalendarClock('America/New_York').wallClock;
+    expect(nextWholeHourRange(new Date('2027-03-14T06:30:00Z'), ny)).toEqual({
+      start: '2027-03-14T03:00:00',
+      end: '2027-03-14T04:00:00',
+    });
+
+    // Half-hour offset timezone (Asia/Kolkata, UTC+05:30): 13:20 IST -> 14:00 to 15:00 IST.
+    const ist = createCalendarClock('Asia/Kolkata').wallClock;
+    expect(nextWholeHourRange(new Date('2027-03-16T07:50:00Z'), ist)).toEqual({
+      start: '2027-03-16T14:00:00',
+      end: '2027-03-16T15:00:00',
+    });
   });
 });

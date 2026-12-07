@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Page } from '@playwright/test';
-import { admin, connectLocalBridgeMailAccount, expect, post, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, openUserMenu, post, test } from './instance';
 
 const sections = (page: Page) => page.getByRole('navigation', { name: 'User Settings sections' });
 
@@ -185,6 +185,94 @@ test.describe('Settings at desktop size', () => {
     await expect(paletteGroup.getByRole('radio', { name: 'Retro 82', exact: true })).toBeChecked();
     await expect(modeGroup.getByRole('radio', { name: 'System', exact: true })).toBeChecked();
     await expect.poll(readColors).toEqual(systemDark);
+  });
+
+  test('User menu appearance switcher stays in sync with Appearance Settings without 412 races', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/setup', admin);
+    await page.goto('/settings/profile');
+    const html = page.locator('html');
+    const modeGroup = page.getByRole('group', { name: 'Color mode' });
+    const paletteGroup = page.getByRole('group', { name: 'Palette' });
+    await expect(modeGroup.getByRole('radio', { name: 'System', exact: true })).toBeChecked();
+
+    const waitPrefPatch = () =>
+      page.waitForResponse((response) =>
+        response.url().endsWith('/api/v1/me/preferences')
+        && response.request().method() === 'PATCH',
+      );
+
+    // Switching mode in the User menu updates Appearance Settings immediately.
+    let menu = await openUserMenu(page);
+    let patchResp = waitPrefPatch();
+    await menu.getByRole('menuitemradio', { name: 'Dark', exact: true }).click();
+    expect((await patchResp).status()).toBe(200);
+    await expect(html).toHaveAttribute('data-mode', 'dark');
+    await expect(modeGroup.getByRole('radio', { name: 'Dark', exact: true })).toBeChecked();
+
+    await page.keyboard.press('Escape');
+    await expect(menu).toHaveCount(0);
+
+    // Switching mode in Appearance Settings reflects in the User menu.
+    patchResp = waitPrefPatch();
+    await modeGroup.getByRole('radio', { name: 'Light', exact: true }).click();
+    expect((await patchResp).status()).toBe(200);
+    menu = await openUserMenu(page);
+    await expect(menu.getByRole('menuitemradio', { name: 'Light', exact: true })).toHaveAttribute('aria-checked', 'true');
+    await page.keyboard.press('Escape');
+
+    // Overlapping palette change in Settings + mode change in User menu serialize cleanly with zero 412 responses.
+    let releaseFirstPatch!: () => void;
+    const firstPatchGate = new Promise<void>((resolve) => { releaseFirstPatch = resolve; });
+    let sawFirstPatch!: () => void;
+    const firstPatchStarted = new Promise<void>((resolve) => { sawFirstPatch = resolve; });
+    const patchStatuses: number[] = [];
+    let heldFirst = false;
+
+    const onResponse = (response: import('@playwright/test').Response) => {
+      if (response.url().endsWith('/api/v1/me/preferences') && response.request().method() === 'PATCH') {
+        patchStatuses.push(response.status());
+      }
+    };
+    page.on('response', onResponse);
+    await page.route('**/api/v1/me/preferences', async (route) => {
+      if (route.request().method() === 'PATCH' && !heldFirst) {
+        heldFirst = true;
+        sawFirstPatch();
+        await firstPatchGate;
+      }
+      await route.continue();
+    });
+
+    try {
+      await paletteGroup.getByRole('radio', { name: 'Cobalt', exact: true }).click();
+      await firstPatchStarted;
+
+      // While PATCH #1 is in flight, open User menu and switch to Dark.
+      menu = await openUserMenu(page);
+      await menu.getByRole('menuitemradio', { name: 'Dark', exact: true }).click();
+      await expect(html).toHaveAttribute('data-theme', 'cobalt');
+      await expect(html).toHaveAttribute('data-mode', 'dark');
+      await expect(modeGroup.getByRole('radio', { name: 'Dark', exact: true })).toBeChecked();
+
+      releaseFirstPatch();
+      await expect.poll(() => patchStatuses.length).toBe(2);
+      expect(patchStatuses).toEqual([200, 200]);
+    } finally {
+      releaseFirstPatch();
+      page.off('response', onResponse);
+      await page.unroute('**/api/v1/me/preferences');
+    }
+
+    await expect(page.getByTestId('appearance-settings').getByRole('alert')).toHaveCount(0);
+    await expect(page.getByTestId('toast')).toHaveCount(0);
+
+    await page.reload();
+    await expect(html).toHaveAttribute('data-theme', 'cobalt');
+    await expect(html).toHaveAttribute('data-mode', 'dark');
+    await expect(paletteGroup.getByRole('radio', { name: 'Cobalt', exact: true })).toBeChecked();
+    await expect(modeGroup.getByRole('radio', { name: 'Dark', exact: true })).toBeChecked();
+    menu = await openUserMenu(page);
+    await expect(menu.getByRole('menuitemradio', { name: 'Dark', exact: true })).toHaveAttribute('aria-checked', 'true');
   });
 
   test('Mail default email handler registers mailto:, shows status and undo guidance, and handles blocked and unsupported browsers', async ({ page, context, origin }) => {

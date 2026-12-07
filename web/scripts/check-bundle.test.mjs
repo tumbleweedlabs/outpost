@@ -446,6 +446,62 @@ describe('check-bundle', () => {
     expect(result.violations.some((v) => v.code === 'shell-import-disallowed' && v.message.includes('src/shell/rail.tsx') && v.message.includes('yaml'))).toBe(true);
   });
 
+  it('allows src/appearance/use-appearance-mutation.ts in the shell while keeping src/settings/save-preferences.ts disallowed', () => {
+    const allowedDir = createPassingFixture({
+      modules: {
+        'src/shell/workspace.tsx': {
+          importedIds: [
+            'node_modules/react/index.js',
+            'node_modules/zustand/esm/index.mjs',
+            'src/api/queries.ts',
+            'src/shell/rail.tsx',
+            'src/shell/user-menu.tsx',
+            'src/tasks/task-float-store.ts',
+          ],
+        },
+        'src/shell/user-menu.tsx': {
+          importedIds: [
+            'src/appearance/use-appearance-mutation.ts',
+            'src/components/ui/menu.tsx',
+          ],
+        },
+      },
+    });
+    const allowedRes = checkBundle({ buildDir: allowedDir });
+    expect(allowedRes.ok).toBe(true);
+    expect(allowedRes.violations).toEqual([]);
+
+    const disallowedDir = createPassingFixture({
+      modules: {
+        'src/shell/workspace.tsx': {
+          importedIds: [
+            'node_modules/react/index.js',
+            'node_modules/zustand/esm/index.mjs',
+            'src/api/queries.ts',
+            'src/shell/rail.tsx',
+            'src/shell/user-menu.tsx',
+            'src/tasks/task-float-store.ts',
+          ],
+        },
+        'src/shell/user-menu.tsx': {
+          importedIds: [
+            'src/settings/save-preferences.ts',
+          ],
+        },
+      },
+    });
+    const disallowedRes = checkBundle({ buildDir: disallowedDir });
+    expect(disallowedRes.ok).toBe(false);
+    expect(
+      disallowedRes.violations.some(
+        (v) =>
+          v.code === 'shell-import-disallowed'
+          && v.message.includes('src/shell/user-menu.tsx')
+          && v.message.includes('src/settings/save-preferences.ts'),
+      ),
+    ).toBe(true);
+  });
+
   it('fails closed when build metadata is missing or omits CSS sources for a styled chunk', () => {
     const emptyDir = makeTempBuildDir();
     const missingRes = checkBundle({ buildDir: emptyDir });
