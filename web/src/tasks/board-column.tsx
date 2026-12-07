@@ -28,6 +28,7 @@ import {
   type TaskColumnDragData,
 } from './drag';
 import { TaskQuickAdd, type QuickAddSubmitPayload } from './quick-add';
+import './board.css';
 import type { ColumnDropState } from './use-board-drag';
 
 function columnSlug(column: TaskColumn): string {

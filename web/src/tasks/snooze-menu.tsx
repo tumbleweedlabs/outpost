@@ -15,6 +15,8 @@ import { MiniMonth } from '../calendar/mini-month';
 import { parseClockTime, startSuggestions } from '../calendar/quick-time';
 import { formatTaskTime, hhmmToMinutes, minutesToHHMM } from './api/format';
 import type { Task } from './api/types';
+import './dialog/dialog.css';
+import './tasks.css';
 
 export type TaskSnoozePresetID =
   | 'later_today'

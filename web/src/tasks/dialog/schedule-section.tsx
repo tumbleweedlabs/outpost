@@ -12,6 +12,7 @@ import {
   type TaskReminderDefaults,
 } from './fields';
 import type { TaskDialogAutosave } from './use-task-dialog-autosave';
+import './dialog.css';
 
 export interface PendingDetach {
   follow: TaskFollow;

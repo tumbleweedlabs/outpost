@@ -2,6 +2,7 @@ import { Archive, CalendarClock, Columns3, Sun, Trash2 } from 'lucide-react';
 import { useMemo, type ReactNode } from 'react';
 import type { TaskCounts, TaskTagCount } from './api/types';
 import type { TasksSearch, TasksView } from './search-params';
+import './sidebar.css';
 
 export function SideLink({
   icon: Icon,
