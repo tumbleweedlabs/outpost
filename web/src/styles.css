@@ -31,6 +31,16 @@
     min-inline-size: 0;
   }
 
+  :where(input, textarea, [contenteditable]) {
+    caret-color: var(--accent);
+  }
+
+  @media (forced-colors: active) {
+    :where(input, textarea, [contenteditable]) {
+      caret-color: auto;
+    }
+  }
+
   :where(a, button, input, select, [tabindex]):focus-visible {
     outline: 2px solid var(--accent-text);
     outline-offset: 2px;

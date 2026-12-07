@@ -277,3 +277,154 @@ test('keeps checklist items rendered as checkboxes when the cursor sits at the s
   await expect.poll(saved).toBe('- [ ] Urgent: First item\nSecond item\n');
   await expect(editor.getByRole('checkbox', { name: 'Second item' })).toHaveCount(0);
 });
+
+async function dispatchPlainPaste(editor: import('@playwright/test').Locator, text: string) {
+  await editor.evaluate((el, pasted) => {
+    const data = new DataTransfer();
+    data.setData('text/plain', pasted);
+    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  }, text);
+}
+
+test('pastes bullets without duplicating markers in Styled mode while keeping Raw mode literal', async ({ page, context, origin, dataDir }) => {
+  const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'ListPaste.md');
+  await writeFile(path, '- \r\n- [ ] \r\n');
+  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/drive/rescan');
+  await page.goto('/notes');
+  await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^ListPaste/ }).click();
+
+  const editor = page.getByRole('textbox', { name: 'Note editor' });
+  const saved = () => readFile(path, 'utf8');
+  await expect(editor.locator('.cm-styled-bullet')).toHaveCount(1);
+  await expect(editor.getByRole('checkbox')).toHaveCount(1);
+
+  // Paste a multi-line Markdown list onto the empty `- ` line: single bullet + relative nesting + CRLF preserved.
+  await editor.click();
+  await editor.press('ControlOrMeta+Home');
+  await dispatchPlainPaste(editor, '- First pasted\n  - Nested child\n- Second pasted');
+  await expect.poll(saved).toBe('- First pasted\r\n  - Nested child\r\n- Second pasted\r\n- [ ] \r\n');
+
+  // Paste an external Unicode bullet onto the empty `- [ ] ` task line.
+  await editor.press('ControlOrMeta+End');
+  await editor.press('ArrowUp');
+  await editor.press('End');
+  await dispatchPlainPaste(editor, '• External checklist item');
+  await expect.poll(saved).toBe('- First pasted\r\n  - Nested child\r\n- Second pasted\r\n- [ ] External checklist item\r\n');
+  await expect(editor.getByRole('checkbox', { name: 'External checklist item' })).toBeVisible();
+
+  // Switch to Raw mode and paste a bullet onto `- `: Raw mode stays literal per ADR-0012.
+  await editor.press('ControlOrMeta+e');
+  await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await editor.press('ControlOrMeta+End');
+  await page.keyboard.type('- ');
+  await dispatchPlainPaste(editor, '- Literal raw');
+  await expect.poll(saved).toBe('- First pasted\r\n  - Nested child\r\n- Second pasted\r\n- [ ] External checklist item\r\n- - Literal raw');
+});
+
+test('wraps bullet, nested, multi-digit ordered, and task lines with hanging indents without mutating source', async ({ page, context, origin, dataDir }) => {
+  const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'HangingIndent.md');
+  const source = [
+    '- Top bullet item with enough prose to wrap cleanly onto a second visual line inside the phone viewport',
+    '  - Nested bullet item with enough prose to wrap cleanly onto a second visual line inside the phone viewport',
+    '1. Single digit ordered item with enough prose to wrap cleanly onto a second visual line inside the phone viewport',
+    '100. Multi digit ordered item with enough prose to wrap cleanly onto a second visual line inside the phone viewport',
+    '- [ ] Task item with enough prose to wrap cleanly onto a second visual line inside the phone viewport',
+    '',
+  ].join('\n');
+  await writeFile(path, source);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/drive/rescan');
+  await page.goto('/notes');
+  await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^HangingIndent/ }).click();
+
+  const editor = page.getByRole('textbox', { name: 'Note editor' });
+  await expect(editor.locator('.cm-line.cm-styled-list-line')).toHaveCount(5);
+
+  const metrics = await editor.locator('.cm-line.cm-styled-list-line').evaluateAll((lines) =>
+    lines.map((line) => {
+      const marker = line.querySelector<HTMLElement>('.cm-styled-list-mark, .cm-styled-task');
+      const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+      let textNode: Text | null = null;
+      while (walker.nextNode()) {
+        const current = walker.currentNode as Text;
+        if (!current.parentElement?.closest('.cm-styled-list-mark') && current.data.trim().length > 0) {
+          textNode = current;
+          break;
+        }
+      }
+      if (!marker || !textNode) return null;
+      const range = document.createRange();
+      range.selectNodeContents(textNode);
+      const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+      const distinctLines: DOMRect[] = [];
+      for (const rect of rects) {
+        if (!distinctLines.some((existing) => Math.abs(existing.top - rect.top) < 4)) {
+          distinctLines.push(rect);
+        }
+      }
+      return {
+        markerLeft: marker.getBoundingClientRect().left,
+        lineCount: distinctLines.length,
+        firstLineLeft: distinctLines[0]?.left ?? 0,
+        secondLineLeft: distinctLines[1]?.left ?? 0,
+      };
+    }),
+  );
+
+  expect(metrics).toHaveLength(5);
+  for (const item of metrics) {
+    expect(item).not.toBeNull();
+    expect(item!.lineCount).toBeGreaterThanOrEqual(2);
+    // Wrapped continuation line starts directly under the first character of line 1, past the marker.
+    expect(Math.abs(item!.secondLineLeft - item!.firstLineLeft)).toBeLessThanOrEqual(1.5);
+    expect(item!.secondLineLeft).toBeGreaterThan(item!.markerLeft + 8);
+  }
+  // Nested bullet is indented past top-level bullet; 100. reserves wider margin than 1.
+  expect(metrics[1]!.markerLeft).toBeGreaterThan(metrics[0]!.markerLeft + 8);
+  expect(metrics[3]!.firstLineLeft).toBeGreaterThan(metrics[2]!.firstLineLeft + 4);
+
+  // Source bytes remain untouched on disk per ADR-0012.
+  expect(await readFile(path, 'utf8')).toBe(source);
+});
+
+test('uses the theme accent color for CodeMirror and native input cursors in dark mode', async ({ page, context, origin, dataDir }) => {
+  const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'DarkCursor.md');
+  await writeFile(path, 'Theme cursor check\n');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/drive/rescan');
+  await page.goto('/notes');
+  await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^DarkCursor/ }).click();
+
+  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.mode)).toBe('dark');
+
+  const expectedAccent = await page.evaluate(() => {
+    const probe = document.createElement('div');
+    probe.style.color = 'var(--accent)';
+    document.body.append(probe);
+    const resolved = getComputedStyle(probe).color;
+    probe.remove();
+    return resolved;
+  });
+  expect(expectedAccent).not.toBe('rgb(0, 0, 0)');
+
+  // Native input caret-color uses --accent.
+  const searchInput = page.locator('input').first();
+  await expect(searchInput).toBeVisible();
+  expect(await searchInput.evaluate((el) => getComputedStyle(el).caretColor)).toBe(expectedAccent);
+
+  // Styled CodeMirror cursor uses --accent (not CodeMirror's black default).
+  const editor = page.getByRole('textbox', { name: 'Note editor' });
+  await editor.click();
+  const cursor = page.locator('.notes-editor-host .cm-cursor-primary');
+  await expect(cursor).toBeVisible();
+  expect(await cursor.evaluate((el) => getComputedStyle(el).borderLeftColor)).toBe(expectedAccent);
+
+  // Raw CodeMirror cursor also uses --accent.
+  await editor.press('ControlOrMeta+e');
+  await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(cursor).toBeVisible();
+  expect(await cursor.evaluate((el) => getComputedStyle(el).borderLeftColor)).toBe(expectedAccent);
+});
