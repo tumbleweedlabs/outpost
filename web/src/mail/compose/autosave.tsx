@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { APIError } from '../../api/result';
 import type { MailIdentity } from '../identities';
-import { deleteDraft, fieldsFromDraft, getDraft, isBlank, keptFiles, saveDraft, type ComposeFields, type DraftRef, type MailDraft } from './drafts';
+import { deleteDraft, deleteDraftKeepalive, fieldsFromDraft, getDraft, isBlank, keptFiles, saveDraft, type ComposeFields, type DraftRef, type MailDraft } from './drafts';
 
 // How often the draft saves by itself while it is being changed.
 export const autosaveDelayMs = 2000;
@@ -131,6 +131,21 @@ export function useDraft(sessionKey: number, initial: DraftRef | undefined, init
     keeper.ref = null;
   }, [keeper]);
 
+  // Used during pop-out window teardown (pagehide), where async awaits cannot
+  // finish. Marks discarded so visibilitychange/autosave never re-save.
+  const discardKeepalive = useCallback(() => {
+    if (keeper.discarded || !keeper.ref) return;
+    keeper.discarded = true;
+    deleteDraftKeepalive(keeper.ref);
+    keeper.ref = null;
+  }, [keeper]);
+
+  // Re-enables saving if the user typed new content while a blank-draft discard
+  // was in flight and the sheet stayed open.
+  const resume = useCallback(() => {
+    keeper.discarded = false;
+  }, [keeper]);
+
   // keepMine saves the sheet's copy over the newer one, after the User chose
   // to, and returns what it saved. A draft deleted elsewhere is stored again
   // as a new draft. Files removed elsewhere stay removed (keptFiles).
@@ -178,8 +193,8 @@ export function useDraft(sessionKey: number, initial: DraftRef | undefined, init
   }, [keeper]);
 
   return useMemo(
-    () => ({ save, autosave, discard, keepMine, loadTheirs, currentRef, hasStoredOrSaving, isUnsaved, state }),
-    [save, autosave, discard, keepMine, loadTheirs, currentRef, hasStoredOrSaving, isUnsaved, state],
+    () => ({ save, autosave, discard, discardKeepalive, resume, keepMine, loadTheirs, currentRef, hasStoredOrSaving, isUnsaved, state }),
+    [save, autosave, discard, discardKeepalive, resume, keepMine, loadTheirs, currentRef, hasStoredOrSaving, isUnsaved, state],
   );
 }
 
