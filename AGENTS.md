@@ -71,13 +71,13 @@ Each ticket gets exactly **one** review, by a critic: a capable model from a dif
 
 **The review is per ticket, never per change.** A commit, a tweak, a fix or a round of edits is never reviewed on its own. Nothing earns a ticket a second review: not the fixes from its first review, not a merge, and not rework after the user sends the ticket back. Feedback that becomes a new ticket gets that ticket's one review.
 
-| Model that wrote the ticket's code | Critic                                      |
-| ---------------------------------- | ------------------------------------------- |
-| Anthropic (Claude)                 | Latest GPT Sol, reasoning effort `high`     |
-| OpenAI (GPT)                       | Latest Claude Opus, reasoning effort `high` |
-| Google (Gemini, Antigravity)       | Latest Claude Opus, reasoning effort `high` |
+| Model that wrote the ticket's code  | Critic                                                                 |
+| ----------------------------------- | ---------------------------------------------------------------------- |
+| Anthropic (Claude / Opus)           | Gemini 4 Neon (`gemini-4-neon`, `antigravity`), `thought_level` `high` |
+| Google (Gemini / Neon, Antigravity) | Claude Opus 5.5 (`claude-opus-5-5`, `claudeAgent`), `effort` `high`    |
+| OpenAI (GPT)                        | Latest Claude Opus (`claude-opus-5-5`, `claudeAgent`), `effort` `high` |
 
-As of 2026-11-29 those are `gpt-6.2-sol` and `claude-opus-5-5`. Check what is newest with `orchestrator_capabilities` instead of trusting this line.
+As of 2026-12-07 those are `gemini-4-neon` (`antigravity`, `thought_level: "high"`) and `claude-opus-5-5` (`claudeAgent`, `effort: "high"`). Check what is newest and verify provider/option names with `orchestrator_capabilities` instead of trusting this line.
 
 1. **Request it once.** The worker that built the ticket requests its own critic and settles the findings, so the work, the review and the fixes stay in one thread. That holds under an orchestrator too: the orchestrator's brief tells each worker to request its critic when the work passes local verification, and a worker reports back only after settling it. A worker that cannot start a delegate says so in its report, and the orchestrator requests the critic and hands that worker the findings. In T3 Code, start one fresh delegate with `delegate_task`, with the provider, model and reasoning effort set explicitly. Give it the ticket and its acceptance criteria, the base ref (`origin/<spec branch>`), the worktree path, and what you verified, including the `make check-new-tests` summary. Ask for correctness bugs, gaps against the acceptance criteria, and breaches of this file's rules, each with a severity and a `file:line`. Name the testing rule above: ask it to flag any test that waits on `time.Sleep` or a fixed wall-clock deadline. The critic reads and reports only.
 2. **Settle the findings.** Fix each finding you agree with. For each one you decline, write a plain-English explanation of what the suggestion would do in practice and why you declined it. Re-run the checks the fixes affect. Settling is the implementer's call alone: the critic's report is final input, so fixes and rebuttals stay with you, not sent back to the critic.
