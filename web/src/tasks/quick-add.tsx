@@ -49,7 +49,7 @@ export {
 };
 
 /**
- * Reusable quick-add input for Board Columns, Inbox, and the Floating Task List (#595, #596).
+ * Reusable quick-add input for Board Columns, Inbox, and Workbench (#595, #596, #649).
  * Parses `#tag` (with live `GET /api/v1/tags` autocomplete), `@contact` (existing Contacts only),
  * `[[link]]` (cross-Pillar search + recent items), and natural dates/times, rendering removable
  * live preview chips and rejecting token-only input cleanly.

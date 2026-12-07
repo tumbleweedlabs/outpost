@@ -1,3 +1,4 @@
+import { type Locator, type Page } from '@playwright/test';
 import {
   admin,
   connectLocalBridgeMailAccount,
@@ -8,6 +9,29 @@ import {
   setPreferences,
   test,
 } from './instance';
+
+async function centerOf(locator: Locator): Promise<{ x: number; y: number; box: { x: number; y: number; width: number; height: number } }> {
+  const box = await locator.boundingBox();
+  if (!box) throw new Error('Expected element to have a visible bounding box');
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2, box };
+}
+
+async function dragElementTo(page: Page, source: Locator, targetX: number, targetY: number) {
+  const start = await centerOf(source);
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 6, start.y + 6, { steps: 3 });
+  await page.mouse.move(targetX, targetY, { steps: 10 });
+  await page.evaluate(
+    ({ x, y }) => {
+      const target = document.elementFromPoint(x, y);
+      if (!target) return;
+      target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+    },
+    { x: targetX, y: targetY },
+  );
+  await page.mouse.up();
+}
 
 function localISO(offsetDays = 0): string {
   const d = new Date();
@@ -192,7 +216,6 @@ test('docked and minimized Compose shift left by --workbench-offset while expand
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await connectSendingAccount(context, origin, fakeMail);
-  await setPreferences(context, origin, { tasks_float_shown: false });
   await page.goto('/mail');
   await expect(page.getByRole('button', { name: 'Compose', exact: true })).toBeVisible();
 
@@ -353,4 +376,575 @@ test('mobile (<768px) hides Workbench toggle and drawer and shows grouped list v
   await expect(page.getByTestId(`tasks-row-${task.ref}`)).toBeVisible();
   await page.keyboard.press('Control+BracketRight');
   await expect(page.getByTestId('workbench-drawer')).toHaveCount(0);
+});
+
+test('Workbench lazy-loads TaskDialogHost without opening drawer and supports baseline Inbox quick-add and task open', async ({
+  page,
+  context,
+  origin,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, { calendar_timezone: 'UTC' });
+
+  const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Work' });
+  const icalendar = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Test//EN',
+    'BEGIN:VEVENT',
+    'UID:wb-lazy-dialog@example.test',
+    'DTSTAMP:20261206T000000Z',
+    'DTSTART:20261215T170000Z',
+    'DTEND:20261215T180000Z',
+    'SUMMARY:Architecture Sync',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
+  ].join('\r\n');
+  const event = await post<{ id: string }>(context, origin, '/calendar/events', {
+    calendar_id: calendar.id,
+    icalendar,
+  });
+
+  const linkedTask = await post<{ id: string; ref: string }>(context, origin, '/tasks', {
+    title: 'Draft ADR outline',
+    links: [{ kind: 'event', target_id: event.id }],
+  });
+
+  // Fresh page load on Calendar with Workbench closed: clicking a linked task
+  // lazy-loads TaskDialogHost and opens the Task dialog without forcing Workbench open.
+  await page.goto('/calendar?view=agenda&date=2026-12-15');
+  await expect(page.getByTestId('workbench-drawer')).toHaveCount(0);
+  await expect(page.getByTestId('task-dialog')).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Architecture Sync', exact: true }).click();
+  const eventPopover = page.getByTestId('calendar-event-popover');
+  await expect(eventPopover).toBeVisible();
+  const eventLinked = eventPopover.getByTestId('calendar-event-linked-tasks');
+  await expect(eventLinked.getByTestId(`linked-task-row-${linkedTask.ref}`)).toContainText('Draft ADR outline');
+
+  await eventLinked.getByTestId(`linked-task-open-${linkedTask.ref}`).click();
+  const dialog = page.getByTestId('task-dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByTestId('task-dialog-title')).toHaveValue('Draft ADR outline');
+  await expect(dialog.getByTestId(`task-link-event-${event.id}`)).toContainText('Architecture Sync');
+  await expect(page).toHaveURL(/\/calendar/);
+  await expect(page.getByTestId('workbench-drawer')).toHaveCount(0);
+
+  await page.keyboard.press('Escape');
+  await expect(dialog).not.toBeVisible();
+
+  // Opening Workbench shows grouped Columns with inline Inbox quick-add and active tasks list.
+  await page.getByTestId('workbench-toggle').click();
+  await expect(page.getByTestId('workbench-drawer')).toBeVisible();
+  await page.getByTestId('workbench-section-add-inbox').click();
+  const quickAdd = page.getByTestId('workbench-quick-add');
+  await expect(quickAdd).toBeVisible();
+  await expect(quickAdd).toBeFocused();
+  await quickAdd.fill('Buy stamps');
+  await quickAdd.press('Enter');
+  await expect(page.getByTestId('workbench-section-inbox')).toContainText('Buy stamps');
+  await expect(page.locator('.toast-viewport')).toContainText(/Added to Inbox · T-\d+/);
+
+  await page.getByTestId(`workbench-task-open-${linkedTask.ref}`).click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByTestId('task-dialog-title')).toHaveValue('Draft ADR outline');
+  await dialog.getByTestId('task-dialog-close').click();
+  await expect(dialog).not.toBeVisible();
+});
+
+test('Workbench Tasks panel: grouped Columns (Done excluded), collapsible sections, and per-section quick-add', async ({
+  page,
+  context,
+  origin,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+
+  const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
+  await expect(colsRes).toBeOK();
+  const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] }).items;
+  const inboxCol = cols.find((c) => c.role === 'inbox')!;
+  const todoCol = cols.find((c) => c.name === 'To Do')!;
+  const doneCol = cols.find((c) => c.role === 'done')!;
+  const customCol = await post<{ id: string; name: string }>(context, origin, '/tasks/columns', {
+    name: 'Review',
+    before_id: doneCol.id,
+  });
+
+  const inboxTask = await post<{ id: string; ref: string }>(context, origin, '/tasks', {
+    title: 'Triage intake',
+    column_id: inboxCol.id,
+  });
+  const todoTask = await post<{ id: string; ref: string }>(context, origin, '/tasks', {
+    title: 'Write release notes',
+    column_id: todoCol.id,
+  });
+  const customTask = await post<{ id: string; ref: string }>(context, origin, '/tasks', {
+    title: 'Check PR feedback',
+    column_id: customCol.id,
+  });
+  const doneTask = await post<{ id: string; ref: string }>(context, origin, '/tasks', {
+    title: 'Shipped milestone',
+    column_id: doneCol.id,
+  });
+
+  await page.goto('/contacts');
+  await expect(page.getByRole('heading', { level: 1, name: 'Contacts' })).toBeVisible();
+
+  await page.getByTestId('workbench-toggle').click();
+  await expect(page.getByTestId('workbench-tasks-panel')).toBeVisible();
+
+  // Default Columns scope lists all active non-Done columns in order and excludes Done.
+  await expect(page.getByTestId('workbench-section-review')).toBeVisible();
+  const sectionTestIDs = await page
+    .locator('[data-testid^="workbench-section-"].workbench-task-section')
+    .evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')));
+  expect(sectionTestIDs).toEqual([
+    'workbench-section-inbox',
+    'workbench-section-to-do',
+    'workbench-section-in-progress',
+    'workbench-section-review',
+  ]);
+  await expect(page.getByTestId('workbench-section-done')).toHaveCount(0);
+  await expect(page.getByTestId(`workbench-task-row-${doneTask.ref}`)).toHaveCount(0);
+
+  await expect(page.getByTestId('workbench-section-inbox')).toContainText('Triage intake');
+  await expect(page.getByTestId('workbench-section-to-do')).toContainText('Write release notes');
+  await expect(page.getByTestId('workbench-section-review')).toContainText('Check PR feedback');
+  await expect(page.getByTestId(`workbench-task-row-${inboxTask.ref}`)).toBeVisible();
+  await expect(page.getByTestId(`workbench-task-row-${customTask.ref}`)).toBeVisible();
+
+  // Collapsible section headers toggle visibility cleanly.
+  const todoToggle = page.getByTestId('workbench-section-toggle-to-do');
+  await expect(todoToggle).toHaveAttribute('aria-expanded', 'true');
+  await todoToggle.click();
+  await expect(todoToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByTestId(`workbench-task-row-${todoTask.ref}`)).toHaveCount(0);
+  await todoToggle.click();
+  await expect(todoToggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.getByTestId(`workbench-task-row-${todoTask.ref}`)).toBeVisible();
+
+  // Per-section quick-add under In Progress creates directly into In Progress with #tag & natural date.
+  await page.getByTestId('workbench-section-add-in-progress').click();
+  const inProgressInput = page.getByTestId('workbench-quick-add-in-progress');
+  await expect(inProgressInput).toBeVisible();
+  await expect(inProgressInput).toBeFocused();
+  await inProgressInput.fill('Deploy canary tomorrow #ops');
+  await inProgressInput.press('Enter');
+
+  const inProgressSection = page.getByTestId('workbench-section-in-progress');
+  await expect(inProgressSection).toContainText('Deploy canary');
+  await expect(page.getByTestId('workbench-section-count-in-progress')).toHaveText('1');
+
+  const toast = page.getByTestId('toast').filter({ hasText: /Added to In Progress · T-\d+/ });
+  await expect(toast).toBeVisible();
+
+  // Escape inside inline quick-add closes only the quick-add and keeps Workbench open.
+  await inProgressInput.press('Escape');
+  await expect(inProgressInput).toHaveCount(0);
+  await expect(page.getByTestId('workbench-drawer')).toBeVisible();
+  await expect(page.getByTestId('workbench-section-add-in-progress')).toBeFocused();
+
+  // Toast Open action opens the created task with its parsed tag and due date.
+  await toast.getByRole('button', { name: 'Open' }).click();
+  const dialog = page.getByTestId('task-dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByTestId('task-dialog-title')).toHaveValue('Deploy canary');
+  await expect(dialog).toContainText('#ops');
+  await dialog.getByTestId('task-dialog-close').click();
+  await expect(dialog).not.toBeVisible();
+});
+
+test('Workbench Tasks filter popover: Column multi-select, Today/Upcoming scopes, #tag OR pills, Reset & account-synced persistence across reload', async ({
+  page,
+  context,
+  origin,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+
+  const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
+  await expect(colsRes).toBeOK();
+  const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] }).items;
+  const inboxCol = cols.find((c) => c.role === 'inbox')!;
+  const todoCol = cols.find((c) => c.name === 'To Do')!;
+  const inProgressCol = cols.find((c) => c.name === 'In Progress')!;
+
+  const workInbox = await post<{ id: string; ref: string }>(context, origin, '/tasks', {
+    title: 'Quarterly roadmap',
+    column_id: inboxCol.id,
+    tags: ['work'],
+    due_date: localISO(0),
+  });
+  const homeTodo = await post<{ id: string; ref: string }>(context, origin, '/tasks', {
+    title: 'Fix porch light',
+    column_id: todoCol.id,
+    tags: ['home'],
+    due_date: localISO(-1),
+  });
+  const untaggedInProgress = await post<{ id: string; ref: string }>(context, origin, '/tasks', {
+    title: 'Untagged workstream',
+    column_id: inProgressCol.id,
+    due_date: localISO(0),
+  });
+  const upcomingWork = await post<{ id: string; ref: string }>(context, origin, '/tasks', {
+    title: 'Prepare board deck',
+    column_id: todoCol.id,
+    tags: ['work'],
+    start_date: localISO(2),
+    due_date: localISO(4),
+  });
+  const upcomingUntagged = await post<{ id: string; ref: string }>(context, origin, '/tasks', {
+    title: 'Water plants later',
+    column_id: inboxCol.id,
+    start_date: localISO(3),
+  });
+
+  await page.goto('/contacts');
+  await page.getByTestId('workbench-toggle').click();
+  await expect(page.getByTestId('workbench-tasks-panel')).toBeVisible();
+
+  // Initially default state: no active-filter dot, Reset disabled.
+  await expect(page.getByTestId('workbench-tasks-filter-dot')).toHaveCount(0);
+  await page.getByTestId('workbench-tasks-filter-trigger').click();
+  const popover = page.getByTestId('workbench-tasks-filter-popover');
+  await expect(popover).toBeVisible();
+  await expect(popover.getByTestId('workbench-tasks-filter-reset')).toBeDisabled();
+
+  // Uncheck In Progress and select #work + #home OR pills.
+  const prefSave1 = page.waitForResponse(
+    (r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok(),
+  );
+  await popover.getByTestId('workbench-filter-col-in-progress').uncheck();
+  await prefSave1;
+  await expect(page.getByTestId('workbench-section-in-progress')).toHaveCount(0);
+
+  const prefSave2 = page.waitForResponse(
+    (r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok(),
+  );
+  await popover.getByTestId('workbench-filter-tag-work').click();
+  await prefSave2;
+  await expect(page.getByTestId(`workbench-task-row-${workInbox.ref}`)).toBeVisible();
+  await expect(page.getByTestId(`workbench-task-row-${homeTodo.ref}`)).toHaveCount(0);
+
+  const prefSave3 = page.waitForResponse(
+    (r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok(),
+  );
+  await popover.getByTestId('workbench-filter-tag-home').click();
+  await prefSave3;
+
+  // OR semantics: both #work and #home tasks show; untagged hidden.
+  await expect(page.getByTestId(`workbench-task-row-${workInbox.ref}`)).toBeVisible();
+  await expect(page.getByTestId(`workbench-task-row-${homeTodo.ref}`)).toBeVisible();
+  await expect(page.getByTestId(`workbench-task-row-${untaggedInProgress.ref}`)).toHaveCount(0);
+  await expect(page.getByTestId('workbench-tasks-filter-dot')).toBeVisible();
+
+  // Pressing Escape closes only the filter popover and keeps Workbench open.
+  await page.keyboard.press('Escape');
+  await expect(popover).toHaveCount(0);
+  await expect(page.getByTestId('workbench-drawer')).toBeVisible();
+
+  // Reload: Column and Tag selections persist via account-synced preferences.
+  await page.reload();
+  await expect(page.getByRole('heading', { level: 1, name: 'Contacts' })).toBeVisible();
+  await page.getByTestId('workbench-toggle').click();
+  await expect(page.getByTestId('workbench-tasks-filter-dot')).toBeVisible();
+  await expect(page.getByTestId('workbench-section-in-progress')).toHaveCount(0);
+  await expect(page.getByTestId('workbench-active-tags')).toContainText('#work');
+  await expect(page.getByTestId('workbench-active-tags')).toContainText('#home');
+  await expect(page.getByTestId(`workbench-task-row-${workInbox.ref}`)).toBeVisible();
+  await expect(page.getByTestId(`workbench-task-row-${homeTodo.ref}`)).toBeVisible();
+
+  // Switch to Today scope: shows Overdue (#home) and Today (#work), excludes untagged Today task.
+  await page.getByTestId('workbench-tasks-filter-trigger').click();
+  await expect(popover).toBeVisible();
+  const prefToday = page.waitForResponse(
+    (r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok(),
+  );
+  await popover.getByTestId('workbench-filter-scope-today').click();
+  await prefToday;
+  await expect(page.getByTestId('workbench-today-overdue')).toContainText('Fix porch light');
+  await expect(page.getByTestId('workbench-today-due')).toContainText('Quarterly roadmap');
+  await expect(page.getByTestId(`workbench-task-row-${untaggedInProgress.ref}`)).toHaveCount(0);
+
+  // External + New -> New task while in Today scope opens & focuses Inbox quick-add without clobbering Today scope.
+  await page.keyboard.press('Escape');
+  await page.getByTestId('header-new-chevron').click();
+  await page.getByTestId('header-new-menu').getByRole('menuitem', { name: 'New task', exact: true }).click();
+  const bannerQuickAdd = page.getByTestId('workbench-quick-add');
+  await expect(bannerQuickAdd).toBeVisible();
+  await expect(bannerQuickAdd).toBeFocused();
+  await bannerQuickAdd.fill('Quick capture from Today');
+  await bannerQuickAdd.press('Enter');
+  await expect(page.locator('.toast-viewport')).toContainText(/Added to Inbox · T-\d+/);
+  await bannerQuickAdd.press('Escape');
+  await expect(page.getByTestId('workbench-tasks-scope-label')).toHaveText('Today');
+
+  // Switch to Upcoming scope and verify reload persistence + tag filter.
+  await page.getByTestId('workbench-tasks-filter-trigger').click();
+  const prefUpcoming = page.waitForResponse(
+    (r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok(),
+  );
+  await popover.getByTestId('workbench-filter-scope-upcoming').click();
+  await prefUpcoming;
+  await expect(page.getByTestId(`workbench-task-row-${upcomingWork.ref}`)).toBeVisible();
+  await expect(page.getByTestId(`workbench-task-row-${upcomingUntagged.ref}`)).toHaveCount(0);
+
+  await page.reload();
+  await page.getByTestId('workbench-toggle').click();
+  await expect(page.getByTestId('workbench-tasks-scope-label')).toHaveText('Upcoming');
+  await expect(page.getByTestId(`workbench-task-row-${upcomingWork.ref}`)).toBeVisible();
+
+  // Reset restores default Columns scope with all active columns and clears tags & indicator dot.
+  await page.getByTestId('workbench-tasks-filter-trigger').click();
+  const prefReset = page.waitForResponse(
+    (r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok(),
+  );
+  await popover.getByTestId('workbench-tasks-filter-reset').click();
+  await prefReset;
+  await expect(page.getByTestId('workbench-tasks-scope-label')).toHaveText('Columns');
+  await expect(page.getByTestId('workbench-tasks-filter-dot')).toHaveCount(0);
+  await expect(page.getByTestId('workbench-section-inbox')).toBeVisible();
+  await expect(page.getByTestId('workbench-section-to-do')).toBeVisible();
+  await expect(page.getByTestId('workbench-section-in-progress')).toBeVisible();
+  await expect(page.getByTestId(`workbench-task-row-${untaggedInProgress.ref}`)).toBeVisible();
+});
+
+test('Workbench Tasks drag-and-drop moves tasks across Columns (including collapsed headers) and reorders within a section', async ({
+  page,
+  context,
+  origin,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+
+  const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
+  await expect(colsRes).toBeOK();
+  const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] }).items;
+  const inboxCol = cols.find((c) => c.role === 'inbox')!;
+  const todoCol = cols.find((c) => c.name === 'To Do')!;
+
+  // New tasks prepend to the top of their Column.
+  const inboxBottom = await post<{ id: string; ref: string }>(context, origin, '/tasks', {
+    title: 'Inbox second',
+    column_id: inboxCol.id,
+  });
+  const inboxTop = await post<{ id: string; ref: string }>(context, origin, '/tasks', {
+    title: 'Inbox first',
+    column_id: inboxCol.id,
+  });
+  const todoExisting = await post<{ id: string; ref: string }>(context, origin, '/tasks', {
+    title: 'Todo anchor',
+    column_id: todoCol.id,
+  });
+
+  await page.goto('/contacts');
+  await page.getByTestId('workbench-toggle').click();
+
+  const inboxSection = page.getByTestId('workbench-section-inbox');
+  const todoSection = page.getByTestId('workbench-section-to-do');
+  const inProgressToggle = page.getByTestId('workbench-section-toggle-in-progress');
+
+  await expect(inboxSection.locator('.workbench-task-row')).toHaveCount(2);
+  await expect(todoSection.locator('.workbench-task-row')).toHaveCount(1);
+
+  // 1. Reorder within Inbox: drag top task below bottom task.
+  const topRow = inboxSection.getByTestId(`workbench-task-row-${inboxTop.ref}`);
+  const bottomRow = inboxSection.getByTestId(`workbench-task-row-${inboxBottom.ref}`);
+  const bottomBox = (await centerOf(bottomRow)).box;
+  const reorderResp = page.waitForResponse(
+    (r) => r.url().includes(`/api/v1/tasks/${inboxTop.id}/move`) && r.request().method() === 'POST' && r.ok(),
+  );
+  await dragElementTo(page, topRow, bottomBox.x + bottomBox.width / 2, bottomBox.y + bottomBox.height - 2);
+  await reorderResp;
+
+  await expect(inboxSection.locator('.workbench-task-row')).toHaveCount(2);
+  await expect
+    .poll(async () =>
+      inboxSection
+        .locator('.workbench-task-row')
+        .evaluateAll((els) => els.map((el) => el.getAttribute('data-task-ref'))),
+    )
+    .toEqual([inboxBottom.ref, inboxTop.ref]);
+
+  // 2. Drag across sections from Inbox into To Do (above Todo anchor).
+  const todoRow = todoSection.getByTestId(`workbench-task-row-${todoExisting.ref}`);
+  const todoBox = (await centerOf(todoRow)).box;
+  const crossColResp = page.waitForResponse(
+    (r) => r.url().includes(`/api/v1/tasks/${inboxBottom.id}/move`) && r.request().method() === 'POST' && r.ok(),
+  );
+  await dragElementTo(
+    page,
+    inboxSection.getByTestId(`workbench-task-row-${inboxBottom.ref}`),
+    todoBox.x + todoBox.width / 2,
+    todoBox.y + 4,
+  );
+  await crossColResp;
+
+  await expect(inboxSection.locator('.workbench-task-row')).toHaveCount(1);
+  await expect
+    .poll(async () =>
+      todoSection
+        .locator('.workbench-task-row')
+        .evaluateAll((els) => els.map((el) => el.getAttribute('data-task-ref'))),
+    )
+    .toEqual([inboxBottom.ref, todoExisting.ref]);
+
+  // 3. Drag onto a collapsed section header (In Progress) to move Columns.
+  await inProgressToggle.click();
+  await expect(inProgressToggle).toHaveAttribute('aria-expanded', 'false');
+  const inProgressHeaderCenter = await centerOf(inProgressToggle);
+  const collapsedMoveResp = page.waitForResponse(
+    (r) => r.url().includes(`/api/v1/tasks/${inboxTop.id}/move`) && r.request().method() === 'POST' && r.ok(),
+  );
+  await dragElementTo(
+    page,
+    inboxSection.getByTestId(`workbench-task-row-${inboxTop.ref}`),
+    inProgressHeaderCenter.x,
+    inProgressHeaderCenter.y,
+  );
+  await collapsedMoveResp;
+
+  await expect(page.getByTestId('workbench-section-count-in-progress')).toHaveText('1');
+  await inProgressToggle.click();
+  await expect(page.getByTestId('workbench-section-in-progress')).toContainText('Inbox first');
+
+  // Verify persisted order & columns after reload.
+  await page.reload();
+  await page.getByTestId('workbench-toggle').click();
+  await expect(page.getByTestId('workbench-section-in-progress')).toContainText('Inbox first');
+  await expect(page.getByTestId('workbench-section-inbox').locator('.workbench-task-row')).toHaveCount(0);
+  await expect
+    .poll(async () =>
+      page
+        .getByTestId('workbench-section-to-do')
+        .locator('.workbench-task-row')
+        .evaluateAll((els) => els.map((el) => el.getAttribute('data-task-ref'))),
+    )
+    .toEqual([inboxBottom.ref, todoExisting.ref]);
+});
+
+test.describe('Workbench cross-pillar Task hosts on phones (< 768px)', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test('keeps quick-add capture in header + menu over other Pillars', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/setup', admin);
+
+    await page.goto('/calendar');
+    await expect(page.getByRole('button', { name: 'Today', exact: true })).toBeVisible();
+    await expect(page.getByTestId('workbench-drawer')).toHaveCount(0);
+    await expect(page.getByTestId('workbench-toggle')).toBeHidden();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+
+    await page.getByTestId('header-new-chevron').tap();
+    const menu = page.getByTestId('header-new-menu');
+    await expect(menu).toBeVisible();
+    await menu.getByRole('menuitem', { name: 'New task', exact: true }).click();
+
+    const phoneQuickAdd = page.getByTestId('task-phone-quick-add');
+    await expect(phoneQuickAdd).toBeVisible();
+    await expect(page).toHaveURL(/\/calendar/);
+
+    const input = page.getByTestId('task-phone-quick-add-input');
+    await expect(input).toBeFocused();
+    await input.fill('Pick up groceries tomorrow');
+    await page.getByTestId('task-phone-quick-add-submit').click();
+
+    await expect(phoneQuickAdd).not.toBeVisible();
+    await expect(page.locator('.toast-viewport')).toContainText(/Added to Inbox · T-01/);
+    await expect(page).toHaveURL(/\/calendar/);
+
+    const tasksRes = await context.request.get(origin + '/api/v1/tasks?view=board');
+    await expect(tasksRes).toBeOK();
+    const tasksData = (await tasksRes.json()) as { items: { title: string; due_date?: string }[] };
+    expect(tasksData.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ title: 'Pick up groceries', due_date: localISO(1) }),
+      ]),
+    );
+  });
+
+  test('lazy-loads TaskDialogHost with full-viewport single-column mobile layout when opened from Calendar', async ({
+    page,
+    context,
+    origin,
+  }) => {
+    await post(context, origin, '/auth/setup', admin);
+    await setPreferences(context, origin, { calendar_timezone: 'UTC' });
+
+    const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Work' });
+    const icalendar = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Test//EN',
+      'BEGIN:VEVENT',
+      'UID:wb-phone-dialog-layout@example.test',
+      'DTSTAMP:20261206T000000Z',
+      'DTSTART:20261215T170000Z',
+      'DTEND:20261215T180000Z',
+      'SUMMARY:Mobile Kickoff',
+      'END:VEVENT',
+      'END:VCALENDAR',
+      '',
+    ].join('\r\n');
+    const event = await post<{ id: string }>(context, origin, '/calendar/events', {
+      calendar_id: calendar.id,
+      icalendar,
+    });
+
+    const linkedTask = await post<{ id: string; ref: string }>(context, origin, '/tasks', {
+      title: 'Confirm launch checklist',
+      links: [{ kind: 'event', target_id: event.id }],
+    });
+
+    await page.goto('/calendar?view=agenda&date=2026-12-15');
+    await expect(page.getByTestId('workbench-drawer')).toHaveCount(0);
+    await expect(page.getByTestId('task-dialog')).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'Mobile Kickoff', exact: true }).click();
+    const eventLinked = page.getByTestId('calendar-event-linked-tasks');
+    await expect(eventLinked.getByTestId(`linked-task-row-${linkedTask.ref}`)).toContainText('Confirm launch checklist');
+
+    await eventLinked.getByTestId(`linked-task-open-${linkedTask.ref}`).click();
+    const dialog = page.getByTestId('task-dialog');
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByTestId('task-dialog-title')).toHaveValue('Confirm launch checklist');
+    await expect(page).toHaveURL(/\/calendar/);
+
+    await expect
+      .poll(async () => {
+        const dialogBox = await dialog.boundingBox();
+        const mainBox = await dialog.locator('.task-dialog-main').boundingBox();
+        const fieldsBox = await dialog.locator('.task-dialog-fields').boundingBox();
+        if (!dialogBox || !mainBox || !fieldsBox) return null;
+        const docScrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+        const dialogFitsWidth = await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
+        return {
+          x: Math.round(dialogBox.x),
+          y: Math.round(dialogBox.y),
+          width: Math.round(dialogBox.width),
+          height: Math.round(dialogBox.height),
+          stacked: fieldsBox.y >= mainBox.y + mainBox.height - 1,
+          aligned: Math.abs(fieldsBox.x - mainBox.x) <= 2,
+          docFitsViewport: docScrollWidth <= 390,
+          dialogFitsWidth,
+        };
+      })
+      .toEqual({
+        x: 0,
+        y: 0,
+        width: 390,
+        height: 844,
+        stacked: true,
+        aligned: true,
+        docFitsViewport: true,
+        dialogFitsWidth: true,
+      });
+
+    await dialog.getByTestId('task-dialog-close').click();
+    await expect(dialog).not.toBeVisible();
+    await expect(page).toHaveURL(/\/calendar/);
+  });
 });

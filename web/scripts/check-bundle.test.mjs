@@ -114,7 +114,7 @@ function createPassingFixture(overrides = {}) {
           'src/shell/rail.tsx',
           'src/shell/rail.css',
           'src/tasks/rail-badge.css',
-          'src/tasks/task-float.css',
+          'src/workbench/workbench-stub.css',
           'src/tasks/reminder-toasts.css',
           'src/calendar/reminder-toasts.css',
           'src/drive/uploads.css',
@@ -170,7 +170,7 @@ function createPassingFixture(overrides = {}) {
           'node_modules/zustand/esm/index.mjs',
           'src/api/queries.ts',
           'src/shell/rail.tsx',
-          'src/tasks/task-float-store.ts',
+          'src/workbench/workbench-store.ts',
         ],
       },
       'src/shell/rail.tsx': {
@@ -498,7 +498,7 @@ describe('check-bundle', () => {
             'src/api/queries.ts',
             'src/shell/rail.tsx',
             'src/shell/user-menu.tsx',
-            'src/tasks/task-float-store.ts',
+            'src/workbench/workbench-store.ts',
           ],
         },
         'src/shell/user-menu.tsx': {
@@ -522,7 +522,7 @@ describe('check-bundle', () => {
             'src/api/queries.ts',
             'src/shell/rail.tsx',
             'src/shell/user-menu.tsx',
-            'src/tasks/task-float-store.ts',
+            'src/workbench/workbench-store.ts',
           ],
         },
         'src/shell/user-menu.tsx': {

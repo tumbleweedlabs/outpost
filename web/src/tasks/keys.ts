@@ -10,7 +10,6 @@ const BLOCKED_TARGET_SELECTOR = [
   '[role="combobox"]',
   '.cm-editor',
   'dialog',
-  '.task-float',
   '[data-workbench]',
   '[role="menu"]',
   '.menu-popup',
