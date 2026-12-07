@@ -1,7 +1,11 @@
-import type { ReactNode } from 'react';
+import { lazy, Suspense, type ReactNode } from 'react';
 import { create } from 'zustand';
-import { ComposeHost } from './compose/compose-sheet';
-import './mail.css';
+import { useCompose } from './compose/store';
+import './shell-slots.css';
+
+const LazyComposeHost = lazy(() =>
+  import('./compose/compose-sheet').then((m) => ({ default: m.ComposeHost })),
+);
 
 export type MailBadgeMode = 'count' | 'dot' | 'off';
 
@@ -97,6 +101,7 @@ export function MailRailBadge() {
 
 export function MailDockedComposerMount({ userID }: { userID: string }) {
   const composerContent = useMailShellSlots((s) => s.composerContent);
+  const needsComposeHost = useCompose((s) => s.session?.placement === 'docked' || s.sending !== null);
 
   return (
     <div
@@ -106,7 +111,11 @@ export function MailDockedComposerMount({ userID }: { userID: string }) {
       data-open={composerContent ? 'true' : 'false'}
     >
       {composerContent}
-      <ComposeHost userID={userID} />
+      {needsComposeHost && (
+        <Suspense fallback={null}>
+          <LazyComposeHost userID={userID} />
+        </Suspense>
+      )}
     </div>
   );
 }

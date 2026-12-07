@@ -12,25 +12,12 @@ import { UsageCategories, UsageMeter } from '../settings/storage';
 import '../settings/settings.css';
 import { EditButton, EditSettingDialog, SettingRow, SettingRows } from './setting-rows';
 import { SizeField, thresholdText } from './size-field';
+import { useInstanceUsage, warningCounts } from './storage-queries';
 
-const instanceURL = '/api/v1/admin/storage/usage' as const;
 const defaultURL = '/api/v1/admin/settings/storage/threshold' as const;
 const userURL = '/api/v1/admin/users/{id}/storage/usage' as const;
 
 type UserUsage = components['schemas']['AdminStorageUsage'];
-
-export function useInstanceUsage(userID: string, enabled = true) {
-  return useQuery({
-    queryKey: ['admin', 'storage-usage', 'instance', userID],
-    enabled,
-    queryFn: async ({ signal }) => requireData(await apiClient.GET(instanceURL, { signal })),
-    refetchInterval: 5_000,
-  });
-}
-
-export function warningCounts(warning: number, exceeded: number) {
-  return [warning > 0 && (warning + ' approaching'), exceeded > 0 && (exceeded + ' reached')].filter(Boolean).join(' · ');
-}
 
 export function AdminStorageUsage({ userID }: { userID: string }) {
   const queryClient = useQueryClient();

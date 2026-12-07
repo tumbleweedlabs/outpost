@@ -7,7 +7,7 @@ import { requireData } from '../../api/result';
 import type { Item } from '../../drive/listing';
 import type { ShareLink } from '../../drive/shares';
 import { formatSize } from '../../drive/views';
-import { useMailAccounts } from '../../settings/mail';
+import { useMailAccounts } from '../accounts-query';
 import { undoAndReopen } from '../outbox/outbox';
 import { AttachButton, AttachmentChips, encodedSize, messageLimit, SizeWarning, useFileDrop, type PendingUpload } from './attachments';
 import { attachFromDrive, attachmentFromDraft, isBlank, isUntouchedNewCompose, sendDraft, uploadAttachment, type ComposeFields, type DraftRef, type DriveAttachOutcome } from './drafts';

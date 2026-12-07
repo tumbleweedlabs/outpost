@@ -9,12 +9,13 @@ import type { components } from '../api/schema';
 import { EmptyState } from '../components/ui/empty-state';
 import { RelativeTime } from '../components/ui/relative-time';
 import { showToast } from '../components/ui/toast';
+import { mailAccountsPath, useMailAccounts } from '../mail/accounts-query';
 import { UndoSendSetting } from '../mail/outbox/undo-send-setting';
 import { MailDensitySetting } from '../mail/reading-layout';
 import { mailtoHandlerTemplate } from '../mail/mailto';
 import { AddMailAccountDialog } from './mail-add-account';
 import { MailOAuthReturn, oauthCompany } from './mail-oauth';
-import { reconnectHash } from './mail-reconnect';
+import { reconnectHash } from './mail-reconnect-hash';
 import { MailRemoteImageSenders } from './mail-remote-images';
 import { savePreferences } from './save-preferences';
 import './settings.css';
@@ -24,7 +25,7 @@ export type ProviderPreset = components['schemas']['ProviderPreset'];
 export type SecurityMode = MailAccount['imap_security'];
 export type ProviderID = ProviderPreset['id'];
 
-export const mailAccountsPath = '/api/v1/mail/accounts' as const;
+export { mailAccountsPath };
 export const mailAccountsTestPath = '/api/v1/mail/accounts/test' as const;
 const mailProvidersPath = '/api/v1/mail/providers' as const;
 
@@ -169,8 +170,6 @@ export function useMailProviders() {
   });
 }
 
-export const mailAccountsKey = (userID: string) => ['mail', userID, 'accounts'];
-
 export const accountColorPresets = [
   { label: 'Blue', value: '#3b82f6' },
   { label: 'Emerald', value: '#10b981' },
@@ -220,24 +219,6 @@ export function swatchStyle(color: string): CSSProperties {
 
 export function plural(n: number, singular: string, many = singular + 's') {
   return `${n} ${n === 1 ? singular : many}`;
-}
-
-export function useMailAccounts(userID: string) {
-  return useQuery({
-    queryKey: mailAccountsKey(userID),
-    queryFn: async ({ signal }) => {
-      let after: string | undefined;
-      const items: MailAccount[] = [];
-      do {
-        const page = requireData(
-          await apiClient.GET(mailAccountsPath, { signal, params: { query: { after } } }),
-        );
-        items.push(...(page.items ?? []));
-        after = page.next_cursor ?? undefined;
-      } while (after);
-      return items;
-    },
-  });
 }
 
 /** What a Mail Account is doing, in a few words, and the fix when it needs one. */
