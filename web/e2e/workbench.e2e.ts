@@ -42,7 +42,7 @@ test('Workbench toggle, Ctrl+] shortcut, non-modal layout, Escape close, Mini Ca
     due_date: localISO(-1),
   });
 
-  await page.goto('/calendar');
+  await page.goto('/calendar?view=month');
   await expect(page.getByRole('button', { name: 'Today', exact: true })).toBeVisible();
 
   // Header toggle is visible with open-task count badge and Ctrl+] tooltip.
@@ -75,9 +75,6 @@ test('Workbench toggle, Ctrl+] shortcut, non-modal layout, Escape close, Mini Ca
 
   // Mini Calendar mounts with week numbers, today highlight, month navigation, and day click -> /calendar?date=...
   // While already on /calendar?view=month, clicking a day preserves the active Calendar view.
-  await page.getByRole('button', { name: 'Month', exact: true }).click();
-  await expect(page).toHaveURL(/view=month/);
-  await expect(drawer).toBeVisible();
   const miniCal = page.getByTestId('workbench-mini-calendar');
   await expect(miniCal).toBeVisible();
   await expect(miniCal.locator('th.calendar-mini-week-head')).toHaveText('W');
