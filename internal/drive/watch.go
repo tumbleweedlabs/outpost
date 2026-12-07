@@ -325,8 +325,9 @@ func (s *Service) followWorkspace(ctx context.Context, workspace sqlcgen.ListDri
 		s.ensureSearchIndexCurrent(ctx, workspace.WorkspaceID, startup)
 		if startup {
 			// The startup sweep reads the whole Drive index once. Return
-			// that scratch memory now instead of holding it until the
-			// runtime's two-minute forced collection.
+			// SQLite page cache and Go scratch memory now instead of holding
+			// them until the runtime's two-minute forced collection.
+			s.store.ShrinkMemory(ctx)
 			debug.FreeOSMemory()
 		}
 		watch.finish(err)
