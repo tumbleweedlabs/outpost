@@ -124,6 +124,8 @@ func (st *taskUpdateState) followChanged() bool {
 		st.followTimezone != st.row.FollowTimezone
 }
 
+// candidateRow returns a copy of st.row overlaid with the edited schedule,
+// recurrence, and follow fields (not the pre-edit stored row).
 func (st *taskUpdateState) candidateRow() sqlcgen.Task {
 	cand := st.row
 	cand.DueDate = st.dueDate
