@@ -119,8 +119,9 @@ func Open(ctx context.Context, opts OpenOptions) (*Store, error) {
 	if readerConns < 4 {
 		readerConns = 4
 	}
+	const maxIdleReaderConns = 2
 	reader.SetMaxOpenConns(readerConns)
-	reader.SetMaxIdleConns(2)
+	reader.SetMaxIdleConns(maxIdleReaderConns)
 	reader.SetConnMaxLifetime(0)
 
 	if err := reader.PingContext(ctx); err != nil {
@@ -349,13 +350,29 @@ func (s *Store) Ping(ctx context.Context) error {
 	return s.reader.PingContext(ctx)
 }
 
-// ShrinkMemory asks SQLite to release cached page memory on active pool connections.
+// ShrinkMemory asks SQLite to release cached page memory on the writer
+// connection and every currently idle reader connection.
 func (s *Store) ShrinkMemory(ctx context.Context) {
 	if s.writer != nil {
 		_, _ = s.writer.ExecContext(ctx, "PRAGMA shrink_memory")
 	}
 	if s.reader != nil {
-		_, _ = s.reader.ExecContext(ctx, "PRAGMA shrink_memory")
+		idle := s.reader.Stats().Idle
+		if idle < 1 {
+			idle = 1
+		}
+		conns := make([]*sql.Conn, 0, idle)
+		for range idle {
+			conn, err := s.reader.Conn(ctx)
+			if err != nil {
+				break
+			}
+			_, _ = conn.ExecContext(ctx, "PRAGMA shrink_memory")
+			conns = append(conns, conn)
+		}
+		for _, conn := range conns {
+			_ = conn.Close()
+		}
 	}
 }
 
