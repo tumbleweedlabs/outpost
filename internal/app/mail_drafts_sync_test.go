@@ -430,3 +430,223 @@ func TestMailDraftsCleanupKeepsOtherDeletedMailHTTP(t *testing.T) {
 		}
 	}
 }
+
+// TestMailDraftsBulkDiscardAndEmptyHTTP exercises POST /api/v1/mail/drafts/discard
+// (mixed local & remote drafts including drafts with attachments, strict 404
+// atomicity with zero partial discards, and all=true) and EmptyFolder on RoleDrafts.
+func TestMailDraftsBulkDiscardAndEmptyHTTP(t *testing.T) {
+	t.Parallel()
+	f := newDraftsSyncFixture(t, fakemail.Options{})
+	discardPath := mailDraftsPath + "/discard"
+
+	// Deliver an INBOX message so we can verify non-Drafts message_ids are refused.
+	inboxRaw := "From: Dan <dan@example.test>\r\nTo: Alice <alice@example.test>\r\nSubject: Keep inbox\r\n" +
+		"Date: Mon, 30 Nov 2026 09:00:00 +0000\r\nMessage-ID: <inbox-keep-1@example.test>\r\n\r\nStay put\r\n"
+	if _, err := f.box.Deliver("INBOX", []byte(inboxRaw)); err != nil {
+		t.Fatal(err)
+	}
+	// Deliver an unowned remote draft WITH an attachment (cannot be opened in composer,
+	// but MUST discard directly and expunge from IMAP).
+	attRaw := "From: Alice <alice@example.test>\r\nTo: Dan <dan@example.test>\r\nSubject: Phone draft with file\r\n" +
+		"Date: Mon, 30 Nov 2026 09:05:00 +0000\r\nMessage-ID: <phone-att-discard@example.test>\r\n" +
+		"MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=attb\r\n\r\n" +
+		"--attb\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nDraft body\r\n" +
+		"--attb\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"plan.pdf\"\r\n" +
+		"Content-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQ=\r\n--attb--\r\n"
+	if _, err := f.box.Deliver("Drafts", []byte(attRaw), fakemail.WithFlags(imap.FlagDraft, imap.FlagSeen)); err != nil {
+		t.Fatal(err)
+	}
+	triggerMailSyncAndWaitSSE(t, f.isolationFixture, f.stream, f.aliceCookie, f.account.ID, "succeeded")
+
+	folders := listMailFoldersHTTP(t, f.isolationFixture, f.aliceCookie, f.account.ID)
+	inboxMsg := subjectsInFolder(t, f.isolationFixture, f.aliceCookie, folders["INBOX"].ID)["Keep inbox"]
+	if inboxMsg.ID == "" {
+		t.Fatal("missing Keep inbox message")
+	}
+	remoteAttDraft := assertDraftsView(t, f.isolationFixture, f.aliceCookie, "message", "")
+	if remoteAttDraft.Subject != "Phone draft with file" {
+		t.Fatalf("unexpected remote draft: %+v", remoteAttDraft)
+	}
+
+	// Create one synced local draft and one unsynced local draft (sync job still queued).
+	syncedLocal := f.createDraft(t, map[string]any{"subject": "Synced local", "body_html": "<p>On IMAP</p>"})
+	f.syncDrafts(t)
+	unsyncedLocal := f.createDraft(t, map[string]any{"subject": "Unsynced local", "body_html": "<p>Queued only</p>"})
+
+	// Seed a draft in Bob's Workspace for cross-Workspace isolation checks.
+	bobAcct := createMailAccountHTTP(t, f.isolationFixture, f.bobCookie, map[string]any{
+		"name": "Bob", "email": "bob@example.test",
+		"imap_host": "imap.example.test", "imap_port": 993, "imap_security": "tls",
+		"imap_username": "bob@example.test", "imap_password": "bob-password",
+	})
+	resp, raw := doJSONReq(t, f.ti, http.MethodPost, mailDraftsPath, map[string]any{
+		"account_id": bobAcct.ID, "subject": "Bob private draft", "body_html": "<p>Secret</p>",
+	}, f.bobCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, raw, http.StatusCreated, "")
+	bobDraft := decodeIsolation[mail.MailDraftResource](t, raw)
+
+	// 1. Validation errors return 422.
+	for _, bad := range []map[string]any{
+		{},
+		{"all": true, "draft_ids": []string{syncedLocal.ID}},
+		{"draft_ids": []string{syncedLocal.ID}, "account_id": f.account.ID},
+	} {
+		resp, raw = doJSONReq(t, f.ti, http.MethodPost, discardPath, bad, f.aliceCookie, f.headers())
+		assertAccountStatus(t, resp, raw, http.StatusUnprocessableEntity, "validation_failed")
+	}
+
+	// 2. Strict 404 atomicity: any invalid/missing/foreign/non-Drafts ID fails the whole batch with zero partial discards.
+	for _, bad := range []map[string]any{
+		{"draft_ids": []string{syncedLocal.ID, "drf_00000000000000000000000000"}},
+		{"draft_ids": []string{syncedLocal.ID}, "message_ids": []string{inboxMsg.ID}},
+		{"draft_ids": []string{syncedLocal.ID, bobDraft.ID}},
+		{"message_ids": []string{remoteAttDraft.ID, "msg_00000000000000000000000000"}},
+		{"all": true, "account_id": bobAcct.ID},
+	} {
+		resp, raw = doJSONReq(t, f.ti, http.MethodPost, discardPath, bad, f.aliceCookie, f.headers())
+		assertAccountStatus(t, resp, raw, http.StatusNotFound, "not_found")
+	}
+	if page := draftsViewHTTP(t, f.isolationFixture, f.aliceCookie); page.TotalCount != 3 {
+		t.Fatalf("partial discard occurred after 404s: total=%d items=%+v", page.TotalCount, page.Items)
+	}
+	if page := draftsViewHTTP(t, f.isolationFixture, f.bobCookie); page.TotalCount != 1 {
+		t.Fatalf("Bob's draft touched after Alice's 404: %+v", page)
+	}
+
+	// 3. Mixed batch discard: synced local + unsynced local + remote draft with attachment.
+	resp, raw = doJSONReq(t, f.ti, http.MethodPost, discardPath, map[string]any{
+		"draft_ids":   []string{syncedLocal.ID, unsyncedLocal.ID},
+		"message_ids": []string{remoteAttDraft.ID},
+	}, f.aliceCookie, f.headers())
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	discardRes := decodeIsolation[mail.DiscardMailDraftsResult](t, raw)
+	if discardRes.DeletedCount != 3 || len(discardRes.DraftIDs) != 2 || len(discardRes.MessageIDs) != 1 {
+		t.Fatalf("mixed discard result = %+v, want deleted=3 (2 drafts, 1 message)", discardRes)
+	}
+	if page := draftsViewHTTP(t, f.isolationFixture, f.aliceCookie); page.TotalCount != 0 {
+		t.Fatalf("Drafts view after mixed discard = %+v, want empty", page)
+	}
+	// Cleanup job removes both the synced local draft and the remote attachment draft from IMAP.
+	f.stream.waitJob(t, "", mail.KindCleanupDraft, "succeeded")
+	if got := f.remoteDrafts(t); len(got) != 0 {
+		t.Fatalf("provider Drafts after mixed discard = %d, want 0", len(got))
+	}
+	// Advancing the clock past DraftSyncDebounce must NOT sync the cancelled unsyncedLocal draft.
+	f.ti.Clock.Advance(mail.DraftSyncDebounce * 2)
+	triggerMailSyncAndWaitSSE(t, f.isolationFixture, f.stream, f.aliceCookie, f.account.ID, "succeeded")
+	if got := f.remoteDrafts(t); len(got) != 0 {
+		t.Fatalf("cancelled unsynced draft leaked to provider Drafts: %d", len(got))
+	}
+	// INBOX message and Bob's draft are untouched.
+	if got := subjectsInFolder(t, f.isolationFixture, f.aliceCookie, folders["INBOX"].ID); got["Keep inbox"].ID != inboxMsg.ID {
+		t.Fatalf("INBOX changed unexpectedly: %v", got)
+	}
+	if page := draftsViewHTTP(t, f.isolationFixture, f.bobCookie); page.TotalCount != 1 {
+		t.Fatalf("Bob's draft changed unexpectedly: %+v", page)
+	}
+
+	// 4. EmptyFolder on RoleDrafts discards local + remote drafts while preserving
+	// an Undo Send draft and a remote draft arriving after the snapshot.
+	f.setUndoDelay(t, 30)
+	sendingDraft := f.createDraft(t, map[string]any{
+		"to":        []map[string]string{{"address": "dan@example.test"}},
+		"subject":   "Held for undo send",
+		"body_html": "<p>Keep me</p>",
+	})
+	f.syncDrafts(t)
+	_ = f.send(t, sendingDraft.ID, "", http.StatusAccepted, "")
+
+	d1 := f.createDraft(t, map[string]any{"subject": "Empty me local", "body_html": "<p>Local</p>"})
+	f.syncDrafts(t)
+	remoteRaw := "From: Alice <alice@example.test>\r\nSubject: Empty me remote\r\n" +
+		"Date: Mon, 30 Nov 2026 09:10:00 +0000\r\nMessage-ID: <empty-remote-1@example.test>\r\n\r\nRemote\r\n"
+	if _, err := f.box.Deliver("Drafts", []byte(remoteRaw), fakemail.WithFlags(imap.FlagDraft, imap.FlagSeen)); err != nil {
+		t.Fatal(err)
+	}
+	triggerMailSyncAndWaitSSE(t, f.isolationFixture, f.stream, f.aliceCookie, f.account.ID, "succeeded")
+	if page := draftsViewHTTP(t, f.isolationFixture, f.aliceCookie); page.TotalCount != 2 {
+		t.Fatalf("Drafts view before EmptyFolder = %+v, want 2", page)
+	}
+
+	// Deliver another remote draft AFTER Outpost's sync snapshot; EmptyFolder must not touch it.
+	afterRaw := "From: Alice <alice@example.test>\r\nSubject: Arrived after snapshot\r\n" +
+		"Date: Mon, 30 Nov 2026 09:15:00 +0000\r\nMessage-ID: <after-snapshot@example.test>\r\n\r\nSurvive\r\n"
+	if _, err := f.box.Deliver("Drafts", []byte(afterRaw), fakemail.WithFlags(imap.FlagDraft, imap.FlagSeen)); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, raw = doJSONReq(t, f.ti, http.MethodPost, mailFoldersManagePath+"/"+folders["Drafts"].ID+"/empty", nil, f.aliceCookie, f.headers())
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	emptyRes := decodeIsolation[mail.EmptyMailFolderResult](t, raw)
+	if emptyRes.DeletedCount != 2 || !slices.Equal(emptyRes.DiscardedDraftIDs, []string{d1.ID}) || len(emptyRes.DiscardedMessageIDs) != 1 {
+		t.Fatalf("EmptyFolder(Drafts) = %+v, want deleted=2 (1 local, 1 remote)", emptyRes)
+	}
+	f.stream.waitJob(t, "", mail.KindCleanupDraft, "succeeded")
+
+	// On the provider, both emptied drafts are gone while Held for undo send AND Arrived after snapshot survive!
+	var remainingSubjects []string
+	for _, m := range f.remoteDrafts(t) {
+		rawStr := string(m.Raw)
+		switch {
+		case strings.Contains(rawStr, "Held for undo send"):
+			remainingSubjects = append(remainingSubjects, "Held for undo send")
+		case strings.Contains(rawStr, "Arrived after snapshot"):
+			remainingSubjects = append(remainingSubjects, "Arrived after snapshot")
+		default:
+			t.Fatalf("unexpected remote draft survived EmptyFolder:\n%s", rawStr)
+		}
+	}
+	slices.Sort(remainingSubjects)
+	if !slices.Equal(remainingSubjects, []string{"Arrived after snapshot", "Held for undo send"}) {
+		t.Fatalf("remaining remote drafts after EmptyFolder = %v, want [Arrived after snapshot, Held for undo send]", remainingSubjects)
+	}
+
+	// 5. Sync picks up Arrived after snapshot, then discard all=true clears everything for Alice (leaving Bob untouched).
+	triggerMailSyncAndWaitSSE(t, f.isolationFixture, f.stream, f.aliceCookie, f.account.ID, "succeeded")
+	_ = f.createDraft(t, map[string]any{"subject": "Final local draft", "body_html": "<p>Bye</p>"})
+	if page := draftsViewHTTP(t, f.isolationFixture, f.aliceCookie); page.TotalCount != 2 {
+		t.Fatalf("Drafts view before discard all = %+v, want 2", page)
+	}
+	resp, raw = doJSONReq(t, f.ti, http.MethodPost, discardPath, map[string]any{"all": true}, f.aliceCookie, f.headers())
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	allRes := decodeIsolation[mail.DiscardMailDraftsResult](t, raw)
+	if allRes.DeletedCount != 2 || len(allRes.DraftIDs) != 1 || len(allRes.MessageIDs) != 1 {
+		t.Fatalf("discard all = %+v, want deleted=2 (1 draft, 1 message)", allRes)
+	}
+	if page := draftsViewHTTP(t, f.isolationFixture, f.aliceCookie); page.TotalCount != 0 {
+		t.Fatalf("Drafts view after discard all = %+v, want 0", page)
+	}
+	if page := draftsViewHTTP(t, f.isolationFixture, f.bobCookie); page.TotalCount != 1 {
+		t.Fatalf("Bob's draft affected by Alice's discard all: %+v", page)
+	}
+
+	// 6. A message still moving into Drafts (uidvalidity = 0) fails with 409
+	// mail_message_moving and leaves companion local drafts untouched.
+	movingRaw := "From: Alice <alice@example.test>\r\nSubject: Moving into drafts\r\n" +
+		"Date: Mon, 30 Nov 2026 09:20:00 +0000\r\nMessage-ID: <moving-draft@example.test>\r\n\r\nBody\r\n"
+	if _, err := f.box.Deliver("Drafts", []byte(movingRaw), fakemail.WithFlags(imap.FlagDraft, imap.FlagSeen)); err != nil {
+		t.Fatal(err)
+	}
+	triggerMailSyncAndWaitSSE(t, f.isolationFixture, f.stream, f.aliceCookie, f.account.ID, "succeeded")
+	movingMsg := subjectsInFolder(t, f.isolationFixture, f.aliceCookie, folders["Drafts"].ID)["Moving into drafts"]
+	if movingMsg.ID == "" {
+		t.Fatal("missing Moving into drafts message")
+	}
+	keepLocal := f.createDraft(t, map[string]any{"subject": "Stay during 409", "body_html": "<p>Keep</p>"})
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(),
+		`UPDATE mail_messages SET uidvalidity = 0, uid = -1 WHERE id = ?`, movingMsg.ID); err != nil {
+		t.Fatal(err)
+	}
+	resp, raw = doJSONReq(t, f.ti, http.MethodPost, discardPath, map[string]any{
+		"draft_ids":   []string{keepLocal.ID},
+		"message_ids": []string{movingMsg.ID},
+	}, f.aliceCookie, f.headers())
+	assertAccountStatus(t, resp, raw, http.StatusConflict, "mail_message_moving")
+	resp, raw = doJSONReq(t, f.ti, http.MethodPost, discardPath, map[string]any{"all": true}, f.aliceCookie, f.headers())
+	assertAccountStatus(t, resp, raw, http.StatusConflict, "mail_message_moving")
+	resp, raw = doJSONReq(t, f.ti, http.MethodPost, mailFoldersManagePath+"/"+folders["Drafts"].ID+"/empty", nil, f.aliceCookie, f.headers())
+	assertAccountStatus(t, resp, raw, http.StatusConflict, "mail_message_moving")
+	if page := draftsViewHTTP(t, f.isolationFixture, f.aliceCookie); page.TotalCount != 2 {
+		t.Fatalf("Drafts view after 409 conflict = %+v, want both drafts preserved (2)", page)
+	}
+}

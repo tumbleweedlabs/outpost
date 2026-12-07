@@ -56,24 +56,27 @@ export type FolderDialogState =
   | { kind: 'delete'; folder: MailFolder }
   | { kind: 'empty'; folder: MailFolder };
 
-/** New folder, Rename, Delete and Empty Trash/Spam, one dialog at a time. */
+/** New folder, Rename, Delete and Empty Drafts/Trash/Spam, one dialog at a time. */
 export function FolderDialog({
   userID,
   state,
   folders,
+  draftsAccountCounts,
   onEmptied,
   onClose,
 }: {
   userID: string;
   state: FolderDialogState;
   folders?: MailFolder[];
+  draftsAccountCounts?: Record<string, number>;
   onEmptied?: (folder: MailFolder) => void;
   onClose: () => void;
 }) {
   if (state.kind === 'delete') return <DeleteFolderDialog userID={userID} folder={state.folder} onClose={onClose} />;
   if (state.kind === 'empty') {
     const current = folders?.find((f) => f.id === state.folder.id) ?? state.folder;
-    return <EmptyFolderDialog userID={userID} folder={current} onEmptied={onEmptied} onClose={onClose} />;
+    const draftCount = current.role === 'drafts' ? (draftsAccountCounts?.[current.account_id] ?? current.total_count) : undefined;
+    return <EmptyFolderDialog userID={userID} folder={current} draftCount={draftCount} onEmptied={onEmptied} onClose={onClose} />;
   }
   return <NameFolderDialog userID={userID} state={state} onClose={onClose} />;
 }
@@ -200,20 +203,23 @@ function DeleteFolderDialog({ userID, folder, onClose }: { userID: string; folde
 function EmptyFolderDialog({
   userID,
   folder,
+  draftCount,
   onEmptied,
   onClose,
 }: {
   userID: string;
   folder: MailFolder;
+  draftCount?: number;
   onEmptied?: (folder: MailFolder) => void;
   onClose: () => void;
 }) {
   const modal = useModal(onClose);
   const titleID = useId();
   const empty = useEmptyMailFolder(userID, onEmptied);
-  const roleLabel = folder.role === 'spam' ? 'Spam' : 'Trash';
+  const isDrafts = folder.role === 'drafts';
+  const roleLabel = folder.role === 'spam' ? 'Spam' : isDrafts ? 'Drafts' : 'Trash';
   const actionLabel = `Empty ${roleLabel}`;
-  const count = folder.total_count;
+  const count = isDrafts ? (draftCount ?? folder.total_count) : folder.total_count;
   const isEmpty = count === 0;
   return (
     <dialog
@@ -230,6 +236,10 @@ function EmptyFolderDialog({
       <h1 id={titleID}>{actionLabel}?</h1>
       {isEmpty ? (
         <p>{roleLabel} is already empty.</p>
+      ) : isDrafts ? (
+        <p>
+          Permanently discard {count === 1 ? '1 draft' : `all ${count} drafts`} in Drafts? This can’t be undone.
+        </p>
       ) : (
         <p>
           Permanently delete {count === 1 ? '1 message' : `all ${count} messages`} in {roleLabel}? This can’t be undone.
