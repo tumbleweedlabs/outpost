@@ -19,6 +19,10 @@ import (
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
+// startJobsManager constructs the durable job manager, wires SSE/Admin job
+// callbacks, and registers maintenance, backup, storage warning, Drive, search,
+// and pruning jobs. Must run after wireStreamCallbacks so sseHub.PublishChange
+// is subscribed on syncSvc before settingsSvc.OnWorkspaceChange.
 func (i *Instance) startJobsManager(
 	ctx context.Context,
 	store *db.Store,

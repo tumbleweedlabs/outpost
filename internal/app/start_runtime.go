@@ -41,6 +41,8 @@ func (i *Instance) runHeadlessBootstrap(ctx context.Context, cfg *config.Config,
 	return nil
 }
 
+// newSystemMonitoring creates the Admin system overview service and its
+// in-memory metrics sampler wired to adminStream without starting the sampler.
 func (i *Instance) newSystemMonitoring(
 	store *db.Store,
 	driveSvc *drive.Service,

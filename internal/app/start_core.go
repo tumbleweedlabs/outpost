@@ -19,6 +19,8 @@ import (
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
+// authorizeMutation delegates mutation authorization to the active auth service
+// once published on the Instance, failing closed when auth is not yet wired.
 func (i *Instance) authorizeMutation(ctx context.Context, q *sqlcgen.Queries, p *authctx.Principal, admin, stepUp bool) error {
 	svc := i.Auth()
 	if svc == nil {
@@ -27,6 +29,8 @@ func (i *Instance) authorizeMutation(ctx context.Context, q *sqlcgen.Queries, p 
 	return svc.AuthorizeMutation(ctx, q, p, admin, stepUp)
 }
 
+// startCoreServices constructs the mailer, settings, auth, and provider OAuth
+// services and returns them to Start without assigning Instance fields early.
 func (i *Instance) startCoreServices(
 	store *db.Store,
 	cryptoSvc *crypto.Service,
