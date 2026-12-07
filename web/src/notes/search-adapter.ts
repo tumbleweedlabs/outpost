@@ -6,7 +6,7 @@ import {
   searchNotesRequest,
   validateNoteSearch,
   type NoteSearchParams,
-} from './search';
+} from './search-query';
 
 export type NoteSearchHit = NonNullable<Awaited<ReturnType<typeof searchNotesRequest>>['items']>[number];
 

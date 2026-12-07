@@ -1,14 +1,19 @@
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { dirname, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { APIError } from '../api/result';
 import { createCalendarSearchAdapter, calendarSearchAdapter } from '../calendar/search-adapter';
 import { validateCalendarSearch } from '../calendar/dates';
 import { createContactsSearchAdapter, contactsSearchAdapter } from '../contacts/search-adapter';
-import { validateContactSearch } from '../contacts/search';
-import { createDriveSearchAdapter, driveSearchAdapter, validateDriveSearch } from '../drive/search-adapter';
+import { validateContactSearch } from '../contacts/search-query';
+import { createDriveSearchAdapter, driveSearchAdapter } from '../drive/search-adapter';
+import { validateDriveSearch } from '../drive/search-query';
 import { createMailSearchAdapter, mailSearchAdapter } from '../mail/search-adapter';
-import { validateMailSearch } from '../mail/search';
+import { validateMailSearch } from '../mail/search-query';
 import { createNotesSearchAdapter, notesSearchAdapter } from '../notes/search-adapter';
-import { validateNoteSearch } from '../notes/search';
+import { validateNoteSearch } from '../notes/search-query';
 import { createTasksSearchAdapter, tasksSearchAdapter } from './tasks-search-adapter';
 import {
   focusFirstSearchResult,
@@ -83,6 +88,99 @@ describe('Pillar search adapter registry & focus-first-result', () => {
 
     disposeThird();
     expect(focusFirstSearchResult('calendar')).toBe(false);
+  });
+
+  it('keeps the five Pillar search adapters free of Pillar search UI, schedule, tasks, and Pillar CSS imports', () => {
+    const srcRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+    const resolveLocal = (fromFile: string, specifier: string): string | null => {
+      if (!specifier.startsWith('.')) return null;
+      const base = resolve(dirname(fromFile), specifier);
+      const candidates = [
+        base,
+        `${base}.ts`,
+        `${base}.tsx`,
+        `${base}.css`,
+        resolve(base, 'index.ts'),
+        resolve(base, 'index.tsx'),
+      ];
+      for (const candidate of candidates) {
+        if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
+      }
+      return null;
+    };
+
+    const runtimeSpecifiers = (filePath: string): string[] => {
+      const source = readFileSync(filePath, 'utf8');
+      const kind = filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+      const ast = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, false, kind);
+      const out: string[] = [];
+      for (const stmt of ast.statements) {
+        if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
+          const clause = stmt.importClause;
+          if (clause?.isTypeOnly) continue;
+          if (
+            clause &&
+            !clause.name &&
+            clause.namedBindings &&
+            ts.isNamedImports(clause.namedBindings) &&
+            clause.namedBindings.elements.length > 0 &&
+            clause.namedBindings.elements.every((el) => el.isTypeOnly)
+          ) {
+            continue;
+          }
+          out.push(stmt.moduleSpecifier.text);
+        } else if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)) {
+          if (stmt.isTypeOnly) continue;
+          if (
+            stmt.exportClause &&
+            ts.isNamedExports(stmt.exportClause) &&
+            stmt.exportClause.elements.length > 0 &&
+            stmt.exportClause.elements.every((el) => el.isTypeOnly)
+          ) {
+            continue;
+          }
+          out.push(stmt.moduleSpecifier.text);
+        }
+      }
+      return out;
+    };
+
+    const collectTransitiveRuntimeImports = (entryRelative: string): string[] => {
+      const seen = new Set<string>();
+      const queue = [resolve(srcRoot, entryRelative)];
+      while (queue.length > 0) {
+        const current = queue.shift()!;
+        if (seen.has(current)) continue;
+        seen.add(current);
+        if (current.endsWith('.css')) continue;
+        for (const spec of runtimeSpecifiers(current)) {
+          const target = resolveLocal(current, spec);
+          if (target && !seen.has(target)) queue.push(target);
+        }
+      }
+      return [...seen].map((file) => relative(srcRoot, file).replaceAll('\\', '/')).sort();
+    };
+
+    const adapters = [
+      'calendar/search-adapter.ts',
+      'contacts/search-adapter.ts',
+      'drive/search-adapter.ts',
+      'notes/search-adapter.ts',
+      'mail/search-adapter.ts',
+    ];
+    const forbidden = [
+      /^calendar\/schedule\.tsx$/,
+      /(?:^|\/)(?:drive|contacts)\.css$/,
+      /^mail\/search\.css$/,
+      /^tasks\//,
+      /^(?:calendar|contacts|drive|notes|mail)\/search\.tsx$/,
+    ];
+
+    for (const adapter of adapters) {
+      const imports = collectTransitiveRuntimeImports(adapter);
+      const violations = imports.filter((file) => forbidden.some((pattern) => pattern.test(file)));
+      expect(violations, `${adapter} transitively imports forbidden modules`).toEqual([]);
+    }
   });
 });
 
