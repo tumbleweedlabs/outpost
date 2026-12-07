@@ -262,10 +262,10 @@ test('switches between Compact and Comfortable row density and shows Contacts ph
 
   await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
 
-  const senderPhotoRequests: string[] = [];
+  const senderPhotoPayloads: { addresses?: string[]; message_ids?: string[] }[] = [];
   page.on('request', (req) => {
-    if (req.url().includes('/api/v1/mail/sender-photos')) {
-      senderPhotoRequests.push(req.url());
+    if (req.url().includes('/api/v1/mail/sender-photos') && req.method() === 'POST') {
+      senderPhotoPayloads.push((req.postDataJSON() as { addresses?: string[]; message_ids?: string[] } | null) ?? {});
     }
   });
 
@@ -279,7 +279,7 @@ test('switches between Compact and Comfortable row density and shows Contacts ph
   // Default density is Compact: no avatars rendered and no sender-photo lookup fired.
   await expect(list).toHaveAttribute('data-density', 'compact');
   await expect(list.getByTestId('mail-sender-avatar')).toHaveCount(0);
-  expect(senderPhotoRequests).toHaveLength(0);
+  expect(senderPhotoPayloads).toHaveLength(0);
 
   // Switch to Comfortable via the Mail Row density menu.
   await listPane.getByTestId('mail-density-menu').click();
@@ -295,8 +295,12 @@ test('switches between Compact and Comfortable row density and shows Contacts ph
   expect((await photosLoaded).ok()).toBe(true);
 
   await expect(list).toHaveAttribute('data-density', 'comfortable');
-  // One batched lookup for all three rows, never one request per row.
-  expect(senderPhotoRequests).toHaveLength(1);
+  // Batched lookup sends all three rows together, never one request per row
+  // (a coalesced SSE initial-open invalidation on ['mail', userID] may refetch the same batch).
+  expect(senderPhotoPayloads.length).toBeGreaterThanOrEqual(1);
+  for (const payload of senderPhotoPayloads) {
+    expect(payload.addresses).toEqual(['dana@corp.example', 'nophoto@example.test', 'quinn@harper.example']);
+  }
 
   // Quinn renders their Outpost Contact photo; others fall back to coloured initials.
   const quinnAvatar = listPane.getByRole('button', { name: /Trail map/ }).getByTestId('mail-sender-avatar');
