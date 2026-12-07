@@ -8,6 +8,7 @@ import { addAttendees, attendeeKey, attendeeOptions, filterMatchingAttendeeHits,
 const suggestionLimit = 8;
 
 type ContactSearchItems = NonNullable<Awaited<ReturnType<typeof searchContactsRequest>>['items']>;
+const emptyHits: ContactSearchItems = [];
 type LastHits = {
   userID: string;
   items: ContactSearchItems;
@@ -40,7 +41,7 @@ export function AttendeeField({ userID, attendees, text, setAttendees, setText }
   if (q === '' || results.isError) {
     if (last !== null) setLast(null);
   } else if (results.data !== undefined) {
-    const freshItems = results.data.items ?? [];
+    const freshItems = results.data.items ?? emptyHits;
     if (last === null || last.userID !== userID || last.items !== freshItems) {
       setLast({ userID, items: freshItems });
     }
