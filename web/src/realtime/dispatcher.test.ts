@@ -131,8 +131,8 @@ describe('WorkspaceEventDispatcher — terminal auth stops & Admin isolation', (
     dispatcher.start();
     const conn = transport.latest();
     conn.open();
-    // Drain the initial queueIfStarted mail refresh before testing teardown cancellation.
-    await vi.advanceTimersByTimeAsync(120);
+    // Drain the initial queueIfStarted mail (120ms) and storage-usage (200ms) refreshes before testing teardown cancellation.
+    await vi.advanceTimersByTimeAsync(200);
     mailFetch.mockClear();
     usageFetch.mockClear();
     searchFetch.mockClear();
@@ -544,8 +544,8 @@ describe('WorkspaceEventDispatcher — cross-Pillar invalidation, jobs, reconnec
     dispatcher.start();
     const conn = transport.latest();
     conn.open();
-    // Initial open notifies all note subscribers with reconnect=false and drains birthday queueIfStarted.
-    await vi.advanceTimersByTimeAsync(120);
+    // Initial open notifies all note subscribers with reconnect=false and drains birthday (120ms) + storage-usage (200ms) queueIfStarted.
+    await vi.advanceTimersByTimeAsync(200);
     expect(note1Signals).toEqual([false]);
     expect(note2Signals).toEqual([false]);
 
@@ -780,5 +780,47 @@ describe('WorkspaceEventDispatcher — cross-Pillar invalidation, jobs, reconnec
     const pages = observer.getCurrentResult().data?.pages ?? [];
     expect(pages).toHaveLength(2);
     expect(pages.flatMap((p) => p.items)).toEqual(['p1', 'p2']);
+  });
+
+  it('refreshes storage-usage on initial stream open if started and re-runs after overlapping Drive bursts', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+
+    const refreshOne = createDeferred<string>();
+    const refreshTwo = createDeferred<string>();
+    let calls = 0;
+
+    const observer = observeQuery(queryClient, ['storage-usage', userID], () => {
+      calls += 1;
+      if (calls === 1) return Promise.resolve('normal');
+      if (calls === 2) return refreshOne.promise;
+      return refreshTwo.promise;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toBe(1);
+
+    // Stream opens after the initial usage query already completed, so queueIfStarted catches any
+    // Drive change that committed before the SSE stream registered on the server.
+    dispatcher.start();
+    const conn = transport.latest();
+    conn.open();
+    await vi.advanceTimersByTimeAsync(199);
+    expect(calls).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls).toBe(2);
+
+    // A Drive item.changed burst arrives while refreshOne is still in flight; once refreshOne
+    // resolves, storage-usage must re-run immediately to pick up the newer totals.
+    conn.emit('item.changed', { pillar: 'drive', resource_type: 'item', resource_id: 'itm-1' });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(calls).toBe(2);
+
+    refreshOne.resolve('warning');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toBe(3);
+
+    refreshTwo.resolve('exceeded');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(observer.getCurrentResult().data).toBe('exceeded');
   });
 });

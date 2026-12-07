@@ -78,6 +78,10 @@ func (s *Service) scan(ctx context.Context, root *os.Root, workspaceID string, s
 	}
 	var seen []foundItem
 	seenPaths := make(map[string]struct{}, len(rows))
+	hashFn := s.hashFile
+	if hashFn == nil {
+		hashFn = hashObservation
+	}
 	walk := discovery{
 		directory: observeDir,
 		exclude:   skipped,
@@ -87,7 +91,7 @@ func (s *Service) scan(ctx context.Context, root *os.Root, workspaceID string, s
 				if found.version() == old.LocalVersion && old.ContentHash != "" && !reusedLocalInode(old.LocalIdentity, found.localID) {
 					found.contentHash = old.ContentHash
 				} else {
-					hash, err := hashObservation(ctx, root, found)
+					hash, err := hashFn(ctx, root, found)
 					switch {
 					case err == nil:
 						found.contentHash = hash
@@ -126,7 +130,10 @@ func (s *Service) scan(ctx context.Context, root *os.Root, workspaceID string, s
 	}
 
 	now := time.Now()
-	outcome, err = s.reconcileItems(ctx, workspaceID, rows, seen, skipped, started, now, s.missingGrace())
+	reconciled, err := s.reconcileItems(ctx, workspaceID, rows, seen, skipped, started, now, s.missingGrace())
+	if !reconciled.retryAt.IsZero() {
+		outcome.retry(reconciled.retryAt)
+	}
 	if err != nil {
 		return outcome, err
 	}
@@ -142,7 +149,7 @@ func (s *Service) reconcileItems(
 	started, now time.Time,
 	grace time.Duration,
 ) (scanOutcome, error) {
-	outcome := scanOutcome{partial: len(skipped) > 0}
+	var outcome scanOutcome
 	prior := make(map[string]sqlcgen.DriveItem, len(rows))
 	seenPaths := make(map[string]struct{}, len(seen))
 	for _, row := range rows {
