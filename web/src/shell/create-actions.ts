@@ -80,6 +80,7 @@ export interface CreateActionAvailability {
 /** Optional pre-fill payload carried by `create:` (#485) or cross-Pillar triggers. */
 export interface CreateActionSeed {
   title?: string;
+  description?: string;
 }
 
 export interface ParsedCreateQuery {
