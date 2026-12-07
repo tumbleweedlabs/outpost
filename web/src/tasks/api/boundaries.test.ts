@@ -31,28 +31,11 @@ function staticRuntimeSpecifiers(filePath: string): string[] {
   const out: string[] = [];
   for (const stmt of ast.statements) {
     if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
+      // With verbatimModuleSyntax enabled, only `import type ...` is erased at runtime.
       if (stmt.importClause?.isTypeOnly) continue;
-      if (
-        stmt.importClause &&
-        !stmt.importClause.name &&
-        stmt.importClause.namedBindings &&
-        ts.isNamedImports(stmt.importClause.namedBindings) &&
-        stmt.importClause.namedBindings.elements.length > 0 &&
-        stmt.importClause.namedBindings.elements.every((el) => el.isTypeOnly)
-      ) {
-        continue;
-      }
       out.push(stmt.moduleSpecifier.text);
     } else if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)) {
       if (stmt.isTypeOnly) continue;
-      if (
-        stmt.exportClause &&
-        ts.isNamedExports(stmt.exportClause) &&
-        stmt.exportClause.elements.length > 0 &&
-        stmt.exportClause.elements.every((el) => el.isTypeOnly)
-      ) {
-        continue;
-      }
       out.push(stmt.moduleSpecifier.text);
     }
   }
