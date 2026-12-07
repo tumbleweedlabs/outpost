@@ -1324,11 +1324,6 @@
     overscroll-behavior: contain;
   }
 
-  .notes-editor-host .cm-cursor,
-  .notes-editor-host .cm-dropCursor {
-    border-inline-start-color: var(--accent);
-  }
-
   .notes-editor-host .cm-selectionBackground,
   .notes-editor-host .cm-content ::selection {
     background: var(--selection-bg);
@@ -1451,20 +1446,24 @@
   }
 
   .notes-editor-host .cm-styled-task {
-    inline-size: 1rem;
-    block-size: 1rem;
-    margin-inline: 0.125rem 0.45rem;
-    vertical-align: -0.125em;
+    font-size: inherit;
+    inline-size: 1.05em;
+    block-size: 1.05em;
+    margin-inline: 0.1em 0.45em;
+    vertical-align: -0.15em;
     accent-color: var(--accent);
     cursor: pointer;
   }
 
   .notes-editor-host .cm-styled-list-mark {
     display: inline-block;
-    min-inline-size: 1.25em;
+    box-sizing: border-box;
+    min-inline-size: var(--cm-list-marker, 1.5em);
     padding-inline-end: 0.35em;
     color: var(--text-secondary);
     text-align: end;
+    text-indent: 0;
+    white-space: nowrap;
   }
 
   .notes-editor-host .cm-styled-bullet {

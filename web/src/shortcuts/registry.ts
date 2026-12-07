@@ -4,7 +4,7 @@ export type ShortcutActionId =
   | 'shell.create'
   | 'shell.toggleSidebar'
   | 'shell.toggleRail'
-  | 'shell.toggleTaskList'
+  | 'shell.toggleWorkbench'
   | 'shell.focusFilter'
   | 'shell.cheatSheet'
   | 'shell.undo'
@@ -177,7 +177,7 @@ export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'shell.create', label: 'New item', scope: 'Shell', description: 'Create a new item in the current app', binding: 'c' },
   { id: 'shell.toggleSidebar', label: 'Toggle App Drawer', scope: 'Shell', description: 'Show or hide the app sidebar', binding: 'ctrl+[' },
   { id: 'shell.toggleRail', label: 'Toggle navigation rail', scope: 'Shell', description: 'Show or hide navigation labels', binding: '\\' },
-  { id: 'shell.toggleTaskList', label: 'Toggle Task List', scope: 'Shell', description: 'Show or hide the floating Task List', binding: 'ctrl+]' },
+  { id: 'shell.toggleWorkbench', label: 'Toggle Workbench', scope: 'Shell', description: 'Show or hide the Workbench drawer', binding: 'ctrl+]' },
   { id: 'shell.focusFilter', label: 'Focus filter', scope: 'Shell', description: 'Focus Workspace search scoped to the current app', binding: '/' },
   { id: 'nav.email', label: 'Go to Mail', scope: 'Navigation', description: 'Open Mail', binding: 'alt+shift+m' },
   { id: 'nav.drive', label: 'Go to Drive', scope: 'Navigation', description: 'Open Drive', binding: 'alt+shift+d' },
@@ -286,13 +286,56 @@ function conflictingShortcut<Id extends string>(
   );
 }
 
+/**
+ * Legacy shortcut action IDs mapped to their current canonical IDs so saved
+ * user overrides survive action renames without breaking muscle memory.
+ */
+export const SHORTCUT_ID_ALIASES: Readonly<Record<string, ShortcutActionId>> = {
+  'shell.toggleTaskList': 'shell.toggleWorkbench',
+};
+
+/**
+ * Resolves legacy shortcut IDs in a saved overrides map to their canonical IDs.
+ * Explicit overrides on the canonical ID always take precedence over aliases.
+ */
+export function normalizeShortcutOverrides(
+  overrides?: Record<string, string>,
+): Record<string, string> | undefined {
+  if (!overrides) return undefined;
+  let normalized: Record<string, string> | undefined;
+  for (const [legacyID, canonicalID] of Object.entries(SHORTCUT_ID_ALIASES)) {
+    const legacyBinding = overrides[legacyID];
+    if (legacyBinding && !overrides[canonicalID]) {
+      normalized ??= { ...overrides };
+      normalized[canonicalID] = legacyBinding;
+    }
+  }
+  return normalized ?? overrides;
+}
+
+/**
+ * Removes any legacy alias keys that map to `canonicalID` from a mutable
+ * overrides record before saving updated shortcut preferences.
+ */
+export function deleteLegacyShortcutAliases(
+  bindings: Record<string, string>,
+  canonicalID: ShortcutActionId,
+): void {
+  for (const [legacyID, targetID] of Object.entries(SHORTCUT_ID_ALIASES)) {
+    if (targetID === canonicalID) {
+      delete bindings[legacyID];
+    }
+  }
+}
+
 export function configuredShortcuts<Id extends string = ShortcutActionId>(
   overrides?: Record<string, string>,
   base: readonly ShortcutDefinition<Id>[] = shortcuts as readonly ShortcutDefinition<Id>[],
 ): readonly ShortcutDefinition<Id>[] {
-  if (!overrides) return base;
+  const effectiveOverrides = normalizeShortcutOverrides(overrides);
+  if (!effectiveOverrides) return base;
   let definitions = base.map((definition) => {
-    const binding = parseBinding(overrides[definition.id] ?? '');
+    const binding = parseBinding(effectiveOverrides[definition.id] ?? '');
     if (binding && !binding.some(isReserved)) {
       const normalized = binding.join(' ');
       return {

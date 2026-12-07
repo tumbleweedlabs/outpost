@@ -82,8 +82,8 @@ test.describe('Unified Workspace Header search on desktop', () => {
     expect(driveFirstOrder).toEqual(expect.arrayContaining(['Drive', 'Notes', 'Contacts', 'Calendar', 'Tasks']));
 
     // `>` command mode lists matching commands only.
-    await searchInput.fill('>sidebar');
-    await expect(dropdown.getByRole('group', { name: 'Commands', exact: true }).getByRole('option', { name: 'Hide sidebar' })).toBeVisible();
+    await searchInput.fill('>app drawer');
+    await expect(dropdown.getByRole('group', { name: 'Commands', exact: true }).getByRole('option', { name: 'Hide App Drawer' })).toBeVisible();
     await expect(dropdown.getByRole('group', { name: /^(Drive|Notes|Contacts|Calendar|Email|Tasks)$/ })).toHaveCount(0);
 
     // Clicking a result from another Pillar navigates there and browser Back returns to Drive.
@@ -570,6 +570,19 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(dropdown.getByRole('option').first()).toContainText('Plan winter retreat');
     await expect(dropdown.getByRole('option').first()).toContainText('T-01');
 
+    // Partial zero-leading prefix T-0 promotes the Tasks group to index 0 and lists T-01..T-04.
+    await searchInput.fill('T-0');
+    await expect(tasksGroup.getByRole('option', { name: /^Plan winter retreat/ })).toBeVisible();
+    await expect(tasksGroup.getByRole('option', { name: /^Order snowshoes/ })).toBeVisible();
+    await expect(tasksGroup.getByRole('option', { name: /^Buy 1 lantern/ })).toBeVisible();
+    const partialZeroOrder = await dropdown.locator('.header-search-group-label').allTextContents();
+    expect(partialZeroOrder[0]).toBe('Tasks');
+
+    // Return to T-01 and press Enter to open the pinned Task.
+    await searchInput.fill('T-01');
+    await expect(dropdown.getByRole('option').first()).toContainText('Plan winter retreat');
+    await expect(dropdown.getByRole('option').first()).toContainText('T-01');
+
     await searchInput.press('Enter');
     await expect(page).toHaveURL(/\/tasks\/T-01$/);
     await expect(page.getByTestId('task-dialog-title')).toHaveValue('Plan winter retreat');
@@ -654,6 +667,74 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(tasksGroup.getByRole('option', { name: /Buy 1 lantern/ })).toHaveCount(0);
     await colChip.click();
     await expect(searchInput).toHaveValue('');
+  });
+
+  test('acts as a Spotlight app launcher on strict app-name prefixes without hijacking content searches', async ({ page, context, origin, dataDir }) => {
+    await seedCrossPillarBeacon(context, origin, dataDir);
+    await page.goto('/drive');
+    await expect(page.getByRole('heading', { level: 1, name: 'Drive', exact: true })).toBeVisible();
+
+    const searchInput = page.getByTestId('header-search-input');
+    const dropdown = page.getByTestId('header-search-dropdown');
+
+    // 1. Typing a 2+ char app-name prefix puts the Apps group at index 0 above "See all in Drive" and launches immediately on Enter.
+    await page.keyboard.press('ControlOrMeta+k');
+    await searchInput.fill('cal');
+    const appsGroup = dropdown.getByRole('group', { name: 'Apps', exact: true });
+    await expect(appsGroup.getByRole('option', { name: 'Calendar', exact: true })).toBeVisible();
+    const calOrder = await dropdown.locator('.header-search-group-label').allTextContents();
+    expect(calOrder[0]).toBe('Apps');
+    await expect(dropdown.getByRole('option').first()).toHaveText('Calendar');
+    await expect(dropdown.getByRole('option').first()).toHaveAttribute('data-highlighted', '');
+    await searchInput.press('Enter');
+    await expect(page).toHaveURL(origin + '/calendar');
+    await expect(page.getByRole('heading', { level: 1, name: 'Calendar', exact: true })).toBeVisible();
+
+    // 2. The `email` alias promotes Mail to index 0 and launches /mail on Enter.
+    await page.keyboard.press('ControlOrMeta+k');
+    await searchInput.fill('email');
+    await expect(appsGroup.getByRole('option', { name: 'Mail', exact: true })).toBeVisible();
+    await expect(dropdown.getByRole('option').first()).toHaveText('Mail');
+    await searchInput.press('Enter');
+    await expect(page).toHaveURL(/\/mail/);
+
+    // 3. `settings` promotes User Settings to Apps while keeping deeper Settings: <section> in the lower Go to group without duplicating User Settings.
+    await page.keyboard.press('ControlOrMeta+k');
+    await searchInput.fill('settings');
+    await expect(appsGroup.getByRole('option', { name: 'User Settings', exact: true })).toBeVisible();
+    const goToGroup = dropdown.getByRole('group', { name: 'Go to', exact: true });
+    await expect(goToGroup.getByRole('option', { name: 'Settings: Calendar', exact: true })).toBeVisible();
+    await expect(goToGroup.getByRole('option', { name: 'User Settings', exact: true })).toHaveCount(0);
+    await searchInput.press('Enter');
+    await expect(page).toHaveURL(/\/settings/);
+
+    // 4. `admin` promotes Admin for an admin user and launches /admin.
+    await page.keyboard.press('ControlOrMeta+k');
+    await searchInput.fill('admin');
+    await expect(appsGroup.getByRole('option', { name: 'Admin', exact: true })).toBeVisible();
+    await searchInput.press('Enter');
+    await expect(page).toHaveURL(/\/admin/);
+
+    // 5. Reverse-prefixes (`caldav`), generic keywords (`schedule`, `files`, `docs`, `people`), single-char queries, and scoped searches never promote Apps.
+    await page.goto('/drive');
+    await expect(page.getByRole('heading', { level: 1, name: 'Drive', exact: true })).toBeVisible();
+    await page.keyboard.press('ControlOrMeta+k');
+    const seeAllDrive = dropdown.getByTestId('header-search-see-all-drive');
+    for (const nonLauncher of ['c', 'caldav', 'schedule', 'files', 'docs', 'people']) {
+      await searchInput.fill(nonLauncher);
+      await expect(seeAllDrive).toBeVisible();
+      await expect(dropdown.getByRole('option').first()).toHaveText('See all in Drive');
+      await expect(appsGroup).toHaveCount(0);
+    }
+
+    // Scoped search (`/`) never promotes Apps even on an app prefix.
+    await searchInput.press('Escape');
+    await searchInput.press('Escape');
+    await page.keyboard.press('/');
+    await expect(page.getByTestId('header-search-scope')).toContainText('In: Drive');
+    await searchInput.fill('cal');
+    await expect(seeAllDrive).toHaveAttribute('data-highlighted', '');
+    await expect(appsGroup).toHaveCount(0);
   });
 });
 
