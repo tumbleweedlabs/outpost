@@ -12,6 +12,8 @@ export type NoteLoadingState = 'opening' | 'indexing' | 'ready' | 'error';
 export interface NoteSessionSnapshot {
   readonly doc: NoteDocument | null;
   readonly source: { readonly content: string; readonly revision: number };
+  readonly draftContent: string;
+  readonly draftOrigin: string | null;
   readonly loading: NoteLoadingState;
   readonly problem: NoteProblem | null;
   readonly comparisonDraft: string;
@@ -83,7 +85,7 @@ export interface NoteSession {
   dirty: () => boolean;
   draft: () => string;
   pending: () => boolean;
-  onChange: (content: string) => void;
+  onChange: (content: string, origin?: string | null) => void;
   flushSave: () => Promise<void>;
   rename: (name: string) => Promise<boolean | undefined>;
   reloadLatest: () => Promise<boolean | undefined>;
@@ -159,6 +161,8 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
   let snapshot: NoteSessionSnapshot = {
     doc: null,
     source: { content: '', revision: 0 },
+    draftContent: '',
+    draftOrigin: null,
     loading: 'opening',
     problem: null,
     comparisonDraft: '',
@@ -227,7 +231,13 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
 
   function update(changes: Partial<NoteSessionSnapshot>, runEpoch = epoch) {
     if (!isAlive(runEpoch)) return;
-    const next: NoteSessionSnapshot = { ...snapshot, ...changes, isDirty: dirty() };
+    const next: NoteSessionSnapshot = {
+      ...snapshot,
+      ...changes,
+      draftContent,
+      draftOrigin: 'draftOrigin' in changes ? (changes.draftOrigin ?? null) : snapshot.draftOrigin,
+      isDirty: dirty(),
+    };
     let changed = false;
     for (const key of Object.keys(next) as Array<keyof NoteSessionSnapshot>) {
       if (!Object.is(snapshot[key], next[key])) {
@@ -323,6 +333,8 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
       loading: 'ready',
       doc: base,
       source: { revision: snapshot.source.revision + 1, content: draftContent },
+      draftContent,
+      draftOrigin: null,
       isDirty: dirty(),
     });
   }
@@ -344,6 +356,7 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
       comparisonDraft: '',
       error: '',
       loading: 'ready',
+      draftOrigin: null,
       ...(clearStatus ? { status: 'idle' } : {}),
       ...(resetEditor ? { source: { revision: snapshot.source.revision + 1, content: loaded.content } } : {}),
     }, runEpoch);
@@ -409,6 +422,7 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
             local: 'stored',
             loading: 'ready',
             doc: base,
+            draftOrigin: null,
             source: { revision: snapshot.source.revision + 1, content: draftContent },
             ...(restored.conflicted ? { problem, comparisonDraft: draftContent } : {}),
           }, runEpoch);
@@ -554,12 +568,13 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
     }, autosaveDelay);
   }
 
-  function onChange(content: string) {
+  function onChange(content: string, origin: string | null = null) {
     if (!active) return;
     if (content !== draftContent) attempt = undefined;
     draftContent = content;
     ++storageRevision;
     update({
+      draftOrigin: origin,
       ...(recoveryTimer === undefined ? { local: 'pending' as const } : {}),
       ...(problem?.kind === 'conflict' ? { comparisonDraft: content } : {}),
     });
@@ -773,10 +788,18 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
 
   function discard(): Promise<void> {
     clearSaveTimer();
-    draftContent = base?.content ?? '';
+    const nextContent = base?.content ?? '';
+    const changed = draftContent !== nextContent;
+    draftContent = nextContent;
     attempt = undefined;
     attemptedSave = undefined;
-    setProblem(null);
+    problem = null;
+    update({
+      problem: null,
+      comparisonDraft: '',
+      draftOrigin: null,
+      ...(changed ? { source: { revision: snapshot.source.revision + 1, content: draftContent }, status: 'idle' } : {}),
+    });
     return persistDraft();
   }
 

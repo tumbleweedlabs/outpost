@@ -1,5 +1,5 @@
 import { autocompletion } from '@codemirror/autocomplete';
-import { Annotation, Compartment, EditorState, StateField, Text, type Extension } from '@codemirror/state';
+import { Annotation, Compartment, EditorSelection, EditorState, StateField, Text, Transaction, type Extension } from '@codemirror/state';
 import {
   Decoration,
   EditorView,
@@ -26,6 +26,7 @@ import { completeWikilink, wikilinkWidgets } from './wikilink-editor';
 
 export type EditorMode = 'styled' | 'raw';
 export const propertyEdit = Annotation.define<boolean>();
+export const externalSync = Annotation.define<boolean>();
 
 /**
  * CodeMirror's default keymap minus bindings that collide with Outpost's global
@@ -62,6 +63,67 @@ export function detectLineSeparator(content: string): '\r\n' | '\n' {
  */
 export function serializeEditorDoc(state: EditorState): string {
   return state.doc.sliceString(0, state.doc.length, state.lineBreak);
+}
+
+/**
+ * Synchronize a live CodeMirror view with an external draft update (for example
+ * from another editor in the same tab sharing the same NoteSession, or a
+ * programmatic clear after Save as Note) without triggering onDocChange back
+ * into the session or polluting local undo history.
+ */
+export function syncEditorDoc(
+  view: EditorView,
+  nextDoc: string,
+  rebuildState: (doc: string) => EditorState,
+): boolean {
+  const currentDoc = serializeEditorDoc(view.state);
+  if (currentDoc === nextDoc) return false;
+
+  const nextLineSeparator = detectLineSeparator(nextDoc);
+  if (nextLineSeparator !== view.state.lineBreak) {
+    const state = rebuildState(nextDoc);
+    const previous = view.state.selection;
+    const clamp = (position: number) => Math.min(position, state.doc.length);
+    const selection = EditorSelection.create(
+      previous.ranges.map(({ anchor, head }) => EditorSelection.range(clamp(anchor), clamp(head))),
+      previous.mainIndex,
+    );
+    const { scrollTop, scrollLeft } = view.scrollDOM;
+    view.setState(state.update({ selection }).state);
+    view.scrollDOM.scrollTop = scrollTop;
+    view.scrollDOM.scrollLeft = scrollLeft;
+    return true;
+  }
+
+  const currentInternal = view.state.doc.toString();
+  const nextInternal = nextLineSeparator === '\r\n'
+    ? nextDoc.split('\r\n').join('\n')
+    : nextDoc;
+
+  let prefix = 0;
+  const maxPrefix = Math.min(currentInternal.length, nextInternal.length);
+  while (prefix < maxPrefix && currentInternal.charCodeAt(prefix) === nextInternal.charCodeAt(prefix)) {
+    prefix++;
+  }
+  let suffix = 0;
+  const maxSuffix = Math.min(currentInternal.length - prefix, nextInternal.length - prefix);
+  while (
+    suffix < maxSuffix &&
+    currentInternal.charCodeAt(currentInternal.length - 1 - suffix) ===
+      nextInternal.charCodeAt(nextInternal.length - 1 - suffix)
+  ) {
+    suffix++;
+  }
+
+  const from = prefix;
+  const to = currentInternal.length - suffix;
+  const insert = nextInternal.slice(prefix, nextInternal.length - suffix);
+
+  view.dispatch({
+    changes: { from, to, insert },
+    annotations: [externalSync.of(true), Transaction.addToHistory.of(false)],
+  });
+  return true;
 }
 
 export const outpostHighlightStyle = HighlightStyle.define([
@@ -112,6 +174,7 @@ const styledFrontmatter = StateField.define<DecorationSet>({
 
 const protectHiddenFrontmatter = EditorState.changeFilter.of((transaction) => {
   if (!transaction.docChanged || transaction.annotation(propertyEdit) ||
+    transaction.annotation(externalSync) ||
     transaction.isUserEvent('undo') || transaction.isUserEvent('redo')) return true;
   const hidden = transaction.startState.field(styledFrontmatter).iter();
   if (!hidden.value) return true;
@@ -258,7 +321,7 @@ export function createMarkdownEditorState({
   if (onDocChange) {
     extensions.push(
       EditorView.updateListener.of((update) => {
-        if (update.docChanged) {
+        if (update.docChanged && !update.transactions.every((tr) => tr.annotation(externalSync))) {
           onDocChange(serializeEditorDoc(update.state));
         }
       }),

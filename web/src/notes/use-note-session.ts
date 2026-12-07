@@ -1,7 +1,6 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { newIdempotencyKey } from '../api/idempotency';
-import type { NoteRefreshSubscribe, WorkspaceEventDispatcher } from '../realtime/dispatcher';
 import { useWorkspaceEventDispatcher } from '../realtime/use-workspace-events';
 import {
   createNoteRequest, getNoteRequest, renameNoteRequest, saveNoteRequest,
@@ -9,12 +8,12 @@ import {
 import { noteDraftAccess, readNoteDraft, writeNoteDraft } from './note-recovery';
 import {
   createNoteSession,
-  type NoteSession,
   type NoteSessionConnectivity,
   type NoteSessionRecoveryStorage,
   type NoteSessionTimers,
   type NoteSessionTransport,
 } from './note-session';
+import { createNoteSessionRegistry, type NoteSessionLease } from './note-session-registry';
 
 const browserTransport: NoteSessionTransport = {
   getNote: getNoteRequest,
@@ -61,46 +60,18 @@ function createBrowserRecoveryStorage(userID: string, itemID: string): NoteSessi
   };
 }
 
-interface RefreshBridge {
-  subscribe: NoteRefreshSubscribe;
-  setDispatcher: (dispatcher: WorkspaceEventDispatcher | null) => void;
-}
-
-function createRefreshBridge(): RefreshBridge {
-  let activeDispatcher: WorkspaceEventDispatcher | null = null;
-  let activeSubscription: { itemID: string; onRefresh: (reconnect: boolean) => void } | null = null;
-  let unsubscribeCurrent: (() => void) | null = null;
-
-  function sync() {
-    unsubscribeCurrent?.();
-    unsubscribeCurrent = null;
-    if (activeDispatcher && activeSubscription) {
-      unsubscribeCurrent = activeDispatcher.subscribeNoteRefresh(
-        activeSubscription.itemID,
-        activeSubscription.onRefresh,
-      );
-    }
-  }
-
-  return {
-    subscribe(targetItemID, onRefresh) {
-      const entry = { itemID: targetItemID, onRefresh };
-      activeSubscription = entry;
-      sync();
-      return () => {
-        if (activeSubscription === entry) {
-          activeSubscription = null;
-          sync();
-        }
-      };
-    },
-    setDispatcher(dispatcher) {
-      if (activeDispatcher === dispatcher) return;
-      activeDispatcher = dispatcher;
-      sync();
-    },
-  };
-}
+export const sharedNoteSessionRegistry = createNoteSessionRegistry((userID, itemID, hooks) =>
+  createNoteSession({
+    itemID,
+    transport: browserTransport,
+    recovery: createBrowserRecoveryStorage(userID, itemID),
+    timers: browserTimers,
+    connectivity: browserConnectivity,
+    subscribeRefresh: hooks.subscribeRefresh,
+    onListsChanged: hooks.onListsChanged,
+    newIdempotencyKey,
+  }),
+);
 
 export function useNoteSession(userID: string, itemID: string) {
   const queryClient = useQueryClient();
@@ -110,47 +81,38 @@ export function useNoteSession(userID: string, itemID: string) {
   const queryClientRef = useRef(queryClient);
   queryClientRef.current = queryClient;
 
-  const sessionRef = useRef<{
-    key: string;
-    session: NoteSession;
-    refreshBridge: RefreshBridge;
-  } | null>(null);
+  const dispatcherRef = useRef(matchingDispatcher);
+  dispatcherRef.current = matchingDispatcher;
 
-  const key = `${userID}\0${itemID}`;
-  if (sessionRef.current === null || sessionRef.current.key !== key) {
-    const refreshBridge = createRefreshBridge();
-    refreshBridge.setDispatcher(matchingDispatcher);
-    const session = createNoteSession({
-      itemID,
-      transport: browserTransport,
-      recovery: createBrowserRecoveryStorage(userID, itemID),
-      timers: browserTimers,
-      connectivity: browserConnectivity,
-      subscribeRefresh: refreshBridge.subscribe,
+  const entry = sharedNoteSessionRegistry.getOrCreate(userID, itemID);
+  const { session } = entry;
+
+  const view = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
+
+  const leaseRef = useRef<NoteSessionLease | null>(null);
+
+  useEffect(() => {
+    const lease = sharedNoteSessionRegistry.retain(entry, {
+      dispatcher: dispatcherRef.current,
       onListsChanged: () => {
         void queryClientRef.current.invalidateQueries({ queryKey: ['notes', userID] });
         void queryClientRef.current.invalidateQueries({ queryKey: ['drive', userID] });
       },
-      newIdempotencyKey,
     });
-    sessionRef.current = { key, session, refreshBridge };
-  }
-
-  const { session, refreshBridge } = sessionRef.current;
-
-  const view = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
-
-  useEffect(() => {
-    refreshBridge.setDispatcher(matchingDispatcher);
-  }, [matchingDispatcher, refreshBridge]);
+    leaseRef.current = lease;
+    return () => {
+      if (leaseRef.current === lease) leaseRef.current = null;
+      lease.release({ flush: true });
+    };
+  }, [entry, userID]);
 
   useEffect(() => {
-    session.start();
-    return () => session.dispose();
-  }, [session]);
+    leaseRef.current?.update({ dispatcher: matchingDispatcher });
+  }, [matchingDispatcher]);
 
   return {
     ...view,
+    getSnapshot: session.getSnapshot,
     dirty: session.dirty,
     draft: session.draft,
     onChange: session.onChange,
