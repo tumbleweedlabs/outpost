@@ -28,7 +28,7 @@ check-config-docs:
 oasdiff:
 	scripts/check-api-break --base "$(BASE)" --spec "$(OPENAPI)"
 
-.PHONY: build build-binary build-release test-smoke check-licenses
+.PHONY: build build-binary build-release test-smoke check-bundle check-licenses
 
 build:
 	npm --prefix web ci
@@ -60,6 +60,10 @@ load-gate:
 
 test-smoke: build-binary
 	npm --prefix web run test:e2e
+
+# Run after build-binary so web/build and its .vite manifest already exist (zero extra Vite build).
+check-bundle:
+	npm --prefix web run check:bundle
 
 # Run after build-binary so Go can load the production embed.FS package.
 check-licenses:
@@ -302,6 +306,7 @@ ci-contract-checks:
 	$(MAKE) check-config-docs
 	npm --prefix web test
 	$(MAKE) build-binary
+	$(MAKE) check-bundle
 	$(MAKE) check-licenses
 	$(MAKE) check-notices
 

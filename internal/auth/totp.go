@@ -1,11 +1,13 @@
 package auth
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/base32"
 	"encoding/binary"
 	"encoding/hex"
@@ -16,6 +18,9 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 )
 
 const (
@@ -30,7 +35,29 @@ const (
 
 	totpSecretBytes      = 20
 	recoveryCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+	totpSecretPurpose        = "totp_secret"
+	totpPendingSecretPurpose = "totp_pending_secret"
 )
+
+type mfaMethod string
+
+const (
+	mfaMethodTOTP         mfaMethod = "totp"
+	mfaMethodRecoveryCode mfaMethod = "recovery_code"
+)
+
+// TOTPEnrollmentResult holds the pending secret and otpauth URI returned on enroll.
+type TOTPEnrollmentResult struct {
+	Secret     string
+	OTPAuthURI string
+}
+
+type preparedMFA struct {
+	method       mfaMethod
+	matchedStep  int64
+	recoveryHash string
+}
 
 var base32NoPad = base32.StdEncoding.WithPadding(base32.NoPadding)
 
@@ -191,4 +218,274 @@ func HashRecoveryCode(userID, code string) string {
 	h.Write([]byte(":"))
 	h.Write([]byte(norm))
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// EnrollTOTP generates a fresh encrypted pending TOTP secret for userID.
+// Callers must enforce step-up re-authentication before invoking EnrollTOTP.
+func (s *Service) EnrollTOTP(ctx context.Context, userID string) (*TOTPEnrollmentResult, error) {
+	uRow, err := s.store.Queries().GetUserWithWorkspaceByID(ctx, userID)
+	if err != nil {
+		return nil, ErrNotFound
+	}
+	if uRow.TotpEnabled != 0 {
+		return nil, ErrTOTPAlreadyEnabled
+	}
+
+	secret, err := GenerateTOTPSecret()
+	if err != nil {
+		return nil, err
+	}
+	encSecret, err := s.crypto.EncryptWithExistingUserDEK(ctx, uRow.ID, uRow.ID, totpPendingSecretPurpose, []byte(secret))
+	if err != nil {
+		return nil, fmt.Errorf("auth: encrypt pending TOTP secret: %w", err)
+	}
+
+	nowStr := db.FormatTime(s.clock.Now())
+	if err := s.store.WriteQueries().SetUserPendingTOTPSecret(ctx, sqlcgen.SetUserPendingTOTPSecretParams{
+		TotpPendingSecretEncrypted: sql.NullString{String: encSecret, Valid: true},
+		UpdatedAt:                  nowStr,
+		ID:                         uRow.ID,
+	}); err != nil {
+		return nil, fmt.Errorf("auth: save pending TOTP secret: %w", err)
+	}
+
+	issuer := "Outpost"
+	if cfg := s.cfgFn(); cfg != nil && strings.TrimSpace(cfg.InstanceName) != "" {
+		issuer = cfg.InstanceName
+	}
+
+	return &TOTPEnrollmentResult{
+		Secret:     secret,
+		OTPAuthURI: FormatOTPAuthURI(issuer, uRow.Email, secret),
+	}, nil
+}
+
+// ConfirmTOTP verifies a 6-digit code against the User's pending TOTP secret,
+// atomically activates TOTP MFA, consumes the enrollment time-step, and returns
+// fresh single-use recovery codes once.
+func (s *Service) ConfirmTOTP(ctx context.Context, userID, workspaceID, code, clientIP string) ([]string, error) {
+	uRow, err := s.store.Queries().GetUserWithWorkspaceByID(ctx, userID)
+	if err != nil {
+		return nil, ErrNotFound
+	}
+	if uRow.TotpEnabled != 0 {
+		return nil, ErrTOTPAlreadyEnabled
+	}
+	if !uRow.TotpPendingSecretEncrypted.Valid || uRow.TotpPendingSecretEncrypted.String == "" {
+		return nil, ErrTOTPNotEnrolled
+	}
+
+	secretBytes, err := s.crypto.DecryptForUser(ctx, uRow.ID, uRow.ID, totpPendingSecretPurpose, uRow.TotpPendingSecretEncrypted.String)
+	if err != nil {
+		return nil, fmt.Errorf("auth: decrypt pending TOTP secret: %w", err)
+	}
+	defer clear(secretBytes)
+
+	matchedStep, ok := VerifyTOTPCode(string(secretBytes), code, s.clock.Now())
+	if !ok {
+		return nil, ErrInvalidMFACode
+	}
+
+	activeEnc, err := s.crypto.EncryptWithExistingUserDEK(ctx, uRow.ID, uRow.ID, totpSecretPurpose, secretBytes)
+	if err != nil {
+		return nil, fmt.Errorf("auth: encrypt active TOTP secret: %w", err)
+	}
+
+	recoveryCodes, err := GenerateRecoveryCodes(DefaultRecoveryCodeCount)
+	if err != nil {
+		return nil, err
+	}
+
+	nowStr := db.FormatTime(s.clock.Now())
+	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		n, err := q.EnableUserTOTP(ctx, sqlcgen.EnableUserTOTPParams{
+			TotpSecretEncrypted: sql.NullString{String: activeEnc, Valid: true},
+			TotpLastUsedStep:    sql.NullInt64{Int64: matchedStep, Valid: true},
+			UpdatedAt:           nowStr,
+			ID:                  uRow.ID,
+		})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrTOTPAlreadyEnabled
+		}
+		if err := replaceRecoveryCodesInTx(ctx, q, uRow.ID, recoveryCodes, nowStr); err != nil {
+			return err
+		}
+		return insertAuditLog(ctx, q, nowStr, auditEntry{
+			WorkspaceID: workspaceID,
+			ActorType:   "user",
+			ActorID:     uRow.ID,
+			Action:      "auth.totp_enabled",
+			TargetType:  "user",
+			TargetID:    uRow.ID,
+			ClientIP:    clientIP,
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return recoveryCodes, nil
+}
+
+// DisableTOTP disables TOTP MFA and removes stored secrets and recovery codes.
+func (s *Service) DisableTOTP(ctx context.Context, userID, workspaceID, clientIP string) error {
+	uRow, err := s.store.Queries().GetUserWithWorkspaceByID(ctx, userID)
+	if err != nil {
+		return ErrNotFound
+	}
+	if uRow.TotpEnabled == 0 {
+		return ErrTOTPNotEnabled
+	}
+
+	nowStr := db.FormatTime(s.clock.Now())
+	return s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := q.DisableUserTOTP(ctx, sqlcgen.DisableUserTOTPParams{
+			UpdatedAt: nowStr,
+			ID:        uRow.ID,
+		}); err != nil {
+			return err
+		}
+		if err := q.DeleteUserRecoveryCodes(ctx, uRow.ID); err != nil {
+			return err
+		}
+		return insertAuditLog(ctx, q, nowStr, auditEntry{
+			WorkspaceID: workspaceID,
+			ActorType:   "user",
+			ActorID:     uRow.ID,
+			Action:      "auth.totp_disabled",
+			TargetType:  "user",
+			TargetID:    uRow.ID,
+			ClientIP:    clientIP,
+		})
+	})
+}
+
+// RegenerateRecoveryCodes replaces all existing recovery codes with fresh single-use codes.
+func (s *Service) RegenerateRecoveryCodes(ctx context.Context, userID, workspaceID, clientIP string) ([]string, error) {
+	uRow, err := s.store.Queries().GetUserWithWorkspaceByID(ctx, userID)
+	if err != nil {
+		return nil, ErrNotFound
+	}
+	if uRow.TotpEnabled == 0 {
+		return nil, ErrTOTPNotEnabled
+	}
+
+	recoveryCodes, err := GenerateRecoveryCodes(DefaultRecoveryCodeCount)
+	if err != nil {
+		return nil, err
+	}
+
+	nowStr := db.FormatTime(s.clock.Now())
+	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := replaceRecoveryCodesInTx(ctx, q, uRow.ID, recoveryCodes, nowStr); err != nil {
+			return err
+		}
+		return insertAuditLog(ctx, q, nowStr, auditEntry{
+			WorkspaceID: workspaceID,
+			ActorType:   "user",
+			ActorID:     uRow.ID,
+			Action:      "auth.totp_recovery_regenerated",
+			TargetType:  "user",
+			TargetID:    uRow.ID,
+			ClientIP:    clientIP,
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return recoveryCodes, nil
+}
+
+func (s *Service) prepareMFAVerification(ctx context.Context, userRec userRecord, totpCode, recoveryCode string) (preparedMFA, error) {
+	if strings.TrimSpace(totpCode) != "" {
+		if !userRec.TOTPSecretEncrypted.Valid || userRec.TOTPSecretEncrypted.String == "" {
+			return preparedMFA{}, ErrInvalidMFACode
+		}
+		secretBytes, derr := s.crypto.DecryptForUser(ctx, userRec.ID, userRec.ID, totpSecretPurpose, userRec.TOTPSecretEncrypted.String)
+		if derr != nil {
+			return preparedMFA{}, fmt.Errorf("auth: decrypt TOTP secret: %w", derr)
+		}
+		defer clear(secretBytes)
+
+		step, ok := VerifyTOTPCode(string(secretBytes), totpCode, s.clock.Now())
+		if !ok {
+			return preparedMFA{}, ErrInvalidMFACode
+		}
+		if userRec.TOTPLastUsedStep.Valid && step <= userRec.TOTPLastUsedStep.Int64 {
+			return preparedMFA{}, ErrInvalidMFACode
+		}
+		return preparedMFA{method: mfaMethodTOTP, matchedStep: step}, nil
+	}
+
+	if strings.TrimSpace(recoveryCode) != "" {
+		norm := NormalizeRecoveryCode(recoveryCode)
+		if norm == "" {
+			return preparedMFA{}, ErrInvalidMFACode
+		}
+		return preparedMFA{method: mfaMethodRecoveryCode, recoveryHash: HashRecoveryCode(userRec.ID, norm)}, nil
+	}
+
+	return preparedMFA{}, ErrInvalidMFACode
+}
+
+func consumeMFAInTx(ctx context.Context, q *sqlcgen.Queries, userRec userRecord, mfa preparedMFA, nowStr, clientIP string) error {
+	if mfa.method == mfaMethodTOTP {
+		n, err := q.ConsumeUserTOTPStep(ctx, sqlcgen.ConsumeUserTOTPStepParams{
+			TotpLastUsedStep:   sql.NullInt64{Int64: mfa.matchedStep, Valid: true},
+			UpdatedAt:          nowStr,
+			ID:                 userRec.ID,
+			TotpLastUsedStep_2: sql.NullInt64{Int64: mfa.matchedStep, Valid: true},
+		})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrInvalidMFACode
+		}
+		return nil
+	}
+
+	n, err := q.ConsumeUserRecoveryCode(ctx, sqlcgen.ConsumeUserRecoveryCodeParams{
+		UsedAt:   sql.NullString{String: nowStr, Valid: true},
+		UserID:   userRec.ID,
+		CodeHash: mfa.recoveryHash,
+	})
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrInvalidMFACode
+	}
+	return insertAuditLog(ctx, q, nowStr, auditEntry{
+		WorkspaceID: userRec.WorkspaceID,
+		ActorType:   "user",
+		ActorID:     userRec.ID,
+		Action:      "auth.recovery_code_used",
+		TargetType:  "user",
+		TargetID:    userRec.ID,
+		ClientIP:    clientIP,
+	})
+}
+
+func replaceRecoveryCodesInTx(ctx context.Context, q *sqlcgen.Queries, userID string, codes []string, nowStr string) error {
+	if err := q.DeleteUserRecoveryCodes(ctx, userID); err != nil {
+		return err
+	}
+	for _, rc := range codes {
+		rcID, err := newInternalID("rcd")
+		if err != nil {
+			return err
+		}
+		if err := q.InsertUserRecoveryCode(ctx, sqlcgen.InsertUserRecoveryCodeParams{
+			ID:        rcID,
+			UserID:    userID,
+			CodeHash:  HashRecoveryCode(userID, rc),
+			CreatedAt: nowStr,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }

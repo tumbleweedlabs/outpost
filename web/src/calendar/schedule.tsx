@@ -8,7 +8,8 @@ import { Popover } from '../components/ui/popover';
 import { AddToTasksMenu, type AddToTasksQuickAddExtra } from '../tasks/add-to-tasks';
 import { buildBirthdayFollowQuickAddExtra } from '../tasks/follow';
 import { LinkedTasksList } from '../tasks/linked-tasks';
-import { openTaskDialog } from '../tasks/task-float';
+import { openTaskDialog } from '../tasks/task-float-store';
+import { calendarColor } from './color';
 import {
   addDays, compactTimeRange, eventCardTime, eventRange, eventDayLabel, eventTimeLabel, formatDate, formatMinutes, isScheduledEvent, isScheduledTask, layoutDayStrips, layoutTimedEvents, wallMinutes,
   type CalendarEvent, type CalendarResource, type CalendarTask, type ScheduledEvent, type ScheduleItem, type TimeFormat,
@@ -59,9 +60,7 @@ export function occurrenceKey(item: ScheduleItem) {
   return event.recurrence_id ? event.id + '/' + event.recurrence_id : event.id;
 }
 
-export function calendarColor(value: string): CSSProperties {
-  return { '--calendar-color': value } as CSSProperties;
-}
+export { calendarColor } from './color';
 
 function BirthdayPopoverButton({
   userID,

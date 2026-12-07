@@ -5,7 +5,7 @@ import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import { SavedMark } from '../components/ui/switch-row';
 import type { MailAccount } from '../mail/api';
-import { mailAccountsKey } from './mail';
+import { mailAccountsKey } from '../mail/accounts-query';
 import './mail-pop3-retention.css';
 
 type Retention = NonNullable<MailAccount['pop3']>['retention'];

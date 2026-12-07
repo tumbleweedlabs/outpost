@@ -1,17 +1,26 @@
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { dirname, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useCompose } from '../mail/compose/store';
 import { createShortcutMatcher, shortcutBinding, shortcuts, validateBindings } from '../shortcuts/registry';
-import type { Task, TaskColumn } from './api';
+import type { Task, TaskColumn } from './api/types';
 import {
+  isPopoutChannelMessage,
   isTasksPath,
   nextToggleOutcome,
+  openTaskDialog,
   readStoredFloatView,
   resolveFloatSource,
+  shouldMountTaskFloatSurface,
   shouldShowAddedToInboxFlash,
   taskFloatStorageKey,
+  toSerializablePrefill,
   useTaskFloatStore,
   writeStoredFloatView,
-} from './task-float';
+  type TaskFloatMountTriggers,
+} from './task-float-store';
 
 function makeColumn(overrides: Partial<TaskColumn> & { id: string; name: string }): TaskColumn {
   return {
@@ -174,5 +183,162 @@ describe('floating Task List state & helpers', () => {
     });
     // Conflicts with another Shell shortcut when remapped onto '['.
     expect(validateBindings({ 'shell.toggleTaskList': '[' })['shell.toggleTaskList']).toMatch(/conflicts/i);
+  });
+
+  it('activates lazy TaskFloatSurface mount on each of the mount triggers and stays lazy while minimized', () => {
+    const idle: TaskFloatMountTriggers = {
+      inTasks: false,
+      isPhone: false,
+      shown: true,
+      popoutOpen: false,
+      view: 'minimized',
+      openTaskRef: null,
+      quickAddRequest: null,
+      phoneQuickAddOpen: false,
+      broadcastTriggered: false,
+      addToTaskPickerOpen: false,
+    };
+
+    expect(shouldMountTaskFloatSurface(idle)).toBe(false);
+    // Stored docked/expanded view does not mount surface when hidden, on phone, or inside /tasks.
+    expect(shouldMountTaskFloatSurface({ ...idle, view: 'docked', shown: false })).toBe(false);
+    expect(shouldMountTaskFloatSurface({ ...idle, view: 'docked', isPhone: true })).toBe(false);
+    expect(shouldMountTaskFloatSurface({ ...idle, view: 'expanded', inTasks: true })).toBe(false);
+    expect(shouldMountTaskFloatSurface({ ...idle, view: 'docked', popoutOpen: true })).toBe(false);
+
+    // Trigger 1: docked or expanded mode when visible on desktop outside /tasks.
+    expect(shouldMountTaskFloatSurface({ ...idle, view: 'docked' })).toBe(true);
+    expect(shouldMountTaskFloatSurface({ ...idle, view: 'expanded' })).toBe(true);
+
+    // Trigger 2: openTaskRef (linked task clicked from another Pillar, desktop or phone).
+    expect(shouldMountTaskFloatSurface({ ...idle, openTaskRef: 'T-12' })).toBe(true);
+    expect(shouldMountTaskFloatSurface({ ...idle, isPhone: true, openTaskRef: 'T-12' })).toBe(true);
+
+    // Trigger 3: quickAddRequest (+ New -> New task or Add to Tasks).
+    expect(shouldMountTaskFloatSurface({ ...idle, quickAddRequest: { id: 1, seed: 'Call plumber' } })).toBe(true);
+
+    // Trigger 4: phoneQuickAddOpen.
+    expect(shouldMountTaskFloatSurface({ ...idle, isPhone: true, phoneQuickAddOpen: true })).toBe(true);
+
+    // Trigger 5: incoming BroadcastChannel pop-out window message.
+    expect(shouldMountTaskFloatSurface({ ...idle, broadcastTriggered: true })).toBe(true);
+
+    // Existing-task picker ("Add to a task…") also mounts the surface host.
+    expect(shouldMountTaskFloatSurface({ ...idle, addToTaskPickerOpen: true })).toBe(true);
+  });
+
+  it('distinguishes pop-out window BroadcastChannel messages from tab pings and pref notices', () => {
+    expect(isPopoutChannelMessage('popout-opened')).toBe(true);
+    expect(isPopoutChannelMessage('popout-pong')).toBe(true);
+    expect(isPopoutChannelMessage('popout-closed')).toBe(true);
+    expect(isPopoutChannelMessage('focus-quick-add')).toBe(false);
+    expect(isPopoutChannelMessage('popout-ping')).toBe(false);
+    expect(isPopoutChannelMessage('prefs-updated')).toBe(false);
+  });
+
+  it('strips non-serializable extraChip render callbacks in toSerializablePrefill', () => {
+    const serialized = toSerializablePrefill({
+      title: 'Follow up',
+      dueDate: '2026-12-10',
+      links: [{ kind: 'event', targetID: 'evt_1', title: 'Design review' }],
+      extraChips: [
+        { id: 'shows', label: 'Shows 2 days before', removable: true },
+        { id: 'custom', label: 'Custom', render: () => null },
+      ],
+    });
+    expect(serialized).toEqual({
+      title: 'Follow up',
+      dueDate: '2026-12-10',
+      links: [{ kind: 'event', targetID: 'evt_1', title: 'Design review' }],
+      extraChips: [{ id: 'shows', label: 'Shows 2 days before', removable: true }],
+    });
+    expect(toSerializablePrefill(null)).toBeUndefined();
+  });
+
+  it('preserves pre-hydration openTaskRef on initial mount and clears ephemeral state on user switch', () => {
+    const storage = makeMemoryStorage();
+    openTaskDialog('T-09');
+    useTaskFloatStore.getState().hydrateUser('usr_1', storage);
+    expect(useTaskFloatStore.getState().openTaskRef).toBe('T-09');
+
+    useTaskFloatStore.getState().hydrateUser('usr_2', storage);
+    expect(useTaskFloatStore.getState().userID).toBe('usr_2');
+    expect(useTaskFloatStore.getState().openTaskRef).toBeNull();
+    expect(useTaskFloatStore.getState().broadcastTriggered).toBe(false);
+  });
+
+  it('keeps Workspace shell and task-float stub free of task-float.tsx, quick-add.tsx, task-dialog.tsx, and tasks.css', () => {
+    const srcRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+    const resolveLocal = (fromFile: string, specifier: string): string | null => {
+      if (!specifier.startsWith('.')) return null;
+      const base = resolve(dirname(fromFile), specifier);
+      const candidates = [
+        base,
+        `${base}.ts`,
+        `${base}.tsx`,
+        `${base}.css`,
+        resolve(base, 'index.ts'),
+        resolve(base, 'index.tsx'),
+      ];
+      for (const candidate of candidates) {
+        if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
+      }
+      return null;
+    };
+
+    const staticRuntimeSpecifiers = (filePath: string): string[] => {
+      const source = readFileSync(filePath, 'utf8');
+      const kind = filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+      const ast = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, false, kind);
+      const out: string[] = [];
+      for (const stmt of ast.statements) {
+        if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
+          if (stmt.importClause?.isTypeOnly) continue;
+          out.push(stmt.moduleSpecifier.text);
+        } else if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)) {
+          if (stmt.isTypeOnly) continue;
+          out.push(stmt.moduleSpecifier.text);
+        }
+      }
+      return out;
+    };
+
+    const collectTransitiveRuntimeImports = (entryRelative: string): string[] => {
+      const seen = new Set<string>();
+      const queue = [resolve(srcRoot, entryRelative)];
+      while (queue.length > 0) {
+        const current = queue.shift()!;
+        if (seen.has(current)) continue;
+        seen.add(current);
+        if (current.endsWith('.css')) continue;
+        for (const spec of staticRuntimeSpecifiers(current)) {
+          const target = resolveLocal(current, spec);
+          if (target && !seen.has(target)) queue.push(target);
+        }
+      }
+      return [...seen].map((file) => relative(srcRoot, file).replaceAll('\\', '/')).sort();
+    };
+
+    const shellEntries = [
+      'tasks/task-float-store.ts',
+      'tasks/task-float-bar.tsx',
+      'shell/workspace.tsx',
+      'shell/workspace-header.tsx',
+      'shell/use-create-actions.ts',
+    ];
+    const forbidden = [
+      /^tasks\/task-float\.tsx$/,
+      /^tasks\/float\//,
+      /^tasks\/quick-add\.tsx$/,
+      /^tasks\/quick-add\//,
+      /^tasks\/task-dialog\.tsx$/,
+      /^tasks\/tasks\.css$/,
+    ];
+
+    for (const entry of shellEntries) {
+      const imports = collectTransitiveRuntimeImports(entry);
+      const violations = imports.filter((file) => forbidden.some((pattern) => pattern.test(file)));
+      expect(violations, `${entry} transitively imports forbidden Tasks modules`).toEqual([]);
+    }
   });
 });

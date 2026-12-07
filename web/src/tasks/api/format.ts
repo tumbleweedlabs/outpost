@@ -1,0 +1,50 @@
+import { formatMinutes, type TimeFormat } from '../../calendar/dates';
+import type { Task } from './types';
+
+export function hhmmToMinutes(hhmm: string): number | undefined {
+  const match = /^(\d{2}):(\d{2})$/.exec(hhmm.trim());
+  if (!match) return undefined;
+  const hh = Number(match[1]);
+  const mm = Number(match[2]);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return undefined;
+  return hh * 60 + mm;
+}
+
+export function minutesToHHMM(minutes: number): string {
+  const clamped = Math.max(0, Math.min(23 * 60 + 59, Math.floor(minutes)));
+  const hh = String(Math.floor(clamped / 60)).padStart(2, '0');
+  const mm = String(clamped % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+export function formatTaskTime(hhmm: string, timeFormat: TimeFormat = '12h'): string {
+  const mins = hhmmToMinutes(hhmm);
+  if (mins === undefined) return hhmm;
+  return formatMinutes(mins, timeFormat);
+}
+
+export function isTaskEffectivelyDone(task: Task, today: string): boolean {
+  if (!task.completed_at) return false;
+  if (task.return_date && task.return_date <= today) return false;
+  return true;
+}
+
+export function effectiveShowDate(task: Task): string | undefined {
+  if (task.completed_at && task.return_date) return task.return_date;
+  return task.start_date;
+}
+
+export function formatDueDate(isoDate: string, today: string): string {
+  if (isoDate === today) return 'Today';
+  const [y, m, d] = isoDate.split('-').map(Number);
+  if (!y || !m || !d) return isoDate;
+  const date = new Date(Date.UTC(y, m - 1, d));
+  const [ty, tm, td] = today.split('-').map(Number);
+  if (ty && tm && td) {
+    const todayUTC = Date.UTC(ty, tm - 1, td);
+    const diffDays = Math.round((date.getTime() - todayUTC) / 86_400_000);
+    if (diffDays === 1) return 'Tomorrow';
+    if (diffDays === -1) return 'Yesterday';
+  }
+  return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(date);
+}

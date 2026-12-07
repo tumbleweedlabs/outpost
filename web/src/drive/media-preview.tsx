@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import type { components } from '../api/schema';
-import './drive.css';
+import './preview.css';
 
 export function MediaPreview({ href, metadata, poster, fallback }: {
   href: string;

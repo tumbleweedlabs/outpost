@@ -13,13 +13,9 @@ import {
   clearTaskNotifications,
   publishTaskNotifications,
 } from '../shell/notifications';
-import {
-  fetchActiveTasks,
-  fetchTaskReminders,
-  taskEventDeletedNoticesKey,
-  taskRemindersKey,
-  type TaskReminderItem,
-} from './api';
+import { taskEventDeletedNoticesKey, taskRemindersKey } from './api/cache';
+import { fetchActiveTasks, fetchTaskReminders } from './api/queries';
+import type { TaskReminderItem } from './api/types';
 import { buildEventDeletedTaskNotices } from './follow';
 import './reminder-toasts.css';
 

@@ -2,12 +2,11 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { ActionError } from '../account/controls';
-import { apiClient } from '../api/client';
 import { preferencesQuery, useCapabilities } from '../api/queries';
-import { requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { formatSize } from '../drive/views';
 import '../drive/drive.css';
+import { useStorageUsage } from './storage-queries';
 import './settings.css';
 import './storage.css';
 
@@ -24,15 +23,6 @@ const categoryLabels: Record<Category['category'], string> = {
   root: 'Files outside folders',
   custom: 'Other folders',
 };
-
-export function useStorageUsage(userID: string) {
-  return useQuery({
-    queryKey: ['storage-usage', userID],
-    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/me/storage/usage', { signal })),
-    // Instance policy updates have no Workspace change cursor.
-    refetchInterval: 15_000,
-  });
-}
 
 /** The rows to show: hidden and unnamed folders fold into "Other folders", biggest first. */
 function usageRows(categories: Category[] | null, showHidden: boolean) {

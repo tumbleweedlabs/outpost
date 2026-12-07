@@ -6,7 +6,7 @@
  */
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
-import { useInstanceUsage, warningCounts } from '../admin/storage-usage';
+import { useInstanceUsage, warningCounts } from '../admin/storage-queries';
 import { apiClient } from '../api/client';
 import { instanceQuery, useCapabilities } from '../api/queries';
 import { requireData } from '../api/result';
@@ -22,11 +22,10 @@ import {
   useUnacknowledgedTaskReminders,
   type TaskReminderEntry,
 } from '../tasks/reminder-toasts';
-import type { MailAccount } from '../mail/api';
-import { mailAccountsKey } from '../settings/mail';
-import { reconnectHash } from '../settings/mail-reconnect';
-import { useStorageUsage } from '../settings/storage';
-import { syncConnectionsKey, syncConnectionStatus } from '../settings/sync-dav';
+import { mailAccountsKey, type MailAccount } from '../mail/accounts-query';
+import { reconnectHash } from '../settings/mail-reconnect-hash';
+import { useStorageUsage } from '../settings/storage-queries';
+import { syncConnectionsKey, syncConnectionStatus } from '../settings/sync-queries';
 
 type StorageUsage = components['schemas']['StorageUsage'];
 type InstanceStorageUsage = components['schemas']['InstanceStorageUsage'];
