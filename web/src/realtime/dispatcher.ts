@@ -139,10 +139,11 @@ export function createDefaultPillarHandlers(): PillarEventHandlerRegistry {
 function coalescedRefresher(
   queryClient: QueryClient,
   queryKey: readonly unknown[],
-  options?: { preservePagination?: boolean },
+  options?: { preservePagination?: boolean; delayMs?: number },
 ): CoalescedRefresher {
   const filters = { queryKey };
   const preservePagination = options?.preservePagination ?? false;
+  const delayMs = options?.delayMs ?? coalescedRefreshDelayMs;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let needed = false;
   let refreshing = false;
@@ -182,7 +183,7 @@ function coalescedRefresher(
     timer = setTimeout(() => {
       timer = undefined;
       void run();
-    }, coalescedRefreshDelayMs);
+    }, delayMs);
   }
 
   return {
@@ -244,20 +245,20 @@ export function createWorkspaceEventDispatcher(
     const mail = coalescedRefresher(queryClient, ['mail', userID]);
     const tasks = coalescedRefresher(queryClient, ['tasks'], { preservePagination: true });
     const eventDeletedNotices = coalescedRefresher(queryClient, ['task-event-deleted-notices', userID]);
+    // Reconciliation and folder operations can emit batches of item changes.
+    const storageUsage = coalescedRefresher(queryClient, storageUsageKey(userID), { delayMs: storageUsageRefreshDelayMs });
     let searchRefresh: ReturnType<typeof setTimeout> | undefined;
-    let usageRefresh: ReturnType<typeof setTimeout> | undefined;
     let active = true;
 
     function cleanupResources() {
       active = false;
       clearTimeout(searchRefresh);
       searchRefresh = undefined;
-      clearTimeout(usageRefresh);
-      usageRefresh = undefined;
       birthdays.stop();
       mail.stop();
       tasks.stop();
       eventDeletedNotices.stop();
+      storageUsage.stop();
     }
 
     function refreshAll() {
@@ -265,28 +266,20 @@ export function createWorkspaceEventDispatcher(
       mail.queue();
       tasks.queue();
       eventDeletedNotices.queue();
+      storageUsage.queue();
       void queryClient.invalidateQueries({
         refetchType: 'active',
         predicate: ({ queryKey }) =>
           queryKey[0] !== 'calendar-birthdays'
           && queryKey[0] !== 'mail'
           && queryKey[0] !== 'tasks'
-          && queryKey[0] !== 'task-event-deleted-notices',
+          && queryKey[0] !== 'task-event-deleted-notices'
+          && queryKey[0] !== 'storage-usage',
       });
     }
 
     function queueEventDeletedNoticesIfFlagged() {
       if (hasFlaggedEventDeletedNotices(queryClient, userID)) eventDeletedNotices.queue();
-    }
-
-    function invalidateStorageUsage() {
-      if (!active) return;
-      // Reconciliation and folder operations can emit batches of item changes.
-      usageRefresh ??= setTimeout(() => {
-        usageRefresh = undefined;
-        if (!active) return;
-        void queryClient.invalidateQueries({ queryKey: storageUsageKey(userID) });
-      }, storageUsageRefreshDelayMs);
     }
 
     const pillarContext: PillarEventContext = {
@@ -297,7 +290,7 @@ export function createWorkspaceEventDispatcher(
       queueTasksRefresh: tasks.queue,
       queueEventDeletedNoticesRefresh: eventDeletedNotices.queue,
       queueEventDeletedNoticesIfFlagged,
-      invalidateStorageUsage,
+      invalidateStorageUsage: storageUsage.queue,
       notifyNoteRefresh,
     };
 
@@ -415,6 +408,7 @@ export function createWorkspaceEventDispatcher(
           mail.queueIfStarted();
           tasks.queueIfStarted();
           eventDeletedNotices.queueIfStarted();
+          storageUsage.queueIfStarted();
         }
         notifyNoteRefresh({ reconnect: reconnected });
       },

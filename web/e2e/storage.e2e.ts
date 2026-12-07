@@ -102,6 +102,7 @@ test('updates storage warnings and shows private folder usage only to its owner'
     await post(userContext, origin, '/auth/login', { identifier: regularUser.email, password: regularUser.password });
     const userPage = await userContext.newPage();
     await userPage.goto('/drive');
+    await expect(userPage.getByRole('table', { name: 'All files list' })).toBeVisible();
     await expect(userPage.getByTestId('drive-storage-usage')).toHaveCount(0);
 
     const privateFolder = 'Private Ledger';
@@ -113,16 +114,19 @@ test('updates storage warnings and shows private folder usage only to its owner'
     // 0.9 MB of a 1 MB threshold is past the 85% warning line.
     await writeFile(join(source, 'budget.txt'), Buffer.alloc(900_000, 'a'));
     await writeFile(join(root, hiddenFolder, 'hidden.txt'), 'x');
+    // Admin's instance usage query polls every 5s (matching the local 5s default timeout);
+    // keep CI on playwright.config.ts's own expect timeout so it is never capped.
+    const storageTimeout = process.env.CI ? undefined : { timeout: 15_000 };
     // Storage warnings live in the Workspace Header Notification Bell instead of inline banners.
     await expect(userPage.getByTestId('workspace-storage-notice')).toHaveCount(0);
     await expect(page.getByTestId('admin-storage-notice')).toHaveCount(0);
-    await expect(userPage.getByTestId('notification-bell-indicator')).toBeVisible({ timeout: 10_000 });
+    await expect(userPage.getByTestId('notification-bell-indicator')).toBeVisible(storageTimeout);
     await userPage.getByTestId('notification-bell').click();
     await expect(userPage.getByTestId('notification-workspace-storage')).toContainText('approaching your storage threshold');
     await userPage.keyboard.press('Escape');
-    await expect(page.getByTestId('notification-bell-indicator')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId('notification-bell-indicator')).toBeVisible(storageTimeout);
     await page.getByTestId('notification-bell').click();
-    await expect(page.getByTestId('notification-admin-storage')).toContainText('1 approaching', { timeout: 10_000 });
+    await expect(page.getByTestId('notification-admin-storage')).toContainText('1 approaching', storageTimeout);
     await page.keyboard.press('Escape');
     await userPage.getByTestId('drive-settings-link').click();
     await expect(userPage).toHaveURL(origin + '/settings/storage');
@@ -142,10 +146,10 @@ test('updates storage warnings and shows private folder usage only to its owner'
 
     await writeFile(join(source, 'budget.txt'), Buffer.alloc(1_000_000, 'a'));
     await userPage.getByTestId('notification-bell').click();
-    await expect(userPage.getByTestId('notification-workspace-storage')).toContainText('reached your storage threshold', { timeout: 10_000 });
+    await expect(userPage.getByTestId('notification-workspace-storage')).toContainText('reached your storage threshold', storageTimeout);
     await userPage.keyboard.press('Escape');
     await page.getByTestId('notification-bell').click();
-    await expect(page.getByTestId('notification-admin-storage')).toContainText('1 reached', { timeout: 10_000 });
+    await expect(page.getByTestId('notification-admin-storage')).toContainText('1 reached', storageTimeout);
     await page.keyboard.press('Escape');
     const reopenedOwner = await openAdminUser(page, regularUser.email);
     await reopenedOwner.getByRole('button', { name: 'Space used', exact: true }).click();
