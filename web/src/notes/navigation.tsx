@@ -21,19 +21,52 @@ export interface TreeNoteFolder extends NoteFolder {
   has_subfolders?: boolean;
 }
 
-interface FolderMenuTarget {
+export interface FolderMenuTarget {
   folder: TreeNoteFolder;
+  newNote?: () => void;
+  newSubfolder?: () => void;
   startRename?: () => void;
+  move?: () => void;
+  showInDrive?: () => void;
   remove?: () => void;
 }
 
-const folderMenuActions = defineContextMenuActions<FolderMenuTarget>([
+export const folderMenuActions = defineContextMenuActions<FolderMenuTarget>([
+  {
+    id: 'new-note',
+    label: 'New note',
+    scope: 'single',
+    visible: ({ target }) => Boolean(target.newNote),
+    onSelect: ({ target }) => target.newNote?.(),
+  },
+  {
+    id: 'new-subfolder',
+    label: 'New subfolder',
+    scope: 'single',
+    visible: ({ target }) => Boolean(target.newSubfolder),
+    onSelect: ({ target }) => target.newSubfolder?.(),
+  },
+  { kind: 'separator', id: 'sep-manage' },
   {
     id: 'rename',
     label: 'Rename',
     scope: 'single',
     visible: ({ target }) => Boolean(target.startRename),
     onSelect: ({ target }) => target.startRename?.(),
+  },
+  {
+    id: 'move',
+    label: 'Move…',
+    scope: 'single',
+    visible: ({ target }) => Boolean(target.move),
+    onSelect: ({ target }) => target.move?.(),
+  },
+  {
+    id: 'show-in-drive',
+    label: 'Show in Drive',
+    scope: 'single',
+    visible: ({ target }) => Boolean(target.showInDrive),
+    onSelect: ({ target }) => target.showInDrive?.(),
   },
   {
     id: 'delete',
@@ -45,6 +78,35 @@ const folderMenuActions = defineContextMenuActions<FolderMenuTarget>([
     onSelect: ({ target }) => target.remove?.(),
   },
 ]);
+
+function hasFolderMenuActions(target: FolderMenuTarget): boolean {
+  return Boolean(
+    target.newNote ||
+    target.newSubfolder ||
+    target.startRename ||
+    target.move ||
+    target.showInDrive ||
+    target.remove,
+  );
+}
+
+function hasFolderOverlayOrInput(): boolean {
+  return Boolean(
+    document.querySelector('.notes-rename-folder input, .notes-new-folder-form input, dialog[open], [role="dialog"], [role="alertdialog"]'),
+  );
+}
+
+function wrapFolderMenuTarget(target: FolderMenuTarget, skipFinalFocus: () => void): FolderMenuTarget {
+  return {
+    folder: target.folder,
+    newNote: target.newNote ? () => { skipFinalFocus(); target.newNote!(); } : undefined,
+    newSubfolder: target.newSubfolder ? () => { skipFinalFocus(); target.newSubfolder!(); } : undefined,
+    startRename: target.startRename ? () => { skipFinalFocus(); target.startRename!(); } : undefined,
+    move: target.move ? () => { skipFinalFocus(); target.move!(); } : undefined,
+    showInDrive: target.showInDrive ? () => { skipFinalFocus(); target.showInDrive!(); } : undefined,
+    remove: target.remove,
+  };
+}
 
 export interface FolderNavigation {
   userID: string;
@@ -68,8 +130,18 @@ export interface FolderNavigation {
   dragOver: (event: DragEvent, folder: NoteFolder, ancestors: readonly string[]) => void;
   dragLeave?: (event: DragEvent, folder: NoteFolder) => void;
   drop: (event: DragEvent, folder: NoteFolder, ancestors: readonly string[]) => void;
-  /** Renames a folder; omitted when the Workspace is read-only. Rejects with the reason. */
+  /** Creates a new note inside the folder; omitted when the Workspace is read-only. */
+  newNote?: (folder: NoteFolder) => void;
+  /** Opens the new-subfolder flow inside the folder; omitted when the Workspace is read-only. */
+  newSubfolder?: (folder: NoteFolder) => void;
+  /** Renames a folder inline; omitted when the Workspace is read-only. Rejects with the reason. */
   rename?: (folder: NoteFolder, name: string) => Promise<void>;
+  /** Opens a rename dialog instead of inline rename (used inside the narrow folder picker popover). */
+  openRenameDialog?: (folder: NoteFolder) => void;
+  /** Opens the Move dialog for a folder; omitted when the Workspace is read-only. */
+  move?: (folder: NoteFolder & { parent_id?: string }) => void;
+  /** Opens the folder in Drive. */
+  showInDrive?: (folder: NoteFolder) => void;
   /** Moves a folder to Trash, with Undo; omitted when the Workspace is read-only. */
   remove?: (folder: NoteFolder) => void;
 }
@@ -82,6 +154,7 @@ export function NoteFolderTree({ folders, nav, top = false }: {
 }) {
   const [renamingID, setRenamingID] = useState<string>();
   const registryRef = useRef(new Map<string, FolderMenuTarget>());
+  const contextSkipFocusRef = useRef(false);
 
   const tree = (
     <NoteFolderBranchList
@@ -106,8 +179,15 @@ export function NoteFolderTree({ folders, nav, top = false }: {
       suppressTouch={Boolean(nav.compact)}
       ignoreTouchEvents
       focusSelector=".notes-folder-button"
+      onOpenChange={(open) => {
+        if (open) contextSkipFocusRef.current = false;
+      }}
       finalFocus={(state) => {
-        if (document.querySelector('.notes-rename-folder input') || document.querySelector('dialog[open], [role="dialog"]')) {
+        if (contextSkipFocusRef.current) {
+          contextSkipFocusRef.current = false;
+          return false;
+        }
+        if (hasFolderOverlayOrInput()) {
           return false;
         }
         const button = state?.element.querySelector<HTMLElement>('.notes-folder-button');
@@ -120,7 +200,14 @@ export function NoteFolderTree({ folders, nav, top = false }: {
         const id = row?.dataset.folderId;
         if (!row || !id) return null;
         const entry = registryRef.current.get(id);
-        return entry && (entry.startRename || entry.remove) ? { id, element: row, target: entry } : null;
+        if (!entry || !hasFolderMenuActions(entry)) return null;
+        return {
+          id,
+          element: row,
+          target: wrapFolderMenuTarget(entry, () => {
+            contextSkipFocusRef.current = true;
+          }),
+        };
       }}
     >
       {tree}
@@ -172,8 +259,11 @@ function NoteFolderBranch({ folder, nav, top, parentID, branchAncestors, renamin
   const openState = nav.open[folder.id];
   const expanded = hasSubfolders && (openState ?? (top || nav.ancestors.has(folder.id)));
 
+  const prevHasSubfolders = useRef(folder.has_subfolders);
   useEffect(() => {
-    if (folder.has_subfolders === false && openState !== undefined) {
+    const hadSubfolders = prevHasSubfolders.current;
+    prevHasSubfolders.current = folder.has_subfolders;
+    if (hadSubfolders !== false && folder.has_subfolders === false && openState !== undefined) {
       nav.clearOpen?.(folder.id);
     }
   }, [folder.has_subfolders, folder.id, openState, nav.clearOpen]);
@@ -185,19 +275,31 @@ function NoteFolderBranch({ folder, nav, top, parentID, branchAncestors, renamin
   const canExpand = hasSubfolders && !loadedEmpty;
   const count = nav.counts.get(folder.id) ?? 0;
   const renaming = renamingID === folder.id;
-  // The registered Note Folders stay put; folders inside them can be renamed, dragged, and deleted.
-  const { rename, remove } = top ? {} : nav;
-  const draggable = Boolean(nav.canDrag && !top && folder.path !== 'Notes');
+  // The registered Note Folders stay put (create & Show in Drive only);
+  // folders inside them can also be renamed, moved, dragged, and deleted.
+  const protectedRoot = top || folder.path === 'Notes';
+  const { rename, openRenameDialog, move, remove } = protectedRoot ? {} : nav;
+  const { newNote, newSubfolder, showInDrive } = nav;
+  const draggable = Boolean(nav.canDrag && !protectedRoot);
   const childAncestors = [...branchAncestors, folder.id];
   const menuTarget: FolderMenuTarget = {
     folder,
-    startRename: rename ? () => setRenamingID(folder.id) : undefined,
+    newNote: newNote ? () => newNote(folder) : undefined,
+    newSubfolder: newSubfolder ? () => newSubfolder(folder) : undefined,
+    startRename: openRenameDialog
+      ? () => openRenameDialog(folder)
+      : rename
+        ? () => setRenamingID(folder.id)
+        : undefined,
+    move: move ? () => move({ ...folder, parent_id: parentID }) : undefined,
+    showInDrive: showInDrive ? () => showInDrive(folder) : undefined,
     remove: remove ? () => remove(folder) : undefined,
   };
+  const hasMenu = hasFolderMenuActions(menuTarget);
 
   useLayoutEffect(() => {
     const map = registryRef.current;
-    if (!top && (rename || remove)) {
+    if (hasMenu) {
       map.set(folder.id, menuTarget);
     } else {
       map.delete(folder.id);
@@ -209,7 +311,7 @@ function NoteFolderBranch({ folder, nav, top, parentID, branchAncestors, renamin
 
   return (
     <li>
-      <div className="notes-tree-row" data-folder-id={folder.id} aria-current={current || undefined} data-menu={rename || remove ? true : undefined}
+      <div className="notes-tree-row" data-folder-id={folder.id} aria-current={current || undefined} data-menu={hasMenu ? true : undefined}
         data-drive-drop={nav.dropTargetID === folder.id ? 'true' : undefined}
         onDragOver={(event) => nav.dragOver(event, folder, branchAncestors)}
         onDragLeave={(event) => nav.dragLeave?.(event, folder)}
@@ -244,17 +346,7 @@ function NoteFolderBranch({ folder, nav, top, parentID, branchAncestors, renamin
             <Folder size={16} strokeWidth={1.5} aria-hidden="true" /><bdi>{folder.name}</bdi>
             {count > 0 && <span className="notes-count" aria-hidden="true">{count}</span>}
           </button>
-          {(rename || remove) && <Menu side="bottom" align="start" label={`Actions for folder ${folder.name}`}
-            finalFocus={() => {
-              if (document.querySelector('.notes-rename-folder input') || document.querySelector('dialog[open], [role="dialog"]')) {
-                return false;
-              }
-              return true;
-            }}
-            trigger={<MenuTrigger render={<IconButton icon={Ellipsis} label="More actions" size={14}
-              aria-label={`Actions for folder ${folder.name}`} className="notes-folder-menu" />} />}>
-            <ContextMenuActionList entries={folderMenuActions} context={{ target: menuTarget, count: 1 }} />
-          </Menu>}
+          {hasMenu && <FolderMoreMenu folderName={folder.name} menuTarget={menuTarget} />}
         </>}
       </div>
       {expanded && canExpand && <div className="notes-branch">
@@ -277,6 +369,51 @@ function NoteFolderBranch({ folder, nav, top, parentID, branchAncestors, renamin
           onClick={() => void query.fetchNextPage()}>Load more folders</button>}
       </div>}
     </li>
+  );
+}
+
+function FolderMoreMenu({ folderName, menuTarget }: { folderName: string; menuTarget: FolderMenuTarget }) {
+  const skipFocusRef = useRef(false);
+  const label = `Actions for folder ${folderName}`;
+  return (
+    <Menu
+      side="bottom"
+      align="start"
+      label={label}
+      onOpenChange={(open) => {
+        if (open) skipFocusRef.current = false;
+      }}
+      finalFocus={() => {
+        if (skipFocusRef.current) {
+          skipFocusRef.current = false;
+          return false;
+        }
+        return hasFolderOverlayOrInput() ? false : true;
+      }}
+      trigger={
+        <MenuTrigger
+          render={
+            <IconButton
+              icon={Ellipsis}
+              label="More actions"
+              size={14}
+              aria-label={label}
+              className="notes-folder-menu"
+            />
+          }
+        />
+      }
+    >
+      <ContextMenuActionList
+        entries={folderMenuActions}
+        context={{
+          target: wrapFolderMenuTarget(menuTarget, () => {
+            skipFocusRef.current = true;
+          }),
+          count: 1,
+        }}
+      />
+    </Menu>
   );
 }
 
