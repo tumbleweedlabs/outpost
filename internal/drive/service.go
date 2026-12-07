@@ -103,6 +103,7 @@ type Service struct {
 	scanWG              sync.WaitGroup
 	monitors            map[string]*workspaceMonitor
 	newWatcher          func() (*fsnotify.Watcher, error)
+	hashFile            func(context.Context, *os.Root, foundItem) (string, error)
 	onWatchStatus       func(string, WatchStatus)
 	hasActiveSession    func(string) bool
 	lastActivity        sync.Map // Workspace ID -> time.Time
