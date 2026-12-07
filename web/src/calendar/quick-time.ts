@@ -1,4 +1,4 @@
-import { addDays, formatMinutes, type TimeFormat } from './dates';
+import { addDays, formatMinutes, wallMinutes, type TimeFormat } from './dates';
 
 const dayMinutes = 1440;
 
@@ -51,4 +51,17 @@ export function wallTime(day: string, minutes: number) {
   const hh = String(Math.floor(minutes / 60)).padStart(2, '0');
   const mm = String(minutes % 60).padStart(2, '0');
   return `${day}T${hh}:${mm}:00`;
+}
+
+// nextWholeHourRange returns the next whole hour after `wallNow` (in the user's
+// preferred calendar clock) with a 1-hour duration, crossing midnight cleanly.
+export function nextWholeHourRange(wallNow: string): { start: string; end: string } {
+  const day = wallNow.slice(0, 10);
+  const next = Math.floor(wallMinutes(wallNow) / 60) * 60 + 60;
+  const startDay = next >= dayMinutes ? addDays(day, 1) : day;
+  const startMinutes = next % dayMinutes;
+  return {
+    start: wallTime(startDay, startMinutes),
+    end: wallTime(startDay, startMinutes + 60),
+  };
 }
