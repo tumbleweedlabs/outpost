@@ -1,68 +1,17 @@
 import { draggable } from '@atlaskit/pragmatic-drag-and-drop/adapter/element-adapter';
-import { AlignLeft, Check, Link2, Repeat } from 'lucide-react';
+import { AlignLeft, Link2, Repeat } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { TimeFormat } from '../calendar/dates';
 import type { SelectionItemProps } from '../components/selection';
-import { formatDueDate, formatTaskTime, isTaskEffectivelyDone, type Task, type TaskCardSlots, type TaskWaitingOn } from './api';
+import { formatDueDate, isTaskEffectivelyDone, type Task, type TaskCardSlots, type TaskWaitingOn } from './api';
+import { DueChip, TaskCheck } from './card-primitives';
 import type { TaskCardDragData, TaskSubtaskDragData } from './drag';
 import { eventDeletedBannerText } from './follow';
 import { isTaskBlocked, WaitingLine } from './waiting-picker';
 
+export { DueChip, TaskCheck };
+
 const MAX_INLINE_OPEN_SUBTASKS = 5;
-
-export function TaskCheck({
-  task,
-  today,
-  size = 'md',
-  disabled,
-  onToggle,
-}: {
-  task: Task;
-  today?: string;
-  size?: 'sm' | 'md';
-  disabled?: boolean;
-  onToggle: (task: Task, nextDone: boolean) => void;
-}) {
-  const done = today ? isTaskEffectivelyDone(task, today) : Boolean(task.completed_at);
-  return (
-    <button
-      type="button"
-      className="task-check"
-      data-size={size}
-      data-done={done || undefined}
-      data-testid={`task-check-${task.ref}`}
-      disabled={disabled}
-      aria-label={done ? `Mark ${task.title} not done` : `Check off ${task.title}`}
-      aria-pressed={done}
-      onClick={(event) => {
-        event.stopPropagation();
-        onToggle(task, !done);
-      }}
-    >
-      {done && <Check size={size === 'sm' ? 10 : 12} strokeWidth={3} aria-hidden="true" />}
-    </button>
-  );
-}
-
-export function DueChip({
-  task,
-  today,
-  timeFormat = '12h',
-}: {
-  task: Task;
-  today: string;
-  timeFormat?: TimeFormat;
-}) {
-  if (!task.due_date) return null;
-  const done = isTaskEffectivelyDone(task, today);
-  const overdue = !done && task.due_date < today;
-  return (
-    <span className="task-due" data-overdue={overdue || undefined}>
-      {formatDueDate(task.due_date, today)}
-      {task.due_time ? ` ${formatTaskTime(task.due_time, timeFormat)}` : ''}
-    </span>
-  );
-}
 
 export function EventDeletedBanner({
   task,
