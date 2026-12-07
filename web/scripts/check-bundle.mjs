@@ -6,18 +6,18 @@ import { gzipSync } from 'node:zlib';
 const KiB = 1024;
 
 // Gzipped byte budgets derived from post-Phase-1/2/3 measurements on rc4-fixes (+20% headroom):
-//   entry: JS 151,206 B (147.7 KiB) -> 178 KiB ceiling; CSS 12,803 B (12.5 KiB) -> 16 KiB ceiling;
-//          combined entry total capped at <= 220 KiB gz (178 + 16 = 194 KiB <= 220 KiB).
-//   /mail: JS 429,908 B (419.8 KiB) -> 504 KiB ceiling; CSS 52,491 B (51.3 KiB) -> 62 KiB ceiling.
+//   entry: JS 147.7 KiB -> 178 KiB ceiling; CSS 12.5 KiB -> 16 KiB ceiling;
+//          combined entry total 160.2 KiB -> 193 KiB ceiling (+20%, strictly <= 220 KiB hard cap).
+//   /mail: JS 403.3 KiB -> 484 KiB ceiling; CSS 45.5 KiB -> 55 KiB ceiling.
 export const DEFAULT_BUDGETS = {
   entry: {
     maxJsGzipBytes: 178 * KiB,
     maxCssGzipBytes: 16 * KiB,
-    maxTotalGzipBytes: 220 * KiB,
+    maxTotalGzipBytes: 193 * KiB,
   },
   mail: {
-    maxJsGzipBytes: 504 * KiB,
-    maxCssGzipBytes: 62 * KiB,
+    maxJsGzipBytes: 484 * KiB,
+    maxCssGzipBytes: 55 * KiB,
   },
 };
 
@@ -42,7 +42,6 @@ export const ALL_PILLAR_CSS = new Set([
   'src/tasks/board.css',
   'src/tasks/list.css',
   'src/tasks/sidebar.css',
-  'src/tasks/dialog.css',
   'src/tasks/dialog/dialog.css',
   'src/calendar/calendar.css',
   'src/drive/drive.css',
@@ -50,22 +49,24 @@ export const ALL_PILLAR_CSS = new Set([
   'src/notes/notes.css',
 ]);
 
-// Signed-in /mail legitimately loads src/mail/mail.css, and mail/people/mail-person.tsx
-// currently pulls src/contacts/contacts.css via contacts/add-contact-sheet.tsx (whereas
-// entry and workspace strictly ban src/contacts/contacts.css as well).
+// Signed-in /mail legitimately loads src/mail/mail.css; all other Pillar stylesheets
+// (including Contacts, Tasks, Calendar, Drive, and Notes) are banned from /mail.
 export const MAIL_BANNED_PILLAR_CSS = new Set(
-  [...ALL_PILLAR_CSS].filter((css) => css !== 'src/mail/mail.css' && css !== 'src/contacts/contacts.css'),
+  [...ALL_PILLAR_CSS].filter((css) => css !== 'src/mail/mail.css'),
 );
 
 // Heavy lazy page & surface entrypoints that must never be pulled statically
-// into entry or workspace (even transitively through an allowlisted shell module).
+// into entry, workspace, or /mail (even transitively through an allowlisted shell module).
 export const BANNED_LAZY_MODULES = new Set([
   'src/account/auth.tsx',
   'src/admin/layout.tsx',
   'src/calendar/agenda.tsx',
   'src/components/ui/kit.tsx',
+  'src/contacts/add-contact-sheet.tsx',
   'src/contacts/contacts-page.tsx',
   'src/drive/browser.tsx',
+  'src/drive/folder-picker.tsx',
+  'src/drive/item-picker.tsx',
   'src/drive/lightbox.tsx',
   'src/mail/compose/compose-sheet.tsx',
   'src/mail/compose/compose-window.tsx',
@@ -74,7 +75,9 @@ export const BANNED_LAZY_MODULES = new Set([
   'src/notes/notes-page.tsx',
   'src/settings/layout.tsx',
   'src/shares/public.tsx',
-  'src/tasks/dialog/task-dialog.tsx',
+  'src/tasks/dialog/host.tsx',
+  'src/tasks/float/surface.tsx',
+  'src/tasks/task-dialog.tsx',
   'src/tasks/task-float.tsx',
   'src/tasks/tasks-page.tsx',
 ]);
@@ -290,10 +293,9 @@ function collectGraphModules(graph, bundleModules, graphName, violations) {
   return modules;
 }
 
-function collectDynamicRouteModules(manifest, rootKeys, excluded = new Set()) {
+function collectDynamicRouteModules(graph, excluded = new Set()) {
   const lazyModules = new Set(BANNED_LAZY_MODULES);
-  for (const key of rootKeys) {
-    const entry = manifest[key];
+  for (const { entry } of graph.manifestEntries) {
     for (const dyn of entry?.dynamicImports ?? []) {
       const normalized = normalizePath(dyn);
       if (normalized.startsWith('src/') && !excluded.has(normalized)) {
@@ -506,15 +508,13 @@ export function checkBundle(options = {}) {
   const workspaceModules = collectGraphModules(workspaceGraph, bundleModules, 'workspace', violations);
   const mailModules = collectGraphModules(mailGraph, bundleModules, 'mail', violations);
 
-  const entryBannedLazy = collectDynamicRouteModules(manifest, ['index.html', 'src/shell/workspace.tsx']);
+  const entryBannedLazy = collectDynamicRouteModules(entryGraph);
   const workspaceBannedLazy = collectDynamicRouteModules(
-    manifest,
-    ['index.html', 'src/shell/workspace.tsx'],
+    workspaceGraph,
     new Set(['src/shell/workspace.tsx']),
   );
   const mailBannedLazy = collectDynamicRouteModules(
-    manifest,
-    ['index.html', 'src/shell/workspace.tsx', 'src/mail/mail-page.tsx'],
+    mailGraph,
     new Set(['src/shell/workspace.tsx', 'src/mail/mail-page.tsx']),
   );
 

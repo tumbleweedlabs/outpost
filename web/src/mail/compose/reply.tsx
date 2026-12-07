@@ -1,17 +1,18 @@
 import { Forward, Reply, ReplyAll } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
-import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { preferencesQuery } from '../../api/queries';
 import { useMailAccounts } from '../accounts-query';
 import { configuredShortcuts, type ShortcutActionId } from '../../shortcuts/registry';
 import { useShortcuts } from '../../shortcuts/use-shortcuts';
 import { IconButton } from '../../components/ui/icon-button';
+import { LazyBoundary, lazyComponent } from '../../components/ui/lazy-boundary';
 import { fromAddress, getReplySeed } from './drafts';
 import { hasInlineHost, openCompose, registerInlineHost, useCompose, type ReplyKind } from './store';
 import '../conversation-reader.css';
 import '../mail.css';
 
-const LazyComposeSheet = lazy(() =>
+const LazyComposeSheet = lazyComponent(() =>
   import('./compose-sheet').then((m) => ({ default: m.ComposeSheet })),
 );
 
@@ -190,8 +191,12 @@ export function InlineReply({ userID, threadID }: { userID: string; threadID: st
   }, [threadID, undock, view]);
   if (session?.placement !== 'inline' || session.seed.reply?.threadID !== threadID) return null;
   return (
-    <Suspense fallback={null}>
+    <LazyBoundary
+      label="Email composer"
+      resetKey={session.key}
+      onError={() => useCompose.getState().close(session.key)}
+    >
       <LazyComposeSheet key={session.key} userID={userID} session={session} mode="inline" onInlineMount={handleInlineMount} />
-    </Suspense>
+    </LazyBoundary>
   );
 }

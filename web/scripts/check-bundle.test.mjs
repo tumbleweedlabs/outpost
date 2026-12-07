@@ -345,6 +345,7 @@ describe('check-bundle', () => {
             'src/tasks/board.css',
             'src/tasks/dialog/dialog.css',
             'src/calendar/calendar.css',
+            'src/contacts/contacts.css',
           ],
           imports: ['assets/index.js', 'assets/shared.js'],
           css: ['assets/mail-page.css'],
@@ -356,6 +357,7 @@ describe('check-bundle', () => {
     expect(mailRes.violations.some((v) => v.code === 'banned-pillar-css' && v.message.includes('[mail]') && v.message.includes('src/tasks/board.css'))).toBe(true);
     expect(mailRes.violations.some((v) => v.code === 'banned-pillar-css' && v.message.includes('[mail]') && v.message.includes('src/tasks/dialog/dialog.css'))).toBe(true);
     expect(mailRes.violations.some((v) => v.code === 'banned-pillar-css' && v.message.includes('[mail]') && v.message.includes('src/calendar/calendar.css'))).toBe(true);
+    expect(mailRes.violations.some((v) => v.code === 'banned-pillar-css' && v.message.includes('[mail]') && v.message.includes('src/contacts/contacts.css'))).toBe(true);
 
     const workspaceDir = createPassingFixture({
       chunks: {

@@ -11,14 +11,15 @@ import {
   SquareCheckBig,
   X,
 } from 'lucide-react';
-import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { LazyBoundary, lazyComponent } from '../components/ui/lazy-boundary';
 import type { Item as DriveItem } from '../drive/listing';
 import { useRecentItems, type RecentItem } from '../shell/recent-items';
 import { searchWorkspaceLinks } from './api/links';
 import type { TaskLink, TaskLinkKind, WorkspaceSearchResults } from './api/types';
 import './link-picker.css';
 
-const LazyDriveItemPicker = lazy(() =>
+const LazyDriveItemPicker = lazyComponent(() =>
   import('../drive/item-picker').then((m) => ({ default: m.DriveItemPicker })),
 );
 
@@ -780,7 +781,12 @@ function TaskLinkPicker({
               </button>
             </div>
             <div className="task-link-drive-dialog-body">
-              <Suspense fallback={<p className="muted" role="status">Loading Drive…</p>}>
+              <LazyBoundary
+                label="Drive picker"
+                fallback={<p className="muted" role="status">Loading Drive…</p>}
+                resetKey={driveOpen}
+                onError={() => setDriveOpen(false)}
+              >
                 <LazyDriveItemPicker
                   userID={userID}
                   selection="file"
@@ -790,7 +796,7 @@ function TaskLinkPicker({
                   close={() => setDriveOpen(false)}
                   submit={handleDrivePick}
                 />
-              </Suspense>
+              </LazyBoundary>
             </div>
           </>
         )}
