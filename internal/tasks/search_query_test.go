@@ -35,6 +35,7 @@ func TestParseTaskSearch_RefsAndBareNumbers(t *testing.T) {
 		{"T- without digits is plain text not ref", "T-", false, 0, true, false, 0},
 		{"quoted T-12 is literal phrase not pinned", `"T-12"`, false, 0, true, false, 0},
 		{"negated -T-12 excludes rather than pins", "-T-12", true, 0, true, false, 1},
+		{"negated -T-0 excludes literal ref without pinning", "-T-0", false, 0, true, false, 1},
 		{"T-12 with extra word pins and keeps extra term", "T-12 plumber", false, 12, true, true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

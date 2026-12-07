@@ -187,6 +187,7 @@ export function resolveSeeAllPillar(
   searchablePillars: readonly SearchPillar[],
 ): SearchPillar | undefined {
   if (parsed.commandsOnly || parsed.createMode || parsed.q === '') return undefined;
+  if (!parsed.typedPillar && !parsed.effectiveScope && isTaskRefQuery(parsed.q)) return undefined;
   const candidate = parsed.effectiveScope ?? activePillar;
   if (!candidate || !searchablePillars.includes(candidate)) return undefined;
   if (parsed.allowedPillars && !parsed.allowedPillars.includes(candidate)) return undefined;

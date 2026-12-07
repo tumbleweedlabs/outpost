@@ -719,8 +719,11 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await page.goto('/drive');
     await expect(page.getByRole('heading', { level: 1, name: 'Drive', exact: true })).toBeVisible();
     await page.keyboard.press('ControlOrMeta+k');
+    const seeAllDrive = dropdown.getByTestId('header-search-see-all-drive');
     for (const nonLauncher of ['c', 'caldav', 'schedule', 'files', 'docs', 'people']) {
       await searchInput.fill(nonLauncher);
+      await expect(seeAllDrive).toBeVisible();
+      await expect(dropdown.getByRole('option').first()).toHaveText('See all in Drive');
       await expect(appsGroup).toHaveCount(0);
     }
 
@@ -730,8 +733,8 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await page.keyboard.press('/');
     await expect(page.getByTestId('header-search-scope')).toContainText('In: Drive');
     await searchInput.fill('cal');
+    await expect(seeAllDrive).toHaveAttribute('data-highlighted', '');
     await expect(appsGroup).toHaveCount(0);
-    await expect(dropdown.getByTestId('header-search-see-all-drive')).toHaveAttribute('data-highlighted', '');
   });
 });
 
