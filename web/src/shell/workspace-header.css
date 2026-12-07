@@ -39,5 +39,6 @@
     }
     .workspace-header-actions { gap: 0.375rem; }
     .workspace-header .brand-label { display: none; }
+    .workspace-header-slot[data-testid="header-workbench-slot"] { display: none; }
   }
 }

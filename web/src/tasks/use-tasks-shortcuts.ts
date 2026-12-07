@@ -13,7 +13,7 @@ import {
   isTaskColumnDrag,
   isTaskItemDrag,
 } from './drag';
-import { focusTaskElement, isTaskKeyOverlayOpen, stepVertical, useTaskKeys } from './keys';
+import { focusTaskElement, isTaskKeyBlockedTarget, isTaskKeyOverlayOpen, stepVertical, useTaskKeys } from './keys';
 import type { ListPrefs } from './list-view';
 import type { TasksView } from './search-params';
 
@@ -198,7 +198,7 @@ export function useTasksShortcuts({
   useShortcuts(
     useCallback(
       (action) => {
-        if (isTaskKeyOverlayOpen()) return;
+        if (isTaskKeyOverlayOpen() || isTaskKeyBlockedTarget(document.activeElement)) return;
         switch (action) {
           case 'tasks.new':
             focusInboxQuickAdd();
