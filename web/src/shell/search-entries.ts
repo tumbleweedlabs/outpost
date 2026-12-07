@@ -30,6 +30,8 @@ export interface SearchEntry {
   snippet?: HighlightedText;
   /** Lowercased text matched besides the label, such as a setting's keywords. */
   keywords?: string;
+  /** Lowercased app names/aliases matched strictly by prefix in unscoped Ctrl+K Spotlight mode. */
+  appPrefixes?: readonly string[];
   /** Shown only once the User types, as settings are. */
   searchOnly?: boolean;
   /** Pillar that owns this result or navigation target, when applicable. */
@@ -189,4 +191,62 @@ export function resolveSeeAllPillar(
   if (!candidate || !searchablePillars.includes(candidate)) return undefined;
   if (parsed.allowedPillars && !parsed.allowedPillars.includes(candidate)) return undefined;
   return candidate;
+}
+
+const TASK_REF_QUERY_RE = /^t-\d+$/i;
+const TASK_REF_PREFIX_RE = /^t-/i;
+
+/**
+ * True when `q` is an explicit `T-<digits>` task reference or partial prefix
+ * (including zero-leading partials like `T-0` and `T-00`).
+ */
+export function isTaskRefQuery(q: string): boolean {
+  return TASK_REF_QUERY_RE.test(q.trim());
+}
+
+/**
+ * True when the `Tasks` group should be promoted to primary position: either a
+ * pinned exact task hit returned from search, or an unscoped `T-<digits>` query
+ * such as `T-0` or `T-1`.
+ */
+export function shouldPromoteTasksGroup(
+  parsed: ParsedSearchQuery,
+  hasPinnedTaskHit: boolean,
+): boolean {
+  if (hasPinnedTaskHit) return true;
+  return !parsed.commandsOnly
+    && !parsed.createMode
+    && !parsed.typedPillar
+    && !parsed.effectiveScope
+    && isTaskRefQuery(parsed.q);
+}
+
+/**
+ * True when an unscoped `Ctrl+K` query is eligible for Spotlight-style top-level
+ * App launcher promotion at index 0.
+ */
+export function canPromoteAppEntries(parsed: ParsedSearchQuery): boolean {
+  if (parsed.commandsOnly || parsed.createMode) return false;
+  if (parsed.typedPillar || parsed.effectiveScope) return false;
+  if (parsed.operators.length > 0) return false;
+  const q = parsed.q.trim();
+  if (q.length < 2) return false;
+  if (q.includes(':')) return false;
+  if (TASK_REF_PREFIX_RE.test(q)) return false;
+  return true;
+}
+
+/**
+ * Returns top-level App destinations whose declared `appPrefixes` start with
+ * the typed query (strictly query-is-prefix-of-app-name, never the reverse).
+ */
+export function matchPromotedAppEntries<T extends Pick<SearchEntry, 'appPrefixes'>>(
+  parsed: ParsedSearchQuery,
+  entries: readonly T[],
+): T[] {
+  if (!canPromoteAppEntries(parsed)) return [];
+  const needle = parsed.q.trim().toLowerCase();
+  return entries.filter((entry) =>
+    Boolean(entry.appPrefixes?.some((prefix) => prefix.startsWith(needle))),
+  );
 }
