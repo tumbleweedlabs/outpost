@@ -1,0 +1,83 @@
+@reference "../styles.css";
+
+@layer components.drive {
+  /* The Activity pill shows only while something runs (see uploads.tsx). It
+     sits bottom-right, left of a docked compose window, and the page gets
+     room for it while it shows (styles.css). On phone it is a full-width
+     strip docked on the tab bar, and the page ends above it. */
+  .upload-tray {
+    --tray-end: 0px;
+    /* Toasts stack above it; see toast.css. */
+    anchor-name: --activity-tray;
+    position: fixed;
+    inset-inline-end: calc(0.75rem + var(--tray-end));
+    inset-block-end: 0.75rem;
+    z-index: 10;
+    display: grid;
+    justify-items: end;
+    gap: 0.5rem;
+    max-inline-size: calc(100% - 1.5rem);
+  }
+  .upload-tray-toggle, .upload-tray-panel {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-hairline);
+    box-shadow: var(--shadow-overlay);
+  }
+  .upload-tray-toggle { @apply flex min-h-10 items-center gap-2 rounded-lg px-3 font-medium; }
+  .upload-tray-toggle:hover { background: var(--bg-hover); }
+  .upload-attention { @apply text-xs; color: var(--accent-text); }
+  .upload-tray-panel {
+    grid-row: 1;
+    inline-size: min(23rem, calc(100vw - 1.5rem));
+    max-block-size: min(28rem, 65dvh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    @apply rounded-lg p-3;
+  }
+  .upload-tray-panel > .text-button { @apply mt-2; }
+  .upload-entry { @apply grid justify-items-start gap-2 py-3; }
+  .upload-entry:first-child { @apply pt-0; }
+  .upload-entry + .upload-entry { border-block-start: 1px solid var(--border-hairline); }
+  .upload-entry-heading { @apply flex w-full items-start justify-between gap-2; }
+  .upload-entry-heading bdi, .upload-collision bdi { overflow-wrap: anywhere; }
+  .upload-entry-heading span { @apply shrink-0 text-xs; color: var(--text-secondary); }
+  .upload-entry progress { @apply w-full; accent-color: var(--accent); }
+  .upload-entry small { color: var(--text-secondary); }
+  .upload-error { color: var(--status-err); }
+  .upload-collision { @apply grid gap-2; }
+  .upload-collision-actions, .upload-entry-actions { @apply flex flex-wrap gap-2; }
+  .upload-entry-actions:empty { display: none; }
+
+  @media (width >= 768px) {
+    :root:has(.compose-sheet:popover-open:not([data-view="minimized"], [data-view="expanded"])) .upload-tray {
+      --tray-end: calc(min(36rem, 100vw - 2rem) + 0.75rem);
+    }
+    :root:has(.compose-sheet[data-view="minimized"]:popover-open) .upload-tray {
+      --tray-end: calc(min(20rem, 100vw - 2rem) + 0.75rem);
+    }
+  }
+  @media (width < 768px) {
+    :root { --tray-strip-size: 2.75rem; }
+    :root:has(.upload-tray) { --upload-tray-offset: var(--tray-strip-size); }
+    .upload-tray {
+      inset-inline: 0;
+      inset-block-end: var(--tab-bar-size);
+      max-inline-size: none;
+      justify-items: stretch;
+    }
+    .upload-tray-toggle {
+      min-block-size: var(--tray-strip-size);
+      border-radius: 0;
+      border-inline: 0;
+      border-block-end: 0;
+      box-shadow: none;
+      padding-inline: 1rem;
+    }
+    .upload-tray-toggle > svg:last-child { margin-inline-start: auto; }
+    .upload-tray-panel {
+      inline-size: auto;
+      margin-inline: 0.5rem;
+      max-block-size: min(28rem, 100dvh - 10rem);
+    }
+  }
+}
