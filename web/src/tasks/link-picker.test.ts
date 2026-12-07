@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { RecentItem } from '../shell/recent-items';
-import type { TaskLink, WorkspaceSearchResults } from './api';
+import type { TaskLink, WorkspaceSearchResults } from './api/types';
 import {
   formatDeletedEmailSnapshot,
   mapRecentItemsToLinkCandidates,

@@ -1,7 +1,7 @@
 import { X } from 'lucide-react';
 import { useCallback, useId, useLayoutEffect, useRef } from 'react';
 import { showToast } from '../../components/ui/toast';
-import { useCreateTask } from '../api';
+import { useCreateTask } from '../api/mutations';
 import {
   TaskQuickAdd,
   type QuickAddSubmitPayload,

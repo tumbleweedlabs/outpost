@@ -5,7 +5,7 @@ import { apiClient } from '../api/client';
 import { preferencesQuery } from '../api/queries';
 import type { components } from '../api/schema';
 import { SettingName, SwitchRow, useSavedMarks } from '../components/ui/switch-row';
-import { useTaskColumns } from '../tasks/api';
+import { useTaskColumns } from '../tasks/api/columns';
 import { savePreferences } from './save-preferences';
 import './settings.css';
 import './tasks.css';

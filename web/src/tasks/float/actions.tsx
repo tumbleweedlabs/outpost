@@ -1,9 +1,9 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useMemo, useState } from 'react';
 import { showToast } from '../../components/ui/toast';
+import { invalidateTaskSurfaces } from '../api/cache';
+import { formatDueDate } from '../api/format';
 import {
-  formatDueDate,
-  invalidateTaskSurfaces,
   patchTaskRequest,
   restoreTaskRequest,
   unarchiveTaskRequest,
@@ -11,12 +11,11 @@ import {
   useBulkTasks,
   useDeleteTask,
   useSnoozeTask,
-  useTasksCalendarPrefs,
   useToggleTaskDone,
   useUnarchiveTask,
-  type Task,
-  type TaskActionExtensions,
-} from '../api';
+} from '../api/mutations';
+import { useTasksCalendarPrefs } from '../api/queries';
+import type { Task, TaskActionExtensions } from '../api/types';
 import { TaskSnoozeSubmenu } from '../snooze-menu';
 
 export function useTaskFloatActions(userID: string, today: string) {

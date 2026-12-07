@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
 import { Popover } from '../components/ui/popover';
 import { PillarSelectionBar } from '../shell/pillar-frame';
-import type { Task, TaskActionExtensions, TaskColumn } from './api';
+import type { Task, TaskActionExtensions, TaskColumn } from './api/types';
 import { TASK_PRIORITY_OPTIONS } from './context-menu';
 
 function addDaysISO(isoDate: string, days: number): string {

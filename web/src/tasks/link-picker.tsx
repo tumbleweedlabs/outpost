@@ -14,12 +14,8 @@ import {
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { Item as DriveItem } from '../drive/listing';
 import { useRecentItems, type RecentItem } from '../shell/recent-items';
-import {
-  searchWorkspaceLinks,
-  type TaskLink,
-  type TaskLinkKind,
-  type WorkspaceSearchResults,
-} from './api';
+import { searchWorkspaceLinks } from './api/links';
+import type { TaskLink, TaskLinkKind, WorkspaceSearchResults } from './api/types';
 import './link-picker.css';
 
 const LazyDriveItemPicker = lazy(() =>

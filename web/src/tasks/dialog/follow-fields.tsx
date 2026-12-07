@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, type ReactNode } from 'react';
-import { type TaskFollow } from '../api';
+import type { TaskFollow } from '../api/types';
 import { FOLLOW_DIALOG_LEAD_OPTIONS, followDetachPrompt, formatFollowLead } from '../follow';
 
 export function FollowLeadField({

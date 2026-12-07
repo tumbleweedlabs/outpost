@@ -2,7 +2,8 @@ import { Plus } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import type { TimeFormat } from '../../calendar/dates';
 import { showToast } from '../../components/ui/toast';
-import { useCreateTask, type Task } from '../api';
+import { useCreateTask } from '../api/mutations';
+import type { Task } from '../api/types';
 import { DueChip, TaskCheck } from '../card';
 
 export function TaskDialogSubtasksSection({

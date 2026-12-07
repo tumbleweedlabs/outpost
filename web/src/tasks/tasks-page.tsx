@@ -5,22 +5,24 @@ import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
 import { useMediaQuery } from '../notes/use-media-query';
 import { pillars } from '../shell/pillars';
 import { PillarLayout } from '../shell/pillar-frame';
+import { useTaskColumns } from './api/columns';
+import { useTaskCounts } from './api/counts';
 import {
   useLocalToday,
   usePagedTasksList,
-  useTaskColumns,
-  useTaskCounts,
   useTasksCalendarPrefs,
   useTasksList,
   useTaskTags,
-  type Task,
-  type TaskActionExtensions,
-  type TaskCardSlots,
-  type TaskColumn,
-  type TaskDialogSectionSlot,
-  type TaskDialogSlots,
-  type TaskMenuItemSlot,
-} from './api';
+} from './api/queries';
+import type {
+  Task,
+  TaskActionExtensions,
+  TaskCardSlots,
+  TaskColumn,
+  TaskDialogSectionSlot,
+  TaskDialogSlots,
+  TaskMenuItemSlot,
+} from './api/types';
 import { groupArchivedTasksByMonth } from './archive-trash-views';
 import { TasksBulkBar } from './bulk-bar';
 import { validateTasksSearch, type TasksSearch, type TasksView } from './search-params';

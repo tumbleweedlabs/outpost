@@ -1,10 +1,6 @@
 import { Hourglass, Repeat } from 'lucide-react';
-import {
-  effectiveShowDate,
-  formatDueDate,
-  isTaskEffectivelyDone,
-  type Task,
-} from '../api';
+import { effectiveShowDate, formatDueDate, isTaskEffectivelyDone } from '../api/format';
+import type { Task } from '../api/types';
 import { DueChip, TaskCheck } from '../card';
 
 function isTaskBlocked(task: Task): boolean {

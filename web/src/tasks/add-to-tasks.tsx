@@ -6,23 +6,17 @@ import { create } from 'zustand';
 import { IconButton } from '../components/ui/icon-button';
 import { showToast } from '../components/ui/toast';
 import { useRecentItems, type RecentItem } from '../shell/recent-items';
+import { formatDueDate, formatTaskTime, isTaskEffectivelyDone } from './api/format';
+import { toTaskLinkInputs, useLinkedTasks } from './api/links';
+import { patchTaskRequest } from './api/mutations';
 import {
-  formatDueDate,
-  formatTaskTime,
   getTaskRequest,
-  isTaskEffectivelyDone,
-  patchTaskRequest,
   searchTasksRequest,
-  toTaskLinkInputs,
-  useLinkedTasks,
   useLocalToday,
   useTasksCalendarPrefs,
   useTasksList,
-  type Task,
-  type TaskLinkInput,
-  type TaskLinkKind,
-  type TaskSearchHit,
-} from './api';
+} from './api/queries';
+import type { Task, TaskLinkInput, TaskLinkKind, TaskSearchHit } from './api/types';
 import { TaskLinkIcon } from './link-picker';
 import type { TaskQuickAddPrefill } from './quick-add';
 import { requestTaskFloatQuickAdd, useTaskFloatStore } from './task-float-store';
