@@ -53,6 +53,11 @@ For day-to-day usage and server administration guides, see the **[Outpost Wiki](
 - **Bug reports and feature requests:** Open a [GitHub Issue](https://github.com/tumbleweedlabs/outpost/issues) (check existing issues first, and include your Outpost version and deployment setup when reporting a bug).
 - **Security issues:** Please do not file public issues for security vulnerabilities. Report them privately through the repository's [Security tab](https://github.com/tumbleweedlabs/outpost/security).
 - **Contributing:** Pull requests are welcome. See the [Development guide](docs/development.md) for building from source, running `make dev` or Docker locally, running tests and protocol interop checks, and updating the OpenAPI contract.
-- **License:** Outpost is licensed under the [Apache License 2.0](LICENSE).
+
+## License
+
+Outpost is licensed under the [Apache License 2.0](LICENSE).
+
+---
 
 Created in [T3 Code](https://t3.codes).
