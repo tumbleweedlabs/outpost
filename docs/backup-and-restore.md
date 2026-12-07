@@ -6,7 +6,7 @@ machine.
 
 | Part | What it holds | How to back it up |
 | ---- | ------------- | ----------------- |
-| **Database archive** | Users, settings, Calendars, Contacts, Mail Account settings, the Drive and Notes index, Share Links | `outpost backup` and the daily scheduled backup |
+| **Database archive** | Users, settings, Calendars, Contacts, Tasks, Mail Account settings, the Drive and Notes index, Share Links | `outpost backup` and the daily scheduled backup |
 | **Master Key** | The key that unlocks saved passwords, sign-in secrets and TOTP | Copy it once, and after each rotation, to somewhere separate from the other backups |
 | **Storage Backend and data directory files** | Drive and Notes files, downloaded mail, and the backup archives themselves | Your own file backup tool, or S3 bucket versioning |
 
