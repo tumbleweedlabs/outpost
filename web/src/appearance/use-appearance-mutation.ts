@@ -5,12 +5,12 @@ import {
   type MutationOptions,
   type QueryClient,
 } from '@tanstack/react-query';
-import { useCallback, useRef, useSyncExternalStore } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { apiClient } from '../api/client';
 import { preferencesQuery } from '../api/queries';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
-import { themeIDs, type Appearance, type ModePref } from './theme';
+import { bootstrapAppearance, themeIDs, type Appearance, type ModePref } from './theme';
 import { applyAppearance, readAppliedAppearance } from './use-appearance';
 
 export type { Appearance, ModePref } from './theme';
@@ -34,12 +34,12 @@ export interface AppearanceMutationDeps {
 
 export interface AppearanceQueueSnapshot {
   readonly pending: Readonly<Partial<Appearance>>;
-  readonly error: string | undefined;
+  readonly pickVersion: number;
 }
 
 interface UserAppearanceQueue {
   unsaved: Partial<Appearance>;
-  error: string | undefined;
+  pickVersion: number;
   lastConfirmed: Preferences | undefined;
   rollbackAppearance: Appearance | undefined;
   snapshot: AppearanceQueueSnapshot;
@@ -49,8 +49,15 @@ interface UserAppearanceQueue {
 const CONFLICT_MESSAGE = 'Appearance changed in another session. Try again.';
 const EMPTY_SNAPSHOT: AppearanceQueueSnapshot = Object.freeze({
   pending: Object.freeze({}),
-  error: undefined,
+  pickVersion: 0,
 });
+
+class AppearanceConflictError extends Error {
+  constructor() {
+    super(CONFLICT_MESSAGE);
+    this.name = 'AppearanceConflictError';
+  }
+}
 
 const queues = new Map<string, UserAppearanceQueue>();
 
@@ -65,16 +72,12 @@ export function appearanceMutationScope(userID: string) {
 export function normalizeAppearance(
   prefs: Pick<Preferences, 'theme' | 'mode' | 'surface'>,
 ): Appearance {
-  const theme: Appearance['theme'] = themeIDs.includes(prefs.theme)
-    ? (prefs.theme as Appearance['theme'])
-    : 'graphite';
-  const mode: ModePref =
-    prefs.mode === 'light' || prefs.mode === 'dark' ? prefs.mode : 'system';
-  const surface: Appearance['surface'] =
-    prefs.surface === 'hybrid' || prefs.surface === 'flat'
-      ? prefs.surface
-      : 'inset';
-  return { theme, mode, surface };
+  return bootstrapAppearance(
+    { dataset: {} },
+    () => JSON.stringify({ theme: prefs.theme, mode: prefs.mode, surface: prefs.surface }),
+    false,
+    themeIDs,
+  );
 }
 
 function getOrCreateQueue(userID: string): UserAppearanceQueue {
@@ -82,7 +85,7 @@ function getOrCreateQueue(userID: string): UserAppearanceQueue {
   if (!queue) {
     queue = {
       unsaved: {},
-      error: undefined,
+      pickVersion: 0,
       lastConfirmed: undefined,
       rollbackAppearance: undefined,
       snapshot: EMPTY_SNAPSHOT,
@@ -99,7 +102,6 @@ function maybePruneQueue(userID: string) {
   if (
     queue.listeners.size === 0
     && Object.keys(queue.unsaved).length === 0
-    && queue.error === undefined
     && queue.lastConfirmed === undefined
     && queue.rollbackAppearance === undefined
   ) {
@@ -110,7 +112,7 @@ function maybePruneQueue(userID: string) {
 function publishQueue(queue: UserAppearanceQueue) {
   queue.snapshot = {
     pending: { ...queue.unsaved },
-    error: queue.error,
+    pickVersion: queue.pickVersion,
   };
   for (const listener of [...queue.listeners]) {
     if (queue.listeners.has(listener)) listener();
@@ -175,9 +177,13 @@ export function queueAppearancePick(
   }
   const next: Appearance = { ...base, ...queue.unsaved, ...patch };
   queue.unsaved = { ...queue.unsaved, ...patch };
-  queue.error = undefined;
+  queue.pickVersion += 1;
   publishQueue(queue);
   apply(next);
+  // Cancel any in-flight GET /me/preferences so a stale response cannot flash
+  // an older appearance while this PATCH is in flight. If this runs before the
+  // initial GET finishes, PATCH omits If-Match and its response populates the
+  // full Preferences cache entry (or invalidates on error).
   void queryClient.cancelQueries({ queryKey });
   mutate();
 }
@@ -211,7 +217,7 @@ export function createAppearanceMutationOptions(
       const result = await patchPreferences({ ifMatch, body });
       if (result.response.status === 412) {
         await queryClient.invalidateQueries({ queryKey });
-        throw new Error(CONFLICT_MESSAGE);
+        throw new AppearanceConflictError();
       }
       const preferences = requireData(result);
       queue.lastConfirmed = preferences;
@@ -240,12 +246,17 @@ export function createAppearanceMutationOptions(
           ? error.message
           : 'Could not save appearance. Try again.';
       queue.unsaved = {};
-      queue.error = message;
-      if (queue.lastConfirmed) {
+      // Only strip optimistic overrides if the cache still holds our own
+      // lastConfirmed ETag; a 412 refetch may have already populated fresher
+      // server data that must not be overwritten.
+      const cached = queryClient.getQueryData<Preferences>(queryKey);
+      if (queue.lastConfirmed && cached?.etag === queue.lastConfirmed.etag) {
         queryClient.setQueryData(queryKey, queue.lastConfirmed);
       }
       publishQueue(queue);
-      void queryClient.invalidateQueries({ queryKey });
+      if (!(error instanceof AppearanceConflictError)) {
+        void queryClient.invalidateQueries({ queryKey });
+      }
       deps?.onError?.(message);
     },
     onSettled() {
@@ -278,8 +289,11 @@ export function useAppearanceMutation(
 ) {
   const queryClient = useQueryClient();
   const { data: prefs } = useQuery(preferencesQuery(userID));
+  const [errorState, setErrorState] = useState<{ message: string; pickVersion: number }>();
   const onErrorRef = useRef(options?.onError);
-  onErrorRef.current = options?.onError;
+  useLayoutEffect(() => {
+    onErrorRef.current = options?.onError;
+  }, [options?.onError]);
 
   const subscribe = useCallback(
     (listener: () => void) => subscribeAppearanceQueue(userID, listener),
@@ -291,9 +305,12 @@ export function useAppearanceMutation(
   );
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
-  const { mutate, isPending } = useMutation(
+  const { mutate } = useMutation(
     createAppearanceMutationOptions(queryClient, userID, {
-      onError: (message) => onErrorRef.current?.(message),
+      onError: (message) => {
+        setErrorState({ message, pickVersion: getAppearanceQueueSnapshot(userID).pickVersion });
+        onErrorRef.current?.(message);
+      },
     }),
   );
 
@@ -305,11 +322,14 @@ export function useAppearanceMutation(
   );
 
   const appearance = resolveChosenAppearance(prefs, snapshot.pending);
+  const error =
+    errorState && errorState.pickVersion === snapshot.pickVersion
+      ? errorState.message
+      : undefined;
 
   return {
     appearance,
     pick,
-    error: snapshot.error,
-    isPending,
+    error,
   };
 }
