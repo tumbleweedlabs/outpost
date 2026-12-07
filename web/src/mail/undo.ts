@@ -58,9 +58,10 @@ async function whenMoveSettles<T>(run: () => Promise<T>): Promise<T> {
 }
 
 /**
- * Puts each moved message back in the folder it came from, and marks the
- * ones that were unread unread again. A snooze is woken first, in place, so
- * the mail keeps its place in the list and gets no wake time.
+ * Puts each moved message back in the folder it came from, marks the ones
+ * that were unread unread again, and re-flags the ones that were flagged. A
+ * snooze is woken first, in place, so the mail keeps its place in the list
+ * and gets no wake time.
  */
 export async function undoMoves(queryClient: QueryClient, userID: string, moved: MovedMessage[], snoozed: boolean) {
   // Undo is a move too, so an older notice can't move this mail again.
@@ -88,6 +89,10 @@ export async function undoMoves(queryClient: QueryClient, userID: string, moved:
     const unread = moved.filter((m) => m.was_unread).map((m) => m.message_id);
     for (const batch of batches(unread)) {
       requireData(await apiClient.POST('/api/v1/mail/messages/actions', { body: { action: 'mark_unread', message_ids: batch } }));
+    }
+    const flagged = moved.filter((m) => m.was_flagged).map((m) => m.message_id);
+    for (const batch of batches(flagged)) {
+      requireData(await apiClient.POST('/api/v1/mail/messages/actions', { body: { action: 'flag', message_ids: batch } }));
     }
   } finally {
     for (const kind of ['conversations', 'conversation', 'messages', 'message', 'search', 'snooze-counts']) {

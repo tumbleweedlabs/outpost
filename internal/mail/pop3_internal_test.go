@@ -613,9 +613,18 @@ func TestPOP3SpamMarksReadAndUndo(t *testing.T) {
 	t.Parallel()
 	h := newPOP3Harness(t, pop3HarnessOptions{})
 	h.deliver("Junk offer")
+	h.deliver("Trash note")
+	h.deliver("Explicit trash move")
 	h.mustSync()
-	msg := h.messages()[0]
+	bySubject := map[string]sqlcgen.MailMessage{}
+	for _, m := range h.messages() {
+		bySubject[m.Subject] = m
+	}
+	msg := bySubject["Junk offer"]
+	trashMsg := bySubject["Trash note"]
+	explicitMsg := bySubject["Explicit trash move"]
 	inbox := h.folder(RoleInbox)
+	trash := h.folder(RoleTrash)
 	// POP3 accounts do not create a Spam folder by default; add one with the
 	// spam role so local spam triage can target it.
 	spamFolder, err := h.svc.CreateFolder(t.Context(), h.ws, h.userID, CreateFolderParams{AccountID: h.acctID, Name: "Spam"})
@@ -628,6 +637,12 @@ func TestPOP3SpamMarksReadAndUndo(t *testing.T) {
 	}
 	spam := h.folder(RoleSpam)
 
+	// Flag all three messages (and pin trashMsg) before moving to hidden folders.
+	h.act(ActionFlag, "", msg.ID)
+	h.act(ActionFlag, "", trashMsg.ID)
+	h.act(ActionPin, "", trashMsg.ID)
+	h.act(ActionFlag, "", explicitMsg.ID)
+
 	res, err := h.svc.ActOnMessages(t.Context(), h.ws, h.userID, MessageActionParams{
 		Action:     ActionSpam,
 		MessageIDs: []string{msg.ID},
@@ -639,46 +654,100 @@ func TestPOP3SpamMarksReadAndUndo(t *testing.T) {
 	if !slices.Equal(res.MessageIDs, []string{msg.ID}) {
 		t.Fatalf("changed = %v, want [%s]", res.MessageIDs, msg.ID)
 	}
-	if want := []MovedMessage{{MessageID: msg.ID, FromFolderID: inbox.ID, WasUnread: true}}; !slices.Equal(res.Moved, want) {
+	if want := []MovedMessage{{MessageID: msg.ID, FromFolderID: inbox.ID, WasUnread: true, WasFlagged: true}}; !slices.Equal(res.Moved, want) {
 		t.Fatalf("moved = %+v, want %+v", res.Moved, want)
 	}
 	got, err := h.store.Queries().GetMailMessage(t.Context(), sqlcgen.GetMailMessageParams{WorkspaceID: h.ws, ID: msg.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.FolderID != spam.ID || got.IsRead != 1 || !slices.Contains(decodeStringSlice(got.FlagsJson), string(imap.FlagSeen)) {
-		t.Fatalf("spammed POP3 message = (folder=%s read=%d flags=%s), want spam folder and read", got.FolderID, got.IsRead, got.FlagsJson)
-	}
-	if inbox = h.folder(RoleInbox); inbox.TotalCount != 0 || inbox.UnreadCount != 0 {
-		t.Fatalf("INBOX counts after spam = %d/%d, want 0/0", inbox.TotalCount, inbox.UnreadCount)
+	if got.FolderID != spam.ID || got.IsRead != 1 || got.IsFlagged != 0 || !slices.Equal(decodeStringSlice(got.FlagsJson), []string{string(imap.FlagSeen)}) {
+		t.Fatalf("spammed POP3 message = (folder=%s read=%d flagged=%d flags=%s), want spam folder read and unflagged", got.FolderID, got.IsRead, got.IsFlagged, got.FlagsJson)
 	}
 	if spam = h.folder(RoleSpam); spam.TotalCount != 1 || spam.UnreadCount != 0 {
 		t.Fatalf("Spam counts after spam = %d/%d, want 1/0", spam.TotalCount, spam.UnreadCount)
 	}
 
-	// Undo: move back to Inbox and restore unread.
+	// Trash clears flag, marks read, and clears pin on POP3.
+	trashRes, err := h.svc.ActOnMessages(t.Context(), h.ws, h.userID, MessageActionParams{
+		Action:     ActionTrash,
+		MessageIDs: []string{trashMsg.ID},
+		FolderID:   inbox.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []MovedMessage{{MessageID: trashMsg.ID, FromFolderID: inbox.ID, WasUnread: true, WasFlagged: true}}; !slices.Equal(trashRes.Moved, want) {
+		t.Fatalf("trash moved = %+v, want %+v", trashRes.Moved, want)
+	}
+	gotTrash, err := h.store.Queries().GetMailMessage(t.Context(), sqlcgen.GetMailMessageParams{WorkspaceID: h.ws, ID: trashMsg.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotTrash.FolderID != trash.ID || gotTrash.IsRead != 1 || gotTrash.IsFlagged != 0 || gotTrash.PinnedAt != "" || !slices.Equal(decodeStringSlice(gotTrash.FlagsJson), []string{string(imap.FlagSeen)}) {
+		t.Fatalf("trashed POP3 message = (folder=%s read=%d flagged=%d pinned=%q flags=%s), want Trash read+unflagged+unpinned",
+			gotTrash.FolderID, gotTrash.IsRead, gotTrash.IsFlagged, gotTrash.PinnedAt, gotTrash.FlagsJson)
+	}
+
+	// Explicit ActionMove targeting Trash also marks read and clears flag on POP3.
+	moveRes, err := h.svc.ActOnMessages(t.Context(), h.ws, h.userID, MessageActionParams{
+		Action:              ActionMove,
+		MessageIDs:          []string{explicitMsg.ID},
+		DestinationFolderID: trash.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []MovedMessage{{MessageID: explicitMsg.ID, FromFolderID: inbox.ID, WasUnread: true, WasFlagged: true}}; !slices.Equal(moveRes.Moved, want) {
+		t.Fatalf("explicit move to Trash = %+v, want %+v", moveRes.Moved, want)
+	}
+	gotExplicit, err := h.store.Queries().GetMailMessage(t.Context(), sqlcgen.GetMailMessageParams{WorkspaceID: h.ws, ID: explicitMsg.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotExplicit.FolderID != trash.ID || gotExplicit.IsRead != 1 || gotExplicit.IsFlagged != 0 {
+		t.Fatalf("explicitly moved POP3 Trash message = (folder=%s read=%d flagged=%d), want Trash read+unflagged",
+			gotExplicit.FolderID, gotExplicit.IsRead, gotExplicit.IsFlagged)
+	}
+	if inbox = h.folder(RoleInbox); inbox.TotalCount != 0 || inbox.UnreadCount != 0 {
+		t.Fatalf("INBOX counts after moves = %d/%d, want 0/0", inbox.TotalCount, inbox.UnreadCount)
+	}
+	if trash = h.folder(RoleTrash); trash.TotalCount != 2 || trash.UnreadCount != 0 {
+		t.Fatalf("Trash counts after moves = %d/%d, want 2/0", trash.TotalCount, trash.UnreadCount)
+	}
+
+	// Undo: move back to Inbox and restore unread + flagged (without re-pinning).
 	if _, err := h.svc.ActOnMessages(t.Context(), h.ws, h.userID, MessageActionParams{
 		Action:              ActionMove,
-		MessageIDs:          []string{msg.ID},
+		MessageIDs:          []string{msg.ID, trashMsg.ID},
 		DestinationFolderID: inbox.ID,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.svc.ActOnMessages(t.Context(), h.ws, h.userID, MessageActionParams{
 		Action:     ActionMarkUnread,
-		MessageIDs: []string{msg.ID},
+		MessageIDs: []string{msg.ID, trashMsg.ID},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	got, err = h.store.Queries().GetMailMessage(t.Context(), sqlcgen.GetMailMessageParams{WorkspaceID: h.ws, ID: msg.ID})
-	if err != nil {
+	if _, err := h.svc.ActOnMessages(t.Context(), h.ws, h.userID, MessageActionParams{
+		Action:     ActionFlag,
+		MessageIDs: []string{msg.ID, trashMsg.ID},
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if got.FolderID != inbox.ID || got.IsRead != 0 || slices.Contains(decodeStringSlice(got.FlagsJson), string(imap.FlagSeen)) {
-		t.Fatalf("restored POP3 message = (folder=%s read=%d flags=%s), want INBOX unread", got.FolderID, got.IsRead, got.FlagsJson)
+	for _, mid := range []string{msg.ID, trashMsg.ID} {
+		got, err = h.store.Queries().GetMailMessage(t.Context(), sqlcgen.GetMailMessageParams{WorkspaceID: h.ws, ID: mid})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.FolderID != inbox.ID || got.IsRead != 0 || got.IsFlagged != 1 || got.PinnedAt != "" || !slices.Equal(decodeStringSlice(got.FlagsJson), []string{string(imap.FlagFlagged)}) {
+			t.Fatalf("restored POP3 message %s = (folder=%s read=%d flagged=%d pinned=%q flags=%s), want INBOX unread+flagged+unpinned",
+				mid, got.FolderID, got.IsRead, got.IsFlagged, got.PinnedAt, got.FlagsJson)
+		}
 	}
-	if inbox = h.folder(RoleInbox); inbox.TotalCount != 1 || inbox.UnreadCount != 1 {
-		t.Fatalf("INBOX counts after undo = %d/%d, want 1/1", inbox.TotalCount, inbox.UnreadCount)
+	if inbox = h.folder(RoleInbox); inbox.TotalCount != 2 || inbox.UnreadCount != 2 {
+		t.Fatalf("INBOX counts after undo = %d/%d, want 2/2", inbox.TotalCount, inbox.UnreadCount)
 	}
 }
 
