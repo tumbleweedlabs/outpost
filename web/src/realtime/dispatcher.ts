@@ -417,7 +417,6 @@ export function createWorkspaceEventDispatcher(
         } else {
           // A query that already started may have missed a change before the stream opened.
           birthdays.queueIfStarted();
-          drive.queueIfStarted();
           mail.queueIfStarted();
           tasks.queueIfStarted();
           eventDeletedNotices.queueIfStarted();
