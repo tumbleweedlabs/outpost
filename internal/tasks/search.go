@@ -332,142 +332,12 @@ func (s *Service) Search(ctx context.Context, workspaceID string, params SearchP
 		}
 
 		wsToken := fts.WorkspaceToken(workspaceID)
-		conds := parsed.conditions(wsToken)
-		if colID != "" {
-			conds = append(conds, taskSearchPredicate{
-				sql:  "(t.column_id = ?)",
-				args: []any{colID},
-			})
-		}
-
-		var condSQL strings.Builder
-		var condArgs []any
-		for _, p := range conds {
-			condSQL.WriteString(" AND ")
-			condSQL.WriteString(p.sql)
-			condArgs = append(condArgs, p.args...)
-		}
-
-		var (
-			cteBranches []string
-			selectArgs  []any
-			countParts  []string
-			countArgs   []any
-		)
-
-		refStr := db.FormatTime(ref)
-
-		if parsed.pinnedNumber > 0 {
-			// Branch A: exact pinned task_number match (pin_rank = 0).
-			pinFrom := `
-FROM tasks t
-JOIN task_columns c ON c.id = t.column_id AND c.workspace_id = t.workspace_id
-WHERE t.workspace_id = ? AND t.task_number = ?`
-			pinWhereArgs := []any{workspaceID, parsed.pinnedNumber}
-			if len(parsed.extraPositive) > 0 || len(parsed.excluded) > 0 {
-				pinFrom += " AND t.id IN (SELECT task_id FROM tasks_fts WHERE tasks_fts MATCH ?)"
-				pinWhereArgs = append(pinWhereArgs, fts.MatchColumns(wsToken, parsed.extraPositive, parsed.excluded))
-			}
-			pinFrom += condSQL.String()
-			pinWhereArgs = append(pinWhereArgs, condArgs...)
-
-			cteBranches = append(cteBranches, "SELECT t.id, 0 AS pin_rank, 0.0 AS score, '', '', '', ''"+pinFrom)
-			selectArgs = append(selectArgs, pinWhereArgs...)
-			countParts = append(countParts, "(SELECT count(*)"+pinFrom+")")
-			countArgs = append(countArgs, pinWhereArgs...)
-
-			// Branch B: remaining FTS matches excluding the pinned task_number.
-			if parsed.hasText() {
-				matchExpr := fts.MatchColumns(wsToken, parsed.positive, parsed.excluded)
-				ftsFrom := `
-FROM tasks_fts
-JOIN tasks_fts_entries e ON e.fts_rowid = tasks_fts.rowid
-JOIN tasks t ON t.id = e.task_id AND t.id = tasks_fts.task_id
-JOIN task_columns c ON c.id = t.column_id AND c.workspace_id = t.workspace_id
-WHERE t.workspace_id = ? AND t.task_number <> ? AND tasks_fts MATCH ?` + condSQL.String()
-				ftsWhereArgs := append([]any{workspaceID, parsed.pinnedNumber, matchExpr}, condArgs...)
-
-				ftsSel := `SELECT t.id, 1 AS pin_rank, bm25(tasks_fts, 0, 0, 6, 10, 7, 1, 2) AS score,
-    highlight(tasks_fts, 3, ?, ?),
-    snippet(tasks_fts, 5, ?, ?, '…', 16),
-    snippet(tasks_fts, 4, ?, ?, '…', 16),
-    snippet(tasks_fts, 6, ?, ?, '…', 16)`
-				ftsSelArgs := []any{
-					fts.HighlightStart, fts.HighlightEnd,
-					fts.HighlightStart, fts.HighlightEnd,
-					fts.HighlightStart, fts.HighlightEnd,
-					fts.HighlightStart, fts.HighlightEnd,
-				}
-				cteBranches = append(cteBranches, ftsSel+ftsFrom)
-				selectArgs = append(selectArgs, ftsSelArgs...)
-				selectArgs = append(selectArgs, ftsWhereArgs...)
-				countParts = append(countParts, "(SELECT count(*)"+ftsFrom+")")
-				countArgs = append(countArgs, ftsWhereArgs...)
-			}
-		} else if parsed.hasText() {
-			matchExpr := fts.MatchColumns(wsToken, parsed.positive, parsed.excluded)
-			ftsFrom := `
-FROM tasks_fts
-JOIN tasks_fts_entries e ON e.fts_rowid = tasks_fts.rowid
-JOIN tasks t ON t.id = e.task_id AND t.id = tasks_fts.task_id
-JOIN task_columns c ON c.id = t.column_id AND c.workspace_id = t.workspace_id
-WHERE t.workspace_id = ? AND tasks_fts MATCH ?` + condSQL.String()
-			ftsWhereArgs := append([]any{workspaceID, matchExpr}, condArgs...)
-
-			var scoreExpr string
-			var ftsSelArgs []any
-			if len(parsed.positive) > 0 {
-				scoreExpr = "bm25(tasks_fts, 0, 0, 6, 10, 7, 1, 2) AS score"
-			} else {
-				scoreExpr = "(julianday(?) - julianday(t.updated_at)) AS score"
-				ftsSelArgs = append(ftsSelArgs, refStr)
-			}
-			ftsSel := "SELECT t.id, 1 AS pin_rank, " + scoreExpr + `,
-    highlight(tasks_fts, 3, ?, ?),
-    snippet(tasks_fts, 5, ?, ?, '…', 16),
-    snippet(tasks_fts, 4, ?, ?, '…', 16),
-    snippet(tasks_fts, 6, ?, ?, '…', 16)`
-			ftsSelArgs = append(ftsSelArgs,
-				fts.HighlightStart, fts.HighlightEnd,
-				fts.HighlightStart, fts.HighlightEnd,
-				fts.HighlightStart, fts.HighlightEnd,
-				fts.HighlightStart, fts.HighlightEnd,
-			)
-			cteBranches = append(cteBranches, ftsSel+ftsFrom)
-			selectArgs = append(selectArgs, ftsSelArgs...)
-			selectArgs = append(selectArgs, ftsWhereArgs...)
-			countParts = append(countParts, "(SELECT count(*)"+ftsFrom+")")
-			countArgs = append(countArgs, ftsWhereArgs...)
-		} else {
-			relFrom := `
-FROM tasks t
-JOIN task_columns c ON c.id = t.column_id AND c.workspace_id = t.workspace_id
-WHERE t.workspace_id = ?` + condSQL.String()
-			relWhereArgs := append([]any{workspaceID}, condArgs...)
-			relSel := "SELECT t.id, 1 AS pin_rank, (julianday(?) - julianday(t.updated_at)) AS score, '', '', '', ''"
-			cteBranches = append(cteBranches, relSel+relFrom)
-			selectArgs = append(selectArgs, refStr)
-			selectArgs = append(selectArgs, relWhereArgs...)
-			countParts = append(countParts, "(SELECT count(*)"+relFrom+")")
-			countArgs = append(countArgs, relWhereArgs...)
-		}
-
-		countSQL := "SELECT " + strings.Join(countParts, " + ")
-		if err := tx.QueryRowContext(ctx, countSQL, countArgs...).Scan(&result.TotalCount); err != nil {
+		built := buildTaskSearchSQL(workspaceID, colID, parsed, ref, after, limit)
+		if err := tx.QueryRowContext(ctx, built.countSQL, built.countArgs...).Scan(&result.TotalCount); err != nil {
 			return fmt.Errorf("tasks: count search: %w", err)
 		}
 
-		querySQL := "WITH matched (id, pin_rank, score, title_marked, desc_snip, tags_snip, waiting_snip) AS (\n" +
-			strings.Join(cteBranches, "\nUNION ALL\n") +
-			"\n)\nSELECT id, pin_rank, score, title_marked, desc_snip, tags_snip, waiting_snip FROM matched"
-		if after != nil {
-			querySQL += " WHERE (pin_rank, score, id) > (?, ?, ?)"
-			selectArgs = append(selectArgs, after.pinRank, after.rank, after.id)
-		}
-		querySQL += " ORDER BY pin_rank ASC, score ASC, id ASC LIMIT ?"
-		selectArgs = append(selectArgs, limit+1)
-
-		rows, err := tx.QueryContext(ctx, querySQL, selectArgs...)
+		rows, err := tx.QueryContext(ctx, built.pageSQL, built.pageArgs...)
 		if err != nil {
 			return fmt.Errorf("tasks: search query: %w", err)
 		}
@@ -561,6 +431,155 @@ WHERE t.workspace_id = ?` + condSQL.String()
 		return nil
 	})
 	return result, err
+}
+
+type taskSearchSQL struct {
+	countSQL  string
+	countArgs []any
+	pageSQL   string
+	pageArgs  []any
+}
+
+func buildTaskSearchSQL(workspaceID, colID string, parsed taskSearchQuery, ref time.Time, after *taskSearchCursor, limit int) taskSearchSQL {
+	wsToken := fts.WorkspaceToken(workspaceID)
+	conds := parsed.conditions(wsToken)
+	if colID != "" {
+		conds = append(conds, taskSearchPredicate{
+			sql:  "(t.column_id = ?)",
+			args: []any{colID},
+		})
+	}
+
+	var condSQL strings.Builder
+	var condArgs []any
+	for _, p := range conds {
+		condSQL.WriteString(" AND ")
+		condSQL.WriteString(p.sql)
+		condArgs = append(condArgs, p.args...)
+	}
+
+	var (
+		cteBranches []string
+		selectArgs  []any
+		countParts  []string
+		countArgs   []any
+	)
+
+	refStr := db.FormatTime(ref)
+
+	if parsed.pinnedNumber > 0 {
+		// Branch A: exact pinned task_number match (pin_rank = 0).
+		pinFrom := `
+FROM tasks t
+JOIN task_columns c ON c.id = t.column_id AND c.workspace_id = t.workspace_id
+WHERE t.workspace_id = ? AND t.task_number = ?`
+		pinWhereArgs := []any{workspaceID, parsed.pinnedNumber}
+		if len(parsed.extraPositive) > 0 || len(parsed.excluded) > 0 {
+			pinFrom += " AND t.id IN (SELECT task_id FROM tasks_fts WHERE tasks_fts MATCH ?)"
+			pinWhereArgs = append(pinWhereArgs, fts.MatchColumns(wsToken, parsed.extraPositive, parsed.excluded))
+		}
+		pinFrom += condSQL.String()
+		pinWhereArgs = append(pinWhereArgs, condArgs...)
+
+		cteBranches = append(cteBranches, "SELECT t.id, 0 AS pin_rank, 0.0 AS score, '', '', '', ''"+pinFrom)
+		selectArgs = append(selectArgs, pinWhereArgs...)
+		countParts = append(countParts, "(SELECT count(*)"+pinFrom+")")
+		countArgs = append(countArgs, pinWhereArgs...)
+
+		// Branch B: remaining FTS matches excluding the pinned task_number.
+		if parsed.hasText() {
+			matchExpr := fts.MatchColumns(wsToken, parsed.positive, parsed.excluded)
+			ftsFrom := `
+FROM tasks_fts
+CROSS JOIN tasks_fts_entries e ON e.fts_rowid = tasks_fts.rowid
+CROSS JOIN tasks t ON t.id = e.task_id AND t.id = tasks_fts.task_id
+CROSS JOIN task_columns c ON c.id = t.column_id AND c.workspace_id = t.workspace_id
+WHERE t.workspace_id = ? AND t.task_number <> ? AND tasks_fts MATCH ?` + condSQL.String()
+			ftsWhereArgs := append([]any{workspaceID, parsed.pinnedNumber, matchExpr}, condArgs...)
+
+			ftsSel := `SELECT t.id, 1 AS pin_rank, bm25(tasks_fts, 0, 0, 6, 10, 7, 1, 2) AS score,
+    highlight(tasks_fts, 3, ?, ?),
+    snippet(tasks_fts, 5, ?, ?, '…', 16),
+    snippet(tasks_fts, 4, ?, ?, '…', 16),
+    snippet(tasks_fts, 6, ?, ?, '…', 16)`
+			ftsSelArgs := []any{
+				fts.HighlightStart, fts.HighlightEnd,
+				fts.HighlightStart, fts.HighlightEnd,
+				fts.HighlightStart, fts.HighlightEnd,
+				fts.HighlightStart, fts.HighlightEnd,
+			}
+			cteBranches = append(cteBranches, ftsSel+ftsFrom)
+			selectArgs = append(selectArgs, ftsSelArgs...)
+			selectArgs = append(selectArgs, ftsWhereArgs...)
+			countParts = append(countParts, "(SELECT count(*)"+ftsFrom+")")
+			countArgs = append(countArgs, ftsWhereArgs...)
+		}
+	} else if parsed.hasText() {
+		matchExpr := fts.MatchColumns(wsToken, parsed.positive, parsed.excluded)
+		ftsFrom := `
+FROM tasks_fts
+CROSS JOIN tasks_fts_entries e ON e.fts_rowid = tasks_fts.rowid
+CROSS JOIN tasks t ON t.id = e.task_id AND t.id = tasks_fts.task_id
+CROSS JOIN task_columns c ON c.id = t.column_id AND c.workspace_id = t.workspace_id
+WHERE t.workspace_id = ? AND tasks_fts MATCH ?` + condSQL.String()
+		ftsWhereArgs := append([]any{workspaceID, matchExpr}, condArgs...)
+
+		var scoreExpr string
+		var ftsSelArgs []any
+		if len(parsed.positive) > 0 {
+			scoreExpr = "bm25(tasks_fts, 0, 0, 6, 10, 7, 1, 2) AS score"
+		} else {
+			scoreExpr = "(julianday(?) - julianday(t.updated_at)) AS score"
+			ftsSelArgs = append(ftsSelArgs, refStr)
+		}
+		ftsSel := "SELECT t.id, 1 AS pin_rank, " + scoreExpr + `,
+    highlight(tasks_fts, 3, ?, ?),
+    snippet(tasks_fts, 5, ?, ?, '…', 16),
+    snippet(tasks_fts, 4, ?, ?, '…', 16),
+    snippet(tasks_fts, 6, ?, ?, '…', 16)`
+		ftsSelArgs = append(ftsSelArgs,
+			fts.HighlightStart, fts.HighlightEnd,
+			fts.HighlightStart, fts.HighlightEnd,
+			fts.HighlightStart, fts.HighlightEnd,
+			fts.HighlightStart, fts.HighlightEnd,
+		)
+		cteBranches = append(cteBranches, ftsSel+ftsFrom)
+		selectArgs = append(selectArgs, ftsSelArgs...)
+		selectArgs = append(selectArgs, ftsWhereArgs...)
+		countParts = append(countParts, "(SELECT count(*)"+ftsFrom+")")
+		countArgs = append(countArgs, ftsWhereArgs...)
+	} else {
+		relFrom := `
+FROM tasks t
+JOIN task_columns c ON c.id = t.column_id AND c.workspace_id = t.workspace_id
+WHERE t.workspace_id = ?` + condSQL.String()
+		relWhereArgs := append([]any{workspaceID}, condArgs...)
+		relSel := "SELECT t.id, 1 AS pin_rank, (julianday(?) - julianday(t.updated_at)) AS score, '', '', '', ''"
+		cteBranches = append(cteBranches, relSel+relFrom)
+		selectArgs = append(selectArgs, refStr)
+		selectArgs = append(selectArgs, relWhereArgs...)
+		countParts = append(countParts, "(SELECT count(*)"+relFrom+")")
+		countArgs = append(countArgs, relWhereArgs...)
+	}
+
+	countSQL := "SELECT " + strings.Join(countParts, " + ")
+
+	querySQL := "WITH matched (id, pin_rank, score, title_marked, desc_snip, tags_snip, waiting_snip) AS (\n" +
+		strings.Join(cteBranches, "\nUNION ALL\n") +
+		"\n)\nSELECT id, pin_rank, score, title_marked, desc_snip, tags_snip, waiting_snip FROM matched"
+	if after != nil {
+		querySQL += " WHERE (pin_rank, score, id) > (?, ?, ?)"
+		selectArgs = append(selectArgs, after.pinRank, after.rank, after.id)
+	}
+	querySQL += " ORDER BY pin_rank ASC, score ASC, id ASC LIMIT ?"
+	selectArgs = append(selectArgs, limit+1)
+
+	return taskSearchSQL{
+		countSQL:  countSQL,
+		countArgs: countArgs,
+		pageSQL:   querySQL,
+		pageArgs:  selectArgs,
+	}
 }
 
 func taskSearchHitFromRow(row sqlcgen.ListTaskSearchRowsByIDsRow, today string, pinned bool, titleMarked string, excerpts [3]string) (TaskSearchHit, error) {

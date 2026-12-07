@@ -175,8 +175,8 @@ func buildDriveSearchFromWhere(workspaceID, matchExpr string, parsed parsedSearc
 	var pathExpr string
 	if parsed.inTrash {
 		b.WriteString(`FROM drive_fts
-JOIN drive_trash_items AS dt ON dt.workspace_id = ? AND dt.item_id = drive_fts.item_id
-JOIN drive_items AS di ON di.workspace_id = dt.workspace_id AND di.id = dt.item_id
+CROSS JOIN drive_trash_items AS dt ON dt.workspace_id = ? AND dt.item_id = drive_fts.item_id
+CROSS JOIN drive_items AS di ON di.workspace_id = dt.workspace_id AND di.id = dt.item_id
 LEFT JOIN drive_stars AS ds ON ds.workspace_id = dt.workspace_id AND ds.item_id = dt.item_id
 WHERE drive_fts MATCH ?
 AND dt.workspace_id = ?
@@ -199,7 +199,7 @@ AND di.classification <> 'external_tool'`)
 		}
 	} else {
 		b.WriteString(`FROM drive_fts
-JOIN drive_items AS di ON di.workspace_id = ? AND di.id = drive_fts.item_id
+CROSS JOIN drive_items AS di ON di.workspace_id = ? AND di.id = drive_fts.item_id
 LEFT JOIN drive_stars AS ds ON ds.workspace_id = di.workspace_id AND ds.item_id = di.id
 WHERE drive_fts MATCH ?
 AND di.workspace_id = ?
@@ -305,7 +305,7 @@ type driveSearchRow struct {
 	sortName string
 }
 
-func queryDriveSearchRows(ctx context.Context, tx *sql.Tx, fromWhere string, baseArgs []any, parsed parsedSearchQuery, sortBy string, after *searchCursor, limit int) ([]driveSearchRow, error) {
+func buildDriveSearchPageQuery(fromWhere string, baseArgs []any, parsed parsedSearchQuery, sortBy string, after *searchCursor, limit int) (string, []any) {
 	var selectCols string
 	if parsed.inTrash {
 		selectCols = `SELECT dt.item_id, '' AS parent_id, dt.original_path AS rel_path, dt.kind, dt.size_bytes,
@@ -372,8 +372,12 @@ FROM matched `)
 	}
 	q.WriteString("LIMIT ?")
 	args = append(args, limit+1)
+	return q.String(), args
+}
 
-	sqlRows, err := tx.QueryContext(ctx, q.String(), args...)
+func queryDriveSearchRows(ctx context.Context, tx *sql.Tx, fromWhere string, baseArgs []any, parsed parsedSearchQuery, sortBy string, after *searchCursor, limit int) ([]driveSearchRow, error) {
+	query, args := buildDriveSearchPageQuery(fromWhere, baseArgs, parsed, sortBy, after, limit)
+	sqlRows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("drive search: execute query: %w", err)
 	}

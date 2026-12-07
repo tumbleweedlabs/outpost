@@ -102,42 +102,7 @@ func (s *Service) Search(ctx context.Context, workspaceID string, in SearchParam
 			return nil
 		}
 
-		// Explicit snippet columns keep the indexed scope tokens out of excerpts.
-		query := `WITH matches AS (
-SELECT e.id, c.id AS calendar_id, c.name, calendar_fts.recurrence_id AS source,
-    calendar_fts.starts_at, calendar_fts.summary,
-    CASE WHEN ?1 THEN bm25(calendar_fts, 0, 0, 0, 0, 0, 12, 5, 4, 1) ELSE 0 END AS score,
-    highlight(calendar_fts, 5, ?2, ?3) AS marked,
-    CASE WHEN ?1 THEN snippet(calendar_fts, 6, ?2, ?3, '…', 20) ELSE '' END AS location,
-    CASE WHEN ?1 THEN snippet(calendar_fts, 7, ?2, ?3, '…', 20) ELSE '' END AS attendees,
-    CASE WHEN ?1 THEN snippet(calendar_fts, 8, ?2, ?3, '…', 20) ELSE '' END AS description
-FROM calendar_fts
-JOIN calendar_events e ON e.id = calendar_fts.event_id
-JOIN calendars c ON c.workspace_id = e.workspace_id AND c.id = e.calendar_id
-WHERE calendar_fts MATCH ?4 AND e.workspace_id = ?5
-`
-		args := []any{len(positive) > 0, fts.HighlightStart, fts.HighlightEnd, match, workspaceID}
-		if in.CalendarID != "" {
-			query += " AND e.calendar_id = ?"
-			args = append(args, in.CalendarID)
-		}
-		if window != nil {
-			// Same coarse day bounds as the Agenda. Exact overlap below handles
-			// legacy ends, viewer time zones, and recurring exceptions.
-			query += " AND (e.recurring OR (e.starts_at < ? AND (e.ends_at >= ? OR e.ends_at = '')))"
-			args = append(args, window.End.AddDate(0, 0, 2).Format(time.DateOnly),
-				window.Start.AddDate(0, 0, -2).Format(time.DateOnly))
-		}
-		query += ") SELECT * FROM matches"
-		if in.Cursor != "" {
-			query += " WHERE (score, id, source) > (?, ?, ?)"
-			args = append(args, rank, cursor.ID, source)
-		}
-		query += " ORDER BY score, id, source"
-		if window == nil {
-			query += " LIMIT ?"
-			args = append(args, in.Limit+1)
-		}
+		query, args := buildCalendarSearchQuery(workspaceID, match, in.CalendarID, len(positive) > 0, window, in.Cursor != "", rank, cursor.ID, source, in.Limit)
 		rows, err := tx.QueryContext(ctx, query, args...)
 		if err != nil {
 			return err
@@ -223,4 +188,44 @@ WHERE calendar_fts MATCH ?4 AND e.workspace_id = ?5
 		return rows.Err()
 	})
 	return result, MapError(err)
+}
+
+func buildCalendarSearchQuery(workspaceID, match, calendarID string, hasTerms bool, window *OccurrenceWindow, hasCursor bool, rank float64, cursorID, source string, limit int) (string, []any) {
+	// Explicit snippet columns keep the indexed scope tokens out of excerpts.
+	query := `WITH matches AS (
+SELECT e.id, c.id AS calendar_id, c.name, calendar_fts.recurrence_id AS source,
+    calendar_fts.starts_at, calendar_fts.summary,
+    CASE WHEN ?1 THEN bm25(calendar_fts, 0, 0, 0, 0, 0, 12, 5, 4, 1) ELSE 0 END AS score,
+    highlight(calendar_fts, 5, ?2, ?3) AS marked,
+    CASE WHEN ?1 THEN snippet(calendar_fts, 6, ?2, ?3, '…', 20) ELSE '' END AS location,
+    CASE WHEN ?1 THEN snippet(calendar_fts, 7, ?2, ?3, '…', 20) ELSE '' END AS attendees,
+    CASE WHEN ?1 THEN snippet(calendar_fts, 8, ?2, ?3, '…', 20) ELSE '' END AS description
+FROM calendar_fts
+JOIN calendar_events e ON e.id = calendar_fts.event_id
+JOIN calendars c ON c.workspace_id = e.workspace_id AND c.id = e.calendar_id
+WHERE calendar_fts MATCH ?4 AND e.workspace_id = ?5
+`
+	args := []any{hasTerms, fts.HighlightStart, fts.HighlightEnd, match, workspaceID}
+	if calendarID != "" {
+		query += " AND e.calendar_id = ?"
+		args = append(args, calendarID)
+	}
+	if window != nil {
+		// Same coarse day bounds as the Agenda. Exact overlap below handles
+		// legacy ends, viewer time zones, and recurring exceptions.
+		query += " AND (e.recurring OR (e.starts_at < ? AND (e.ends_at >= ? OR e.ends_at = '')))"
+		args = append(args, window.End.AddDate(0, 0, 2).Format(time.DateOnly),
+			window.Start.AddDate(0, 0, -2).Format(time.DateOnly))
+	}
+	query += ") SELECT * FROM matches"
+	if hasCursor {
+		query += " WHERE (score, id, source) > (?, ?, ?)"
+		args = append(args, rank, cursorID, source)
+	}
+	query += " ORDER BY score, id, source"
+	if window == nil {
+		query += " LIMIT ?"
+		args = append(args, limit+1)
+	}
+	return query, args
 }
