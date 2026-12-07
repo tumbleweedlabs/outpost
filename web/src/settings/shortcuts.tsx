@@ -8,7 +8,7 @@ import { KeyChips, keyChipText } from '../components/ui/key-chips';
 import { showToast } from '../components/ui/toast';
 import { keyboardLayout, refreshKeyboardLayout } from '../shortcuts/keyboard-layout';
 import {
-  configuredShortcuts, parseBinding, recordedKeyboardStroke, shortcuts, shortcutScopes, validateBindings,
+  configuredShortcuts, deleteLegacyShortcutAliases, parseBinding, recordedKeyboardStroke, shortcuts, shortcutScopes, validateBindings,
   type ShortcutActionId, type ShortcutDefinition, type ShortcutScope,
 } from '../shortcuts/registry';
 import { savePreferences } from './save-preferences';
@@ -98,6 +98,7 @@ export function ShortcutSettings({ userID }: { userID: string }) {
     setErrors((all) => ({ ...all, [entry.id]: undefined }));
     const normalized = parseBinding(next)!.join(' ');
     const bindings: Record<string, string> = { ...prefs.shortcuts };
+    deleteLegacyShortcutAliases(bindings, entry.id);
     if (normalized === base) delete bindings[entry.id];
     else bindings[entry.id] = normalized;
     if (await save(bindings)) showToast({ message: `${entry.label}: ${keyChipText(normalized)}` });

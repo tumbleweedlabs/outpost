@@ -11,6 +11,7 @@ const BLOCKED_TARGET_SELECTOR = [
   '.cm-editor',
   'dialog',
   '.task-float',
+  '[data-workbench]',
   '[role="menu"]',
   '.menu-popup',
 ].join(', ');

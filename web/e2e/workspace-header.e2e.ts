@@ -30,20 +30,20 @@ test.describe('with Drive available', () => {
     expect(search.x + search.width).toBeLessThan(userMenu.x);
     expect(Math.abs(search.x + search.width / 2 - pageWidth / 2)).toBeLessThanOrEqual(1);
     expect(pageWidth - (userMenu.x + userMenu.width)).toBeLessThanOrEqual(16);
-    // + New, Task List toggle, and notifications have their places, in that order, before the User menu,
+    // + New, Workbench toggle, and notifications have their places, in that order, before the User menu,
     // with breathing room between them and a circular Notification Bell matching the avatar.
     expect(await header.locator('.workspace-header-actions > [data-testid]')
       .evaluateAll((slots) => slots.map((slot) => slot.getAttribute('data-testid'))))
-      .toEqual(['header-new-slot', 'header-tasks-slot', 'header-notifications-slot', 'profile-menu']);
+      .toEqual(['header-new-slot', 'header-workbench-slot', 'header-notifications-slot', 'profile-menu']);
     const newSlot = (await header.getByTestId('header-new-slot').boundingBox())!;
-    const tasksSlot = (await header.getByTestId('header-tasks-slot').boundingBox())!;
+    const workbenchSlot = (await header.getByTestId('header-workbench-slot').boundingBox())!;
     const bell = header.getByTestId('notification-bell');
     const bellBox = (await bell.boundingBox())!;
     const bellCircle = bell.locator('.header-notifications-circle');
     const bellCircleBox = (await bellCircle.boundingBox())!;
     const avatarBox = (await header.getByTestId('profile-menu').locator('.user-avatar').boundingBox())!;
-    expect(tasksSlot.x - (newSlot.x + newSlot.width)).toBeGreaterThanOrEqual(8);
-    expect(bellBox.x - (tasksSlot.x + tasksSlot.width)).toBeGreaterThanOrEqual(8);
+    expect(workbenchSlot.x - (newSlot.x + newSlot.width)).toBeGreaterThanOrEqual(8);
+    expect(bellBox.x - (workbenchSlot.x + workbenchSlot.width)).toBeGreaterThanOrEqual(8);
     expect(userMenu.x - (bellBox.x + bellBox.width)).toBeGreaterThanOrEqual(8);
     expect(bellBox.width).toBe(bellBox.height);
     expect(bellBox.width).toBe(userMenu.width);
@@ -170,7 +170,7 @@ test('on a phone the header fits the screen above the page, with the Pillars alo
     expect(bar.y + bar.height, path).toBeLessThanOrEqual(844);
     await expect(tabBar.getByRole('link'), path).toHaveCount(6);
     await expect(page.getByTestId('rail-toggle'), path).toBeHidden();
-    await expect(page.getByTestId('task-list-toggle'), path).toBeHidden();
+    await expect(page.getByTestId('workbench-toggle'), path).toBeHidden();
   }
 
   // The menu opens inside the screen.

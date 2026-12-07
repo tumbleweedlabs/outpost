@@ -70,7 +70,7 @@ export function TaskListToggle({ user, shortcuts }: HeaderSlotProps) {
   const shown = shownOverride ?? prefs?.tasks_float_shown ?? true;
   const pressed = shown && view !== 'minimized';
   const count = counts?.today_count ?? 0;
-  const binding = shortcutBinding('shell.toggleTaskList', shortcuts);
+  const binding = shortcutBinding('shell.toggleWorkbench', shortcuts);
   const countLabel = count > 99 ? '99+' : String(count);
   const ariaLabel = count > 0 ? `Task List, ${count} due today` : 'Task List';
 
