@@ -89,7 +89,7 @@ export function WorkbenchTasksPanel({
   const handleQuickAddSubmit = useCallback(
     async (payload: QuickAddSubmitPayload): Promise<boolean> => {
       try {
-        await createTask.mutateAsync({
+        const created = await createTask.mutateAsync({
           ...payload.createExtras,
           title: payload.title,
           ...(inboxColumnID ? { column_id: inboxColumnID } : {}),
@@ -101,6 +101,15 @@ export function WorkbenchTasksPanel({
         });
         setQuickAddSeed('');
         setQuickAddPrefill(null);
+        showToast({
+          id: 'workbench-quick-add',
+          message: `Added to Inbox · ${created.ref}`,
+          detail: created.title,
+          action: {
+            label: 'Open',
+            run: () => onOpenTask(created.ref),
+          },
+        });
         return true;
       } catch (err) {
         showToast({
@@ -111,7 +120,7 @@ export function WorkbenchTasksPanel({
         return false;
       }
     },
-    [createTask, inboxColumnID],
+    [createTask, inboxColumnID, onOpenTask],
   );
 
   return (

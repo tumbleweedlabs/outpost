@@ -419,6 +419,7 @@ test('Workbench lazy-loads TaskDialogHost without opening drawer and supports ba
   await quickAdd.fill('Buy stamps');
   await quickAdd.press('Enter');
   await expect(page.getByTestId('workbench-task-rows')).toContainText('Buy stamps');
+  await expect(page.locator('.toast-viewport')).toContainText(/Added to Inbox · T-\d+/);
 
   await page.getByTestId(`workbench-task-open-${linkedTask.ref}`).click();
   await expect(dialog).toBeVisible();
