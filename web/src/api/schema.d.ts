@@ -3519,6 +3519,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/notes/scratchpad": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Open or create the pinned Scratchpad note */
+        post: operations["openScratchpadNote"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/notes/search": {
         parameters: {
             query?: never;
@@ -8527,6 +8544,8 @@ export interface components {
             notes_daily_template_id?: string;
             /** @enum {string} */
             notes_layout?: "compact" | "comfortable";
+            /** @description Drive item ID of the Workspace's Scratchpad note. An empty string clears the saved Scratchpad ID. */
+            notes_scratchpad_id?: string;
             /** @enum {string} */
             notes_sort?: "modified" | "name" | "created";
             /** @description Drive folder ID. An empty string clears the folder. */
@@ -8549,6 +8568,15 @@ export interface components {
             tasks_float_source?: string;
             /** @enum {string} */
             theme?: "graphite" | "cobalt" | "crimson" | "stone" | "evergreen" | "tokyo-night" | "catppuccin" | "nordic" | "starship" | "retro-82" | "lumon" | "jade-horse" | "hackerman" | "ethereal";
+            /** @description Whole-list replacement of selected Task Column IDs for Workbench columns scope; omit to leave unchanged, pass an empty array to show all active non-Done Columns. */
+            workbench_task_columns?: string[];
+            /**
+             * @description Task list scope shown in Workbench: columns, today, or upcoming.
+             * @enum {string}
+             */
+            workbench_task_scope?: "columns" | "today" | "upcoming";
+            /** @description Whole-list replacement of Workbench task tag filters (normalized lowercase, leading # stripped, max 20); omit to leave unchanged, pass an empty array to clear. */
+            workbench_task_tags?: string[];
         };
         Preferences: {
             /** @description Enable the local read-only Birthdays Calendar in Settings. */
@@ -8628,6 +8656,8 @@ export interface components {
             notes_daily_template_id?: string;
             /** @enum {string} */
             notes_layout: "compact" | "comfortable";
+            /** @description Drive item ID of the Workspace's Scratchpad note. */
+            notes_scratchpad_id?: string;
             /** @enum {string} */
             notes_sort: "modified" | "name" | "created";
             /** @description Drive folder holding Markdown templates. */
@@ -8668,6 +8698,15 @@ export interface components {
             theme: string;
             /** Format: date-time */
             updated_at?: string;
+            /** @description Selected Task Column IDs for Workbench columns scope. Empty shows all active non-Done Columns. */
+            workbench_task_columns: string[];
+            /**
+             * @description Task list scope shown in Workbench: columns, today, or upcoming.
+             * @enum {string}
+             */
+            workbench_task_scope: "columns" | "today" | "upcoming";
+            /** @description Normalized lowercase task tag filters (without leading #) for Workbench, max 20. */
+            workbench_task_tags: string[];
         };
         PreviewDetails: {
             /** @description Basic audio tags and embedded cover art when available. */
@@ -32113,6 +32152,82 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SuggestNotePropertiesOutputBody"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    openScratchpadNote: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NoteDocument"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             /** @description Unprocessable Entity */

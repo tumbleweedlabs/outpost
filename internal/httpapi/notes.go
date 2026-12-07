@@ -112,6 +112,7 @@ func registerNotes(api huma.API, deps Dependencies) {
 	registerNoteAttachments(api, deps)
 	registerNoteLinks(api, deps)
 	registerToday(api, deps)
+	registerScratchpad(api, deps)
 	registerInsertTemplate(api, deps)
 
 	tagsOp := accountOperation("listNoteTags", http.MethodGet, notesBasePath+"/tags", "List nested Note tags and counts", "Notes")
@@ -323,6 +324,45 @@ func registerNotes(api huma.API, deps Dependencies) {
 			return nil, mapNoteError(ctx, deps, err)
 		}
 		return &noteRenameOutput{CacheControl: "private, no-store", ETag: result.ETag, Body: result}, nil
+	})
+}
+
+func registerScratchpad(api huma.API, deps Dependencies) {
+	op := accountOperation("openScratchpadNote", http.MethodPost, notesBasePath+"/scratchpad", "Open or create the pinned Scratchpad note", "Notes")
+	op.Errors = append(op.Errors, http.StatusForbidden, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
+	huma.Register(api, op, func(ctx context.Context, _ *struct{}) (*noteDocumentOutput, error) {
+		svc, p, err := driveRequest(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		accounts, err := availableAuth(deps)
+		if err != nil {
+			return nil, err
+		}
+		settingsSvc, err := availableSettings(deps)
+		if err != nil {
+			return nil, err
+		}
+		prefs, err := settingsSvc.Preferences(ctx, p.WorkspaceID)
+		if err != nil {
+			return nil, mapSettingsError(ctx, deps.Logger, err)
+		}
+		doc, err := svc.OpenScratchpadNote(ctx, p.WorkspaceID, prefs.NotesScratchpadID,
+			func(ctx context.Context, q *sqlcgen.Queries) error {
+				if err := accounts.AuthorizeMutation(ctx, q, p, false, false); err != nil {
+					return mapAuthError(ctx, deps.Logger, err)
+				}
+				return nil
+			})
+		if err != nil {
+			return nil, mapNoteError(ctx, deps, err)
+		}
+		if doc.ID != prefs.NotesScratchpadID {
+			if err := settingsSvc.SetNotesScratchpadID(ctx, p, doc.ID); err != nil {
+				return nil, mapSettingsError(ctx, deps.Logger, err)
+			}
+		}
+		return &noteDocumentOutput{CacheControl: "private, no-store", ETag: doc.ETag, Body: doc}, nil
 	})
 }
 

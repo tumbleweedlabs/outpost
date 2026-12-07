@@ -10259,6 +10259,11 @@
             ],
             "type": "string"
           },
+          "notes_scratchpad_id": {
+            "description": "Drive item ID of the Workspace's Scratchpad note. An empty string clears the saved Scratchpad ID.",
+            "maxLength": 64,
+            "type": "string"
+          },
           "notes_sort": {
             "enum": [
               "modified",
@@ -10354,6 +10359,31 @@
               "ethereal"
             ],
             "type": "string"
+          },
+          "workbench_task_columns": {
+            "description": "Whole-list replacement of selected Task Column IDs for Workbench columns scope; omit to leave unchanged, pass an empty array to show all active non-Done Columns.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "workbench_task_scope": {
+            "description": "Task list scope shown in Workbench: columns, today, or upcoming.",
+            "enum": [
+              "columns",
+              "today",
+              "upcoming"
+            ],
+            "type": "string"
+          },
+          "workbench_task_tags": {
+            "description": "Whole-list replacement of Workbench task tag filters (normalized lowercase, leading # stripped, max 20); omit to leave unchanged, pass an empty array to clear.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "type": "array"
           }
         },
         "type": "object"
@@ -10521,6 +10551,10 @@
             ],
             "type": "string"
           },
+          "notes_scratchpad_id": {
+            "description": "Drive item ID of the Workspace's Scratchpad note.",
+            "type": "string"
+          },
           "notes_sort": {
             "enum": [
               "modified",
@@ -10609,6 +10643,29 @@
           "updated_at": {
             "format": "date-time",
             "type": "string"
+          },
+          "workbench_task_columns": {
+            "description": "Selected Task Column IDs for Workbench columns scope. Empty shows all active non-Done Columns.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "workbench_task_scope": {
+            "description": "Task list scope shown in Workbench: columns, today, or upcoming.",
+            "enum": [
+              "columns",
+              "today",
+              "upcoming"
+            ],
+            "type": "string"
+          },
+          "workbench_task_tags": {
+            "description": "Normalized lowercase task tag filters (without leading #) for Workbench, max 20.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -10646,6 +10703,9 @@
           "tasks_float_source",
           "tasks_desktop_notifications",
           "tasks_badge_mode",
+          "workbench_task_scope",
+          "workbench_task_columns",
+          "workbench_task_tags",
           "show_hidden_files",
           "shortcuts",
           "etag"
@@ -47629,6 +47689,107 @@
           }
         ],
         "summary": "Suggest property names in the authenticated Workspace Notes tree",
+        "tags": [
+          "Notes"
+        ]
+      }
+    },
+    "/api/v1/notes/scratchpad": {
+      "post": {
+        "operationId": "openScratchpadNote",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoteDocument"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Open or create the pinned Scratchpad note",
         "tags": [
           "Notes"
         ]
