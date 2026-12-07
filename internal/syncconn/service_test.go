@@ -1295,7 +1295,7 @@ func TestOAuthDAVStartCallbackRefreshAndReauthorize(t *testing.T) {
 	}
 	connID := conns.Items[0].ID
 
-	// Advance fake clock past token expiry (120s) and refresh -> triggers unlocked OAuth refresh.
+	// Advance fake clock past token expiry (120s) and refresh -> triggers serialized OAuth refresh.
 	env.clk.Advance(5 * time.Minute)
 	refreshJob, err := env.svc.RefreshConnection(env.ctx, env.principal, connID)
 	if err != nil {

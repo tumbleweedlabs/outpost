@@ -154,21 +154,23 @@ type correspondentCandidate struct {
 	name    string
 }
 
-// correspondentsMatching looks up recent correspondents through the FTS5 index,
-// putting people written to ahead of people only heard from, newest first.
-func correspondentsMatching(ctx context.Context, tx *sql.Tx, workspaceID, match string, limit int) ([]correspondentCandidate, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT
+const correspondentsMatchingQuery = `SELECT
     CAST(max(c.address) AS TEXT) AS address,
     CAST(max(c.name) AS TEXT) AS name,
     CAST(max(max(c.last_sent_at, c.last_received_at)) AS TEXT) AS last_at
 FROM mail_correspondents_fts
-JOIN mail_correspondents c ON c.id = mail_correspondents_fts.rowid
+CROSS JOIN mail_correspondents c ON c.id = mail_correspondents_fts.rowid
 WHERE mail_correspondents_fts MATCH ?
   AND c.workspace_id = ?
   AND c.address_key NOT IN (SELECT lower(a.email) FROM mail_accounts a WHERE a.workspace_id = ?)
 GROUP BY c.address_key
 ORDER BY max(c.last_sent_at) <> '' DESC, last_at DESC, c.address_key
-LIMIT ?`, match, workspaceID, workspaceID, limit)
+LIMIT ?`
+
+// correspondentsMatching looks up recent correspondents through the FTS5 index,
+// putting people written to ahead of people only heard from, newest first.
+func correspondentsMatching(ctx context.Context, tx *sql.Tx, workspaceID, match string, limit int) ([]correspondentCandidate, error) {
+	rows, err := tx.QueryContext(ctx, correspondentsMatchingQuery, match, workspaceID, workspaceID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("search mail correspondents: %w", err)
 	}
@@ -216,16 +218,18 @@ func (c suggestedContact) emailsFirstMatching(query string) []string {
 
 const suggestedContactsFrom = `
 FROM contacts_fts
-JOIN contacts_fts_entries e ON e.fts_rowid = contacts_fts.rowid
-JOIN contacts c ON c.id = e.contact_id AND c.id = contacts_fts.contact_id
-JOIN address_books b ON b.workspace_id = c.workspace_id AND b.id = c.address_book_id
+CROSS JOIN contacts_fts_entries e ON e.fts_rowid = contacts_fts.rowid
+CROSS JOIN contacts c ON c.id = e.contact_id AND c.id = contacts_fts.contact_id
+CROSS JOIN address_books b ON b.workspace_id = c.workspace_id AND b.id = c.address_book_id
 WHERE contacts_fts MATCH ? AND c.workspace_id = ? AND contacts_fts.emails <> ''`
 
-func contactsMatching(ctx context.Context, tx *sql.Tx, workspaceID, match string, limit, offset int) ([]suggestedContact, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT c.id, b.id, b.name, contacts_fts.display_name, contacts_fts.emails`+
-		suggestedContactsFrom+`
+const contactsMatchingQuery = `SELECT c.id, b.id, b.name, contacts_fts.display_name, contacts_fts.emails` +
+	suggestedContactsFrom + `
 ORDER BY bm25(contacts_fts, 0, 0, 12, 5, 5, 4, 4, 3, 3, 1), c.id
-LIMIT ? OFFSET ?`, match, workspaceID, limit, offset)
+LIMIT ? OFFSET ?`
+
+func contactsMatching(ctx context.Context, tx *sql.Tx, workspaceID, match string, limit, offset int) ([]suggestedContact, error) {
+	rows, err := tx.QueryContext(ctx, contactsMatchingQuery, match, workspaceID, limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("match contacts: %w", err)
 	}
@@ -252,20 +256,33 @@ type ownedAddress struct {
 	address string
 }
 
-// contactsOwning finds the saved Contacts that hold each correspondent's
-// address, keyed by the lowercased address. The first Contact found wins.
-func contactsOwning(ctx context.Context, tx *sql.Tx, workspaceID string, candidates []correspondentCandidate) (map[string]ownedAddress, error) {
-	owners := map[string]ownedAddress{}
+// contactEmailMatchExpr builds an FTS5 MATCH expression for Contacts in
+// workspaceID whose emails column contains any of the given addresses.
+func contactEmailMatchExpr(wsToken string, addresses []string) string {
 	var phrases []string
-	for _, row := range candidates {
-		if tokens := fts.Tokenize(row.address); len(tokens) > 0 {
+	for _, addr := range addresses {
+		if tokens := fts.Tokenize(addr); len(tokens) > 0 {
 			phrases = append(phrases, `{emails} : ("`+strings.Join(tokens, `" + "`)+`")`)
 		}
 	}
 	if len(phrases) == 0 {
+		return ""
+	}
+	return "ws_token : " + wsToken + " AND (" + strings.Join(phrases, " OR ") + ")"
+}
+
+// contactsOwning finds the saved Contacts that hold each correspondent's
+// address, keyed by the lowercased address. The first Contact found wins.
+func contactsOwning(ctx context.Context, tx *sql.Tx, workspaceID string, candidates []correspondentCandidate) (map[string]ownedAddress, error) {
+	owners := map[string]ownedAddress{}
+	addresses := make([]string, 0, len(candidates))
+	for _, row := range candidates {
+		addresses = append(addresses, row.address)
+	}
+	match := contactEmailMatchExpr(fts.WorkspaceToken(workspaceID), addresses)
+	if match == "" {
 		return owners, nil
 	}
-	match := "ws_token : " + fts.WorkspaceToken(workspaceID) + " AND (" + strings.Join(phrases, " OR ") + ")"
 	contacts, err := contactsMatching(ctx, tx, workspaceID, match, len(candidates)*4, 0)
 	if err != nil {
 		return nil, err

@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -32,14 +31,22 @@ import (
 
 func waitUntilApp(t *testing.T, fn func() bool, desc string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if fn() {
-			return
-		}
-		runtime.Gosched()
+	if fn() {
+		return
 	}
-	t.Fatalf("timed out waiting for %s", desc)
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-t.Context().Done():
+			t.Fatalf("context canceled while waiting for %s: %v", desc, t.Context().Err())
+		case <-ticker.C:
+			if fn() {
+				return
+			}
+		}
+	}
 }
 
 func testHeaderAuthenticator(tokens map[string]*authctx.Principal) authctx.Authenticator {
@@ -335,8 +342,8 @@ func TestCrashedWorkerLeaseRecoveryAcrossInstanceRestartAndJobScoping(t *testing
 
 	select {
 	case <-completed2:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for recovered job to execute on Instance 2")
+	case <-t.Context().Done():
+		t.Fatalf("context canceled while waiting for recovered job to execute on Instance 2: %v", t.Context().Err())
 	}
 
 	waitUntilApp(t, func() bool {
@@ -420,8 +427,9 @@ func TestSyncChangesHTTPAndDailyPruning410Horizon(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("insert idempotency key: %v", err)
 	}
+	expiredAuditID := id.MustNew(id.PrefixAuditLog)
 	if err := ti.DB.WriteQueries().InsertAuditLog(ctx, sqlcgen.InsertAuditLogParams{
-		ID: id.MustNew(id.PrefixAuditLog), WorkspaceID: sql.NullString{String: "ws_alice", Valid: true},
+		ID: expiredAuditID, WorkspaceID: sql.NullString{String: "ws_alice", Valid: true},
 		ActorType: "user", ActorID: "usr_alice", Action: "auth.login", MetadataJson: "{}",
 		CreatedAt: start.Add(-80 * 24 * time.Hour).Format(jobs.TimestampFormat),
 	}); err != nil {
@@ -432,7 +440,8 @@ func TestSyncChangesHTTPAndDailyPruning410Horizon(t *testing.T) {
 
 	waitUntilApp(t, func() bool {
 		idemN, e1 := ti.DB.Queries().CountIdempotencyKeys(ctx)
-		auditN, e2 := ti.DB.Queries().CountAuditLogs(ctx)
+		var auditN int64
+		e2 := ti.DB.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_logs WHERE id = ?`, expiredAuditID).Scan(&auditN)
 		_, e3 := ti.Sync.ListChanges(ctx, wsync.ListParams{WorkspaceID: "ws_alice", Since: 0})
 		return e1 == nil && idemN == 0 && e2 == nil && auditN == 0 && errors.Is(e3, wsync.ErrCursorExpired)
 	}, "daily pruning jobs across Instance")

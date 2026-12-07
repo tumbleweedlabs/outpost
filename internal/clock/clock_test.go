@@ -117,3 +117,45 @@ func TestFakeClockConcurrentAccess(t *testing.T) {
 	fc.Advance(2 * time.Second)
 	wg.Wait()
 }
+
+func TestFakeClockLargeAdvanceCoalescesTicker(t *testing.T) {
+	t.Parallel()
+
+	start := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
+	fc := clock.NewFake(start)
+	ticker := fc.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+
+	// Advancing 31 days across a 5-second ticker delivers one coalesced tick
+	// and realigns the next tick strictly past the new time without looping
+	// over hundreds of thousands of intermediate ticks.
+	fc.Advance(31 * 24 * time.Hour)
+
+	select {
+	case ts := <-ticker.C():
+		if !ts.Equal(start.Add(5 * time.Second)) {
+			t.Fatalf("coalesced tick ts = %v, want %v", ts, start.Add(5*time.Second))
+		}
+	default:
+		t.Fatal("expected coalesced tick after 31-day advance")
+	}
+
+	// Next tick should be at start + 31d + 5s (not before).
+	fc.Advance(4 * time.Second)
+	select {
+	case ts := <-ticker.C():
+		t.Fatalf("ticker fired early at %v", ts)
+	default:
+	}
+
+	fc.Advance(1 * time.Second)
+	select {
+	case ts := <-ticker.C():
+		want := start.Add(31*24*time.Hour + 5*time.Second)
+		if !ts.Equal(want) {
+			t.Fatalf("next tick ts = %v, want %v", ts, want)
+		}
+	default:
+		t.Fatal("expected ticker to fire at 31d + 5s")
+	}
+}

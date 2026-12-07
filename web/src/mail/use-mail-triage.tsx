@@ -18,7 +18,7 @@ import { formatWakeAt } from './snooze/snooze-times';
 import type { ShortcutBindings } from './thread-bar';
 import { availableActions } from './triage';
 import { movingActions, useMailAction, type MailMessageAction } from './triage-api';
-import { claimMoves, movedNotice, stillUndoable, undoMoves, type MovedMessage } from './undo';
+import { claimMoves, movedNotice, restoreUndoPoint, stillUndoable, undoMoves, type MovedMessage } from './undo';
 import type { MailSelection } from './unified-nav';
 
 export interface ConfirmDeleteState {
@@ -194,21 +194,13 @@ export function useMailTriage({
       return;
     }
     closeToast(pending);
-    if (before.scopeKey !== scopeKeyRef.current) return;
-    if (before.selected.length >= 2 || (before.touchMode && before.selected.length > 0)) {
-      rowSelection.clear();
-      if (before.touchMode) {
-        for (const id of before.selected) rowSelection.enterTouchMode(id);
-      } else {
-        for (const id of before.selected) rowSelection.select(id, 'toggle');
-      }
-    } else if (before.open && !isStackedViewport()) {
-      rowSelection.setSingle(before.open);
-    }
-    // The message comes back open, but unread until the User reads it.
-    if (before.open && !isStackedViewport()) {
-      handleSelectMessage(before.open, true);
-    }
+    restoreUndoPoint(before, scopeKeyRef.current, isStackedViewport(), {
+      clearSelection: rowSelection.clear,
+      enterTouchMode: rowSelection.enterTouchMode,
+      toggleSelection: (id) => rowSelection.select(id, 'toggle'),
+      setSingleSelection: rowSelection.setSingle,
+      openPassively: (id) => handleSelectMessage(id, true),
+    });
   }
 
   /**

@@ -194,9 +194,21 @@ test('keeps new-mail desktop notifications off by default with no prompt and ope
     count: window.mailNotificationTest.notifications.length,
   }))).toEqual({ prompts: 0, count: 0 });
 
-  // Opt in from Settings -> Notifications.
-  await emailSection.getByRole('switch', { name: 'New mail notifications' }).click();
-  await expect(emailSection.getByRole('switch', { name: 'New mail notifications' })).toBeChecked();
+  // Opt in from Settings -> Notifications and wait for both the preference save
+  // and the initial newest-messages baseline before delivering new mail.
+  const notifSwitch = emailSection.getByRole('switch', { name: 'New mail notifications' });
+  const notifRow = emailSection.locator('.switch-row').filter({ has: page.getByRole('switch', { name: 'New mail notifications' }) });
+  const baselineLoaded = page.waitForResponse(
+    (r) =>
+      r.request().method() === 'GET' &&
+      r.url().includes('/api/v1/mail/messages') &&
+      r.url().includes('sort=newest') &&
+      r.ok(),
+  );
+  await notifSwitch.click();
+  await expect(notifSwitch).toBeChecked();
+  await expect(notifRow.getByRole('status')).toHaveText('Saved');
+  await baselineLoaded;
   expect(await page.evaluate(() => window.mailNotificationTest.permissionRequests)).toBe(1);
 
   // Move to Drive, then deliver a reply in the existing Launch review conversation.
@@ -215,6 +227,7 @@ test('keeps new-mail desktop notifications off by default with no prompt and ope
     date: '2026-11-30T11:00:00Z',
   });
 
+  await expect(page.getByTestId('mail-rail-count')).toHaveText('3');
   await expect.poll(() =>
     page.evaluate(() => window.mailNotificationTest.notifications.map(({ title, body }) => ({ title, body }))),
   ).toEqual([{ title: 'Samira Chen', body: 'Re: Launch review' }]);
@@ -229,14 +242,17 @@ test('keeps new-mail desktop notifications off by default with no prompt and ope
   await expect(reader.getByRole('heading', { name: 'Launch review' })).toBeVisible();
   await expect(reader).toContainText('Ready to ship this afternoon.');
   await expect(reader).toContainText('Initial launch checklist for Friday.');
+  // Reading the opened conversation marks both of its unread messages read after the default short pause.
+  await expect(page.getByTestId('mail-rail-count')).toHaveText('1');
 
   // Turn off notifications: later arrivals update the badge without showing another notification.
   // Navigate inside the app so the recorded notifications survive.
   await (await openUserMenu(page)).getByRole('menuitem', { name: 'User Settings' }).click();
   await page.getByRole('link', { name: 'Notifications', exact: true }).click();
   await expect(page).toHaveURL(/\/settings\/notifications/);
-  await emailSection.getByRole('switch', { name: 'New mail notifications' }).click();
-  await expect(emailSection.getByRole('switch', { name: 'New mail notifications' })).not.toBeChecked();
+  await notifSwitch.click();
+  await expect(notifSwitch).not.toBeChecked();
+  await expect(notifRow.getByRole('status')).toHaveText('Saved');
 
   await fakeMail.deliverMessage({
     from: 'After Off <after@example.test>',
@@ -244,6 +260,6 @@ test('keeps new-mail desktop notifications off by default with no prompt and ope
     body: 'No desktop notification after turning off.',
     date: '2026-11-30T12:00:00Z',
   });
-  await expect(page.getByTestId('mail-rail-count')).toHaveText('3');
+  await expect(page.getByTestId('mail-rail-count')).toHaveText('2');
   expect(await page.evaluate(() => window.mailNotificationTest.notifications.length)).toBe(1);
 });

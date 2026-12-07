@@ -153,10 +153,14 @@ func (s *Service) OpenCredential(ctx context.Context, userID, recordID, purpose,
 	return credential, json.Unmarshal(data, &credential)
 }
 
-// refreshDAVToken renews an expired or rejected access token via provideroauth
-// without acquiring a refresh lock (DAV refresh locking is tracked separately
-// in #514). It returns providersync.ErrUnauthorized when the provider refuses
-// the refresh token.
+func refreshLockKey(connectionID string) string {
+	return "syncconn:" + connectionID
+}
+
+// refreshDAVToken renews an expired or rejected access token via provideroauth.
+// Callers hold the connection's refresh lock around the reload-refresh-save
+// critical section. It returns providersync.ErrUnauthorized when the provider
+// refuses the refresh token.
 func (s *Service) refreshDAVToken(ctx context.Context, policy outbound.Policy, app provideroauth.Application, credential Credential) (Credential, error) {
 	renewed, err := s.oauth.RefreshToken(ctx, provideroauth.RefreshRequest{
 		Purpose:       provideroauth.PurposeSync,
@@ -178,8 +182,9 @@ func (s *Service) refreshDAVToken(ctx context.Context, policy outbound.Policy, a
 }
 
 // saveRenewedDAVCredential stores a refreshed OAuth credential unless the
-// connection was removed or its credentials were replaced meanwhile. It returns
-// the stored cipher, or "" when nothing was saved.
+// connection was removed, disabled, or its credentials were replaced meanwhile.
+// It returns the stored cipher, or "" when newer valid OAuth credentials
+// already replaced row.CredentialCipher.
 func (s *Service) saveRenewedDAVCredential(ctx context.Context, row sqlcgen.GetDAVConnectionRow, credential Credential) (string, error) {
 	cipher, err := s.SealCredential(ctx, row.UserID, row.ID, CredentialPurpose, credential)
 	if err != nil {
@@ -189,12 +194,15 @@ func (s *Service) saveRenewedDAVCredential(ctx context.Context, row sqlcgen.GetD
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		fresh, err := q.GetDAVConnection(ctx, sqlcgen.GetDAVConnectionParams{WorkspaceID: row.WorkspaceID, ID: row.ID})
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil
+			return sql.ErrNoRows
 		}
 		if err != nil {
 			return err
 		}
-		if fresh.CredentialCipher != row.CredentialCipher || fresh.AuthKind != AuthOAuth {
+		if fresh.UserStatus != "active" || fresh.AuthKind != AuthOAuth || fresh.CredentialCipher == "" || fresh.State == StateReauthorize {
+			return providersync.ErrUnauthorized
+		}
+		if fresh.CredentialCipher != row.CredentialCipher {
 			return nil
 		}
 		if err := q.UpdateDAVCredentials(ctx, sqlcgen.UpdateDAVCredentialsParams{
@@ -215,7 +223,9 @@ func (s *Service) saveRenewedDAVCredential(ctx context.Context, row sqlcgen.GetD
 
 // Session holds one sync's provider credentials. A renewed OAuth token is saved
 // at once, because providers that rotate refresh tokens revoke the old one;
-// Cipher is the stored credential every write of the sync requires.
+// Cipher tracks the stored credential cipher (including concurrent token
+// refreshes adopted under the refresh lock) that every write of the sync
+// requires.
 type Session struct {
 	svc        *Service
 	Row        sqlcgen.GetDAVConnectionRow
@@ -225,6 +235,7 @@ type Session struct {
 	Credential Credential
 	Cipher     string
 	renewed    bool
+	detached   bool
 	// googleInfo caches per-run Google account info across pushes.
 	googleInfo *googleSessionInfo
 }
@@ -233,7 +244,20 @@ type Session struct {
 // OAuth application (renewing an expiring access token if needed), and returns
 // a Session ready for provider requests.
 func (s *Service) OpenSession(ctx context.Context, settings sqlcgen.SyncProviderSetting, row sqlcgen.GetDAVConnectionRow) (*Session, error) {
-	sess := &Session{svc: s, Row: row, Cipher: row.CredentialCipher}
+	return s.openSession(ctx, settings, row, false)
+}
+
+// openDetachedSession opens a Session from a pre-delete connection snapshot
+// (for best-effort cleanup such as stopping Google webhook channels after
+// disconnect). Token refresh still acquires the connection's refresh lock, and
+// refreshes from the in-memory credential without persisting when the row is
+// already gone.
+func (s *Service) openDetachedSession(ctx context.Context, settings sqlcgen.SyncProviderSetting, row sqlcgen.GetDAVConnectionRow) (*Session, error) {
+	return s.openSession(ctx, settings, row, true)
+}
+
+func (s *Service) openSession(ctx context.Context, settings sqlcgen.SyncProviderSetting, row sqlcgen.GetDAVConnectionRow, detached bool) (*Session, error) {
+	sess := &Session{svc: s, Row: row, Cipher: row.CredentialCipher, detached: detached}
 	credential, err := s.OpenCredential(ctx, row.UserID, row.ID, CredentialPurpose, row.CredentialCipher)
 	if err != nil {
 		return sess, providersync.ErrUnauthorized
@@ -256,7 +280,7 @@ func (s *Service) OpenSession(ctx context.Context, settings sqlcgen.SyncProvider
 			return sess, err
 		}
 		if credential.OAuthToken().ExpiresSoon(s.clock.Now(), oauthRenewMargin) {
-			if err := sess.renew(ctx); err != nil {
+			if err := sess.renew(ctx, ""); err != nil {
 				return sess, err
 			}
 		}
@@ -264,22 +288,87 @@ func (s *Service) OpenSession(ctx context.Context, settings sqlcgen.SyncProvider
 	return sess, nil
 }
 
-func (s *Session) renew(ctx context.Context) error {
-	renewed, err := s.svc.refreshDAVToken(ctx, s.Policy, s.App, s.Credential)
-	if err != nil {
-		return err
-	}
-	s.Credential, s.renewed = renewed, true
-	row := s.Row
-	row.CredentialCipher = s.Cipher
-	saved, err := s.svc.saveRenewedDAVCredential(ctx, row, renewed)
-	if err != nil {
-		return err
-	}
-	if saved != "" {
-		s.Cipher = saved
-	}
-	return nil
+// renew serializes OAuth token refresh per Sync Connection through
+// provideroauth's keyed refresh lock. After acquiring the lock it reloads the
+// stored credentials so a concurrent caller that already refreshed on the same
+// OAuth application satisfies this caller without issuing a second upstream
+// token request. When refused is non-empty, the provider rejected that access
+// token even if it has not yet reached expiry.
+func (s *Session) renew(ctx context.Context, refused string) error {
+	return s.svc.oauth.WithRefreshLock(ctx, refreshLockKey(s.Row.ID), func() error {
+		persist := true
+		fresh, err := s.svc.store.Queries().GetDAVConnection(ctx, sqlcgen.GetDAVConnectionParams{
+			WorkspaceID: s.Row.WorkspaceID,
+			ID:          s.Row.ID,
+		})
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			if !s.detached {
+				return sql.ErrNoRows
+			}
+			// Disconnect cleanup runs after the connection row is deleted:
+			// refresh from the in-memory snapshot without saving back to SQLite.
+			persist = false
+		case err != nil:
+			return err
+		case fresh.UserStatus != "active" || fresh.AuthKind != AuthOAuth || fresh.CredentialCipher == "" ||
+			fresh.State == StateReauthorize || !fresh.OauthApplicationID.Valid:
+			return providersync.ErrUnauthorized
+		default:
+			if fresh.CredentialCipher != s.Cipher {
+				if fresh.OauthApplicationID != s.Row.OauthApplicationID {
+					// The User reauthorized with a different OAuth application
+					// meanwhile: leave s.Cipher unchanged so write guards reject
+					// stale writes from this session.
+					return providersync.ErrUnauthorized
+				}
+				// Another caller refreshed (or the User reauthorized on the same
+				// OAuth application) meanwhile.
+				current, err := s.svc.OpenCredential(ctx, fresh.UserID, fresh.ID, CredentialPurpose, fresh.CredentialCipher)
+				if err != nil {
+					return providersync.ErrUnauthorized
+				}
+				s.Credential = current
+				s.Cipher = fresh.CredentialCipher
+				s.Row.CredentialCipher = fresh.CredentialCipher
+				if !current.OAuthToken().ExpiresSoon(s.svc.clock.Now(), oauthRenewMargin) && (refused == "" || current.AccessToken != refused) {
+					return nil
+				}
+			}
+		}
+		if refused == "" && !s.Credential.OAuthToken().ExpiresSoon(s.svc.clock.Now(), oauthRenewMargin) {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// A provider that rotates refresh tokens retires the old one as soon as
+		// it answers, so finish the exchange and persist the rotated token even
+		// if the caller cancels mid-flight; DefaultTokenTimeout bounds them.
+		refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), provideroauth.DefaultTokenTimeout)
+		defer cancel()
+		renewed, err := s.svc.refreshDAVToken(refreshCtx, s.Policy, s.App, s.Credential)
+		if err != nil {
+			return err
+		}
+		s.renewed = true
+		if persist {
+			row := s.Row
+			row.CredentialCipher = s.Cipher
+			saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), provideroauth.DefaultTokenTimeout)
+			defer saveCancel()
+			saved, err := s.svc.saveRenewedDAVCredential(saveCtx, row, renewed)
+			if err != nil {
+				return err
+			}
+			if saved != "" {
+				s.Cipher = saved
+				s.Row.CredentialCipher = saved
+			}
+		}
+		s.Credential = renewed
+		return nil
+	})
 }
 
 // Do runs CalDAV/CardDAV provider requests, renewing an OAuth access token the
@@ -299,9 +388,10 @@ func (s *Session) DoGoogle(ctx context.Context, fn func(*providersync.GoogleClie
 }
 
 func (s *Session) retry(ctx context.Context, attempt func() error) error {
+	usedToken := s.Credential.AccessToken
 	err := attempt()
 	if errors.Is(err, providersync.ErrUnauthorized) && s.Row.AuthKind == AuthOAuth && !s.renewed {
-		if err := s.renew(ctx); err != nil {
+		if err := s.renew(ctx, usedToken); err != nil {
 			return err
 		}
 		err = attempt()

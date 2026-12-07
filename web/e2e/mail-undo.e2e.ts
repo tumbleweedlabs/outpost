@@ -1,6 +1,12 @@
+import type { Page } from '@playwright/test';
 import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, post, setPreferences, test, type FakeMailServer } from './instance';
 
 const subjects = ['Alder report', 'Beech notes', 'Cedar invoice'] as const;
+
+/** Matches an active toast (excluding toasts still running their exit transition). */
+function liveToast(page: Page, text: string | RegExp) {
+  return page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: text });
+}
 
 async function seed(fakeMail: FakeMailServer, list: readonly string[], username?: string) {
   for (const [index, subject] of list.entries()) {
@@ -32,7 +38,7 @@ test('E then Z puts the message back in the Inbox, unread and open; Ctrl+Z and t
   const rows = listPane.locator('.mail-message-row');
   const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
   const openRow = listPane.locator('.mail-message-row[aria-current="true"]');
-  const toast = page.getByTestId('toast').filter({ hasText: /Archived|Moved|Snoozed/ });
+  const toast = (text: string | RegExp) => liveToast(page, text);
 
   await expect(rows).toHaveCount(3);
   await row('Alder report').click();
@@ -43,9 +49,10 @@ test('E then Z puts the message back in the Inbox, unread and open; Ctrl+Z and t
   await page.keyboard.press('e');
   await expect(row('Alder report')).toHaveCount(0);
   await expect(openRow).toContainText('Beech notes');
-  await expect(toast).toContainText('Archived 1 message');
+  const archivedToast = toast('Archived 1 message');
+  await expect(archivedToast).toBeVisible();
   const list = await listPane.boundingBox();
-  const notice = await toast.boundingBox();
+  const notice = await archivedToast.boundingBox();
   expect(notice!.x).toBeGreaterThanOrEqual(list!.x);
   expect(notice!.x + notice!.width).toBeLessThanOrEqual(list!.x + list!.width);
   expect(notice!.y + notice!.height).toBeLessThanOrEqual(Math.min(list!.y + list!.height, page.viewportSize()!.height));
@@ -60,7 +67,7 @@ test('E then Z puts the message back in the Inbox, unread and open; Ctrl+Z and t
   // Ctrl+Z undoes a move to Trash.
   await page.keyboard.press('#');
   await expect(row('Alder report')).toHaveCount(0);
-  await expect(toast).toContainText('Moved 1 message to Trash');
+  await expect(toast('Moved 1 message to Trash')).toBeVisible();
   await page.keyboard.press('Control+z');
   await expect(openRow).toContainText('Alder report');
   await expect(rows).toHaveCount(3);
@@ -73,9 +80,10 @@ test('E then Z puts the message back in the Inbox, unread and open; Ctrl+Z and t
   await page.keyboard.press('b');
   await page.getByRole('menu').filter({ visible: true }).getByRole('menuitem', { name: /^Tomorrow/ }).click();
   await expect(row('Beech notes')).toHaveCount(0);
-  await expect(toast).toContainText(/Snoozed 1 message until/);
+  const snoozedToast = toast(/Snoozed 1 message until/);
+  await expect(snoozedToast).toBeVisible();
   await expect(unified.getByRole('button', { name: /^Snoozed/ })).toHaveAccessibleName(/^Snoozed\s*1$/);
-  await toast.getByRole('button', { name: 'Undo' }).click();
+  await snoozedToast.getByRole('button', { name: 'Undo' }).click();
   await expect(openRow).toContainText('Beech notes');
   await expect(rows).toHaveCount(3);
   await expect(unified.getByRole('button', { name: /^Snoozed/ })).toHaveAccessibleName(/^Snoozed$/);
@@ -124,7 +132,7 @@ test('undoing a bulk archive in All Inboxes puts each message back in its own ac
   await bulkBar.getByRole('button', { name: 'Archive', exact: true }).click();
   await expect(rows).toHaveCount(0);
 
-  const toast = page.getByTestId('toast').filter({ hasText: 'Archived 6 messages' });
+  const toast = liveToast(page, 'Archived 6 messages');
   await expect(toast).toBeVisible();
   await toast.getByRole('button', { name: 'Undo' }).click();
   await expect(rows).toHaveCount(6);

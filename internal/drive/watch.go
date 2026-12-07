@@ -163,7 +163,7 @@ func (s *Service) startBackgroundScan(workspaces []sqlcgen.ListDriveWorkspacesRo
 		return
 	}
 	for _, workspace := range workspaces {
-		s.indexing.Store(workspace.WorkspaceID, struct{}{})
+		s.markIndexing(workspace.WorkspaceID)
 		s.monitorLocked(workspace).request(startup)
 	}
 }
@@ -218,7 +218,7 @@ func (s *Service) discoverWorkspaces() {
 					if _, err := s.store.Queries().GetDriveStorageSlug(ctx, id); errors.Is(err, sql.ErrNoRows) {
 						monitor.cancel()
 						delete(s.monitors, id)
-						s.indexing.Delete(id)
+						s.finishIndexing(id)
 						s.unavailable.Delete(id)
 					}
 				}
@@ -316,7 +316,7 @@ func (s *Service) followWorkspace(ctx context.Context, workspace sqlcgen.ListDri
 			continue
 		}
 		outcome, err := s.scanAndReport(ctx, workspace, startup, watch.observe)
-		s.indexing.Delete(workspace.WorkspaceID)
+		s.finishIndexing(workspace.WorkspaceID)
 		unlock()
 		if ctx.Err() != nil {
 			return
