@@ -1,0 +1,45 @@
+@reference "../styles.css";
+
+@layer components.calendar {
+  .calendar-mini-heading { @apply flex items-center gap-0.5; }
+  .calendar-mini-heading strong { @apply mr-auto min-w-0 text-sm font-semibold; overflow-wrap: anywhere; }
+  .calendar-mini table { @apply w-full table-fixed text-center text-xs; }
+  .calendar-mini th { @apply py-1 font-medium; color: var(--text-secondary); }
+  .calendar-mini td { @apply p-0; }
+  .calendar-mini-week-head,
+  .calendar-mini-week {
+    inline-size: 1.75rem;
+    padding-inline-end: 0.25rem;
+    font-size: 0.6875rem;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+    border-inline-end: 1px solid var(--border-hairline);
+  }
+  .calendar-date-button { @apply relative min-h-7 min-w-7 rounded-sm text-xs; }
+  .calendar-date-button:hover { background: var(--bg-subtle); }
+  .calendar-mini .calendar-date-button { @apply w-full; }
+  .calendar-date-button[data-outside] { color: var(--text-secondary); }
+  /* One meaning everywhere: a filled accent highlight is today, a ring is the picked day. */
+  .calendar-date-button[aria-current="date"] { background: var(--accent); color: var(--accent-fg); font-weight: 700; }
+  .calendar-date-button[aria-current="date"]:hover { background: var(--accent); }
+  .calendar-mini[data-week-numbers] .calendar-date-button[aria-current="date"]::after {
+    content: "";
+    position: absolute;
+    inset-block-end: 0.125rem;
+    inset-inline-start: 50%;
+    inline-size: 0.25rem;
+    block-size: 0.25rem;
+    border-radius: 9999px;
+    background: currentColor;
+    transform: translateX(-50%);
+  }
+  .calendar-mini [aria-selected="true"] > button {
+    box-shadow: inset 0 0 0 2px var(--accent);
+    font-weight: 700;
+  }
+  .calendar-mini [aria-selected="true"] > button:not([aria-current="date"]) { color: var(--accent-text); }
+  .calendar-mini [aria-selected="true"] > button[aria-current="date"] {
+    box-shadow: 0 0 0 2px var(--bg-elevated), 0 0 0 4px var(--accent);
+  }
+}
