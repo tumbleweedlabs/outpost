@@ -429,6 +429,39 @@ func TestGoogleCalendarWebhookDisconnectHTTP(t *testing.T) {
 	f.assertNotified(t, googleNotification(channel, "exists", 1), http.StatusNotFound)
 }
 
+// TestGoogleCalendarWebhookDisconnectAfterTokenExpiryHTTP checks that
+// disconnecting a Google account after its access token has expired still
+// refreshes the token from the pre-delete snapshot and stops open channels at
+// Google.
+func TestGoogleCalendarWebhookDisconnectAfterTokenExpiryHTTP(t *testing.T) {
+	t.Parallel()
+	f := newGoogleWebhookFixture(t)
+	f.seed()
+	f.connectGoogle(t, nil)
+	connection := f.connection(t)
+	job := f.connectionJob(t, connection.ID)
+	resp, body := f.setWebhooks(t, true)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	awaitSyncJob(t, f.syncFixture, f.waitJobChange(t, connection.ID, job), "succeeded")
+	if len(f.google.openChannels("")) != 2 {
+		t.Fatalf("expected two open channels: %+v", f.google.openChannels(""))
+	}
+	refreshesBefore := f.refreshes(t)
+
+	// Expire the stored access token before disconnecting.
+	f.TI.Clock.Advance(2 * time.Hour)
+	f.disconnect(t, connection.ID, 5)
+	if f.storedChannels(t) != 0 {
+		t.Fatal("disconnecting kept the account's channels")
+	}
+	if open := f.google.openChannels(""); len(open) != 0 {
+		t.Fatalf("disconnecting after token expiry left channels open at Google: %+v", open)
+	}
+	if got := f.refreshes(t); got != refreshesBefore+1 {
+		t.Fatalf("refreshes during expired disconnect = %d, want %d", got, refreshesBefore+1)
+	}
+}
+
 // TestGoogleCalendarWebhookRateLimitHTTP checks a sender of unmatched
 // notifications is refused for a while, while its notifications for open
 // channels still arrive: Google sends both from the same addresses.

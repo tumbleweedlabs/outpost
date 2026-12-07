@@ -26,8 +26,9 @@ type RefreshRequest struct {
 
 // LockRefresh acquires a per-key exclusive refresh lock so concurrent callers
 // refreshing the same credential (such as multiple IMAP/SMTP connections for
-// one Mail Account) serialize their upstream token requests. Returns ctx.Err()
-// if ctx is canceled before the lock is acquired.
+// one Mail Account or concurrent sync operations for one Sync Connection)
+// serialize their upstream token requests. Returns ctx.Err() if ctx is
+// canceled before the lock is acquired.
 func (s *Service) LockRefresh(ctx context.Context, key string) (func(), error) {
 	v, _ := s.refreshLocks.LoadOrStore(key, make(chan struct{}, 1))
 	ch := v.(chan struct{})
@@ -55,9 +56,9 @@ func (s *Service) WithRefreshLock(ctx context.Context, key string, fn func() err
 // when omitted by the provider, and classifies permanent grant revocations
 // separately from transient endpoint errors.
 //
-// RefreshToken does NOT acquire LockRefresh; callers that serialize concurrent
-// refreshes (Mail) acquire LockRefresh around their reload-refresh-save
-// critical section, while DAV Sync Connections remain unlocked in v1.0.1.
+// RefreshToken does NOT acquire LockRefresh; callers (Mail Accounts and Sync
+// Connections) acquire LockRefresh or WithRefreshLock around their
+// reload-refresh-save critical section.
 func (s *Service) RefreshToken(ctx context.Context, req RefreshRequest) (Token, error) {
 	if req.Token.RefreshToken == "" || req.ApplicationID == "" {
 		return Token{}, ErrGrantRevoked
