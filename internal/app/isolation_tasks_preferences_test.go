@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -255,5 +256,144 @@ func TestTasksAndTwoLevelCalendarPreferencesHTTP(t *testing.T) {
 	}
 	if storedDoc["calendar_birthdays_enabled"] != true || storedDoc["calendar_birthdays_visible"] != false {
 		t.Fatalf("stored bob document Birthdays = (%v, %v), want (true, false)", storedDoc["calendar_birthdays_enabled"], storedDoc["calendar_birthdays_visible"])
+	}
+}
+
+func TestTasksPreferencesWorkbenchIsolationAndHTTP(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	aliceCols := listTaskColumnsHTTP(t, f, f.aliceCookie)
+	bobCols := listTaskColumnsHTTP(t, f, f.bobCookie)
+	if len(aliceCols) < 2 || len(bobCols) < 1 {
+		t.Fatalf("expected default task columns: alice=%d bob=%d", len(aliceCols), len(bobCols))
+	}
+
+	const path = "/api/v1/me/preferences"
+
+	// Cross-Workspace isolation: Bob and Admin cannot save Alice's Task Column IDs in workbench_task_columns.
+	for name, tc := range map[string]struct {
+		cookie   *http.Cookie
+		ownColID string
+	}{
+		"other user": {cookie: f.bobCookie, ownColID: bobCols[0].ID},
+		"admin":      {cookie: f.adminCookie, ownColID: ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			payloads := [][]string{{aliceCols[0].ID}, {aliceCols[1].ID}}
+			if tc.ownColID != "" {
+				payloads = append(payloads, []string{tc.ownColID, aliceCols[0].ID})
+			}
+			for _, cols := range payloads {
+				resp, body := doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
+					"workbench_task_columns": cols,
+				}, tc.cookie, sameOriginHeaders(f.ti))
+				assertAccountStatus(t, resp, body, http.StatusNotFound, "not_found")
+			}
+
+			checkResp, checkBody := doJSONReq(t, f.ti, http.MethodGet, path, nil, tc.cookie, nil)
+			assertAccountStatus(t, checkResp, checkBody, http.StatusOK, "")
+			prefs := decodeIsolation[settings.Preferences](t, checkBody)
+			if len(prefs.WorkbenchTaskColumns) != 0 {
+				t.Fatalf("%s persisted foreign workbench_task_columns: %v", name, prefs.WorkbenchTaskColumns)
+			}
+		})
+	}
+
+	// Fresh user defaults.
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, path, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	initial := decodeIsolation[settings.Preferences](t, body)
+	if initial.WorkbenchTaskScope != "columns" || len(initial.WorkbenchTaskColumns) != 0 || len(initial.WorkbenchTaskTags) != 0 || initial.NotesScratchpadID != "" {
+		t.Fatalf("unexpected Workbench defaults: %+v", initial)
+	}
+
+	// Alice saves her own columns, scope, and normalized tags.
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
+		"workbench_task_scope":   "upcoming",
+		"workbench_task_columns": []string{aliceCols[1].ID, aliceCols[0].ID, aliceCols[1].ID},
+		"workbench_task_tags":    []string{"#Work", "Project/Outpost", "WORK"},
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	saved := decodeIsolation[settings.Preferences](t, body)
+	if saved.WorkbenchTaskScope != "upcoming" ||
+		!slices.Equal(saved.WorkbenchTaskColumns, []string{aliceCols[1].ID, aliceCols[0].ID}) ||
+		!slices.Equal(saved.WorkbenchTaskTags, []string{"work", "project/outpost"}) {
+		t.Fatalf("unexpected saved Workbench preferences: %+v", saved)
+	}
+
+	// Deleting a custom column prunes it from workbench_task_columns on read without bumping ETag.
+	createResp, createBody := doJSONReq(t, f.ti, http.MethodPost, "/api/v1/tasks/columns", map[string]any{
+		"name": "Temp Column",
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, createResp, createBody, http.StatusCreated, "")
+	customCol := decodeIsolation[struct {
+		ID string `json:"id"`
+	}](t, createBody)
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
+		"workbench_task_columns": []string{aliceCols[0].ID, customCol.ID},
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	beforeDel := decodeIsolation[settings.Preferences](t, body)
+
+	delResp, delBody := doJSONReq(t, f.ti, http.MethodDelete, "/api/v1/tasks/columns/"+customCol.ID, nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, delResp, delBody, http.StatusNoContent, "")
+
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, path, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	afterDel := decodeIsolation[settings.Preferences](t, body)
+	if !slices.Equal(afterDel.WorkbenchTaskColumns, []string{aliceCols[0].ID}) {
+		t.Fatalf("deleted column not pruned on read: %v, want [%s]", afterDel.WorkbenchTaskColumns, aliceCols[0].ID)
+	}
+	if afterDel.ETag != beforeDel.ETag {
+		t.Fatalf("deleted-column pruning bumped ETag: %q -> %q", beforeDel.ETag, afterDel.ETag)
+	}
+
+	// Empty arrays clear both columns and tags.
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
+		"workbench_task_columns": []string{},
+		"workbench_task_tags":    []string{},
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	cleared := decodeIsolation[settings.Preferences](t, body)
+	if len(cleared.WorkbenchTaskColumns) != 0 || len(cleared.WorkbenchTaskTags) != 0 {
+		t.Fatalf("empty arrays did not clear: cols=%v tags=%v", cleared.WorkbenchTaskColumns, cleared.WorkbenchTaskTags)
+	}
+
+	// Validation errors return 422.
+	tooManyTags := make([]string, 21)
+	for i := range tooManyTags {
+		tooManyTags[i] = "tag_" + string(rune('a'+(i%26))) + string(rune('0'+(i/26)))
+	}
+	for name, payload := range map[string]map[string]any{
+		"bad scope":     {"workbench_task_scope": "inbox"},
+		"bad column id": {"workbench_task_columns": []string{"not-a-column"}},
+		"invalid tag":   {"workbench_task_tags": []string{"bad tag"}},
+		"numeric tag":   {"workbench_task_tags": []string{"123"}},
+		"too many tags": {"workbench_task_tags": tooManyTags},
+	} {
+		t.Run("invalid_"+name, func(t *testing.T) {
+			resp, body := doJSONReq(t, f.ti, http.MethodPatch, path, payload, f.aliceCookie, sameOriginHeaders(f.ti))
+			if resp.StatusCode != http.StatusUnprocessableEntity {
+				t.Fatalf("%s: status = %d, want 422; body=%s", name, resp.StatusCode, body)
+			}
+		})
+	}
+
+	// Legacy tasks_float_source fallback on HTTP GET when workbench_task_scope is unset.
+	if err := f.ti.DB.WriteTx(t.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+		return q.SavePreferences(ctx, sqlcgen.SavePreferencesParams{
+			WorkspaceID: f.bob.WorkspaceID,
+			Document:    `{"tasks_float_source":"upcoming"}`,
+			Revision:    2,
+			UpdatedAt:   db.FormatTime(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)),
+		})
+	}); err != nil {
+		t.Fatalf("seed bob legacy preferences: %v", err)
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, path, nil, f.bobCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	bobLegacy := decodeIsolation[settings.Preferences](t, body)
+	if bobLegacy.WorkbenchTaskScope != "upcoming" {
+		t.Fatalf("legacy fallback WorkbenchTaskScope = %q, want upcoming", bobLegacy.WorkbenchTaskScope)
 	}
 }
