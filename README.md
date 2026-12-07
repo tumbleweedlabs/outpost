@@ -52,7 +52,7 @@ For day-to-day usage and server administration guides, see the **[Outpost Wiki](
 - **Questions and ideas:** Start a thread in [GitHub Discussions](https://github.com/tumbleweedlabs/outpost/discussions) for setup help, tips, or feature ideas.
 - **Bug reports and feature requests:** Open a [GitHub Issue](https://github.com/tumbleweedlabs/outpost/issues) (check existing issues first, and include your Outpost version and deployment setup when reporting a bug).
 - **Security issues:** Please do not file public issues for security vulnerabilities. Report them privately through the repository's [Security tab](https://github.com/tumbleweedlabs/outpost/security).
-- **Contributing:** Pull requests are welcome. See the [Development guide](docs/development.md) for building from source, running `make dev` or Docker locally, running tests and protocol interop checks, and updating the OpenAPI contract.
+- **Contributing:** We welcome contributions. Pull requests are currently closed to non-contributors, so email [outpost@tumbleweedlabs.com](mailto:outpost@tumbleweedlabs.com) to become a contributor. See the [Development guide](docs/development.md) for building from source, running `make dev` or Docker locally, running tests and protocol interop checks, and updating the OpenAPI contract.
 
 ## License
 
