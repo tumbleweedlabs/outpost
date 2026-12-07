@@ -116,29 +116,12 @@ describe('Pillar search adapter registry & focus-first-result', () => {
       const out: string[] = [];
       for (const stmt of ast.statements) {
         if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
-          const clause = stmt.importClause;
-          if (clause?.isTypeOnly) continue;
-          if (
-            clause &&
-            !clause.name &&
-            clause.namedBindings &&
-            ts.isNamedImports(clause.namedBindings) &&
-            clause.namedBindings.elements.length > 0 &&
-            clause.namedBindings.elements.every((el) => el.isTypeOnly)
-          ) {
-            continue;
-          }
+          // Under verbatimModuleSyntax, only whole-statement `import type` is erased at runtime;
+          // `import { type X } from './m'` still emits a side-effect import `import {} from './m'`.
+          if (stmt.importClause?.isTypeOnly) continue;
           out.push(stmt.moduleSpecifier.text);
         } else if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)) {
           if (stmt.isTypeOnly) continue;
-          if (
-            stmt.exportClause &&
-            ts.isNamedExports(stmt.exportClause) &&
-            stmt.exportClause.elements.length > 0 &&
-            stmt.exportClause.elements.every((el) => el.isTypeOnly)
-          ) {
-            continue;
-          }
           out.push(stmt.moduleSpecifier.text);
         }
       }
@@ -170,8 +153,7 @@ describe('Pillar search adapter registry & focus-first-result', () => {
     ];
     const forbidden = [
       /^calendar\/schedule\.tsx$/,
-      /(?:^|\/)(?:drive|contacts)\.css$/,
-      /^mail\/search\.css$/,
+      /^(?:calendar|contacts|drive|notes|mail|tasks)\/.*\.css$/,
       /^tasks\//,
       /^(?:calendar|contacts|drive|notes|mail)\/search\.tsx$/,
     ];
