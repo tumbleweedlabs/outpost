@@ -1,9 +1,17 @@
 package app_test
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"testing"
+	"time"
+
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/drive"
+	"github.com/tumbleweedlabs/outpost/internal/settings"
 )
 
 // Cross-Workspace isolation cases for Notes, including the Notes preferences
@@ -138,4 +146,92 @@ func init() {
 			allowed: http.StatusOK,
 		},
 	})
+}
+
+func TestNotesScratchpadWorkspaceIsolation(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	const scratchpadPath = notesBasePath + "/scratchpad"
+	const prefsPath = "/api/v1/me/preferences"
+
+	// Unauthenticated request is rejected.
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, scratchpadPath, nil, nil, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusUnauthorized, "unauthenticated")
+
+	// Alice opens her Scratchpad and writes private content.
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, scratchpadPath, nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	alicePad := decodeIsolation[drive.NoteDocument](t, body)
+	if alicePad.ID == "" || alicePad.Path != "Notes/Scratchpad.md" {
+		t.Fatalf("unexpected Alice Scratchpad: %+v", alicePad)
+	}
+	saveHeaders := sameOriginHeaders(f.ti)
+	saveHeaders["If-Match"] = alicePad.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/"+alicePad.ID, map[string]string{
+		"content": "Alice private scratchpad\n",
+	}, f.aliceCookie, saveHeaders)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+
+	// Bob and Admin cannot point their notes_scratchpad_id preference at Alice's Scratchpad.
+	for name, cookie := range map[string]*http.Cookie{
+		"other user": f.bobCookie,
+		"admin":      f.adminCookie,
+	} {
+		resp, body = doJSONReq(t, f.ti, http.MethodPatch, prefsPath, map[string]any{
+			"notes_scratchpad_id": alicePad.ID,
+		}, cookie, sameOriginHeaders(f.ti))
+		assertAccountStatus(t, resp, body, http.StatusNotFound, "not_found")
+
+		resp, body = doJSONReq(t, f.ti, http.MethodGet, prefsPath, nil, cookie, nil)
+		assertAccountStatus(t, resp, body, http.StatusOK, "")
+		if prefs := decodeIsolation[settings.Preferences](t, body); prefs.NotesScratchpadID != "" {
+			t.Fatalf("%s persisted Alice's notes_scratchpad_id: %q", name, prefs.NotesScratchpadID)
+		}
+	}
+
+	// Defense-in-depth: even if Bob's stored preferences row directly contains Alice's note ID,
+	// POST /api/v1/notes/scratchpad ignores it and creates Bob's own isolated Scratchpad.
+	rawForeignPrefs, err := json.Marshal(map[string]any{"notes_scratchpad_id": alicePad.ID})
+	if err != nil {
+		t.Fatalf("marshal foreign prefs: %v", err)
+	}
+	if err := f.ti.DB.WriteTx(t.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+		return q.SavePreferences(ctx, sqlcgen.SavePreferencesParams{
+			WorkspaceID: f.bob.WorkspaceID,
+			Document:    string(rawForeignPrefs),
+			Revision:    1,
+			UpdatedAt:   db.FormatTime(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)),
+		})
+	}); err != nil {
+		t.Fatalf("seed bob foreign scratchpad preference: %v", err)
+	}
+
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, scratchpadPath, nil, f.bobCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	bobPad := decodeIsolation[drive.NoteDocument](t, body)
+	if bobPad.ID == "" || bobPad.ID == alicePad.ID || bobPad.Content != "" {
+		t.Fatalf("Bob Scratchpad leaked or collided with Alice's: %+v (alice=%s)", bobPad, alicePad.ID)
+	}
+
+	// Admin also gets an isolated Scratchpad.
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, scratchpadPath, nil, f.adminCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	adminPad := decodeIsolation[drive.NoteDocument](t, body)
+	if adminPad.ID == "" || adminPad.ID == alicePad.ID || adminPad.ID == bobPad.ID || adminPad.Content != "" {
+		t.Fatalf("Admin Scratchpad leaked or collided: %+v", adminPad)
+	}
+
+	// Alice's Scratchpad remains untouched.
+	aliceCheck := getNoteHTTP(t, f.ti, f.aliceCookie, alicePad.ID)
+	if aliceCheck.Content != "Alice private scratchpad\n" {
+		t.Fatalf("Alice Scratchpad was mutated: %q", aliceCheck.Content)
+	}
+
+	// Read-only OAuth scope (workspace:read) cannot invoke POST /api/v1/notes/scratchpad.
+	status, tokens := oauthPost(t, f.ti, "token", oauthCode(t, f.ti, f.aliceCookie, "workspace:read"))
+	if status != http.StatusOK || tokens.Access == "" {
+		t.Fatalf("OAuth exchange returned %d", status)
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, scratchpadPath, nil, nil, bearer(tokens.Access))
+	assertAccountStatus(t, resp, body, http.StatusForbidden, "insufficient_scope")
 }
