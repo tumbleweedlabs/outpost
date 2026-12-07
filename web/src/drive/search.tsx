@@ -2,9 +2,7 @@ import { useInfiniteQuery, type InfiniteData, type QueryKey } from '@tanstack/re
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Folder, ListFilter, X } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { apiClient } from '../api/client';
-import { APIError, requireData } from '../api/result';
-import type { components, operations } from '../api/schema';
+import { APIError } from '../api/result';
 import { Menu as BaseMenu } from '@base-ui/react/menu';
 import { HighlightedTextView, splitHighlightedSegments } from '../components/ui/highlighted-text';
 import { IconButton } from '../components/ui/icon-button';
@@ -17,7 +15,6 @@ import {
   removeOperatorToken,
   toggleOperatorToken,
 } from '../shell/search-operators';
-import type { DriveRouteView } from './browser';
 import { DriveEntryContextMenu, DriveRowMenu, type DriveEntrySelection } from './entries';
 import { isIndexing } from './listing';
 import { useDriveUploads } from './uploads';
@@ -25,67 +22,30 @@ import { folderPath, formatSize, listTime } from './views';
 import { ItemName } from './item-name';
 import { FileIcon } from './file-icon';
 import { fileKind, fileKindLabel, isFileKind } from './file-kind';
+import {
+  isDriveSearchActive,
+  searchDriveRequest,
+  validateDriveSearch,
+  type DriveSearchParams,
+  type DriveSearchQuery,
+  type DriveSearchScope,
+  type DriveSearchSort,
+  type SearchHit,
+  type SearchResults,
+} from './search-query';
 import './drive.css';
 
-export type SearchResults = components['schemas']['SearchResults'];
-export type SearchHit = components['schemas']['SearchHit'];
-type SearchQuery = NonNullable<operations['searchDriveItems']['parameters']['query']>;
-
-export async function searchDriveRequest(query: SearchQuery, signal: AbortSignal): Promise<SearchResults> {
-  return requireData(await apiClient.GET('/api/v1/drive/search', { signal, params: { query } }));
-}
-
-export type DriveSearchSort = NonNullable<SearchQuery['sort']>;
-export type DriveSearchScope = 'folder' | 'trash';
-
-export interface DriveSearchParams {
-  q?: string;
-  type?: string;
-  scope?: DriveSearchScope;
-  hidden?: boolean;
-  sort?: DriveSearchSort;
-}
-
-export type DriveRouteParams = DriveSearchParams & {
-  folder?: string;
-  view?: DriveRouteView;
-  file?: string;
-  preview?: string;
-  select?: string;
-};
-
-const validDriveSearchSorts = new Set<DriveSearchSort>(['relevance', 'newest', 'oldest', 'name', 'size']);
-
-/**
- * Single-source URL search validator for `/drive`, shared between TanStack
- * Router, Drive's in-page search controls, and the Workspace Header search bar.
- */
-export function validateDriveSearch(search: Record<string, unknown>): DriveRouteParams {
-  const out: DriveRouteParams = {};
-  if (typeof search.folder === 'string' && search.folder) {
-    out.folder = search.folder;
-  }
-  if (typeof search.file === 'string' && search.file) {
-    return { ...out, file: search.file };
-  }
-  if (search.hidden === true || search.hidden === 'true') out.hidden = true;
-  if (typeof search.preview === 'string' && search.preview) {
-    return { ...out, preview: search.preview };
-  }
-  if (!out.folder && (search.view === 'recent' || search.view === 'starred' || search.view === 'trash' || search.view === 'shared')) {
-    out.view = search.view;
-  }
-  // A search result's path opens its folder with that item selected.
-  if (typeof search.select === 'string' && search.select && !out.view) out.select = search.select;
-  if (typeof search.q === 'string' && search.q.trim()) out.q = search.q;
-  if (typeof search.type === 'string' && search.type.trim()) out.type = search.type.trim();
-  if (search.scope === 'trash' && out.view !== 'trash') out.scope = 'trash';
-  if (search.scope === 'folder' && out.folder) out.scope = 'folder';
-  if (typeof search.sort === 'string' && validDriveSearchSorts.has(search.sort as DriveSearchSort)) {
-    out.sort = search.sort as DriveSearchSort;
-  }
-  return out;
-}
+export {
+  isDriveSearchActive,
+  searchDriveRequest,
+  validateDriveSearch,
+  type DriveRouteParams,
+  type DriveSearchParams,
+  type DriveSearchScope,
+  type DriveSearchSort,
+  type SearchHit,
+  type SearchResults,
+} from './search-query';
 
 const typeChips: readonly { value: string; label: string }[] = [
   { value: 'markdown', label: 'Markdown' },
@@ -97,15 +57,6 @@ const typeChips: readonly { value: string; label: string }[] = [
   { value: 'video', label: 'Video' },
   { value: 'code', label: 'Code' },
 ];
-
-export function isDriveSearchActive(params: DriveSearchParams): boolean {
-  return Boolean(
-    params.q?.trim() ||
-    params.type ||
-    params.scope ||
-    params.hidden,
-  );
-}
 
 /**
  * A hit's kind as the file list words it. For a name the list cannot place,
@@ -255,7 +206,7 @@ export function useDriveSearchResults(userID: string, params: DriveSearchParams,
     return () => window.clearTimeout(timer);
   }, [enabled, rawQ, settledQ]);
 
-  const queryParams: Omit<SearchQuery, 'cursor'> = {
+  const queryParams: Omit<DriveSearchQuery, 'cursor'> = {
     q: settledQ,
     type: params.type || undefined,
     folder_id: params.scope === 'folder' ? folder : undefined,
