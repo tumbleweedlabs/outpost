@@ -12,7 +12,7 @@ export interface TaskCardDragData extends Record<string | symbol, unknown> {
   title: string;
   columnID: string;
   hasRecurrence: boolean;
-  surface: 'board' | 'list';
+  surface: 'board' | 'list' | 'workbench';
 }
 
 export interface TaskSubtaskDragData extends Record<string | symbol, unknown> {

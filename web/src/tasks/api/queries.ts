@@ -249,12 +249,15 @@ export function useTask(userID: string, idOrRef: string | null | undefined) {
 export function useTasksList(
   userID: string,
   view: TasksView,
-  options?: { enabled?: boolean; tags?: readonly string[] },
+  options?: { enabled?: boolean; tags?: readonly string[]; keepPreviousDataSameView?: boolean },
 ) {
   const timezone = useTasksTimezone(userID);
   return useQuery({
     ...taskListQuery(userID, view, timezone, options?.tags),
     enabled: options?.enabled ?? true,
+    placeholderData: options?.keepPreviousDataSameView
+      ? (prev, prevQuery) => (prevQuery?.queryKey[3] === view ? prev : undefined)
+      : undefined,
   });
 }
 
