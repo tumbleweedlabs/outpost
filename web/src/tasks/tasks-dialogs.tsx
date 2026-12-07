@@ -1,7 +1,7 @@
 import { useId, useMemo, useRef, useState } from 'react';
 import type { TimeFormat, WeekStart } from '../calendar/dates';
 import { Dialog } from '../components/ui/dialog';
-import type { Task, TaskColumn } from './api';
+import type { Task, TaskColumn } from './api/types';
 import { TaskSnoozeDialog } from './snooze-menu';
 import { TaskTagActionDialog } from './tag-picker';
 import { orderedBoardTasks } from './task-dialog';

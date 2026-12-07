@@ -2,12 +2,10 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
 import type { SelectionController } from '../components/selection';
 import { showToast } from '../components/ui/toast';
+import type { useArchiveColumnDone } from './api/columns';
 import {
   restoreTaskRequest,
   unarchiveTaskRequest,
-  type Task,
-  type TaskColumn,
-  type useArchiveColumnDone,
   type useArchiveTask,
   type useBulkTasks,
   type useDeleteTask,
@@ -15,7 +13,8 @@ import {
   type usePermanentDeleteTask,
   type useRestoreTask,
   type useUnarchiveTask,
-} from './api';
+} from './api/mutations';
+import type { Task, TaskColumn } from './api/types';
 import { partitionUndoTargets, runBatchedRequests } from './archive-trash-views';
 
 export function useTasksLifecycleMutations({

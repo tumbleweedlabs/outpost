@@ -2,14 +2,10 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useRef } from 'react';
 import type { SelectionController } from '../components/selection';
 import { showToast } from '../components/ui/toast';
-import {
-  formatDueDate,
-  getTaskRequest,
-  type Task,
-  type TaskColumn,
-  type useMoveTask,
-  type useToggleTaskDone,
-} from './api';
+import { formatDueDate } from './api/format';
+import type { useMoveTask, useToggleTaskDone } from './api/mutations';
+import { getTaskRequest } from './api/queries';
+import type { Task, TaskColumn } from './api/types';
 import { announceTaskAction, optimisticallyMoveTask } from './drag';
 import { focusTaskElement } from './keys';
 

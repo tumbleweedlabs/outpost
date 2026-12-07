@@ -12,14 +12,9 @@ import {
 import { preferencesQuery } from '../../api/queries';
 import { useReportOpenNotificationTarget } from '../../notifications/web-push';
 import { recordRecentItem } from '../../shell/recent-items';
-import {
-  useTasksCalendarPrefs,
-  type Task,
-  type TaskActionExtensions,
-  type TaskColumn,
-  type TaskDialogSlots,
-  type TasksView,
-} from '../api';
+import { useTasksCalendarPrefs } from '../api/queries';
+import type { Task, TaskActionExtensions, TaskColumn, TaskDialogSlots } from '../api/types';
+import type { TasksView } from '../search-params';
 import { TaskCheck } from '../card';
 import { formatRecurrenceHistory } from '../recurrence-picker';
 import { TaskTagEditor } from '../tag-picker';

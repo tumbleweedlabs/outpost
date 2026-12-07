@@ -1,7 +1,8 @@
 import { useNavigate } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSelectionController } from '../components/selection';
-import { isTaskEffectivelyDone, type Task, type TaskColumn } from './api';
+import { isTaskEffectivelyDone } from './api/format';
+import type { Task, TaskColumn } from './api/types';
 import { focusTaskElement } from './keys';
 import {
   buildListGroups,

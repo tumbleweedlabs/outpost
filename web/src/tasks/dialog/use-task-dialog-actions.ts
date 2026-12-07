@@ -9,9 +9,8 @@ import {
   useMoveTask,
   useShowTaskNow,
   useStopTaskRepeating,
-  type Task,
-  type TaskActionExtensions,
-} from '../api';
+} from '../api/mutations';
+import type { Task, TaskActionExtensions } from '../api/types';
 import type { TaskDialogAutosave } from './use-task-dialog-autosave';
 
 export function useTaskDialogActions({

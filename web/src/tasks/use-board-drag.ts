@@ -1,7 +1,7 @@
 import { monitorForElements } from '@atlaskit/pragmatic-drag-and-drop/adapter/element-adapter';
 import { extractClosestEdge } from '@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge/extract-closest-edge';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Task, TaskColumn } from './api';
+import type { Task, TaskColumn } from './api/types';
 import {
   canNestTask,
   dropPoint,

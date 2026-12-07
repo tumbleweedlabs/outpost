@@ -1,7 +1,8 @@
 import { Hash, Plus, X } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Dialog } from '../components/ui/dialog';
-import { useSharedTags, type SharedTag, type Task } from './api';
+import { useSharedTags } from './api/queries';
+import type { SharedTag, Task } from './api/types';
 import { normalizeTag } from './quick-add-parser';
 
 interface TagOption {

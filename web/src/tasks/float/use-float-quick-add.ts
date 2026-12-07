@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { preferencesQuery } from '../../api/queries';
 import { showToast } from '../../components/ui/toast';
 import { useCompose } from '../../mail/compose/store';
-import { useCreateTask } from '../api';
+import { useCreateTask } from '../api/mutations';
 import type { QuickAddSubmitPayload, TaskQuickAddPrefill } from '../quick-add';
 import {
   floatChannel,

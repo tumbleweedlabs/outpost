@@ -1,14 +1,9 @@
 import { X } from 'lucide-react';
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { APIError } from '../../api/result';
-import {
-  useTask,
-  type Task,
-  type TaskActionExtensions,
-  type TaskColumn,
-  type TaskDialogSlots,
-  type TasksView,
-} from '../api';
+import { useTask } from '../api/queries';
+import type { Task, TaskActionExtensions, TaskColumn, TaskDialogSlots } from '../api/types';
+import type { TasksView } from '../search-params';
 import '../tasks.css';
 import { TaskDialogBody } from './body';
 import { NewTaskDialogBody } from './new-task-dialog';

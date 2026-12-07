@@ -9,7 +9,7 @@ import type {
   TaskColumn,
   TaskMenuItemSlot,
   TaskWaitingOn,
-} from './api';
+} from './api/types';
 import { ArchiveView, TrashView } from './archive-trash-views';
 import { Board } from './board-view';
 import { TasksContextMenu } from './context-menu';

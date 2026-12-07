@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { toTaskWaitingOnInputs } from './api';
+import { toTaskWaitingOnInputs } from './api/links';
 import { linkKey } from './link-picker';
 import {
   applyHashSuggestion,

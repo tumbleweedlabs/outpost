@@ -1,5 +1,6 @@
 import type { TimeFormat, WeekStart } from '../../calendar/dates';
-import { formatDueDate, type Task, type TaskDialogSlots, type TaskFollow } from '../api';
+import { formatDueDate } from '../api/format';
+import type { Task, TaskDialogSlots, TaskFollow } from '../api/types';
 import { formatFollowSummary } from '../follow';
 import { RecurrencePicker, RecurringShowFromField } from '../recurrence-picker';
 import {

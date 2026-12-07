@@ -5,7 +5,7 @@ import '../../calendar/calendar.css';
 import { addDays, type TimeFormat, type WeekStart } from '../../calendar/dates';
 import { MiniMonth } from '../../calendar/mini-month';
 import { parseClockTime, startSuggestions } from '../../calendar/quick-time';
-import { formatDueDate, formatTaskTime, minutesToHHMM } from '../api';
+import { formatDueDate, formatTaskTime, minutesToHHMM } from '../api/format';
 import { nextMondayISO } from './helpers';
 
 export { FollowDetachConfirmDialog, FollowLeadField } from './follow-fields';

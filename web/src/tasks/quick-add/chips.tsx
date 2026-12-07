@@ -1,6 +1,6 @@
 import { Calendar, ContactRound, Hourglass, Link2, X } from 'lucide-react';
 import type { TimeFormat } from '../../calendar/dates';
-import { formatDueDate, formatTaskTime } from '../api';
+import { formatDueDate, formatTaskTime } from '../api/format';
 import { TaskLinkIcon } from '../link-picker';
 import type { QuickAddParsedChip } from '../quick-add-parser';
 import type {

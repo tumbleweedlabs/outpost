@@ -21,18 +21,11 @@ import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import { Dialog } from '../components/ui/dialog';
 import { searchContactsRequest } from '../contacts/search';
-import {
-  patchTaskRequest,
-  toTaskWaitingOnInputs,
-  useDismissDeletedBlocker,
-  useSharedTags,
-  useTask,
-  useTasksTimezone,
-  type Task,
-  type TaskWaitingOn,
-  type TaskWaitingOnInput,
-  type TaskWaitingOnKind,
-} from './api';
+import { useTasksTimezone } from './api/counts';
+import { toTaskWaitingOnInputs, useDismissDeletedBlocker } from './api/links';
+import { patchTaskRequest } from './api/mutations';
+import { useSharedTags, useTask } from './api/queries';
+import type { Task, TaskWaitingOn, TaskWaitingOnInput, TaskWaitingOnKind } from './api/types';
 import { normalizeTag } from './quick-add-parser';
 
 type WaitingKindTab = 'all' | TaskWaitingOnKind;
