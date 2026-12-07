@@ -25,7 +25,7 @@ import {
 } from './api';
 import { TaskLinkIcon } from './link-picker';
 import type { TaskQuickAddPrefill } from './quick-add';
-import { requestTaskFloatQuickAdd } from './task-float';
+import { requestTaskFloatQuickAdd, useTaskFloatStore } from './task-float-store';
 import './add-to-tasks.css';
 
 export type CrossPillarLinkKind = Exclude<TaskLinkKind, 'task'>;
@@ -720,20 +720,24 @@ const useAddToTaskPickerStore = create<AddToTaskPickerStoreState>((set) => ({
   onLinked: undefined,
   onNotice: undefined,
   returnFocusTo: null,
-  open: (target, options) =>
+  open: (target, options) => {
+    useTaskFloatStore.getState().setAddToTaskPickerOpen(true);
     set({
       target,
       onLinked: options?.onLinked,
       onNotice: options?.onNotice,
       returnFocusTo: options?.returnFocusTo ?? null,
-    }),
-  close: () =>
+    });
+  },
+  close: () => {
+    useTaskFloatStore.getState().setAddToTaskPickerOpen(false);
     set({
       target: null,
       onLinked: undefined,
       onNotice: undefined,
       returnFocusTo: null,
-    }),
+    });
+  },
 }));
 
 export function openAddToExistingTaskPicker(

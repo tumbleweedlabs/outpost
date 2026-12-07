@@ -22,7 +22,8 @@ import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { ToastHost } from '../components/ui/toast';
 import { openCompose } from '../mail/compose/store';
 import { TaskReminderToasts } from '../tasks/reminder-toasts';
-import { isTasksPath, requestToggleTaskList, TaskFloat, useTaskFloatStore } from '../tasks/task-float';
+import { TaskFloatBar } from '../tasks/task-float-bar';
+import { isTasksPath, requestToggleTaskList, useTaskFloatStore } from '../tasks/task-float-store';
 import { createPillarForPath, primaryCreateAction, runRegisteredCreateHandler, useCreateRegistry } from './create-actions';
 import { clearAllDraftsForUser, useCrossPillarUnloadGuard } from './drafts';
 import { flushHeldDeletes } from './held-deletes';
@@ -193,7 +194,7 @@ function WorkspaceChrome({ user }: { user: User }) {
               </ShellShortcutActions.Provider>
             </ShellShortcuts.Provider>
             <MailDockedComposerMount userID={user.id} />
-            <TaskFloat userID={user.id} />
+            <TaskFloatBar userID={user.id} />
             {capabilities?.features.mail && <MailLiveHost userID={user.id} />}
             {capabilities?.features.calendar && prefs && <CalendarReminderToasts userID={user.id}
               timezone={prefs.calendar_timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'}
