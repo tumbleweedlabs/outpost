@@ -67,11 +67,11 @@ test.describe('keyboard shortcuts', () => {
     const calendarNewEvent = keysButton(page, 'Calendar', 'New event');
     const calendarToday = keysButton(page, 'Calendar', 'Today');
     const shellSidebar = keysButton(page, 'Layout', 'Toggle App Drawer');
-    const shellTaskList = keysButton(page, 'Layout', 'Toggle Task List');
+    const shellWorkbench = keysButton(page, 'Layout', 'Toggle Workbench');
     await expect(driveDetails).toHaveAccessibleName(/, now I$/);
     await expect(calendarNewEvent).toHaveAccessibleName(/, now N$/);
     await expect(shellSidebar).toHaveAccessibleName(/, now Ctrl \[$/);
-    await expect(shellTaskList).toHaveAccessibleName(/, now Ctrl \]$/);
+    await expect(shellWorkbench).toHaveAccessibleName(/, now Ctrl \]$/);
     await expect(keysButton(page, 'Go to', 'Go to Mail')).toHaveAccessibleName(/, now Alt Shift M$/);
     const goToNotes = keysButton(page, 'Go to', 'Go to Notes');
     await expect(goToNotes).toHaveAccessibleName(/, now Alt Shift N$/);
@@ -191,6 +191,7 @@ test.describe('keyboard shortcuts', () => {
     await expect(page).toHaveURL(/\/calendar/);
 
     // In Calendar, pressing `n` opens New event and existing view shortcuts keep working.
+    await expect(page.getByRole('button', { name: 'Today', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'New event', exact: true })).toBeEnabled();
     await page.keyboard.press('n');
     const newEventDialog = page.getByRole('dialog', { name: 'New event' });
@@ -317,18 +318,15 @@ test.describe('keyboard shortcuts', () => {
     await page.keyboard.press('Control+BracketLeft');
     await expect(sidebar).toBeVisible();
 
-    // Ctrl+] toggles the floating Task List from inside CodeMirror.
-    const taskFloat = page.getByTestId('task-float');
-    await expect(taskFloat).toHaveAttribute('data-view', 'minimized');
+    // Ctrl+] toggles Workbench from inside CodeMirror.
+    const workbench = page.getByTestId('workbench-drawer');
+    await expect(workbench).toHaveCount(0);
     await editor.click();
     await page.keyboard.press('Control+BracketRight');
-    await expect(taskFloat).toHaveAttribute('data-view', 'docked');
+    await expect(workbench).toBeVisible();
     await editor.click();
     await page.keyboard.press('Control+BracketRight');
-    await expect(taskFloat).toHaveCount(0);
-    await editor.click();
-    await page.keyboard.press('Control+BracketRight');
-    await expect(taskFloat).toBeVisible();
+    await expect(workbench).toHaveCount(0);
 
     // Alt+Shift+M switches to Mail directly from inside the Notes editor (and Alt+Shift+E does not).
     await editor.click();
@@ -348,9 +346,9 @@ test.describe('keyboard shortcuts', () => {
     await page.keyboard.press('Control+BracketLeft');
     await expect(contactsSidebar).toBeVisible();
     await page.keyboard.press('Control+BracketRight');
-    await expect(taskFloat).toHaveCount(0);
+    await expect(workbench).toBeVisible();
     await page.keyboard.press('Control+BracketRight');
-    await expect(taskFloat).toBeVisible();
+    await expect(workbench).toHaveCount(0);
     await searchInput.click();
     await page.keyboard.press('Alt+Shift+KeyM');
     await expect(page).toHaveURL(/\/mail$/);
@@ -367,9 +365,9 @@ test.describe('keyboard shortcuts', () => {
     await expect(contactsSidebar).toBeVisible();
     await sortSelect.focus();
     await page.keyboard.press('Control+BracketRight');
-    await expect(taskFloat).toHaveCount(0);
+    await expect(workbench).toBeVisible();
     await page.keyboard.press('Control+BracketRight');
-    await expect(taskFloat).toBeVisible();
+    await expect(workbench).toHaveCount(0);
     await sortSelect.focus();
     await page.keyboard.press('Alt+Shift+KeyM');
     await expect(page).toHaveURL(/\/mail$/);

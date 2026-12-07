@@ -430,10 +430,10 @@ test.describe('Tasks Email links lifecycle (resolve-on-click, In Trash, Deleted 
     }
     await expect(olderDetails).toContainText('Kickoff notes — first message in thread.');
 
-    // 1. Add to Tasks -> New task on the older message prefills floating Task List quick-add with subject + email link chip.
+    // 1. Add to Tasks -> New task on the older message prefills Workbench quick-add with subject + email link chip.
     await olderDetails.getByTestId(`mail-message-add-to-tasks-${olderMsgID}`).click();
     await page.getByTestId('add-to-tasks-new').click();
-    const floatQuickAdd = page.getByTestId('task-float-quick-add');
+    const floatQuickAdd = page.getByTestId('workbench-quick-add');
     await expect(floatQuickAdd).toBeVisible();
     await expect(floatQuickAdd).toBeFocused();
     await expect(floatQuickAdd).toHaveValue('Q4 Launch Thread');
@@ -616,12 +616,15 @@ test.describe('Cross-Pillar Add to Tasks & two-way linked tasks across Calendar,
 
     await page.getByTestId('notes-add-to-tasks').click();
     await page.getByTestId('add-to-tasks-new').click();
-    const floatInput = page.getByTestId('task-float-quick-add');
+    const floatInput = page.getByTestId('workbench-quick-add');
     await expect(floatInput).toBeVisible();
     await expect(floatInput).toBeFocused();
     await expect(floatInput).toHaveValue('Roadmap');
     await expect(page.getByTestId(`tasks-quick-add-link-note-${noteID}`)).toBeVisible();
     await floatInput.press('Enter');
+    await expect(floatInput).toHaveValue('');
+    await page.getByTestId('workbench-close').click();
+    await expect(page.getByTestId('workbench-drawer')).toHaveCount(0);
 
     // Open Note info popover and verify linked task appears next to related notes.
     await page.getByRole('button', { name: 'Note info' }).click();
@@ -723,6 +726,9 @@ test.describe('Cross-Pillar Add to Tasks & two-way linked tasks across Calendar,
     await expect(floatInput).toHaveValue('q3-forecast.txt');
     await expect(page.getByTestId(`tasks-quick-add-link-file-${fileID}`)).toBeVisible();
     await floatInput.press('Enter');
+    await expect(floatInput).toHaveValue('');
+    await page.getByTestId('workbench-close').click();
+    await expect(page.getByTestId('workbench-drawer')).toHaveCount(0);
     await expect(driveDetailsLinked.getByTestId('linked-task-row-T-05')).toContainText('q3-forecast.txt');
 
     // 3. CALENDAR: Event popover & Birthday popover Add to Tasks + LinkedTasksList.
@@ -737,6 +743,9 @@ test.describe('Cross-Pillar Add to Tasks & two-way linked tasks across Calendar,
     await expect(page.getByTestId(`tasks-quick-add-link-event-${event.id}`)).toBeVisible();
     await floatInput.fill('Prepare quarterly review slides');
     await floatInput.press('Enter');
+    await expect(floatInput).toHaveValue('');
+    await page.getByTestId('workbench-close').click();
+    await expect(page.getByTestId('workbench-drawer')).toHaveCount(0);
 
     // Reopen event popover -> verify linked task appears and opens dialog over Calendar.
     await page.getByRole('button', { name: 'Quarterly Review', exact: true }).click();
@@ -762,6 +771,8 @@ test.describe('Cross-Pillar Add to Tasks & two-way linked tasks across Calendar,
     await floatInput.fill('Buy birthday gift for Dana');
     await floatInput.press('Enter');
     await expect(floatInput).toHaveValue('');
+    await page.getByTestId('workbench-close').click();
+    await expect(page.getByTestId('workbench-drawer')).toHaveCount(0);
 
     await birthdayBtn.click();
     await expect(
@@ -779,6 +790,9 @@ test.describe('Cross-Pillar Add to Tasks & two-way linked tasks across Calendar,
     await expect(floatInput).toHaveValue('Waiting on @Dana Whitfield');
     await expect(page.getByTestId(`tasks-quick-add-waiting-contact-${dana.id}`)).toBeVisible();
     await floatInput.press('Enter');
+    await expect(floatInput).toHaveValue('');
+    await page.getByTestId('workbench-close').click();
+    await expect(page.getByTestId('workbench-drawer')).toHaveCount(0);
 
     const contactTasks = page.getByTestId('contact-linked-tasks');
     const waitingGroup = contactTasks.getByTestId('contact-waiting-on-tasks');

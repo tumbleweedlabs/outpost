@@ -356,7 +356,8 @@ describe('tasks CSS surface split cascade safety', () => {
   it('keeps lightweight shell and cross-pillar Task modules free of split surface stylesheets', () => {
     const forbidden = new Set(SPLIT_STYLESHEETS.map((rel) => `tasks/${rel}`));
     for (const entry of [
-      'tasks/task-float-bar.tsx',
+      'workbench/workbench-stub.tsx',
+      'workbench/workbench-store.ts',
       'tasks/rail-badge.tsx',
       'tasks/linked-tasks.tsx',
       'tasks/card-primitives.tsx',
