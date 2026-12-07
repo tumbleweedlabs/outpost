@@ -379,12 +379,20 @@ const standaloneEditorTheme = EditorView.theme({
   '.cm-content': {
     padding: '0.5rem 0.65rem',
     minHeight: '5.5rem',
+    caretColor: 'var(--accent)',
+  },
+  '.cm-cursor, .cm-dropCursor': {
+    borderLeftColor: 'var(--accent)',
   },
   '.cm-activeLine': {
     backgroundColor: 'transparent',
   },
   '.cm-placeholder': {
     color: 'var(--text-muted)',
+  },
+  '@media (forced-colors: active)': {
+    '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'CanvasText' },
+    '.cm-content': { caretColor: 'auto' },
   },
 });
 
