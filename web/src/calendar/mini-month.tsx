@@ -1,16 +1,29 @@
-import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { IconButton } from '../components/ui/icon-button';
 import { addDays, addMonths, formatDate, monthDays, type WeekStart } from './dates';
+import './mini-month.css';
 
 const arrows: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
 
-export function MiniMonth({ date, today, weekStart, onDate }: {
+/** ISO-8601 week number (1..53) for a civil YYYY-MM-DD date. */
+export function isoWeekNumber(date: string): number {
+  const [year, month, day] = date.split('-').map(Number) as [number, number, number];
+  const target = new Date(Date.UTC(year, month - 1, day));
+  const isoDay = target.getUTCDay() || 7;
+  target.setUTCDate(target.getUTCDate() + 4 - isoDay);
+  const yearStart = Date.UTC(target.getUTCFullYear(), 0, 1);
+  return Math.ceil(((target.getTime() - yearStart) / 86_400_000 + 1) / 7);
+}
+
+export function MiniMonth({ date, today, weekStart, onDate, showWeekNumbers = false }: {
   date: string;
   today: string;
   weekStart: WeekStart;
   onDate: (date: string) => void;
+  showWeekNumbers?: boolean;
 }) {
+  const headingId = useId();
   const [browsing, setBrowsing] = useState<{ anchor: string; month: string }>();
   const [focused, setFocused] = useState<string>();
   const grid = useRef<HTMLTableElement>(null);
@@ -56,34 +69,50 @@ export function MiniMonth({ date, today, weekStart, onDate }: {
   }
 
   return (
-    <div className="calendar-mini">
+    <div className="calendar-mini" data-week-numbers={showWeekNumbers || undefined}>
       <div className="calendar-mini-heading">
-        <strong id="calendar-mini-heading" aria-live="polite">{title}</strong>
+        <strong id={headingId} aria-live="polite">{title}</strong>
         <IconButton icon={ChevronLeft} label="Previous month in date picker"
           onClick={() => setBrowsing({ anchor: date, month: addMonths(first, -1) })} />
         <IconButton icon={ChevronRight} label="Next month in date picker"
           onClick={() => setBrowsing({ anchor: date, month: addMonths(first, 1) })} />
       </div>
-      <table ref={grid} role="grid" aria-labelledby="calendar-mini-heading">
+      <table ref={grid} role="grid" aria-labelledby={headingId}>
         <thead>
-          <tr>{days.slice(0, 7).map((day) => <th scope="col" key={day} aria-label={formatDate(day, { weekday: 'long' })}>
-            {formatDate(day, { weekday: 'narrow' })}
-          </th>)}</tr>
+          <tr>
+            {showWeekNumbers && (
+              <th scope="col" className="calendar-mini-week-head" aria-label="Week">W</th>
+            )}
+            {days.slice(0, 7).map((day) => <th scope="col" key={day} aria-label={formatDate(day, { weekday: 'long' })}>
+              {formatDate(day, { weekday: 'narrow' })}
+            </th>)}
+          </tr>
         </thead>
         <tbody>
-          {rows.map((row) => <tr key={row[0]}>
-            {row.map((day) => (
-              <td key={day} aria-selected={date === day}>
-                <button type="button" className="calendar-date-button" data-date={day}
-                  data-outside={day.slice(0, 7) !== first.slice(0, 7) || undefined}
-                  aria-label={formatDate(day, { dateStyle: 'full' })} aria-current={day === today ? 'date' : undefined}
-                  tabIndex={day === tabbable ? 0 : -1} onFocus={() => setFocused(day)}
-                  onKeyDown={(event) => navigateFocus(event, day)} onClick={() => { setBrowsing(undefined); onDate(day); }}>
-                  {Number(day.slice(-2))}
-                </button>
-              </td>
-            ))}
-          </tr>)}
+          {rows.map((row) => {
+            // Index 3 is Wed (Sunday-start) or Thu (Monday-start): always in the row's Mon–Sat ISO week.
+            const week = showWeekNumbers ? isoWeekNumber(row[3] ?? row[0]!) : undefined;
+            return (
+              <tr key={row[0]}>
+                {showWeekNumbers && (
+                  <th scope="row" className="calendar-mini-week" aria-label={`Week ${week}`}>
+                    {week}
+                  </th>
+                )}
+                {row.map((day) => (
+                  <td key={day} aria-selected={date === day}>
+                    <button type="button" className="calendar-date-button" data-date={day}
+                      data-outside={day.slice(0, 7) !== first.slice(0, 7) || undefined}
+                      aria-label={formatDate(day, { dateStyle: 'full' })} aria-current={day === today ? 'date' : undefined}
+                      tabIndex={day === tabbable ? 0 : -1} onFocus={() => setFocused(day)}
+                      onKeyDown={(event) => navigateFocus(event, day)} onClick={() => { setBrowsing(undefined); onDate(day); }}>
+                      {Number(day.slice(-2))}
+                    </button>
+                  </td>
+                ))}
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>
