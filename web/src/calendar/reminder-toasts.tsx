@@ -13,7 +13,7 @@ import {
   useRespondOpenNotificationTargets,
   useWebPushState,
 } from '../notifications/web-push';
-import './calendar.css';
+import './reminder-toasts.css';
 
 type Reminder = components['schemas']['CalendarReminderResource'];
 export interface CalendarReminderEntry {
