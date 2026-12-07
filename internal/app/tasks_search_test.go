@@ -1,6 +1,8 @@
 package app_test
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -8,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/fts"
 	"github.com/tumbleweedlabs/outpost/internal/tasks"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
@@ -162,6 +165,72 @@ func TestTasksSearchRefPinningAndBareNumberMatch(t *testing.T) {
 	neg := searchTasksHTTP(t, f, f.aliceCookie, url.Values{"q": {"plumber -T-01"}})
 	if len(neg.Items) != 0 {
 		t.Fatalf("negated -T-01 returned %+v, want 0", neg)
+	}
+}
+
+func TestTasksSearchPartialRefPrefixesAtScale(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)))
+
+	// Create 100 tasks (T-01 .. T-100) with plain non-numeric titles so matches come purely from task_ref.
+	if err := f.ti.DB.WriteTx(t.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+		for i := 1; i <= 100; i++ {
+			if _, err := f.ti.Instance.Tasks().CreateTaskTx(ctx, q, f.alice.WorkspaceID, tasks.CreateTaskParams{
+				Title: fmt.Sprintf("Scale item %c%c", 'A'+(i-1)/26, 'a'+(i-1)%26),
+			}); err != nil {
+				return fmt.Errorf("create task %d: %w", i, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed 100 tasks: %v", err)
+	}
+
+	// T-0 matches T-01..T-09 (none pinned, no T-10+ bleed).
+	t0 := searchTasksHTTP(t, f, f.aliceCookie, url.Values{"q": {"T-0"}, "limit": {"25"}})
+	wantT0 := []string{"T-01", "T-02", "T-03", "T-04", "T-05", "T-06", "T-07", "T-08", "T-09"}
+	gotT0 := taskHitRefs(t0)
+	slices.Sort(gotT0)
+	if t0.TotalCount != len(wantT0) || !slices.Equal(gotT0, wantT0) {
+		t.Fatalf("search T-0 = %v (total=%d), want %v", gotT0, t0.TotalCount, wantT0)
+	}
+	for _, item := range t0.Items {
+		if item.Pinned {
+			t.Fatalf("search T-0 should not pin %s", item.Ref)
+		}
+	}
+
+	// T-00 matches zero task refs (no ref starts with 00).
+	t00 := searchTasksHTTP(t, f, f.aliceCookie, url.Values{"q": {"T-00"}})
+	if t00.TotalCount != 0 || len(t00.Items) != 0 {
+		t.Fatalf("search T-00 = %+v, want 0 hits", t00)
+	}
+
+	// T-1 pins T-01 first AND returns T-10..T-19 plus T-100 via raw prefix ("T" + "1"*).
+	t1 := searchTasksHTTP(t, f, f.aliceCookie, url.Values{"q": {"T-1"}, "limit": {"25"}})
+	wantT1 := []string{"T-01", "T-10", "T-100", "T-11", "T-12", "T-13", "T-14", "T-15", "T-16", "T-17", "T-18", "T-19"}
+	if t1.TotalCount != len(wantT1) || len(t1.Items) != len(wantT1) {
+		t.Fatalf("search T-1 returned %d hits (total=%d): %v, want %d", len(t1.Items), t1.TotalCount, taskHitRefs(t1), len(wantT1))
+	}
+	if t1.Items[0].Ref != "T-01" || !t1.Items[0].Pinned {
+		t.Fatalf("search T-1 first hit = %+v, want pinned T-01", t1.Items[0])
+	}
+	gotT1 := taskHitRefs(t1)
+	slices.Sort(gotT1)
+	if !slices.Equal(gotT1, wantT1) {
+		t.Fatalf("search T-1 refs = %v, want %v", gotT1, wantT1)
+	}
+
+	// T-04 pins T-04 only (does not match T-40..T-49).
+	t04 := searchTasksHTTP(t, f, f.aliceCookie, url.Values{"q": {"T-04"}, "limit": {"25"}})
+	if t04.TotalCount != 1 || len(t04.Items) != 1 || t04.Items[0].Ref != "T-04" || !t04.Items[0].Pinned {
+		t.Fatalf("search T-04 = %+v, want only pinned T-04", t04)
+	}
+
+	// T-0007 still pins T-07 cleanly without matching T-70..T-79.
+	t0007 := searchTasksHTTP(t, f, f.aliceCookie, url.Values{"q": {"T-0007"}, "limit": {"25"}})
+	if t0007.TotalCount != 1 || len(t0007.Items) != 1 || t0007.Items[0].Ref != "T-07" || !t0007.Items[0].Pinned {
+		t.Fatalf("search T-0007 = %+v, want only pinned T-07", t0007)
 	}
 }
 
