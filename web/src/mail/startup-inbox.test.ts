@@ -6,7 +6,9 @@ import {
   clearMailSessionViews,
   defaultMailSelection,
   getSessionMailSelection,
+  needsPostSyncFolderCheck,
   setSessionMailSelection,
+  waitingForDefaultInbox,
 } from './unified-nav';
 
 function account(overrides: Partial<MailAccount> & { id: string; name: string; email: string }): MailAccount {
@@ -94,6 +96,186 @@ describe('defaultMailSelection', () => {
   it('falls back quietly to All Inboxes when startup account has no Inbox folder', () => {
     const noWorkInbox = folders.filter((f) => f.id !== 'mfl_work_inbox');
     expect(defaultMailSelection([personal, work], noWorkInbox, work.id)).toEqual({ kind: 'unified', id: 'all_inboxes' });
+  });
+});
+
+describe('waitingForDefaultInbox', () => {
+  const pendingPersonal = account({
+    id: 'mac_personal',
+    name: 'Personal',
+    email: 'personal@example.test',
+    state: 'pending',
+    last_synced_at: undefined,
+  });
+  const readyPersonal = account({
+    id: 'mac_personal',
+    name: 'Personal',
+    email: 'personal@example.test',
+    state: 'ready',
+    last_synced_at: '2026-12-01T00:01:00Z',
+  });
+  const readyWork = account({
+    id: 'mac_work',
+    name: 'Work',
+    email: 'work@example.test',
+    state: 'ready',
+    last_synced_at: '2026-12-01T00:01:00Z',
+  });
+  const personalInbox = folder({
+    id: 'mfl_personal_inbox',
+    account_id: pendingPersonal.id,
+    name: 'INBOX',
+    role: 'inbox',
+  });
+  const allInboxes = { kind: 'unified', id: 'all_inboxes' } as const;
+
+  it('waits while a sole pending account has not delivered its Inbox yet', () => {
+    expect(
+      waitingForDefaultInbox({
+        accounts: [pendingPersonal],
+        folders: [],
+        startupAccountID: '',
+        selection: allInboxes,
+        hasPickedSelection: false,
+        syncFailed: false,
+      }),
+    ).toBe(true);
+  });
+
+  it('keeps waiting only during the one-time post-sync folder check, not later background folder refetches', () => {
+    // 1. Account transitions from pending to ready before folders update: triggers one post-sync check.
+    expect(
+      needsPostSyncFolderCheck({
+        target: readyPersonal,
+        folders: [],
+        hasPickedSelection: false,
+        pendingTargetID: pendingPersonal.id,
+        postSyncCheckedID: null,
+      }),
+    ).toBe(true);
+    expect(
+      waitingForDefaultInbox({
+        accounts: [readyPersonal],
+        folders: [],
+        startupAccountID: '',
+        selection: allInboxes,
+        hasPickedSelection: false,
+        syncFailed: false,
+        postSyncFoldersPending: true,
+      }),
+    ).toBe(true);
+
+    // 2. Once the one-time refetch has been triggered for this account, it does not trigger again.
+    expect(
+      needsPostSyncFolderCheck({
+        target: readyPersonal,
+        folders: [],
+        hasPickedSelection: false,
+        pendingTargetID: pendingPersonal.id,
+        postSyncCheckedID: pendingPersonal.id,
+      }),
+    ).toBe(false);
+    // 3. Once the one-time refetch settles with no Inbox, Mail falls back to All Inboxes and stays enabled.
+    expect(
+      waitingForDefaultInbox({
+        accounts: [readyPersonal],
+        folders: [],
+        startupAccountID: '',
+        selection: allInboxes,
+        hasPickedSelection: false,
+        syncFailed: false,
+        postSyncFoldersPending: false,
+      }),
+    ).toBe(false);
+  });
+
+  it('skips the post-sync folder check when the Inbox already arrived or the User picked a view', () => {
+    expect(
+      needsPostSyncFolderCheck({
+        target: readyPersonal,
+        folders: [personalInbox],
+        hasPickedSelection: false,
+        pendingTargetID: pendingPersonal.id,
+        postSyncCheckedID: null,
+      }),
+    ).toBe(false);
+    expect(
+      needsPostSyncFolderCheck({
+        target: readyPersonal,
+        folders: [],
+        hasPickedSelection: true,
+        pendingTargetID: pendingPersonal.id,
+        postSyncCheckedID: null,
+      }),
+    ).toBe(false);
+    expect(
+      needsPostSyncFolderCheck({
+        target: pendingPersonal,
+        folders: [],
+        hasPickedSelection: false,
+        pendingTargetID: pendingPersonal.id,
+        postSyncCheckedID: null,
+      }),
+    ).toBe(false);
+  });
+
+  it('stops waiting once the Inbox folder arrives, sync fails, or a ready account still has no Inbox', () => {
+    expect(
+      waitingForDefaultInbox({
+        accounts: [pendingPersonal],
+        folders: [personalInbox],
+        startupAccountID: '',
+        selection: { kind: 'folder', id: personalInbox.id },
+        hasPickedSelection: false,
+        syncFailed: false,
+        postSyncFoldersPending: true,
+      }),
+    ).toBe(false);
+    expect(
+      waitingForDefaultInbox({
+        accounts: [pendingPersonal],
+        folders: [],
+        startupAccountID: '',
+        selection: allInboxes,
+        hasPickedSelection: false,
+        syncFailed: true,
+      }),
+    ).toBe(false);
+    expect(
+      waitingForDefaultInbox({
+        accounts: [readyPersonal],
+        folders: [],
+        startupAccountID: '',
+        selection: allInboxes,
+        hasPickedSelection: false,
+        syncFailed: false,
+      }),
+    ).toBe(false);
+  });
+
+  it('never blocks an explicit User selection or multi-account All Inboxes default', () => {
+    expect(
+      waitingForDefaultInbox({
+        accounts: [pendingPersonal],
+        folders: [],
+        startupAccountID: '',
+        selection: allInboxes,
+        hasPickedSelection: true,
+        syncFailed: false,
+        postSyncFoldersPending: true,
+      }),
+    ).toBe(false);
+    expect(
+      waitingForDefaultInbox({
+        accounts: [pendingPersonal, readyWork],
+        folders: [],
+        startupAccountID: '',
+        selection: allInboxes,
+        hasPickedSelection: false,
+        syncFailed: false,
+        postSyncFoldersPending: true,
+      }),
+    ).toBe(false);
   });
 });
 
