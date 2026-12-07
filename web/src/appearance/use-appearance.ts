@@ -7,6 +7,17 @@ function applyCurrentAppearance() {
   bootstrapAppearance(document.documentElement, () => currentValue, matchMedia(schemeQuery).matches, themeIDs);
 }
 
+export function readAppliedAppearance(): Appearance {
+  let raw = currentValue;
+  try {
+    const stored = localStorage.getItem(appearanceKey);
+    if (stored !== null) raw = stored;
+  } catch {
+    // Keep the in-memory preference when storage is inaccessible.
+  }
+  return bootstrapAppearance({ dataset: {} }, () => raw, false, themeIDs);
+}
+
 export function applyAppearance(appearance: Record<keyof Appearance, string>) {
   currentValue = JSON.stringify(appearance);
   try {
