@@ -171,3 +171,20 @@ test('/login requests no Workspace or Pillar chunks', async ({ page, context, or
     'Unauthenticated /login must not fetch Pillar, Settings, or Admin stylesheets',
   ).toEqual([]);
 });
+
+test('production binary does not serve Vite build manifests', async ({ context, origin }) => {
+  for (const path of ['/.vite/manifest.json', '/.vite/bundle-modules.json']) {
+    const response = await context.request.get(origin + path);
+    const contentType = response.headers()['content-type'] ?? '';
+    const body = await response.text();
+    expect(contentType, `${path} must not be served as JSON`).not.toContain('json');
+    expect([200, 404]).toContain(response.status());
+    if (response.status() === 200) {
+      expect(contentType, `${path} fallback must be SPA HTML`).toContain('text/html');
+      expect(body.toLowerCase()).toContain('<!doctype html>');
+    }
+    expect(body).not.toContain('"index.html"');
+    expect(body).not.toContain('"moduleIds"');
+    expect(body).not.toContain('"isEntry"');
+  }
+});
