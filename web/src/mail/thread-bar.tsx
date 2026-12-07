@@ -1,5 +1,6 @@
 import {
   Archive,
+  CalendarPlus,
   Clock,
   Code2,
   Ellipsis,
@@ -58,6 +59,8 @@ interface MailThreadBarProps {
   addToTasks?: ReactNode;
   /** Phone More-menu items for "Add to Tasks" on narrow viewports. */
   addToTasksPhoneItems?: ReactNode;
+  /** Cross-Pillar "Add to calendar" action navigating to `/calendar` with subject + sender. */
+  onAddToCalendar?: () => void;
   onViewSource?: () => void;
   onPrint?: () => void;
   /**
@@ -87,6 +90,7 @@ type DesktopActionID =
   | 'move'
   | 'snooze'
   | 'add_to_tasks'
+  | 'add_to_calendar'
   | 'pin'
   | 'flag'
   | 'toggle_read'
@@ -129,6 +133,7 @@ function MailDesktopBar({
   onMove,
   snooze,
   addToTasks,
+  onAddToCalendar,
   onViewSource,
   onPrint,
 }: MailThreadBarProps) {
@@ -265,6 +270,28 @@ function MailDesktopBar({
           },
         ]
       : []),
+    ...(onAddToCalendar
+      ? [
+          {
+            id: 'add_to_calendar' as const,
+            group: 'mark' as const,
+            renderInline: () => (
+              <IconButton
+                icon={CalendarPlus}
+                label="Add to calendar"
+                data-testid="mail-add-to-calendar"
+                onClick={onAddToCalendar}
+              />
+            ),
+            renderMenuItem: () => (
+              <MenuItem key="add_to_calendar" className="menu-item" onClick={onAddToCalendar}>
+                <CalendarPlus size={16} strokeWidth={1.5} aria-hidden="true" />
+                Add to calendar
+              </MenuItem>
+            ),
+          },
+        ]
+      : []),
     {
       id: 'pin',
       group: 'mark',
@@ -375,7 +402,17 @@ function MailDesktopBar({
   const actionSpec = useMemo(
     () => actions.map((action) => ({ id: action.id, group: action.group, labelled: Boolean(action.labelled) })),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [first.label, second.label, Boolean(onMove), Boolean(addToTasks), hasSpam, hasSecondaryDelete, Boolean(onPrint), Boolean(onViewSource)],
+    [
+      first.label,
+      second.label,
+      Boolean(onMove),
+      Boolean(addToTasks),
+      Boolean(onAddToCalendar),
+      hasSpam,
+      hasSecondaryDelete,
+      Boolean(onPrint),
+      Boolean(onViewSource),
+    ],
   );
 
   const [layout, setLayout] = useState<ThreadBarLayoutResult>(() => ({
@@ -572,6 +609,7 @@ function MailPhoneBar({
   onMove,
   snooze,
   addToTasksPhoneItems,
+  onAddToCalendar,
   onViewSource,
   onPrint,
   phone,
@@ -636,9 +674,15 @@ function MailPhoneBar({
           Forward
         </MenuItem>
         <MenuSeparator className="menu-separator" />
-        {addToTasksPhoneItems && (
+        {(addToTasksPhoneItems || onAddToCalendar) && (
           <>
             {addToTasksPhoneItems}
+            {onAddToCalendar && (
+              <MenuItem className="menu-item" onClick={onAddToCalendar}>
+                <CalendarPlus size={16} strokeWidth={1.5} aria-hidden="true" />
+                Add to calendar
+              </MenuItem>
+            )}
             <MenuSeparator className="menu-separator" />
           </>
         )}

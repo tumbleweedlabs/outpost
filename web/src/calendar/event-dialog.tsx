@@ -164,7 +164,7 @@ function InvitationResponse({ event, pending, respond }: { event: EventDocument;
   </div>;
 }
 
-export function EventDialog({ selection, createTime, createDetails, timeChange, anchor, startAction, restoredDraft, seedTitle, addToTasksExtra, userID, calendars, defaultCalendarID, preferencesSettled = true, date, timezone, timeZones,
+export function EventDialog({ selection, createTime, createDetails, timeChange, anchor, startAction, restoredDraft, seedTitle, seedDescription, confirmingReplace, addToTasksExtra, userID, calendars, defaultCalendarID, preferencesSettled = true, date, timezone, timeZones,
   format, pending, error, onClose, onDraftEditorOpenChange, onSaved, onDelete, save, retryKey }: {
   selection: CalendarEvent | 'new';
   /** The event card or row it opened from; its popover sits beside it. */
@@ -176,8 +176,12 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   timeChange?: GridTimeChange;
   /** Restored in-session draft when returning to Calendar from another Pillar. */
   restoredDraft?: CalendarEventDraftSession;
-  /** Optional initial title seeded from `create:event <title>` (#485). */
+  /** Optional initial title seeded from `create:event <title>` (#485) or cross-Pillar triggers. */
   seedTitle?: string;
+  /** Optional initial description seeded from cross-Pillar triggers (e.g. Mail "Add to calendar"). */
+  seedDescription?: string;
+  /** True while the parent page is confirming whether to replace the current draft. */
+  confirmingReplace?: boolean;
   /** Optional extension slot for #602's event-following "Shows" lead-time chip & follow payload. */
   addToTasksExtra?: AddToTasksQuickAddExtra;
   userID: string;
@@ -224,7 +228,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   const [mode, setMode] = useState<Mode>(() => (
     restoredDraft && restoredDraft.mode !== 'quickCreate'
       ? restoredDraft.mode
-      : selection === 'new' ? (createDetails ? 'create' : 'quick') : timeChange ? 'editScope' : 'details'
+      : selection === 'new' ? (createDetails || seedDescription ? 'create' : 'quick') : timeChange ? 'editScope' : 'details'
   ));
   const [confirmReplaceDraft, setConfirmReplaceDraft] = useState(false);
   const [draft, setDraft] = useState<Draft>(() => (
@@ -232,6 +236,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       ...newBaseline,
       ...(createDetails ? { summary: createDetails.summary } : {}),
       ...(seedTitle ? { summary: seedTitle } : {}),
+      ...(seedDescription ? { description: seedDescription } : {}),
     }
   ));
   const [snapshot, setSnapshot] = useState<EventDocument | undefined>(() => restoredDraft?.snapshot);
@@ -512,7 +517,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
 
   function popoverClosed(open: boolean, reason?: string, triggerEvent?: Event) {
     if (open || pending) return;
-    if (confirmReplaceDraft) return;
+    if (confirmReplaceDraft || confirmingReplace) return;
     if (mode === 'quickEdit') {
       // Clicking or focusing the Workspace Header or Navigation Rail preserves the draft.
       if (isShellNavigationEvent(reason, triggerEvent)) return;
