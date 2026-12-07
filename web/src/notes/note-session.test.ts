@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { APIError } from '../api/result';
+import type { WorkspaceEventDispatcher } from '../realtime/dispatcher';
 import type { NoteDocument, NoteRenameResult, NoteSaveResult } from './api';
 import type { NoteDraft } from './note-recovery';
 import {
@@ -12,6 +13,7 @@ import {
   type NoteSessionTimers,
   type NoteSessionTransport,
 } from './note-session';
+import { createNoteSessionRegistry } from './note-session-registry';
 
 function createDeferred<T>() {
   let resolve!: (value: T) => void;
@@ -1129,5 +1131,282 @@ describe('NoteSession — StrictMode lifecycle and dispose cancellation races', 
 
     expect(harness.session.getSnapshot().status).toBe('idle');
     expect(harness.session.getSnapshot().notice).toBe('');
+  });
+
+  it('tracks live draftContent and draftOrigin across onChange, adopt, and discard', async () => {
+    const harness = createTestHarness();
+    await harness.open(makeDoc({ content: 'Initial' }));
+
+    expect(harness.session.getSnapshot().draftContent).toBe('Initial');
+    expect(harness.session.getSnapshot().draftOrigin).toBeNull();
+
+    harness.session.onChange('Edited from workbench', 'workbench-editor');
+    expect(harness.session.getSnapshot().draftContent).toBe('Edited from workbench');
+    expect(harness.session.getSnapshot().draftOrigin).toBe('workbench-editor');
+
+    harness.session.onChange('Edited from notes', 'notes-editor');
+    expect(harness.session.getSnapshot().draftContent).toBe('Edited from notes');
+    expect(harness.session.getSnapshot().draftOrigin).toBe('notes-editor');
+
+    await harness.session.discard();
+    expect(harness.session.getSnapshot().draftContent).toBe('Initial');
+    expect(harness.session.getSnapshot().draftOrigin).toBeNull();
+    expect(harness.session.dirty()).toBe(false);
+  });
+});
+
+describe('createNoteSessionRegistry', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function createRegistryHarness() {
+    let createdCount = 0;
+    const harnesses = new Map<string, {
+      session: NoteSession;
+      getNote: ReturnType<typeof vi.fn<NoteSessionTransport['getNote']>>;
+      saveNote: ReturnType<typeof vi.fn<NoteSessionTransport['saveNote']>>;
+    }>();
+
+    const registry = createNoteSessionRegistry((userID, itemID, hooks) => {
+      createdCount += 1;
+      const key = `${userID}\0${itemID}`;
+      let currentEtag = '"etag-1"';
+      let currentContent = 'Initial scratchpad';
+      let saveSeq = 1;
+      let storedDraft: NoteDraft | undefined;
+
+      const getNote = vi.fn<NoteSessionTransport['getNote']>(async () =>
+        makeDoc({ id: itemID, content: currentContent, etag: currentEtag }),
+      );
+      const saveNote = vi.fn<NoteSessionTransport['saveNote']>(async (_id, content, etag) => {
+        if (etag !== currentEtag) {
+          throw conflictError('Stale ETag');
+        }
+        saveSeq += 1;
+        currentEtag = `"etag-${saveSeq}"`;
+        currentContent = content;
+        return makeSaveResult(makeDoc({ id: itemID, content, etag: currentEtag }));
+      });
+      const renameNote = vi.fn<NoteSessionTransport['renameNote']>(async (_id, name) =>
+        makeRenameResult(makeDoc({ id: itemID, name, title: name.replace(/\.md$/i, '') })),
+      );
+      const createNote = vi.fn<NoteSessionTransport['createNote']>(async (params) =>
+        makeDoc({ id: 'created', name: params.name ?? 'Created.md', content: params.content ?? '' }),
+      );
+
+      const session = createNoteSession({
+        itemID,
+        transport: { getNote, saveNote, renameNote, createNote },
+        recovery: {
+          readDraft: async () => storedDraft,
+          writeDraft: async (entry) => {
+            storedDraft = entry;
+          },
+        },
+        timers: {
+          setTimeout: (cb, ms) => setTimeout(cb, ms),
+          clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+        },
+        subscribeRefresh: hooks.subscribeRefresh,
+        onListsChanged: hooks.onListsChanged,
+        newIdempotencyKey: () => `key-${saveSeq}`,
+      });
+
+      harnesses.set(key, { session, getNote, saveNote });
+      return session;
+    });
+
+    return {
+      registry,
+      getCreatedCount: () => createdCount,
+      harnessFor: (userID: string, itemID: string) => harnesses.get(`${userID}\0${itemID}`)!,
+    };
+  }
+
+  function makeFakeDispatcher(userID: string) {
+    const subscribers = new Map<string, Set<(reconnect: boolean) => void>>();
+    const dispatcher = {
+      userID,
+      subscribeNoteRefresh: vi.fn((itemID: string, onRefresh: (reconnect: boolean) => void) => {
+        let set = subscribers.get(itemID);
+        if (!set) {
+          set = new Set();
+          subscribers.set(itemID, set);
+        }
+        set.add(onRefresh);
+        return () => {
+          set?.delete(onRefresh);
+        };
+      }),
+    } as unknown as WorkspaceEventDispatcher;
+    return {
+      dispatcher,
+      subscriberCount: (itemID: string) => subscribers.get(itemID)?.size ?? 0,
+      emit: (itemID: string, reconnect = false) => {
+        for (const cb of subscribers.get(itemID) ?? []) cb(reconnect);
+      },
+    };
+  }
+
+  it('shares a single NoteSession keyed by (userID, itemID) with live sync and zero 412 conflicts', async () => {
+    const env = createRegistryHarness();
+    const notesListsChanged = vi.fn();
+    const workbenchListsChanged = vi.fn();
+
+    const notesLease = env.registry.acquire('user-a', 'scratch-1', { onListsChanged: notesListsChanged });
+    const workbenchLease = env.registry.acquire('user-a', 'scratch-1', { onListsChanged: workbenchListsChanged });
+    const otherUserLease = env.registry.acquire('user-b', 'scratch-1');
+    const otherNoteLease = env.registry.acquire('user-a', 'note-2');
+
+    expect(workbenchLease.entry.session).toBe(notesLease.entry.session);
+    expect(otherUserLease.entry.session).not.toBe(notesLease.entry.session);
+    expect(otherNoteLease.entry.session).not.toBe(notesLease.entry.session);
+    expect(env.getCreatedCount()).toBe(3);
+    expect(env.registry.refCount('user-a', 'scratch-1')).toBe(2);
+
+    await vi.advanceTimersByTimeAsync(50);
+    const shared = notesLease.entry.session;
+    const h = env.harnessFor('user-a', 'scratch-1');
+    expect(h.getNote).toHaveBeenCalledTimes(1);
+
+    // Alternating edits from Workbench and Notes share one ETag and one IndexedDB recovery writer.
+    shared.onChange('From workbench', 'workbench');
+    expect(shared.getSnapshot().draftContent).toBe('From workbench');
+    expect(shared.getSnapshot().draftOrigin).toBe('workbench');
+
+    await vi.advanceTimersByTimeAsync(450);
+    expect(shared.getSnapshot().problem).toBeNull();
+    expect(shared.getSnapshot().doc?.etag).toBe('"etag-2"');
+    expect(notesListsChanged).toHaveBeenCalledTimes(1);
+    expect(workbenchListsChanged).toHaveBeenCalledTimes(1);
+
+    shared.onChange('From workbench + notes', 'notes');
+    expect(shared.getSnapshot().draftContent).toBe('From workbench + notes');
+    expect(shared.getSnapshot().draftOrigin).toBe('notes');
+
+    await vi.advanceTimersByTimeAsync(450);
+    expect(shared.getSnapshot().problem).toBeNull();
+    expect(shared.getSnapshot().doc?.etag).toBe('"etag-3"');
+    expect(h.saveNote).toHaveBeenCalledTimes(2);
+    expect(h.saveNote).toHaveBeenNthCalledWith(1, 'scratch-1', 'From workbench', '"etag-1"');
+    expect(h.saveNote).toHaveBeenNthCalledWith(2, 'scratch-1', 'From workbench + notes', '"etag-2"');
+
+    notesLease.release();
+    workbenchLease.release();
+    otherUserLease.release();
+    otherNoteLease.release();
+  });
+
+  it('flushes pending debounced edits on Workbench close without disposing while Notes remains mounted, and hands over SSE dispatcher', async () => {
+    const env = createRegistryHarness();
+    const wbDisp = makeFakeDispatcher('user-a');
+    const notesDisp = makeFakeDispatcher('user-a');
+    const notesListsChanged = vi.fn();
+
+    const wbLease = env.registry.acquire('user-a', 'scratch-1', { dispatcher: wbDisp.dispatcher });
+    const notesLease = env.registry.acquire('user-a', 'scratch-1', {
+      dispatcher: notesDisp.dispatcher,
+      onListsChanged: notesListsChanged,
+    });
+    await vi.advanceTimersByTimeAsync(50);
+
+    const shared = wbLease.entry.session;
+    const h = env.harnessFor('user-a', 'scratch-1');
+    expect(wbDisp.subscriberCount('scratch-1')).toBe(1);
+    expect(notesDisp.subscriberCount('scratch-1')).toBe(0);
+
+    // Edit in Workbench and close immediately BEFORE the 450ms autosave debounce fires.
+    shared.onChange('Typed right before closing workbench', 'workbench');
+    expect(h.saveNote).not.toHaveBeenCalled();
+
+    wbLease.release({ flush: true });
+
+    // Session stays alive for Notes, hands SSE subscription over to Notes' dispatcher, and flushes immediately.
+    expect(env.registry.refCount('user-a', 'scratch-1')).toBe(1);
+    expect(wbDisp.subscriberCount('scratch-1')).toBe(0);
+    expect(notesDisp.subscriberCount('scratch-1')).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.saveNote).toHaveBeenCalledTimes(1);
+    expect(h.saveNote).toHaveBeenCalledWith('scratch-1', 'Typed right before closing workbench', '"etag-1"');
+    expect(shared.getSnapshot().doc?.etag).toBe('"etag-2"');
+    expect(notesListsChanged).toHaveBeenCalledTimes(1);
+
+    notesLease.release();
+    expect(env.registry.has('user-a', 'scratch-1')).toBe(false);
+  });
+
+  it('drains pending debounced edits on final unmount before disposing and allows reattaching mid-drain', async () => {
+    const env = createRegistryHarness();
+    const listsChanged = vi.fn();
+    const lease1 = env.registry.acquire('user-a', 'scratch-1', { onListsChanged: listsChanged });
+    await vi.advanceTimersByTimeAsync(50);
+
+    const shared = lease1.entry.session;
+    const h = env.harnessFor('user-a', 'scratch-1');
+    const deferredSave = createDeferred<NoteSaveResult>();
+    vi.mocked(h.saveNote).mockReturnValueOnce(deferredSave.promise);
+
+    // Edit and immediately unmount the last consumer before debounce fires.
+    shared.onChange('Last second note', 'workbench');
+    lease1.release({ flush: true });
+
+    // Still registered while draining so an in-flight save finishes and notifies query invalidation.
+    expect(env.registry.refCount('user-a', 'scratch-1')).toBe(0);
+    expect(env.registry.has('user-a', 'scratch-1')).toBe(true);
+    expect(h.saveNote).toHaveBeenCalledTimes(1);
+
+    // Reopen before the drain save resolves: reattaches to the SAME session and cancels disposal.
+    const lease2 = env.registry.acquire('user-a', 'scratch-1', { onListsChanged: listsChanged });
+    expect(lease2.entry.session).toBe(shared);
+    expect(env.registry.refCount('user-a', 'scratch-1')).toBe(1);
+
+    deferredSave.resolve(makeSaveResult(makeDoc({ id: 'scratch-1', content: 'Last second note', etag: '"etag-2"' })));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(env.registry.has('user-a', 'scratch-1')).toBe(true);
+    expect(shared.getSnapshot().doc?.etag).toBe('"etag-2"');
+    expect(listsChanged).toHaveBeenCalledTimes(1);
+
+    // Now make one more edit and unmount with nobody reattaching: flushes, invalidates, then disposes & removes.
+    const deferredFinal = createDeferred<NoteSaveResult>();
+    vi.mocked(h.saveNote).mockReturnValueOnce(deferredFinal.promise);
+    shared.onChange('Final unmount flush', 'workbench');
+    lease2.release({ flush: true });
+
+    expect(env.registry.has('user-a', 'scratch-1')).toBe(true);
+    deferredFinal.resolve(makeSaveResult(makeDoc({ id: 'scratch-1', content: 'Final unmount flush', etag: '"etag-3"' })));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(listsChanged).toHaveBeenCalledTimes(2);
+    expect(env.registry.has('user-a', 'scratch-1')).toBe(false);
+  });
+
+  it('handles React StrictMode double-mount cleanly on the same registry entry', async () => {
+    const env = createRegistryHarness();
+    const entry = env.registry.getOrCreate('user-a', 'scratch-1');
+    const lease1 = env.registry.retain(entry);
+    expect(env.registry.refCount('user-a', 'scratch-1')).toBe(1);
+
+    // StrictMode unmount while clean disposes immediately.
+    lease1.release({ flush: true });
+    expect(env.registry.has('user-a', 'scratch-1')).toBe(false);
+
+    // StrictMode remount re-retains the same entry cleanly and loads the note.
+    const lease2 = env.registry.retain(entry);
+    expect(env.registry.refCount('user-a', 'scratch-1')).toBe(1);
+    expect(env.registry.has('user-a', 'scratch-1')).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(50);
+    expect(entry.session.getSnapshot().loading).toBe('ready');
+    expect(entry.session.getSnapshot().doc?.id).toBe('scratch-1');
+
+    lease2.release();
+    expect(env.registry.has('user-a', 'scratch-1')).toBe(false);
   });
 });
