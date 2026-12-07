@@ -1,9 +1,10 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { Check, Copy, File as FileIcon, Folder, FolderOpen, Link2, TriangleAlert, X } from 'lucide-react';
-import { lazy, Suspense, useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { value } from '../../account/controls';
 import { apiClient } from '../../api/client';
 import { APIError, requireData } from '../../api/result';
+import { LazyBoundary, lazyComponent } from '../../components/ui/lazy-boundary';
 import type { Item } from '../../drive/listing';
 import {
   maximumLifetimeLabel,
@@ -19,7 +20,7 @@ import { encodedSize } from './attachments';
 import type { DriveAttachOutcome } from './drafts';
 import './drive-attach.css';
 
-const LazyDriveItemPicker = lazy(() =>
+const LazyDriveItemPicker = lazyComponent(() =>
   import('../../drive/item-picker').then((m) => ({ default: m.DriveItemPicker })),
 );
 
@@ -185,7 +186,12 @@ export function ComposeDriveActions({
             </div>
             <div className="compose-drive-body">
               {mode.kind === 'attach' && (
-                <Suspense fallback={<p className="muted" role="status">Loading Drive…</p>}>
+                <LazyBoundary
+                  label="Drive picker"
+                  fallback={<p className="muted" role="status">Loading Drive…</p>}
+                  resetKey={mode}
+                  onError={close}
+                >
                   <LazyDriveItemPicker
                     userID={userID}
                     selection="file"
@@ -197,7 +203,7 @@ export function ComposeDriveActions({
                     close={close}
                     submit={handleAttach}
                   />
-                </Suspense>
+                </LazyBoundary>
               )}
               {mode.kind === 'over-limit' && (
                 <OverLimitOffer
@@ -210,7 +216,12 @@ export function ComposeDriveActions({
                 />
               )}
               {mode.kind === 'share-pick' && (
-                <Suspense fallback={<p className="muted" role="status">Loading Drive…</p>}>
+                <LazyBoundary
+                  label="Drive picker"
+                  fallback={<p className="muted" role="status">Loading Drive…</p>}
+                  resetKey={mode}
+                  onError={close}
+                >
                   <LazyDriveItemPicker
                     userID={userID}
                     selection="any"
@@ -221,7 +232,7 @@ export function ComposeDriveActions({
                     close={close}
                     submit={(item) => openMode({ kind: 'share-options', item, fromOverLimit: false })}
                   />
-                </Suspense>
+                </LazyBoundary>
               )}
               {mode.kind === 'share-options' && (
                 <ShareLinkOptionsStep

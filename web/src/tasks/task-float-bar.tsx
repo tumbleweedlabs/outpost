@@ -10,8 +10,6 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate } from '@tanstack/react-router';
 import { ExternalLink, ListTodo, Maximize2, SquareKanban, X } from 'lucide-react';
 import {
-  lazy,
-  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -20,6 +18,7 @@ import {
 } from 'react';
 import { preferencesQuery } from '../api/queries';
 import { Tip } from '../components/ui/icon-button';
+import { LazyBoundary, lazyComponent } from '../components/ui/lazy-boundary';
 import { showToast } from '../components/ui/toast';
 import { useCompose } from '../mail/compose/store';
 import { useMediaQuery } from '../notes/use-media-query';
@@ -44,7 +43,7 @@ import {
 } from './task-float-store';
 import './task-float.css';
 
-const LazyTaskFloatSurface = lazy(() => import('./task-float'));
+const LazyTaskFloatSurface = lazyComponent(() => import('./task-float'));
 
 export function useInTasks(): boolean {
   return useLocation({ select: (location) => isTasksPath(location.pathname) });
@@ -422,10 +421,25 @@ export function TaskFloatBar({ userID }: { userID: string }) {
     // minimized (or auto-folded), so a saved docked/expanded view never flashes as
     // a bottom-right bar before jumping open.
     const suspenseFallback = view === 'minimized' || autoFolded ? minimizedBar : null;
+    const resetKey = `${view}:${openTaskRef ?? ''}:${quickAddRequest?.id ?? ''}:${phoneQuickAddOpen}:${addToTaskPickerOpen}`;
     return (
-      <Suspense fallback={suspenseFallback}>
+      <LazyBoundary
+        label="Task List"
+        fallback={suspenseFallback}
+        errorFallback={minimizedBar}
+        resetKey={resetKey}
+        onError={() => {
+          useTaskFloatStore.setState({
+            view: 'minimized',
+            openTaskRef: null,
+            quickAddRequest: null,
+            phoneQuickAddOpen: false,
+            addToTaskPickerOpen: false,
+          });
+        }}
+      >
         <LazyTaskFloatSurface userID={userID} mode="in-tab" />
-      </Suspense>
+      </LazyBoundary>
     );
   }
 

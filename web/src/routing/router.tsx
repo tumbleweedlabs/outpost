@@ -183,6 +183,10 @@ function RouteError({ error, reset }: ErrorComponentProps) {
         type="button"
         onClick={() => {
           clearChunkReloadGuard();
+          if (chunkError) {
+            window.location.reload();
+            return;
+          }
           reset();
           void router.invalidate();
         }}

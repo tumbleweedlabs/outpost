@@ -3,19 +3,20 @@ import { Link } from '@tanstack/react-router';
 import {
   Download, Eye, File, FileArchive, FileImage, FileMusic, FileSpreadsheet, FileText, FileType, FileVideoCamera, FolderInput,
 } from 'lucide-react';
-import { lazy, Suspense, useId, useMemo, useRef, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
+import { LazyBoundary, lazyComponent } from '../components/ui/lazy-boundary';
 import { useDriveDownload } from '../drive/download';
 import type { LightboxItem, LightboxSource } from '../drive/lightbox';
 import { formatSize } from '../drive/views';
 import './attachments.css';
 
-const LazyDriveFolderDialog = lazy(() =>
+const LazyDriveFolderDialog = lazyComponent(() =>
   import('../drive/folder-picker').then((m) => ({ default: m.DriveFolderDialog })),
 );
-const LazyDriveLightbox = lazy(() =>
+const LazyDriveLightbox = lazyComponent(() =>
   import('../drive/lightbox').then((m) => ({ default: m.DriveLightbox })),
 );
 
@@ -206,17 +207,17 @@ export function MailAttachments({ userID, messageID, attachments }: {
         })}
       </ul>
       {saveTarget && (
-        <Suspense fallback={null}>
+        <LazyBoundary label="Drive folder picker" resetKey={saveTarget} onError={() => setSaveTarget(undefined)}>
           <LazyDriveFolderDialog userID={userID} testID="mail-save-to-drive" rememberAs="mail-save-to-drive"
             title={saveTarget.kind === 'all' ? 'Save all attachments to Drive' : `Save ${saveTarget.name} to Drive`}
             confirmLabel="Save here" close={() => setSaveTarget(undefined)} submit={submitSave} />
-        </Suspense>
+        </LazyBoundary>
       )}
       {active && (
-        <Suspense fallback={null}>
+        <LazyBoundary label="Attachment preview" resetKey={active.id} onError={() => setPreviewPartID(undefined)}>
           <LazyDriveLightbox userID={userID} items={previewable} active={active} source={source}
             onSelect={setPreviewPartID} close={() => setPreviewPartID(undefined)} />
-        </Suspense>
+        </LazyBoundary>
       )}
     </section>
   );
