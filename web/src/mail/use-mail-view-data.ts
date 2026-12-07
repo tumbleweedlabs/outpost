@@ -1,0 +1,258 @@
+import { useQuery } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef } from 'react';
+import { preferencesQuery } from '../api/queries';
+import { useMailAccounts } from './accounts-query';
+import {
+  useMailConversations,
+  useMailFolders,
+  useMailMessages,
+  useSyncMailAccount,
+  type MailAccount,
+  type MailFolder,
+} from './api';
+import { useDraftsView } from './drafts/drafts';
+import { folderLabel } from './folder-tree';
+import { conversationRow, messageRow, type ListRow } from './mail-list-rows';
+import { useScheduledMessages } from './scheduled/scheduled';
+import { isFilterOnlyQuery, mailListScope, useMailSearch } from './search';
+import { useSnoozedCount } from './snooze/snooze-api';
+import { userTimeZone } from './time-presets';
+import {
+  allInboxesUnread as countAllInboxesUnread,
+  defaultMailSelection,
+  unifiedViewLabel,
+  type MailSelection,
+} from './unified-nav';
+
+interface UseMailViewDataOptions {
+  userID: string;
+  pickedSelection: MailSelection | null;
+  filter: string;
+  outboxOpen: boolean;
+}
+
+export function useMailViewData({ userID, pickedSelection, filter, outboxOpen }: UseMailViewDataOptions) {
+  const accountsQuery = useMailAccounts(userID);
+  const foldersQuery = useMailFolders(userID);
+  const prefsQuery = useQuery(preferencesQuery(userID));
+  const syncAccount = useSyncMailAccount(userID);
+
+  const accounts = accountsQuery.data ?? [];
+  const folders = foldersQuery.data ?? [];
+  const markReadDelay = prefsQuery.data?.mail_mark_read_delay ?? 'short_pause';
+  // Conversations are on unless the User turned grouping off. Wait for the
+  // preference so the list doesn't load twice.
+  const prefsSettled = prefsQuery.isSuccess || prefsQuery.isError;
+  const foldersSettled = foldersQuery.isSuccess || foldersQuery.isError;
+  const startupAccountID = prefsQuery.data?.mail_startup_account_id ?? '';
+  const validPickedSelection =
+    pickedSelection &&
+    pickedSelection.kind === 'folder' &&
+    foldersSettled &&
+    !folders.some((f) => f.id === pickedSelection.id)
+      ? null
+      : pickedSelection;
+  const selection = validPickedSelection ?? defaultMailSelection(accounts, folders, startupAccountID);
+  const defaultViewKey = validPickedSelection
+    ? null
+    : selection.kind === 'scheduled'
+      ? 'scheduled'
+      : `${selection.kind}:${selection.id}`;
+  const grouping = prefsQuery.data?.mail_conversation_grouping ?? true;
+
+  // Auto-trigger initial sync once for newly connected pending accounts when opening Mail.
+  const autoSyncedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    for (const account of accounts) {
+      if (account.state === 'pending' && !account.last_synced_at && !autoSyncedRef.current.has(account.id)) {
+        autoSyncedRef.current.add(account.id);
+        syncAccount.mutate(account.id);
+      }
+    }
+  }, [accounts, syncAccount]);
+
+  const accountsByID = useMemo(() => {
+    const map = new Map<string, MailAccount>();
+    for (const a of accounts) map.set(a.id, a);
+    return map;
+  }, [accounts]);
+
+  const foldersByAccount = useMemo(() => {
+    const map = new Map<string, MailFolder[]>();
+    for (const f of folders) {
+      const list = map.get(f.account_id) ?? [];
+      list.push(f);
+      map.set(f.account_id, list);
+    }
+    return map;
+  }, [folders]);
+
+  const allInboxesUnread = useMemo(() => countAllInboxesUnread(accounts, folders), [accounts, folders]);
+
+  const messageFilter = useMemo(
+    () =>
+      selection.kind === 'folder'
+        ? { folderID: selection.id }
+        : selection.kind === 'unified'
+          ? { view: selection.id }
+          : {},
+    [selection],
+  );
+
+  // Wait for the folders too, so a single account opens on its Inbox without first loading All Inboxes.
+  const listEnabled = accounts.length > 0 && prefsSettled && foldersSettled && selection.kind !== 'scheduled';
+  const messagesQuery = useMailMessages(userID, messageFilter, listEnabled && !grouping);
+  const conversationsQuery = useMailConversations(userID, messageFilter, listEnabled && grouping);
+  const listQuery = grouping ? conversationsQuery : messagesQuery;
+  const allRows = useMemo<ListRow[]>(() => {
+    if (!grouping) {
+      return messagesQuery.data?.pages.flatMap((page) => (page.items ?? []).map(messageRow)) ?? [];
+    }
+    // A conversation whose newest message moved can come back on a later page; show it once.
+    const seen = new Set<string>();
+    const rows: ListRow[] = [];
+    for (const page of conversationsQuery.data?.pages ?? []) {
+      for (const c of page.items ?? []) {
+        if (seen.has(c.id)) continue;
+        seen.add(c.id);
+        rows.push(conversationRow(c));
+      }
+    }
+    return rows;
+  }, [grouping, messagesQuery.data, conversationsQuery.data]);
+
+  // Search results are single messages, whether or not grouping is on.
+  // Filters alone narrow the list on screen; typing searches all mail.
+  const filterOnly = isFilterOnlyQuery(filter);
+  const listScope = filterOnly ? mailListScope(selection, accounts) : null;
+  const filtersOnList = listScope !== null;
+  const search = useMailSearch(userID, listScope ? `${filter} ${listScope}` : filter);
+  const searchRows = useMemo(
+    () => search.hits.map((hit) => ({ ...messageRow(hit), folderRole: hit.folder_role || undefined })),
+    [search.hits],
+  );
+  const visibleRows = search.active ? searchRows : allRows;
+
+  const headingLabel = useMemo(() => {
+    if (selection.kind === 'scheduled') return 'Scheduled';
+    if (selection.kind === 'unified') return unifiedViewLabel(selection.id);
+    const folder = folders.find((f) => f.id === selection.id);
+    return folder ? folderLabel(folder) : 'Folder';
+  }, [selection, folders]);
+  // Where Back from a message goes, by name.
+  const listTitle = search.active && !filtersOnList ? 'Search results' : headingLabel;
+  const backTo = listTitle;
+  // The unread count beside the list's name, as the sidebar shows it.
+  const headingUnread = selection.kind === 'folder'
+    ? folders.find((f) => f.id === selection.id)?.unread_count ?? 0
+    : selection.kind === 'unified' && selection.id === 'all_inboxes' ? allInboxesUnread : 0;
+
+  // Trash and Spam show the messages there; other places leave them out of conversations.
+  const selectedFolder =
+    selection.kind === 'folder' ? folders.find((f) => f.id === selection.id) : undefined;
+  const selectedFolderRole = selectedFolder?.role;
+  const includeTrash = selectedFolderRole === 'trash' || selectedFolderRole === 'spam';
+  const canEmptySelectedFolder =
+    !search.active &&
+    !!selectedFolder &&
+    selectedFolder.selectable &&
+    (selectedFolder.role === 'trash' || selectedFolder.role === 'spam') &&
+    selectedFolder.total_count > 0;
+  // Drafts, unified or one account's, list Outpost's drafts beside the
+  // provider's and open in the composer.
+  const draftsOpen = !search.active && (selectedFolderRole === 'drafts' || (selection.kind === 'unified' && selection.id === 'drafts'));
+  const scheduledOpen = !search.active && selection.kind === 'scheduled';
+  const listInteractive = !outboxOpen && !scheduledOpen && !draftsOpen;
+  const draftsCount = useDraftsView(userID).data?.pages[0]?.total_count ?? 0;
+  const snoozedCount = useSnoozedCount(userID, folders, grouping);
+  const scheduledCount = useScheduledMessages(userID).data?.pages[0]?.total_count ?? 0;
+
+  const selectionViewKey = validPickedSelection === null
+    ? 'default'
+    : validPickedSelection.kind === 'scheduled'
+      ? 'scheduled'
+      : `${validPickedSelection.kind}:${validPickedSelection.id}`;
+  const selectionScopeKey = search.active
+    ? `search:${filtersOnList ? `${selectionViewKey}:` : ''}${filter.trim()}`
+    : selection.kind === 'scheduled'
+      ? 'scheduled'
+      : `${selectionViewKey}:${grouping}`;
+  const selectableRows = useMemo(
+    () => visibleRows.filter((row) => !row.id.startsWith('drf_')),
+    [visibleRows],
+  );
+  const selectableRowsByID = useMemo(
+    () => new Map(selectableRows.map((row) => [row.id, row])),
+    [selectableRows],
+  );
+
+  const zone = userTimeZone(prefsQuery.data?.calendar_timezone);
+  const shortcuts = prefsQuery.data?.shortcuts;
+  const showMultipleAccounts = accounts.length > 1;
+  const allInboxesAccountCount = useMemo(
+    () => accounts.filter((account) => account.include_in_all_inboxes).length,
+    [accounts],
+  );
+  const showAccountTag =
+    selection.kind === 'unified' &&
+    ((selection.id === 'all_inboxes' && allInboxesAccountCount > 1) ||
+      ((selection.id === 'flagged' || selection.id === 'all_mail') && showMultipleAccounts));
+
+  function handleSyncAll() {
+    if (selection.kind === 'folder') {
+      const folder = folders.find((f) => f.id === selection.id);
+      if (folder) {
+        syncAccount.mutate(folder.account_id);
+        return;
+      }
+    }
+    for (const account of accounts) {
+      if (account.state !== 'reauthorization_required') {
+        syncAccount.mutate(account.id);
+      }
+    }
+  }
+
+  return {
+    accountsLoaded: accountsQuery.isSuccess,
+    accounts,
+    accountsByID,
+    folders,
+    foldersByAccount,
+    allInboxesUnread,
+    markReadDelay,
+    selection,
+    defaultViewKey,
+    grouping,
+    listQuery,
+    filterOnly,
+    filtersOnList,
+    search,
+    visibleRows,
+    headingLabel,
+    listTitle,
+    backTo,
+    headingUnread,
+    selectedFolder,
+    selectedFolderRole,
+    includeTrash,
+    canEmptySelectedFolder,
+    draftsOpen,
+    scheduledOpen,
+    listInteractive,
+    draftsCount,
+    snoozedCount,
+    scheduledCount,
+    selectionScopeKey,
+    selectableRows,
+    selectableRowsByID,
+    zone,
+    shortcuts,
+    showMultipleAccounts,
+    showAccountTag,
+    syncPending: syncAccount.isPending,
+    handleSyncAll,
+  };
+}
+
+export type MailViewData = ReturnType<typeof useMailViewData>;
