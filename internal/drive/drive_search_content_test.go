@@ -187,11 +187,16 @@ func TestDriveSearchExtractionSurvivesRestartAndReusesMovedPDF(t *testing.T) {
 	f.TI = testutil.NewTestInstance(t, testutil.WithDataDir(f.TI.DataDir), testutil.WithStartTime(start))
 	listDrive(t, f.TI, f.AliceCookie, "")
 	waitForDriveBodyHit(t, f, "extractorbluebell", item.ID)
+	var completed jobs.Job
 	eventuallyDrive(t, "extraction job did not complete after restart", func() bool {
 		resp, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, "/api/v1/jobs/"+jobID, nil, f.AliceCookie, nil)
 		apiclient.AssertStatus(t, resp, raw, http.StatusOK, "")
-		return apiclient.Decode[jobs.Job](t, raw).Status == jobs.StatusSucceeded
+		completed = apiclient.Decode[jobs.Job](t, raw)
+		return completed.Status == jobs.StatusSucceeded
 	})
+	if completed.Attempts != 1 {
+		t.Fatalf("extraction job attempts = %d, want 1", completed.Attempts)
+	}
 
 	move("queued.pdf", "finished.pdf")
 	result := searchDrive(t, f.TI, f.AliceCookie, nil, url.Values{"q": {"extractorbluebell"}})
