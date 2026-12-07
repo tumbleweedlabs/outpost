@@ -65,7 +65,9 @@ import {
   SEARCH_PILLAR_LABELS,
   activePillarForPath,
   isSearchPillar,
+  matchPromotedAppEntries,
   orderPillarGroups,
+  shouldPromoteTasksGroup,
   shouldQueryPillar,
   type SearchEntry,
   type SearchGroup,
@@ -92,6 +94,15 @@ const TASK_FILTER_CHIPS = [
 ] as const;
 
 const QUICK_TASK_OPERATORS = new Set<string>(TASK_FILTER_CHIPS.map((chip) => chip.operator));
+
+const PILLAR_APP_PREFIXES: Record<string, readonly string[]> = {
+  '/mail': ['mail', 'email'],
+  '/calendar': ['calendar'],
+  '/contacts': ['contacts'],
+  '/tasks': ['tasks'],
+  '/drive': ['drive'],
+  '/notes': ['notes'],
+};
 
 function isPhoneViewport(): boolean {
   return typeof window !== 'undefined' && window.matchMedia('(width < 768px)').matches;
@@ -313,6 +324,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
       label: title,
       icon,
       kind: 'navigation',
+      appPrefixes: PILLAR_APP_PREFIXES[targetPath] ?? [title.toLowerCase()],
       run: () => runAction(action),
     }));
     items.push({
@@ -320,6 +332,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
       label: 'User Settings',
       icon: Settings,
       kind: 'navigation',
+      appPrefixes: ['user settings', 'settings'],
       run: () => runAction('nav.settings'),
     });
     for (const section of settingsSections) {
@@ -352,6 +365,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
         label: 'Admin',
         icon: Shield,
         kind: 'navigation',
+        appPrefixes: ['admin'],
         run: () => { void navigate({ to: '/admin' }); },
       });
     }
@@ -372,9 +386,10 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     if (currentPillar) {
       items.push({
         id: 'sidebar',
-        label: sidebarOpen ? 'Hide sidebar' : 'Show sidebar',
+        label: sidebarOpen ? 'Hide App Drawer' : 'Show App Drawer',
         icon: PanelLeft,
         kind: 'command',
+        keywords: 'sidebar',
         run: () => runAction('shell.toggleSidebar'),
       });
     }
@@ -523,9 +538,9 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
   // - `create:` mode (position 0): active-Pillar-first Universal Create list
   // - Active colon value completion (`is:`, `has:`, `type:p`): Filters first
   // - Scoped empty (`In: Email` / `In: Drive` / `In: Notes`): discoverable Filters starters
-  // - Typed query: Scoped / Active Pillar first (with "See all in [Pillar]" at
-  //   index 0 for default Enter), other matching Pillars below, partial-key
-  //   Filters, Go to / Settings, Commands
+  // - Typed query: Spotlight top-level Apps (strict prefix match when unscoped),
+  //   Scoped / Active Pillar (or Tasks for `T-<digits>`), other matching Pillars,
+  //   partial-key Filters, Go to / Settings, Commands
   const groups: SearchGroup[] = [];
   if (commandsOnly) {
     const matchedCommands = commandEntries.filter(matchesQuery);
@@ -561,10 +576,14 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
       groups.push({ id: 'commands', title: 'Commands', entries: commandEntries });
     }
   } else {
+    const promotedApps = matchPromotedAppEntries(parsed, navigationEntries);
+    if (promotedApps.length) {
+      groups.push({ id: 'apps', title: 'Apps', entries: promotedApps });
+    }
     if (operatorEntries.length && (operatorSuggestions.mode === 'value' || operatorSuggestions.mode === 'starter')) {
       groups.push({ id: 'operators', title: 'Filters', entries: operatorEntries });
     }
-    const primaryPillar = hasPinnedTaskHit
+    const primaryPillar = shouldPromoteTasksGroup(parsed, hasPinnedTaskHit)
       ? 'tasks'
       : (seeAllPillar ?? effectiveScope ?? activePillar);
     for (const group of orderPillarGroups(rawPillarGroups, primaryPillar)) {
@@ -574,7 +593,12 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
       groups.push({ id: 'operators', title: 'Filters', entries: operatorEntries });
     }
     if (!typedPillar && !effectiveScope) {
-      const matchedNav = navigationEntries.filter(matchesQuery);
+      const promotedIds = promotedApps.length
+        ? new Set(promotedApps.map((entry) => entry.id))
+        : undefined;
+      const matchedNav = navigationEntries.filter(
+        (entry) => !promotedIds?.has(entry.id) && matchesQuery(entry),
+      );
       if (matchedNav.length) {
         groups.push({ id: 'navigation', title: 'Go to', entries: matchedNav });
       }

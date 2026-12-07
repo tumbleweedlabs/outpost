@@ -1,0 +1,119 @@
+# Development
+
+How to build Outpost from source, run a live development Instance, test Docker images, run verification checks, and update the API contract.
+
+## Building and live development
+
+Run `make build` to compile the production SPA and embed it in the pure-Go `outpost` binary (along with `outpost-fakemail`). Run `./outpost serve` to serve both the web UI and the API. Fonts, icons, and scripts are served by the Instance. A plain Go build, including `go test -race ./...`, uses the committed placeholder and can run without Node or generated assets.
+
+### Live development
+
+`make dev` runs a live Instance with no Docker: the Go backend and the Vite dev server behind one HTTPS address. It prints the address (`make dev-address` prints it again later), which by default uses this machine's network IP on port 5173 so a phone or another computer can open it too. UI edits reload on save, and Go edits rebuild and restart the backend in a few seconds; if a Go build fails, the previous backend keeps running and the error is printed. A backend that stops on its own is restarted automatically. It requires Go and Node; media previews use `ffmpeg`, `vips`, and `pdftoppm` when installed.
+
+Dev data lives in `~/outpost-dev-data` and survives restarts, so you only run first-time setup once. Before the backend applies a migration this data has not seen, `make dev` saves a snapshot of the whole folder. `make dev-snapshot` saves one by hand, `make dev-snapshots` lists them, and `make dev-restore` puts the newest back (`SNAPSHOT=<name>` for another). The five newest are kept. Stop a `make dev` running in a terminal before taking or restoring a snapshot.
+
+The address is always HTTPS, signed by a local certificate authority, so sessions, cookies, and origin checks behave as they do on a real Instance. The first run creates a certificate authority in `~/outpost-dev-data/.dev/tls` (`ca.crt` and `ca.key`) and keeps it across restarts, restores, and network IP changes — only the server certificate is reissued. Trust `ca.crt` once per device to remove browser warnings (on macOS, add it to Keychain Access and set it to "Always Trust"; on iOS, install it as a profile and enable it under Settings → General → About → Certificate Trust Settings). To reuse an authority your devices already trust, place its `ca.crt` and `ca.key` in that folder before the first run.
+
+On macOS, `make dev-install` registers a login service that runs the live Instance from the checkout where it was installed. `make dev-logs` follows its log, `make dev-address` prints its URL, and `make dev-uninstall` removes it. The service captures the `PATH` and `OUTPOST_*` variables from the shell that installed it and runs the runner binary built at install time, so re-run `make dev-install` after changing those settings or updating `cmd/outpost-dev`. One data folder serves one live Instance at a time; with the service installed, a separate `make dev` run needs its own `OUTPOST_DEV_DATA_DIR` and ports.
+
+| Setting                    | Default              | Meaning                                                               |
+| -------------------------- | -------------------- | --------------------------------------------------------------------- |
+| `OUTPOST_DEV_DATA_DIR`     | `~/outpost-dev-data` | Where the dev data, snapshots, and logs live                          |
+| `OUTPOST_DEV_HOST`         | `auto`               | Host in the address: `auto` (network IP), `localhost`, or a host name |
+| `OUTPOST_DEV_PORT`         | `5173`               | Port of the HTTPS address                                             |
+| `OUTPOST_DEV_BACKEND_PORT` | `18080`              | Loopback port the Go backend listens on behind Vite                   |
+
+Signing in with Google requires `OUTPOST_DEV_HOST=localhost` or a host name, because Google does not redirect to a bare IP address; register the redirect URI with the `https://` address. Other `OUTPOST_*` environment variables reach the backend unchanged.
+
+To run the two halves separately, start `npm --prefix web run dev` alongside an Outpost API. Started this way, Vite serves plain HTTP and proxies API and DAV requests to `http://127.0.0.1:8080`, or to `OUTPOST_DEV_BACKEND`. Set the API's `OUTPOST_PUBLIC_URL` to the Vite origin so cookie-authenticated writes pass the origin check. Run `npm --prefix web test` for the frontend unit tests.
+
+## Docker
+
+For a production Instance, use the release image and the reference stack in `deploy/`, as described in [Install](install.md#docker-compose).
+
+The `compose.yaml` at the root of the repository is for development and builds the image from your checkout:
+
+```sh
+docker compose up --build -d
+```
+
+Open `http://localhost:8080` to create the first Admin account. Compose publishes port 8080 on loopback; set `OUTPOST_HOST_PORT` to change the host port. Data lives in the `outpost-data` volume mounted at `/var/lib/outpost`, which `docker compose down` keeps and `--volumes` deletes. If you bind-mount a host directory instead, give UID/GID `10001:10001` ownership of it before starting Outpost.
+
+The container image bundles FFmpeg, libvips with the libheif/libde265 HEIC decoder, and Poppler (`pdftoppm` and `pdftotext`). Outpost runs media helpers as isolated subprocesses. Inside the image, `/usr/share/doc/outpost/` contains Outpost's license, notices, Go dependency attributions, and exact Debian source links for bundled packages; Debian package licenses live under `/usr/share/doc/<package>/copyright`.
+
+`bash scripts/test-docker.sh` (requires Docker Compose, `curl`, and `jq`) builds the image and runs it in a disposable Compose project using the dev `compose.yaml`, or the reference stack when passed `--compose reference`. It runs `outpost doctor`, verifies HEIC, TIFF, PDF, and video previews, checks setup and sign-in across container restarts and replacements, tests Calendar/Contacts search and CalDAV/CardDAV reads with an App Password, and checks Mail startup with no accounts connected. Set `OUTPOST_IMAGE` to test a prebuilt image tag instead of building locally. The release workflow runs this check on each architecture before publishing ([release checklist](release-checklist.md#cut-a-release)).
+
+## Verification and testing
+
+Use the Go version in `go.mod` (`1.27.4`) and Node 26. From a checkout or worktree, run:
+
+```sh
+make preflight-setup   # first use and after web/package-lock.json changes
+make preflight         # both required checks on this machine
+```
+
+On Linux hosts that need Chromium system libraries, run `make preflight-setup PLAYWRIGHT_INSTALL_FLAGS=--with-deps`. Run one browser/build invocation per worktree at a time so binaries and diagnostic outputs stay isolated.
+
+Common targets:
+
+- `go test -race ./path/to/package` — targeted Go tests during iteration
+- `make ci-go` / `make ci-contract` — full race-enabled Go suite or contract + web + Playwright suite
+- `make check-config-docs` / `make generate-config-docs` — verify or regenerate [`docs/configuration.md`](configuration.md) from `internal/config`
+- `make check-vulns` — scan Go and production web dependencies for vulnerabilities
+- `make check-deploy` / `make check-packaging` — validate `deploy/` manifests, systemd units, release binary, and Docker smoke tests
+- `make check-new-tests BASE=origin/main` — stress newly added or changed Go tests (`-race -count=5 -shuffle=on`) and Playwright specs (`--repeat-each=3`), then rerun under CPU load (`scripts/under-load`)
+- `make test-loaded` — run the full Go suite and all Playwright scenarios once under CPU load
+- `make test-smoke` — build the embedded binary and run Chromium end-to-end tests against fresh temporary Instances (fails if Chromium requests any external HTTP origin; traces and logs saved to `web/test-results/` on failure)
+- `make lint-workflows` — lint `.github/workflows/` with `actionlint`
+- Script self-tests: `make check-land-group`, `make check-renumber-migrations`, `make check-interop-scripts`, `make test-go-test-shard`, `make test-vps-backup`, `make test-build-release`, `make test-ghcr-manifest`, `make test-check-vulns`, `make test-check-api-break`, `make test-release-upgrade`, `make test-check-deploy`, `make test-check-binary`, `make test-check-new-tests`, `make test-clean-worktrees`
+
+### Required checks (`make ci-local`)
+
+`main` requires the `go` and `contract` commit statuses on every pull request. Push your branch, then run:
+
+```sh
+make ci-local                  # tests pushed HEAD merged with origin/main
+make ci-local COMMIT=<commit>  # tests any pushed commit
+```
+
+`scripts/ci-local` merges the pushed commit with `origin/main` inside a Linux container (`scripts/ci-local.Dockerfile`: Go, Node 26, and Chromium) without touching your checkout, runs every job behind both checks, and posts `go` and `contract` statuses to GitHub. Requires Docker (on macOS, e.g. `colima start --cpu 10 --memory 24`). Use `scripts/ci-local --no-post` to run without posting statuses. Job logs are kept in `~/.cache/outpost-ci-local/<commit>-<time>/`.
+
+| Check      | Jobs behind it                                | Run one by hand                                                |
+| ---------- | --------------------------------------------- | -------------------------------------------------------------- |
+| `go`       | `go-vet`, `go-rest`, `go-app-1` to `go-app-6` | `make ci-go-vet`, `make ci-go-rest`, `make ci-go-app SHARD=2/6` |
+| `contract` | `contract-checks`, `e2e`                      | `make ci-contract-checks`, `make ci-e2e`                       |
+
+`.github/workflows/ci.yml` can also be triggered manually on GitHub's runners (`gh workflow run ci.yml --ref <branch>`, after merging `origin/main`), where `internal/app` runs in 4 slices (`scripts/go-test-shard`) and Playwright scenarios run in 3 slices.
+
+### Notices, seeding, and the load gate
+
+- **Dependency notices:** `NOTICE` and `notices/` record licenses for every Go and web dependency shipped in the binary. Run `make generate-notices` after adding or upgrading dependencies and commit the result. `make check-notices` and `make check-licenses` run in `contract`; release builds refuse to start without valid notices.
+- **Reference Workspace seeder:** `cmd/outpost-seed` populates a data directory with a realistic Reference Workspace ([ADR-0017](adr/0017-phased-mvp-build-sequence-and-testing-strategy.md) — ~10,000 emails, 5,000 Drive files, 1,000 Notes, 2,000 events, and 2,000 Contacts, using an ephemeral fake mail server unless `-imap-addr` is given):
+
+  ```sh
+  go run ./cmd/outpost-seed -data-dir /tmp/outpost-seed
+  ```
+
+  Flags like `-emails`, `-files`, `-notes`, `-events`, `-contacts`, and `-seed` adjust counts and determinism (`-h` lists all flags).
+- **Load gate:** `make load-gate` builds a release binary, seeds a Reference Workspace, and checks idle memory, startup time, and list/search latency against `internal/loadgate/baseline.json` (`make load-gate LOADGATE_ARGS=-record` records a new baseline; see [the load-gate baseline](release-checklist.md#the-load-gate-baseline)).
+
+### Protocol interop (DAV and mail)
+
+`make test-interop` runs `interop`-tagged tests against real servers and clients on loopback ports:
+
+- Outpost's sync client against [Radicale](https://radicale.org) (CalDAV/CardDAV discovery, conditional writes, incremental sync, and conflict handling)
+- Outpost's DAV server against [vdirsyncer](https://vdirsyncer.pimutils.org) (discovery, two-way sync, and idempotent repeats)
+- Outpost's mail client against digest-pinned [Dovecot](https://www.dovecot.org) (IMAP/POP3) and [Mailpit](https://mailpit.axllent.org) (SMTP) Docker containers (TLS/STARTTLS/STLS, certificate pinning, `QRESYNC`/`CONDSTORE`, `IDLE`, flags/moves, folder operations, drafts, SMTP send + Sent append, POP3 retention, and remote `SEARCH`)
+
+Requires `python3` with `venv` and a running Docker daemon. Pinned Python packages (`scripts/interop/requirements.txt`) install into `~/.cache/outpost/interop` (or `$OUTPOST_INTEROP_CACHE`). To update pinned DAV dependencies, edit `scripts/interop/requirements.in` and run `scripts/interop/lock`.
+
+`.github/workflows/interop.yml` runs automatically on release builds, on PRs carrying the `interop` label, or manually via `gh workflow run interop.yml -R tumbleweedlabs/outpost --ref <branch>`.
+
+## API contract
+
+After changing HTTP API endpoints or schemas, run `make generate-openapi` and commit both [`api/openapi.json`](../api/openapi.json) and [`web/src/api/schema.d.ts`](../web/src/api/schema.d.ts).
+
+- `make check-openapi` diffs the live CLI OpenAPI dump against `api/openapi.json`, verifies generated TypeScript types, and runs `tsc --noEmit`.
+- `make oasdiff BASE=origin/main` runs `scripts/check-api-break` (also part of `contract`). Before the `v1.0.0` tag exists it reports changes against `BASE`; once `v1.0.0` is tagged it fails on any breaking change to `/api/v1` ([ADR-0013](adr/0013-api-contract-delta-sync-streaming-and-versioning.md)).
+- `go test ./internal/app -run TestOpenAPIWorkspaceIDIsolation` verifies that every authenticated `{id}` operation has a workspace-isolation test covering authorized access and cross-Workspace denial.
+- Share Link policy is exposed as `limits.share_max_lifetime_hours` on `GET /api/v1/me/capabilities`, updated via `shares_max_lifetime_hours` on `PATCH /api/v1/admin/settings`, and bulk-revoked per User via `POST /api/v1/admin/users/{id}/share-links/revoke`.
