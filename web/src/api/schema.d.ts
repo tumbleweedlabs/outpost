@@ -8038,6 +8038,8 @@ export interface components {
             from_folder_id: string;
             /** @description The stored message (msg_...) that moved. It keeps this ID in its new folder. */
             message_id: string;
+            /** @description The message was flagged before the move. */
+            was_flagged?: boolean;
             /** @description The message was unread before the move. */
             was_unread: boolean;
         };
