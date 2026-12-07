@@ -1,6 +1,7 @@
 import { Check } from 'lucide-react';
 import type { TimeFormat } from '../calendar/dates';
-import { formatDueDate, formatTaskTime, isTaskEffectivelyDone, type Task } from './api';
+import { formatDueDate, formatTaskTime, isTaskEffectivelyDone } from './api/format';
+import type { Task } from './api/types';
 import './card-primitives.css';
 
 export function TaskCheck({

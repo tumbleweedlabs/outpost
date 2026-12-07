@@ -6,7 +6,7 @@ import type {
   TaskLinkKind,
   TaskWaitingOnInput,
   TaskWaitingOnKind,
-} from '../api';
+} from '../api/types';
 import type { QuickAddParserExtension } from '../quick-add-parser';
 
 export interface TaskQuickAddPrefillLink {

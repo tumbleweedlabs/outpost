@@ -2,7 +2,7 @@ import { useContext, useEffect, useMemo } from 'react';
 import { ShellShortcuts } from '../../shell/shortcut-actions';
 import { keyboardLayout } from '../../shortcuts/keyboard-layout';
 import { createShortcutMatcher, keyboardStrokes } from '../../shortcuts/registry';
-import type { Task, TaskActionExtensions } from '../api';
+import type { Task, TaskActionExtensions } from '../api/types';
 import { isTypingTarget } from './helpers';
 import type { TaskDialogAutosave } from './use-task-dialog-autosave';
 

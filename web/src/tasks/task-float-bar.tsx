@@ -25,7 +25,7 @@ import { useCompose } from '../mail/compose/store';
 import { useMediaQuery } from '../notes/use-media-query';
 import type { HeaderSlotProps } from '../shell/header-slots';
 import { shortcutBinding } from '../shortcuts/registry';
-import { taskCountsQuery, useTasksTimezone } from './counts-query';
+import { taskCountsQuery, useTasksTimezone } from './api/counts';
 import {
   floatChannel,
   getPopoutWindow,

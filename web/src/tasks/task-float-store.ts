@@ -14,7 +14,7 @@ import type { components } from '../api/schema';
 import { useCompose } from '../mail/compose/store';
 import { savePreferences } from '../settings/save-preferences';
 import type { CreateActionSeed } from '../shell/create-actions';
-import type { Task, TaskColumn } from './api';
+import type { Task, TaskColumn } from './api/types';
 import type { TaskQuickAddPrefill } from './quick-add';
 
 export type TaskFloatView = 'docked' | 'minimized' | 'expanded';

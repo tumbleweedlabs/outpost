@@ -1,5 +1,5 @@
 import type { TaskNotificationNotice } from '../shell/notifications';
-import type { Task, TaskFollow } from './api';
+import type { Task, TaskFollow } from './api/types';
 import type { AddToTasksQuickAddExtra } from './add-to-tasks';
 import type { TaskQuickAddExtraChipOption } from './quick-add';
 

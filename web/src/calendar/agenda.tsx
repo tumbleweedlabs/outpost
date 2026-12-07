@@ -21,10 +21,10 @@ import {
   addDays, birthdaysCalendar, desktopViews, formatDate, isScheduledEvent, isScheduledTask, phoneViews, preferredCalendarClock, scheduleEvents, stepDate, tasksCalendar, todayForView, visibleDays, wallMinutes,
   type BirthdayOccurrence, type CalendarEvent as Event, type CalendarResource as Calendar, type CalendarSearch, type CalendarView, type ScheduledEvent,
 } from './dates';
-import {
-  formatDueDate, formatTaskTime, patchTaskRequest, taskColumnsQuery, useSnoozeTask, useToggleTaskDone,
-  type Task, type TaskActionExtensions,
-} from '../tasks/api';
+import { taskColumnsQuery } from '../tasks/api/columns';
+import { formatDueDate, formatTaskTime } from '../tasks/api/format';
+import { patchTaskRequest, useSnoozeTask, useToggleTaskDone } from '../tasks/api/mutations';
+import type { Task, TaskActionExtensions } from '../tasks/api/types';
 import { TaskSnoozeDialog, TaskSnoozeSubmenu } from '../tasks/snooze-menu';
 import { TaskDialogHost } from '../tasks/task-dialog';
 import { EventDialog, type CreateDetails } from './event-dialog';

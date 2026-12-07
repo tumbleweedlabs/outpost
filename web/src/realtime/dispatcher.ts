@@ -3,7 +3,7 @@ import type { EventSourceMessage } from 'eventsource-parser/stream';
 import { applyMailCounts, mailFoldersKey, type MailFolder } from '../mail/api';
 import { storageUsageKey } from '../settings/storage-queries';
 import { syncConnectionsKey } from '../settings/sync-queries';
-import { hasFlaggedEventDeletedNotices } from '../tasks/api';
+import { hasFlaggedEventDeletedNotices } from '../tasks/api/cache';
 import { connectEvents, startEventStream, type ConnectionStatus, type EventStreamConnect } from './events';
 
 export interface NoteRefreshSignal {

@@ -5,7 +5,7 @@ import type { SelectionController } from '../components/selection';
 import { registerCreateHandlers, useCreateRegistry, type CreateActionSeed } from '../shell/create-actions';
 import { ShellShortcuts } from '../shell/shortcut-actions';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
-import type { Task, TaskActionExtensions, TaskColumn } from './api';
+import type { Task, TaskActionExtensions, TaskColumn } from './api/types';
 import {
   cleanupTaskLiveRegion,
   computeHorizontalColumnMove,

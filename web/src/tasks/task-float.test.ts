@@ -5,7 +5,7 @@ import ts from 'typescript';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useCompose } from '../mail/compose/store';
 import { createShortcutMatcher, shortcutBinding, shortcuts, validateBindings } from '../shortcuts/registry';
-import type { Task, TaskColumn } from './api';
+import type { Task, TaskColumn } from './api/types';
 import {
   isPopoutChannelMessage,
   isTasksPath,

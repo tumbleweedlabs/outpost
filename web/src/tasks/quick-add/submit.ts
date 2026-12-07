@@ -1,9 +1,6 @@
 import { searchContactsRequest } from '../../contacts/search';
-import {
-  searchWorkspaceLinks,
-  toTaskLinkInputs,
-  type TaskLinkInput,
-} from '../api';
+import { searchWorkspaceLinks, toTaskLinkInputs } from '../api/links';
+import type { TaskLinkInput } from '../api/types';
 import { linkKey, mapSearchResultsToLinkCandidates } from '../link-picker';
 import {
   parseQuickAddInput,

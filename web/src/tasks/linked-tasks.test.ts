@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { mergeLinkedTaskLists, type Task } from './api';
+import { mergeLinkedTaskLists } from './api/links';
+import type { Task } from './api/types';
 import { partitionLinkedTasks } from './linked-tasks';
 
 function makeTask(overrides: Partial<Task> = {}): Task {

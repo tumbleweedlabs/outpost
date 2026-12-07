@@ -3,17 +3,10 @@ import { useCallback, useEffect, useId, type RefObject } from 'react';
 import { APIError } from '../../api/result';
 import { showToast } from '../../components/ui/toast';
 import { removeRecentItem } from '../../shell/recent-items';
-import {
-  dismissDeletedBlockerRequest,
-  getTaskRequest,
-  patchTaskRequest,
-  toTaskLinkInputs,
-  useResolveTaskLink,
-  type Task,
-  type TaskDialogSlots,
-  type TaskLink,
-  type TaskWaitingOnInput,
-} from '../api';
+import { dismissDeletedBlockerRequest, toTaskLinkInputs, useResolveTaskLink } from '../api/links';
+import { patchTaskRequest } from '../api/mutations';
+import { getTaskRequest } from '../api/queries';
+import type { Task, TaskDialogSlots, TaskLink, TaskWaitingOnInput } from '../api/types';
 import { linkKey, TaskLinksSection, type LinkCandidate } from '../link-picker';
 import { TaskWaitingOnEditor } from '../waiting-picker';
 import type { TaskDialogAutosave } from './use-task-dialog-autosave';

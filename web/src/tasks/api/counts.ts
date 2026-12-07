@@ -1,10 +1,7 @@
 import { queryOptions, useQuery } from '@tanstack/react-query';
-import { apiClient } from '../api/client';
-import { preferencesQuery } from '../api/queries';
-import { requireData } from '../api/result';
-import type { components } from '../api/schema';
-
-export type TaskCounts = components['schemas']['CountsResource'];
+import { apiClient } from '../../api/client';
+import { preferencesQuery } from '../../api/queries';
+import { requireData } from '../../api/result';
 
 export function browserTimezone(): string {
   try {
@@ -71,7 +68,10 @@ export function msUntilNextMidnight(timeZone: string, now: Date = new Date()): n
   }
 }
 
-export const taskCountsKey = (userID: string, timezone: string) => ['tasks', userID, 'counts', timezone] as const;
+// Shares the ['tasks', userID] root so SSE item.changed (pillar: "tasks")
+// and invalidateTaskSurfaces() automatically invalidate Rail counts.
+export const taskCountsKey = (userID: string, timezone: string) =>
+  ['tasks', userID, 'counts', timezone] as const;
 
 export function taskCountsQuery(userID: string, timezone: string) {
   return queryOptions({
@@ -84,4 +84,9 @@ export function taskCountsQuery(userID: string, timezone: string) {
         }),
       ),
   });
+}
+
+export function useTaskCounts(userID: string) {
+  const timezone = useTasksTimezone(userID);
+  return useQuery(taskCountsQuery(userID, timezone));
 }
