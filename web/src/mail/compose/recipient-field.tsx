@@ -1,8 +1,9 @@
 import { X } from 'lucide-react';
 import { flushSync } from 'react-dom';
-import { useId, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react';
+import { useEffect, useId, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import {
-  formatRecipient, RecipientSuggestions, suggestionOptionID, useRecipientSuggestions, type RecipientSuggestion,
+  formatRecipient, RecipientSuggestions, suggestionMatchesQuery, suggestionOptionID, useRecipientSuggestions,
+  type RecipientSuggestion,
 } from './recipient-suggestions';
 
 // A loose check: the server does the real parsing. This only flags chips that
@@ -63,39 +64,93 @@ export function RecipientField({
   const inputID = useId();
   const listID = `${inputID}-suggestions`;
   const [text, setText] = useState('');
-  const [active, setActive] = useState(0);
+  // Track the highlighted suggestion by lowercased email address so a refresh
+  // that reorders the list stays on the same person rather than jumping by index.
+  const [activeAddress, setActiveAddress] = useState<string | null>(null);
   // Whether the user moved the highlight; until then a complete address they
   // typed is kept as typed rather than swapped for the first suggestion.
   const [navigated, setNavigated] = useState(false);
   const [dismissed, setDismissed] = useState(false);
-  const suggestions = useRecipientSuggestions(userID, text, new Set(values.map((value) => addressOf(value).toLowerCase())));
+  const q = text.trim();
+  const { items: suggestions, isFresh } = useRecipientSuggestions(
+    userID,
+    text,
+    new Set(values.map((value) => addressOf(value).toLowerCase())),
+  );
   const open = !dismissed && suggestions.length > 0;
-  const highlighted = open ? Math.min(active, suggestions.length - 1) : -1;
+  const activeIndex = activeAddress !== null
+    ? suggestions.findIndex(({ address }) => address.toLowerCase() === activeAddress)
+    : -1;
+  const activeMissing = activeAddress !== null && activeIndex === -1;
+  if (activeMissing) {
+    setActiveAddress(null);
+    setNavigated(false);
+  }
+  const isNavigated = navigated && !activeMissing;
+  const defaultHighlight = !open
+    ? -1
+    : isFresh
+      ? 0
+      : suggestions.findIndex((item) => suggestionMatchesQuery(item, q));
+  const highlighted = !open
+    ? -1
+    : activeIndex >= 0
+      ? activeIndex
+      : defaultHighlight;
+
+  // Debounce only the screen-reader count announcement so assistive technology
+  // is not spammed on every keystroke while visual results update immediately.
+  const [announcedStatus, setAnnouncedStatus] = useState('');
+  useEffect(() => {
+    if (!open) {
+      setAnnouncedStatus('');
+      return;
+    }
+    if (!isFresh) return;
+    const timer = window.setTimeout(() => {
+      setAnnouncedStatus(`${suggestions.length} ${suggestions.length === 1 ? 'suggestion' : 'suggestions'}`);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [open, isFresh, suggestions.length]);
+
+  function resetHighlight() {
+    setActiveAddress(null);
+    setNavigated(false);
+  }
 
   function commit(raw: string) {
     const entries = splitRecipients(raw);
     if (entries.length > 0) onChange([...values, ...entries]);
     setText('');
+    resetHighlight();
+    setDismissed(false);
   }
 
   function pick(item: RecipientSuggestion) {
     onChange([...values, formatRecipient(item)]);
     setText('');
-    setActive(0);
-    setNavigated(false);
+    resetHighlight();
+    setDismissed(false);
   }
 
   function hover(index: number) {
-    setActive(index);
+    const item = suggestions[index];
+    if (!item) return;
+    setActiveAddress(item.address.toLowerCase());
     setNavigated(true);
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (open && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
       event.preventDefault();
-      const step = event.key === 'ArrowDown' ? 1 : -1;
-      setActive((highlighted + step + suggestions.length) % suggestions.length);
-      setNavigated(true);
+      const nextIndex = highlighted < 0
+        ? (event.key === 'ArrowDown' ? 0 : suggestions.length - 1)
+        : (highlighted + (event.key === 'ArrowDown' ? 1 : -1) + suggestions.length) % suggestions.length;
+      const nextItem = suggestions[nextIndex];
+      if (nextItem) {
+        setActiveAddress(nextItem.address.toLowerCase());
+        setNavigated(true);
+      }
       return;
     }
     if (open && event.key === 'Escape') {
@@ -103,14 +158,16 @@ export function RecipientField({
       event.preventDefault();
       event.stopPropagation();
       setDismissed(true);
+      resetHighlight();
       return;
     }
+    const highlightedItem = highlighted >= 0 ? suggestions[highlighted] : undefined;
     if (open && event.key === 'Tab' && !event.shiftKey) {
       const typed = addressOf(text).toLowerCase();
       const exact = suggestions.find(({ address }) => address.toLowerCase() === typed);
       // Accept an explicitly chosen or exact-matching suggestion while letting
       // Tab move focus to the next field.
-      const item = navigated ? suggestions[highlighted] : exact;
+      const item = isNavigated ? highlightedItem : exact;
       if (item) flushSync(() => pick(item));
       return;
     }
@@ -118,10 +175,14 @@ export function RecipientField({
       const typed = addressOf(text).toLowerCase();
       const exact = suggestions.find(({ address }) => address.toLowerCase() === typed);
       // An explicitly highlighted suggestion wins; otherwise a complete typed
-      // address stays as typed unless it matches a suggestion verbatim.
-      const item = navigated
-        ? suggestions[highlighted]
-        : exact ?? (!isValidRecipient(text.trim()) ? suggestions[highlighted] : undefined);
+      // address stays as typed unless it matches a suggestion verbatim, and
+      // carried-over suggestions only auto-pick if they match the current text.
+      const canAutoPick = highlightedItem !== undefined
+        && !isValidRecipient(q)
+        && (isFresh || suggestionMatchesQuery(highlightedItem, q));
+      const item = isNavigated
+        ? highlightedItem
+        : exact ?? (canAutoPick ? highlightedItem : undefined);
       if (item) {
         event.preventDefault();
         pick(item);
@@ -187,12 +248,11 @@ export function RecipientField({
             aria-autocomplete="list"
             aria-expanded={open}
             aria-controls={listID}
-            aria-activedescendant={open ? suggestionOptionID(listID, highlighted) : undefined}
+            aria-activedescendant={open && highlighted >= 0 ? suggestionOptionID(listID, highlighted) : undefined}
             value={text}
             onChange={(event) => {
               setText(event.target.value);
-              setActive(0);
-              setNavigated(false);
+              resetHighlight();
               setDismissed(false);
             }}
             onKeyDown={onKeyDown}
@@ -207,7 +267,7 @@ export function RecipientField({
       <RecipientSuggestions listID={listID} label={label} items={open ? suggestions : []} active={highlighted}
         onHover={hover} onPick={pick} />
       <span className="sr-only" role="status" aria-live="polite">
-        {open ? `${suggestions.length} ${suggestions.length === 1 ? 'suggestion' : 'suggestions'}` : ''}
+        {announcedStatus}
       </span>
       {trailing}
     </div>
