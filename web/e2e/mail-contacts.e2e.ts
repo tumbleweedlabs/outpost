@@ -389,6 +389,7 @@ test('keeps compose recipient suggestions visible across keystrokes without stal
     return gate;
   }
 
+  const danaGate = addGate('dana');
   const dazGate = addGate('daz');
   const corReorderGate = addGate('cor', [
     { name: 'Dana Reed', address: 'dana@corp.example', source: 'contact', address_book: 'Friends' },
@@ -427,17 +428,24 @@ test('keeps compose recipient suggestions visible across keystrokes without stal
     const to = sheet.getByRole('combobox', { name: 'To', exact: true });
     const list = page.getByRole('listbox', { name: 'To suggestions' });
 
-    // 1. Stale-list Enter: while a non-matching query ('daz') is in flight,
-    // suggestions stay visible (no empty flicker), nothing non-matching is
-    // highlighted, and pressing Enter never adds a stale Contact.
+    // 1. Mid-typing filtering & stale-list Enter: narrowing to 'dana' keeps
+    // matching Dana visible while dropping non-matching Daniel immediately, and
+    // typing a non-matching query ('daz') hides stale items so Enter never adds
+    // a stale Contact.
     await to.fill('da');
     await expect(list.getByRole('option')).toHaveCount(2);
 
+    await to.fill('dana');
+    await danaGate.requested;
+    await expect(list).toBeVisible();
+    await expect(list.getByRole('option')).toHaveCount(1);
+    await expect(list.getByRole('option').nth(0)).toContainText('dana@corp.example');
+    danaGate.release();
+    await expect(list.getByRole('option')).toHaveCount(1);
+
     await to.fill('daz');
     await dazGate.requested;
-    await expect(list).toBeVisible();
-    await expect(list.getByRole('option')).toHaveCount(2);
-    await expect(list.getByRole('option', { selected: true })).toHaveCount(0);
+    await expect(list).toBeHidden();
 
     await to.press('Enter');
     await expect(composeRecipients(page, 'To')).toContainText('daz');
