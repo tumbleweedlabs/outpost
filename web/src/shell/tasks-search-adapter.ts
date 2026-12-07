@@ -2,7 +2,7 @@ import { SquareCheckBig } from 'lucide-react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
-import { TASKS_VIEWS, type TasksView } from '../tasks/api';
+import { validateTasksSearch, type TasksSearch, type TasksView } from '../tasks/search-params';
 import type { PillarSearchAdapter } from './search-adapter';
 import { hasBarePositiveIntegerToken } from './search-operators';
 
@@ -11,30 +11,10 @@ type TasksSearchQuery = NonNullable<operations['searchTasks']['parameters']['que
 type WorkspaceSearchQuery = NonNullable<operations['searchWorkspace']['parameters']['query']>;
 
 export type TasksSearchView = TasksView;
-
-export interface TasksSearchParams {
-  view?: TasksSearchView;
-  tags?: string[];
-}
-
-function parseTagList(raw: unknown): string[] | undefined {
-  const parts = Array.isArray(raw) ? raw : typeof raw === 'string' ? [raw] : [];
-  const cleaned: string[] = [];
-  for (const item of parts) {
-    if (typeof item !== 'string') continue;
-    const trimmed = item.trim().replace(/^#/, '').toLowerCase();
-    if (trimmed && !cleaned.includes(trimmed)) cleaned.push(trimmed);
-  }
-  return cleaned.length > 0 ? cleaned : undefined;
-}
+export type TasksSearchParams = TasksSearch;
 
 export function validateTasksSearchParams(search: Record<string, unknown>): TasksSearchParams {
-  const view = TASKS_VIEWS.includes(search.view as TasksView) ? (search.view as TasksView) : undefined;
-  const tags = parseTagList(search.tags);
-  return {
-    ...(view ? { view } : {}),
-    ...(tags ? { tags } : {}),
-  };
+  return validateTasksSearch(search);
 }
 
 export async function searchTasksScopedRequest(

@@ -324,6 +324,72 @@ test('floating Task List lines up beside Mail composer, folds on narrow windows,
   await expect(float).toHaveAttribute('data-view', 'docked');
 });
 
+test('lazy-loads TaskDialogHost when opening a linked task from a Calendar event on a fresh page load', async ({ page, context, origin }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+
+  const prefsRes = await context.request.get(`${origin}/api/v1/me/preferences`);
+  await expect(prefsRes).toBeOK();
+  await expect(
+    await context.request.patch(`${origin}/api/v1/me/preferences`, {
+      headers: { Origin: origin, 'If-Match': prefsRes.headers().etag! },
+      data: { calendar_timezone: 'UTC' },
+    }),
+  ).toBeOK();
+
+  const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Work' });
+  const icalendar = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Test//EN',
+    'BEGIN:VEVENT',
+    'UID:lazy-dialog-sync-618@example.test',
+    'DTSTAMP:20261206T000000Z',
+    'DTSTART:20261215T170000Z',
+    'DTEND:20261215T180000Z',
+    'SUMMARY:Architecture Sync',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
+  ].join('\r\n');
+  const event = await post<{ id: string }>(context, origin, '/calendar/events', {
+    calendar_id: calendar.id,
+    icalendar,
+  });
+
+  const linkedTask = await post<{ id: string; ref: string }>(context, origin, '/tasks', {
+    title: 'Draft ADR outline',
+    links: [{ kind: 'event', target_id: event.id }],
+  });
+
+  // Fresh page load on Calendar with minimized floating Task List (TaskFloatSurface not mounted yet).
+  await page.goto('/calendar?view=agenda&date=2026-12-15');
+  const float = page.getByTestId('task-float');
+  await expect(float).toBeVisible();
+  await expect(float).toHaveAttribute('data-view', 'minimized');
+  await expect(page.getByTestId('task-dialog')).toHaveCount(0);
+
+  // Open the Calendar event popover and click the linked task -> TaskDialogHost lazy-loads and opens.
+  await page.getByRole('button', { name: 'Architecture Sync', exact: true }).click();
+  const eventPopover = page.getByTestId('calendar-event-popover');
+  await expect(eventPopover).toBeVisible();
+  const eventLinked = eventPopover.getByTestId('calendar-event-linked-tasks');
+  await expect(eventLinked.getByTestId(`linked-task-row-${linkedTask.ref}`)).toContainText('Draft ADR outline');
+
+  await eventLinked.getByTestId(`linked-task-open-${linkedTask.ref}`).click();
+  const dialog = page.getByTestId('task-dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByTestId('task-dialog-title')).toHaveValue('Draft ADR outline');
+  await expect(dialog.getByTestId(`task-link-event-${event.id}`)).toContainText('Architecture Sync');
+  await expect(page).toHaveURL(/\/calendar/);
+  // Opening a linked task does not expand/dock the minimized floating Task List.
+  await expect(float).toHaveAttribute('data-view', 'minimized');
+
+  await page.keyboard.press('Escape');
+  await expect(dialog).not.toBeVisible();
+  await expect(page).toHaveURL(/\/calendar/);
+});
+
 test.describe('on phones (< 768px)', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
@@ -366,5 +432,93 @@ test.describe('on phones (< 768px)', () => {
         expect.objectContaining({ title: 'Pick up groceries', due_date: localISO(1) }),
       ]),
     );
+  });
+
+  test('lazy-loads TaskDialogHost with full-viewport single-column mobile layout when opened from Calendar', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/setup', admin);
+
+    const prefsRes = await context.request.get(`${origin}/api/v1/me/preferences`);
+    await expect(prefsRes).toBeOK();
+    await expect(
+      await context.request.patch(`${origin}/api/v1/me/preferences`, {
+        headers: { Origin: origin, 'If-Match': prefsRes.headers().etag! },
+        data: { calendar_timezone: 'UTC' },
+      }),
+    ).toBeOK();
+
+    const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Work' });
+    const icalendar = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Test//EN',
+      'BEGIN:VEVENT',
+      'UID:phone-dialog-layout-618@example.test',
+      'DTSTAMP:20261206T000000Z',
+      'DTSTART:20261215T170000Z',
+      'DTEND:20261215T180000Z',
+      'SUMMARY:Mobile Kickoff',
+      'END:VEVENT',
+      'END:VCALENDAR',
+      '',
+    ].join('\r\n');
+    const event = await post<{ id: string }>(context, origin, '/calendar/events', {
+      calendar_id: calendar.id,
+      icalendar,
+    });
+
+    const linkedTask = await post<{ id: string; ref: string }>(context, origin, '/tasks', {
+      title: 'Confirm launch checklist',
+      links: [{ kind: 'event', target_id: event.id }],
+    });
+
+    await page.goto('/calendar?view=agenda&date=2026-12-15');
+    await expect(page.getByTestId('task-float')).toHaveCount(0);
+    await expect(page.getByTestId('task-dialog')).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'Mobile Kickoff', exact: true }).click();
+    const eventLinked = page.getByTestId('calendar-event-linked-tasks');
+    await expect(eventLinked.getByTestId(`linked-task-row-${linkedTask.ref}`)).toContainText('Confirm launch checklist');
+
+    await eventLinked.getByTestId(`linked-task-open-${linkedTask.ref}`).click();
+    const dialog = page.getByTestId('task-dialog');
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByTestId('task-dialog-title')).toHaveValue('Confirm launch checklist');
+    await expect(page).toHaveURL(/\/calendar/);
+
+    // Verify tasks.css mobile media query loaded with the lazy chunk: full-viewport sheet,
+    // single-column stacked layout (main above fields), and zero horizontal overflow.
+    await expect
+      .poll(async () => {
+        const dialogBox = await dialog.boundingBox();
+        const mainBox = await dialog.locator('.task-dialog-main').boundingBox();
+        const fieldsBox = await dialog.locator('.task-dialog-fields').boundingBox();
+        if (!dialogBox || !mainBox || !fieldsBox) return null;
+        const docScrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+        const dialogFitsWidth = await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
+        return {
+          x: Math.round(dialogBox.x),
+          y: Math.round(dialogBox.y),
+          width: Math.round(dialogBox.width),
+          height: Math.round(dialogBox.height),
+          stacked: fieldsBox.y >= mainBox.y + mainBox.height - 1,
+          aligned: Math.abs(fieldsBox.x - mainBox.x) <= 2,
+          docFitsViewport: docScrollWidth <= 390,
+          dialogFitsWidth,
+        };
+      })
+      .toEqual({
+        x: 0,
+        y: 0,
+        width: 390,
+        height: 844,
+        stacked: true,
+        aligned: true,
+        docFitsViewport: true,
+        dialogFitsWidth: true,
+      });
+
+    await dialog.getByTestId('task-dialog-close').click();
+    await expect(dialog).not.toBeVisible();
+    await expect(page).toHaveURL(/\/calendar/);
   });
 });

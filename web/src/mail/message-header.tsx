@@ -1,7 +1,7 @@
 import { ChevronDown } from 'lucide-react';
 import { Fragment, useMemo, useState } from 'react';
 import { Popover } from '../components/ui/popover';
-import { useMailAccounts } from '../settings/mail';
+import { useMailAccounts } from './accounts-query';
 import type { MailAccount, MailAddress } from './api';
 import { formatAddressDisplay, formatFullDate, formatShortDate } from './format';
 import { useMailIdentities } from './identities';

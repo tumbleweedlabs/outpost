@@ -5,7 +5,7 @@ import { SwitchRow } from '../components/ui/switch-row';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { MailAccount } from '../mail/api';
-import { mailAccountsKey } from './mail';
+import { mailAccountsKey } from '../mail/accounts-query';
 import './mail-plain-text.css';
 
 /**

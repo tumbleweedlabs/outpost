@@ -2,9 +2,6 @@ import { skipToken, useInfiniteQuery } from '@tanstack/react-query';
 import { useLocation, useNavigate } from '@tanstack/react-router';
 import { ListFilter, Paperclip, Pin, Star, X } from 'lucide-react';
 import { useEffect, useMemo, useState, type CSSProperties, type LiHTMLAttributes } from 'react';
-import { apiClient } from '../api/client';
-import { requireData } from '../api/result';
-import type { components, operations } from '../api/schema';
 import type { MailAccount } from './api';
 import type { MailSelection } from './unified-nav';
 import { HighlightedTextView } from '../components/ui/highlighted-text';
@@ -21,87 +18,28 @@ import { MailRemoteSearch } from './remote-search';
 import { MailListEnd } from './list-end';
 import { formatShortDate } from './format';
 import { MailSenderAvatar, resolveSenderPhoto, type MailDensity, type SenderPhoto } from './sender-avatar';
+import {
+  anywhereFilter,
+  popoverFilters,
+  searchMailRequest,
+  splitMailQuery,
+  validateMailSearch,
+  type MailSearchHit,
+} from './search-query';
 import './search.css';
 
-export type MailSearchHit = components['schemas']['MailSearchHit'];
-type SearchQuery = NonNullable<operations['searchMail']['parameters']['query']>;
-
-const messageIDPattern = /^(msg|thr)_[0-9a-f-]{36}$/;
-
-export async function searchMailRequest(query: SearchQuery, signal: AbortSignal) {
-  return requireData(await apiClient.GET('/api/v1/mail/search', { params: { query }, signal }));
-}
-
-/**
- * The screen a phone shows over the list: the mailboxes, or the open message.
- * Each is a history entry of its own, so Back returns to the list.
- */
-export type MailPhoneScreen = 'mailboxes' | 'message';
-
-/**
- * Reads the Email search (?q=), a message to open (?message=) and the phone
- * screen (?view=) from the address bar.
- */
-export function validateMailSearch({ q, message, view }: Record<string, unknown>): {
-  q?: string;
-  message?: string;
-  view?: MailPhoneScreen;
-} {
-  const query = typeof q === 'number' && Number.isSafeInteger(q) ? String(q) : q;
-  return {
-    q: typeof query === 'string' && query ? query.slice(0, 1024) : undefined,
-    message: typeof message === 'string' && messageIDPattern.test(message) ? message : undefined,
-    view: view === 'mailboxes' || view === 'message' ? view : undefined,
-  };
-}
+export {
+  isFilterOnlyQuery,
+  joinMailQuery,
+  searchMailRequest,
+  splitMailQuery,
+  validateMailSearch,
+  type MailPhoneScreen,
+  type MailSearchHit,
+} from './search-query';
 
 function browserTimezone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-}
-
-/** The filters. Each one adds or removes one search operator in the query text. */
-const popoverFilters = [
-  { operator: 'is:unread', label: 'Unread' },
-  { operator: 'is:flagged', label: 'Flagged' },
-  { operator: 'has:attachment', label: 'Has attachment' },
-] as const;
-const anywhereFilter = { operator: 'in:anywhere', label: 'Include Trash and Spam' } as const;
-
-const filterOperators = new Set<string>([...popoverFilters, anywhereFilter].map(({ operator }) => operator));
-
-/**
- * Splits the query into what the User typed and the filters in use. The
- * filters show as chips, never as text in the box. Each filter is removed
- * with the one space before it, so the text keeps a trailing space as typed.
- */
-export function splitMailQuery(query: string): { text: string; filters: string[] } {
-  const filters: string[] = [];
-  let text = '';
-  let last = 0;
-  for (const match of query.matchAll(/"[^"]*"|\S+/g)) {
-    const token = match[0].toLowerCase();
-    if (!filterOperators.has(token)) continue;
-    const start = match.index > last && /\s/.test(query[match.index - 1] ?? '') ? match.index - 1 : match.index;
-    text += query.slice(last, start);
-    last = match.index + match[0].length;
-    if (!filters.includes(token)) filters.push(token);
-  }
-  text += query.slice(last);
-  return { text: text.trimStart(), filters };
-}
-
-export function joinMailQuery(text: string, filters: string[]): string {
-  if (filters.length === 0) return text;
-  return text ? `${text} ${filters.join(' ')}` : filters.join(' ');
-}
-
-/**
- * True when the query is only Unread, Flagged or Has attachment, with nothing
- * typed: the list then stays on the folder it shows.
- */
-export function isFilterOnlyQuery(query: string): boolean {
-  const { text, filters } = splitMailQuery(query);
-  return text.trim() === '' && filters.length > 0 && !filters.includes(anywhereFilter.operator);
 }
 
 /**

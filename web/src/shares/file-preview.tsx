@@ -7,7 +7,7 @@ import { PDFPreview } from '../drive/pdf-preview';
 import { MAX_TABLE_ROWS, parseDelimitedTable } from '../drive/preview-parsers';
 import { fetchBoundedText } from '../drive/preview-text';
 import { fetchThumbnail, thumbnailRetryInterval, useThumbnailURL } from '../drive/thumbnails';
-import '../drive/drive.css';
+import '../drive/preview.css';
 
 const SharedMarkdown = lazy(() => import('./markdown').then((module) => ({ default: module.SharedMarkdown })));
 type PreviewDetails = components['schemas']['PreviewDetails'];

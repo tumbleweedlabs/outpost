@@ -1,7 +1,7 @@
 import { pickedCompletion, type Completion, type CompletionSource } from '@codemirror/autocomplete';
 import { isolateHistory } from '@codemirror/commands';
 import { Facet } from '@codemirror/state';
-import type { SharedTag } from '../tasks/api';
+import type { SharedTag } from '../tasks/api/types';
 import { normalizeTag } from '../tasks/quick-add-parser';
 import { canCompleteInMarkdown } from './attachment-actions';
 

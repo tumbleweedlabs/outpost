@@ -1,38 +1,17 @@
 import { skipToken, useInfiniteQuery } from '@tanstack/react-query';
 import { ChevronDown, ListFilter, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
-import { apiClient } from '../api/client';
-import { APIError, requireData } from '../api/result';
-import type { components, operations } from '../api/schema';
+import { APIError } from '../api/result';
 import { HighlightedTextView } from '../components/ui/highlighted-text';
 import { IconButton } from '../components/ui/icon-button';
 import { registerSearchFocusFirstResult } from '../shell/search-adapter';
 import { useShellState } from '../shell/state';
-import { addDays, compactTimeRange, formatDate, wallMinutes, type CalendarResource, type CalendarSearch as CalendarLocation, type TimeFormat } from './dates';
-import { calendarColor } from './schedule';
+import { calendarColor } from './color';
+import { addDays, compactTimeRange, formatDate, wallMinutes, type CalendarResource, type TimeFormat } from './dates';
 import { deletePending, usePendingDeletes } from './pending-deletes';
+import { hitKey, searchCalendarRequest, type CalendarSearchHit } from './search-query';
 
-type SearchQuery = NonNullable<operations['searchCalendar']['parameters']['query']>;
-export type CalendarSearchHit = components['schemas']['CalendarSearchHit'];
-
-export async function searchCalendarRequest(query: SearchQuery, signal: AbortSignal) {
-  return requireData(await apiClient.GET('/api/v1/calendar/search', { params: { query }, signal }));
-}
-
-export function calendarResultLocation(hit: CalendarSearchHit, previous: CalendarLocation): CalendarLocation {
-  const date = hit.start.slice(0, 10);
-  return {
-    ...previous,
-    event: hit.id,
-    occurrence: hit.recurrence_id,
-    occurrenceDate: hit.recurrence_id ? date : undefined,
-  };
-}
-
-/** The key a picked result selects on the grid: the event, or one occurrence of it. */
-export function hitKey(hit: CalendarSearchHit) {
-  return hit.recurrence_id ? hit.id + '/' + hit.recurrence_id : hit.id;
-}
+export { calendarResultLocation, hitKey, searchCalendarRequest, type CalendarSearchHit } from './search-query';
 
 type Group = { id: string; hits: CalendarSearchHit[] };
 

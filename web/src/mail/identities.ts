@@ -4,7 +4,7 @@ import { apiClient } from '../api/client';
 import { checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { profileQuery } from '../api/queries';
-import { useMailAccounts } from '../settings/mail';
+import { useMailAccounts } from './accounts-query';
 
 // A Sending Identity: one From address a Mail Account sends as, with the
 // name, Reply-To and signature that go with it. Every account has a primary

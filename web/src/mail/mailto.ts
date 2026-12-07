@@ -1,4 +1,3 @@
-import { isValidRecipient } from './compose/recipient-field';
 import type { ComposeSeed } from './compose/store';
 
 export const MAILTO_HANDLER_PATH = '/mail/compose';
@@ -100,7 +99,7 @@ function isValidAddrSpec(addr: string): boolean {
   if (local.length > 64 || domain.length === 0 || domain.length > 253) return false;
   if (/^\.|\.\.|\.$/u.test(local) || /^\.|\.\.|\.$/u.test(domain)) return false;
   if (/[<>",;:\\()[\]]/u.test(local) || /[<>",;:\\()[\]/#?@]/u.test(domain)) return false;
-  return isValidRecipient(addr);
+  return /^[^\s@<>]+@[^\s@<>]+$/u.test(addr);
 }
 
 function splitOutsideAngles(text: string): string[] {

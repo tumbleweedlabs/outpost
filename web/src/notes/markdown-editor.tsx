@@ -51,7 +51,7 @@ import { NoteLinkedTasks, RelatedNotes } from './related-notes';
 import { searchHighlight, searchTerms } from './search-highlight';
 import { formattingKeys, type OpenTemplatePicker } from './styled-actions';
 import { styledMarkdown } from './styled-markdown';
-import { fetchSharedTags } from '../tasks/api';
+import { fetchSharedTags } from '../tasks/api/queries';
 import { noteTagAutocompleteScope } from './tag-autocomplete';
 import { useAttachments } from './use-attachments';
 import { wikilinkScope } from './wikilink-editor';
