@@ -8,6 +8,9 @@ type ColumnTerm struct {
 	// Columns is an FTS5 column filter such as "{sender}".
 	Columns string
 	Term
+	// Alternatives holds optional OR-ed terms in the same Columns, e.g. matching
+	// both a raw prefix like T-1* and its canonical T-01 ref in text.
+	Alternatives []Term
 }
 
 // MatchColumns is Match for terms that each carry their own columns. Every
@@ -18,7 +21,7 @@ func MatchColumns(wsToken string, positive, excluded []ColumnTerm) string {
 		parts := make([]string, 0, len(positive)+1)
 		parts = append(parts, base)
 		for _, term := range positive {
-			parts = append(parts, formatTerm(term.Columns, term.Term, !term.Phrase))
+			parts = append(parts, formatColumnTerm(term, true))
 		}
 		base = strings.Join(parts, " AND ")
 	}
@@ -27,9 +30,21 @@ func MatchColumns(wsToken string, positive, excluded []ColumnTerm) string {
 	}
 	excl := make([]string, 0, len(excluded))
 	for _, term := range excluded {
-		excl = append(excl, formatTerm(term.Columns, term.Term, false))
+		excl = append(excl, formatColumnTerm(term, false))
 	}
 	return "(" + base + ") NOT (" + strings.Join(excl, " OR ") + ")"
+}
+
+func formatColumnTerm(ct ColumnTerm, allowPrefix bool) string {
+	if len(ct.Alternatives) == 0 {
+		return formatTerm(ct.Columns, ct.Term, allowPrefix && !ct.Phrase)
+	}
+	parts := make([]string, 0, 1+len(ct.Alternatives))
+	parts = append(parts, formatTerm(ct.Columns, ct.Term, allowPrefix && !ct.Phrase))
+	for _, alt := range ct.Alternatives {
+		parts = append(parts, formatTerm(ct.Columns, alt, allowPrefix && !alt.Phrase))
+	}
+	return "(" + strings.Join(parts, " OR ") + ")"
 }
 
 // MatchAnyPhrase matches documents in the Workspace where any one of the

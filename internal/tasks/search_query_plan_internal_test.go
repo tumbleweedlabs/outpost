@@ -99,6 +99,10 @@ func TestTasksSearchFTSQueryPlans(t *testing.T) {
 		{name: "pinned_ref_branch_b", raw: "T-12"},
 		{name: "pinned_ref_with_text_branch_b", raw: "T-12 plumber", colID: colID, after: cursor},
 		{name: "pinned_bare_number_branch_b", raw: "12 plumber", scopedToTasks: true},
+		{name: "partial_ref_zero_prefix", raw: "T-0"},
+		{name: "partial_ref_double_zero_prefix", raw: "T-00"},
+		{name: "partial_ref_single_digit_branch_b", raw: "T-1"},
+		{name: "partial_ref_leading_zeros_branch_b", raw: "T-0007"},
 	}
 
 	for _, tc := range cases {
