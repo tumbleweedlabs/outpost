@@ -27,6 +27,7 @@ export interface PillarChangePayload {
 export interface PillarEventContext {
   readonly userID: string;
   readonly queryClient: QueryClient;
+  queueDriveRefresh: () => void;
   queueMailRefresh: () => void;
   queueBirthdayRefresh: () => void;
   queueTasksRefresh: () => void;
@@ -97,7 +98,11 @@ export function createDefaultPillarHandlers(): PillarEventHandlerRegistry {
       context.queueEventDeletedNoticesRefresh();
     },
     drive(eventName, payload, context) {
-      void context.queryClient.invalidateQueries({ queryKey: ['drive'] });
+      context.queueDriveRefresh();
+      // Open Drive lightboxes read etag/change checks from preview-metadata and
+      // preview-version-check keys outside ['drive', userID].
+      void context.queryClient.invalidateQueries({ queryKey: ['drive', 'preview-metadata', context.userID] });
+      void context.queryClient.invalidateQueries({ queryKey: ['drive', 'preview-version-check'] });
       // Drive mutations (moves, renames, deletes, uploads) affect Notes backed by Drive items.
       void context.queryClient.invalidateQueries({ queryKey: ['notes'] });
       void context.queryClient.invalidateQueries({ queryKey: ['tags'] });
@@ -119,7 +124,9 @@ export function createDefaultPillarHandlers(): PillarEventHandlerRegistry {
     notes(eventName, payload, context) {
       void context.queryClient.invalidateQueries({ queryKey: ['notes'] });
       // Note edits and folder changes are backed by Drive files and folders.
-      void context.queryClient.invalidateQueries({ queryKey: ['drive'] });
+      context.queueDriveRefresh();
+      void context.queryClient.invalidateQueries({ queryKey: ['drive', 'preview-metadata', context.userID] });
+      void context.queryClient.invalidateQueries({ queryKey: ['drive', 'preview-version-check'] });
       void context.queryClient.invalidateQueries({ queryKey: ['tags'] });
       if (eventName === 'item.changed' && payload.resource_type === 'note_folder') {
         context.notifyNoteRefresh({ reconnect: false });
@@ -242,6 +249,7 @@ export function createWorkspaceEventDispatcher(
     if (stopActiveRun !== null) return;
 
     const birthdays = coalescedRefresher(queryClient, ['calendar-birthdays', userID]);
+    const drive = coalescedRefresher(queryClient, ['drive', userID], { preservePagination: true });
     const mail = coalescedRefresher(queryClient, ['mail', userID]);
     const tasks = coalescedRefresher(queryClient, ['tasks'], { preservePagination: true });
     const eventDeletedNotices = coalescedRefresher(queryClient, ['task-event-deleted-notices', userID]);
@@ -255,6 +263,7 @@ export function createWorkspaceEventDispatcher(
       clearTimeout(searchRefresh);
       searchRefresh = undefined;
       birthdays.stop();
+      drive.stop();
       mail.stop();
       tasks.stop();
       eventDeletedNotices.stop();
@@ -263,6 +272,7 @@ export function createWorkspaceEventDispatcher(
 
     function refreshAll() {
       birthdays.queue();
+      drive.queue();
       mail.queue();
       tasks.queue();
       eventDeletedNotices.queue();
@@ -271,6 +281,7 @@ export function createWorkspaceEventDispatcher(
         refetchType: 'active',
         predicate: ({ queryKey }) =>
           queryKey[0] !== 'calendar-birthdays'
+          && !(queryKey[0] === 'drive' && queryKey[1] === userID)
           && queryKey[0] !== 'mail'
           && queryKey[0] !== 'tasks'
           && queryKey[0] !== 'task-event-deleted-notices'
@@ -285,6 +296,7 @@ export function createWorkspaceEventDispatcher(
     const pillarContext: PillarEventContext = {
       userID,
       queryClient,
+      queueDriveRefresh: drive.queue,
       queueMailRefresh: mail.queue,
       queueBirthdayRefresh: birthdays.queue,
       queueTasksRefresh: tasks.queue,
@@ -405,6 +417,7 @@ export function createWorkspaceEventDispatcher(
         } else {
           // A query that already started may have missed a change before the stream opened.
           birthdays.queueIfStarted();
+          drive.queueIfStarted();
           mail.queueIfStarted();
           tasks.queueIfStarted();
           eventDeletedNotices.queueIfStarted();

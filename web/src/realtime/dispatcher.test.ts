@@ -131,18 +131,15 @@ describe('WorkspaceEventDispatcher — terminal auth stops & Admin isolation', (
     dispatcher.start();
     const conn = transport.latest();
     conn.open();
-    // Drain the initial queueIfStarted mail (120ms) and storage-usage (200ms) refreshes before testing teardown cancellation.
+    // Drain the initial queueIfStarted mail/drive (120ms) and storage-usage (200ms) refreshes before testing teardown cancellation.
     await vi.advanceTimersByTimeAsync(200);
     mailFetch.mockClear();
     usageFetch.mockClear();
     searchFetch.mockClear();
 
-    // Arm mail (120ms), storage-usage (200ms), and search (100ms) timers right before auth failure.
+    // Arm mail (120ms), drive (120ms), storage-usage (200ms), and search (100ms) timers right before auth failure.
     conn.emit('item.changed', { pillar: 'mail' });
     conn.emit('item.changed', { pillar: 'drive', resource_type: 'item', resource_id: 'item-1' });
-    await vi.advanceTimersByTimeAsync(0);
-    // Clear the immediate ['drive'] invalidation so we specifically verify the 100ms search timer is canceled.
-    searchFetch.mockClear();
     conn.emit('job.updated', { kind: 'drive.search.extract', status: 'succeeded' });
     conn.emit('auth.expired', {});
     await vi.advanceTimersByTimeAsync(0);
@@ -560,13 +557,13 @@ describe('WorkspaceEventDispatcher — cross-Pillar invalidation, jobs, reconnec
     note1Signals.length = 0;
     note2Signals.length = 0;
 
-    // 1. Drive item.changed for note-1: cross-invalidates Drive + Notes, skips note-1's own attachments,
+    // 1. Drive item.changed for note-1: cross-invalidates Drive (coalesced 120ms) + Notes, skips note-1's own attachments,
     // invalidates note-2's attachments, coalesces storage-usage over 200ms, and notifies only note-1.
     conn.emit('item.changed', { pillar: 'drive', resource_type: 'item', resource_id: 'note-1' });
     conn.emit('item.changed', { pillar: 'drive', resource_type: 'item', resource_id: 'note-1' });
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(driveFetch).toHaveBeenCalled();
+    expect(driveFetch).not.toHaveBeenCalled();
     expect(notesFetch).toHaveBeenCalled();
     expect(selfAttachmentsFetch).not.toHaveBeenCalled();
     expect(otherAttachmentsFetch).toHaveBeenCalled();
@@ -574,7 +571,11 @@ describe('WorkspaceEventDispatcher — cross-Pillar invalidation, jobs, reconnec
     expect(note1Signals).toEqual([false, false]);
     expect(note2Signals).toEqual([]);
 
-    await vi.advanceTimersByTimeAsync(200);
+    await vi.advanceTimersByTimeAsync(120);
+    expect(driveFetch).toHaveBeenCalledTimes(1);
+    expect(usageFetch).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(80);
     expect(usageFetch).toHaveBeenCalledTimes(1);
 
     // 2. Drive storage change invalidates capabilities, queues storage-usage, and broadcasts reconnect=true to all notes.
@@ -602,15 +603,17 @@ describe('WorkspaceEventDispatcher — cross-Pillar invalidation, jobs, reconnec
     expect(note1Signals).toEqual([]);
     expect(note2Signals).toEqual([]);
 
-    // 4. Notes note_folder change cross-invalidates Notes + Drive and broadcasts reconnect=false to all notes.
+    // 4. Notes note_folder change cross-invalidates Notes + Drive (coalesced 120ms) and broadcasts reconnect=false to all notes.
     driveFetch.mockClear();
     notesFetch.mockClear();
     conn.emit('item.changed', { pillar: 'notes', resource_type: 'note_folder' });
     await vi.advanceTimersByTimeAsync(0);
     expect(notesFetch).toHaveBeenCalledTimes(1);
-    expect(driveFetch).toHaveBeenCalledTimes(1);
+    expect(driveFetch).not.toHaveBeenCalled();
     expect(note1Signals).toEqual([false]);
     expect(note2Signals).toEqual([false]);
+    await vi.advanceTimersByTimeAsync(120);
+    expect(driveFetch).toHaveBeenCalledTimes(1);
 
     // 5. Contacts change invalidates contacts and queues coalesced birthday refresh.
     conn.emit('item.changed', { pillar: 'contacts' });
@@ -651,6 +654,9 @@ describe('WorkspaceEventDispatcher — cross-Pillar invalidation, jobs, reconnec
     dispatcher.start();
     const conn = transport.latest();
     conn.open();
+    // Drain initial drive queueIfStarted before testing job.updated search debouncing.
+    await vi.advanceTimersByTimeAsync(120);
+    driveSearchFetch.mockClear();
 
     conn.emit('job.updated', { kind: 'sync.calendar_feed', status: 'running' });
     conn.emit('job.updated', { kind: 'drive.search.extract', status: 'running' });
@@ -674,10 +680,12 @@ describe('WorkspaceEventDispatcher — cross-Pillar invalidation, jobs, reconnec
     const mailFetch = vi.fn(async () => 'mail');
     const birthdaysFetch = vi.fn(async () => 'birthdays');
     const driveFetch = vi.fn(async () => 'drive');
+    const contactsFetch = vi.fn(async () => 'contacts');
 
     observeQuery(queryClient, ['mail', userID, 'list'], mailFetch);
     observeQuery(queryClient, ['calendar-birthdays', userID], birthdaysFetch);
     observeQuery(queryClient, ['drive', userID, 'list'], driveFetch);
+    observeQuery(queryClient, ['contacts', userID, 'list'], contactsFetch);
     await vi.advanceTimersByTimeAsync(0);
 
     const noteSignals: boolean[] = [];
@@ -698,18 +706,21 @@ describe('WorkspaceEventDispatcher — cross-Pillar invalidation, jobs, reconnec
     mailFetch.mockClear();
     birthdaysFetch.mockClear();
     driveFetch.mockClear();
+    contactsFetch.mockClear();
     noteSignals.length = 0;
 
     // Trigger resync.required: active non-coalesced queries invalidate immediately;
-    // mail & birthdays go through 120ms coalescedRefresher; note subscribers get reconnect=true.
+    // drive, mail & birthdays go through 120ms coalescedRefresher; note subscribers get reconnect=true.
     conn1.emit('resync.required', {});
     await vi.advanceTimersByTimeAsync(0);
-    expect(driveFetch).toHaveBeenCalledTimes(1);
+    expect(contactsFetch).toHaveBeenCalledTimes(1);
+    expect(driveFetch).not.toHaveBeenCalled();
     expect(mailFetch).not.toHaveBeenCalled();
     expect(birthdaysFetch).not.toHaveBeenCalled();
     expect(noteSignals).toEqual([true]);
 
     await vi.advanceTimersByTimeAsync(120);
+    expect(driveFetch).toHaveBeenCalledTimes(1);
     expect(mailFetch).toHaveBeenCalledTimes(1);
     expect(birthdaysFetch).toHaveBeenCalledTimes(1);
 
@@ -717,6 +728,7 @@ describe('WorkspaceEventDispatcher — cross-Pillar invalidation, jobs, reconnec
     mailFetch.mockClear();
     birthdaysFetch.mockClear();
     driveFetch.mockClear();
+    contactsFetch.mockClear();
     noteSignals.length = 0;
 
     conn1.close();
@@ -728,10 +740,12 @@ describe('WorkspaceEventDispatcher — cross-Pillar invalidation, jobs, reconnec
     conn2.open();
     await vi.advanceTimersByTimeAsync(0);
     expect(dispatcher.getStatus()).toBe('connected');
-    expect(driveFetch).toHaveBeenCalledTimes(1);
+    expect(contactsFetch).toHaveBeenCalledTimes(1);
+    expect(driveFetch).not.toHaveBeenCalled();
     expect(noteSignals).toEqual([true]);
 
     await vi.advanceTimersByTimeAsync(120);
+    expect(driveFetch).toHaveBeenCalledTimes(1);
     expect(mailFetch).toHaveBeenCalledTimes(1);
     expect(birthdaysFetch).toHaveBeenCalledTimes(1);
   });
@@ -822,5 +836,148 @@ describe('WorkspaceEventDispatcher — cross-Pillar invalidation, jobs, reconnec
     refreshTwo.resolve('exceeded');
     await vi.advanceTimersByTimeAsync(0);
     expect(observer.getCurrentResult().data).toBe('exceeded');
+  });
+
+  it('cancels an in-flight initial Drive folder-tree infinite query when Drive item.changed arrives mid-fetch', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+
+    type Page = { items: string[]; next?: string };
+    const staleInitial = createDeferred<Page>();
+    const signals: AbortSignal[] = [];
+    let calls = 0;
+
+    dispatcher.start();
+    const conn = transport.latest();
+    conn.open();
+    await vi.advanceTimersByTimeAsync(120);
+
+    const observer = new InfiniteQueryObserver<
+      Page,
+      Error,
+      InfiniteData<Page, string | undefined>,
+      readonly unknown[],
+      string | undefined
+    >(queryClient, {
+      queryKey: ['drive', userID, 'folder-files', true, { sort: 'name', order: 'asc', show_hidden: false }],
+      initialPageParam: undefined,
+      getNextPageParam: (page) => page.next,
+      queryFn: ({ signal }) => {
+        signals.push(signal);
+        calls += 1;
+        if (calls === 1) return staleInitial.promise;
+        return Promise.resolve({ items: ['HiddenOnly', 'OnlyFiles', 'Reports'] });
+      },
+    });
+    cleanups.push(observer.subscribe(() => {}));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toBe(1);
+    expect(observer.getCurrentResult().status).toBe('pending');
+    expect(signals[0]?.aborted).toBe(false);
+
+    // A burst of Drive item.changed events arrives while the initial folder-tree
+    // fetch is still pending (status === 'pending', data === undefined).
+    conn.emit('item.changed', { pillar: 'drive', resource_type: 'item', resource_id: 'itm-1' });
+    conn.emit('item.changed', { pillar: 'drive', resource_type: 'item', resource_id: 'itm-2' });
+    conn.emit('item.changed', { pillar: 'drive', resource_type: 'item', resource_id: 'itm-3' });
+    await vi.advanceTimersByTimeAsync(119);
+    expect(calls).toBe(1);
+    expect(signals[0]?.aborted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1);
+    // Coalesced refresher cancels the stale pending fetch and starts one fresh fetch.
+    expect(signals[0]?.aborted).toBe(true);
+    expect(calls).toBe(2);
+    expect(observer.getCurrentResult().data?.pages.flatMap((p) => p.items)).toEqual([
+      'HiddenOnly',
+      'OnlyFiles',
+      'Reports',
+    ]);
+
+    // Resolving the aborted stale fetch late must not overwrite the fresh list.
+    staleInitial.resolve({ items: ['Reports'] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(observer.getCurrentResult().data?.pages.flatMap((p) => p.items)).toEqual([
+      'HiddenOnly',
+      'OnlyFiles',
+      'Reports',
+    ]);
+  });
+
+  it('preserves Drive infinite-query fetchNextPage pagination during coalesced SSE refreshes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+
+    type Page = { items: string[]; next?: string };
+    const page2Deferred = createDeferred<Page>();
+    const fetchPage = vi.fn(({ pageParam }: { pageParam: string | undefined }): Promise<Page> => {
+      if (!pageParam) return Promise.resolve({ items: ['Folder A'], next: 'cursor-2' });
+      return page2Deferred.promise;
+    });
+
+    const observer = new InfiniteQueryObserver<
+      Page,
+      Error,
+      InfiniteData<Page, string | undefined>,
+      readonly unknown[],
+      string | undefined
+    >(queryClient, {
+      queryKey: ['drive', userID, null, true, { sort: 'name', order: 'asc', show_hidden: false }],
+      initialPageParam: undefined,
+      getNextPageParam: (page) => page.next,
+      queryFn: ({ pageParam }) => fetchPage({ pageParam }),
+    });
+    cleanups.push(observer.subscribe(() => {}));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(1);
+
+    dispatcher.start();
+    const conn = transport.latest();
+    conn.open();
+    const nextPagePromise = observer.fetchNextPage();
+    conn.emit('item.changed', { pillar: 'drive', resource_type: 'item', resource_id: 'itm-1' });
+    await vi.advanceTimersByTimeAsync(200);
+
+    page2Deferred.resolve({ items: ['Folder B'] });
+    await nextPagePromise;
+    await vi.advanceTimersByTimeAsync(0);
+
+    const pages = observer.getCurrentResult().data?.pages ?? [];
+    expect(pages).toHaveLength(2);
+    expect(pages.flatMap((p) => p.items)).toEqual(['Folder A', 'Folder B']);
+    // After fetchNextPage finishes, the queued coalesced refresh must still run and refetch both pages.
+    expect(fetchPage).toHaveBeenCalledTimes(4);
+  });
+
+  it('still invalidates open Drive lightbox preview-metadata and preview-version-check on Drive and Notes changes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+
+    const previewMetaFetch = vi.fn(async () => ({ etag: 'v1' }));
+    const versionCheckFetch = vi.fn(async () => ({ changed: false }));
+
+    observeQuery(queryClient, ['drive', 'preview-metadata', userID, 'item-1', false], previewMetaFetch);
+    observeQuery(queryClient, ['drive', 'preview-version-check', '/api/v1/drive/items/item-1/content', 'v1'], versionCheckFetch);
+    await vi.advanceTimersByTimeAsync(0);
+
+    dispatcher.start();
+    const conn = transport.latest();
+    conn.open();
+    await vi.advanceTimersByTimeAsync(120);
+    previewMetaFetch.mockClear();
+    versionCheckFetch.mockClear();
+
+    conn.emit('item.changed', { pillar: 'drive', resource_type: 'item', resource_id: 'item-1' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(previewMetaFetch).toHaveBeenCalledTimes(1);
+    expect(versionCheckFetch).toHaveBeenCalledTimes(1);
+
+    previewMetaFetch.mockClear();
+    versionCheckFetch.mockClear();
+
+    conn.emit('item.changed', { pillar: 'notes', resource_type: 'note', resource_id: 'item-1' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(previewMetaFetch).toHaveBeenCalledTimes(1);
+    expect(versionCheckFetch).toHaveBeenCalledTimes(1);
   });
 });

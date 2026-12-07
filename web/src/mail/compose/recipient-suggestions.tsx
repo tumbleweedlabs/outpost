@@ -30,13 +30,26 @@ function normalizeForMatch(value: string): string {
 }
 
 // suggestionMatchesQuery checks whether a carried-over suggestion still matches
-// every typed word in name or address, so Enter never auto-picks a stale
-// non-matching item while a newer search is in flight.
+// every typed word in name or address, so non-matching items drop out
+// immediately while a newer search is in flight.
 export function suggestionMatchesQuery(item: RecipientSuggestion, query: string): boolean {
-  const words = normalizeForMatch(query).trim().split(/\s+/u).filter(Boolean);
+  const words = normalizeForMatch(query).trim().split(/[^\p{L}\p{N}@]+/u).filter(Boolean);
   if (words.length === 0) return false;
   const haystack = normalizeForMatch(`${item.name} ${item.address}`);
   return words.every((word) => haystack.includes(word));
+}
+
+// filterCarriedSuggestions narrows the previous keystroke's suggestions to
+// items that are not already chosen and still match the current query.
+export function filterCarriedSuggestions(
+  items: readonly RecipientSuggestion[],
+  query: string,
+  taken: ReadonlySet<string>,
+  limit = suggestionLimit,
+): RecipientSuggestion[] {
+  return items
+    .filter((item) => !taken.has(item.address.toLowerCase()) && suggestionMatchesQuery(item, query))
+    .slice(0, limit);
 }
 
 // formatRecipient makes the chip text for a picked suggestion. A name with
@@ -51,8 +64,9 @@ export function formatRecipient({ name, address }: { name: string; address: stri
 
 // useRecipientSuggestions asks for Contacts and recent correspondents that
 // match what the user is typing right away (superseded requests cancel via
-// AbortSignal), keeping the previous keystroke's list visible until fresh
-// results arrive. Addresses in `taken` (lowercased) are left out.
+// AbortSignal), keeping matching suggestions from the previous keystroke
+// visible while dropping non-matches until fresh results arrive. Addresses in
+// `taken` (lowercased) are left out.
 export function useRecipientSuggestions(
   userID: string,
   text: string,
@@ -95,7 +109,7 @@ export function useRecipientSuggestions(
     return { items: [], isFresh: false };
   }
   return {
-    items: last.items.filter(({ address }) => !taken.has(address.toLowerCase())).slice(0, suggestionLimit),
+    items: filterCarriedSuggestions(last.items, q, taken),
     isFresh: false,
   };
 }
