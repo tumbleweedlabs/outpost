@@ -131,7 +131,7 @@ describe('WorkspaceEventDispatcher — terminal auth stops & Admin isolation', (
     dispatcher.start();
     const conn = transport.latest();
     conn.open();
-    // Drain the initial queueIfStarted mail/drive (120ms) and storage-usage (200ms) refreshes before testing teardown cancellation.
+    // Drain the initial queueIfStarted mail (120ms) and storage-usage (200ms) refreshes before testing teardown cancellation.
     await vi.advanceTimersByTimeAsync(200);
     mailFetch.mockClear();
     usageFetch.mockClear();
@@ -654,9 +654,6 @@ describe('WorkspaceEventDispatcher — cross-Pillar invalidation, jobs, reconnec
     dispatcher.start();
     const conn = transport.latest();
     conn.open();
-    // Drain initial drive queueIfStarted before testing job.updated search debouncing.
-    await vi.advanceTimersByTimeAsync(120);
-    driveSearchFetch.mockClear();
 
     conn.emit('job.updated', { kind: 'sync.calendar_feed', status: 'running' });
     conn.emit('job.updated', { kind: 'drive.search.extract', status: 'running' });
