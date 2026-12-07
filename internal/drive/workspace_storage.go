@@ -364,8 +364,7 @@ func (s *Service) updateWorkspaceStorageToLocalOrDefault(ctx context.Context, wo
 			dir.configuredPath = dir.path
 		}
 
-		_, alreadyQueued := s.indexing.LoadOrStore(workspaceID, struct{}{})
-		queueScan = !alreadyQueued
+		queueScan = s.markIndexing(workspaceID)
 		indexed, err := q.GetDriveStorageBinding(ctx, workspaceID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -407,7 +406,7 @@ func (s *Service) updateWorkspaceStorageToLocalOrDefault(ctx context.Context, wo
 	})
 	if err != nil {
 		if queueScan {
-			s.indexing.Delete(workspaceID)
+			s.finishIndexing(workspaceID)
 		}
 		return WorkspaceStorage{}, err
 	}

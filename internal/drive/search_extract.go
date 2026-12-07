@@ -165,8 +165,17 @@ func (s *Service) runDriveBodyExtraction(ctx context.Context, rc jobs.RunContext
 		return err
 	}
 	workspaceID := rc.Job.WorkspaceID
+	// Startup and storage-rebind scans mark the Workspace as indexing
+	// asynchronously. Defer without burning an attempt or holding a maintenance
+	// worker slot; finishIndexing wakes deferred extraction jobs immediately.
+	if s.isIndexing(workspaceID) {
+		return jobs.Defer(jobs.DefaultBaseBackoff, func() bool {
+			return s.isIndexing(workspaceID)
+		})
+	}
 	results := make([]extractedDriveBody, 0, len(tasks))
 	var readErr error
+	var deferred bool
 	for _, task := range tasks {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -175,18 +184,29 @@ func (s *Service) runDriveBodyExtraction(ctx context.Context, rc jobs.RunContext
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			continue // This extraction generation was completed or superseded.
+		case errors.Is(err, ErrIndexing):
+			deferred = true
 		case err != nil:
 			readErr = err
 		default:
 			results = append(results, extractedDriveBody{task, result})
 		}
+		if deferred {
+			break
+		}
 	}
-	if len(results) == 0 {
-		return readErr
+	if len(results) > 0 {
+		if err := s.publishExtractedDriveBodies(ctx, workspaceID, results); err != nil {
+			return errors.Join(readErr, err)
+		}
 	}
-	err := s.publishExtractedDriveBodies(ctx, workspaceID, results)
+	if deferred {
+		return jobs.Defer(jobs.DefaultBaseBackoff, func() bool {
+			return s.isIndexing(workspaceID)
+		})
+	}
 	// Retrying the batch only re-reads generations that are still pending.
-	return errors.Join(readErr, err)
+	return readErr
 }
 
 func (s *Service) publishExtractedDriveBodies(ctx context.Context, workspaceID string, results []extractedDriveBody) error {
@@ -268,6 +288,9 @@ func (s *Service) readDriveSearchBody(ctx context.Context, workspaceID string, r
 	}
 	content, err := s.openBrowsableContent(ctx, workspaceID, row.ID, true)
 	if err != nil {
+		if errors.Is(err, ErrIndexing) {
+			return "", ErrIndexing
+		}
 		return "", errors.New("drive search: content unavailable for extraction")
 	}
 	defer content.Reader.Close()

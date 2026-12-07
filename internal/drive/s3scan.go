@@ -51,13 +51,15 @@ func (s *Service) scanS3Workspace(ctx context.Context, workspace sqlcgen.ListDri
 	}
 	active, err := s.activeS3Job(ctx, s.store.Queries(), workspaceID)
 	if err != nil || active {
-		s.indexing.Delete(workspaceID)
+		s.finishIndexing(workspaceID)
 		unlock()
 		return scanOutcome{retryAt: s.clock.Now().Add(time.Second), deferred: true}, err
 	}
 	seq, err := s.prepareS3Scan(ctx, workspaceID, target)
 	if err == nil {
 		s.unavailable.Delete(workspaceID)
+	} else {
+		s.finishIndexing(workspaceID)
 	}
 	unlock()
 	if err != nil {
@@ -81,17 +83,18 @@ func (s *Service) scanS3Workspace(ctx context.Context, workspace sqlcgen.ListDri
 	if listErr != nil {
 		// Keep the previously indexed tree available for live HEAD and GET
 		// even when listing is temporarily unavailable.
-		s.indexing.Delete(workspaceID)
+		s.finishIndexing(workspaceID)
 		return scanOutcome{}, listErr
 	}
 	q := s.store.Queries()
 	active, err = s.activeS3Job(ctx, q, workspaceID)
 	if err != nil || active {
-		s.indexing.Delete(workspaceID)
+		s.finishIndexing(workspaceID)
 		return scanOutcome{retryAt: s.clock.Now().Add(time.Second), deferred: true}, err
 	}
 	latest, err := q.GetWorkspaceLatestSeq(ctx, workspaceID)
 	if err != nil {
+		s.finishIndexing(workspaceID)
 		return scanOutcome{}, err
 	}
 	if latest != seq {
@@ -102,14 +105,16 @@ func (s *Service) scanS3Workspace(ctx context.Context, workspace sqlcgen.ListDri
 	seen = s.ensureS3Notes(ctx, workspaceID, target, seen, verifiedPermissions&s3VerifiedWrite != 0)
 	seen, err = s.reconcileFailedS3Copies(ctx, workspaceID, target, seen)
 	if err != nil {
+		s.finishIndexing(workspaceID)
 		return scanOutcome{}, err
 	}
 	rows, err := q.ListDriveIndex(ctx, workspaceID)
 	if err != nil {
+		s.finishIndexing(workspaceID)
 		return scanOutcome{}, err
 	}
 	outcome, err := s.reconcileItems(ctx, workspaceID, rows, seen, nil, started, s.clock.Now().UTC(), s3MissingGrace)
-	s.indexing.Delete(workspaceID)
+	s.finishIndexing(workspaceID)
 	if err == nil {
 		if s.noteMetadataEnabled {
 			outcome.s3NoteTarget = &target

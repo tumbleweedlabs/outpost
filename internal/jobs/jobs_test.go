@@ -915,3 +915,150 @@ func TestRegisterOnFailedRunsAtomicallyForErrorsAndExpiredLeases(t *testing.T) {
 	default:
 	}
 }
+
+func TestJobsDeferAndRunNowByKind(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	fc := clock.NewFake(now)
+	store := openJobsStore(t, t.TempDir(), fc)
+	t.Cleanup(func() { _ = store.Close() })
+
+	mgr, err := jobs.NewManager(jobs.Options{
+		Store:                  store,
+		Clock:                  fc,
+		MaintenanceConcurrency: 1,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	t.Cleanup(func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = mgr.Shutdown(shutdownCtx)
+	})
+
+	var waiting atomic.Bool
+	waiting.Store(true)
+	if err := mgr.Register("test.deferred", jobs.PoolMaintenance, func(context.Context, jobs.RunContext) error {
+		if waiting.Load() {
+			return jobs.Defer(10*time.Second, waiting.Load)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("Register(test.deferred): %v", err)
+	}
+
+	otherDone := make(chan struct{}, 1)
+	if err := mgr.Register("test.other", jobs.PoolMaintenance, func(context.Context, jobs.RunContext) error {
+		select {
+		case otherDone <- struct{}{}:
+		default:
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("Register(test.other): %v", err)
+	}
+
+	var clearedCalls atomic.Int32
+	if err := mgr.Register("test.already_ready", jobs.PoolMaintenance, func(context.Context, jobs.RunContext) error {
+		if clearedCalls.Add(1) == 1 {
+			return jobs.Defer(10*time.Second, func() bool { return false })
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("Register(test.already_ready): %v", err)
+	}
+
+	deferredCh := make(chan jobs.Job, 4)
+	succeededCh := make(chan jobs.Job, 4)
+	mgr.SetOnJobUpdated(func(job jobs.Job) {
+		switch job.Status {
+		case jobs.StatusQueued:
+			if job.Kind == "test.deferred" && job.RunAt.After(now) {
+				select {
+				case deferredCh <- job:
+				default:
+				}
+			}
+		case jobs.StatusSucceeded:
+			if job.Kind == "test.deferred" || job.Kind == "test.already_ready" {
+				select {
+				case succeededCh <- job:
+				default:
+				}
+			}
+		}
+	})
+
+	if err := mgr.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	j1, err := mgr.Enqueue(ctx, jobs.EnqueueInput{
+		WorkspaceID: "ws_1",
+		Pool:        jobs.PoolMaintenance,
+		Kind:        "test.deferred",
+		MaxAttempts: 3,
+	})
+	if err != nil {
+		t.Fatalf("Enqueue(test.deferred): %v", err)
+	}
+
+	select {
+	case ev := <-deferredCh:
+		if ev.ID != j1.ID || ev.Attempts != 0 || ev.LastError != nil || !ev.RunAt.Equal(now.Add(10*time.Second)) {
+			t.Fatalf("unexpected deferred event: %+v", ev)
+		}
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for deferred job update: %v", ctx.Err())
+	}
+
+	// The single PoolMaintenance slot is free while j1 is deferred.
+	if _, err := mgr.Enqueue(ctx, jobs.EnqueueInput{
+		WorkspaceID: "ws_1",
+		Pool:        jobs.PoolMaintenance,
+		Kind:        "test.other",
+	}); err != nil {
+		t.Fatalf("Enqueue(test.other): %v", err)
+	}
+	select {
+	case <-otherDone:
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for test.other while j1 was deferred: %v", ctx.Err())
+	}
+
+	// Waking by kind runs j1 immediately on the frozen clock with Attempts == 1.
+	waiting.Store(false)
+	if err := mgr.RunNowByKind(ctx, "ws_1", "test.deferred"); err != nil {
+		t.Fatalf("RunNowByKind: %v", err)
+	}
+	select {
+	case ev := <-succeededCh:
+		if ev.ID != j1.ID || ev.Attempts != 1 {
+			t.Fatalf("unexpected j1 completion: %+v", ev)
+		}
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for j1 completion: %v", ctx.Err())
+	}
+
+	// If stillWaiting returns false right after deferring, the job resumes
+	// immediately without waiting for RunNowByKind or clock advancement.
+	j2, err := mgr.Enqueue(ctx, jobs.EnqueueInput{
+		WorkspaceID: "ws_1",
+		Pool:        jobs.PoolMaintenance,
+		Kind:        "test.already_ready",
+		MaxAttempts: 3,
+	})
+	if err != nil {
+		t.Fatalf("Enqueue(test.already_ready): %v", err)
+	}
+	select {
+	case ev := <-succeededCh:
+		if ev.ID != j2.ID || ev.Attempts != 1 {
+			t.Fatalf("unexpected j2 completion: %+v", ev)
+		}
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for j2 completion: %v", ctx.Err())
+	}
+}
