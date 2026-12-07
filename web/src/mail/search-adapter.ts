@@ -7,7 +7,7 @@ import {
   splitMailQuery,
   validateMailSearch,
   type MailSearchHit,
-} from './search';
+} from './search-query';
 
 export type MailSearchParams = ReturnType<typeof validateMailSearch>;
 

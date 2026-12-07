@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isDriveSearchActive } from './search';
+import { isDriveSearchActive } from './search-query';
 
 describe('Drive search helpers', () => {
   it('detects active search state from query and scope filters', () => {
