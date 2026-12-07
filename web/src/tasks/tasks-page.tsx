@@ -46,7 +46,6 @@ import {
   isTaskEffectivelyDone,
   patchTaskRequest,
   restoreTaskRequest,
-  TASKS_VIEWS,
   unarchiveTaskRequest,
   useArchiveColumnDone,
   useArchiveTask,
@@ -81,7 +80,6 @@ import {
   type TaskDialogSlots,
   type TaskMenuItemSlot,
   type TaskTagCount,
-  type TasksView,
   type TaskWaitingOn,
 } from './api';
 import {
@@ -127,7 +125,7 @@ import {
   type ListPrefs,
 } from './list-view';
 import { TaskQuickAdd, type QuickAddSubmitPayload } from './quick-add';
-import { normalizeTag } from './quick-add-parser';
+import { validateTasksSearch, type TasksSearch, type TasksView } from './search-params';
 import { TaskSnoozeDialog, TaskSnoozeSubmenu } from './snooze-menu';
 import { TaskTagActionDialog } from './tag-picker';
 import { orderedBoardTasks, TaskDialogHost } from './task-dialog';
@@ -135,29 +133,7 @@ import { TodayView, UpcomingView } from './today-upcoming-views';
 import { WaitingOnDialog } from './waiting-picker';
 import './tasks.css';
 
-export interface TasksSearch {
-  view?: TasksView;
-  tags?: string[];
-}
-
-export function validateTasksSearch(search: Record<string, unknown>): TasksSearch {
-  const view = TASKS_VIEWS.includes(search.view as TasksView) ? (search.view as TasksView) : undefined;
-  const rawTags = Array.isArray(search.tags)
-    ? search.tags
-    : typeof search.tags === 'string'
-      ? [search.tags]
-      : [];
-  const tags: string[] = [];
-  for (const item of rawTags) {
-    if (typeof item !== 'string') continue;
-    const norm = normalizeTag(item);
-    if (norm && !tags.includes(norm)) tags.push(norm);
-  }
-  return {
-    ...(view ? { view } : {}),
-    ...(tags.length > 0 ? { tags } : {}),
-  };
-}
+export { validateTasksSearch, type TasksSearch };
 
 export interface TasksPageExtensionSlots {
   cardSlots?: TaskCardSlots;
