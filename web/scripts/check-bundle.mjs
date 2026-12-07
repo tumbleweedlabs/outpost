@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
@@ -57,8 +57,30 @@ export const MAIL_BANNED_PILLAR_CSS = new Set(
   [...ALL_PILLAR_CSS].filter((css) => css !== 'src/mail/mail.css' && css !== 'src/contacts/contacts.css'),
 );
 
-// Explicit allowlist of lightweight leaf modules that web/src/routing/router.tsx
-// may statically import outside web/src/routing/.
+// Heavy lazy page & surface entrypoints that must never be pulled statically
+// into entry or workspace (even transitively through an allowlisted shell module).
+export const BANNED_LAZY_MODULES = new Set([
+  'src/account/auth.tsx',
+  'src/admin/layout.tsx',
+  'src/calendar/agenda.tsx',
+  'src/components/ui/kit.tsx',
+  'src/contacts/contacts-page.tsx',
+  'src/drive/browser.tsx',
+  'src/drive/lightbox.tsx',
+  'src/mail/compose/compose-sheet.tsx',
+  'src/mail/compose/compose-window.tsx',
+  'src/mail/mail-page.tsx',
+  'src/notes/markdown-editor.tsx',
+  'src/notes/notes-page.tsx',
+  'src/settings/layout.tsx',
+  'src/shares/public.tsx',
+  'src/tasks/dialog/task-dialog.tsx',
+  'src/tasks/task-float.tsx',
+  'src/tasks/tasks-page.tsx',
+]);
+
+// Explicit allowlist of lightweight leaf modules that web/src/routing/
+// always-loaded modules may statically import outside web/src/routing/.
 export const ROUTER_ALLOWED_SRC_IMPORTS = new Set([
   'src/account/auth-links.ts',
   'src/account/standalone.tsx',
@@ -74,6 +96,7 @@ export const ROUTER_ALLOWED_SRC_IMPORTS = new Set([
   'src/mail/search-query.ts',
   'src/notes/search-query.ts',
   'src/shell/pillars.ts',
+  'src/shell/unload-guard.ts',
   'src/tasks/search-params.ts',
 ]);
 
@@ -267,7 +290,22 @@ function collectGraphModules(graph, bundleModules, graphName, violations) {
   return modules;
 }
 
-function checkBannedModules(graphName, moduleSet, bannedPillarCss, violations) {
+function collectDynamicRouteModules(manifest, rootKeys, excluded = new Set()) {
+  const lazyModules = new Set(BANNED_LAZY_MODULES);
+  for (const key of rootKeys) {
+    const entry = manifest[key];
+    for (const dyn of entry?.dynamicImports ?? []) {
+      const normalized = normalizePath(dyn);
+      if (normalized.startsWith('src/') && !excluded.has(normalized)) {
+        lazyModules.add(normalized);
+      }
+    }
+  }
+  for (const mod of excluded) lazyModules.delete(mod);
+  return lazyModules;
+}
+
+function checkBannedModules(graphName, moduleSet, bannedPillarCss, bannedLazyModules, violations) {
   const sorted = [...moduleSet].sort();
   for (const mod of sorted) {
     for (const lib of BANNED_LIBRARIES) {
@@ -282,6 +320,12 @@ function checkBannedModules(graphName, moduleSet, bannedPillarCss, violations) {
       violations.push({
         code: 'banned-pillar-css',
         message: `[${graphName}] banned Pillar CSS "${mod}" appeared in static graph`,
+      });
+    }
+    if (bannedLazyModules && bannedLazyModules.has(mod)) {
+      violations.push({
+        code: 'banned-lazy-module',
+        message: `[${graphName}] lazy route/surface module "${mod}" appeared in static graph`,
       });
     }
   }
@@ -317,17 +361,17 @@ function checkImportBoundary(sourceModule, importedIds, localPrefix, allowedSrc,
   }
 }
 
-function collectAlwaysLoadedShellModules(workspaceModules, bundleModules) {
-  const shellModules = new Set();
-  for (const mod of workspaceModules) {
-    if (mod.startsWith('src/shell/')) shellModules.add(mod);
+function collectAlwaysLoadedPrefixModules(graphModules, bundleModules, prefix, requiredEntry) {
+  const found = new Set();
+  for (const mod of graphModules) {
+    if (mod.startsWith(prefix)) found.add(mod);
   }
-  // Also follow static shell-to-shell edges from workspace.tsx and any entry/workspace
-  // shell modules so every reachable always-loaded shell module is checked even if chunked separately.
-  const queue = [...shellModules];
-  if (bundleModules.modules?.['src/shell/workspace.tsx'] && !shellModules.has('src/shell/workspace.tsx')) {
-    shellModules.add('src/shell/workspace.tsx');
-    queue.push('src/shell/workspace.tsx');
+  // Follow static same-prefix edges so every reachable always-loaded module under
+  // `prefix` is checked even when chunked separately from `requiredEntry`.
+  const queue = [...found];
+  if (bundleModules.modules?.[requiredEntry] && !found.has(requiredEntry)) {
+    found.add(requiredEntry);
+    queue.push(requiredEntry);
   }
   while (queue.length > 0) {
     const current = queue.shift();
@@ -335,13 +379,13 @@ function collectAlwaysLoadedShellModules(workspaceModules, bundleModules) {
     if (!info || !Array.isArray(info.importedIds)) continue;
     for (const rawTarget of info.importedIds) {
       const target = normalizePath(rawTarget);
-      if (target.startsWith('src/shell/') && !shellModules.has(target)) {
-        shellModules.add(target);
+      if (target.startsWith(prefix) && !found.has(target)) {
+        found.add(target);
         queue.push(target);
       }
     }
   }
-  return [...shellModules].sort();
+  return [...found].sort();
 }
 
 export function checkBundle(options = {}) {
@@ -462,20 +506,46 @@ export function checkBundle(options = {}) {
   const workspaceModules = collectGraphModules(workspaceGraph, bundleModules, 'workspace', violations);
   const mailModules = collectGraphModules(mailGraph, bundleModules, 'mail', violations);
 
-  checkBannedModules('entry', entryModules, ALL_PILLAR_CSS, violations);
-  checkBannedModules('workspace', workspaceModules, ALL_PILLAR_CSS, violations);
-  checkBannedModules('mail', mailModules, MAIL_BANNED_PILLAR_CSS, violations);
+  const entryBannedLazy = collectDynamicRouteModules(manifest, ['index.html', 'src/shell/workspace.tsx']);
+  const workspaceBannedLazy = collectDynamicRouteModules(
+    manifest,
+    ['index.html', 'src/shell/workspace.tsx'],
+    new Set(['src/shell/workspace.tsx']),
+  );
+  const mailBannedLazy = collectDynamicRouteModules(
+    manifest,
+    ['index.html', 'src/shell/workspace.tsx', 'src/mail/mail-page.tsx'],
+    new Set(['src/shell/workspace.tsx', 'src/mail/mail-page.tsx']),
+  );
 
-  const routerMeta = bundleModules.modules['src/routing/router.tsx'];
-  if (!routerMeta || !Array.isArray(routerMeta.importedIds)) {
+  checkBannedModules('entry', entryModules, ALL_PILLAR_CSS, entryBannedLazy, violations);
+  checkBannedModules('workspace', workspaceModules, ALL_PILLAR_CSS, workspaceBannedLazy, violations);
+  checkBannedModules('mail', mailModules, MAIL_BANNED_PILLAR_CSS, mailBannedLazy, violations);
+
+  const alwaysLoadedRouting = collectAlwaysLoadedPrefixModules(
+    entryModules,
+    bundleModules,
+    'src/routing/',
+    'src/routing/router.tsx',
+  );
+  if (!alwaysLoadedRouting.includes('src/routing/router.tsx')) {
     violations.push({
       code: 'missing-module-metadata',
       message: 'module "src/routing/router.tsx" is missing from .vite/bundle-modules.json',
     });
-  } else {
+  }
+  for (const routingMod of alwaysLoadedRouting) {
+    const meta = bundleModules.modules[routingMod];
+    if (!meta || !Array.isArray(meta.importedIds)) {
+      violations.push({
+        code: 'missing-module-metadata',
+        message: `always-loaded routing module "${routingMod}" is missing from .vite/bundle-modules.json`,
+      });
+      continue;
+    }
     checkImportBoundary(
-      'src/routing/router.tsx',
-      routerMeta.importedIds,
+      routingMod,
+      meta.importedIds,
       'src/routing/',
       routerAllowedSrc,
       routerAllowedPkgs,
@@ -484,7 +554,12 @@ export function checkBundle(options = {}) {
     );
   }
 
-  const alwaysLoadedShell = collectAlwaysLoadedShellModules(workspaceModules, bundleModules);
+  const alwaysLoadedShell = collectAlwaysLoadedPrefixModules(
+    workspaceModules,
+    bundleModules,
+    'src/shell/',
+    'src/shell/workspace.tsx',
+  );
   if (!alwaysLoadedShell.includes('src/shell/workspace.tsx')) {
     violations.push({
       code: 'missing-module-metadata',
@@ -511,10 +586,13 @@ export function checkBundle(options = {}) {
     );
   }
 
+  const manifestBuiltAt = statSync(manifestPath).mtime.toISOString();
+
   return {
     ok: violations.length === 0,
     violations,
     metrics: {
+      manifestBuiltAt,
       entry: {
         jsGzipBytes: entryJsGz,
         cssGzipBytes: entryCssGz,
@@ -536,6 +614,7 @@ export function checkBundle(options = {}) {
         jsFiles: mailGraph.jsFiles,
         cssFiles: mailGraph.cssFiles,
       },
+      alwaysLoadedRoutingCount: alwaysLoadedRouting.length,
       alwaysLoadedShellCount: alwaysLoadedShell.length,
     },
   };
@@ -544,16 +623,16 @@ export function checkBundle(options = {}) {
 function main() {
   const result = checkBundle();
   if (result.metrics) {
-    const { entry, mail, alwaysLoadedShellCount } = result.metrics;
+    const { manifestBuiltAt, entry, mail, alwaysLoadedRoutingCount, alwaysLoadedShellCount } = result.metrics;
     console.log(
-      `Bundle check: entry JS ${formatKiB(entry.jsGzipBytes)} / ${formatKiB(DEFAULT_BUDGETS.entry.maxJsGzipBytes)}, ` +
+      `Bundle check (manifest ${manifestBuiltAt}): entry JS ${formatKiB(entry.jsGzipBytes)} / ${formatKiB(DEFAULT_BUDGETS.entry.maxJsGzipBytes)}, ` +
       `CSS ${formatKiB(entry.cssGzipBytes)} / ${formatKiB(DEFAULT_BUDGETS.entry.maxCssGzipBytes)} ` +
       `(total ${formatKiB(entry.totalGzipBytes)} / ${formatKiB(DEFAULT_BUDGETS.entry.maxTotalGzipBytes)})`,
     );
     console.log(
       `Bundle check: /mail JS ${formatKiB(mail.jsGzipBytes)} / ${formatKiB(DEFAULT_BUDGETS.mail.maxJsGzipBytes)}, ` +
       `CSS ${formatKiB(mail.cssGzipBytes)} / ${formatKiB(DEFAULT_BUDGETS.mail.maxCssGzipBytes)} ` +
-      `(total ${formatKiB(mail.totalGzipBytes)}; ${alwaysLoadedShellCount} shell modules checked)`,
+      `(total ${formatKiB(mail.totalGzipBytes)}; ${alwaysLoadedRoutingCount} routing + ${alwaysLoadedShellCount} shell modules checked)`,
     );
   }
   if (!result.ok) {

@@ -52,8 +52,15 @@ function collectLocalCssImports(cssFile: string, webRoot: string, seen = new Set
   const importRe = /@import\s+(?:url\(\s*(?:(['"])([^'"]+)\1|([^)\s'"]+))\s*\)|(['"])([^'"]+)\4)/g;
   for (const match of stripped.matchAll(importRe)) {
     const specifier = match[2] ?? match[3] ?? match[5];
-    if (!specifier || (!specifier.startsWith('./') && !specifier.startsWith('../'))) continue;
-    const target = resolve(dirname(abs), specifier);
+    if (!specifier) continue;
+    let target: string;
+    if (specifier.startsWith('./') || specifier.startsWith('../')) {
+      target = resolve(dirname(abs), specifier);
+    } else if (specifier.startsWith('/src/')) {
+      target = resolve(webRoot, specifier.slice(1));
+    } else {
+      continue;
+    }
     if (!existsSync(target)) continue;
     const relTarget = relative(webRoot, target).replaceAll('\\', '/');
     if (relTarget.startsWith('..')) continue;
