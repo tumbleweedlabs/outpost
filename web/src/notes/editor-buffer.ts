@@ -8,6 +8,7 @@ import {
   keymap,
   lineNumbers,
   type DecorationSet,
+  type KeyBinding,
 } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
@@ -25,6 +26,22 @@ import { completeWikilink, wikilinkWidgets } from './wikilink-editor';
 
 export type EditorMode = 'styled' | 'raw';
 export const propertyEdit = Annotation.define<boolean>();
+
+/**
+ * CodeMirror's default keymap minus bindings that collide with Outpost's global
+ * shell shortcuts:
+ * - `Mod-[` and `Mod-]` (which bind `Ctrl-[` / `Ctrl-]` on Windows/Linux and
+ *   would swallow the drawer toggles; `Tab` / `Shift+Tab` handles indenting)
+ * - `mac: 'Shift-Alt-m'` (`toggleTabFocusMode`), which would otherwise swallow
+ *   `Option+Shift+M` (`nav.email`) on macOS.
+ */
+export const editorDefaultKeymap: readonly KeyBinding[] = defaultKeymap
+  .filter((binding) => binding.key !== 'Mod-[' && binding.key !== 'Mod-]')
+  .map((binding) => {
+    if (binding.mac !== 'Shift-Alt-m') return binding;
+    const { mac: _dropped, ...rest } = binding;
+    return rest;
+  });
 
 /**
  * Detect whether a UTF-8 Markdown document uses pure CRLF line endings.
@@ -217,7 +234,7 @@ export function createMarkdownEditorState({
             },
           }]
         : []),
-      ...defaultKeymap,
+      ...editorDefaultKeymap,
       ...historyKeymap,
       ...searchKeymap,
       indentWithTab,
