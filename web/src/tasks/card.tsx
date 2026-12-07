@@ -8,6 +8,7 @@ import { DueChip, TaskCheck } from './card-primitives';
 import type { TaskCardDragData, TaskSubtaskDragData } from './drag';
 import { eventDeletedBannerText } from './follow';
 import { isTaskBlocked, WaitingLine } from './waiting-picker';
+import './tasks.css';
 
 export { DueChip, TaskCheck };
 
