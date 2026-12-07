@@ -74,6 +74,10 @@ test('Workbench toggle, Ctrl+] shortcut, non-modal layout, Escape close, Mini Ca
   expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--workbench-offset').trim())).toBe('360px');
 
   // Mini Calendar mounts with week numbers, today highlight, month navigation, and day click -> /calendar?date=...
+  // While already on /calendar?view=month, clicking a day preserves the active Calendar view.
+  await page.getByRole('button', { name: 'Month', exact: true }).click();
+  await expect(page).toHaveURL(/view=month/);
+  await expect(drawer).toBeVisible();
   const miniCal = page.getByTestId('workbench-mini-calendar');
   await expect(miniCal).toBeVisible();
   await expect(miniCal.locator('th.calendar-mini-week-head')).toHaveText('W');
@@ -86,6 +90,7 @@ test('Workbench toggle, Ctrl+] shortcut, non-modal layout, Escape close, Mini Ca
   expect(targetDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   await targetDayButton.click();
   await expect(page).toHaveURL(new RegExp(`/calendar\\?.*date=${targetDate}`));
+  await expect(page).toHaveURL(/view=month/);
 
   // Compact tab switcher works on non-/tasks Pillars; /tasks hides Tasks tab and shows Scratchpad directly.
   await expect(page.getByTestId('workbench-tab-tasks')).toHaveAttribute('aria-selected', 'true');
@@ -122,11 +127,14 @@ test('Workbench toggle, Ctrl+] shortcut, non-modal layout, Escape close, Mini Ca
   await expect(toggle).toBeFocused();
   expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--workbench-offset').trim())).toBe('');
 
-  // Ctrl+] toggles Workbench open and closed across Pillars including /tasks.
+  // Ctrl+] toggles Workbench open and closed and restores focus when closing from inside Workbench.
   await page.keyboard.press('Control+BracketRight');
   await expect(drawer).toBeVisible();
+  await page.getByTestId('workbench-tab-tasks').focus();
+  await expect(page.getByTestId('workbench-tab-tasks')).toBeFocused();
   await page.keyboard.press('Control+BracketRight');
   await expect(drawer).toHaveCount(0);
+  await expect(toggle).toBeFocused();
 });
 
 test('Workbench resizes via left-edge drag and keyboard, persists across reload, and resets on double-click', async ({
@@ -298,16 +306,27 @@ test('keyboard isolation blocks j/k/e/#/Delete on background Mail and Tasks whil
 
   // Tasks isolation: focus inside Workbench blocks j/k/e/#/Delete from acting on /tasks cards.
   await page.getByTestId('nav-tasks').click();
-  await expect(page.getByTestId(`task-card-${taskOne.ref}`)).toBeVisible();
-  await expect(page.getByTestId(`task-card-${taskTwo.ref}`)).toBeVisible();
-  await page.getByTestId(`task-card-${taskOne.ref}`).focus();
+  const cardOne = page.getByTestId(`task-card-${taskOne.ref}`);
+  const cardTwo = page.getByTestId(`task-card-${taskTwo.ref}`);
+  await expect(cardOne).toBeVisible();
+  await expect(cardTwo).toBeVisible();
+  await cardOne.focus();
 
-  await page.getByTestId('workbench-close').focus();
+  const workbenchClose = page.getByTestId('workbench-close');
+  await workbenchClose.focus();
+  await expect(workbenchClose).toBeFocused();
   for (const key of ['j', 'k', 'e', '#', 'Delete']) {
     await page.keyboard.press(key);
   }
-  await expect(page.getByTestId(`task-card-${taskOne.ref}`)).toBeVisible();
-  await expect(page.getByTestId(`task-card-${taskTwo.ref}`)).toBeVisible();
+  await expect(workbenchClose).toBeFocused();
+  await expect(cardOne).toBeVisible();
+  await expect(cardTwo).toBeVisible();
+
+  // Moving focus back into /tasks while Workbench stays open restores Tasks shortcuts immediately.
+  await cardOne.focus();
+  await page.keyboard.press('j');
+  await expect(cardTwo).toBeFocused();
+  await expect(page.getByTestId('workbench-drawer')).toBeVisible();
 });
 
 test('mobile (<768px) hides Workbench toggle and drawer and shows grouped list view on /tasks', async ({

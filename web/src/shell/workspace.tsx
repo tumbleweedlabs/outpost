@@ -94,7 +94,7 @@ function WorkspaceChrome({ user }: { user: User }) {
       setShortcutCardOpen(false);
       useMailShellSlots.getState().resetMailShellSlots();
       useTaskFloatStore.getState().reset();
-      useWorkbenchStore.getState().reset();
+      useWorkbenchStore.getState().reset(user.id);
       clearAllDraftsForUser(user.id);
     };
   }, [setShortcutCardOpen, user.id]);

@@ -39,7 +39,7 @@ const INNER_OVERLAY_SELECTOR = [
   '[role="menu"]',
   '[role="listbox"]',
   'dialog[open]',
-  '[popover]:popover-open:not(.compose-sheet, .compose-notice)',
+  '[data-workbench] [popover]:popover-open',
 ].join(', ');
 
 interface EscapeTargetLike {
@@ -111,16 +111,6 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
   const shownTab: WorkbenchTab = effectiveWorkbenchTab(activeTab, pathname);
   const toggleBinding = shortcutBinding('shell.toggleWorkbench', shortcuts);
 
-  const closeAndRestoreFocus = useCallback(() => {
-    closeWorkbench();
-    const toggle = document.querySelector<HTMLElement>('[data-testid="workbench-toggle"]');
-    if (toggle && toggle.checkVisibility?.() !== false) {
-      toggle.focus({ preventScroll: true });
-    } else {
-      document.getElementById('workspace-main')?.focus({ preventScroll: true });
-    }
-  }, [closeWorkbench]);
-
   const handleDrawerKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLElement>) => {
       if (
@@ -139,9 +129,9 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
       }
       event.preventDefault();
       event.stopPropagation();
-      closeAndRestoreFocus();
+      closeWorkbench();
     },
-    [closeAndRestoreFocus],
+    [closeWorkbench],
   );
 
   function handleSeparatorPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
@@ -273,7 +263,7 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
             className="icon-button workbench-close"
             data-testid="workbench-close"
             aria-label="Close Workbench"
-            onClick={closeAndRestoreFocus}
+            onClick={closeWorkbench}
           >
             <X size={15} strokeWidth={1.75} aria-hidden="true" />
           </button>
@@ -303,7 +293,7 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
               className="workbench-tab"
               data-testid="workbench-tab-tasks"
               aria-selected={shownTab === 'tasks'}
-              aria-controls={tasksPanelId}
+              aria-controls={shownTab === 'tasks' ? tasksPanelId : undefined}
               tabIndex={shownTab === 'tasks' ? 0 : -1}
               onClick={() => setActiveTab('tasks')}
             >
@@ -317,7 +307,7 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
               className="workbench-tab"
               data-testid="workbench-tab-scratchpad"
               aria-selected={shownTab === 'scratchpad'}
-              aria-controls={scratchpadPanelId}
+              aria-controls={shownTab === 'scratchpad' ? scratchpadPanelId : undefined}
               tabIndex={shownTab === 'scratchpad' ? 0 : -1}
               onClick={() => setActiveTab('scratchpad')}
             >
