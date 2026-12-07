@@ -199,13 +199,11 @@ func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string
 		}
 	}
 	if legacy.WorkbenchTaskScope == nil || *legacy.WorkbenchTaskScope == "" {
-		if legacy.TasksFloatSource != nil {
-			switch *legacy.TasksFloatSource {
-			case "today", "upcoming":
-				prefs.WorkbenchTaskScope = *legacy.TasksFloatSource
-			default:
-				prefs.WorkbenchTaskScope = "columns"
-			}
+		// Legacy Preferences always serialized tasks_float_source:"today" by default,
+		// so only an explicit non-default "upcoming" carries over; everything else
+		// starts in the new "columns" default.
+		if legacy.TasksFloatSource != nil && *legacy.TasksFloatSource == "upcoming" {
+			prefs.WorkbenchTaskScope = "upcoming"
 		} else {
 			prefs.WorkbenchTaskScope = "columns"
 		}
@@ -221,13 +219,9 @@ func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string
 		}
 	}
 	if len(prefs.WorkbenchTaskColumns) > 0 {
-		cols, err := q.ListTaskColumns(ctx, workspaceID)
+		valid, err := workspaceTaskColumnSet(ctx, q, workspaceID)
 		if err != nil {
 			return prefs, 0, err
-		}
-		valid := make(map[string]struct{}, len(cols))
-		for _, col := range cols {
-			valid[col.ID] = struct{}{}
 		}
 		seen := make(map[string]struct{}, len(prefs.WorkbenchTaskColumns))
 		pruned := make([]string, 0, len(prefs.WorkbenchTaskColumns))
@@ -552,13 +546,9 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 			if len(patch.WorkbenchTaskColumns) == 0 {
 				prefs.WorkbenchTaskColumns = []string{}
 			} else {
-				cols, err := q.ListTaskColumns(ctx, p.WorkspaceID)
+				valid, err := workspaceTaskColumnSet(ctx, q, p.WorkspaceID)
 				if err != nil {
 					return err
-				}
-				valid := make(map[string]struct{}, len(cols))
-				for _, col := range cols {
-					valid[col.ID] = struct{}{}
 				}
 				seen := make(map[string]struct{}, len(patch.WorkbenchTaskColumns))
 				normalized := make([]string, 0, len(patch.WorkbenchTaskColumns))
@@ -683,7 +673,22 @@ func normalizeWorkbenchTaskTags(raw []string) ([]string, error) {
 	return out, nil
 }
 
+func workspaceTaskColumnSet(ctx context.Context, q *sqlcgen.Queries, workspaceID string) (map[string]struct{}, error) {
+	cols, err := q.ListTaskColumns(ctx, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	valid := make(map[string]struct{}, len(cols))
+	for _, col := range cols {
+		valid[col.ID] = struct{}{}
+	}
+	return valid, nil
+}
+
 func validateScratchpadNoteID(ctx context.Context, q *sqlcgen.Queries, workspaceID, itemID string) error {
+	if _, err := id.Parse(id.PrefixItem, itemID); err != nil {
+		return ErrNotFound
+	}
 	row, err := q.GetVisibleDriveItem(ctx, sqlcgen.GetVisibleDriveItemParams{
 		WorkspaceID: workspaceID,
 		ID:          itemID,

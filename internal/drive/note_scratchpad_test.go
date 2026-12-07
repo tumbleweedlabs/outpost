@@ -1,6 +1,7 @@
 package drive_test
 
 import (
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -168,14 +169,36 @@ func TestScratchpadConcurrentAndExternalAdoption(t *testing.T) {
 	f := newDriveFixture(t)
 
 	// Concurrent opens create exactly one Scratchpad.md and all callers get the same ID.
+	type openResult struct {
+		resp *http.Response
+		body []byte
+		err  error
+	}
 	const parallel = 8
 	start := make(chan struct{})
-	results := make(chan drive.NoteDocument, parallel)
+	results := make(chan openResult, parallel)
+	headers := apiclient.SameOriginHeaders(f.TI)
 	var wg sync.WaitGroup
 	for range parallel {
 		wg.Go(func() {
 			<-start
-			results <- openScratchpadHTTP(t, f.TI, f.AliceCookie)
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, f.TI.URL+notesBasePath+"/scratchpad", nil)
+			if err != nil {
+				results <- openResult{err: err}
+				return
+			}
+			req.AddCookie(f.AliceCookie)
+			for k, v := range headers {
+				req.Header.Set(k, v)
+			}
+			resp, err := f.TI.Client.Do(req)
+			if err != nil {
+				results <- openResult{err: err}
+				return
+			}
+			body, readErr := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			results <- openResult{resp: resp, body: body, err: readErr}
 		})
 	}
 	close(start)
@@ -183,7 +206,15 @@ func TestScratchpadConcurrentAndExternalAdoption(t *testing.T) {
 	close(results)
 
 	var gotID string
-	for doc := range results {
+	for res := range results {
+		if res.err != nil {
+			t.Fatalf("concurrent Scratchpad request failed: %v", res.err)
+		}
+		apiclient.AssertStatus(t, res.resp, res.body, http.StatusOK, "")
+		doc := apiclient.Decode[drive.NoteDocument](t, res.body)
+		if doc.ID == "" || doc.ETag == "" || res.resp.Header.Get("ETag") != doc.ETag {
+			t.Fatalf("invalid concurrent Scratchpad response: %+v", doc)
+		}
 		if gotID == "" {
 			gotID = doc.ID
 		}
