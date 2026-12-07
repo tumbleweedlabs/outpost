@@ -212,16 +212,14 @@ function applyPaste(state: EditorState, text: string): EditorState | null {
 
 describe('double-bullet paste prevention in Styled mode', () => {
   it('strips duplicate Markdown and Unicode list markers on empty list and task lines', () => {
-    const targets = ['- ', '* ', '+ ', '1. ', '10) ', '- [ ] ', '- [x] '];
-    const pastes = [
+    const plainTargets = ['- ', '* ', '+ ', '1. ', '10) '];
+    const taskTargets = ['- [ ] ', '- [x] '];
+    const plainPastes = [
       '- Buy milk',
       '* Buy milk',
       '+ Buy milk',
       '2. Buy milk',
       '12) Buy milk',
-      '- [ ] Buy milk',
-      '- [x] Buy milk',
-      '- [X] Buy milk',
       '• Buy milk',
       '◦ Buy milk',
       '▪ Buy milk',
@@ -230,14 +228,32 @@ describe('double-bullet paste prevention in Styled mode', () => {
       '•\tBuy milk',
       '•\u00a0Buy milk',
     ];
-    for (const target of targets) {
-      for (const pasted of pastes) {
+    const taskPastes = ['- [ ] Buy milk', '- [x] Buy milk', '- [X] Buy milk'];
+
+    for (const target of [...plainTargets, ...taskTargets]) {
+      for (const pasted of plainPastes) {
         const state = makeStyledState(target, { anchor: target.length });
         const next = applyPaste(state, pasted);
         expect(next, `target=${JSON.stringify(target)} pasted=${JSON.stringify(pasted)}`).not.toBeNull();
         expect(serializeEditorDoc(next!)).toBe(`${target}Buy milk`);
       }
     }
+
+    // Pasting a task onto an existing task strips the duplicate checkbox cleanly.
+    for (const target of taskTargets) {
+      for (const pasted of taskPastes) {
+        const state = makeStyledState(target, { anchor: target.length });
+        const next = applyPaste(state, pasted);
+        expect(next, `target=${JSON.stringify(target)} pasted=${JSON.stringify(pasted)}`).not.toBeNull();
+        expect(serializeEditorDoc(next!)).toBe(`${target}Buy milk`);
+      }
+    }
+
+    // Pasting a checklist onto a plain bullet preserves the checkbox instead of dropping it.
+    const bulletState = makeStyledState('- ', { anchor: 2 });
+    const pastedTasks = applyPaste(bulletState, '- [ ] Buy milk\n- [x] Eggs');
+    expect(pastedTasks).not.toBeNull();
+    expect(serializeEditorDoc(pastedTasks!)).toBe('- [ ] Buy milk\n- [x] Eggs');
   });
 
   it('strips duplicate markers when pasting over a selection starting at marker.end, but not when the marker itself is selected', () => {
@@ -377,7 +393,7 @@ describe('theme-aware cursor styles and hanging indent sizing', () => {
     expect(styledCSS).toContain('border-left-color: var(--accent)');
     expect(styledCSS).toContain('caret-color: var(--accent)');
     expect(styledCSS).toContain('.cm-line.cm-styled-list-line');
-    expect(styledCSS).toContain('padding-inline-start:');
+    expect(styledCSS).toContain('padding-inline:');
     expect(styledCSS).toContain('text-indent:');
 
     const raw = styled.update({ effects: modeCompartment.reconfigure(createRawExtension()) }).state;
