@@ -882,8 +882,9 @@ func applySeenInDest(c *imapclient.Client, destName string, items []moveJobItem,
 
 // settleMove records where a move job's messages ended up. A mapped message
 // takes its server position under the same ID. An unmapped one goes back to
-// its source position when restore is set (the server never moved it), or
-// is dropped for sync to find again.
+// its source position when restore is set (the server never moved it, so any
+// read/flag changes the move made are rolled back unless a newer flag write is
+// pending), or is dropped for sync to find again.
 func (s *Service) settleMove(
 	ctx context.Context,
 	ws string,
@@ -1069,7 +1070,7 @@ func (s *Service) settleMove(
 // wakePendingFlagWritesTx moves any queued flag write-backs created while one
 // of settledIDs was moving (BaseUIDValidity == 0) forward to run at once, so a
 // flag change queued while a move was in flight (such as Undo restoring unread
-// state) does not sit through a retry backoff.
+// or flagged state) does not sit through a retry backoff.
 func (s *Service) wakePendingFlagWritesTx(ctx context.Context, q *sqlcgen.Queries, ws string, settledIDs map[string]bool) error {
 	rows, err := q.ListPendingMailFlagWrites(ctx, sql.NullString{String: ws, Valid: true})
 	if err != nil {

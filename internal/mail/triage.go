@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/emersion/go-imap/v2"
 
@@ -674,23 +675,47 @@ type pendingFlagPrior struct {
 	hasFlaggedTrue, hasFlaggedFalse bool
 }
 
-// pendingFlagPriorsTx reads the PriorFlags carried by every queued or running
-// mail.store_flags job in ws so a second flag action queued before the first
-// reaches IMAP does not treat the first action's unapplied flag as a server
-// conflict (for example Undo calling mark_unread immediately followed by flag).
-func pendingFlagPriorsTx(ctx context.Context, q *sqlcgen.Queries, ws string) (map[string]pendingFlagPrior, error) {
+// pendingFlagPriorsTx reads the PriorFlags carried by queued or running
+// mail.store_flags jobs in ws for messages in targetIDs, so a second flag
+// action queued before the first reaches IMAP does not treat the first
+// action's unapplied flag as a server conflict (for example Undo calling
+// mark_unread immediately followed by flag). Unrelated jobs are skipped before
+// JSON decoding when the target batch is small.
+func pendingFlagPriorsTx(ctx context.Context, q *sqlcgen.Queries, ws string, targetIDs map[string]bool) (map[string]pendingFlagPrior, error) {
+	if len(targetIDs) == 0 {
+		return nil, nil
+	}
 	rows, err := q.ListPendingMailFlagWrites(ctx, sql.NullString{String: ws, Valid: true})
 	if err != nil {
 		return nil, err
 	}
+	var quickIDs []string
+	if len(targetIDs) <= 8 {
+		quickIDs = make([]string, 0, len(targetIDs))
+		for mid := range targetIDs {
+			quickIDs = append(quickIDs, mid)
+		}
+	}
 	out := make(map[string]pendingFlagPrior)
 	for _, r := range rows {
+		if len(quickIDs) > 0 {
+			matched := false
+			for _, mid := range quickIDs {
+				if strings.Contains(r.PayloadJson, mid) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
 		var p storeFlagsPayload
 		if json.Unmarshal([]byte(r.PayloadJson), &p) != nil {
 			continue
 		}
 		for _, it := range p.Items {
-			if it.FolderID == "" {
+			if it.FolderID == "" || !targetIDs[it.MessageID] {
 				continue
 			}
 			fp := flagPairOf(it.PriorFlags)
@@ -716,6 +741,13 @@ func pendingFlagPriorsTx(ctx context.Context, q *sqlcgen.Queries, ws string) (ma
 // still has an unapplied change on that flag, prior carries the pre-change
 // server value so the new job reconciles both flags instead of misreading the
 // unapplied server flag as another device's conflict.
+//
+// Trade-off: on a non-CONDSTORE server, if an older unrelated store_flags job
+// is stuck in retry backoff while a newer job already changed the untouched
+// flag and another device then changed it back, inheriting the stuck job's
+// prior causes this job to treat the untouched flag as intended and overwrite
+// the other device's change. On CONDSTORE servers, mod-sequence checks still
+// detect the other device's newer change and let the server win.
 func priorFlagsWithPending(flagsJSON string, origRead, origFlagged, changingRead, changingFlagged bool, pend pendingFlagPrior, hasPending bool) []string {
 	prior := storedFlags(flagsJSON)
 	if !hasPending {
@@ -740,13 +772,13 @@ func priorFlagsWithPending(flagsJSON string, origRead, origFlagged, changingRead
 
 func (r *triageRun) mark(ctx context.Context, action string, rows []triageRow, sc triageScope) error {
 	targets := markTargets(action, rows, sc)
-	var pendingPriors map[string]pendingFlagPrior
-	if len(targets) > 0 {
-		var err error
-		pendingPriors, err = pendingFlagPriorsTx(ctx, r.q, r.ws)
-		if err != nil {
-			return err
-		}
+	var (
+		pendingPriors map[string]pendingFlagPrior
+		loadedPending bool
+	)
+	targetIDs := make(map[string]bool, len(targets))
+	for _, m := range targets {
+		targetIDs[m.ID] = true
 	}
 	jobsByAccount := map[string]*storeFlagsPayload{}
 	var order []string
@@ -766,8 +798,22 @@ func (r *triageRun) mark(ctx context.Context, action string, rows []triageRow, s
 		if read == origRead && flagged == origFlagged {
 			continue
 		}
-		pend, hasPending := pendingPriors[m.ID]
-		prior := priorFlagsWithPending(m.FlagsJson, origRead, origFlagged, read != origRead, flagged != origFlagged, pend, hasPending)
+		local, err := r.localAccount(ctx, m.MailAccountID)
+		if err != nil {
+			return err
+		}
+		var prior []string
+		if local == nil && r.s.jobs != nil {
+			if !loadedPending {
+				pendingPriors, err = pendingFlagPriorsTx(ctx, r.q, r.ws, targetIDs)
+				if err != nil {
+					return err
+				}
+				loadedPending = true
+			}
+			pend, hasPending := pendingPriors[m.ID]
+			prior = priorFlagsWithPending(m.FlagsJson, origRead, origFlagged, read != origRead, flagged != origFlagged, pend, hasPending)
+		}
 		flags := setIMAPFlag(setIMAPFlag(decodeStringSlice(m.FlagsJson), string(imap.FlagSeen), read), string(imap.FlagFlagged), flagged)
 		flagsJSON, err := json.Marshal(flags)
 		if err != nil {
@@ -784,32 +830,29 @@ func (r *triageRun) mark(ctx context.Context, action string, rows []triageRow, s
 		if err != nil {
 			return err
 		}
-		var base int64
-		if m.Uidvalidity != 0 {
-			f, err := r.folder(ctx, m.FolderID)
-			if err != nil {
-				return err
+		if local == nil {
+			var base int64
+			if m.Uidvalidity != 0 {
+				f, err := r.folder(ctx, m.FolderID)
+				if err != nil {
+					return err
+				}
+				base = max(m.Modseq, f.HighestModseq)
 			}
-			base = max(m.Modseq, f.HighestModseq)
+			pl, ok := jobsByAccount[m.MailAccountID]
+			if !ok {
+				pl = &storeFlagsPayload{}
+				jobsByAccount[m.MailAccountID] = pl
+				order = append(order, m.MailAccountID)
+			}
+			pl.Items = append(pl.Items, storeFlagsItem{MessageID: m.ID, FolderID: m.FolderID, BaseUIDValidity: m.Uidvalidity, BaseModSeq: base, PriorFlags: prior})
 		}
-		pl, ok := jobsByAccount[m.MailAccountID]
-		if !ok {
-			pl = &storeFlagsPayload{}
-			jobsByAccount[m.MailAccountID] = pl
-			order = append(order, m.MailAccountID)
-		}
-		pl.Items = append(pl.Items, storeFlagsItem{MessageID: m.ID, FolderID: m.FolderID, BaseUIDValidity: m.Uidvalidity, BaseModSeq: base, PriorFlags: prior})
 		r.touch(m.MailAccountID, m.FolderID)
 		if err := r.record(ctx, updated.ID, updated.FolderID, updated.Version, wsync.OpUpsert); err != nil {
 			return err
 		}
 	}
 	for _, acct := range order {
-		if local, err := r.localAccount(ctx, acct); err != nil {
-			return err
-		} else if local != nil {
-			continue // the stored flags are all there is
-		}
 		if err := r.s.enqueueStoreFlagsTx(ctx, r.q, r.ws, *jobsByAccount[acct]); err != nil {
 			return err
 		}
