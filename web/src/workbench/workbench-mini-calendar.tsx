@@ -41,12 +41,15 @@ export function WorkbenchMiniCalendar({ userID }: { userID: string }) {
   const today = clock.wallClock(instant).slice(0, 10);
   const weekStart: WeekStart = prefs?.calendar_week_start ?? 'sunday';
 
-  const selectedDate = useMemo(() => {
-    if (pathname !== '/calendar' || !searchStr) return today;
+  const calendarSearch = useMemo(() => {
+    if (pathname !== '/calendar' || !searchStr) return {};
     const params = new URLSearchParams(searchStr);
-    const validated = validateCalendarSearch({ date: params.get('date') ?? undefined });
-    return validated.date ?? today;
-  }, [pathname, searchStr, today]);
+    return validateCalendarSearch({
+      date: params.get('date') ?? undefined,
+      view: params.get('view') ?? undefined,
+    });
+  }, [pathname, searchStr]);
+  const selectedDate = calendarSearch.date ?? today;
 
   return (
     <section
@@ -60,7 +63,10 @@ export function WorkbenchMiniCalendar({ userID }: { userID: string }) {
         weekStart={weekStart}
         showWeekNumbers
         onDate={(day) => {
-          void navigate({ to: '/calendar', search: { date: day } });
+          void navigate({
+            to: '/calendar',
+            search: calendarSearch.view ? { date: day, view: calendarSearch.view } : { date: day },
+          });
         }}
       />
     </section>

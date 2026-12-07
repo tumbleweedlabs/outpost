@@ -83,6 +83,24 @@ function isPhoneViewport(): boolean {
   return window.matchMedia(WORKBENCH_PHONE_MEDIA_QUERY).matches;
 }
 
+/**
+ * Moves focus out of Workbench before it closes (whether via Ctrl+], Esc, or
+ * the close button) so unmounting the drawer never drops focus onto `<body>`.
+ */
+export function restoreFocusFromWorkbench(): void {
+  if (typeof document === 'undefined') return;
+  const active = document.activeElement;
+  if (!active || typeof active.closest !== 'function' || !active.closest('[data-workbench]')) {
+    return;
+  }
+  const toggle = document.querySelector<HTMLElement>('[data-testid="workbench-toggle"]');
+  if (toggle && toggle.checkVisibility?.() !== false) {
+    toggle.focus({ preventScroll: true });
+  } else {
+    document.getElementById('workspace-main')?.focus({ preventScroll: true });
+  }
+}
+
 export function readStoredWorkbenchWidth(
   userID: string,
   storage?: Pick<Storage, 'getItem'> | null,
@@ -171,7 +189,7 @@ interface WorkbenchStoreState {
   requestQuickAdd: (seed?: CreateActionSeed | TaskQuickAddPrefill, phone?: boolean) => void;
   clearQuickAddRequest: (id?: number) => void;
   closePhoneQuickAdd: () => void;
-  reset: () => void;
+  reset: (forUserID?: string) => void;
 }
 
 export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
@@ -209,17 +227,25 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       width: storedWidth,
     });
   },
-  setOpen: (open) => set({ open }),
+  setOpen: (open) => {
+    if (!open && get().open) restoreFocusFromWorkbench();
+    set({ open });
+  },
   openWorkbench: (tab) =>
     set((state) => ({
       open: true,
       activeTab: tab ?? state.activeTab,
     })),
-  closeWorkbench: () => set({ open: false }),
+  closeWorkbench: () => {
+    if (get().open) restoreFocusFromWorkbench();
+    set({ open: false });
+  },
   toggle: (phone) => {
     const isPhone = phone ?? isPhoneViewport();
     if (isPhone) return;
-    set((state) => ({ open: !state.open }));
+    const nextOpen = !get().open;
+    if (!nextOpen) restoreFocusFromWorkbench();
+    set({ open: nextOpen });
   },
   setActiveTab: (activeTab) => set({ activeTab }),
   setWidth: (width, options) => {
@@ -272,7 +298,11 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       phoneQuickAddSeed: '',
       phoneQuickAddPrefill: null,
     }),
-  reset: () =>
+  reset: (forUserID) => {
+    // When switching directly from user A to user B in one render, React runs
+    // user B's layout effect (hydrateUser) before user A's passive cleanup.
+    // Ignoring a stale cleanup for user A preserves user B's hydrated width.
+    if (forUserID !== undefined && get().userID !== forUserID) return;
     set({
       userID: null,
       open: false,
@@ -284,7 +314,8 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       phoneQuickAddOpen: false,
       phoneQuickAddSeed: '',
       phoneQuickAddPrefill: null,
-    }),
+    });
+  },
 }));
 
 /** Toggles Workbench open/closed on desktop (no-op on phone `<768px`). */

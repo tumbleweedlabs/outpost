@@ -59,7 +59,7 @@ export function WorkbenchToggle({ user, shortcuts }: HeaderSlotProps) {
         className="workbench-toggle"
         data-testid="workbench-toggle"
         aria-expanded={open && !isPhone}
-        aria-controls={WORKBENCH_DRAWER_ID}
+        aria-controls={open && !isPhone ? WORKBENCH_DRAWER_ID : undefined}
         aria-label={ariaLabel}
         onClick={() => requestToggleWorkbench()}
       >
@@ -142,17 +142,11 @@ export function WorkbenchStub({ userID }: { userID: string }) {
   });
 
   const [drawerMounted, setDrawerMounted] = useState(false);
-  const prevUserIDRef = useRef(userID);
   useEffect(() => {
-    if (prevUserIDRef.current !== userID) {
-      prevUserIDRef.current = userID;
-      setDrawerMounted(shouldMountNow);
-      return;
-    }
     if (shouldMountNow && !drawerMounted) {
       setDrawerMounted(true);
     }
-  }, [drawerMounted, shouldMountNow, userID]);
+  }, [drawerMounted, shouldMountNow]);
 
   if (!drawerMounted && !shouldMountNow) {
     return null;

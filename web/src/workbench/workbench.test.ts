@@ -94,11 +94,20 @@ describe('workbench store & helpers', () => {
     expect(storage.getItem('outpost:workbench-width:usr_alice')).toBeNull();
 
     // Switching users resets transient state and loads the next user's stored width.
+    // A stale cleanup for user A running after user B hydrates must not wipe user B's width.
     useWorkbenchStore.getState().openWorkbench('scratchpad');
     useWorkbenchStore.getState().hydrateUser('usr_bob', storage);
     expect(useWorkbenchStore.getState().open).toBe(false);
     expect(useWorkbenchStore.getState().activeTab).toBe('tasks');
     expect(useWorkbenchStore.getState().width).toBe(330);
+
+    useWorkbenchStore.getState().reset('usr_alice');
+    expect(useWorkbenchStore.getState().userID).toBe('usr_bob');
+    expect(useWorkbenchStore.getState().width).toBe(330);
+
+    useWorkbenchStore.getState().reset('usr_bob');
+    expect(useWorkbenchStore.getState().userID).toBeNull();
+    expect(useWorkbenchStore.getState().width).toBe(WORKBENCH_DEFAULT_WIDTH);
   });
 
   it('hides the Tasks tab on /tasks while preserving preferred tab for other Pillars', () => {
@@ -203,5 +212,17 @@ describe('workbench store & helpers', () => {
     expect(shouldCloseWorkbenchOnEscape({ ...baseEvent, target: populatedSearch }, emptyDoc)).toBe(false);
     expect(shouldCloseWorkbenchOnEscape({ ...baseEvent, target: emptySearch }, emptyDoc)).toBe(true);
     expect(shouldCloseWorkbenchOnEscape({ ...baseEvent, target: expandedCombo }, emptyDoc)).toBe(false);
+
+    // Non-Workbench top-layer popovers (such as reminder trays) must not match the inner overlay selector.
+    let queriedSelector = '';
+    const capturingDoc = {
+      querySelector: (selector: string) => {
+        queriedSelector = selector;
+        return null;
+      },
+    };
+    expect(shouldCloseWorkbenchOnEscape(baseEvent, capturingDoc)).toBe(true);
+    expect(queriedSelector).toContain('[data-workbench] [popover]:popover-open');
+    expect(queriedSelector).not.toMatch(/(?:^|,\s*)\[popover\]:popover-open/);
   });
 });
