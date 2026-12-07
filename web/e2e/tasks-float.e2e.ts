@@ -9,7 +9,7 @@ function localISO(offsetDays = 0): string {
   return `${y}-${m}-${day}`;
 }
 
-test('floating Task List starts shown & minimized, syncs with Settings and ], supports quick-add flash, check-off Undo, single-click dialog over Pillar, and hides inside /tasks', async ({ page, context, origin }) => {
+test('floating Task List starts shown & minimized, syncs with Settings and Ctrl+], supports quick-add flash, check-off Undo, single-click dialog over Pillar, and hides inside /tasks', async ({ page, context, origin }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
@@ -144,34 +144,37 @@ test('floating Task List starts shown & minimized, syncs with Settings and ], su
   const showSwitch = page.locator('#tasks-float-shown').getByRole('switch');
   await expect(showSwitch).toBeChecked();
 
-  // Story 5: pressing `]` inside a text field does nothing; outside text fields it hides and syncs Settings.
+  // Story 5: bare `]` inside a text field types normally without toggling; Ctrl+] toggles
+  // from both inside and outside text fields and syncs Settings.
   const searchInput = page.getByTestId('header-search-input');
   await searchInput.click();
   await page.keyboard.press(']');
   await expect(float).toBeVisible();
+  await expect(searchInput).toHaveValue(']');
   await searchInput.fill('');
-  await page.locator('h1').first().click();
 
-  await page.keyboard.press(']');
+  await page.keyboard.press('Control+BracketRight');
   await expect(float).toHaveCount(0);
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await page.keyboard.press('Escape');
   await expect(showSwitch).not.toBeChecked();
 
-  // Pressing `]` again shows and focuses quick-add.
-  await page.keyboard.press(']');
+  // Pressing Ctrl+] outside text fields shows and focuses quick-add.
+  await page.locator('h1').first().click();
+  await page.keyboard.press('Control+BracketRight');
   await expect(float).toBeVisible();
   await expect(float).toHaveAttribute('data-view', 'docked');
   await expect(quickAdd).toBeFocused();
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
   await expect(showSwitch).toBeChecked();
 
-  // Story 6: navigating to /tasks hides both the floating Task List and Header toggle, and `]` does nothing there.
+  // Story 6: navigating to /tasks hides both the floating Task List and Header toggle, and Ctrl+] does nothing there.
   await page.getByTestId('task-float-open-board').click();
   await expect(page).toHaveURL(/\/tasks/);
   await expect(page.getByTestId('tasks-board')).toBeVisible();
   await expect(float).toHaveCount(0);
   await expect(toggle).toHaveCount(0);
-  await page.keyboard.press(']');
+  await page.keyboard.press('Control+BracketRight');
   await expect(float).toHaveCount(0);
 
   // Leaving Tasks brings both back as they were.
