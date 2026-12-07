@@ -4,6 +4,7 @@ import { MenuItem } from '../components/ui/menu';
 import { PillarBar, PillarBarLead } from '../shell/pillar-frame';
 import { AddToTasksMenu, type AddToTasksTarget, type useAddToTasksController } from '../tasks/add-to-tasks';
 import { LinkedTasksList } from '../tasks/linked-tasks';
+import { useAddMailToCalendar } from './add-to-calendar';
 import { MailAttachments } from './attachments';
 import { MailBackButton } from './back-button';
 import { InlineReply, MessageReplyButtons, ReplyShortcuts, type ReplySource } from './compose/reply';
@@ -57,6 +58,7 @@ export function MailReadingPane({
     updateReadPending,
   } = reading;
   const { selectedRow, readerActions, mailActionPending } = triage;
+  const addMailToCalendar = useAddMailToCalendar();
   const activeAccount = activeMessage ? accountsByID.get(activeMessage.account_id) : undefined;
   const phoneBar = (messages: readonly ReplySource[]) =>
     phone && selectedSummary ? { userID, threadID: selectedSummary.id, messages } : undefined;
@@ -108,6 +110,8 @@ export function MailReadingPane({
                   title: reader.targetMessage.subject || '(No subject)',
                 }
               : null;
+            const calendarTarget =
+              reader.targetMessage && !reader.targetMessage.is_draft ? reader.targetMessage : null;
             return (
               <MailThreadBar
                 phone={phoneBar(reader.messages)}
@@ -133,6 +137,7 @@ export function MailReadingPane({
                   ) : undefined
                 }
                 addToTasksPhoneItems={taskTarget ? renderAddToTasksPhoneItems(taskTarget) : undefined}
+                onAddToCalendar={calendarTarget ? () => addMailToCalendar(calendarTarget) : undefined}
                 onViewSource={reader.onViewSource}
                 onPrint={reader.onPrint}
               />
@@ -187,6 +192,9 @@ export function MailReadingPane({
                       title: activeMessage.subject || '(No subject)',
                     })
                   : undefined
+              }
+              onAddToCalendar={
+                activeMessage && !activeMessage.is_draft ? () => addMailToCalendar(activeMessage) : undefined
               }
               onViewSource={activeMessage ? () => reading.setSourceOpen(true) : undefined}
               onPrint={activeMessage ? printReader : undefined}

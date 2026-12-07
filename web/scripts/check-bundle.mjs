@@ -119,6 +119,7 @@ export const SHELL_ALLOWED_SRC_IMPORTS = new Set([
   'src/api/client.ts',
   'src/api/queries.ts',
   'src/api/result.ts',
+  'src/appearance/use-appearance-mutation.ts',
   'src/appearance/use-appearance.ts',
   'src/calendar/event-draft-store.ts',
   'src/calendar/reminder-toasts.tsx',
