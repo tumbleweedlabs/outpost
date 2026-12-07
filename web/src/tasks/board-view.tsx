@@ -2,7 +2,7 @@ import { Plus } from 'lucide-react';
 import { useMemo, useRef, useState, type ReactNode } from 'react';
 import type { TimeFormat } from '../calendar/dates';
 import type { SelectionController } from '../components/selection';
-import type { Task, TaskCardSlots, TaskColumn, TaskWaitingOn } from './api';
+import type { Task, TaskCardSlots, TaskColumn, TaskWaitingOn } from './api/types';
 import { BoardColumn } from './board-column';
 import { dropLines } from './drag';
 import type { QuickAddSubmitPayload } from './quick-add';

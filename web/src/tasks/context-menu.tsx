@@ -3,12 +3,7 @@ import { Check, ChevronRight } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { ContextMenu, type ContextMenuSelection } from '../components/ui/context-menu';
 import { showToast } from '../components/ui/toast';
-import type {
-  Task,
-  TaskActionExtensions,
-  TaskColumn,
-  TaskMenuItemSlot,
-} from './api';
+import type { Task, TaskActionExtensions, TaskColumn, TaskMenuItemSlot } from './api/types';
 
 export const TASK_PRIORITY_OPTIONS: readonly { value: Task['priority']; label: string }[] = [
   { value: 'high', label: 'High' },

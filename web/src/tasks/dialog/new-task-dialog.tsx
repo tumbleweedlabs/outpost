@@ -11,16 +11,10 @@ import {
 } from 'react';
 import { preferencesQuery } from '../../api/queries';
 import { showToast } from '../../components/ui/toast';
-import {
-  toTaskLinkInputs,
-  useCreateTask,
-  useTasksCalendarPrefs,
-  type Task,
-  type TaskColumn,
-  type TaskLink,
-  type TaskReminder,
-  type TaskReminderInput,
-} from '../api';
+import { toTaskLinkInputs } from '../api/links';
+import { useCreateTask } from '../api/mutations';
+import { useTasksCalendarPrefs } from '../api/queries';
+import type { Task, TaskColumn, TaskLink, TaskReminder, TaskReminderInput } from '../api/types';
 import { linkKey, TaskLinksSection } from '../link-picker';
 import { TaskTagEditor } from '../tag-picker';
 import {

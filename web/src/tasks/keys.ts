@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import type { Task } from './api';
+import type { Task } from './api/types';
 
 const BLOCKED_TARGET_SELECTOR = [
   'input',

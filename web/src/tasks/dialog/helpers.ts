@@ -1,5 +1,7 @@
 import { addDays } from '../../calendar/dates';
-import { isTaskEffectivelyDone, type Task, type TaskColumn, type TasksView } from '../api';
+import { isTaskEffectivelyDone } from '../api/format';
+import type { Task, TaskColumn } from '../api/types';
+import type { TasksView } from '../search-params';
 
 export const AUTOSAVE_DELAY_MS = 350;
 

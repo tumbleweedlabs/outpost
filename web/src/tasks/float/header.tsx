@@ -8,7 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import { Tip } from '../../components/ui/icon-button';
-import type { TaskColumn } from '../api';
+import type { TaskColumn } from '../api/types';
 import { postFloatMessage, type TaskFloatView } from '../task-float-store';
 
 export interface FloatHeaderProps {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { RecentItem } from '../shell/recent-items';
-import type { Task } from './api';
+import type { Task } from './api/types';
 import { cleanPrefilledWaitingTitle, resolveQuickAddCreateExtras } from './quick-add';
 import {
   appendTaskLink,

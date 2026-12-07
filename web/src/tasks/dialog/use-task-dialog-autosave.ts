@@ -3,14 +3,9 @@ import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 
 import { APIError } from '../../api/result';
 import { showToast } from '../../components/ui/toast';
 import { removeRecentItem } from '../../shell/recent-items';
-import {
-  getTaskRequest,
-  patchTaskRequest,
-  type Task,
-  type TaskLink,
-  type TaskPatch,
-  type TaskReminder,
-} from '../api';
+import { patchTaskRequest } from '../api/mutations';
+import { getTaskRequest } from '../api/queries';
+import type { Task, TaskLink, TaskPatch, TaskReminder } from '../api/types';
 import { AUTOSAVE_DELAY_MS, resolveTitleForSave } from './helpers';
 
 export interface ScheduleDraft {

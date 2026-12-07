@@ -6,14 +6,10 @@ import { showToast } from '../../components/ui/toast';
 import { useCompose } from '../../mail/compose/store';
 import { useMediaQuery } from '../../notes/use-media-query';
 import { AddToTaskPickerHost, closeAddToExistingTaskPicker } from '../add-to-tasks';
-import {
-  taskCountsQuery,
-  useLocalToday,
-  useTaskColumns,
-  useTasksList,
-  useTasksTimezone,
-  type TasksView,
-} from '../api';
+import { useTaskColumns } from '../api/columns';
+import { taskCountsQuery, useTasksTimezone } from '../api/counts';
+import { useLocalToday, useTasksList } from '../api/queries';
+import type { TasksView } from '../search-params';
 import { TaskQuickAdd } from '../quick-add';
 import { TaskSnoozeDialog } from '../snooze-menu';
 import { TaskTagActionDialog } from '../tag-picker';

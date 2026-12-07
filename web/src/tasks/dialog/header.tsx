@@ -1,12 +1,7 @@
 import { Menu as BaseMenu } from '@base-ui/react/menu';
 import { ChevronDown, ChevronRight, ChevronUp, MoreHorizontal, X } from 'lucide-react';
 import { useLayoutEffect, useRef, type MutableRefObject } from 'react';
-import type {
-  Task,
-  TaskActionExtensions,
-  TaskColumn,
-  TaskDialogSlots,
-} from '../api';
+import type { Task, TaskActionExtensions, TaskColumn, TaskDialogSlots } from '../api/types';
 import { TaskActionMenuContent } from '../context-menu';
 import { eventDeletedBannerText } from '../follow';
 

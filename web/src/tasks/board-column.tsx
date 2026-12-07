@@ -11,7 +11,7 @@ import { useEffect, useRef, type ReactNode } from 'react';
 import type { TimeFormat } from '../calendar/dates';
 import type { SelectionController } from '../components/selection';
 import { Menu, MenuItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
-import type { Task, TaskCardSlots, TaskColumn, TaskWaitingOn } from './api';
+import type { Task, TaskCardSlots, TaskColumn, TaskWaitingOn } from './api/types';
 import { Card } from './card';
 import {
   canNestTask,

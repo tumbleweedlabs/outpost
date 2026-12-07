@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { preferencesQuery } from '../api/queries';
-import { msUntilNextMidnight, taskCountsQuery, useTasksTimezone } from './counts-query';
+import { msUntilNextMidnight, taskCountsQuery, useTasksTimezone } from './api/counts';
 import './rail-badge.css';
 
 export type TasksBadgeMode = 'count' | 'dot' | 'off';

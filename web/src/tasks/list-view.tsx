@@ -7,13 +7,8 @@ import { ChevronDown, ChevronRight, Repeat } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { TimeFormat } from '../calendar/dates';
 import type { SelectionController } from '../components/selection';
-import {
-  formatDueDate,
-  isTaskEffectivelyDone,
-  type Task,
-  type TaskColumn,
-  type TaskWaitingOn,
-} from './api';
+import { formatDueDate, isTaskEffectivelyDone } from './api/format';
+import type { Task, TaskColumn, TaskWaitingOn } from './api/types';
 import { DueChip, EventDeletedBanner, TaskCheck } from './card';
 import { isTaskBlocked, WaitingLine } from './waiting-picker';
 import {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Task } from './api';
+import type { Task } from './api/types';
 import { resolveQuickAddCreateExtras } from './quick-add';
 import {
   buildBirthdayFollowQuickAddExtra,

@@ -3,12 +3,9 @@ import { ContactRound, Hash, Plus } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { searchContactsRequest } from '../../contacts/search';
 import { useRecentItems } from '../../shell/recent-items';
-import {
-  searchWorkspaceLinks,
-  useSharedTags,
-  type SharedTag,
-  type TaskLinkKind,
-} from '../api';
+import { searchWorkspaceLinks } from '../api/links';
+import { useSharedTags } from '../api/queries';
+import type { SharedTag, TaskLinkKind } from '../api/types';
 import {
   linkKey,
   mapRecentItemsToLinkCandidates,
