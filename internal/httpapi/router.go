@@ -176,6 +176,7 @@ type healthPayload struct {
 func NewRouter(deps Dependencies) (*Router, error) {
 	configureHumaErrors()
 
+	configProvided := deps.Config != nil
 	if deps.Config == nil {
 		defaultCfg, err := config.Resolve(config.Input{})
 		if err != nil {
@@ -537,6 +538,13 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	})
 	root.Get("/", spa.ServeHTTP)
 	root.Head("/", spa.ServeHTTP)
+
+	if configProvided && cfg != nil && !cfg.DocsEnabled() {
+		// Docs and OpenAPI endpoints are disabled in production; release the
+		// route documentation map while keeping Components.Schemas for Huma's
+		// request validators. DumpOpenAPIJSON omits deps.Config and keeps all paths.
+		api.OpenAPI().Paths = nil
+	}
 
 	return &Router{
 		Handler: root,
