@@ -268,3 +268,23 @@ DROP TABLE IF EXISTS should_not_exist;
 		t.Fatalf("backup instance.name = %q, want %q", bakVal, "Before Upgrade")
 	}
 }
+
+func TestStoreShrinkMemoryAndPoolStillUsable(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	store, err := db.Open(ctx, db.OpenOptions{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	store.ShrinkMemory(ctx)
+
+	if err := store.Ping(ctx); err != nil {
+		t.Fatalf("Ping after ShrinkMemory: %v", err)
+	}
+}
