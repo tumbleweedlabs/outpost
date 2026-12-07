@@ -32,6 +32,10 @@ interface DraftKeeper {
   // Set once the User discards, so a save already waiting in the queue or on
   // the autosave timer never stores the draft again.
   discarded: boolean;
+  // Ref-counted hold while an external discard request (bulk discard / Empty
+  // Drafts) is in flight, suppressing timed autosaves and 404 conflict banners
+  // without discarding the keeper if the request fails.
+  discardPending: number;
   // Notifies whichever sheet instance is currently mounted for this session.
   onState?: (next: SaveState) => void;
 }
@@ -46,6 +50,41 @@ export function markDraftKeeperDiscarded(sessionKey: number) {
   if (!keeper) return;
   keeper.discarded = true;
   keeper.ref = null;
+}
+
+// holdDraftKeeperDiscard pauses autosave and suppresses 404 conflict states on
+// an open compose session while a discard request targeting it is in flight.
+// Calling the returned release function resumes normal saving if the request
+// fails (when `discarded` was not set).
+export function holdDraftKeeperDiscard(sessionKey: number): () => void {
+  const keeper = keepers.get(sessionKey);
+  if (!keeper) return () => undefined;
+  keeper.discardPending += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    keeper.discardPending = Math.max(0, keeper.discardPending - 1);
+  };
+}
+
+// Test helper for asserting keeper hold/discard state without exposing the map.
+export function getDraftKeeperFlagsForTest(sessionKey: number): { discarded: boolean; discardPending: number } | null {
+  const keeper = keepers.get(sessionKey);
+  return keeper ? { discarded: keeper.discarded, discardPending: keeper.discardPending } : null;
+}
+
+// Test helper to register a keeper for a session key outside a React render.
+export function registerDraftKeeperForTest(sessionKey: number, ref: DraftRef | null) {
+  keepers.set(sessionKey, {
+    ref,
+    savedFields: '',
+    openedWith: '',
+    queue: Promise.resolve(),
+    state: { kind: 'idle' },
+    discarded: false,
+    discardPending: 0,
+  });
 }
 
 // useDraft keeps one stored draft in step with the sheet. Saves run one at a
@@ -81,6 +120,7 @@ export function useDraft(
       queue: Promise.resolve(),
       state: { kind: 'idle' },
       discarded: false,
+      discardPending: 0,
     };
     // Only the newest message needs its keeper; older ones are closed.
     keepers.clear();
@@ -105,7 +145,7 @@ export function useDraft(
 
   const save = useCallback((fields: ComposeFields, force = false): Promise<DraftRef | null> => {
     const run = async () => {
-      if (keeper.discarded) return null;
+      if (keeper.discarded || keeper.discardPending > 0) return null;
       const snapshot = JSON.stringify(fields);
       if (keeper.ref && snapshot === keeper.savedFields) return keeper.ref;
       const untouched = isBlank(fields, signatureRef.current) || snapshot === keeper.openedWith;
@@ -113,14 +153,14 @@ export function useDraft(
       setState({ kind: 'saving' });
       try {
         const draft = await saveDraft(keeper.ref, fields);
-        if (keeper.discarded) return null;
+        if (keeper.discarded || keeper.discardPending > 0) return null;
         keeper.ref = { id: draft.id, etag: draft.etag };
         keeper.savedFields = snapshot;
         onRefChangeRef.current?.(keeper.ref);
         setState({ kind: 'saved' });
         return keeper.ref;
       } catch (error) {
-        if (keeper.discarded) return null;
+        if (keeper.discarded || keeper.discardPending > 0) return null;
         if (keeper.ref && isConflict(error)) {
           setState({ kind: 'conflict', gone: error.status === 404 });
           throw new Error(error.status === 404
@@ -137,9 +177,9 @@ export function useDraft(
   }, [keeper, setState]);
 
   // autosave is the timed save. It never runs while a conflict waits for the
-  // User.
+  // User or while an external discard request for this draft is in flight.
   const autosave = useCallback((fields: ComposeFields) => {
-    if (keeper.state.kind === 'conflict') return;
+    if (keeper.state.kind === 'conflict' || keeper.discarded || keeper.discardPending > 0) return;
     void save(fields).catch(() => undefined);
   }, [keeper, save]);
 

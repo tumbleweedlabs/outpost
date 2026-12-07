@@ -619,4 +619,34 @@ func TestMailDraftsBulkDiscardAndEmptyHTTP(t *testing.T) {
 	if page := draftsViewHTTP(t, f.isolationFixture, f.bobCookie); page.TotalCount != 1 {
 		t.Fatalf("Bob's draft affected by Alice's discard all: %+v", page)
 	}
+
+	// 6. A message still moving into Drafts (uidvalidity = 0) fails with 409
+	// mail_message_moving and leaves companion local drafts untouched.
+	movingRaw := "From: Alice <alice@example.test>\r\nSubject: Moving into drafts\r\n" +
+		"Date: Mon, 30 Nov 2026 09:20:00 +0000\r\nMessage-ID: <moving-draft@example.test>\r\n\r\nBody\r\n"
+	if _, err := f.box.Deliver("Drafts", []byte(movingRaw), fakemail.WithFlags(imap.FlagDraft, imap.FlagSeen)); err != nil {
+		t.Fatal(err)
+	}
+	triggerMailSyncAndWaitSSE(t, f.isolationFixture, f.stream, f.aliceCookie, f.account.ID, "succeeded")
+	movingMsg := subjectsInFolder(t, f.isolationFixture, f.aliceCookie, folders["Drafts"].ID)["Moving into drafts"]
+	if movingMsg.ID == "" {
+		t.Fatal("missing Moving into drafts message")
+	}
+	keepLocal := f.createDraft(t, map[string]any{"subject": "Stay during 409", "body_html": "<p>Keep</p>"})
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(),
+		`UPDATE mail_messages SET uidvalidity = 0, uid = -1 WHERE id = ?`, movingMsg.ID); err != nil {
+		t.Fatal(err)
+	}
+	resp, raw = doJSONReq(t, f.ti, http.MethodPost, discardPath, map[string]any{
+		"draft_ids":   []string{keepLocal.ID},
+		"message_ids": []string{movingMsg.ID},
+	}, f.aliceCookie, f.headers())
+	assertAccountStatus(t, resp, raw, http.StatusConflict, "mail_message_moving")
+	resp, raw = doJSONReq(t, f.ti, http.MethodPost, discardPath, map[string]any{"all": true}, f.aliceCookie, f.headers())
+	assertAccountStatus(t, resp, raw, http.StatusConflict, "mail_message_moving")
+	resp, raw = doJSONReq(t, f.ti, http.MethodPost, mailFoldersManagePath+"/"+folders["Drafts"].ID+"/empty", nil, f.aliceCookie, f.headers())
+	assertAccountStatus(t, resp, raw, http.StatusConflict, "mail_message_moving")
+	if page := draftsViewHTTP(t, f.isolationFixture, f.aliceCookie); page.TotalCount != 2 {
+		t.Fatalf("Drafts view after 409 conflict = %+v, want both drafts preserved (2)", page)
+	}
 }

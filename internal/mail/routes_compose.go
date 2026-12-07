@@ -454,6 +454,8 @@ func mapComposeError(ctx context.Context, deps RouteDeps, err error) error {
 		return newProblem(ctx, http.StatusConflict, "outbox_busy", err.Error())
 	case errors.Is(err, ErrOutboxCalendar):
 		return newProblem(ctx, http.StatusConflict, "calendar_message", err.Error())
+	case errors.Is(err, ErrFolderMessagesMoving), errors.Is(err, ErrMessageMoving):
+		return newProblem(ctx, http.StatusConflict, "mail_message_moving", err.Error())
 	case errors.As(err, &rejected):
 		return newProblem(ctx, http.StatusUnprocessableEntity, "smtp_rejected", rejected.Error())
 	default:

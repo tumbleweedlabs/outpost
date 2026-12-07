@@ -4,7 +4,7 @@ import { checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { newIdempotencyKey } from '../api/idempotency';
 import { mailFoldersKey, type MailFolder } from './api';
-import { closeDiscardedCompose } from './compose/store';
+import { beginDiscardOpenDrafts, closeDiscardedCompose } from './compose/store';
 
 export type EmptyMailFolderResult = components['schemas']['EmptyMailFolderResult'];
 
@@ -52,18 +52,29 @@ export function useDeleteMailFolder(userID: string) {
 export function useEmptyMailFolder(userID: string, onEmptied?: (folder: MailFolder) => void) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (id: string): Promise<EmptyMailFolderResult> =>
-      requireData(await apiClient.POST('/api/v1/mail/folders/{id}/empty', { params: { path: { id } } })),
+    mutationFn: async (id: string): Promise<EmptyMailFolderResult> => {
+      const folder = queryClient.getQueryData<MailFolder[]>(mailFoldersKey(userID))?.find((f) => f.id === id);
+      const release =
+        folder?.role === 'drafts'
+          ? beginDiscardOpenDrafts({ all: true, accountID: folder.account_id })
+          : () => undefined;
+      try {
+        const result = requireData(await apiClient.POST('/api/v1/mail/folders/{id}/empty', { params: { path: { id } } }));
+        if (result.folder.role === 'drafts') {
+          closeDiscardedCompose({
+            draftIDs: result.discarded_draft_ids,
+            messageIDs: result.discarded_message_ids,
+          });
+        }
+        return result;
+      } finally {
+        release();
+      }
+    },
     onSuccess: (result) => {
       queryClient.setQueryData<MailFolder[]>(mailFoldersKey(userID), (folders) =>
         folders?.map((f) => (f.id === result.folder.id ? result.folder : f)),
       );
-      if (result.folder.role === 'drafts') {
-        closeDiscardedCompose({
-          draftIDs: result.discarded_draft_ids,
-          messageIDs: result.discarded_message_ids,
-        });
-      }
       onEmptied?.(result.folder);
     },
     onSettled: () => {

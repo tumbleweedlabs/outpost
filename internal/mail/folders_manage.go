@@ -691,6 +691,9 @@ func (s *Service) EmptyFolder(ctx context.Context, workspaceID, userID, folderID
 					return err
 				}
 				if !owned {
+					if m.Uidvalidity == 0 {
+						return ErrFolderMessagesMoving
+					}
 					unownedMsgs = append(unownedMsgs, m)
 				}
 			}

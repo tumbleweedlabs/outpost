@@ -4,7 +4,7 @@ import { requireData } from '../../api/result';
 import type { components } from '../../api/schema';
 import { mailFoldersKey } from '../api';
 import { fieldsFromDraft } from '../compose/drafts';
-import { closeDiscardedCompose, openCompose } from '../compose/store';
+import { beginDiscardOpenDrafts, closeDiscardedCompose, openCompose } from '../compose/store';
 
 export type DraftsViewItem = components['schemas']['MailDraftsViewItem'];
 export type DraftsViewPage = components['schemas']['MailDraftsViewPage'];
@@ -56,18 +56,23 @@ export async function openRemoteDraft(messageID: string) {
 // scope when `all` is true) and closes the open composer immediately if any
 // discarded draft or promoted remote message is currently open.
 export async function discardMailDrafts(req: DiscardDraftsRequest): Promise<DiscardMailDraftsResult> {
-  const result = requireData(
-    await apiClient.POST('/api/v1/mail/drafts/discard', {
-      body: {
-        draft_ids: req.draftIDs && req.draftIDs.length > 0 ? req.draftIDs : undefined,
-        message_ids: req.messageIDs && req.messageIDs.length > 0 ? req.messageIDs : undefined,
-        all: req.all || undefined,
-        account_id: req.accountID || undefined,
-      },
-    }),
-  );
-  closeDiscardedCompose({ draftIDs: result.draft_ids, messageIDs: result.message_ids });
-  return result;
+  const release = beginDiscardOpenDrafts(req);
+  try {
+    const result = requireData(
+      await apiClient.POST('/api/v1/mail/drafts/discard', {
+        body: {
+          draft_ids: req.draftIDs && req.draftIDs.length > 0 ? req.draftIDs : undefined,
+          message_ids: req.messageIDs && req.messageIDs.length > 0 ? req.messageIDs : undefined,
+          all: req.all || undefined,
+          account_id: req.accountID || undefined,
+        },
+      }),
+    );
+    closeDiscardedCompose({ draftIDs: result.draft_ids, messageIDs: result.message_ids });
+    return result;
+  } finally {
+    release();
+  }
 }
 
 export function useDiscardMailDrafts(userID: string) {
