@@ -463,4 +463,51 @@ describe('SearchController', () => {
     expect(h.controller.getSnapshot().search).toBe('tasks: boiler is:open');
     expect(h.controller.getSnapshot().settledQuery).toBe('boiler is:open');
   });
+
+  it('launches a promoted Spotlight App entry on Enter immediately with zero debounce wait', () => {
+    const h = createHarness({
+      env: { activePillar: 'drive', locationSearch: {} },
+    });
+
+    h.controller.handleFocusRequest({ scope: null, open: true });
+    h.controller.handleInputValueChange('cal', 'input-change');
+    expect(h.controller.getSnapshot().open).toBe(true);
+    expect(h.controller.getSnapshot().ready).toBe(false);
+    expect(h.hasPendingDebounce()).toBe(true);
+
+    const openCalendar = vi.fn();
+    const openSeeAll = vi.fn();
+    const appEntry: SearchEntry = {
+      id: '/calendar',
+      label: 'Calendar',
+      kind: 'navigation',
+      appPrefixes: ['calendar'],
+      icon: Search,
+      run: openCalendar,
+    };
+    const seeAllEntry: SearchEntry = {
+      id: 'all-drive',
+      label: 'See all in Drive',
+      kind: 'see-all',
+      pillar: 'drive',
+      icon: Search,
+      run: openSeeAll,
+    };
+
+    const outcome = h.controller.handleKeyDown({
+      key: 'Enter',
+      shiftKey: false,
+      isComposing: false,
+      highlightedEntry: null,
+      operatorEntries: [],
+      visibleEntries: [appEntry, seeAllEntry],
+    });
+    expect(outcome).toEqual({ preventDefault: true, stopPropagation: false, preventBaseUIHandler: true });
+    expect(openCalendar).toHaveBeenCalledTimes(1);
+    expect(openSeeAll).not.toHaveBeenCalled();
+    expect(h.recents).toHaveLength(0);
+    expect(h.controller.getSnapshot().open).toBe(false);
+    expect(h.controller.getSnapshot().search).toBe('');
+    expect(h.hasPendingDebounce()).toBe(false);
+  });
 });
