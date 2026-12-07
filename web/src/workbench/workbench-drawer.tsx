@@ -173,11 +173,12 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
     enabled: showTasksPanel,
   });
   const activeTasks = useMemo(() => {
+    if (!columnsQuery.data) return [];
     const items = tasksQuery.data ?? [];
     return items.filter(
       (task) => !task.parent_id && !task.deleted_at && !task.archived_at && !doneColumnIDs.has(task.column_id),
     );
-  }, [doneColumnIDs, tasksQuery.data]);
+  }, [columnsQuery.data, doneColumnIDs, tasksQuery.data]);
 
   // Clear surface-local task overlays on route changes (WorkbenchStub clears store-level overlays).
   const prevPathnameRef = useRef(pathname);
@@ -414,7 +415,7 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
                     timeFormat={timeFormat}
                     inboxColumnID={inboxColumn?.id}
                     tasks={activeTasks}
-                    isLoading={tasksQuery.isLoading}
+                    isLoading={tasksQuery.isLoading || columnsQuery.isPending}
                     pendingToggle={toggleDone.isPending}
                     onOpenTask={(ref) => setOpenTaskRef(ref)}
                     onToggleDone={handleToggleDone}
