@@ -199,7 +199,7 @@ describe('computeThreadBarLayout', () => {
       separatorBeforeOverflow: false,
     });
 
-    // At 220px, add_to_calendar folds into overflow while remaining inline actions + overflow button fit.
+    // At 220px, both add_to_tasks and add_to_calendar (and lower-priority items) fold into overflow.
     // Width for 5 inline (move[3] + sep + snooze + add_to_tasks) + gap + overflow: 104 + 17 + 68 + 4 + 32 = 225 > 220
     // Width for 4 inline (move[3] + sep + snooze) + gap + overflow: 104 + 17 + 32 + 4 + 32 = 189 <= 220
     expect(computeThreadBarLayout(fullInboxItems, metrics(220))).toEqual({

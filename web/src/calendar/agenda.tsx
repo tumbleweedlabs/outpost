@@ -880,7 +880,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       if (eventForm || calendarForm || openTaskRef) return;
       if (hasSeed) {
         openEvent('new', {
-          createTime: nextWholeHourRange(clock.wallClock(new Date())),
+          createTime: nextWholeHourRange(new Date(), clock.wallClock),
           ...(seedTitle ? { seedTitle } : {}),
           ...(seedDescription ? { seedDescription } : {}),
         });
@@ -1611,7 +1611,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
             useCalendarEventDraft.getState().clear(userID);
             setDraft(undefined);
             openEvent('new', {
-              createTime: nextWholeHourRange(clock.wallClock(new Date())),
+              createTime: nextWholeHourRange(new Date(), clock.wallClock),
               ...(nextSeed.title ? { seedTitle: nextSeed.title } : {}),
               ...(nextSeed.description ? { seedDescription: nextSeed.description } : {}),
             });
