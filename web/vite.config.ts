@@ -1,6 +1,6 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { defineConfig, type Plugin, type ProxyOptions } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
@@ -43,6 +43,100 @@ function pdfResources(): Plugin {
   };
 }
 
+function collectLocalCssImports(cssFile: string, webRoot: string, seen = new Set<string>()): string[] {
+  const abs = resolve(cssFile);
+  if (seen.has(abs) || !existsSync(abs)) return [];
+  seen.add(abs);
+  const stripped = readFileSync(abs, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const results: string[] = [];
+  const importRe = /@import\s+(?:url\(\s*(?:(['"])([^'"]+)\1|([^)\s'"]+))\s*\)|(['"])([^'"]+)\4)/g;
+  for (const match of stripped.matchAll(importRe)) {
+    const specifier = match[2] ?? match[3] ?? match[5];
+    if (!specifier) continue;
+    let target: string;
+    if (specifier.startsWith('./') || specifier.startsWith('../')) {
+      target = resolve(dirname(abs), specifier);
+    } else if (specifier.startsWith('/src/')) {
+      target = resolve(webRoot, specifier.slice(1));
+    } else {
+      continue;
+    }
+    if (!existsSync(target)) continue;
+    const relTarget = relative(webRoot, target).replaceAll('\\', '/');
+    if (relTarget.startsWith('..')) continue;
+    results.push(relTarget);
+    results.push(...collectLocalCssImports(target, webRoot, seen));
+  }
+  return results;
+}
+
+function normalizeModuleId(id: string, webRoot: string): string | null {
+  if (id.startsWith('\0')) return null;
+  const clean = id.split('?')[0] ?? '';
+  if (!clean) return null;
+  return relative(webRoot, clean).replaceAll('\\', '/');
+}
+
+function bundleModules(): Plugin {
+  let webRoot = process.cwd();
+  return {
+    name: 'outpost-bundle-modules',
+    apply: 'build',
+    configResolved(config) {
+      webRoot = config.root;
+    },
+    generateBundle(_options, bundle) {
+      const chunks: Record<string, { moduleIds: string[]; imports: string[]; css: string[] }> = {};
+      for (const fileName of Object.keys(bundle).sort()) {
+        const item = bundle[fileName];
+        if (!item || item.type !== 'chunk') continue;
+        const moduleIds = new Set<string>();
+        for (const rawId of item.moduleIds) {
+          const rel = normalizeModuleId(rawId, webRoot);
+          if (!rel) continue;
+          moduleIds.add(rel);
+          if (rel.startsWith('src/') && rel.endsWith('.css')) {
+            const cleanPath = rawId.split('?')[0] ?? '';
+            for (const cssImp of collectLocalCssImports(cleanPath, webRoot)) {
+              moduleIds.add(cssImp);
+            }
+          }
+        }
+        chunks[fileName] = {
+          moduleIds: [...moduleIds].sort(),
+          imports: [...item.imports].sort(),
+          css: [...(item.viteMetadata?.importedCss ?? [])].sort(),
+        };
+      }
+
+      const modules: Record<string, { importedIds: string[] }> = {};
+      for (const rawId of [...this.getModuleIds()].sort()) {
+        const rel = normalizeModuleId(rawId, webRoot);
+        if (!rel || !rel.startsWith('src/')) continue;
+        const info = this.getModuleInfo(rawId);
+        const importedIds = new Set<string>();
+        for (const rawImp of info?.importedIds ?? []) {
+          const impRel = normalizeModuleId(rawImp, webRoot);
+          if (impRel && impRel !== rel) importedIds.add(impRel);
+        }
+        if (rel.endsWith('.css')) {
+          const cleanPath = rawId.split('?')[0] ?? '';
+          for (const cssImp of collectLocalCssImports(cleanPath, webRoot)) {
+            if (cssImp !== rel) importedIds.add(cssImp);
+          }
+        }
+        modules[rel] = { importedIds: [...importedIds].sort() };
+      }
+
+      this.emitFile({
+        type: 'asset',
+        fileName: '.vite/bundle-modules.json',
+        source: JSON.stringify({ chunks, modules }, null, 2) + '\n',
+      });
+    },
+  };
+}
+
 const devBackend = process.env.OUTPOST_DEV_BACKEND ?? 'http://127.0.0.1:8080';
 const devHost = process.env.OUTPOST_DEV_HOST ?? '';
 const devHostName = /[a-z]/i.test(devHost) && devHost !== 'auto' && devHost !== 'localhost' ? devHost : '';
@@ -74,6 +168,7 @@ export default defineConfig({
     react(),
     tailwindcss(),
     pdfResources(),
+    bundleModules(),
     {
       name: 'outpost-appearance-bootstrap',
       transformIndexHtml(html) {
@@ -88,6 +183,7 @@ export default defineConfig({
   ],
   build: {
     outDir: 'build',
+    manifest: true,
     assetsInlineLimit: 0,
     license: { fileName: 'third-party-licenses.md' },
   },

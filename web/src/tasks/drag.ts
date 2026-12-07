@@ -1,5 +1,5 @@
 import { announce, cleanup as cleanupLiveRegion } from '@atlaskit/pragmatic-drag-and-drop-live-region';
-import type { Task, TaskColumn } from './api';
+import type { Task, TaskColumn } from './api/types';
 
 export const NEST_HOLD_MS = 500;
 

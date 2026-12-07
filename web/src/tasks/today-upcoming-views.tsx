@@ -2,15 +2,12 @@ import { CalendarDays, Repeat } from 'lucide-react';
 import { useMemo, type ReactNode } from 'react';
 import type { TimeFormat } from '../calendar/dates';
 import type { SelectionController } from '../components/selection';
-import {
-  effectiveShowDate,
-  formatDueDate,
-  isTaskEffectivelyDone,
-  type Task,
-  type TaskWaitingOn,
-} from './api';
+import { effectiveShowDate, formatDueDate, isTaskEffectivelyDone } from './api/format';
+import type { Task, TaskWaitingOn } from './api/types';
 import { DueChip, EventDeletedBanner, TaskCheck } from './card';
 import { isTaskBlocked, WaitingLine } from './waiting-picker';
+import './list.css';
+import './tasks.css';
 
 export function TaskRow({
   task,

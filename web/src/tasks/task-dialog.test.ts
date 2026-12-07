@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Task, TaskColumn } from './api';
+import type { Task, TaskColumn } from './api/types';
 import {
   dialogSiblings,
   orderedBoardTasks,

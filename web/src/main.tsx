@@ -4,7 +4,10 @@ import { RouterProvider } from '@tanstack/react-router';
 import '@fontsource-variable/inter';
 import '@fontsource-variable/jetbrains-mono';
 import './styles.css';
-import { queryClient, router } from './routing/router';
+import { installChunkReloadHandler } from './routing/chunk-reload';
+import { isSpeculativePreload, queryClient, router } from './routing/router';
+
+installChunkReloadHandler(undefined, { isSpeculative: isSpeculativePreload });
 
 createRoot(document.getElementById('root')!).render(
   <QueryClientProvider client={queryClient}>

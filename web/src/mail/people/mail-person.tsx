@@ -1,10 +1,14 @@
 import { BookUser, Copy, PenSquare } from 'lucide-react';
 import { createContext, Fragment, useContext, useState, type ReactNode } from 'react';
+import { LazyBoundary, lazyComponent } from '../../components/ui/lazy-boundary';
 import { Menu, MenuItem, MenuTrigger } from '../../components/ui/menu';
 import { openCompose } from '../compose/store';
 import { formatRecipient } from '../compose/recipient-suggestions';
-import { AddContactSheet } from '../../contacts/add-contact-sheet';
 import './people.css';
+
+const LazyAddContactSheet = lazyComponent(() =>
+  import('../../contacts/add-contact-sheet').then((m) => ({ default: m.AddContactSheet })),
+);
 
 export type MailPersonAddress = { name?: string | null; address?: string | null };
 
@@ -28,7 +32,11 @@ export function MailPersonScope({ userID, onAdd, children }: {
   return (
     <AddContact.Provider value={add}>
       {children}
-      {adding && <AddContactSheet userID={userID} name={adding.name} address={adding.address} close={() => setAdding(undefined)} />}
+      {adding && (
+        <LazyBoundary label="Add to Contacts" resetKey={adding} onError={() => setAdding(undefined)}>
+          <LazyAddContactSheet userID={userID} name={adding.name} address={adding.address} close={() => setAdding(undefined)} />
+        </LazyBoundary>
+      )}
     </AddContact.Provider>
   );
 }
@@ -65,7 +73,11 @@ export function MailPerson({ userID, person, children }: {
           <BookUser size={15} aria-hidden="true" />Add to Contacts…
         </MenuItem>
       </Menu>
-      {adding && <AddContactSheet userID={userID} name={name} address={address} close={() => setAdding(false)} />}
+      {adding && (
+        <LazyBoundary label="Add to Contacts" resetKey={`${adding}:${address}`} onError={() => setAdding(false)}>
+          <LazyAddContactSheet userID={userID} name={name} address={address} close={() => setAdding(false)} />
+        </LazyBoundary>
+      )}
     </>
   );
 }

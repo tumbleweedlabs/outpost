@@ -1,0 +1,426 @@
+import { useQueryClient } from '@tanstack/react-query';
+import { useMemo, useRef, useState, type DragEvent } from 'react';
+import type { SelectionController } from '../components/selection';
+import { closeToast, showToast } from '../components/ui/toast';
+import type { MailFolder, MailMessageDetail } from './api';
+import { MAIL_ROWS_DRAG_TYPE } from './folder-manage';
+import { folderLabel } from './folder-tree';
+import {
+  resolveDraggedMailRows,
+  type MailDragContext,
+  type MailDropVerdict,
+} from './mail-drag';
+import { messageRow, rowNoun, type ListRow, type UndoPoint } from './mail-list-rows';
+import { isStackedViewport } from './reading-split';
+import { snoozeAllowed, useMailSnooze, useMailUnsnooze } from './snooze/snooze-api';
+import { SnoozeMenu, type SnoozeMenuHandle } from './snooze/snooze-menu';
+import { formatWakeAt } from './snooze/snooze-times';
+import type { ShortcutBindings } from './thread-bar';
+import { availableActions } from './triage';
+import { movingActions, useMailAction, type MailMessageAction } from './triage-api';
+import { claimMoves, movedNotice, stillUndoable, undoMoves, type MovedMessage } from './undo';
+import type { MailSelection } from './unified-nav';
+
+export interface ConfirmDeleteState {
+  rows: ListRow[];
+  allowed: ReadonlySet<MailMessageAction>;
+}
+
+interface UseMailTriageOptions {
+  userID: string;
+  selection: MailSelection;
+  selectedFolderRole: string | undefined;
+  searchActive: boolean;
+  selectionScopeKey: string;
+  folders: MailFolder[];
+  visibleRows: ListRow[];
+  rowSelection: SelectionController<ListRow>;
+  selectedMessageID: string | null;
+  pinnedMessageID: string | null;
+  setPinnedMessageID: (id: string | null) => void;
+  selectedSummary: Pick<ListRow, 'id'> | null;
+  readingConversation: boolean;
+  activeMessage: MailMessageDetail | null;
+  handleSelectMessage: (id: string | null, passive?: boolean) => void;
+  zone: string;
+  shortcutBindings: ShortcutBindings;
+}
+
+export function useMailTriage({
+  userID,
+  selection,
+  selectedFolderRole,
+  searchActive,
+  selectionScopeKey,
+  folders,
+  visibleRows,
+  rowSelection,
+  selectedMessageID,
+  pinnedMessageID,
+  setPinnedMessageID,
+  selectedSummary,
+  readingConversation,
+  activeMessage,
+  handleSelectMessage,
+  zone,
+  shortcutBindings,
+}: UseMailTriageOptions) {
+  // Triage: shared selection controller, the actions this folder or view offers, and the action runner.
+  const actionScopeRole = searchActive || selection.kind === 'scheduled'
+    ? undefined
+    : selection.kind === 'folder'
+      ? selectedFolderRole
+      : selection.id === 'all_inboxes'
+        ? 'inbox'
+        : selection.id === 'drafts' || selection.id === 'sent' || selection.id === 'snoozed'
+          ? selection.id
+          : undefined;
+  const actions = useMemo(() => availableActions(actionScopeRole), [actionScopeRole]);
+
+  const mailAction = useMailAction(userID);
+  const queryClient = useQueryClient();
+  const [confirmDelete, setConfirmDelete] = useState<ConfirmDeleteState | null>(null);
+  // The list on screen now, so an Undo that comes later restores the selection
+  // and the open message only to the list they were in.
+  const scopeKeyRef = useRef(selectionScopeKey);
+  scopeKeyRef.current = selectionScopeKey;
+  const [moveRows, setMoveRows] = useState<ListRow[] | null>(null);
+  const [snoozeRows, setSnoozeRows] = useState<ListRow[] | null>(null);
+  const [dragRows, setDragRows] = useState<ListRow[] | null>(null);
+  const dragRowsRef = useRef<ListRow[] | null>(null);
+  const dragRowIDs = useMemo(() => new Set((dragRows ?? []).map((row) => row.id)), [dragRows]);
+
+  const selectedRow = useMemo(
+    () => visibleRows.find((row) => row.id === selectedMessageID) ?? null,
+    [visibleRows, selectedMessageID],
+  );
+  const activeMessageFolderRole = activeMessage
+    ? folders.find((f) => f.id === activeMessage.folder_id)?.role
+    : undefined;
+  const readerActions = useMemo(() => {
+    if (readingConversation) {
+      // The conversation reader has its own read toggle, which also keeps the
+      // conversation from being marked read again after the delay.
+      const withoutRead = new Set(actions);
+      withoutRead.delete('mark_read');
+      withoutRead.delete('mark_unread');
+      return withoutRead;
+    }
+    const role = activeMessageFolderRole ?? selectedRow?.folderRole ?? actionScopeRole;
+    return availableActions(role);
+  }, [readingConversation, actions, activeMessageFolderRole, selectedRow?.folderRole, actionScopeRole]);
+
+  const selectedRows = rowSelection.selectedItems;
+  const selecting = rowSelection.bulkActive;
+
+  function allowedActionsForRows(rows: ListRow[]): ReadonlySet<MailMessageAction> {
+    if (!searchActive || rows.length === 0) return actions;
+    const roles = new Set(rows.map((row) => row.folderRole ?? ''));
+    if (roles.size === 1) {
+      const [onlyRole] = roles;
+      if (onlyRole === 'trash' || onlyRole === 'spam' || onlyRole === 'archive' || onlyRole === 'sent' || onlyRole === 'drafts') {
+        return availableActions(onlyRole);
+      }
+    }
+    if (rows.every((row) => row.folderRole === 'trash' || row.folderRole === 'spam')) {
+      return new Set<MailMessageAction>(['mark_read', 'mark_unread', 'flag', 'unflag', 'pin', 'unpin', 'trash', 'delete']);
+    }
+    return actions;
+  }
+
+  const bulkActions = useMemo(
+    () => allowedActionsForRows(selectedRows),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [searchActive, actions, selectedRows],
+  );
+
+  /** The selected rows, or the open row when nothing is selected. */
+  function actionTargets(): ListRow[] {
+    if (selectedRows.length > 0) return selectedRows;
+    if (selectedRow) return [selectedRow];
+    if (selectedSummary && activeMessage && activeMessage.id === selectedSummary.id) {
+      return [messageRow(activeMessage)];
+    }
+    return [];
+  }
+
+  function undoPoint(ids: string[]): UndoPoint {
+    return {
+      scopeKey: selectionScopeKey,
+      open: selectedMessageID && ids.includes(selectedMessageID) ? selectedMessageID : null,
+      selected: selectedRows.map((row) => row.id),
+      touchMode: rowSelection.touchMode,
+    };
+  }
+
+  /**
+   * "Archived 1 conversation · Undo". Undo also works with Z and Ctrl+Z.
+   * Conversations are counted as the User picked them; single messages as
+   * the ones that moved, since a search can pick mail already there.
+   */
+  function offerUndo(
+    rows: ListRow[],
+    moved: MovedMessage[],
+    before: UndoPoint,
+    notice: (count: number, noun: string) => string,
+    options: { snoozed?: boolean; undoable?: boolean } = {},
+  ) {
+    if (moved.length === 0) return;
+    const noun = rowNoun(rows);
+    const message = notice(noun === 'conversation' ? rows.length : moved.length, noun === 'conversation' ? noun : 'message');
+    const token = claimMoves(moved);
+    // Mail that left Snoozed can't be put back there by a move: its wake
+    // time is gone.
+    const fromSnoozed = moved.some((m) => folders.find((f) => f.id === m.from_folder_id)?.role === 'snoozed');
+    if (fromSnoozed || options.undoable === false) {
+      showToast({ message });
+      return;
+    }
+    showToast({ message, action: { label: 'Undo', run: () => void runUndo(token, moved, before, options.snoozed ?? false) } });
+  }
+
+  async function runUndo(token: number, all: MovedMessage[], before: UndoPoint, snoozed: boolean) {
+    const moved = stillUndoable(token, all);
+    if (moved.length === 0) {
+      showToast({ message: 'That mail has moved again since, so there’s nothing to undo' });
+      return;
+    }
+    // The undo may wait for the move to reach the mail server first.
+    const pending = showToast({ message: 'Undoing…', duration: 0 });
+    try {
+      await undoMoves(queryClient, userID, moved, snoozed);
+    } catch (error) {
+      showToast({ id: pending, message: 'Couldn’t undo that', detail: error instanceof Error ? error.message : undefined, tone: 'error' });
+      return;
+    }
+    closeToast(pending);
+    if (before.scopeKey !== scopeKeyRef.current) return;
+    if (before.selected.length >= 2 || (before.touchMode && before.selected.length > 0)) {
+      rowSelection.clear();
+      if (before.touchMode) {
+        for (const id of before.selected) rowSelection.enterTouchMode(id);
+      } else {
+        for (const id of before.selected) rowSelection.select(id, 'toggle');
+      }
+    } else if (before.open && !isStackedViewport()) {
+      rowSelection.setSingle(before.open);
+    }
+    // The message comes back open, but unread until the User reads it.
+    if (before.open && !isStackedViewport()) {
+      handleSelectMessage(before.open, true);
+    }
+  }
+
+  /**
+   * Archive, trash, snooze and the other moves open the next message in the
+   * list, unread until the User acts on it. On a phone they go back to the
+   * list instead: nothing opens there by itself.
+   */
+  function leaveRows(ids: string[]) {
+    const gone = new Set(ids);
+    let nextID: string | null = null;
+    if (selectedMessageID && gone.has(selectedMessageID)) {
+      const index = visibleRows.findIndex((row) => row.id === selectedMessageID);
+      const next = isStackedViewport()
+        ? undefined
+        : visibleRows.slice(index + 1).find((row) => !gone.has(row.id)) ??
+          visibleRows.slice(0, Math.max(index, 0)).reverse().find((row) => !gone.has(row.id));
+      nextID = next?.id ?? null;
+      handleSelectMessage(nextID, true);
+      if (pinnedMessageID && gone.has(pinnedMessageID)) setPinnedMessageID(null);
+    }
+    const remainingSelected = selectedRows.filter((row) => !gone.has(row.id));
+    if (remainingSelected.length === 0) {
+      if (nextID) rowSelection.setSingle(nextID);
+      else rowSelection.clear();
+    } else {
+      for (const id of ids) rowSelection.deselect(id);
+    }
+  }
+
+  function runAction(
+    action: MailMessageAction,
+    rows: ListRow[] = actionTargets(),
+    allowed: ReadonlySet<MailMessageAction> = rows.length === 1 && rows[0]?.id === selectedSummary?.id && !selecting
+      ? readerActions
+      : allowedActionsForRows(rows),
+    destinationFolderID?: string,
+    confirmed = false,
+  ) {
+    // A move to a folder the User chose goes through the same action and job.
+    if (rows.length === 0 || (action === 'move' ? !destinationFolderID : !allowed.has(action))) return;
+    // Deleting for good can't be undone, so it asks first.
+    if (action === 'delete' && !confirmed) {
+      setConfirmDelete({ rows, allowed });
+      return;
+    }
+    const ids = rows.map((row) => row.id);
+    const before = undoPoint(ids);
+    if (movingActions.has(action)) leaveRows(ids);
+    mailAction.mutateAsync({
+      action,
+      rowIDs: ids,
+      folderID: !searchActive && selection.kind === 'folder' ? selection.id : undefined,
+      view: !searchActive && selection.kind === 'unified' ? selection.id : undefined,
+      destinationFolderID,
+    }).then((result) => {
+      if (action === 'delete' || !movingActions.has(action)) return;
+      const destination = action === 'move' ? folders.find((f) => f.id === destinationFolderID) : undefined;
+      offerUndo(rows, result.moved, before, (count, noun) =>
+        movedNotice(action, count, noun, destination ? folderLabel(destination) : undefined));
+    }, () => {});
+  }
+
+  // Snooze: the rows leave the list now and come back to the Inbox at the chosen time.
+  const mailSnooze = useMailSnooze(userID);
+  const mailUnsnooze = useMailUnsnooze(userID);
+  const bulkSnoozeRef = useRef<SnoozeMenuHandle>(null);
+  const readerSnoozeRef = useRef<SnoozeMenuHandle>(null);
+  const inSnoozed = actionScopeRole === 'snoozed';
+
+  function canSnooze(rows: ListRow[]) {
+    return rows.length > 0 && rows.every((row) => snoozeAllowed(row.folderRole ?? actionScopeRole));
+  }
+
+  function runSnooze(rows: ListRow[], wakeAt: Date) {
+    if (!canSnooze(rows)) return;
+    const ids = rows.map((row) => row.id);
+    // Mail already snoozed only gets a new time, so it stays in the list.
+    const before = undoPoint(ids);
+    if (!rows.every((row) => (row.folderRole ?? actionScopeRole) === 'snoozed')) leaveRows(ids);
+    mailSnooze.mutateAsync({
+      rowIDs: ids,
+      wakeAt,
+      folderID: !searchActive && selection.kind === 'folder' ? selection.id : undefined,
+      view: !searchActive && selection.kind === 'unified' ? selection.id : undefined,
+    }).then((result) => {
+      // Waking a conversation wakes all of it, so Undo is offered only when
+      // none of it was snoozed already.
+      const moved = new Set(result.moved.map((m) => m.message_id));
+      const undoable = result.snoozed.every((id) => moved.has(id));
+      offerUndo(rows, result.moved, before, (count, noun) => movedNotice('snooze', count, noun, formatWakeAt(wakeAt, zone)), {
+        snoozed: true,
+        undoable,
+      });
+    }, () => {});
+  }
+
+  function runUnsnooze(rows: ListRow[]) {
+    const ids = rows.map((row) => row.id);
+    leaveRows(ids);
+    mailUnsnooze.mutate(ids);
+  }
+
+  function snoozeMenu(variant: 'icon' | 'toolbar', rows: ListRow[]) {
+    if (!canSnooze(rows)) return null;
+    return (
+      <SnoozeMenu
+        ref={variant === 'icon' ? bulkSnoozeRef : readerSnoozeRef}
+        variant={variant}
+        shortcut={shortcutBindings['mail.snooze']}
+        zone={zone}
+        snoozedUntil={rows.length === 1 ? rows[0]?.snoozedUntil : undefined}
+        canUnsnooze={inSnoozed}
+        pending={mailSnooze.isPending || mailUnsnooze.isPending}
+        onSnooze={(wakeAt) => runSnooze(rows, wakeAt)}
+        onUnsnooze={() => runUnsnooze(rows)}
+      />
+    );
+  }
+
+  function openMovePicker() {
+    const rows = actionTargets();
+    if (rows.length > 0) setMoveRows(rows);
+  }
+
+  function startMailDrag(e: DragEvent, row: ListRow) {
+    const rows = resolveDraggedMailRows(row, rowSelection.isSelected(row.id), selectedRows);
+    e.dataTransfer.effectAllowed = 'copyMove';
+    e.dataTransfer.setData(MAIL_ROWS_DRAG_TYPE, rows.map((r) => r.id).join(','));
+    e.dataTransfer.setData('text/plain', rows.length === 1 ? row.subject || '(No subject)' : `${rows.length} messages`);
+    dragRowsRef.current = rows;
+    setDragRows(rows);
+  }
+
+  function clearMailDrag() {
+    dragRowsRef.current = null;
+    setDragRows(null);
+  }
+
+  function allowedActionsForDrag(rows: ListRow[]): ReadonlySet<MailMessageAction> {
+    if (rows.length === 1 && rows[0]?.id === selectedSummary?.id && !selecting && !readingConversation) {
+      return readerActions;
+    }
+    return allowedActionsForRows(rows);
+  }
+
+  function currentDragContext(): MailDragContext {
+    const rows = dragRowsRef.current ?? dragRows ?? [];
+    return {
+      rows,
+      fromFolderID: !searchActive && selection.kind === 'folder' ? selection.id : undefined,
+      fromUnifiedView: !searchActive
+        ? selection.kind === 'scheduled'
+          ? 'scheduled'
+          : selection.kind === 'unified'
+            ? selection.id
+            : undefined
+        : undefined,
+      fromSearch: searchActive,
+      allowedActions: allowedActionsForDrag(rows),
+    };
+  }
+
+  function applyDropVerdict(verdict: MailDropVerdict) {
+    const rows = dragRowsRef.current ?? dragRows;
+    clearMailDrag();
+    if (!rows || rows.length === 0 || verdict.status === 'noop') return;
+    if (verdict.status === 'invalid') {
+      showToast({ tone: 'error', message: verdict.message, detail: verdict.detail });
+      return;
+    }
+    if (verdict.action === 'move') {
+      runAction('move', rows, undefined, verdict.folder.id);
+    } else {
+      runAction(verdict.action, rows, allowedActionsForDrag(rows));
+    }
+  }
+
+  const actionError = mailAction.error ?? mailSnooze.error ?? mailUnsnooze.error;
+  const anyActionPending = mailAction.isPending || mailSnooze.isPending || mailUnsnooze.isPending;
+
+  return {
+    actionScopeRole,
+    selectedRow,
+    readerActions,
+    bulkActions,
+    allowedActionsForRows,
+    actionTargets,
+    runAction,
+    mailActionPending: mailAction.isPending,
+    anyActionPending,
+    actionError,
+    confirmDelete,
+    setConfirmDelete,
+    moveRows,
+    setMoveRows,
+    openMovePicker,
+    snoozeRows,
+    setSnoozeRows,
+    bulkSnoozeRef,
+    readerSnoozeRef,
+    inSnoozed,
+    canSnooze,
+    runSnooze,
+    runUnsnooze,
+    snoozeMenu,
+    dragging: dragRows !== null,
+    dragRowIDs,
+    startMailDrag,
+    clearMailDrag,
+    currentDragContext,
+    applyDropVerdict,
+  };
+}
+
+export type MailTriageController = ReturnType<typeof useMailTriage>;

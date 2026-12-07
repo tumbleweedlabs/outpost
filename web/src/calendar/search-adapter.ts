@@ -1,7 +1,7 @@
 import { CalendarDays } from 'lucide-react';
 import { focusFirstSearchResult, type PillarSearchAdapter } from '../shell/search-adapter';
 import { formatDate, preferredCalendarClock, validateCalendarSearch, type CalendarSearch } from './dates';
-import { calendarResultLocation, searchCalendarRequest, type CalendarSearchHit } from './search';
+import { calendarResultLocation, searchCalendarRequest, type CalendarSearchHit } from './search-query';
 
 export interface CalendarSearchAdapterDeps {
   search?: typeof searchCalendarRequest;

@@ -1,7 +1,12 @@
-import type { ReactNode } from 'react';
+import { type ReactNode } from 'react';
 import { create } from 'zustand';
-import { ComposeHost } from './compose/compose-sheet';
-import './mail.css';
+import { LazyBoundary, lazyComponent } from '../components/ui/lazy-boundary';
+import { useCompose } from './compose/store';
+import './shell-slots.css';
+
+const LazyComposeHost = lazyComponent(() =>
+  import('./compose/compose-sheet').then((m) => ({ default: m.ComposeHost })),
+);
 
 export type MailBadgeMode = 'count' | 'dot' | 'off';
 
@@ -97,6 +102,8 @@ export function MailRailBadge() {
 
 export function MailDockedComposerMount({ userID }: { userID: string }) {
   const composerContent = useMailShellSlots((s) => s.composerContent);
+  const sessionKey = useCompose((s) => s.session?.key ?? null);
+  const needsComposeHost = useCompose((s) => s.session?.placement === 'docked' || s.sending !== null);
 
   return (
     <div
@@ -106,7 +113,20 @@ export function MailDockedComposerMount({ userID }: { userID: string }) {
       data-open={composerContent ? 'true' : 'false'}
     >
       {composerContent}
-      <ComposeHost userID={userID} />
+      {needsComposeHost && (
+        <LazyBoundary
+          label="Email composer"
+          resetKey={sessionKey}
+          onError={() => {
+            const current = useCompose.getState().session;
+            if (current?.placement === 'docked') {
+              useCompose.getState().close(current.key);
+            }
+          }}
+        >
+          <LazyComposeHost userID={userID} />
+        </LazyBoundary>
+      )}
     </div>
   );
 }

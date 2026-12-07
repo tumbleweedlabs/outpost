@@ -10,6 +10,7 @@
     "build": "vite build",
     "test": "vitest run",
     "test:e2e": "playwright test",
+    "check:bundle": "node scripts/check-bundle.mjs",
     "check:licenses": "node scripts/check-licenses.mjs"
   },
   "dependencies": {

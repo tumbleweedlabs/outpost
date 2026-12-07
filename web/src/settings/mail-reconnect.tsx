@@ -5,15 +5,11 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { ActionError, PasswordField, SubmitButton, submit, useAction, value } from '../account/controls';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
+import { mailAccountsKey } from '../mail/accounts-query';
 import type { MailAccount } from '../mail/api';
-import { mailAccountsKey } from './mail';
 import { MailOAuthReconnect } from './mail-oauth';
+import { reconnectHash } from './mail-reconnect-hash';
 import './mail-reconnect.css';
-
-/** The address fragment that opens one account's Reconnect form from Mail. */
-export function reconnectHash(accountID: string) {
-  return `reconnect-${accountID}`;
-}
 
 /**
  * The reconnect-required warning on a Mail Account in Settings → Mail, with

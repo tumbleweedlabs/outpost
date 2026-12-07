@@ -1,20 +1,14 @@
 import { Hourglass, ListTodo, Repeat } from 'lucide-react';
 import { useCallback, useMemo, type ReactNode } from 'react';
 import { showToast } from '../components/ui/toast';
-import {
-  formatDueDate,
-  isTaskEffectivelyDone,
-  useLinkedTasks,
-  useLocalToday,
-  useMultiLinkedTasks,
-  useTasksCalendarPrefs,
-  useToggleTaskDone,
-  type Task,
-  type TaskLinkKind,
-} from './api';
-import { DueChip, TaskCheck } from './card';
+import { formatDueDate, isTaskEffectivelyDone } from './api/format';
+import { useLinkedTasks, useMultiLinkedTasks } from './api/links';
+import { useToggleTaskDone } from './api/mutations';
+import { useLocalToday, useTasksCalendarPrefs } from './api/queries';
+import type { Task, TaskLinkKind } from './api/types';
+import { DueChip, TaskCheck } from './card-primitives';
 import type { TaskSurfaceNotice } from './add-to-tasks';
-import { openTaskDialog } from './task-float';
+import { openTaskDialog } from './task-float-store';
 import './add-to-tasks.css';
 
 export interface PartitionedLinkedTasks {

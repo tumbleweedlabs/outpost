@@ -1,0 +1,279 @@
+import { ListPlus, Mail, Plus } from 'lucide-react';
+import type { MutableRefObject } from 'react';
+import { MenuItem } from '../components/ui/menu';
+import { PillarBar, PillarBarLead } from '../shell/pillar-frame';
+import { AddToTasksMenu, type AddToTasksTarget, type useAddToTasksController } from '../tasks/add-to-tasks';
+import { LinkedTasksList } from '../tasks/linked-tasks';
+import { MailAttachments } from './attachments';
+import { MailBackButton } from './back-button';
+import { InlineReply, MessageReplyButtons, ReplyShortcuts, type ReplySource } from './compose/reply';
+import { ConversationReader } from './conversation-reader';
+import { senderInitial } from './format';
+import { MailHTMLBody } from './html-body';
+import { messageRow } from './mail-list-rows';
+import { MessageRecipients, MessageSender } from './message-header';
+import { MailThreadBar, printReader, type ShortcutBindings } from './thread-bar';
+import type { MailReadingController } from './use-mail-reading';
+import type { MailTriageController } from './use-mail-triage';
+import type { MailViewData } from './use-mail-view-data';
+
+interface MailReadingPaneProps {
+  userID: string;
+  phone: boolean;
+  readerSolePane: boolean;
+  selecting: boolean;
+  readerBarReplaced: boolean;
+  shortcutBindings: ShortcutBindings;
+  mailTasks: ReturnType<typeof useAddToTasksController>;
+  conversationToggleReadRef: MutableRefObject<(() => void) | null>;
+  view: MailViewData;
+  reading: MailReadingController;
+  triage: MailTriageController;
+}
+
+export function MailReadingPane({
+  userID,
+  phone,
+  readerSolePane,
+  selecting,
+  readerBarReplaced,
+  shortcutBindings,
+  mailTasks,
+  conversationToggleReadRef,
+  view,
+  reading,
+  triage,
+}: MailReadingPaneProps) {
+  const { accountsByID, showMultipleAccounts, backTo, markReadDelay } = view;
+  const {
+    selectedSummary,
+    readingConversation,
+    activeMessageQuery,
+    activeMessage,
+    activeFocusMessageID,
+    focusMessageInTrash,
+    selectionSeq,
+    readArmed,
+    updateReadPending,
+  } = reading;
+  const { selectedRow, readerActions, mailActionPending } = triage;
+  const activeAccount = activeMessage ? accountsByID.get(activeMessage.account_id) : undefined;
+  const phoneBar = (messages: readonly ReplySource[]) =>
+    phone && selectedSummary ? { userID, threadID: selectedSummary.id, messages } : undefined;
+
+  function renderAddToTasksPhoneItems(target: AddToTasksTarget) {
+    return (
+      <>
+        <MenuItem className="menu-item" onClick={() => mailTasks.startNewTask(target)}>
+          <Plus size={16} strokeWidth={1.5} aria-hidden="true" />
+          Add to Tasks: New task
+        </MenuItem>
+        <MenuItem className="menu-item" onClick={() => mailTasks.openExistingPicker(target)}>
+          <ListPlus size={16} strokeWidth={1.5} aria-hidden="true" />
+          Add to a task…
+        </MenuItem>
+      </>
+    );
+  }
+
+  return (
+    <section
+      className="mail-reading-pane"
+      aria-label="Reading pane"
+      data-testid="mail-reading-pane"
+      onPointerDown={reading.armRead}
+      onWheel={reading.armRead}
+      onScrollCapture={reading.armRead}
+    >
+      {selectedSummary && readingConversation ? (
+        <ConversationReader
+          key={selectedSummary.id}
+          userID={userID}
+          threadID={selectedSummary.id}
+          focusMessageID={activeFocusMessageID}
+          includeTrash={view.includeTrash || focusMessageInTrash}
+          selectionSeq={selectionSeq}
+          markReadDelay={markReadDelay}
+          readArmed={readArmed}
+          accountsByID={accountsByID}
+          showAccount={showMultipleAccounts}
+          backTo={backTo}
+          lead={readerSolePane && !selecting ? <PillarBarLead hideOnPhone /> : undefined}
+          barReplaced={readerBarReplaced}
+          bar={(reader) => {
+            const taskTarget: AddToTasksTarget | null = reader.targetMessage
+              ? {
+                  kind: 'email',
+                  id: reader.targetMessage.id,
+                  title: reader.targetMessage.subject || '(No subject)',
+                }
+              : null;
+            return (
+              <MailThreadBar
+                phone={phoneBar(reader.messages)}
+                label="Conversation actions"
+                available={selectedRow ? readerActions : new Set()}
+                pinned={reader.pinned ?? selectedRow?.isPinned ?? false}
+                flagged={selectedRow?.isFlagged ?? false}
+                unread={reader.unread}
+                pending={mailActionPending}
+                shortcuts={shortcutBindings}
+                onAction={(action) => selectedRow && triage.runAction(action, [selectedRow], readerActions)}
+                onToggleRead={reader.onToggleRead}
+                onMove={selectedRow ? () => triage.setMoveRows([selectedRow]) : undefined}
+                snooze={selectedRow ? triage.snoozeMenu('toolbar', [selectedRow]) : undefined}
+                addToTasks={
+                  taskTarget ? (
+                    <AddToTasksMenu
+                      userID={userID}
+                      target={taskTarget}
+                      variant="icon"
+                      testID="mail-add-to-tasks"
+                    />
+                  ) : undefined
+                }
+                addToTasksPhoneItems={taskTarget ? renderAddToTasksPhoneItems(taskTarget) : undefined}
+                onViewSource={reader.onViewSource}
+                onPrint={reader.onPrint}
+              />
+            );
+          }}
+          toggleReadRef={conversationToggleReadRef}
+          onBack={() => reading.closeReader()}
+        />
+      ) : selectedSummary ? (
+        <article className="mail-reader">
+          <PillarBar className="mail-reader-toolbar" replaced={readerBarReplaced}>
+            {readerSolePane && !selecting && <PillarBarLead hideOnPhone />}
+            <MailBackButton to={backTo} onClick={() => reading.closeReader()} />
+            <MailThreadBar
+              phone={phoneBar(activeMessage ? [activeMessage] : [])}
+              label="Message actions"
+              available={selectedRow || activeMessage ? readerActions : new Set()}
+              pinned={activeMessage?.is_pinned ?? selectedRow?.isPinned ?? false}
+              flagged={activeMessage?.is_flagged ?? selectedRow?.isFlagged ?? false}
+              unread={activeMessage ? !activeMessage.is_read : false}
+              pending={mailActionPending || updateReadPending}
+              shortcuts={shortcutBindings}
+              onAction={(action) => {
+                const target = selectedRow ?? (activeMessage ? messageRow(activeMessage) : null);
+                if (target) triage.runAction(action, [target], readerActions);
+              }}
+              onToggleRead={reading.handleToggleRead}
+              onMove={() => {
+                const target = selectedRow ?? (activeMessage ? messageRow(activeMessage) : null);
+                if (target) triage.setMoveRows([target]);
+              }}
+              snooze={triage.snoozeMenu('toolbar', selectedRow ? [selectedRow] : activeMessage ? [messageRow(activeMessage)] : [])}
+              addToTasks={
+                activeMessage && !activeMessage.is_draft ? (
+                  <AddToTasksMenu
+                    userID={userID}
+                    target={{
+                      kind: 'email',
+                      id: activeMessage.id,
+                      title: activeMessage.subject || '(No subject)',
+                    }}
+                    variant="icon"
+                    testID="mail-add-to-tasks"
+                  />
+                ) : undefined
+              }
+              addToTasksPhoneItems={
+                activeMessage && !activeMessage.is_draft
+                  ? renderAddToTasksPhoneItems({
+                      kind: 'email',
+                      id: activeMessage.id,
+                      title: activeMessage.subject || '(No subject)',
+                    })
+                  : undefined
+              }
+              onViewSource={activeMessage ? () => reading.setSourceOpen(true) : undefined}
+              onPrint={activeMessage ? printReader : undefined}
+            />
+            <ReplyShortcuts
+              userID={userID}
+              threadID={selectedSummary.id}
+              messages={activeMessage ? [activeMessage] : []}
+            />
+          </PillarBar>
+
+          {activeMessageQuery.isPending ? (
+            <div className="mail-reader-empty" role="status">
+              <p className="muted">Loading message…</p>
+            </div>
+          ) : activeMessageQuery.isError || !activeMessage ? (
+            <div className="mail-reader-empty" role="alert">
+              <p className="inline-error">Could not load this message.</p>
+            </div>
+          ) : (
+            <div className="mail-reader-body">
+              <header className="mail-message-header">
+                <h2 className="mail-message-subject">{activeMessage.subject || '(No subject)'}</h2>
+                <div className="mail-sender-bar">
+                  <span className="mail-sender-avatar" aria-hidden="true">
+                    {senderInitial(activeMessage.from)}
+                  </span>
+                  <div className="mail-sender-details">
+                    <MessageSender userID={userID} message={activeMessage} />
+                    <MessageRecipients
+                      userID={userID}
+                      message={activeMessage}
+                      account={showMultipleAccounts ? activeAccount : null}
+                    />
+                  </div>
+                  <MessageReplyButtons userID={userID} threadID={selectedSummary.id} message={activeMessage} />
+                </div>
+                {!activeMessage.is_draft && (
+                  <LinkedTasksList
+                    userID={userID}
+                    kind="email"
+                    targetID={activeMessage.id}
+                    compact
+                    testID="mail-linked-tasks"
+                  />
+                )}
+              </header>
+
+              {activeMessage.has_html ? (
+                <MailHTMLBody
+                  userID={userID}
+                  messageID={activeMessage.id}
+                  subject={activeMessage.subject}
+                  textBody={activeMessage.text_body}
+                />
+              ) : activeMessage.text_body ? (
+                <div className="mail-message-prose" data-testid="mail-message-body">
+                  {activeMessage.text_body}
+                </div>
+              ) : (
+                <div className="mail-message-prose muted" data-testid="mail-message-body">
+                  (Empty message body)
+                </div>
+              )}
+              <MailAttachments userID={userID} messageID={activeMessage.id} attachments={activeMessage.attachments} />
+              <InlineReply userID={userID} threadID={selectedSummary.id} />
+            </div>
+          )}
+        </article>
+      ) : (
+        <>
+          <PillarBar
+            className="mail-reader-toolbar mail-reader-toolbar-empty"
+            aria-hidden="true"
+            replaced={readerBarReplaced}
+          />
+          <div className="mail-reader-empty">
+            <div className="empty-state">
+              <span className="empty-icon">
+                <Mail size={24} strokeWidth={1.5} aria-hidden="true" />
+              </span>
+              <h2>Select a message</h2>
+              <p>Choose a message from the list to read it here.</p>
+            </div>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}

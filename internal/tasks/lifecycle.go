@@ -304,6 +304,50 @@ func (s *Service) cascadeArchiveSubtasksTx(ctx context.Context, q *sqlcgen.Queri
 	return ids, nil
 }
 
+// DeleteTask soft-deletes a task and its Subtasks (moves to Trash).
+func (s *Service) DeleteTask(ctx context.Context, principal *authctx.Principal, idOrRef, ifMatch string) error {
+	return s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := s.authorizeMutationTx(ctx, q, principal); err != nil {
+			return err
+		}
+		row, err := resolveTaskTx(ctx, q, principal.WorkspaceID, idOrRef)
+		if err != nil {
+			return err
+		}
+		if row.DeletedAt.Valid {
+			return ErrNotFound
+		}
+		if err := checkETag(ifMatch, TaskETag(row.ID, row.Version), false); err != nil {
+			return err
+		}
+		nowStr := db.FormatTime(s.clock.Now().UTC())
+		deleted, err := q.SoftDeleteTaskTree(ctx, sqlcgen.SoftDeleteTaskTreeParams{
+			DeletedAt:   sql.NullString{String: nowStr, Valid: true},
+			UpdatedAt:   nowStr,
+			WorkspaceID: principal.WorkspaceID,
+			ID:          row.ID,
+			ParentID:    sql.NullString{String: row.ID, Valid: true},
+		})
+		if err != nil {
+			return fmt.Errorf("tasks: soft delete: %w", err)
+		}
+		deletedIDs := make([]string, 0, len(deleted))
+		for _, item := range deleted {
+			deletedIDs = append(deletedIDs, item.ID)
+			if err := s.clearTaskReminderPushesTx(ctx, q, principal.WorkspaceID, item.ID); err != nil {
+				return err
+			}
+			if err := s.recordTaskChangeTx(ctx, q, principal.WorkspaceID, item.ID, item.ParentID.String, TaskETag(item.ID, item.Version), wsync.OpDelete); err != nil {
+				return err
+			}
+		}
+		if _, err := s.notifyWaitingTasksForBlockersTx(ctx, q, principal.WorkspaceID, nowStr, deletedIDs...); err != nil {
+			return err
+		}
+		return nil
+	})
+}
+
 // RestoreTaskTx restores a soft-deleted Task or Subtask from Trash inside the
 // caller's write transaction.
 //

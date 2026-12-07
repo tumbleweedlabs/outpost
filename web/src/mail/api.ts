@@ -5,10 +5,10 @@ import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
 import { showToast } from '../components/ui/toast';
-import { mailAccountsKey } from '../settings/mail';
+import { mailAccountsKey, type MailAccount } from './accounts-query';
 import { applyAccountOrder } from './account-order';
 
-export type MailAccount = components['schemas']['MailAccountResource'];
+export type { MailAccount };
 export type MailFolder = components['schemas']['MailFolderResource'];
 export type MailMessageSummary = components['schemas']['MailMessageSummary'];
 export type MailMessageDetail = components['schemas']['MailMessageDetail'];

@@ -3,7 +3,7 @@ import { Link } from '@tanstack/react-router';
 import { formatAddressDisplay, formatShortDate } from '../mail/format';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
-import { useMailAccounts } from '../settings/mail';
+import { useMailAccounts } from '../mail/accounts-query';
 
 /** How many messages the card lists; the rest are one click away in Mail. */
 const shown = 5;

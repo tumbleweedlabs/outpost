@@ -1,0 +1,381 @@
+import { Columns3, List, X } from 'lucide-react';
+import type { ReactNode } from 'react';
+import type { TimeFormat } from '../calendar/dates';
+import type { SelectionController } from '../components/selection';
+import type {
+  Task,
+  TaskActionExtensions,
+  TaskCardSlots,
+  TaskColumn,
+  TaskMenuItemSlot,
+  TaskWaitingOn,
+} from './api/types';
+import { ArchiveView, TrashView } from './archive-trash-views';
+import { Board } from './board-view';
+import { TasksContextMenu } from './context-menu';
+import { ListView, type ListGroup, type ListPrefs } from './list-view';
+import type { QuickAddSubmitPayload } from './quick-add';
+import type { TasksSearch, TasksView } from './search-params';
+import { TodayView, UpcomingView } from './today-upcoming-views';
+import './tasks.css';
+
+export function TasksToolbar({
+  view,
+  isPhone,
+  activeTags,
+  toolbarSlot,
+  onRemoveTagFilter,
+  onNavigateView,
+}: {
+  view: TasksView;
+  isPhone: boolean;
+  activeTags: readonly string[];
+  toolbarSlot?: ReactNode;
+  onRemoveTagFilter: (tag: string) => void;
+  onNavigateView: (patch: TasksSearch) => void;
+}) {
+  return (
+    <div className="tasks-bar">
+      {activeTags.length > 0 && (
+        <div className="tasks-tag-filter-chips" data-testid="tasks-tag-filter-chips">
+          {activeTags.map((tag) => (
+            <span key={tag} className="task-chip tasks-tag-filter-chip" data-testid={`tasks-tag-chip-${tag}`}>
+              <span>#{tag}</span>
+              <button
+                type="button"
+                className="task-chip-remove"
+                aria-label={`Remove tag filter #${tag}`}
+                data-testid={`tasks-tag-chip-remove-${tag}`}
+                onClick={() => onRemoveTagFilter(tag)}
+              >
+                <X size={11} aria-hidden="true" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+      {toolbarSlot}
+      {!isPhone && (view === 'board' || view === 'list') && (
+        <div className="tasks-switch" role="radiogroup" aria-label="Layout">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={view === 'board'}
+            onClick={() => onNavigateView({ view: 'board' })}
+          >
+            <Columns3 size={14} aria-hidden="true" /> Columns
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={view === 'list'}
+            onClick={() => onNavigateView({ view: 'list' })}
+          >
+            <List size={14} aria-hidden="true" /> List
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function TasksSurface({
+  userID,
+  surfaceRef,
+  effectiveView,
+  isPhone,
+  dialogOpen,
+  columns,
+  columnsLoading,
+  tasks,
+  tasksLoading,
+  archiveTasks,
+  archiveLoading,
+  archiveError,
+  archiveHasNextPage,
+  archiveFetchingNextPage,
+  trashTasks,
+  trashLoading,
+  trashError,
+  trashHasNextPage,
+  trashFetchingNextPage,
+  today,
+  timezone,
+  timeFormat,
+  activeID,
+  selection,
+  listGroups,
+  listPrefs,
+  listDoneOpen,
+  addingColumnID,
+  quickAddSeed,
+  quickAddInputRef,
+  pendingToggle,
+  pendingShowNow,
+  pendingUnarchive,
+  pendingRestore,
+  pendingPermanentDelete,
+  pendingEmptyTrash,
+  cardSlots,
+  columnMenuExtra,
+  menuItems,
+  actionExtensions,
+  onContextMenuOpenChange,
+  onChangeListPrefs,
+  onToggleListDoneOpen,
+  onOpenTask,
+  onToggleAdd,
+  onCloseAdd,
+  onSubmitAdd,
+  onToggleDone,
+  onMoveTasks,
+  onSetPriority,
+  onMakeTask,
+  onDropMoveTask,
+  onMakeSubtask,
+  onPromoteSubtask,
+  onCreateColumn,
+  onRenameColumn,
+  onReorderColumn,
+  onDragReorderColumn,
+  onRequestDeleteColumn,
+  onDismissDeletedBlocker,
+  onKeepAfterEventDeleted,
+  onDeleteTask,
+  onShowTaskNow,
+  onRetryArchive,
+  onLoadMoreArchive,
+  onUnarchiveTask,
+  onRetryTrash,
+  onLoadMoreTrash,
+  onRestoreTask,
+  onPermanentDeleteTask,
+  onEmptyTrash,
+}: {
+  userID: string;
+  surfaceRef: React.RefObject<HTMLDivElement | null>;
+  effectiveView: TasksView;
+  isPhone: boolean;
+  dialogOpen: boolean;
+  columns: readonly TaskColumn[];
+  columnsLoading: boolean;
+  tasks: readonly Task[];
+  tasksLoading: boolean;
+  archiveTasks: readonly Task[];
+  archiveLoading: boolean;
+  archiveError: Error | null;
+  archiveHasNextPage: boolean;
+  archiveFetchingNextPage: boolean;
+  trashTasks: readonly Task[];
+  trashLoading: boolean;
+  trashError: Error | null;
+  trashHasNextPage: boolean;
+  trashFetchingNextPage: boolean;
+  today: string;
+  timezone: string;
+  timeFormat: TimeFormat;
+  activeID: string | null;
+  selection: SelectionController<Task>;
+  listGroups: readonly ListGroup[];
+  listPrefs: ListPrefs;
+  listDoneOpen: boolean;
+  addingColumnID: string | null;
+  quickAddSeed: string;
+  quickAddInputRef: React.RefObject<HTMLInputElement | null>;
+  pendingToggle: boolean;
+  pendingShowNow: boolean;
+  pendingUnarchive: boolean;
+  pendingRestore: boolean;
+  pendingPermanentDelete: boolean;
+  pendingEmptyTrash: boolean;
+  cardSlots?: TaskCardSlots;
+  columnMenuExtra?: (column: TaskColumn) => ReactNode;
+  menuItems?: readonly TaskMenuItemSlot[];
+  actionExtensions?: TaskActionExtensions;
+  onContextMenuOpenChange: (open: boolean) => void;
+  onChangeListPrefs: (next: ListPrefs) => void;
+  onToggleListDoneOpen: () => void;
+  onOpenTask: (task: Task) => void;
+  onToggleAdd: (columnID: string) => void;
+  onCloseAdd: () => void;
+  onSubmitAdd: (columnID: string, payload: QuickAddSubmitPayload) => Promise<boolean>;
+  onToggleDone: (task: Task, nextDone: boolean) => void;
+  onMoveTasks: (targets: readonly Task[], column: TaskColumn) => void;
+  onSetPriority: (targets: readonly Task[], priority: Task['priority']) => void;
+  onMakeTask: (subtask: Task) => void;
+  onDropMoveTask: (
+    task: Task,
+    destColumn: TaskColumn,
+    neighbor: { before_id?: string; after_id?: string },
+  ) => void;
+  onMakeSubtask: (source: Task, targetParent: Task) => void;
+  onPromoteSubtask: (
+    subtask: Task,
+    destColumn?: TaskColumn,
+    neighbor?: { before_id?: string; after_id?: string },
+  ) => void;
+  onCreateColumn: (name: string) => Promise<boolean>;
+  onRenameColumn: (column: TaskColumn, name: string) => Promise<boolean>;
+  onReorderColumn: (column: TaskColumn, direction: 'left' | 'right') => void;
+  onDragReorderColumn: (column: TaskColumn, neighbor: { before_id?: string; after_id?: string }) => void;
+  onRequestDeleteColumn: (column: TaskColumn, cardCount: number) => void;
+  onDismissDeletedBlocker: (task: Task, blocker: TaskWaitingOn) => void;
+  onKeepAfterEventDeleted: (task: Task) => void;
+  onDeleteTask: (task: Task) => void;
+  onShowTaskNow: (task: Task) => void;
+  onRetryArchive: () => void;
+  onLoadMoreArchive: () => void;
+  onUnarchiveTask: (task: Task) => void;
+  onRetryTrash: () => void;
+  onLoadMoreTrash: () => void;
+  onRestoreTask: (task: Task) => void;
+  onPermanentDeleteTask: (task: Task) => Promise<void>;
+  onEmptyTrash: () => Promise<void>;
+}) {
+  return (
+    <div ref={surfaceRef} className="work-surface tasks-surface" data-testid="tasks-surface">
+      {columnsLoading && columns.length === 0 ? (
+        <p className="tasks-empty" role="status">Loading tasks…</p>
+      ) : effectiveView === 'board' || effectiveView === 'list' || effectiveView === 'today' || effectiveView === 'upcoming' ? (
+        <TasksContextMenu
+          tasks={tasks}
+          columns={columns}
+          selectedTasks={selection.selectedItems}
+          selection={selection}
+          disabled={isPhone || dialogOpen}
+          onOpen={onOpenTask}
+          onToggleDone={onToggleDone}
+          onMoveToColumn={onMoveTasks}
+          onSetPriority={onSetPriority}
+          onMakeTask={onMakeTask}
+          onDelete={onDeleteTask}
+          menuItems={menuItems}
+          extensions={actionExtensions}
+          onOpenChange={onContextMenuOpenChange}
+        >
+          {effectiveView === 'board' ? (
+            <Board
+              userID={userID}
+              columns={columns}
+              tasks={tasks}
+              today={today}
+              timeFormat={timeFormat}
+              activeID={activeID}
+              selection={selection}
+              addingColumnID={addingColumnID}
+              quickAddSeed={quickAddSeed}
+              quickAddInputRef={quickAddInputRef}
+              pendingToggle={pendingToggle}
+              onOpen={onOpenTask}
+              onToggleAdd={onToggleAdd}
+              onCloseAdd={onCloseAdd}
+              onSubmitAdd={onSubmitAdd}
+              onToggleDone={onToggleDone}
+              onDropMoveTask={onDropMoveTask}
+              onMakeSubtask={onMakeSubtask}
+              onPromoteSubtask={onPromoteSubtask}
+              onCreateColumn={onCreateColumn}
+              onRenameColumn={onRenameColumn}
+              onReorderColumn={onReorderColumn}
+              onDragReorderColumn={onDragReorderColumn}
+              onRequestDeleteColumn={onRequestDeleteColumn}
+              onDismissDeletedBlocker={onDismissDeletedBlocker}
+              onKeepAfterEventDeleted={onKeepAfterEventDeleted}
+              onDeleteTask={onDeleteTask}
+              cardSlots={cardSlots}
+              columnMenuExtra={columnMenuExtra}
+            />
+          ) : effectiveView === 'list' ? (
+            <ListView
+              columns={columns}
+              groups={listGroups}
+              prefs={listPrefs}
+              onChangePrefs={onChangeListPrefs}
+              today={today}
+              timeFormat={timeFormat}
+              isPhone={isPhone}
+              doneOpen={listDoneOpen}
+              onToggleDoneOpen={onToggleListDoneOpen}
+              activeID={activeID}
+              selection={selection}
+              pendingToggle={pendingToggle}
+              onOpen={onOpenTask}
+              onToggleDone={onToggleDone}
+              onDismissDeletedBlocker={onDismissDeletedBlocker}
+              onKeepAfterEventDeleted={onKeepAfterEventDeleted}
+              onDeleteTask={onDeleteTask}
+              onDropMove={onDropMoveTask}
+            />
+          ) : effectiveView === 'today' ? (
+            <TodayView
+              tasks={tasks}
+              today={today}
+              timeFormat={timeFormat}
+              isPhone={isPhone}
+              loading={tasksLoading}
+              activeID={activeID}
+              selection={selection}
+              pendingToggle={pendingToggle}
+              onOpen={onOpenTask}
+              onToggleDone={onToggleDone}
+              onDismissDeletedBlocker={onDismissDeletedBlocker}
+              onKeepAfterEventDeleted={onKeepAfterEventDeleted}
+              onDeleteTask={onDeleteTask}
+            />
+          ) : (
+            <UpcomingView
+              tasks={tasks}
+              today={today}
+              timeFormat={timeFormat}
+              isPhone={isPhone}
+              loading={tasksLoading}
+              activeID={activeID}
+              selection={selection}
+              pendingToggle={pendingToggle}
+              pendingShowNow={pendingShowNow}
+              onOpen={onOpenTask}
+              onToggleDone={onToggleDone}
+              onShowNow={onShowTaskNow}
+              onDismissDeletedBlocker={onDismissDeletedBlocker}
+              onKeepAfterEventDeleted={onKeepAfterEventDeleted}
+              onDeleteTask={onDeleteTask}
+            />
+          )}
+        </TasksContextMenu>
+      ) : effectiveView === 'archive' ? (
+        <ArchiveView
+          tasks={archiveTasks}
+          today={today}
+          timezone={timezone}
+          loading={archiveLoading}
+          error={archiveError}
+          hasNextPage={archiveHasNextPage}
+          fetchingNextPage={archiveFetchingNextPage}
+          pendingUnarchive={pendingUnarchive}
+          onRetry={onRetryArchive}
+          onLoadMore={onLoadMoreArchive}
+          onOpen={onOpenTask}
+          onUnarchive={onUnarchiveTask}
+        />
+      ) : (
+        <TrashView
+          tasks={trashTasks}
+          today={today}
+          timezone={timezone}
+          loading={trashLoading}
+          error={trashError}
+          hasNextPage={trashHasNextPage}
+          fetchingNextPage={trashFetchingNextPage}
+          pendingRestore={pendingRestore}
+          pendingPermanentDelete={pendingPermanentDelete}
+          pendingEmptyTrash={pendingEmptyTrash}
+          onRetry={onRetryTrash}
+          onLoadMore={onLoadMoreTrash}
+          onRestore={onRestoreTask}
+          onPermanentDelete={onPermanentDeleteTask}
+          onEmptyTrash={onEmptyTrash}
+        />
+      )}
+    </div>
+  );
+}

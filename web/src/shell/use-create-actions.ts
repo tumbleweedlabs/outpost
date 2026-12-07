@@ -23,7 +23,7 @@ import {
 import { useCallback, useContext, useMemo } from 'react';
 import { useDriveUploads } from '../drive/uploads';
 import { openCompose } from '../mail/compose/store';
-import { requestTaskFloatQuickAdd } from '../tasks/task-float';
+import { requestTaskFloatQuickAdd } from '../tasks/task-float-store';
 import {
   createPillarForPath,
   mergeCreateAvailability,
