@@ -18,6 +18,8 @@ import (
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
+// startOpenStore checks for an interrupted restore, opens outpost.db, and runs
+// pending migrations without assigning i.store yet.
 func (i *Instance) startOpenStore(ctx context.Context, cfg *config.Config) (*db.Store, error) {
 	// A restore that stopped part-way may have moved outpost.db aside;
 	// opening it now would create an empty database in its place.
@@ -40,6 +42,8 @@ func (i *Instance) startOpenStore(ctx context.Context, cfg *config.Config) (*db.
 	return store, nil
 }
 
+// startOpenCrypto loads (or auto-generates on a fresh store) the Master Key
+// ring and constructs the envelope crypto service without assigning i.cryptoSvc.
 func (i *Instance) startOpenCrypto(ctx context.Context, cfg *config.Config, store *db.Store) (*crypto.Service, error) {
 	keyCount, err := store.Queries().CountEncryptionKeys(ctx)
 	if err != nil {
@@ -69,6 +73,8 @@ func (i *Instance) startOpenCrypto(ctx context.Context, cfg *config.Config, stor
 	return cryptoSvc, nil
 }
 
+// startVerifyCrypto verifies the Master Key ring against stored DEKs and
+// provisions the Instance DEK and any missing User DEKs.
 func (i *Instance) startVerifyCrypto(ctx context.Context, cryptoSvc *crypto.Service) error {
 	// Fail fast on startup if the mounted Master Key cannot unwrap stored DEKs.
 	if err := cryptoSvc.VerifyStoredDEKs(ctx); err != nil {
@@ -83,6 +89,8 @@ func (i *Instance) startVerifyCrypto(ctx context.Context, cryptoSvc *crypto.Serv
 	return nil
 }
 
+// startDriveAndShares opens the configured Drive storage backend, builds the
+// share links service, and links Drive invalidations to share revocation.
 func (i *Instance) startDriveAndShares(
 	ctx context.Context,
 	cfg *config.Config,
@@ -124,6 +132,8 @@ func (i *Instance) startDriveAndShares(
 	return driveSvc, sharesSvc, nil
 }
 
+// startStreams builds the per-Workspace SSE hub and the Admin-only SSE hub
+// without publishing either field on the Instance yet.
 func (i *Instance) startStreams(syncSvc *wsync.Service) (*sse.Hub, *adminstream.Hub) {
 	sseHub := sse.NewHub(sse.HubOptions{
 		Clock:      i.clock,
@@ -156,6 +166,9 @@ func (i *Instance) startStreams(syncSvc *wsync.Service) (*sse.Hub, *adminstream.
 	return sseHub, adminStream
 }
 
+// wireStreamCallbacks connects log tailing, delta-sync fan-out, and Drive
+// preview/watch notifications to the SSE and Admin stream hubs. Must run before
+// startJobsManager subscribes storage warning listeners to syncSvc.
 func (i *Instance) wireStreamCallbacks(
 	syncSvc *wsync.Service,
 	driveSvc *drive.Service,

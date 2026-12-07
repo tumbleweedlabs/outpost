@@ -25,6 +25,9 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/webpush"
 )
 
+// startWebPush initializes the Web Push service, registers its jobs, and
+// ensures the Instance VAPID key exists. Must run before startMail so Mail's
+// OnNewMail callback captures webpushSvc.
 func (i *Instance) startWebPush(
 	ctx context.Context,
 	store *db.Store,
@@ -74,6 +77,8 @@ func (i *Instance) startWebPush(
 	return webpushSvc, nil
 }
 
+// startMail constructs the Email service with new-mail Web Push notifications
+// wired to webpushSvc and settingsSvc.
 func (i *Instance) startMail(
 	store *db.Store,
 	cryptoSvc *crypto.Service,
@@ -140,6 +145,8 @@ func (i *Instance) startMail(
 	return mailSvc, nil
 }
 
+// startCalendar constructs the Calendar service backed by the shared provider
+// outbox adapter and late-bound Mail invitation adapter.
 func (i *Instance) startCalendar(
 	store *db.Store,
 	cryptoSvc *crypto.Service,
@@ -183,6 +190,8 @@ func (i *Instance) startCalendar(
 	return calendarSvc, nil
 }
 
+// startContacts constructs the Contacts service backed by the job queue and
+// shared provider outbox adapter.
 func (i *Instance) startContacts(
 	store *db.Store,
 	syncSvc *wsync.Service,
@@ -204,6 +213,8 @@ func (i *Instance) startContacts(
 	return contactsSvc, nil
 }
 
+// startTasks constructs the Tasks service with workspace timezone, week start,
+// and reminder default lookups wired to settingsSvc.
 func (i *Instance) startTasks(
 	store *db.Store,
 	cryptoSvc *crypto.Service,
@@ -249,6 +260,8 @@ func (i *Instance) startTasks(
 	return tasksSvc, nil
 }
 
+// startSyncConn constructs the external Calendar/Contacts sync connections
+// service. Start binds syncConnOutbox to the returned service immediately after.
 func (i *Instance) startSyncConn(
 	store *db.Store,
 	cryptoSvc *crypto.Service,
@@ -299,6 +312,7 @@ func (i *Instance) startSyncConn(
 	return syncConnSvc, nil
 }
 
+// startDAV constructs the embedded CalDAV/CardDAV HTTP handler.
 func (i *Instance) startDAV(
 	store *db.Store,
 	authSvc *auth.Service,

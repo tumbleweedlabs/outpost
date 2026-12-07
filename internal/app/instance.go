@@ -252,6 +252,8 @@ func New(opts Options) (*Instance, error) {
 	return inst, nil
 }
 
+// closeOnStartErr tears down any partially initialized Instance resources and
+// returns err unchanged so Start preserves consistent cleanup on failure.
 func (i *Instance) closeOnStartErr(err error) error {
 	_ = i.Close()
 	return err
