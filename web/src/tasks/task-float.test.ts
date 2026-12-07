@@ -231,7 +231,7 @@ describe('floating Task List state & helpers', () => {
     expect(isPopoutChannelMessage('popout-opened')).toBe(true);
     expect(isPopoutChannelMessage('popout-pong')).toBe(true);
     expect(isPopoutChannelMessage('popout-closed')).toBe(true);
-    expect(isPopoutChannelMessage('focus-quick-add')).toBe(true);
+    expect(isPopoutChannelMessage('focus-quick-add')).toBe(false);
     expect(isPopoutChannelMessage('popout-ping')).toBe(false);
     expect(isPopoutChannelMessage('prefs-updated')).toBe(false);
   });

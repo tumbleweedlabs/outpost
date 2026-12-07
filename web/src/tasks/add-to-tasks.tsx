@@ -740,6 +740,14 @@ const useAddToTaskPickerStore = create<AddToTaskPickerStoreState>((set) => ({
   },
 }));
 
+// Keep picker state cleared when TaskFloatBar dismisses it on route change
+// before TaskFloatSurface finishes lazy-loading.
+useTaskFloatStore.subscribe((state, prev) => {
+  if (!state.addToTaskPickerOpen && prev.addToTaskPickerOpen && useAddToTaskPickerStore.getState().target !== null) {
+    useAddToTaskPickerStore.getState().close();
+  }
+});
+
 export function openAddToExistingTaskPicker(
   target: AddToTasksTarget,
   options?: {
