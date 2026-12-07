@@ -1,8 +1,8 @@
 import { expect, it } from 'vitest';
-import { addAttendees, attendeeOptions, splitAddresses } from './attendees';
+import { addAttendees, attendeeOptions, filterMatchingAttendeeHits, splitAddresses } from './attendees';
 
-const hit = (id: string, name: string, emails: string[]) => ({
-  id, address_book_id: 'book', address_book: 'Personal', organization: '', emails,
+const hit = (id: string, name: string, emails: string[], organization = '') => ({
+  id, address_book_id: 'book', address_book: 'Personal', organization, emails,
   name_highlight: { text: name, spans: [] },
 });
 
@@ -36,4 +36,21 @@ it('offers only Contact addresses when the text is not an address', () => {
 
 it('does not offer a typed address already chosen', () => {
   expect(attendeeOptions('ada@WORK.test', ['ada@work.test'], [])).toEqual([]);
+});
+
+it('filters carried-over Contact hits against the current text without stale non-matches', () => {
+  const hits = [
+    hit('c1', 'Daniel Contact', ['daniel@corp.example', 'dan.home@other.example']),
+    hit('c2', 'Élodie Laurent', ['elodie@accent.example'], 'Aster Labs'),
+  ];
+  // Empty input drops all carried-over hits.
+  expect(filterMatchingAttendeeHits('  ', hits)).toEqual([]);
+  // Non-matching extra characters drop stale Contacts.
+  expect(filterMatchingAttendeeHits('danz', hits)).toEqual([]);
+  // Diacritic-insensitive name and organization matching work.
+  expect(filterMatchingAttendeeHits('elodie aster', hits).map((item) => item.id)).toEqual(['c2']);
+  // Email-specific typing narrows a multi-email Contact to only matching addresses.
+  expect(filterMatchingAttendeeHits('dan.home', hits)).toEqual([
+    hit('c1', 'Daniel Contact', ['dan.home@other.example']),
+  ]);
 });

@@ -1,11 +1,17 @@
 import { Combobox } from '@base-ui/react/combobox';
 import { skipToken, useQuery } from '@tanstack/react-query';
 import { X } from 'lucide-react';
-import { useEffect, useId, useState } from 'react';
+import { useId, useState } from 'react';
 import { searchContactsRequest } from '../contacts/search';
-import { addAttendees, attendeeKey, attendeeOptions, splitAddresses } from './attendees';
+import { addAttendees, attendeeKey, attendeeOptions, filterMatchingAttendeeHits, splitAddresses } from './attendees';
 
 const suggestionLimit = 8;
+
+type ContactSearchItems = NonNullable<Awaited<ReturnType<typeof searchContactsRequest>>['items']>;
+type LastHits = {
+  userID: string;
+  items: ContactSearchItems;
+};
 
 /**
  * Attendee chips with Contacts suggestions. Typed text that is not yet a chip
@@ -20,20 +26,38 @@ export function AttendeeField({ userID, attendees, text, setAttendees, setText }
 }) {
   const id = useId();
   const q = text.trim();
-  const [settled, setSettled] = useState(q);
   const [dismissed, setDismissed] = useState(false);
-  useEffect(() => {
-    const timer = window.setTimeout(() => setSettled(q), 150);
-    return () => window.clearTimeout(timer);
-  }, [q]);
-  const ready = q !== '' && q === settled;
+  const [last, setLast] = useState<LastHits | null>(null);
   const results = useQuery({
-    queryKey: ['contacts', userID, 'search', 'attendees', settled],
-    queryFn: ready ? ({ signal }) => searchContactsRequest({ q: settled, has_email: true, limit: suggestionLimit }, signal) : skipToken,
+    queryKey: ['contacts', userID, 'search', 'attendees', q],
+    queryFn: q !== ''
+      ? ({ signal }) => searchContactsRequest({ q, has_email: true, limit: suggestionLimit }, signal)
+      : skipToken,
+    staleTime: 30_000,
   });
-  const options = attendeeOptions(text, attendees, ready ? results.data?.items ?? [] : []);
+
+  let hits: ContactSearchItems = [];
+  if (q === '' || results.isError) {
+    if (last !== null) setLast(null);
+  } else if (results.data !== undefined) {
+    const freshItems = results.data.items ?? [];
+    if (last === null || last.userID !== userID || last.items !== freshItems) {
+      setLast({ userID, items: freshItems });
+    }
+    hits = freshItems;
+  } else if (last !== null && last.userID !== userID) {
+    setLast(null);
+  } else if (last !== null) {
+    // Keep matching Contacts from the previous keystroke visible while the
+    // newer query loads, dropping non-matches so autoHighlight never picks a
+    // stale Contact on Enter.
+    hits = filterMatchingAttendeeHits(text, last.items);
+  }
+
+  const options = attendeeOptions(text, attendees, hits);
   const byEmail = new Map(options.map((option) => [option.email, option]));
   const open = !dismissed && options.length > 0;
+  const visibleOptions = open ? options : [];
 
   function changeText(value: string) {
     setDismissed(false);
@@ -47,7 +71,7 @@ export function AttendeeField({ userID, attendees, text, setAttendees, setText }
   return (
     <div className="calendar-attendees">
       <label htmlFor={id + '-input'}>Add attendee</label>
-      <Combobox.Root items={options.map((option) => option.email)} filter={null} inline multiple autoHighlight
+      <Combobox.Root items={visibleOptions.map((option) => option.email)} filter={null} inline multiple autoHighlight
         open={open} onOpenChange={(next) => { if (!next) setDismissed(true); }}
         value={attendees} isItemEqualToValue={(item: string, value: string) => attendeeKey(item) === attendeeKey(value)}
         onValueChange={(next: string[]) => {
@@ -75,8 +99,18 @@ export function AttendeeField({ userID, attendees, text, setAttendees, setText }
               if (event.key === 'Enter') event.preventBaseUIHandler();
               return;
             }
+            // Do not submit the event form while the user is still typing a
+            // partial attendee query that has no matching suggestion yet.
+            if (event.key === 'Enter' && !open && q !== '') {
+              event.preventDefault();
+              return;
+            }
             // Keep Escape inside the field while suggestions are showing.
-            if (event.key === 'Escape' && open) event.preventDefault();
+            if (event.key === 'Escape' && open) {
+              event.preventDefault();
+              event.stopPropagation();
+              setDismissed(true);
+            }
           }} />
         <small id={id + '-hint'}>Search Contacts by name or address, or type an email address. Separate several with commas.</small>
         <Combobox.List className="calendar-attendee-suggestions">
@@ -92,7 +126,7 @@ export function AttendeeField({ userID, attendees, text, setAttendees, setText }
             );
           }}
         </Combobox.List>
-        {ready && results.isError && <p role="alert">Could not search Contacts.</p>}
+        {q !== '' && results.isError && <p role="alert">Could not search Contacts.</p>}
       </Combobox.Root>
     </div>
   );
