@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Compartment, EditorSelection } from '@codemirror/state';
-import { redo, redoDepth, undo, undoDepth } from '@codemirror/commands';
+import { Compartment, EditorSelection, EditorState } from '@codemirror/state';
+import { indentLess, indentMore, redo, redoDepth, undo, undoDepth } from '@codemirror/commands';
+import { EditorView } from '@codemirror/view';
 import { describe, expect, it } from 'vitest';
 import {
   createMarkdownEditorState,
@@ -12,7 +13,10 @@ import {
   serializeEditorDoc,
 } from './editor-buffer';
 import { isMarkdownFile, isPathInNoteFolders, toMarkdownFilename } from './api';
+import { handleListPaste, listPaste, transformListPaste } from './list-paste';
 import { formatSelection } from './styled-actions';
+import { styledMarkdown } from './styled-markdown';
+import { BULLET_MARKER_WIDTH_EM, TASK_MARKER_WIDTH_EM, orderedMarkerWidthEm } from './styled-widgets';
 
 interface FixtureEntry {
   file: string;
@@ -180,5 +184,228 @@ describe('Notes routing and filename helpers', () => {
     expect(toMarkdownFilename('Project Plan.md')).toBe('Project Plan.md');
     expect(toMarkdownFilename('Project Plan.MD')).toBe('Project Plan.md');
     expect(toMarkdownFilename('   ')).toBe('');
+  });
+});
+
+function makeStyledState(doc: string, selection?: { anchor: number; head?: number }): EditorState {
+  const state = createMarkdownEditorState({
+    doc,
+    mode: 'styled',
+    modeCompartment: new Compartment(),
+  });
+  if (!selection) return state;
+  return state.update({
+    selection: EditorSelection.range(selection.anchor, selection.head ?? selection.anchor),
+  }).state;
+}
+
+function applyPaste(state: EditorState, text: string): EditorState | null {
+  const insert = transformListPaste(state, text);
+  if (!insert) return null;
+  const range = state.selection.main;
+  return state.update({
+    changes: { from: range.from, to: range.to, insert },
+    selection: EditorSelection.cursor(range.from + insert.length),
+    userEvent: 'input.paste',
+  }).state;
+}
+
+describe('double-bullet paste prevention in Styled mode', () => {
+  it('strips duplicate Markdown and Unicode list markers on empty list and task lines', () => {
+    const targets = ['- ', '* ', '+ ', '1. ', '10) ', '- [ ] ', '- [x] '];
+    const pastes = [
+      '- Buy milk',
+      '* Buy milk',
+      '+ Buy milk',
+      '2. Buy milk',
+      '12) Buy milk',
+      '- [ ] Buy milk',
+      '- [x] Buy milk',
+      '- [X] Buy milk',
+      '• Buy milk',
+      '◦ Buy milk',
+      '▪ Buy milk',
+      '– Buy milk',
+      '— Buy milk',
+      '•\tBuy milk',
+      '•\u00a0Buy milk',
+    ];
+    for (const target of targets) {
+      for (const pasted of pastes) {
+        const state = makeStyledState(target, { anchor: target.length });
+        const next = applyPaste(state, pasted);
+        expect(next, `target=${JSON.stringify(target)} pasted=${JSON.stringify(pasted)}`).not.toBeNull();
+        expect(serializeEditorDoc(next!)).toBe(`${target}Buy milk`);
+      }
+    }
+  });
+
+  it('strips duplicate markers when pasting over a selection starting at marker.end, but not when the marker itself is selected', () => {
+    const base = '- Old item';
+    // Forward selection starting at marker.end (`Old item`).
+    const forward = applyPaste(makeStyledState(base, { anchor: 2, head: base.length }), '- New item');
+    expect(serializeEditorDoc(forward!)).toBe('- New item');
+
+    // Backward selection ending at marker.end (`Old item`).
+    const backward = applyPaste(makeStyledState(base, { anchor: base.length, head: 2 }), '• Replacement');
+    expect(serializeEditorDoc(backward!)).toBe('- Replacement');
+
+    // Whole line selected (including `- `): let default paste replace the marker directly.
+    expect(transformListPaste(makeStyledState(base, { anchor: 0, head: base.length }), '- Replacement')).toBeNull();
+
+    // Empty caret at marker.end on a non-empty list item: keep paste literal.
+    expect(transformListPaste(makeStyledState(base, { anchor: 2 }), '- Prefix')).toBeNull();
+
+    // Caret in the middle of item text: keep paste literal.
+    expect(transformListPaste(makeStyledState(base, { anchor: 6 }), '- Mid')).toBeNull();
+  });
+
+  it('preserves relative nesting on multi-line pastes across indent levels and blank lines', () => {
+    // Top-level target receiving an indented sublist unindents relative to the first line.
+    const topState = makeStyledState('- ', { anchor: 2 });
+    const topNext = applyPaste(topState, '  - Child A\n    - Grandchild A1\n\n  - Child B\n');
+    expect(serializeEditorDoc(topNext!)).toBe('- Child A\n  - Grandchild A1\n\n- Child B\n');
+
+    // Indented target receiving a top-level nested list shifts subsequent lines by target indent.
+    const nestedDoc = '- Parent\n  - ';
+    const nestedState = makeStyledState(nestedDoc, { anchor: nestedDoc.length });
+    const nestedNext = applyPaste(nestedState, '- Alpha\n  - Beta\n- Gamma');
+    expect(serializeEditorDoc(nestedNext!)).toBe('- Parent\n  - Alpha\n    - Beta\n  - Gamma');
+
+    // Deeper target receiving a shallower subsequent line steps back cleanly without negative indent.
+    const deepDoc = '- Root\n  - Branch\n    - ';
+    const deepState = makeStyledState(deepDoc, { anchor: deepDoc.length });
+    const deepNext = applyPaste(deepState, '  - Deep\n- Shallower');
+    expect(serializeEditorDoc(deepNext!)).toBe('- Root\n  - Branch\n    - Deep\n  - Shallower');
+
+    // Tab-indented pasted list preserves relative nesting columns.
+    const tabNext = applyPaste(makeStyledState('  - ', { anchor: 4 }), '\t- First\n\t  - Nested');
+    expect(serializeEditorDoc(tabNext!)).toBe('  - First\n    - Nested');
+  });
+
+  it('respects CRLF vs LF state.lineBreak and leaves untouched bytes identical per ADR-0012', () => {
+    const crlfDoc = '---\r\ntitle: CRLF\r\n---\r\n- \r\n* Kept untouched\r\n';
+    const initial = makeStyledState(crlfDoc);
+    const state = initial.update({ selection: EditorSelection.cursor(initial.doc.line(4).to) }).state;
+    expect(state.lineBreak).toBe('\r\n');
+    const next = applyPaste(state, '- One\n  - Two');
+    expect(next).not.toBeNull();
+    expect(serializeEditorDoc(next!)).toBe('---\r\ntitle: CRLF\r\n---\r\n- One\r\n  - Two\r\n* Kept untouched\r\n');
+
+    const lfDoc = '- \n* Kept\n';
+    const lfState = makeStyledState(lfDoc, { anchor: 2 });
+    expect(lfState.lineBreak).toBe('\n');
+    const lfNext = applyPaste(lfState, '- One\r\n  - Two');
+    expect(serializeEditorDoc(lfNext!)).toBe('- One\n  - Two\n* Kept\n');
+  });
+
+  it('skips YAML frontmatter, FencedCode, CodeBlock, headings, plain text, non-bullet pastes, and read-only buffers', () => {
+    // Inside YAML frontmatter (`- ` in YAML list).
+    const fm = '---\ntags:\n  - \n---\nBody\n';
+    expect(transformListPaste(makeStyledState(fm, { anchor: fm.indexOf('  - ') + 4 }), '- tag')).toBeNull();
+
+    // Inside FencedCode.
+    const fenced = '```md\n- \n```\n';
+    expect(transformListPaste(makeStyledState(fenced, { anchor: fenced.indexOf('- ') + 2 }), '- code')).toBeNull();
+
+    // Inside indented CodeBlock (4 spaces without parent list).
+    const indentedCode = '    - ';
+    expect(transformListPaste(makeStyledState(indentedCode, { anchor: indentedCode.length }), '- code')).toBeNull();
+
+    // Heading, horizontal rule, marker without space, blockquote list, and non-bullet pastes.
+    expect(transformListPaste(makeStyledState('# ', { anchor: 2 }), '- item')).toBeNull();
+    expect(transformListPaste(makeStyledState('-', { anchor: 1 }), '- item')).toBeNull();
+    expect(transformListPaste(makeStyledState('> - ', { anchor: 4 }), '- item')).toBeNull();
+    expect(transformListPaste(makeStyledState('- ', { anchor: 2 }), 'Plain text')).toBeNull();
+    expect(transformListPaste(makeStyledState('- ', { anchor: 2 }), '---')).toBeNull();
+    expect(transformListPaste(makeStyledState('- ', { anchor: 2 }), '-hyphenated')).toBeNull();
+    expect(transformListPaste(makeStyledState('- ', { anchor: 2 }), '1.5 seconds')).toBeNull();
+
+    // Read-only state.
+    const readOnly = createMarkdownEditorState({
+      doc: '- ',
+      mode: 'styled',
+      modeCompartment: new Compartment(),
+      resourceExtensions: EditorState.readOnly.of(true),
+    }).update({ selection: EditorSelection.cursor(2) }).state;
+    expect(transformListPaste(readOnly, '- item')).toBeNull();
+  });
+
+  it('wires listPaste into Styled mode only and skips non-text attachment pastes', () => {
+    expect(styledMarkdown).toContain(listPaste);
+    const rawExtensions = createRawExtension();
+    expect(Array.isArray(rawExtensions) && rawExtensions.includes(listPaste)).toBe(false);
+    expect(Array.isArray(rawExtensions) && rawExtensions.includes(styledMarkdown)).toBe(false);
+
+    // Non-text attachment paste (empty text/plain) returns false and never calls preventDefault.
+    let prevented = false;
+    let dispatched = false;
+    const state = makeStyledState('- ', { anchor: 2 });
+    const handledAttachment = handleListPaste(
+      {
+        defaultPrevented: false,
+        clipboardData: { getData: () => '' } as unknown as DataTransfer,
+        preventDefault: () => { prevented = true; },
+      },
+      { state, dispatch: () => { dispatched = true; } },
+    );
+    expect(handledAttachment).toBe(false);
+    expect(prevented).toBe(false);
+    expect(dispatched).toBe(false);
+
+    // Plain-text bullet paste prevents default and dispatches the stripped change.
+    let updated = state;
+    const handledBullet = handleListPaste(
+      {
+        defaultPrevented: false,
+        clipboardData: { getData: (type: string) => (type === 'text/plain' ? '- Clean item' : '') } as unknown as DataTransfer,
+        preventDefault: () => { prevented = true; },
+      },
+      { state: updated, dispatch: (spec) => { updated = updated.update(spec).state; } },
+    );
+    expect(handledBullet).toBe(true);
+    expect(prevented).toBe(true);
+    expect(serializeEditorDoc(updated)).toBe('- Clean item');
+  });
+});
+
+describe('theme-aware cursor styles and hanging indent sizing', () => {
+  it('sets theme accent cursor colors in both Styled and Raw EditorView themes and hanging-indent .cm-line overrides in Styled mode', () => {
+    const modeCompartment = new Compartment();
+    const styled = createMarkdownEditorState({ doc: '- item', mode: 'styled', modeCompartment });
+    const styledCSS = styled.facet(EditorView.styleModule).map((m) => m.getRules()).join('\n');
+    expect(styledCSS).toContain('border-left-color: var(--accent)');
+    expect(styledCSS).toContain('caret-color: var(--accent)');
+    expect(styledCSS).toContain('.cm-line.cm-styled-list-line');
+    expect(styledCSS).toContain('padding-inline-start:');
+    expect(styledCSS).toContain('text-indent:');
+
+    const raw = styled.update({ effects: modeCompartment.reconfigure(createRawExtension()) }).state;
+    const rawCSS = raw.facet(EditorView.styleModule).map((m) => m.getRules()).join('\n');
+    expect(rawCSS).toContain('border-left-color: var(--accent)');
+    expect(rawCSS).toContain('caret-color: var(--accent)');
+    expect(rawCSS).not.toContain('.cm-line.cm-styled-list-line');
+  });
+
+  it('scales ordered marker widths for multi-digit numbers and preserves Tab/Shift+Tab and caretAfterLineMarker', () => {
+    expect(BULLET_MARKER_WIDTH_EM).toBe(1.5);
+    expect(TASK_MARKER_WIDTH_EM).toBe(1.6);
+    expect(orderedMarkerWidthEm('1.')).toBe(1.5);
+    expect(orderedMarkerWidthEm('10.')).toBeGreaterThan(orderedMarkerWidthEm('1.'));
+    expect(orderedMarkerWidthEm('100.')).toBeGreaterThan(orderedMarkerWidthEm('10.'));
+    expect(orderedMarkerWidthEm('1000.')).toBeGreaterThan(orderedMarkerWidthEm('100.'));
+    expect(orderedMarkerWidthEm('10)')).toBe(orderedMarkerWidthEm('10.'));
+
+    // Caret landing inside leading spaces or marker of a nested list snaps to marker.end without mutating bytes.
+    const doc = '- Parent\n  - Child\n  - [ ] Task';
+    let state = makeStyledState(doc, { anchor: 9 }); // start of `  - Child`
+    expect(state.selection.main.head).toBe(13); // right after `  - `
+    expect(serializeEditorDoc(state)).toBe(doc);
+
+    // Shift+Tab (indentLess) and Tab (indentMore) operate cleanly on nested list lines.
+    expect(indentLess({ state, dispatch: (tr) => { state = tr.state; } })).toBe(true);
+    expect(serializeEditorDoc(state)).toBe('- Parent\n- Child\n  - [ ] Task');
+    expect(indentMore({ state, dispatch: (tr) => { state = tr.state; } })).toBe(true);
+    expect(serializeEditorDoc(state)).toBe(doc);
   });
 });

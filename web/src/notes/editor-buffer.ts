@@ -138,14 +138,25 @@ export function createStyledExtension(openTemplate?: OpenTemplatePicker): Extens
   ];
 }
 
-// CodeMirror's own base theme sets a monospace font outside our CSS layers, so
-// the font for each mode is set here, where it outranks that default.
+// CodeMirror's own base theme sets fonts and black cursors outside our CSS
+// layers, so both mode typography and theme-aware cursors are set here, where
+// they outrank those defaults.
+const cursorThemeSpec = {
+  '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--accent)' },
+  '.cm-content': { caretColor: 'var(--accent)' },
+  '@media (forced-colors: active)': {
+    '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'CanvasText' },
+    '.cm-content': { caretColor: 'auto' },
+  },
+};
 const styledTheme = EditorView.theme({
+  ...cursorThemeSpec,
   '.cm-scroller': { fontFamily: 'var(--font-sans)', fontSize: '0.96875rem', lineHeight: '1.7' },
   // Writing, not code: no bar behind the line the cursor is on.
   '.cm-activeLine': { backgroundColor: 'transparent' },
 });
 const rawTheme = EditorView.theme({
+  ...cursorThemeSpec,
   '.cm-scroller': { fontFamily: 'var(--font-mono)', fontSize: '0.875rem', lineHeight: '1.65' },
   // Override CodeMirror's unlayered light/dark gutter band and border so only
   // halftoned line numbers render transparently in both light and dark themes.
