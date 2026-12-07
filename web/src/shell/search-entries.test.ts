@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   activePillarForPath,
+  canPromoteAppEntries,
+  isTaskRefQuery,
+  matchPromotedAppEntries,
   orderPillarGroups,
   parseSearchQuery,
   resolveSeeAllPillar,
+  shouldPromoteTasksGroup,
   shouldQueryPillar,
   type SearchPillar,
 } from './search-entries';
@@ -251,6 +255,91 @@ describe('search-entries', () => {
       expect(resolveSeeAllPillar(parseSearchQuery('> sidebar', allPillars, 'drive'), 'drive', allPillars)).toBeUndefined();
       expect(resolveSeeAllPillar(parseSearchQuery('ridgeline', allPillars), undefined, allPillars)).toBeUndefined();
       expect(resolveSeeAllPillar(parseSearchQuery('permit', ['drive', 'notes']), 'mail', ['drive', 'notes'])).toBeUndefined();
+    });
+  });
+
+  describe('isTaskRefQuery and shouldPromoteTasksGroup', () => {
+    const allPillars: SearchPillar[] = ['mail', 'calendar', 'contacts', 'tasks', 'drive', 'notes'];
+
+    it('matches explicit T-<digits> refs including zero-leading partials', () => {
+      for (const raw of ['T-0', 't-00', 'T-1', 't-01', 'T-0007', 'T-100', ' T-04 ']) {
+        expect(isTaskRefQuery(raw)).toBe(true);
+      }
+      for (const raw of ['', 'T-', 'T-1a', '12', 'T-1 plumber', 'tasks']) {
+        expect(isTaskRefQuery(raw)).toBe(false);
+      }
+    });
+
+    it('promotes Tasks group for unscoped T-<digits> even without a pinned task hit', () => {
+      expect(shouldPromoteTasksGroup(parseSearchQuery('T-0', allPillars), false)).toBe(true);
+      expect(shouldPromoteTasksGroup(parseSearchQuery('t-00', allPillars), false)).toBe(true);
+      expect(shouldPromoteTasksGroup(parseSearchQuery('T-1', allPillars), false)).toBe(true);
+      expect(shouldPromoteTasksGroup(parseSearchQuery('retreat', allPillars), true)).toBe(true);
+
+      // Scoped, command, create, and plain non-ref queries do not override scope.
+      expect(shouldPromoteTasksGroup(parseSearchQuery('drive: T-0', allPillars), false)).toBe(false);
+      expect(shouldPromoteTasksGroup(parseSearchQuery('T-0', allPillars, 'drive'), false)).toBe(false);
+      expect(shouldPromoteTasksGroup(parseSearchQuery('>T-0', allPillars), false)).toBe(false);
+      expect(shouldPromoteTasksGroup(parseSearchQuery('create:T-0', allPillars), false)).toBe(false);
+      expect(shouldPromoteTasksGroup(parseSearchQuery('retreat', allPillars), false)).toBe(false);
+    });
+  });
+
+  describe('Spotlight app launcher promotion', () => {
+    const allPillars: SearchPillar[] = ['mail', 'calendar', 'contacts', 'tasks', 'drive', 'notes'];
+    const entries = [
+      { id: '/mail', label: 'Mail', appPrefixes: ['mail', 'email'] },
+      { id: '/calendar', label: 'Calendar', appPrefixes: ['calendar'] },
+      { id: '/contacts', label: 'Contacts', appPrefixes: ['contacts'] },
+      { id: '/tasks', label: 'Tasks', appPrefixes: ['tasks'] },
+      { id: '/drive', label: 'Drive', appPrefixes: ['drive'] },
+      { id: '/notes', label: 'Notes', appPrefixes: ['notes'] },
+      { id: 'settings', label: 'User Settings', appPrefixes: ['user settings', 'settings'] },
+      { id: 'settings-calendar', label: 'Settings: Calendar' },
+      { id: 'settings-control-dav', label: 'Use on other devices' },
+      { id: 'admin', label: 'Admin', appPrefixes: ['admin'] },
+    ];
+
+    const promotedIds = (raw: string, scope?: SearchPillar, list = entries) =>
+      matchPromotedAppEntries(parseSearchQuery(raw, allPillars, scope), list).map((e) => e.id);
+
+    it('promotes matching top-level App destinations strictly by prefix (2+ chars)', () => {
+      expect(promotedIds('ma')).toEqual(['/mail']);
+      expect(promotedIds('mail')).toEqual(['/mail']);
+      expect(promotedIds('em')).toEqual(['/mail']);
+      expect(promotedIds('Email')).toEqual(['/mail']);
+      expect(promotedIds('ca')).toEqual(['/calendar']);
+      expect(promotedIds('cal')).toEqual(['/calendar']);
+      expect(promotedIds('Calendar')).toEqual(['/calendar']);
+      expect(promotedIds('co')).toEqual(['/contacts']);
+      expect(promotedIds('ta')).toEqual(['/tasks']);
+      expect(promotedIds('dr')).toEqual(['/drive']);
+      expect(promotedIds('no')).toEqual(['/notes']);
+      expect(promotedIds('se')).toEqual(['settings']);
+      expect(promotedIds('settings')).toEqual(['settings']);
+      expect(promotedIds('us')).toEqual(['settings']);
+      expect(promotedIds('user settings')).toEqual(['settings']);
+      expect(promotedIds('ad')).toEqual(['admin']);
+      expect(promotedIds('admin')).toEqual(['admin']);
+
+      // Non-admin list omits Admin.
+      const nonAdminEntries = entries.filter((e) => e.id !== 'admin');
+      expect(promotedIds('admin', undefined, nonAdminEntries)).toEqual([]);
+    });
+
+    it('never promotes on 1 char, reverse prefixes, generic keywords, deeper settings, operators, commands, scopes, or T- refs', () => {
+      for (const raw of [
+        'm', 'c', 'd', 's',
+        'caldav', 'calendar sync', 'mailing', 'driver', 'administrator', 'settings: calendar',
+        'schedule', 'files', 'docs', 'people', 'todo',
+        'T-', 'T-0', 'T-1', 'T-04',
+        '>mail', 'create:note', 'mail:cal', 'tag:mail', 'from:mail', 'in:trash mail', 'is:un',
+      ]) {
+        expect(promotedIds(raw), `query ${JSON.stringify(raw)}`).toEqual([]);
+      }
+      // Scoped by chip never promotes apps.
+      expect(promotedIds('cal', 'drive')).toEqual([]);
+      expect(canPromoteAppEntries(parseSearchQuery('cal', allPillars, 'drive'))).toBe(false);
     });
   });
 });

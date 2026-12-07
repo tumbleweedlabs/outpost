@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tumbleweedlabs/outpost/internal/fts"
 )
 
 func TestParseTaskSearch_RefsAndBareNumbers(t *testing.T) {
@@ -27,7 +29,10 @@ func TestParseTaskSearch_RefsAndBareNumbers(t *testing.T) {
 		{"bare 012 scoped pins", "012", true, 12, true, false, 0},
 		{"bare 12 unscoped does not pin or match task_ref", "12", false, 0, true, false, 0},
 		{"bare 0 scoped does not pin", "0", true, 0, true, false, 0},
-		{"T-0 is not a valid ref", "T-0", true, 0, true, false, 0},
+		{"T-0 is a valid ref prefix without pinning", "T-0", true, 0, true, true, 0},
+		{"t-00 unscoped is a valid ref prefix without pinning", "t-00", false, 0, true, true, 0},
+		{"T-1 unscoped pins 1 and searches task_ref", "T-1", false, 1, true, true, 0},
+		{"T- without digits is plain text not ref", "T-", false, 0, true, false, 0},
 		{"quoted T-12 is literal phrase not pinned", `"T-12"`, false, 0, true, false, 0},
 		{"negated -T-12 excludes rather than pins", "-T-12", true, 0, true, false, 1},
 		{"T-12 with extra word pins and keeps extra term", "T-12 plumber", false, 12, true, true, 0},
@@ -54,6 +59,41 @@ func TestParseTaskSearch_RefsAndBareNumbers(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("raw prefix and canonical ref FTS5 MATCH expressions", func(t *testing.T) {
+		ws := fts.WorkspaceToken("ws_1")
+		for _, tc := range []struct {
+			raw       string
+			wantMatch string
+		}{
+			{
+				raw:       "T-0",
+				wantMatch: `ws_token : ` + ws + ` AND ` + taskRefAndTextColumns + ` : ("T" + "0"*)`,
+			},
+			{
+				raw:       "T-00",
+				wantMatch: `ws_token : ` + ws + ` AND ` + taskRefAndTextColumns + ` : ("T" + "00"*)`,
+			},
+			{
+				raw:       "T-1",
+				wantMatch: `ws_token : ` + ws + ` AND (` + taskRefAndTextColumns + ` : ("T" + "1"*) OR ` + taskRefAndTextColumns + ` : ("T" + "01"))`,
+			},
+			{
+				raw:       "T-04",
+				wantMatch: `ws_token : ` + ws + ` AND ` + taskRefAndTextColumns + ` : ("T" + "04"*)`,
+			},
+			{
+				raw:       "T-0007",
+				wantMatch: `ws_token : ` + ws + ` AND (` + taskRefAndTextColumns + ` : ("T" + "0007"*) OR ` + taskRefAndTextColumns + ` : ("T" + "07"))`,
+			},
+		} {
+			q := parseTaskSearch(tc.raw, today, loc, false)
+			got := fts.MatchColumns(ws, q.positive, q.excluded)
+			if got != tc.wantMatch {
+				t.Fatalf("MatchColumns(%q) =\n%s\nwant\n%s", tc.raw, got, tc.wantMatch)
+			}
+		}
+	})
 }
 
 func TestParseTaskSearch_Operators(t *testing.T) {
