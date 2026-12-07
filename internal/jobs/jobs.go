@@ -131,12 +131,31 @@ func Permanent(err error) error {
 	return permanentError{err}
 }
 
+// Defer returns a handler result that releases the worker slot and puts the
+// job back in StatusQueued for later execution without counting an attempt or
+// recording an error. If stillWaiting is non-nil and returns false after the
+// defer has been committed, the job is moved forward to run immediately so a
+// concurrent wake signal cannot be lost.
+func Defer(delay time.Duration, stillWaiting func() bool) error {
+	if delay <= 0 {
+		delay = DefaultBaseBackoff
+	}
+	return deferError{delay: delay, stillWaiting: stillWaiting}
+}
+
 // ErrJobBusy indicates a competing active job for an exclusive operation.
 var ErrJobBusy = errors.New("jobs: operation is already active")
 
 type permanentError struct{ error }
 
 func (e permanentError) Unwrap() error { return e.error }
+
+type deferError struct {
+	delay        time.Duration
+	stillWaiting func() bool
+}
+
+func (e deferError) Error() string { return "jobs: deferred" }
 
 // HandlerFunc executes a single claimed job attempt.
 type HandlerFunc func(ctx context.Context, rc RunContext) error
@@ -1168,6 +1187,12 @@ func (m *Manager) executeJob(job Job) {
 		return
 	}
 
+	var deferred deferError
+	if errors.As(runErr, &deferred) {
+		m.deferJob(job, deferred)
+		return
+	}
+
 	var permanent permanentError
 	if job.Attempts < job.MaxAttempts && !errors.As(runErr, &permanent) {
 		backoff := m.computeBackoff(job.Attempts)
@@ -1204,6 +1229,59 @@ func (m *Manager) executeJob(job Job) {
 	}
 
 	m.finishFailed(job, runErr)
+}
+
+func (m *Manager) deferJob(job Job, deferred deferError) {
+	now := m.clock.Now().UTC()
+	nextRun := now.Add(deferred.delay)
+	res, err := m.store.Writer().ExecContext(m.execCtx, `UPDATE jobs
+		SET status = 'queued',
+		    attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END,
+		    run_at = ?,
+		    lease_owner = NULL,
+		    lease_expires_at = NULL,
+		    updated_at = ?
+		WHERE id = ? AND status = 'running' AND lease_owner = ? AND cancel_requested_at IS NULL`,
+		db.FormatTime(nextRun), db.FormatTime(now), job.ID, job.LeaseOwner,
+	)
+	if err != nil {
+		m.logger.Error("defer job update failed", "job_id", job.ID, "error", err)
+		return
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		m.logger.Error("defer job rows affected failed", "job_id", job.ID, "error", err)
+		return
+	}
+	if affected == 0 {
+		if m.finishCancelled(job) {
+			return
+		}
+		m.logger.Warn("job lease lost before defer", "job_id", job.ID, "kind", job.Kind)
+		return
+	}
+	if deferred.stillWaiting != nil && !deferred.stillWaiting() {
+		now = m.clock.Now().UTC()
+		nowStr := db.FormatTime(now)
+		nextRun = now
+		if _, err := m.store.Writer().ExecContext(m.execCtx, `UPDATE jobs
+			SET run_at = ?, updated_at = ?
+			WHERE id = ? AND status = 'queued' AND run_at > ?`,
+			nowStr, nowStr, job.ID, nowStr,
+		); err != nil {
+			m.logger.Error("resume deferred job failed", "job_id", job.ID, "error", err)
+		}
+	}
+	if job.Attempts > 0 {
+		job.Attempts--
+	}
+	job.Status = StatusQueued
+	job.RunAt = nextRun
+	job.LeaseOwner = ""
+	job.LeaseExpiresAt = nil
+	job.UpdatedAt = now
+	m.notifyUpdated(job)
+	m.wakePool(job.Pool)
 }
 
 func (m *Manager) finishCancelled(job Job) bool {
@@ -1529,6 +1607,54 @@ func (m *Manager) RunNowTx(ctx context.Context, q *sqlcgen.Queries, workspaceID,
 		return fmt.Errorf("jobs: run now: %w", err)
 	}
 	m.afterCommitNotify(ctx, rows)
+	return nil
+}
+
+// RunNowByKind moves any future-scheduled queued jobs for workspaceID and kind
+// forward to run at once and wakes their pools after the transaction commits.
+func (m *Manager) RunNowByKind(ctx context.Context, workspaceID, kind string) error {
+	nowStr := db.FormatTime(m.clock.Now().UTC())
+	err := m.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		sqlRows, err := q.DB().QueryContext(ctx, `UPDATE jobs
+			SET run_at = ?, updated_at = ?
+			WHERE COALESCE(workspace_id, '') = ? AND kind = ?
+			  AND status = 'queued' AND run_at > ?
+			RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
+			    status, attempts, max_attempts, run_at,
+			    lease_owner, lease_expires_at, progress_json, last_error,
+			    created_at, updated_at, cancel_requested_at, cleared_at`,
+			nowStr, nowStr, workspaceID, kind, nowStr,
+		)
+		if err != nil {
+			return err
+		}
+		var rows []sqlcgen.Job
+		for sqlRows.Next() {
+			var r sqlcgen.Job
+			if err := sqlRows.Scan(
+				&r.ID, &r.WorkspaceID, &r.Pool, &r.Kind, &r.DedupeKey, &r.PayloadJson,
+				&r.Status, &r.Attempts, &r.MaxAttempts, &r.RunAt,
+				&r.LeaseOwner, &r.LeaseExpiresAt, &r.ProgressJson, &r.LastError,
+				&r.CreatedAt, &r.UpdatedAt, &r.CancelRequestedAt, &r.ClearedAt,
+			); err != nil {
+				_ = sqlRows.Close()
+				return err
+			}
+			rows = append(rows, r)
+		}
+		if err := sqlRows.Err(); err != nil {
+			_ = sqlRows.Close()
+			return err
+		}
+		if err := sqlRows.Close(); err != nil {
+			return err
+		}
+		m.afterCommitNotify(ctx, rows)
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("jobs: run now by kind: %w", err)
+	}
 	return nil
 }
 
