@@ -19,7 +19,7 @@ import { preferencesQuery } from '../api/queries';
 import { useSelectionController } from '../components/selection';
 import { ContextMenu, ContextMenuActionList } from '../components/ui/context-menu';
 import { MenuItem } from '../components/ui/menu';
-import { useMailAccounts } from '../settings/mail';
+import { useMailAccounts } from './accounts-query';
 import { AddToTasksMenu, useAddToTasksController, type AddToTasksTarget } from '../tasks/add-to-tasks';
 import { LinkedTasksList } from '../tasks/linked-tasks';
 import { AccountReconnectHint } from './account-reconnect-hint';

@@ -1,14 +1,19 @@
 import { Forward, Reply, ReplyAll } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { preferencesQuery } from '../../api/queries';
-import { useMailAccounts } from '../../settings/mail';
+import { useMailAccounts } from '../accounts-query';
 import { configuredShortcuts, type ShortcutActionId } from '../../shortcuts/registry';
 import { useShortcuts } from '../../shortcuts/use-shortcuts';
 import { IconButton } from '../../components/ui/icon-button';
-import { ComposeSheet } from './compose-sheet';
 import { fromAddress, getReplySeed } from './drafts';
-import { openCompose, registerInlineHost, useCompose, type ReplyKind } from './store';
+import { hasInlineHost, openCompose, registerInlineHost, useCompose, type ReplyKind } from './store';
+import '../conversation-reader.css';
+import '../mail.css';
+
+const LazyComposeSheet = lazy(() =>
+  import('./compose-sheet').then((m) => ({ default: m.ComposeSheet })),
+);
 
 const replyShortcuts: Partial<Record<ShortcutActionId, ReplyKind>> = {
   'email.reply': 'reply',
@@ -154,16 +159,39 @@ export function InlineReply({ userID, threadID }: { userID: string; threadID: st
   const undock = useCompose((s) => s.undock);
   const session = useCompose((s) => s.session);
   const view = useCompose((s) => s.view);
+  const mountedKeyRef = useRef<number | null>(null);
+  const handleInlineMount = useCallback((key: number) => {
+    mountedKeyRef.current = key;
+  }, []);
   useEffect(() => {
     // Children's effects run before their parent's, so this slot counts as a
     // host itself before asking for the reply back.
     const release = registerInlineHost(threadID);
     undock(threadID);
-    return release;
+    return () => {
+      release();
+      // If the user leaves the conversation before the lazy ComposeSheet
+      // finishes mounting, dock the session so the reply does not stay hidden.
+      queueMicrotask(() => {
+        const current = useCompose.getState().session;
+        if (
+          current?.placement === 'inline'
+          && current.seed.reply?.threadID === threadID
+          && mountedKeyRef.current !== current.key
+          && !hasInlineHost(threadID)
+        ) {
+          useCompose.getState().dock(current.key, current.seed);
+        }
+      });
+    };
   }, [threadID, undock]);
   useEffect(() => {
     if (view !== 'minimized') undock(threadID);
   }, [threadID, undock, view]);
   if (session?.placement !== 'inline' || session.seed.reply?.threadID !== threadID) return null;
-  return <ComposeSheet key={session.key} userID={userID} session={session} mode="inline" />;
+  return (
+    <Suspense fallback={null}>
+      <LazyComposeSheet key={session.key} userID={userID} session={session} mode="inline" onInlineMount={handleInlineMount} />
+    </Suspense>
+  );
 }

@@ -24,6 +24,7 @@ import {
   AccountCollections, AccountStatusNotes, accountKinds, ConflictPolicy, ConnectAccountForm, oauthReturnNotice, reauthorizeShown, refreshSynced,
   useOAuthReturn,
 } from './sync-accounts';
+import { syncConnectionsKey, syncConnectionStatus } from './sync-queries';
 import '../calendar/calendar.css';
 import './settings.css';
 import './sync-dav.css';
@@ -33,8 +34,6 @@ const feedPath = '/api/v1/sync/connections/calendar-feed' as const;
 const disconnectPath = '/api/v1/sync/connections/{id}/disconnect' as const;
 
 type Connection = components['schemas']['SyncConnectionResource'];
-
-export const syncConnectionsKey = (userID: string) => ['calendar', userID, 'sync-connections'];
 
 export function useSyncConnections(userID: string) {
   return useQuery({
@@ -57,16 +56,6 @@ export function useSyncConnections(userID: string) {
 
 function isSyncing(connection: Connection) {
   return connection.job_status === 'queued' || connection.job_status === 'running';
-}
-
-export function syncConnectionStatus(connection: Connection) {
-  if (connection.job_status === 'queued') return 'Queued';
-  if (connection.job_status === 'running') return 'Syncing…';
-  if (connection.state === 'reauthorization_required') return 'Reauthorize to resume sync';
-  if (connection.state === 'empty_guard') return 'Empty feed · events kept';
-  if (connection.state === 'error' || connection.job_status === 'failed') return 'Sync failed';
-  if (connection.state === 'ready') return 'Up to date';
-  return 'Waiting for first sync';
 }
 
 export function SyncNowButton({ connection, userID }: { connection: Connection; userID: string }) {

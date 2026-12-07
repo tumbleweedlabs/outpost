@@ -15,9 +15,10 @@ import { MailPlainTextDefault } from './mail-plain-text';
 import { MailPOP3Retention } from './mail-pop3-retention';
 import { MailReconnect } from './mail-reconnect';
 import { MailRemoveAccount } from './mail-remove';
+import { mailAccountsKey, useMailAccounts } from '../mail/accounts-query';
 import {
   type MailAccount, type ProviderPreset, MailAccountStatus, accountColorPresets, defaultProviderPresets, formatFingerprint,
-  mailAccountsKey, providerLabel, securityLabel, swatchStyle, useMailAccounts, useMailProviders,
+  providerLabel, securityLabel, swatchStyle, useMailProviders,
 } from './mail';
 import './settings.css';
 
