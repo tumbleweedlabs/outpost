@@ -29,7 +29,7 @@ function canonical(root: Node): string {
     }
     if (!(node instanceof Element)) return;
     if (node.tagName === 'BR') {
-      out += '\n';
+      if (!node.classList.contains('ProseMirror-trailingBreak')) out += '\n';
       return;
     }
     const block = blockTags.has(node.tagName);
@@ -37,8 +37,12 @@ function canonical(root: Node): string {
     // keeps its name, so turning a line into a heading or a list is an edit.
     if (block) out += node.tagName === 'P' || node.tagName === 'DIV' ? '\n\n' : `\n\n<${node.tagName.toLowerCase()}>`;
     const inline = !block ? node.tagName.toLowerCase() : '';
-    const href = node.tagName === 'A' ? ` ${node.getAttribute('href') ?? ''}` : '';
-    if (inline) out += `<${inline}${href}>`;
+    const attr = node.tagName === 'A'
+      ? ` ${node.getAttribute('href') ?? ''}`
+      : node.tagName === 'IMG'
+        ? ` ${node.getAttribute('src') ?? ''}`
+        : '';
+    if (inline) out += `<${inline}${attr}>`;
     node.childNodes.forEach(walk);
     if (inline) out += `</${inline}>`;
     if (block) out += '\n\n';
