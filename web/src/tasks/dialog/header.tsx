@@ -4,6 +4,8 @@ import { useLayoutEffect, useRef, type MutableRefObject } from 'react';
 import type { Task, TaskActionExtensions, TaskColumn, TaskDialogSlots } from '../api/types';
 import { TaskActionMenuContent } from '../context-menu';
 import { eventDeletedBannerText } from '../follow';
+import '../tasks.css';
+import './dialog.css';
 
 export function TaskDialogHeader({
   task,

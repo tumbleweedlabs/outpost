@@ -5,6 +5,7 @@ import { Popover } from '../components/ui/popover';
 import { PillarSelectionBar } from '../shell/pillar-frame';
 import type { Task, TaskActionExtensions, TaskColumn } from './api/types';
 import { TASK_PRIORITY_OPTIONS } from './context-menu';
+import './tasks.css';
 
 function addDaysISO(isoDate: string, days: number): string {
   const [y, m, d] = isoDate.split('-').map(Number);

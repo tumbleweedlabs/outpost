@@ -4,6 +4,8 @@ import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { todayDateString } from './api/counts';
 import { formatDueDate } from './api/format';
 import type { Task } from './api/types';
+import './list.css';
+import './tasks.css';
 
 export interface ArchiveMonthGroup {
   key: string;

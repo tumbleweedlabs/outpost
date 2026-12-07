@@ -10,6 +10,7 @@ import type { Task, TaskDialogSlots, TaskLink, TaskWaitingOnInput } from '../api
 import { linkKey, TaskLinksSection, type LinkCandidate } from '../link-picker';
 import { TaskWaitingOnEditor } from '../waiting-picker';
 import type { TaskDialogAutosave } from './use-task-dialog-autosave';
+import './dialog.css';
 
 export function TaskDialogLinksSection({
   userID,

@@ -19,6 +19,8 @@ import {
   findActiveWikiLinkTrigger,
   normalizeTag,
 } from '../quick-add-parser';
+import '../link-picker.css';
+import '../tasks.css';
 
 export interface TagSuggestionOption {
   kind: 'tag';

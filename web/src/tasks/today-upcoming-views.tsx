@@ -6,6 +6,8 @@ import { effectiveShowDate, formatDueDate, isTaskEffectivelyDone } from './api/f
 import type { Task, TaskWaitingOn } from './api/types';
 import { DueChip, EventDeletedBanner, TaskCheck } from './card';
 import { isTaskBlocked, WaitingLine } from './waiting-picker';
+import './list.css';
+import './tasks.css';
 
 export function TaskRow({
   task,
