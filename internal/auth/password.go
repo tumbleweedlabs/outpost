@@ -1,8 +1,10 @@
 package auth
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -12,6 +14,10 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
+
+	"github.com/tumbleweedlabs/outpost/internal/authctx"
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 )
 
 const (
@@ -150,4 +156,127 @@ func VerifyPassword(password, encoded string) (bool, error) {
 	defer clear(computed)
 
 	return subtle.ConstantTimeCompare(computed, expectedHash) == 1, nil
+}
+
+// ChangePasswordInput holds inputs for changing an authenticated User's password.
+type ChangePasswordInput struct {
+	UserID              string
+	WorkspaceID         string
+	SessionID           string
+	CurrentPassword     string
+	NewPassword         string
+	RevokeOtherSessions bool
+	ClientIP            string
+}
+
+func (s *Service) getDummyHash() string {
+	s.dummyHashOnce.Do(func() {
+		h, err := HashPassword("outpost-dummy-timing-equalizer-password", s.argon2)
+		if err == nil {
+			s.dummyHash = h
+		}
+	})
+	return s.dummyHash
+}
+
+// ChangePassword updates the authenticated User's Argon2id password hash.
+// Callers must enforce step-up re-authentication before invoking ChangePassword.
+func (s *Service) ChangePassword(ctx context.Context, in ChangePasswordInput) error {
+	if err := ValidatePassword(in.NewPassword); err != nil {
+		return err
+	}
+	uRow, err := s.store.Queries().GetUserWithWorkspaceByID(ctx, in.UserID)
+	if err != nil {
+		return ErrNotFound
+	}
+	if uRow.PasswordHash.Valid && uRow.PasswordHash.String != "" {
+		ok, verr := VerifyPassword(in.CurrentPassword, uRow.PasswordHash.String)
+		if verr != nil || !ok {
+			return ErrInvalidCredentials
+		}
+	}
+
+	newHash, err := HashPassword(in.NewPassword, s.argon2)
+	if err != nil {
+		return err
+	}
+
+	nowStr := db.FormatTime(s.clock.Now())
+	var revokedIDs, revokedFamilies []string
+	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := requireCurrentCredentials(ctx, q, in.UserID, uRow.AuthGeneration); err != nil {
+			return err
+		}
+		if in.SessionID != "" {
+			_, err := q.GetUsableSession(ctx, sqlcgen.GetUsableSessionParams{
+				ID: in.SessionID, UserID: in.UserID, WorkspaceID: in.WorkspaceID, Now: db.FormatTime(s.clock.Now()),
+			})
+			if errors.Is(err, sql.ErrNoRows) {
+				return authctx.ErrUnauthenticated
+			}
+			if err != nil {
+				return err
+			}
+		}
+		if err := q.UpdateUserPasswordHash(ctx, sqlcgen.UpdateUserPasswordHashParams{
+			PasswordHash: sql.NullString{String: newHash, Valid: true},
+			UpdatedAt:    nowStr,
+			ID:           in.UserID,
+		}); err != nil {
+			return err
+		}
+
+		if err := q.DeleteUserMFAChallenges(ctx, in.UserID); err != nil {
+			return err
+		}
+
+		if in.RevokeOtherSessions && in.SessionID != "" {
+			ids, lerr := q.ListOtherActiveSessionIDsForUser(ctx, sqlcgen.ListOtherActiveSessionIDsForUserParams{
+				UserID: in.UserID,
+				ID:     in.SessionID,
+			})
+			if lerr != nil {
+				return lerr
+			}
+			revokedIDs = ids
+			revokedFamilies, lerr = q.DeleteOtherOAuthFamiliesForUser(ctx, sqlcgen.DeleteOtherOAuthFamiliesForUserParams{
+				UserID: in.UserID, SessionID: in.SessionID,
+			})
+			if lerr != nil {
+				return lerr
+			}
+			if _, rerr := q.RevokeOtherSessionsForUser(ctx, sqlcgen.RevokeOtherSessionsForUserParams{
+				RevokedAt: sql.NullString{String: nowStr, Valid: true},
+				UserID:    in.UserID,
+				ID:        in.SessionID,
+			}); rerr != nil {
+				return rerr
+			}
+			if perr := deleteOtherPushSubscriptionsTx(ctx, q, in.UserID, in.SessionID); perr != nil {
+				return perr
+			}
+		}
+
+		return insertAuditLog(ctx, q, nowStr, auditEntry{
+			WorkspaceID: in.WorkspaceID,
+			ActorType:   "user",
+			ActorID:     in.UserID,
+			Action:      "auth.password_changed",
+			TargetType:  "user",
+			TargetID:    in.UserID,
+			ClientIP:    in.ClientIP,
+			Metadata:    map[string]any{"revoked_other_sessions": len(revokedIDs)},
+		})
+	})
+	if err != nil {
+		return err
+	}
+
+	for _, sid := range revokedIDs {
+		s.disconnectCredential(sid)
+	}
+	for _, family := range revokedFamilies {
+		s.disconnectCredential(family)
+	}
+	return nil
 }

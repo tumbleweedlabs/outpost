@@ -1,0 +1,334 @@
+package auth
+
+import (
+	"context"
+	"database/sql"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/tumbleweedlabs/outpost/internal/authctx"
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/pagination"
+)
+
+const (
+	// SessionCookieName is the canonical HTTP cookie name for web sessions.
+	SessionCookieName = "outpost_session"
+
+	sessionTokenBytes = 32
+)
+
+// Session represents a revocable server-side web session.
+type Session struct {
+	ID                string     `json:"id"`
+	UserAgent         string     `json:"user_agent"`
+	ClientIP          string     `json:"client_ip"`
+	CreatedAt         time.Time  `json:"created_at"`
+	LastSeenAt        time.Time  `json:"last_seen_at"`
+	IdleExpiresAt     time.Time  `json:"idle_expires_at"`
+	AbsoluteExpiresAt time.Time  `json:"absolute_expires_at"`
+	StepUpAt          *time.Time `json:"step_up_at,omitempty"`
+	Current           bool       `json:"current"`
+}
+
+type preparedSession struct {
+	id       string
+	rawToken string
+	nowStr   string
+	idleExp  time.Time
+	absExp   time.Time
+	clientIP string
+	ua       string
+	stepUpAt sql.NullString
+}
+
+// AuthenticateSession accepts only the browser session cookie.
+func (s *Service) AuthenticateSession(ctx context.Context, r *http.Request) (*authctx.Principal, error) {
+	cookie, err := r.Cookie(SessionCookieName)
+	if err != nil || strings.TrimSpace(cookie.Value) == "" {
+		return nil, authctx.ErrUnauthenticated
+	}
+
+	tokenHash := hashOpaqueToken("session", cookie.Value)
+	row, err := s.store.Queries().GetActiveSessionWithUserByTokenHash(ctx, tokenHash)
+	if err != nil || row.UserStatus != "active" {
+		return nil, authctx.ErrUnauthenticated
+	}
+
+	now := s.clock.Now().UTC()
+	idleExp, err := parseTimestamp(row.IdleExpiresAt)
+	if err != nil {
+		return nil, authctx.ErrUnauthenticated
+	}
+	absExp, err := parseTimestamp(row.AbsoluteExpiresAt)
+	if err != nil {
+		return nil, authctx.ErrUnauthenticated
+	}
+	if !now.Before(idleExp) || !now.Before(absExp) {
+		return nil, authctx.ErrUnauthenticated
+	}
+
+	// Slide idle expiration forward on activity (capped at absolute expiration).
+	lastSeen, _ := parseTimestamp(row.LastSeenAt)
+	idleDur, _ := s.sessionDurations()
+	newIdleExp := now.Add(idleDur)
+	if newIdleExp.After(absExp) {
+		newIdleExp = absExp
+	}
+	if now.After(lastSeen) || newIdleExp.After(idleExp) {
+		if err := s.store.WriteQueries().TouchSession(ctx, sqlcgen.TouchSessionParams{
+			LastSeenAt:    db.FormatTime(now),
+			IdleExpiresAt: db.FormatTime(newIdleExp),
+			ID:            row.ID,
+		}); err == nil {
+			idleExp = newIdleExp
+		}
+	}
+
+	effectiveExp := idleExp
+	if absExp.Before(effectiveExp) {
+		effectiveExp = absExp
+	}
+
+	var stepUpAt *time.Time
+	if row.StepUpAt.Valid && row.StepUpAt.String != "" {
+		if t, perr := parseTimestamp(row.StepUpAt.String); perr == nil {
+			stepUpAt = &t
+		}
+	}
+
+	return &authctx.Principal{
+		UserID:      row.UserID,
+		WorkspaceID: row.WorkspaceID,
+		IsAdmin:     row.IsAdmin != 0,
+		AuthKind:    authctx.AuthKindSession,
+		TokenID:     row.ID,
+		ExpiresAt:   &effectiveExp,
+		StepUpAt:    stepUpAt,
+	}, nil
+}
+
+// Logout revokes the current session, disconnects any live SSE streams bound to
+// that session, and writes an audit_logs entry.
+func (s *Service) Logout(ctx context.Context, userID, workspaceID, sessionID, clientIP string) error {
+	nowStr := db.FormatTime(s.clock.Now())
+	var families []string
+	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if _, rerr := q.RevokeSessionByIDForUser(ctx, sqlcgen.RevokeSessionByIDForUserParams{
+			RevokedAt: sql.NullString{String: nowStr, Valid: true},
+			ID:        sessionID,
+			UserID:    userID,
+		}); rerr != nil {
+			return rerr
+		}
+		var err error
+		families, err = q.DeleteOAuthFamiliesForSession(ctx, sqlcgen.DeleteOAuthFamiliesForSessionParams{SessionID: sessionID, UserID: userID})
+		if err != nil {
+			return err
+		}
+		if err := deletePushSubscriptionsForSessionTx(ctx, q, userID, sessionID); err != nil {
+			return err
+		}
+		return insertAuditLog(ctx, q, nowStr, auditEntry{
+			WorkspaceID: workspaceID,
+			ActorType:   "user",
+			ActorID:     userID,
+			Action:      "auth.logout",
+			TargetType:  "session",
+			TargetID:    sessionID,
+			ClientIP:    clientIP,
+		})
+	})
+	if err != nil {
+		return err
+	}
+	s.disconnectCredential(sessionID)
+	for _, family := range families {
+		s.disconnectCredential(family)
+	}
+	return nil
+}
+
+// ListSessions returns keyset-paginated active sessions belonging to userID.
+func (s *Service) ListSessions(ctx context.Context, userID, currentSessionID, rawCursor string, limit int) (pagination.Page[Session], error) {
+	normLimit, err := pagination.NormalizeLimit(limit)
+	if err != nil {
+		return pagination.Page[Session]{}, err
+	}
+	nowStr := db.FormatTime(s.clock.Now())
+
+	var rows []sqlcgen.Session
+	if strings.TrimSpace(rawCursor) == "" {
+		rows, err = s.store.Queries().ListActiveSessionsFirstPage(ctx, sqlcgen.ListActiveSessionsFirstPageParams{
+			UserID:            userID,
+			IdleExpiresAt:     nowStr,
+			AbsoluteExpiresAt: nowStr,
+			Limit:             int64(normLimit + 1),
+		})
+	} else {
+		cur, cerr := pagination.DecodeCursor(rawCursor)
+		if cerr != nil {
+			return pagination.Page[Session]{}, cerr
+		}
+		rows, err = s.store.Queries().ListActiveSessionsAfterCursor(ctx, sqlcgen.ListActiveSessionsAfterCursorParams{
+			UserID:            userID,
+			IdleExpiresAt:     nowStr,
+			AbsoluteExpiresAt: nowStr,
+			CreatedAt:         cur.Timestamp,
+			CreatedAt_2:       cur.Timestamp,
+			ID:                cur.ID,
+			Limit:             int64(normLimit + 1),
+		})
+	}
+	if err != nil {
+		return pagination.Page[Session]{}, err
+	}
+
+	items := make([]Session, 0, len(rows))
+	rawByID := make(map[string]string, len(rows))
+	for _, r := range rows {
+		items = append(items, sessionFromRow(r, currentSessionID))
+		rawByID[r.ID] = r.CreatedAt
+	}
+
+	return pagination.BuildPage(items, normLimit, func(sess Session) pagination.Cursor {
+		return pagination.Cursor{
+			Timestamp: rawByID[sess.ID],
+			ID:        sess.ID,
+		}
+	})
+}
+
+// RevokeSession revokes sessionID if and only if it belongs to userID.
+// Unknown or cross-User session IDs return ErrNotFound.
+func (s *Service) RevokeSession(ctx context.Context, userID, workspaceID, sessionID, clientIP string) error {
+	if !id.IsValid(id.PrefixSession, sessionID) {
+		return ErrNotFound
+	}
+	nowStr := db.FormatTime(s.clock.Now())
+	var families []string
+	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		n, rerr := q.RevokeSessionByIDForUser(ctx, sqlcgen.RevokeSessionByIDForUserParams{
+			RevokedAt: sql.NullString{String: nowStr, Valid: true},
+			ID:        sessionID,
+			UserID:    userID,
+		})
+		if rerr != nil {
+			return rerr
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		var err error
+		families, err = q.DeleteOAuthFamiliesForSession(ctx, sqlcgen.DeleteOAuthFamiliesForSessionParams{SessionID: sessionID, UserID: userID})
+		if err != nil {
+			return err
+		}
+		if err := deletePushSubscriptionsForSessionTx(ctx, q, userID, sessionID); err != nil {
+			return err
+		}
+		return insertAuditLog(ctx, q, nowStr, auditEntry{
+			WorkspaceID: workspaceID,
+			ActorType:   "user",
+			ActorID:     userID,
+			Action:      "auth.session_revoked",
+			TargetType:  "session",
+			TargetID:    sessionID,
+			ClientIP:    clientIP,
+		})
+	})
+	if err != nil {
+		return err
+	}
+	s.disconnectCredential(sessionID)
+	for _, family := range families {
+		s.disconnectCredential(family)
+	}
+	return nil
+}
+
+func (s *Service) prepareSession(now time.Time, clientIP, userAgent string) (*preparedSession, error) {
+	rawToken, err := generateOpaqueToken(sessionTokenBytes)
+	if err != nil {
+		return nil, err
+	}
+	sessID, err := id.New(id.PrefixSession)
+	if err != nil {
+		return nil, err
+	}
+	idleDur, maxDur := s.sessionDurations()
+	return &preparedSession{
+		id:       sessID,
+		rawToken: rawToken,
+		nowStr:   db.FormatTime(now),
+		idleExp:  now.Add(idleDur),
+		absExp:   now.Add(maxDur),
+		clientIP: strings.TrimSpace(clientIP),
+		ua:       sanitizeUserAgent(userAgent),
+		stepUpAt: nullStr(db.FormatTime(now)),
+	}, nil
+}
+
+func createSessionInTx(ctx context.Context, q *sqlcgen.Queries, userID, workspaceID string, ps *preparedSession) (Session, error) {
+	sRow, err := q.InsertSession(ctx, sqlcgen.InsertSessionParams{
+		ID:                ps.id,
+		UserID:            userID,
+		WorkspaceID:       workspaceID,
+		TokenHash:         hashOpaqueToken("session", ps.rawToken),
+		UserAgent:         ps.ua,
+		ClientIp:          ps.clientIP,
+		CreatedAt:         ps.nowStr,
+		LastSeenAt:        ps.nowStr,
+		IdleExpiresAt:     db.FormatTime(ps.idleExp),
+		AbsoluteExpiresAt: db.FormatTime(ps.absExp),
+		StepUpAt:          ps.stepUpAt,
+	})
+	if err != nil {
+		return Session{}, err
+	}
+	return sessionFromRow(sRow, sRow.ID), nil
+}
+
+func (s *Service) sessionDurations() (idle, max time.Duration) {
+	idleDays := 30
+	maxDays := 90
+	if cfg := s.cfgFn(); cfg != nil {
+		if cfg.AuthSessionIdleDays > 0 {
+			idleDays = cfg.AuthSessionIdleDays
+		}
+		if cfg.AuthSessionMaxDays > 0 {
+			maxDays = cfg.AuthSessionMaxDays
+		}
+	}
+	if maxDays < idleDays {
+		maxDays = idleDays
+	}
+	return time.Duration(idleDays) * 24 * time.Hour, time.Duration(maxDays) * 24 * time.Hour
+}
+
+func sessionFromRow(r sqlcgen.Session, currentSessionID string) Session {
+	createdAt, _ := parseTimestamp(r.CreatedAt)
+	lastSeenAt, _ := parseTimestamp(r.LastSeenAt)
+	idleExp, _ := parseTimestamp(r.IdleExpiresAt)
+	absExp, _ := parseTimestamp(r.AbsoluteExpiresAt)
+	var stepUp *time.Time
+	if r.StepUpAt.Valid && r.StepUpAt.String != "" {
+		if t, err := parseTimestamp(r.StepUpAt.String); err == nil {
+			stepUp = &t
+		}
+	}
+	return Session{
+		ID:                r.ID,
+		UserAgent:         r.UserAgent,
+		ClientIP:          r.ClientIp,
+		CreatedAt:         createdAt,
+		LastSeenAt:        lastSeenAt,
+		IdleExpiresAt:     idleExp,
+		AbsoluteExpiresAt: absExp,
+		StepUpAt:          stepUp,
+		Current:           currentSessionID != "" && r.ID == currentSessionID,
+	}
+}
