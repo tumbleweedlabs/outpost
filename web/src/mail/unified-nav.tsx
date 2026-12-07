@@ -78,6 +78,18 @@ export function clearMailSessionViews(userID: string) {
 }
 
 /**
+ * The account whose Inbox should open by default before the User picks a view:
+ * the configured startup account when set, otherwise the sole connected account.
+ */
+export function defaultInboxAccount(
+  accounts: MailAccount[],
+  startupAccountID = '',
+): MailAccount | undefined {
+  if (startupAccountID) return accounts.find((a) => a.id === startupAccountID);
+  return accounts.length === 1 ? accounts[0] : undefined;
+}
+
+/**
  * Where Mail opens before the User picks anything: the configured startup
  * account's Inbox when set and available, otherwise All Inboxes when two or
  * more accounts are connected, or the sole account's Inbox (All Inboxes until
@@ -89,20 +101,99 @@ export function defaultMailSelection(
   folders: MailFolder[],
   startupAccountID = '',
 ): MailSelection {
-  if (startupAccountID) {
-    const configured = accounts.find((a) => a.id === startupAccountID);
-    if (configured) {
-      const inbox = folders.find((f) => f.account_id === configured.id && f.role === 'inbox');
-      if (inbox) return { kind: 'folder', id: inbox.id };
-    }
-    return { kind: 'unified', id: 'all_inboxes' };
-  }
-  const only = accounts.length === 1 ? accounts[0] : undefined;
-  if (only) {
-    const inbox = folders.find((f) => f.account_id === only.id && f.role === 'inbox');
+  const target = defaultInboxAccount(accounts, startupAccountID);
+  if (target) {
+    const inbox = folders.find((f) => f.account_id === target.id && f.role === 'inbox');
     if (inbox) return { kind: 'folder', id: inbox.id };
   }
   return { kind: 'unified', id: 'all_inboxes' };
+}
+
+/**
+ * True when the default Inbox account was seen pending its first sync, has now
+ * recorded `last_synced_at`, still has no Inbox in `folders`, and has not yet
+ * triggered its one-time post-sync folder refetch.
+ */
+export function needsPostSyncFolderCheck(options: {
+  target: MailAccount | undefined;
+  folders: MailFolder[];
+  hasPickedSelection: boolean;
+  pendingTargetID: string | null;
+  postSyncCheckedID: string | null;
+}): boolean {
+  const { target, folders, hasPickedSelection, pendingTargetID, postSyncCheckedID } = options;
+  if (hasPickedSelection || !target) return false;
+  if (pendingTargetID !== target.id || postSyncCheckedID === target.id) return false;
+  if (!target.last_synced_at) return false;
+  return !folders.some((f) => f.account_id === target.id && f.role === 'inbox');
+}
+
+/**
+ * True while Mail is still waiting for the default Inbox account's first sync
+ * or one-time post-sync folder refetch to deliver its Inbox, so the list does
+ * not load All Inboxes only to unmount and reload Inbox moments later.
+ */
+export function waitingForDefaultInbox(options: {
+  accounts: MailAccount[];
+  folders: MailFolder[];
+  startupAccountID: string;
+  selection: MailSelection;
+  hasPickedSelection: boolean;
+  syncFailed: boolean;
+  postSyncFoldersPending?: boolean;
+}): boolean {
+  const {
+    accounts,
+    folders,
+    startupAccountID,
+    selection,
+    hasPickedSelection,
+    syncFailed,
+    postSyncFoldersPending = false,
+  } = options;
+  if (hasPickedSelection) return false;
+  if (selection.kind !== 'unified' || selection.id !== 'all_inboxes') return false;
+  const target = defaultInboxAccount(accounts, startupAccountID);
+  if (!target) return false;
+  if (folders.some((f) => f.account_id === target.id && f.role === 'inbox')) return false;
+  return (
+    postSyncFoldersPending ||
+    (target.state === 'pending' && !target.last_synced_at && !syncFailed)
+  );
+}
+
+/**
+ * Identifies the current list scope for row selection and Undo restore.
+ * Uses `'default'` whenever the User has not explicitly picked a view so
+ * automatic default-view transitions (such as `all_inboxes` -> a single
+ * account's `Inbox` if folders arrive late after a failed or retried sync)
+ * keep row selection and Undo's open-message restore intact.
+ */
+export function mailSelectionScopeKey({
+  validPickedSelection,
+  selection,
+  searchActive,
+  filtersOnList,
+  filter,
+  grouping,
+}: {
+  validPickedSelection: MailSelection | null;
+  selection: MailSelection;
+  searchActive: boolean;
+  filtersOnList: boolean;
+  filter: string;
+  grouping: boolean;
+}): string {
+  const selectionViewKey = validPickedSelection === null
+    ? 'default'
+    : validPickedSelection.kind === 'scheduled'
+      ? 'scheduled'
+      : `${validPickedSelection.kind}:${validPickedSelection.id}`;
+  return searchActive
+    ? `search:${filtersOnList ? `${selectionViewKey}:` : ''}${filter.trim()}`
+    : selection.kind === 'scheduled'
+      ? 'scheduled'
+      : `${selectionViewKey}:${grouping}`;
 }
 
 /** Drag-and-drop wiring for Unified sidebar items (such as Flagged). */

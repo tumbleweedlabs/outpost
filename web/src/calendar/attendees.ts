@@ -1,6 +1,36 @@
 import type { components } from '../api/schema';
 
-type ContactHit = Pick<components['schemas']['ContactSearchHit'], 'id' | 'address_book' | 'emails' | 'name_highlight'>;
+type ContactHit = Pick<components['schemas']['ContactSearchHit'], 'id' | 'address_book' | 'emails' | 'name_highlight'> & {
+  organization?: string;
+};
+
+function normalizeForMatch(value: string): string {
+  return value.normalize('NFKD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+}
+
+// filterMatchingAttendeeHits narrows carried-over Contact hits against the
+// current input while a newer Contacts search is in flight, so autoHighlight
+// and Enter never pick a stale non-matching Contact from an earlier keystroke.
+export function filterMatchingAttendeeHits<T extends ContactHit>(text: string, hits: T[]): T[] {
+  const words = normalizeForMatch(text).trim().split(/\s+/u).filter(Boolean);
+  if (words.length === 0) return [];
+  const matched: T[] = [];
+  for (const hit of hits) {
+    const base = normalizeForMatch(`${hit.name_highlight.text} ${hit.organization ?? ''}`);
+    if (words.every((word) => base.includes(word))) {
+      matched.push(hit);
+      continue;
+    }
+    const matchingEmails = hit.emails.filter((email) => {
+      const haystack = `${base} ${normalizeForMatch(email)}`;
+      return words.every((word) => haystack.includes(word));
+    });
+    if (matchingEmails.length > 0) {
+      matched.push({ ...hit, emails: matchingEmails });
+    }
+  }
+  return matched;
+}
 
 export type AttendeeOption = {
   key: string;

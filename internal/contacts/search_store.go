@@ -96,25 +96,8 @@ func (s *Service) Search(ctx context.Context, workspaceID string, params SearchP
 		if len(positive)+len(excluded) == 0 && book == "" {
 			return nil
 		}
-		fromWhere := `
-FROM contacts_fts
-JOIN contacts_fts_entries e ON e.fts_rowid = contacts_fts.rowid
-JOIN contacts c ON c.id = e.contact_id AND c.id = contacts_fts.contact_id
-JOIN address_books b ON b.workspace_id = c.workspace_id AND b.id = c.address_book_id
-WHERE contacts_fts MATCH ? AND c.workspace_id = ?`
-		args := []any{match, workspaceID}
-		if book != "" {
-			fromWhere += " AND c.address_book_id = ?"
-			args = append(args, book)
-		}
-		if params.HasEmail {
-			fromWhere += " AND contacts_fts.emails <> ''"
-		}
-		if params.GroupID != "" {
-			fromWhere += " AND EXISTS (SELECT 1 FROM contact_group_members m WHERE m.group_id = ? AND m.member_uid = c.uid)"
-			args = append(args, params.GroupID)
-		}
-		if err := tx.QueryRowContext(ctx, "SELECT count(*) "+fromWhere, args...).Scan(&result.TotalCount); err != nil {
+		fromWhere, baseArgs := buildSearchFromWhere(match, workspaceID, book, params.HasEmail, params.GroupID)
+		if err := tx.QueryRowContext(ctx, "SELECT count(*) "+fromWhere, baseArgs...).Scan(&result.TotalCount); err != nil {
 			return err
 		}
 
@@ -122,30 +105,9 @@ WHERE contacts_fts MATCH ? AND c.workspace_id = ?`
 			hit  SearchHit
 			rank float64
 		}
-		// Target user fields explicitly. Automatic snippet selection can
-		// pick the Workspace token because it is also part of MATCH.
-		query := `WITH matched AS (
-SELECT c.id, b.id AS book_id, b.name AS book_name, c.organization, contacts_fts.display_name, contacts_fts.emails AS email_list,
-    CASE WHEN ?1 THEN bm25(contacts_fts, 0, 0, 12, 5, 5, 4, 4, 3, 3, 1) ELSE 0 END AS score,
-    highlight(contacts_fts, 2, ?2, ?3) AS name_marked,
-    CASE WHEN ?1 THEN snippet(contacts_fts, 3, ?2, ?3, '…', 20) ELSE '' END AS aliases,
-    CASE WHEN ?1 THEN snippet(contacts_fts, 4, ?2, ?3, '…', 20) ELSE '' END AS emails,
-    CASE WHEN ?1 THEN snippet(contacts_fts, 5, ?2, ?3, '…', 20) ELSE '' END AS phones,
-    CASE WHEN ?1 THEN snippet(contacts_fts, 6, ?2, ?3, '…', 20) ELSE '' END AS org_title,
-    CASE WHEN ?1 THEN snippet(contacts_fts, 7, ?2, ?3, '…', 20) ELSE '' END AS groups,
-    CASE WHEN ?1 THEN snippet(contacts_fts, 8, ?2, ?3, '…', 20) ELSE '' END AS categories,
-    CASE WHEN ?1 THEN snippet(contacts_fts, 9, ?2, ?3, '…', 20) ELSE '' END AS notes
-` + fromWhere + `
-)
-SELECT id, book_id, book_name, organization, display_name, email_list, score, name_marked, aliases, emails, phones, org_title, groups, categories, notes FROM matched`
 		hasTerms := len(positive) != 0
-		args = append([]any{hasTerms, fts.HighlightStart, fts.HighlightEnd}, args...)
-		if params.Cursor != "" {
-			query += " WHERE (score, id) > (?, ?)"
-			args = append(args, rank, cursor.ID)
-		}
-		query += " ORDER BY score, id LIMIT ?"
-		rows, err := tx.QueryContext(ctx, query, append(args, params.Limit+1)...)
+		query, pageArgs := buildSearchPageQuery(fromWhere, baseArgs, hasTerms, params.Cursor != "", rank, cursor.ID, params.Limit+1)
+		rows, err := tx.QueryContext(ctx, query, pageArgs...)
 		if err != nil {
 			return err
 		}
@@ -185,6 +147,57 @@ SELECT id, book_id, book_name, organization, display_name, email_list, score, na
 		return nil
 	})
 	return result, err
+}
+
+func buildSearchFromWhere(match, workspaceID, bookID string, hasEmail bool, groupID string) (string, []any) {
+	fromWhere := `
+FROM contacts_fts
+CROSS JOIN contacts_fts_entries e ON e.fts_rowid = contacts_fts.rowid
+CROSS JOIN contacts c ON c.id = e.contact_id AND c.id = contacts_fts.contact_id
+CROSS JOIN address_books b ON b.workspace_id = c.workspace_id AND b.id = c.address_book_id
+WHERE contacts_fts MATCH ? AND c.workspace_id = ?`
+	args := []any{match, workspaceID}
+	if bookID != "" {
+		fromWhere += " AND c.address_book_id = ?"
+		args = append(args, bookID)
+	}
+	if hasEmail {
+		fromWhere += " AND contacts_fts.emails <> ''"
+	}
+	if groupID != "" {
+		fromWhere += " AND EXISTS (SELECT 1 FROM contact_group_members m WHERE m.group_id = ? AND m.member_uid = c.uid)"
+		args = append(args, groupID)
+	}
+	return fromWhere, args
+}
+
+func buildSearchPageQuery(fromWhere string, baseArgs []any, hasTerms, hasCursor bool, rank float64, cursorID string, limit int) (string, []any) {
+	// Target user fields explicitly. Automatic snippet selection can
+	// pick the Workspace token because it is also part of MATCH.
+	query := `WITH matched AS (
+SELECT c.id, b.id AS book_id, b.name AS book_name, c.organization, contacts_fts.display_name, contacts_fts.emails AS email_list,
+    CASE WHEN ?1 THEN bm25(contacts_fts, 0, 0, 12, 5, 5, 4, 4, 3, 3, 1) ELSE 0 END AS score,
+    highlight(contacts_fts, 2, ?2, ?3) AS name_marked,
+    CASE WHEN ?1 THEN snippet(contacts_fts, 3, ?2, ?3, '…', 20) ELSE '' END AS aliases,
+    CASE WHEN ?1 THEN snippet(contacts_fts, 4, ?2, ?3, '…', 20) ELSE '' END AS emails,
+    CASE WHEN ?1 THEN snippet(contacts_fts, 5, ?2, ?3, '…', 20) ELSE '' END AS phones,
+    CASE WHEN ?1 THEN snippet(contacts_fts, 6, ?2, ?3, '…', 20) ELSE '' END AS org_title,
+    CASE WHEN ?1 THEN snippet(contacts_fts, 7, ?2, ?3, '…', 20) ELSE '' END AS groups,
+    CASE WHEN ?1 THEN snippet(contacts_fts, 8, ?2, ?3, '…', 20) ELSE '' END AS categories,
+    CASE WHEN ?1 THEN snippet(contacts_fts, 9, ?2, ?3, '…', 20) ELSE '' END AS notes
+` + fromWhere + `
+)
+SELECT id, book_id, book_name, organization, display_name, email_list, score, name_marked, aliases, emails, phones, org_title, groups, categories, notes FROM matched`
+	args := make([]any, 0, 3+len(baseArgs)+3)
+	args = append(args, hasTerms, fts.HighlightStart, fts.HighlightEnd)
+	args = append(args, baseArgs...)
+	if hasCursor {
+		query += " WHERE (score, id) > (?, ?)"
+		args = append(args, rank, cursorID)
+	}
+	query += " ORDER BY score, id LIMIT ?"
+	args = append(args, limit)
+	return query, args
 }
 
 // usableEmails keeps valid RFC 5322 bare email addresses (matching Calendar's

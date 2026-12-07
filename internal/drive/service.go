@@ -103,6 +103,7 @@ type Service struct {
 	scanWG              sync.WaitGroup
 	monitors            map[string]*workspaceMonitor
 	newWatcher          func() (*fsnotify.Watcher, error)
+	hashFile            func(context.Context, *os.Root, foundItem) (string, error)
 	onWatchStatus       func(string, WatchStatus)
 	hasActiveSession    func(string) bool
 	lastActivity        sync.Map // Workspace ID -> time.Time
@@ -443,8 +444,24 @@ func (s *Service) scanAndReport(ctx context.Context, workspace sqlcgen.ListDrive
 	return outcome, err
 }
 
+func (s *Service) markIndexing(workspaceID string) bool {
+	_, loaded := s.indexing.LoadOrStore(workspaceID, struct{}{})
+	return !loaded
+}
+
+func (s *Service) finishIndexing(workspaceID string) {
+	if _, loaded := s.indexing.LoadAndDelete(workspaceID); loaded && s.jobs != nil {
+		_ = s.jobs.RunNowByKind(context.Background(), workspaceID, driveBodyExtractionJob)
+	}
+}
+
+func (s *Service) isIndexing(workspaceID string) bool {
+	_, ok := s.indexing.Load(workspaceID)
+	return ok
+}
+
 func (s *Service) workspaceStatus(workspaceID string) error {
-	if _, pending := s.indexing.Load(workspaceID); pending {
+	if s.isIndexing(workspaceID) {
 		return ErrIndexing
 	}
 	if _, failed := s.unavailable.Load(workspaceID); failed {

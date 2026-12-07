@@ -2,10 +2,12 @@ package drive
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -162,6 +164,124 @@ func TestDriveScanDoesNotBlockAnotherWorkspaceMutation(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("Bob's Drive write waited for Alice's scan")
+	}
+}
+
+func TestDriveScanPreservesUnstableAndPartialOutcomes(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	service := newWatchTestService(t)
+	workspace := provisionWatchTestWorkspace(t, service, "tester")
+
+	fullPath := filepath.Join(service.users.Name(), workspace.StorageSlug, "draft.txt")
+	if err := os.WriteFile(fullPath, []byte("in progress"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// An unstable file (e.g., modified mid-hash) must set outcome.unstable without marking
+	// the scan partial/failed, so followWorkspace retries promptly via unstableAt.
+	service.hashFile = func(ctx context.Context, root *os.Root, found foundItem) (string, error) {
+		if found.relPath == "draft.txt" {
+			return "", ErrSourceChanged
+		}
+		return hashObservation(ctx, root, found)
+	}
+	outcome, err := service.scanAndReport(ctx, workspace, false, nil)
+	if err != nil {
+		t.Fatalf("scanAndReport(unstable) = %v", err)
+	}
+	if !outcome.unstable || outcome.partial {
+		t.Fatalf("unstable scan outcome = %+v, want unstable=true partial=false", outcome)
+	}
+
+	// An unexpected hash I/O error must preserve outcome.partial even when skipped is empty.
+	service.hashFile = func(ctx context.Context, root *os.Root, found foundItem) (string, error) {
+		if found.relPath == "draft.txt" {
+			return "", errors.New("simulated read failure")
+		}
+		return hashObservation(ctx, root, found)
+	}
+	outcome, err = service.scanAndReport(ctx, workspace, false, nil)
+	if err != nil {
+		t.Fatalf("scanAndReport(partial) = %v", err)
+	}
+	if !outcome.partial || outcome.unstable {
+		t.Fatalf("partial scan outcome = %+v, want partial=true unstable=false", outcome)
+	}
+
+	// End-to-end monitor check: an unstable initial observation stays "ready" (never
+	// "failed") and retries via watchDebounce instead of waiting for pollInterval
+	// (set to 1h here so only unstableAt can trigger the second scan).
+	var attempts atomic.Int32
+	service.hashFile = func(ctx context.Context, root *os.Root, found foundItem) (string, error) {
+		if found.relPath == "draft.txt" && attempts.Add(1) == 1 {
+			return "", ErrSourceChanged
+		}
+		return hashObservation(ctx, root, found)
+	}
+	fresh := provisionWatchTestWorkspace(t, service, "monitor")
+	freshPath := filepath.Join(service.users.Name(), fresh.StorageSlug, "draft.txt")
+	if err := os.WriteFile(freshPath, []byte("settled content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	changed := make(chan struct{}, 8)
+	service.sync.Subscribe(func(ch wsync.Change) {
+		if ch.WorkspaceID == fresh.WorkspaceID && ch.Pillar == "drive" {
+			select {
+			case changed <- struct{}{}:
+			default:
+			}
+		}
+	})
+	ready := make(chan struct{}, 1)
+	var seenFailed atomic.Bool
+	monitor := &workspaceMonitor{
+		wake:    make(chan struct{}, 1),
+		startup: true,
+		status:  WatchStatus{Mode: "polling", State: "checking"},
+		publish: func(status WatchStatus) {
+			switch status.State {
+			case "failed":
+				seenFailed.Store(true)
+			case "ready":
+				select {
+				case ready <- struct{}{}:
+				default:
+				}
+			}
+		},
+	}
+	watchCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		service.followWorkspace(watchCtx, fresh, monitor, time.Hour, time.Hour)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		t.Fatal("context canceled while waiting for Drive monitor to become ready")
+	}
+	for {
+		row, err := service.store.Queries().GetDriveItemByPath(ctx, sqlcgen.GetDriveItemByPathParams{
+			WorkspaceID: fresh.WorkspaceID, RelPath: "draft.txt",
+		})
+		if err == nil && row.SizeBytes == int64(len("settled content")) {
+			break
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			t.Fatal("context canceled while waiting for unstable Drive item to be indexed")
+		}
+	}
+	if seenFailed.Load() {
+		t.Fatal("monitor entered failed state on an unstable file scan")
+	}
+	if attempts.Load() < 2 {
+		t.Fatalf("hashFile attempts = %d, want at least 2", attempts.Load())
 	}
 }
 

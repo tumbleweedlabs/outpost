@@ -1,0 +1,216 @@
+package drive
+
+import (
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/fts"
+	"github.com/tumbleweedlabs/outpost/internal/id"
+)
+
+var invertedDriveFTSPlanRE = regexp.MustCompile(`VIRTUAL TABLE INDEX \d+:=`)
+
+func assertDriveFTSQueryPlan(t *testing.T, store *db.Store, name, ftsTable, query string, args ...any) {
+	t.Helper()
+	rows, err := store.Reader().QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		t.Fatalf("%s EXPLAIN QUERY PLAN: %v", name, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var details []string
+	for rows.Next() {
+		var rowID, parent, notUsed int
+		var detail string
+		if err := rows.Scan(&rowID, &parent, &notUsed, &detail); err != nil {
+			t.Fatalf("%s scan plan: %v", name, err)
+		}
+		details = append(details, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("%s rows err: %v", name, err)
+	}
+
+	plan := strings.Join(details, "\n")
+	if !strings.Contains(plan, ftsTable+" VIRTUAL TABLE INDEX") {
+		t.Errorf("%s plan did not scan %s via FTS5 virtual table index:\n%s", name, ftsTable, plan)
+	}
+	if invertedDriveFTSPlanRE.MatchString(plan) {
+		t.Errorf("%s plan inverted into per-row FTS5 rowid probe:\n%s", name, plan)
+	}
+	if len(details) == 0 || !strings.HasPrefix(details[0], "SCAN "+ftsTable+" VIRTUAL TABLE INDEX") {
+		t.Errorf("%s plan did not drive from %s as outer loop:\n%s", name, ftsTable, plan)
+	}
+}
+
+func TestNotesSearchFTSQueryPlans(t *testing.T) {
+	t.Parallel()
+
+	store, err := db.Open(t.Context(), db.OpenOptions{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.Migrate(t.Context()); err != nil {
+		t.Fatalf("store.Migrate: %v", err)
+	}
+
+	wsID := id.MustNew(id.PrefixUser)
+	cursor := &searchCursor{
+		rank:     -1.5,
+		modified: 1700000000000000000,
+		name:     "budget.md",
+		id:       id.MustNew(id.PrefixItem),
+	}
+
+	cases := []struct {
+		name              string
+		opts              NoteSearchOptions
+		exactFolders      []string
+		propertiesEnabled bool
+		sortBy            string
+		after             *searchCursor
+	}{
+		{
+			name:              "plain_text",
+			opts:              NoteSearchOptions{Query: "quarterly roadmap"},
+			propertiesEnabled: true,
+			sortBy:            "relevance",
+		},
+		{
+			name:              "plain_text_with_cursor",
+			opts:              NoteSearchOptions{Query: "quarterly roadmap"},
+			propertiesEnabled: true,
+			sortBy:            "relevance",
+			after:             cursor,
+		},
+		{
+			name:              "plain_text_properties_disabled",
+			opts:              NoteSearchOptions{Query: "quarterly roadmap"},
+			propertiesEnabled: false,
+			sortBy:            "newest",
+		},
+		{
+			name:              "property_exists",
+			opts:              NoteSearchOptions{Query: "status = draft"},
+			propertiesEnabled: true,
+			sortBy:            "relevance",
+		},
+		{
+			name:              "property_exists_with_tag_and_folder",
+			opts:              NoteSearchOptions{Query: "status = draft", Tag: "work/q4", Folder: "Notes/Projects"},
+			exactFolders:      []string{"Notes/Projects"},
+			propertiesEnabled: true,
+			sortBy:            "name",
+			after:             cursor,
+		},
+		{
+			name:              "text_with_tag_and_folder_filters",
+			opts:              NoteSearchOptions{Query: "budget tag:finance -tag:archive folder:Work -folder:Old"},
+			exactFolders:      []string{"Notes/Work"},
+			propertiesEnabled: true,
+			sortBy:            "relevance",
+			after:             cursor,
+		},
+		{
+			name:              "tag_filter_only",
+			opts:              NoteSearchOptions{Tag: "inbox"},
+			propertiesEnabled: true,
+			sortBy:            "newest",
+		},
+	}
+
+	for _, tc := range cases {
+		parsed, err := parseNoteSearch(tc.opts)
+		if err != nil {
+			t.Fatalf("%s parseNoteSearch: %v", tc.name, err)
+		}
+		parsed.includeExactFolders = append(parsed.includeExactFolders, tc.exactFolders...)
+
+		fromWhere, baseArgs := buildNoteSearchFromWhere(wsID, parsed, tc.propertiesEnabled)
+		assertDriveFTSQueryPlan(t, store, tc.name+"_count", "notes_fts", "SELECT count(*) "+fromWhere, baseArgs...)
+
+		pageQuery, pageArgs := buildNoteSearchPageQuery(fromWhere, baseArgs, len(parsed.positiveTerms) > 0, tc.sortBy, 20000, tc.after, 20, tc.propertiesEnabled)
+		assertDriveFTSQueryPlan(t, store, tc.name+"_page", "notes_fts", pageQuery, pageArgs...)
+	}
+}
+
+func TestDriveSearchFTSQueryPlans(t *testing.T) {
+	t.Parallel()
+
+	store, err := db.Open(t.Context(), db.OpenOptions{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.Migrate(t.Context()); err != nil {
+		t.Fatalf("store.Migrate: %v", err)
+	}
+
+	wsID := id.MustNew(id.PrefixUser)
+	wsToken := fts.WorkspaceToken(wsID)
+	nowUnix := int64(1700000000)
+	cursor := &searchCursor{
+		rank:     -1.25,
+		modified: 1700000000000000000,
+		size:     4096,
+		name:     "report.pdf",
+		id:       id.MustNew(id.PrefixItem),
+	}
+
+	cases := []struct {
+		name         string
+		opts         SearchOptions
+		exactFolders []string
+		sortBy       string
+		after        *searchCursor
+	}{
+		{
+			name:   "normal_text",
+			opts:   SearchOptions{Query: "quarterly report"},
+			sortBy: "relevance",
+		},
+		{
+			name:         "normal_text_with_filters_and_cursor",
+			opts:         SearchOptions{Query: "report is:starred type:document ext:pdf folder:Work -folder:Archive"},
+			exactFolders: []string{"Work/2026"},
+			sortBy:       "relevance",
+			after:        cursor,
+		},
+		{
+			name:   "normal_filter_only",
+			opts:   SearchOptions{Query: "is:starred type:file"},
+			sortBy: "newest",
+		},
+		{
+			name:   "trash_text",
+			opts:   SearchOptions{Query: "quarterly report", InTrash: true},
+			sortBy: "relevance",
+		},
+		{
+			name:   "trash_text_with_filters_and_cursor",
+			opts:   SearchOptions{Query: "report is:starred type:document ext:pdf folder:Work", InTrash: true, IncludeHidden: true},
+			sortBy: "size",
+			after:  cursor,
+		},
+		{
+			name:   "trash_filter_only",
+			opts:   SearchOptions{Query: "is:starred", InTrash: true},
+			sortBy: "name",
+		},
+	}
+
+	for _, tc := range cases {
+		parsed := parseSearchQuery(tc.opts)
+		parsed.includeExactFolders = append(parsed.includeExactFolders, tc.exactFolders...)
+		matchExpr := buildDriveFTSMatch(wsToken, parsed)
+
+		fromWhere, baseArgs := buildDriveSearchFromWhere(wsID, matchExpr, parsed, nowUnix)
+		assertDriveFTSQueryPlan(t, store, tc.name+"_count", "drive_fts", "SELECT COUNT(*) "+fromWhere, baseArgs...)
+
+		pageQuery, pageArgs := buildDriveSearchPageQuery(fromWhere, baseArgs, parsed, tc.sortBy, tc.after, 20)
+		assertDriveFTSQueryPlan(t, store, tc.name+"_page", "drive_fts", pageQuery, pageArgs...)
+	}
+}

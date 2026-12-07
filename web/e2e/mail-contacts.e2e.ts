@@ -262,10 +262,10 @@ test('switches between Compact and Comfortable row density and shows Contacts ph
 
   await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
 
-  const senderPhotoRequests: string[] = [];
+  const senderPhotoPayloads: { addresses?: string[]; message_ids?: string[] }[] = [];
   page.on('request', (req) => {
-    if (req.url().includes('/api/v1/mail/sender-photos')) {
-      senderPhotoRequests.push(req.url());
+    if (req.url().includes('/api/v1/mail/sender-photos') && req.method() === 'POST') {
+      senderPhotoPayloads.push((req.postDataJSON() as { addresses?: string[]; message_ids?: string[] } | null) ?? {});
     }
   });
 
@@ -279,7 +279,7 @@ test('switches between Compact and Comfortable row density and shows Contacts ph
   // Default density is Compact: no avatars rendered and no sender-photo lookup fired.
   await expect(list).toHaveAttribute('data-density', 'compact');
   await expect(list.getByTestId('mail-sender-avatar')).toHaveCount(0);
-  expect(senderPhotoRequests).toHaveLength(0);
+  expect(senderPhotoPayloads).toHaveLength(0);
 
   // Switch to Comfortable via the Mail Row density menu.
   await listPane.getByTestId('mail-density-menu').click();
@@ -295,8 +295,12 @@ test('switches between Compact and Comfortable row density and shows Contacts ph
   expect((await photosLoaded).ok()).toBe(true);
 
   await expect(list).toHaveAttribute('data-density', 'comfortable');
-  // One batched lookup for all three rows, never one request per row.
-  expect(senderPhotoRequests).toHaveLength(1);
+  // Batched lookup sends all three rows together, never one request per row
+  // (a coalesced SSE initial-open invalidation on ['mail', userID] may refetch the same batch).
+  expect(senderPhotoPayloads.length).toBeGreaterThanOrEqual(1);
+  for (const payload of senderPhotoPayloads) {
+    expect(payload.addresses).toEqual(['dana@corp.example', 'nophoto@example.test', 'quinn@harper.example']);
+  }
 
   // Quinn renders their Outpost Contact photo; others fall back to coloured initials.
   const quinnAvatar = listPane.getByRole('button', { name: /Trail map/ }).getByTestId('mail-sender-avatar');
@@ -331,4 +335,187 @@ test('switches between Compact and Comfortable row density and shows Contacts ph
   await page.getByTestId('nav-mail').click();
   await expect(page.getByTestId('mail-list-pane').locator('ul.mail-message-list')).toHaveAttribute('data-density', 'compact');
   await expect(page.getByTestId('mail-list-pane').getByTestId('mail-sender-avatar')).toHaveCount(0);
+});
+
+test('keeps compose recipient suggestions visible across keystrokes without stale Enter picks and tracks highlight by address', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  const friends = await post<Item>(context, origin, '/address-books', { name: 'Friends' });
+  await addContact(context, origin, friends.id, 'Daniel', 'Contact', 'daniel@corp.example');
+  await addContact(context, origin, friends.id, 'Dana', 'Reed', 'dana@corp.example');
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+    smtp_host: fakeMail.smtpHost,
+    smtp_port: fakeMail.smtpPort,
+    smtp_security: 'local_bridge',
+  });
+
+  // Deterministic per-query gates so we can inspect in-flight UI state without sleeps.
+  const gates = new Map<string, {
+    markRequested: () => void;
+    requested: Promise<void>;
+    release: () => void;
+    released: Promise<void>;
+    overrideItems?: Array<{
+      name: string;
+      address: string;
+      source: 'contact' | 'correspondent';
+      address_book?: string;
+    }>;
+  }>();
+  function addGate(
+    query: string,
+    overrideItems?: Array<{
+      name: string;
+      address: string;
+      source: 'contact' | 'correspondent';
+      address_book?: string;
+    }>,
+  ) {
+    let markRequested!: () => void;
+    let release!: () => void;
+    const requested = new Promise<void>((resolve) => {
+      markRequested = resolve;
+    });
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const gate = { markRequested, requested, release, released, overrideItems };
+    gates.set(query, gate);
+    return gate;
+  }
+
+  const dazGate = addGate('daz');
+  const corReorderGate = addGate('cor', [
+    { name: 'Dana Reed', address: 'dana@corp.example', source: 'contact', address_book: 'Friends' },
+    { name: 'Daniel Contact', address: 'daniel@corp.example', source: 'contact', address_book: 'Friends' },
+  ]);
+  const coDisappearGate = addGate('corp', [
+    { name: 'Daniel Contact', address: 'daniel@corp.example', source: 'contact', address_book: 'Friends' },
+  ]);
+
+  await page.route('**/api/v1/mail/recipient-suggestions*', async (route) => {
+    const q = new URL(route.request().url()).searchParams.get('q') ?? '';
+    const gate = gates.get(q);
+    if (!gate) {
+      await route.continue().catch(() => {});
+      return;
+    }
+    gate.markRequested();
+    await gate.released;
+    if (gate.overrideItems) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ items: gate.overrideItems }),
+      }).catch(() => {});
+      return;
+    }
+    await route.continue().catch(() => {});
+  });
+
+  try {
+    await page.goto('/mail');
+    await expect(page.getByRole('button', { name: 'Compose', exact: true })).toBeVisible();
+    await page.keyboard.press('c');
+    const sheet = page.getByTestId('compose-sheet');
+    await expect(sheet).toBeVisible();
+    const to = sheet.getByRole('combobox', { name: 'To', exact: true });
+    const list = page.getByRole('listbox', { name: 'To suggestions' });
+
+    // 1. Stale-list Enter: while a non-matching query ('daz') is in flight,
+    // suggestions stay visible (no empty flicker), nothing non-matching is
+    // highlighted, and pressing Enter never adds a stale Contact.
+    await to.fill('da');
+    await expect(list.getByRole('option')).toHaveCount(2);
+
+    await to.fill('daz');
+    await dazGate.requested;
+    await expect(list).toBeVisible();
+    await expect(list.getByRole('option')).toHaveCount(2);
+    await expect(list.getByRole('option', { selected: true })).toHaveCount(0);
+
+    await to.press('Enter');
+    await expect(composeRecipients(page, 'To')).toContainText('daz');
+    await expect(composeRecipients(page, 'To')).not.toContainText('daniel@corp.example');
+    await expect(composeRecipients(page, 'To')).not.toContainText('dana@corp.example');
+    await expect(to).toHaveValue('');
+    await expect(list).toBeHidden();
+    dazGate.release();
+    // Remove the invalid chip before the next scenario.
+    await sheet.getByRole('button', { name: 'Remove daz' }).click();
+
+    // 2. Empty-input guard: clearing the input immediately hides the list.
+    await to.fill('co');
+    await expect(list.getByRole('option')).toHaveCount(2);
+    await to.fill('');
+    await expect(list).toBeHidden();
+
+    // 3. Navigate-then-refresh reorder: highlight tracks the email address when
+    // fresh results reorder the list while open.
+    await to.fill('co');
+    await expect(list.getByRole('option')).toHaveCount(2);
+    const initialFirst = (await list.getByRole('option').nth(0).textContent()) ?? '';
+    const firstIsDaniel = initialFirst.includes('daniel@corp.example');
+    const firstItem = firstIsDaniel
+      ? { name: 'Daniel Contact', address: 'daniel@corp.example', source: 'contact' as const, address_book: 'Friends' }
+      : { name: 'Dana Reed', address: 'dana@corp.example', source: 'contact' as const, address_book: 'Friends' };
+    const secondItem = firstIsDaniel
+      ? { name: 'Dana Reed', address: 'dana@corp.example', source: 'contact' as const, address_book: 'Friends' }
+      : { name: 'Daniel Contact', address: 'daniel@corp.example', source: 'contact' as const, address_book: 'Friends' };
+    // Guarantee the refreshed list flips order so the highlighted item moves 1 -> 0.
+    corReorderGate.overrideItems = [secondItem, firstItem];
+
+    await to.fill('cor');
+    await corReorderGate.requested;
+    await expect(list.getByRole('option')).toHaveCount(2);
+    await to.press('ArrowDown');
+    await expect(list.getByRole('option').nth(1)).toHaveAttribute('aria-selected', 'true');
+    await expect(list.getByRole('option').nth(1)).toContainText(secondItem.address);
+
+    corReorderGate.release();
+    await expect(list.getByRole('option').nth(0)).toContainText(secondItem.address);
+    await expect(list.getByRole('option').nth(0)).toHaveAttribute('aria-selected', 'true');
+    await to.press('Enter');
+    await expect(composeRecipients(page, 'To')).toContainText(secondItem.address);
+    await expect(to).toHaveValue('');
+    await expect(list).toBeHidden();
+    await sheet.getByRole('button', { name: new RegExp(`^Remove .*${secondItem.address.replace('.', '\\.')}`) }).click();
+
+    // 4. Highlighted address disappears on refresh: navigation resets so Tab
+    // does not pick a different person who shifted into the old slot.
+    await to.fill('co');
+    await expect(list.getByRole('option')).toHaveCount(2);
+    await to.fill('corp');
+    await coDisappearGate.requested;
+    // Highlight dana@corp.example explicitly, then let 'corp' resolve without it.
+    const danaIndex = (await list.getByRole('option').nth(0).textContent())?.includes('dana@corp.example') ? 0 : 1;
+    if (danaIndex === 1) {
+      await to.press('ArrowDown');
+    } else {
+      // Navigate down then up to mark navigation on index 0.
+      await to.press('ArrowDown');
+      await to.press('ArrowUp');
+    }
+    await expect(list.getByRole('option', { selected: true })).toContainText('dana@corp.example');
+
+    coDisappearGate.release();
+    await expect(list.getByRole('option')).toHaveCount(1);
+    await expect(list.getByRole('option').nth(0)).toContainText('daniel@corp.example');
+    // Highlight resets to the default first row, and navigation resets so Tab does not accept daniel.
+    await expect(list.getByRole('option').nth(0)).toHaveAttribute('aria-selected', 'true');
+    await to.press('Tab');
+    await expect(composeRecipients(page, 'To')).not.toContainText('daniel@corp.example');
+
+    await discardCompose(page);
+  } finally {
+    for (const gate of gates.values()) {
+      gate.release();
+    }
+    await page.unroute('**/api/v1/mail/recipient-suggestions*');
+  }
 });
