@@ -5,7 +5,7 @@ import { apiClient } from '../api/client';
 import { preferencesQuery } from '../api/queries';
 import { requireData } from '../api/result';
 import { useHasActiveWebPush, useRespondOpenNotificationTargets } from '../notifications/web-push';
-import { useMailAccounts } from '../settings/mail';
+import { useMailAccounts } from './accounts-query';
 import { type MailMessageSummary, useMailFolders } from './api';
 import { useMailShellSlots } from './shell-slots';
 import { allInboxesUnread } from './unified-nav';

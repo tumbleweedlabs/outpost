@@ -7,9 +7,10 @@ import { apiClient } from '../api/client';
 import { newIdempotencyKey } from '../api/idempotency';
 import { requireData } from '../api/result';
 import { Sheet } from '../components/ui/sheet';
+import { mailAccountsKey } from '../mail/accounts-query';
 import {
   type MailAccount, type ProviderID, type ProviderPreset, type SecurityMode, accountColorPresets, defaultIMAPPort,
-  defaultProviderPresets, defaultSMTPPort, mailAccountsKey, mailAccountsPath, mailAccountsTestPath, plural,
+  defaultProviderPresets, defaultSMTPPort, mailAccountsPath, mailAccountsTestPath, plural,
   providerSummary, swatchStyle,
 } from './mail';
 import { MailSignInMethod, isOAuthProvider, oauthCompany, startMailOAuth, useMailOAuthApplications } from './mail-oauth';

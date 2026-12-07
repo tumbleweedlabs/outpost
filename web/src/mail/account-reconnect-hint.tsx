@@ -1,6 +1,6 @@
 import { Link } from '@tanstack/react-router';
 import { KeyRound } from 'lucide-react';
-import { reconnectHash } from '../settings/mail-reconnect';
+import { reconnectHash } from '../settings/mail-reconnect-hash';
 import type { MailAccount } from './api';
 import './account-reconnect-hint.css';
 
