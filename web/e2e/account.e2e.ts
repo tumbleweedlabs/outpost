@@ -143,3 +143,27 @@ test('DAV settings provide copyable credentials for live discovery', async ({ pa
   expect(response.status()).toBe(207);
   expect(await response.text()).toContain(serverURL.pathname + 'calendars/');
 });
+
+test('/login requests no Workspace or Pillar chunks', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await context.clearCookies();
+
+  const assetRequests: string[] = [];
+  page.on('request', (req) => {
+    const pathname = new URL(req.url()).pathname;
+    if (pathname.startsWith('/assets/')) assetRequests.push(pathname);
+  });
+
+  await page.goto('/login');
+  await expect(page.getByTestId('standalone-shell')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
+
+  expect(assetRequests.some((path) => /^\/assets\/index-[^/]+\.js$/.test(path))).toBe(true);
+  expect(assetRequests.some((path) => /^\/assets\/auth-[^/]+\.js$/.test(path))).toBe(true);
+  expect(
+    assetRequests.filter((path) =>
+      /^\/assets\/(workspace|mail-page|agenda|calendar|contacts-page|tasks-page|task-dialog|tasks|notes-page|notes|browser|drive|markdown-editor|compose|pdf)-[^/]+\.(js|css)$/.test(path),
+    ),
+    'Unauthenticated /login must not fetch Workspace or Pillar chunks',
+  ).toEqual([]);
+});

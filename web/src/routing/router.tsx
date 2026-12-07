@@ -1,25 +1,24 @@
 import {
-  createRootRouteWithContext, createRoute, createRouter, lazyRouteComponent, Link, Outlet, redirect, useLocation, useRouter,
+  createRootRouteWithContext,
+  createRoute,
+  createRouter,
+  lazyRouteComponent,
+  Link,
+  Outlet,
+  redirect,
+  useLocation,
+  useRouter,
+  type ErrorComponentProps,
+  type RouteComponent,
 } from '@tanstack/react-router';
 import { QueryClient, useQuery } from '@tanstack/react-query';
-import { lazy, Suspense, useCallback, useEffect, useRef } from 'react';
-import { Login, Register, Reset, Setup } from '../account/auth';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { accountLinkToken } from '../account/auth-links';
 import { Standalone } from '../account/standalone';
+import { adminRedirects } from '../admin/sections';
 import { instanceQuery, profileQuery } from '../api/queries';
 import { useAppearance } from '../appearance/use-appearance';
-import { showToast } from '../components/ui/toast';
-import { openMailtoCompose } from '../mail/compose/compose-sheet';
-import { MailPage } from '../mail/mail-page';
-import { extractRawMailtoParam, MAILTO_HANDLER_PATH, parseMailto } from '../mail/mailto';
-import type { MailPhoneScreen } from '../mail/search';
-import { mailSearchAdapter } from '../mail/search-adapter';
-import { DriveBrowser } from '../drive/browser';
-import { driveSearchAdapter } from '../drive/search-adapter';
-import { NotesPage } from '../notes/notes-page';
-import { notesSearchAdapter } from '../notes/search-adapter';
-import { CalendarPage } from '../calendar/agenda';
-import { calendarSearchAdapter } from '../calendar/search-adapter';
+import { validateCalendarSearch } from '../calendar/dates';
 import {
   clearPendingWebcalSubscription,
   extractRawWebcalParam,
@@ -27,45 +26,130 @@ import {
   queueWebcalSubscription,
   WEBCAL_HANDLER_PATH,
 } from '../calendar/webcal';
-import { ContactsPage } from '../contacts/contacts-page';
-import { contactsSearchAdapter } from '../contacts/search-adapter';
-import { TasksPage, validateTasksSearch } from '../tasks/tasks-page';
-import { TaskFloatWindow } from '../tasks/task-float';
+import { showToast } from '../components/ui/toast';
+import { validateContactSearch } from '../contacts/search-query';
+import { validateDriveSearch } from '../drive/search-query';
+import { extractRawMailtoParam, MAILTO_HANDLER_PATH, parseMailto } from '../mail/mailto';
+import { validateMailSearch, type MailPhoneScreen } from '../mail/search-query';
+import { validateNoteSearch } from '../notes/search-query';
 import { pillars } from '../shell/pillars';
-import { AdminAudit } from '../admin/audit';
-import { AdminBackups } from '../admin/backups';
-import { ConnectedAccounts } from '../admin/connected-accounts';
-import { General, SignInSettings } from '../admin/general';
-import { AdminJobs } from '../admin/jobs';
-import { AdminLayout } from '../admin/layout';
-import { AdminLogs } from '../admin/logs';
-import { adminRedirects } from '../admin/sections';
-import { OIDC } from '../admin/oidc';
-import { AdminSMTP } from '../admin/smtp';
-import { UserStorageSettings } from '../settings/storage';
-import { AdminStorageUsage } from '../admin/storage-usage';
-import { StorageSettings } from '../admin/storage';
-import { AdminSystem } from '../admin/system';
-import { Users } from '../admin/users';
-import { ProfileAndAppearance, SettingsLayout } from '../settings/layout';
-import { CalendarSettings } from '../settings/calendar';
-import { MailSettings } from '../settings/mail';
-import { MailAccountDetails } from '../settings/mail-account-details';
-import { Security } from '../settings/security';
-import { NotificationSettings } from '../settings/notifications';
-import { NotesSettings } from '../settings/notes';
-import { TasksSettings } from '../settings/tasks';
-import { SecurityActivity } from '../settings/activity';
-import { ShortcutSettings } from '../settings/shortcuts';
-import { SyncConnectionDetails, SyncDAVSettings } from '../settings/sync-dav';
-import { PublicSharePage, PublicShareUnavailable } from '../shares/public';
+import { validateTasksSearch } from '../tasks/search-params';
+import {
+  clearChunkReloadGuard,
+  clearExpiredChunkReloadGuard,
+  isChunkLoadError,
+  isChunkReloadInFlight,
+  tryChunkReload,
+  wrapChunkLoadError,
+} from './chunk-reload';
 import { validateNext } from './next';
 
 export const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 1 } } });
 
+function lazyPage<T extends Record<string, any>, TKey extends keyof T>(
+  importer: () => Promise<T>,
+  exportName: TKey,
+) {
+  return lazyRouteComponent(
+    () => importer().then((mod) => {
+      if (!mod && isChunkReloadInFlight()) {
+        return new Promise<T>(() => {});
+      }
+      return mod;
+    }).catch((error) => {
+      throw wrapChunkLoadError(error);
+    }),
+    exportName,
+  );
+}
+
+function withPreload(
+  component: RouteComponent,
+  ...preloadables: ReadonlyArray<{ preload?: () => Promise<void> | undefined }>
+): RouteComponent {
+  component.preload = () => {
+    const pending = preloadables
+      .map((target) => target.preload?.())
+      .filter((promise): promise is Promise<void> => Boolean(promise));
+    if (pending.length === 0) return undefined;
+    return pending.length === 1 ? pending[0] : Promise.all(pending).then(() => undefined);
+  };
+  return component;
+}
+
+const LazyWorkspace = lazyPage(() => import('../shell/workspace'), 'Workspace');
+const LazyMailPage = lazyPage(() => import('../mail/mail-page'), 'MailPage');
+const LazyCalendarPage = lazyPage(() => import('../calendar/agenda'), 'CalendarPage');
+const LazyContactsPage = lazyPage(() => import('../contacts/contacts-page'), 'ContactsPage');
+const LazyTasksPage = lazyPage(() => import('../tasks/tasks-page'), 'TasksPage');
+const LazyNotesPage = lazyPage(() => import('../notes/notes-page'), 'NotesPage');
+const LazyDriveBrowser = lazyPage(() => import('../drive/browser'), 'DriveBrowser');
+
+const LazySettingsLayout = lazyPage(() => import('../settings/layout'), 'SettingsLayout');
+const LazyProfileAndAppearance = lazyPage(() => import('../settings/layout'), 'ProfileAndAppearance');
+const LazyUserStorageSettings = lazyPage(() => import('../settings/storage'), 'UserStorageSettings');
+const LazyMailSettings = lazyPage(() => import('../settings/mail'), 'MailSettings');
+const LazyMailAccountDetails = lazyPage(() => import('../settings/mail-account-details'), 'MailAccountDetails');
+const LazyNotificationSettings = lazyPage(() => import('../settings/notifications'), 'NotificationSettings');
+const LazyNotesSettings = lazyPage(() => import('../settings/notes'), 'NotesSettings');
+const LazyCalendarSettings = lazyPage(() => import('../settings/calendar'), 'CalendarSettings');
+const LazyTasksSettings = lazyPage(() => import('../settings/tasks'), 'TasksSettings');
+const LazySyncDAVSettings = lazyPage(() => import('../settings/sync-dav'), 'SyncDAVSettings');
+const LazySyncConnectionDetails = lazyPage(() => import('../settings/sync-dav'), 'SyncConnectionDetails');
+const LazySecurity = lazyPage(() => import('../settings/security'), 'Security');
+const LazySecurityActivity = lazyPage(() => import('../settings/activity'), 'SecurityActivity');
+const LazyShortcutSettings = lazyPage(() => import('../settings/shortcuts'), 'ShortcutSettings');
+
+const LazyAdminLayout = lazyPage(() => import('../admin/layout'), 'AdminLayout');
+const LazyUsers = lazyPage(() => import('../admin/users'), 'Users');
+const LazyGeneral = lazyPage(() => import('../admin/general'), 'General');
+const LazySignInSettings = lazyPage(() => import('../admin/general'), 'SignInSettings');
+const LazyAdminStorageUsage = lazyPage(() => import('../admin/storage-usage'), 'AdminStorageUsage');
+const LazyStorageSettings = lazyPage(() => import('../admin/storage'), 'StorageSettings');
+const LazyOIDC = lazyPage(() => import('../admin/oidc'), 'OIDC');
+const LazyConnectedAccounts = lazyPage(() => import('../admin/connected-accounts'), 'ConnectedAccounts');
+const LazyAdminSystem = lazyPage(() => import('../admin/system'), 'AdminSystem');
+const LazyAdminJobs = lazyPage(() => import('../admin/jobs'), 'AdminJobs');
+const LazyAdminLogs = lazyPage(() => import('../admin/logs'), 'AdminLogs');
+const LazyAdminAudit = lazyPage(() => import('../admin/audit'), 'AdminAudit');
+const LazyAdminBackups = lazyPage(() => import('../admin/backups'), 'AdminBackups');
+const LazyAdminSMTP = lazyPage(() => import('../admin/smtp'), 'AdminSMTP');
+
+const LazyLogin = lazyPage(() => import('../account/auth'), 'Login');
+const LazySetup = lazyPage(() => import('../account/auth'), 'Setup');
+const LazyRegister = lazyPage(() => import('../account/auth'), 'Register');
+const LazyReset = lazyPage(() => import('../account/auth'), 'Reset');
+
+const LazyComposeWindow = lazyPage(() => import('../mail/compose/compose-window'), 'ComposeWindow');
+const LazyTaskFloatWindow = lazyPage(() => import('../tasks/task-float'), 'TaskFloatWindow');
+
+const LazyPublicSharePage = lazyPage(() => import('../shares/public'), 'PublicSharePage');
+const LazyPublicShareUnavailable = lazyPage(() => import('../shares/public'), 'PublicShareUnavailable');
+const LazyUIKit = lazyPage(() => import('../components/ui/kit'), 'UIKit');
+
+function OpeningPending() {
+  return <Standalone title="Opening Outpost…" />;
+}
+
+function OpeningDraftPending() {
+  return <Standalone title="Opening draft…" />;
+}
+
+function WorkspacePending() {
+  return (
+    <div className="work-surface pillar-surface" role="status" data-testid="workspace-pending">
+      <p className="muted">Loading…</p>
+    </div>
+  );
+}
+
+function SettingsPending() {
+  return <p role="status" className="muted">Loading settings…</p>;
+}
+
 const root = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   component: Root,
-  pendingComponent: () => <Standalone title="Opening Outpost…" />,
+  pendingComponent: OpeningPending,
   errorComponent: RouteError,
   notFoundComponent: () => <Standalone title="Page not found"><Link to="/mail">Back to the workspace</Link></Standalone>,
 });
@@ -75,11 +159,34 @@ function Root() {
   return <Outlet />;
 }
 
-function RouteError({ reset }: { reset: () => void }) {
+function RouteError({ error, reset }: ErrorComponentProps) {
   const router = useRouter();
+  const [reloading, setReloading] = useState(() => isChunkReloadInFlight());
+
+  useEffect(() => {
+    if (!isChunkLoadError(error)) return;
+    if (isChunkReloadInFlight() || tryChunkReload()) {
+      setReloading(true);
+    }
+  }, [error]);
+
+  if (reloading) {
+    return <Standalone title="Opening Outpost…" />;
+  }
+
   return (
     <Standalone title="Could not open this page">
-      <button className="secondary-button" type="button" onClick={() => { reset(); void router.invalidate(); }}>Try again</button>
+      <button
+        className="secondary-button"
+        type="button"
+        onClick={() => {
+          clearChunkReloadGuard();
+          reset();
+          void router.invalidate();
+        }}
+      >
+        Try again
+      </button>
     </Standalone>
   );
 }
@@ -96,7 +203,8 @@ const workspace = createRoute({
   getParentRoute: () => root,
   id: 'workspace',
   beforeLoad: requireUser,
-  component: lazyRouteComponent(() => import("../shell/workspace"), "Workspace"),
+  pendingComponent: OpeningPending,
+  component: LazyWorkspace,
 });
 
 const home = createRoute({
@@ -108,8 +216,9 @@ const home = createRoute({
 const mail = createRoute({
   getParentRoute: () => workspace,
   path: '/mail',
-  validateSearch: mailSearchAdapter.validateSearch,
-  component: function MailRoute() {
+  validateSearch: validateMailSearch,
+  pendingComponent: WorkspacePending,
+  component: withPreload(function MailRoute() {
     const navigate = mail.useNavigate();
     const router = useRouter();
     const { q, message, view } = mail.useSearch();
@@ -120,13 +229,13 @@ const mail = createRoute({
       if (how === 'back') router.history.back();
       else void navigate({ search: (current) => ({ ...current, view: next }), replace: how === 'replace', resetScroll: false });
     }, [navigate, router]);
-    return <MailPage userID={mail.useRouteContext().user.id} query={q ?? ''} openMessageID={message}
+    return <LazyMailPage userID={mail.useRouteContext().user.id} query={q ?? ''} openMessageID={message}
       phoneScreen={view} onPhoneScreen={onPhoneScreen}
       onQueryChange={(query) => {
         void navigate({ search: (current) => ({ ...current, q: query || undefined }), replace: true, resetScroll: false });
       }}
       onMessageOpened={onMessageOpened} />;
-  },
+  }, LazyMailPage),
 });
 
 const mailCompose = createRoute({
@@ -152,9 +261,19 @@ const mailCompose = createRoute({
         if (raw !== undefined) {
           const parsed = parseMailto(raw);
           if (parsed) {
-            const opened = await openMailtoCompose(parsed);
-            if (!opened) {
-              showToast({ message: 'Save or close the current draft before opening this email link.' });
+            try {
+              const mod = await import('../mail/compose/compose-sheet');
+              if (!mod && isChunkReloadInFlight()) return;
+              if (cancelled) return;
+              const opened = await mod.openMailtoCompose(parsed);
+              if (!opened) {
+                showToast({ message: 'Save or close the current draft before opening this email link.' });
+              }
+            } catch (error) {
+              if (isChunkLoadError(error) && (isChunkReloadInFlight() || tryChunkReload())) return;
+              if (!cancelled) {
+                showToast({ message: 'Could not open the email composer. Try again.' });
+              }
             }
           } else if (raw.trim() !== '') {
             showToast({ message: 'That link is not a valid email link.' });
@@ -175,13 +294,14 @@ const mailCompose = createRoute({
 const calendar = createRoute({
   getParentRoute: () => workspace,
   path: '/calendar',
-  validateSearch: calendarSearchAdapter.validateSearch,
-  component: () => {
+  validateSearch: validateCalendarSearch,
+  pendingComponent: WorkspacePending,
+  component: withPreload(function CalendarRoute() {
     const navigate = calendar.useNavigate();
-    return <CalendarPage pillar={pillars.find((pillar) => pillar.path === '/calendar')!}
+    return <LazyCalendarPage pillar={pillars.find((pillar) => pillar.path === '/calendar')!}
       userID={calendar.useRouteContext().user.id} search={calendar.useSearch()}
       onNavigate={(search) => { void navigate({ search, resetScroll: false }); }} />;
-  },
+  }, LazyCalendarPage),
 });
 
 const calendarSubscribe = createRoute({
@@ -234,11 +354,12 @@ const calendarSubscribe = createRoute({
 const contacts = createRoute({
   getParentRoute: () => workspace,
   path: '/contacts',
-  validateSearch: contactsSearchAdapter.validateSearch,
-  component: () => {
+  validateSearch: validateContactSearch,
+  pendingComponent: WorkspacePending,
+  component: withPreload(function ContactsRoute() {
     const navigate = contacts.useNavigate();
     const { contact, q, books } = contacts.useSearch();
-    return <ContactsPage userID={contacts.useRouteContext().user.id} contactID={contact ?? ''} query={q ?? ''}
+    return <LazyContactsPage userID={contacts.useRouteContext().user.id} contactID={contact ?? ''} query={q ?? ''}
       allBooks={books === 'all'}
       onAllBooksTaken={() => {
         void navigate({ search: (current) => ({ ...current, books: undefined }), replace: true, resetScroll: false });
@@ -249,14 +370,17 @@ const contacts = createRoute({
       onQueryChange={(query) => {
         void navigate({ search: (current) => ({ ...current, q: query || undefined }), replace: true, resetScroll: false });
       }} />;
-  },
+  }, LazyContactsPage),
 });
 
 const tasks = createRoute({
   getParentRoute: () => workspace,
   path: '/tasks',
   validateSearch: validateTasksSearch,
-  component: () => <TasksPage userID={tasks.useRouteContext().user.id} search={tasks.useSearch()} />,
+  pendingComponent: WorkspacePending,
+  component: withPreload(function TasksRoute() {
+    return <LazyTasksPage userID={tasks.useRouteContext().user.id} search={tasks.useSearch()} />;
+  }, LazyTasksPage),
 });
 
 const tasksIndex = createRoute({
@@ -274,8 +398,11 @@ const taskDetail = createRoute({
 const notes = createRoute({
   getParentRoute: () => workspace,
   path: '/notes',
-  validateSearch: notesSearchAdapter.validateSearch,
-  component: () => <NotesPage userID={notes.useRouteContext().user.id} search={notes.useSearch()} />,
+  validateSearch: validateNoteSearch,
+  pendingComponent: WorkspacePending,
+  component: withPreload(function NotesRoute() {
+    return <LazyNotesPage userID={notes.useRouteContext().user.id} search={notes.useSearch()} />;
+  }, LazyNotesPage),
 });
 
 const notesIndex = createRoute({
@@ -297,11 +424,12 @@ const noteDetail = createRoute({
 const drive = createRoute({
   getParentRoute: () => workspace,
   path: '/drive',
-  validateSearch: driveSearchAdapter.validateSearch,
-  component: () => {
+  validateSearch: validateDriveSearch,
+  pendingComponent: WorkspacePending,
+  component: withPreload(function DriveRoute() {
     const { folder, view, file, preview, select, q, type, scope, hidden, sort } = drive.useSearch();
     return (
-      <DriveBrowser
+      <LazyDriveBrowser
         userID={drive.useRouteContext().user.id}
         folder={folder}
         view={view}
@@ -312,73 +440,101 @@ const drive = createRoute({
         search={{ q, type, scope, hidden: preview ? undefined : hidden, sort }}
       />
     );
-  },
+  }, LazyDriveBrowser),
 });
 
 function LoadingSettings({ children }: { children: React.ReactNode }) {
-  return <Suspense fallback={<p role="status">Loading settings…</p>}>{children}</Suspense>;
+  return <Suspense fallback={<SettingsPending />}>{children}</Suspense>;
 }
 
 const settings = createRoute({
   getParentRoute: () => workspace,
   path: '/settings',
-  component: SettingsLayout,
+  pendingComponent: WorkspacePending,
+  component: LazySettingsLayout,
 });
 
 const appearance = createRoute({
   getParentRoute: () => settings,
   path: '/',
-  component: () => <LoadingSettings><ProfileAndAppearance user={appearance.useRouteContext().user} /></LoadingSettings>,
+  pendingComponent: SettingsPending,
+  component: withPreload(function AppearanceRoute() {
+    return <LoadingSettings><LazyProfileAndAppearance user={appearance.useRouteContext().user} /></LoadingSettings>;
+  }, LazyProfileAndAppearance),
 });
 
 const profileSettings = createRoute({
   getParentRoute: () => settings,
   path: '/profile',
-  component: () => <LoadingSettings><ProfileAndAppearance user={profileSettings.useRouteContext().user} /></LoadingSettings>,
+  pendingComponent: SettingsPending,
+  component: withPreload(function ProfileSettingsRoute() {
+    return <LoadingSettings><LazyProfileAndAppearance user={profileSettings.useRouteContext().user} /></LoadingSettings>;
+  }, LazyProfileAndAppearance),
 });
 
 const storageSettings = createRoute({
   getParentRoute: () => settings,
   path: '/storage',
-  component: () => <UserStorageSettings userID={storageSettings.useRouteContext().user.id} />,
+  pendingComponent: SettingsPending,
+  component: withPreload(function StorageSettingsRoute() {
+    return <LazyUserStorageSettings userID={storageSettings.useRouteContext().user.id} />;
+  }, LazyUserStorageSettings),
 });
 
 const mailSettings = createRoute({
   getParentRoute: () => settings,
   path: '/mail',
-  component: () => <MailSettings userID={mailSettings.useRouteContext().user.id} />,
+  pendingComponent: SettingsPending,
+  component: withPreload(function MailSettingsRoute() {
+    return <LazyMailSettings userID={mailSettings.useRouteContext().user.id} />;
+  }, LazyMailSettings),
 });
 
 const mailAccountSettings = createRoute({
   getParentRoute: () => settings,
   path: '/mail/$accountId',
-  component: () => (
-    <MailAccountDetails userID={mailAccountSettings.useRouteContext().user.id} accountID={mailAccountSettings.useParams().accountId} />
-  ),
+  pendingComponent: SettingsPending,
+  component: withPreload(function MailAccountSettingsRoute() {
+    return (
+      <LazyMailAccountDetails userID={mailAccountSettings.useRouteContext().user.id} accountID={mailAccountSettings.useParams().accountId} />
+    );
+  }, LazyMailAccountDetails),
 });
 
 const notificationSettings = createRoute({
   getParentRoute: () => settings,
   path: '/notifications',
-  component: () => <NotificationSettings userID={notificationSettings.useRouteContext().user.id} />,
+  pendingComponent: SettingsPending,
+  component: withPreload(function NotificationSettingsRoute() {
+    return <LazyNotificationSettings userID={notificationSettings.useRouteContext().user.id} />;
+  }, LazyNotificationSettings),
 });
 
 const notesSettings = createRoute({
   getParentRoute: () => settings,
   path: '/notes',
-  component: () => <NotesSettings userID={notesSettings.useRouteContext().user.id} />,
+  pendingComponent: SettingsPending,
+  component: withPreload(function NotesSettingsRoute() {
+    return <LazyNotesSettings userID={notesSettings.useRouteContext().user.id} />;
+  }, LazyNotesSettings),
 });
 
 const calendarSettings = createRoute({
   getParentRoute: () => settings,
   path: '/calendar',
-  component: () => <CalendarSettings userID={calendarSettings.useRouteContext().user.id} />,
+  pendingComponent: SettingsPending,
+  component: withPreload(function CalendarSettingsRoute() {
+    return <LazyCalendarSettings userID={calendarSettings.useRouteContext().user.id} />;
+  }, LazyCalendarSettings),
 });
 
 const tasksSettings = createRoute({
   getParentRoute: () => settings,
   path: '/tasks',
-  component: () => <TasksSettings userID={tasksSettings.useRouteContext().user.id} />,
+  pendingComponent: SettingsPending,
+  component: withPreload(function TasksSettingsRoute() {
+    return <LazyTasksSettings userID={tasksSettings.useRouteContext().user.id} />;
+  }, LazyTasksSettings),
 });
 
 // The old Sync & DAV address, which provider sign-in still returns to.
@@ -393,42 +549,51 @@ const syncDAVRedirect = createRoute({
 const syncDAV = createRoute({
   getParentRoute: () => settings,
   path: '/calendar-contacts',
-  component: () => {
+  pendingComponent: SettingsPending,
+  component: withPreload(function SyncDAVRoute() {
     const { user } = syncDAV.useRouteContext();
-    return <SyncDAVSettings userID={user.id} admin={user.is_admin} />;
-  },
+    return <LazySyncDAVSettings userID={user.id} admin={user.is_admin} />;
+  }, LazySyncDAVSettings),
 });
 
 const syncConnection = createRoute({
   getParentRoute: () => settings,
   path: '/calendar-contacts/$connectionId',
-  component: () => (
-    <SyncConnectionDetails userID={syncConnection.useRouteContext().user.id} connectionID={syncConnection.useParams().connectionId} />
-  ),
+  pendingComponent: SettingsPending,
+  component: withPreload(function SyncConnectionRoute() {
+    return (
+      <LazySyncConnectionDetails userID={syncConnection.useRouteContext().user.id} connectionID={syncConnection.useParams().connectionId} />
+    );
+  }, LazySyncConnectionDetails),
 });
 
 const security = createRoute({
   getParentRoute: () => settings,
   path: '/security',
-  component: () => <SecurityRoute />,
+  pendingComponent: SettingsPending,
+  component: withPreload(function SecurityRoute() {
+    const { data: user } = useQuery(profileQuery);
+    return user ? <LazySecurity user={user} /> : null;
+  }, LazySecurity),
 });
 
 const securityActivity = createRoute({
   getParentRoute: () => settings,
   path: '/security/activity',
-  component: () => <SecurityActivity userID={securityActivity.useRouteContext().user.id} />,
+  pendingComponent: SettingsPending,
+  component: withPreload(function SecurityActivityRoute() {
+    return <LazySecurityActivity userID={securityActivity.useRouteContext().user.id} />;
+  }, LazySecurityActivity),
 });
 
 const shortcutSettings = createRoute({
   getParentRoute: () => settings,
   path: '/shortcuts',
-  component: () => <LoadingSettings><ShortcutSettings userID={shortcutSettings.useRouteContext().user.id} /></LoadingSettings>,
+  pendingComponent: SettingsPending,
+  component: withPreload(function ShortcutSettingsRoute() {
+    return <LoadingSettings><LazyShortcutSettings userID={shortcutSettings.useRouteContext().user.id} /></LoadingSettings>;
+  }, LazyShortcutSettings),
 });
-
-function SecurityRoute() {
-  const { data: user } = useQuery(profileQuery);
-  return user ? <Security user={user} /> : null;
-}
 
 const admin = createRoute({
   getParentRoute: () => workspace,
@@ -436,27 +601,37 @@ const admin = createRoute({
   beforeLoad: ({ context }) => {
     if (!context.user.is_admin) throw redirect({ to: '/mail', replace: true });
   },
-  component: AdminLayout,
+  pendingComponent: WorkspacePending,
+  component: LazyAdminLayout,
 });
 
 // The list route: Users & invites beside the section list on desktop.
 const adminIndex = createRoute({
   getParentRoute: () => admin,
   path: '/',
-  component: () => <Users userID={adminIndex.useRouteContext().user.id} />,
+  pendingComponent: SettingsPending,
+  component: withPreload(function AdminIndexRoute() {
+    return <LazyUsers userID={adminIndex.useRouteContext().user.id} />;
+  }, LazyUsers),
 });
 
 const adminUsers = createRoute({
   getParentRoute: () => admin,
   path: '/users',
-  component: () => <Users userID={adminUsers.useRouteContext().user.id} />,
+  pendingComponent: SettingsPending,
+  component: withPreload(function AdminUsersRoute() {
+    return <LazyUsers userID={adminUsers.useRouteContext().user.id} />;
+  }, LazyUsers),
 });
 
 // A User's details open in a sheet over the list; a full page on phone.
 const adminUser = createRoute({
   getParentRoute: () => admin,
   path: '/users/$userId',
-  component: () => <Users userID={adminUser.useRouteContext().user.id} openUserID={adminUser.useParams().userId} />,
+  pendingComponent: SettingsPending,
+  component: withPreload(function AdminUserRoute() {
+    return <LazyUsers userID={adminUser.useRouteContext().user.id} openUserID={adminUser.useParams().userId} />;
+  }, LazyUsers),
 });
 
 // Addresses from before Admin had grouped sections.
@@ -471,80 +646,102 @@ const adminRedirectRoutes = Object.entries(adminRedirects).map(([from, to]) => c
 const adminGeneral = createRoute({
   getParentRoute: () => admin,
   path: '/general',
-  component: () => <LoadingSettings><General userID={adminGeneral.useRouteContext().user.id} /></LoadingSettings>,
+  pendingComponent: SettingsPending,
+  component: withPreload(function AdminGeneralRoute() {
+    return <LoadingSettings><LazyGeneral userID={adminGeneral.useRouteContext().user.id} /></LoadingSettings>;
+  }, LazyGeneral),
 });
 
 const adminStorage = createRoute({
   getParentRoute: () => admin,
   path: '/storage',
-  component: () => {
+  pendingComponent: SettingsPending,
+  component: withPreload(function AdminStorageRoute() {
     const { user } = adminStorage.useRouteContext();
     return (
       <>
-        <AdminStorageUsage userID={user.id} />
-        <LoadingSettings><StorageSettings userID={user.id} /></LoadingSettings>
+        <LazyAdminStorageUsage userID={user.id} />
+        <LoadingSettings><LazyStorageSettings userID={user.id} /></LoadingSettings>
       </>
     );
-  },
+  }, LazyAdminStorageUsage, LazyStorageSettings),
 });
 
 const adminSignIn = createRoute({
   getParentRoute: () => admin,
   path: '/sign-in',
-  component: () => {
+  pendingComponent: SettingsPending,
+  component: withPreload(function AdminSignInRoute() {
     const { user } = adminSignIn.useRouteContext();
     return (
       <LoadingSettings>
-        <SignInSettings userID={user.id} />
-        <OIDC userID={user.id} />
+        <LazySignInSettings userID={user.id} />
+        <LazyOIDC userID={user.id} />
       </LoadingSettings>
     );
-  },
+  }, LazySignInSettings, LazyOIDC),
 });
 
 const adminConnectedAccounts = createRoute({
   getParentRoute: () => admin,
   path: '/connected-accounts',
-  component: () => <LoadingSettings><ConnectedAccounts userID={adminConnectedAccounts.useRouteContext().user.id} /></LoadingSettings>,
+  pendingComponent: SettingsPending,
+  component: withPreload(function AdminConnectedAccountsRoute() {
+    return <LoadingSettings><LazyConnectedAccounts userID={adminConnectedAccounts.useRouteContext().user.id} /></LoadingSettings>;
+  }, LazyConnectedAccounts),
 });
 
 const adminSystem = createRoute({
   getParentRoute: () => admin,
   path: '/system',
-  component: () => <AdminSystem userID={adminSystem.useRouteContext().user.id} />,
+  pendingComponent: SettingsPending,
+  component: withPreload(function AdminSystemRoute() {
+    return <LazyAdminSystem userID={adminSystem.useRouteContext().user.id} />;
+  }, LazyAdminSystem),
 });
 
 const adminJobs = createRoute({
   getParentRoute: () => admin,
   path: '/jobs',
-  component: () => <AdminJobs userID={adminJobs.useRouteContext().user.id} />,
+  pendingComponent: SettingsPending,
+  component: withPreload(function AdminJobsRoute() {
+    return <LazyAdminJobs userID={adminJobs.useRouteContext().user.id} />;
+  }, LazyAdminJobs),
 });
 
 const adminLogs = createRoute({
   getParentRoute: () => admin,
   path: '/logs',
-  component: () => <AdminLogs />,
+  pendingComponent: SettingsPending,
+  component: LazyAdminLogs,
 });
 
 const adminAudit = createRoute({
   getParentRoute: () => admin,
   path: '/audit',
-  component: () => <AdminAudit userID={adminAudit.useRouteContext().user.id} />,
+  pendingComponent: SettingsPending,
+  component: withPreload(function AdminAuditRoute() {
+    return <LazyAdminAudit userID={adminAudit.useRouteContext().user.id} />;
+  }, LazyAdminAudit),
 });
 
 const adminBackups = createRoute({
   getParentRoute: () => admin,
   path: '/backups',
-  component: () => <AdminBackups userID={adminBackups.useRouteContext().user.id} />,
+  pendingComponent: SettingsPending,
+  component: withPreload(function AdminBackupsRoute() {
+    return <LazyAdminBackups userID={adminBackups.useRouteContext().user.id} />;
+  }, LazyAdminBackups),
 });
 
 const adminEmail = createRoute({
   getParentRoute: () => admin,
   path: '/email',
-  component: () => {
+  pendingComponent: SettingsPending,
+  component: withPreload(function AdminEmailRoute() {
     const { user } = adminEmail.useRouteContext();
-    return <AdminSMTP userID={user.id} adminEmail={user.email} />;
-  },
+    return <LoadingSettings><LazyAdminSMTP userID={user.id} adminEmail={user.email} /></LoadingSettings>;
+  }, LazyAdminSMTP),
 });
 
 const validateAuthSearch = (search: Record<string, unknown>) => ({ next: validateNext(search.next) });
@@ -557,7 +754,10 @@ const login = createRoute({
     const instance = await context.queryClient.fetchQuery(instanceQuery);
     if (!instance.initialized) throw redirect({ to: '/setup', search, replace: true });
   },
-  component: () => <Login next={login.useSearch().next} />,
+  pendingComponent: OpeningPending,
+  component: withPreload(function LoginRoute() {
+    return <LazyLogin next={login.useSearch().next} />;
+  }, LazyLogin),
 });
 
 const setup = createRoute({
@@ -570,21 +770,23 @@ const setup = createRoute({
       throw redirect({ to: '/login', search, replace: true });
     }
   },
-  component: () => <Setup next={setup.useSearch().next} />,
+  pendingComponent: OpeningPending,
+  component: withPreload(function SetupRoute() {
+    return <LazySetup next={setup.useSearch().next} />;
+  }, LazySetup),
 });
-
-const ComposeWindow = lazy(() => import('../mail/compose/compose-window').then((module) => ({ default: module.ComposeWindow })));
 
 // A draft popped out of the docked composer: just the form, in its own window.
 const composeWindow = createRoute({
   getParentRoute: () => root,
   path: '/compose/$draftId',
   beforeLoad: requireUser,
-  component: () => (
-    <Suspense fallback={<Standalone title="Opening draft…" />}>
-      <ComposeWindow userID={composeWindow.useRouteContext().user.id} draftID={composeWindow.useParams().draftId} />
-    </Suspense>
-  ),
+  pendingComponent: OpeningDraftPending,
+  component: withPreload(function ComposeWindowRoute() {
+    return (
+      <LazyComposeWindow userID={composeWindow.useRouteContext().user.id} draftID={composeWindow.useParams().draftId} />
+    );
+  }, LazyComposeWindow),
 });
 
 // The floating Task List popped out into its own browser window.
@@ -592,60 +794,72 @@ const tasksFloatWindow = createRoute({
   getParentRoute: () => root,
   path: '/tasks/float',
   beforeLoad: requireUser,
-  component: () => <TaskFloatWindow userID={tasksFloatWindow.useRouteContext().user.id} />,
+  pendingComponent: OpeningPending,
+  component: withPreload(function TasksFloatWindowRoute() {
+    return <LazyTaskFloatWindow userID={tasksFloatWindow.useRouteContext().user.id} />;
+  }, LazyTaskFloatWindow),
 });
 
 const registration = createRoute({
   getParentRoute: () => root,
   path: '/register',
   validateSearch: validateAuthSearch,
-  component: () => <Register next={registration.useSearch().next} />,
+  pendingComponent: OpeningPending,
+  component: withPreload(function RegistrationRoute() {
+    return <LazyRegister next={registration.useSearch().next} />;
+  }, LazyRegister),
 });
 
 const invite = createRoute({
   getParentRoute: () => root,
   path: '/invite',
-  component: () => {
+  pendingComponent: OpeningPending,
+  component: withPreload(function InviteRoute() {
     const token = accountLinkToken(useLocation({ select: (location) => location.hash }));
-    return <Register key={token} next="/" invite token={token} />;
-  },
+    return <LazyRegister key={token} next="/" invite token={token} />;
+  }, LazyRegister),
 });
 
 const resetRoutes = (['password', 'totp'] as const).map((kind) => createRoute({
   getParentRoute: () => root,
   path: kind === 'password' ? '/reset/password' : '/reset/totp',
-  component: () => {
+  pendingComponent: OpeningPending,
+  component: withPreload(function ResetRoute() {
     const token = accountLinkToken(useLocation({ select: (location) => location.hash }));
-    return <Reset key={kind + token} kind={kind} token={token} />;
-  },
+    return <LazyReset key={kind + token} kind={kind} token={token} />;
+  }, LazyReset),
 }));
 
 const publicShareIndex = createRoute({
   getParentRoute: () => root,
   path: '/s',
-  component: PublicShareUnavailable,
+  pendingComponent: OpeningPending,
+  component: LazyPublicShareUnavailable,
 });
 
 const publicShare = createRoute({
   getParentRoute: () => root,
   path: '/s/$token',
-  component: () => {
+  pendingComponent: OpeningPending,
+  component: withPreload(function PublicShareRoute() {
     const { token } = publicShare.useParams();
-    return <PublicSharePage token={token} />;
-  },
+    return <LazyPublicSharePage token={token} />;
+  }, LazyPublicSharePage),
 });
 
 const publicShareCatchAll = createRoute({
   getParentRoute: () => root,
   path: '/s/$',
-  component: PublicShareUnavailable,
+  pendingComponent: OpeningPending,
+  component: LazyPublicShareUnavailable,
 });
 
 // The shared interface pieces, one example each (not linked from the app).
 const uiKit = createRoute({
   getParentRoute: () => workspace,
   path: '/ui-kit',
-  component: lazyRouteComponent(() => import('../components/ui/kit'), 'UIKit'),
+  pendingComponent: WorkspacePending,
+  component: LazyUIKit,
 });
 
 const uiKitSection = createRoute({
@@ -663,7 +877,16 @@ const routeTree = root.addChildren([
   composeWindow, tasksFloatWindow, login, setup, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,
 ]);
 
-export const router = createRouter({ routeTree, context: { queryClient }, defaultPendingMs: 150 });
+export const router = createRouter({
+  routeTree,
+  context: { queryClient },
+  defaultPendingMs: 150,
+  defaultPreload: 'intent',
+});
+
+router.subscribe('onResolved', () => {
+  clearExpiredChunkReloadGuard();
+});
 
 declare module '@tanstack/react-router' {
   interface Register {
