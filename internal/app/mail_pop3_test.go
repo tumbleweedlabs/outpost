@@ -87,6 +87,77 @@ func TestMailPOP3SyncsIntoLocalFoldersHTTP(t *testing.T) {
 	assertSearchSubjects(t, f, f.aliceCookie, "quokka", "Harbour schedule", "Lighthouse rota")
 }
 
+// TestMailPOP3TrashClearsFlagsAndUndoHTTP checks over HTTP that moving a
+// flagged unread POP3 message to Trash marks it read, clears its flag, reports
+// both in Moved, and restores both on Undo.
+func TestMailPOP3TrashClearsFlagsAndUndoHTTP(t *testing.T) {
+	t.Parallel()
+	fake, err := fakemail.Start(fakemail.Options{Hostnames: []string{"pop.example.test"}})
+	if err != nil {
+		t.Fatalf("fakemail.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = fake.Close() })
+	box, err := fake.AddAccount("alice@example.test", "pop3-pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	box.DeliverPOP3Message(fakemail.SeedMessage{
+		From: "Samira <samira@studio.example>", To: []string{"alice@example.test"},
+		Subject: "Flagged POP3 note", Body: "Remember the buoy lights.",
+	})
+
+	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "pop.example.test")))
+	stream := openMailSSE(t, f, f.aliceCookie)
+	acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
+		"provider":      "pop3",
+		"name":          "Alice POP3",
+		"email":         "alice@example.test",
+		"imap_host":     "pop.example.test",
+		"imap_port":     995,
+		"imap_security": "tls",
+		"imap_username": "alice@example.test",
+		"imap_password": "pop3-pw",
+	})
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+
+	folders := listMailFoldersHTTP(t, f, f.aliceCookie, acct.ID)
+	msg := subjectsInFolder(t, f, f.aliceCookie, folders["INBOX"].ID)["Flagged POP3 note"]
+	actOnMailHTTP(t, f, f.aliceCookie, map[string]any{"action": "flag", "message_ids": []string{msg.ID}})
+
+	resp, raw := doJSONReq(t, f.ti, http.MethodPost, mailActionsPath, map[string]any{
+		"action":      "trash",
+		"message_ids": []string{msg.ID},
+		"folder_id":   folders["INBOX"].ID,
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	res := decodeIsolation[mail.MailMessageActionResult](t, raw)
+	if len(res.Moved) != 1 || res.Moved[0].MessageID != msg.ID || res.Moved[0].FromFolderID != folders["INBOX"].ID || !res.Moved[0].WasUnread || !res.Moved[0].WasFlagged {
+		t.Fatalf("POP3 trash moved = %+v, want WasUnread=true WasFlagged=true from INBOX", res.Moved)
+	}
+	inTrash := subjectsInFolder(t, f, f.aliceCookie, folders["Trash"].ID)["Flagged POP3 note"]
+	if !inTrash.IsRead || inTrash.IsFlagged {
+		t.Fatalf("POP3 Trash message = %+v, want read=true flagged=false", inTrash)
+	}
+	folders = listMailFoldersHTTP(t, f, f.aliceCookie, acct.ID)
+	if folders["Trash"].TotalCount != 1 || folders["Trash"].UnreadCount != 0 {
+		t.Fatalf("POP3 Trash counts = %d/%d, want 1/0", folders["Trash"].TotalCount, folders["Trash"].UnreadCount)
+	}
+
+	// Undo: move back, mark_unread, flag.
+	actOnMailHTTP(t, f, f.aliceCookie, map[string]any{
+		"action":                "move",
+		"message_ids":           []string{msg.ID},
+		"destination_folder_id": folders["INBOX"].ID,
+	})
+	actOnMailHTTP(t, f, f.aliceCookie, map[string]any{"action": "mark_unread", "message_ids": []string{msg.ID}})
+	actOnMailHTTP(t, f, f.aliceCookie, map[string]any{"action": "flag", "message_ids": []string{msg.ID}})
+
+	restored := subjectsInFolder(t, f, f.aliceCookie, folders["INBOX"].ID)["Flagged POP3 note"]
+	if restored.IsRead || !restored.IsFlagged {
+		t.Fatalf("POP3 restored INBOX message = %+v, want read=false flagged=true", restored)
+	}
+}
+
 // pop3SchemaForOlderSync gives a schema from before the mail_pop3 migration
 // the account columns today's code reads, and undo takes them away again so
 // the upgrade can add them for real.
