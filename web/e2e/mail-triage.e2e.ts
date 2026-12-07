@@ -610,7 +610,7 @@ test('right-click context menu handles single vs batch actions, folder guards, a
   await expect(menu()).toHaveCount(0);
 });
 
-test('marking spam marks the mail read locally and on the server, and Undo restores previous read state', async ({
+test('moving to Spam or Trash marks read and clears flags locally and on the server, and Undo restores both', async ({
   page,
   context,
   origin,
@@ -624,6 +624,7 @@ test('marking spam marks the mail read locally and on the server, and Undo resto
     to: [fakeMail.username],
     subject: 'Prize canoe offer',
     body: 'Claim your prize.',
+    flags: ['\\Flagged'],
     headers: { 'Message-ID': '<spam-unread@prizes.example>' },
     date: hoursAgo(1),
   });
@@ -641,6 +642,7 @@ test('marking spam marks the mail read locally and on the server, and Undo resto
     to: [fakeMail.username],
     subject: 'Legit update',
     body: 'Staying in inbox.',
+    flags: ['\\Flagged'],
     headers: { 'Message-ID': '<legit@grove.example>' },
     date: hoursAgo(3),
   });
@@ -667,15 +669,17 @@ test('marking spam marks the mail read locally and on the server, and Undo resto
   const readingPane = page.getByTestId('mail-reading-pane');
   const rows = listPane.locator('.mail-message-row');
   const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
+  const item = (subject: string) => listPane.locator('.mail-row-item', { hasText: subject });
   const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
   const actions = readingPane.getByRole('toolbar', { name: 'Message actions' });
 
   await expect(rows).toHaveCount(3);
   await expect(row('Prize canoe offer')).toHaveAttribute('data-unread', 'true');
+  await expect(item('Prize canoe offer').getByLabel('Flagged')).toBeVisible();
   await expect(row('Old coupon digest')).toHaveAttribute('data-unread', 'false');
   await expect(accountNav.getByRole('button', { name: /^Inbox\b/ })).toHaveAccessibleName(/^Inbox\s*2$/);
 
-  // Mark the unread message as spam: moves to Spam, marked read locally and on the server.
+  // Mark the unread flagged message as spam: moves to Spam, marks read, and clears flag locally and on the server.
   await row('Prize canoe offer').click();
   await actions.getByRole('button', { name: 'Spam', exact: true }).click();
   await expect(row('Prize canoe offer')).toHaveCount(0);
@@ -697,12 +701,16 @@ test('marking spam marks the mail read locally and on the server, and Undo resto
     spamUID = await settledUID(spamFolder.id, 'Prize canoe offer');
     return spamUID;
   }).toBeGreaterThan(0);
-  await expect.poll(async () => (await fakeMail.messageFlags(spamUID, { mailbox: 'Junk' })).flags).toContain('\\Seen');
+  await expect.poll(async () => {
+    const { flags } = await fakeMail.messageFlags(spamUID, { mailbox: 'Junk' });
+    return flags.includes('\\Seen') && !flags.includes('\\Flagged');
+  }).toBe(true);
 
-  // Undo restores it to Inbox as unread locally and clears \Seen on the server.
+  // Undo restores it to Inbox as unread AND flagged locally and on the server.
   await toast.getByRole('button', { name: 'Undo' }).click();
   await expect(rows).toHaveCount(3);
   await expect(row('Prize canoe offer')).toHaveAttribute('data-unread', 'true');
+  await expect(item('Prize canoe offer').getByLabel('Flagged')).toBeVisible();
   await expect(accountNav.getByRole('button', { name: /^Inbox\b/ })).toHaveAccessibleName(/^Inbox\s*2$/);
 
   const inboxFolder = await folderByRole('inbox');
@@ -711,9 +719,12 @@ test('marking spam marks the mail read locally and on the server, and Undo resto
     restoredUID = await settledUID(inboxFolder.id, 'Prize canoe offer');
     return restoredUID;
   }).toBeGreaterThan(0);
-  await expect.poll(async () => (await fakeMail.messageFlags(restoredUID, { mailbox: 'INBOX' })).flags).not.toContain('\\Seen');
+  await expect.poll(async () => {
+    const { flags } = await fakeMail.messageFlags(restoredUID, { mailbox: 'INBOX' });
+    return !flags.includes('\\Seen') && flags.includes('\\Flagged');
+  }).toBe(true);
 
-  // Marking an already-read message as spam and undoing keeps it read.
+  // Marking an already-read unflagged message as spam and undoing keeps it read and unflagged.
   const initialReadUID = await settledUID(inboxFolder.id, 'Old coupon digest');
   expect(initialReadUID).toBeGreaterThan(0);
   await row('Old coupon digest').click();
@@ -724,19 +735,59 @@ test('marking spam marks the mail read locally and on the server, and Undo resto
   await readToast.getByRole('button', { name: 'Undo' }).click();
   await expect(rows).toHaveCount(3);
   await expect(row('Old coupon digest')).toHaveAttribute('data-unread', 'false');
+  await expect(item('Old coupon digest').getByLabel('Flagged')).toHaveCount(0);
   let readUID = 0;
   await expect.poll(async () => {
     readUID = await settledUID(inboxFolder.id, 'Old coupon digest');
     return readUID;
   }).toBeGreaterThan(initialReadUID);
-  await expect.poll(async () => (await fakeMail.messageFlags(readUID, { mailbox: 'INBOX' })).flags).toContain('\\Seen');
+  await expect.poll(async () => {
+    const { flags } = await fakeMail.messageFlags(readUID, { mailbox: 'INBOX' });
+    return flags.includes('\\Seen') && !flags.includes('\\Flagged');
+  }).toBe(true);
 
-  // Opening Spam after marking an unread message as spam shows it as read in the list.
+  // Moving an unread flagged message to Trash marks it read and clears flag locally and on the server, and Undo restores both.
+  await row('Legit update').click();
+  await actions.getByRole('button', { name: 'Trash', exact: true }).click();
+  await expect(row('Legit update')).toHaveCount(0);
+  await expect(accountNav.getByRole('button', { name: /^Trash\b/ })).toHaveAccessibleName(/^Trash$/);
+  const trashToast = page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: 'Moved 1 message to Trash' });
+  await expect(trashToast).toBeVisible();
+  await trashToast.hover();
+
+  const trashFolder = await folderByRole('trash');
+  expect(trashFolder.total_count).toBe(1);
+  expect(trashFolder.unread_count).toBe(0);
+  let trashUID = 0;
+  await expect.poll(async () => {
+    trashUID = await settledUID(trashFolder.id, 'Legit update');
+    return trashUID;
+  }).toBeGreaterThan(0);
+  await expect.poll(async () => {
+    const { flags } = await fakeMail.messageFlags(trashUID, { mailbox: 'Trash' });
+    return flags.includes('\\Seen') && !flags.includes('\\Flagged');
+  }).toBe(true);
+
+  await trashToast.getByRole('button', { name: 'Undo' }).click();
+  await expect(rows).toHaveCount(3);
+  await expect(row('Legit update')).toHaveAttribute('data-unread', 'true');
+  await expect(item('Legit update').getByLabel('Flagged')).toBeVisible();
+
+  // Opening Spam and Trash after moving unread flagged messages shows them read and unflagged in the list.
   await row('Prize canoe offer').click();
   await actions.getByRole('button', { name: 'Spam', exact: true }).click();
   await expect(row('Prize canoe offer')).toHaveCount(0);
+  await row('Legit update').click();
+  await actions.getByRole('button', { name: 'Trash', exact: true }).click();
+  await expect(row('Legit update')).toHaveCount(0);
+
   await accountNav.getByRole('button', { name: /^(Junk|Spam)\b/ }).click();
   await expect(row('Prize canoe offer')).toHaveAttribute('data-unread', 'false');
+  await expect(item('Prize canoe offer').getByLabel('Flagged')).toHaveCount(0);
+
+  await accountNav.getByRole('button', { name: /^Trash\b/ }).click();
+  await expect(row('Legit update')).toHaveAttribute('data-unread', 'false');
+  await expect(item('Legit update').getByLabel('Flagged')).toHaveCount(0);
 });
 
 test('pins and unpins via toolbar, bulk bar and right-click menu, sorts pinned first in Inbox and All Inboxes, and unpins on move', async ({

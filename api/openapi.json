@@ -8526,6 +8526,10 @@
             "description": "The stored message (msg_...) that moved. It keeps this ID in its new folder.",
             "type": "string"
           },
+          "was_flagged": {
+            "description": "The message was flagged before the move.",
+            "type": "boolean"
+          },
           "was_unread": {
             "description": "The message was unread before the move.",
             "type": "boolean"
