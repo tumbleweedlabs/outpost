@@ -1,19 +1,13 @@
 import { useInfiniteQuery, skipToken } from '@tanstack/react-query';
 import { Fragment, useEffect, useRef, useState, type DragEvent } from 'react';
-import { apiClient } from '../api/client';
-import { requireData } from '../api/result';
-import type { operations } from '../api/schema';
 import { HighlightedTextView, splitHighlightedSegments, type HighlightedText } from '../components/ui/highlighted-text';
 import { useBookGroups } from './contact-groups';
 import { avatarLook } from './contact-list';
 import { ContactAvatar } from './contact-photo';
 import { useHeldDeletes } from './held-deletes';
+import { searchContactsRequest } from './search-query';
 
-type SearchQuery = NonNullable<operations['searchContacts']['parameters']['query']>;
-
-export async function searchContactsRequest(query: SearchQuery, signal: AbortSignal) {
-  return requireData(await apiClient.GET('/api/v1/contacts/search', { params: { query }, signal }));
-}
+export { searchContactsRequest, validateContactSearch } from './search-query';
 
 // splitWords cuts a highlighted snippet at its spaces, keeping each word's highlights.
 function splitWords(value: HighlightedText): HighlightedText[] {
@@ -54,16 +48,6 @@ export function hitLine(snippet: HighlightedText | undefined, emails: string[], 
   // The match already shows the usual line, as a matching company or email does.
   if (!usual || matched.some((part) => bare(part).includes(usual))) return matched;
   return [plain(usual), ...matched];
-}
-
-export function validateContactSearch({ contact, q, books }: Record<string, unknown>): { contact?: string; q?: string; books?: 'all' } {
-  const query = typeof q === 'number' && Number.isSafeInteger(q) ? String(q) : q;
-  return {
-    contact: typeof contact === 'string' && /^cnt_[0-9a-f-]{36}$/.test(contact) ? contact : undefined,
-    q: typeof query === 'string' && query ? query.slice(0, 1024) : undefined,
-    // Ctrl+K's "See all in Contacts" searches every Address Book, as Ctrl+K did.
-    books: books === 'all' ? 'all' : undefined,
-  };
 }
 
 /**

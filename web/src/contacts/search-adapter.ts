@@ -1,7 +1,7 @@
 import { ContactRound } from 'lucide-react';
 import type { PillarSearchAdapter } from '../shell/search-adapter';
 import { getHeldDeletes, subscribeHeldDeletes } from './held-deletes';
-import { searchContactsRequest, validateContactSearch } from './search';
+import { searchContactsRequest, validateContactSearch } from './search-query';
 
 export type ContactSearchParams = ReturnType<typeof validateContactSearch>;
 export type ContactSearchHit = NonNullable<Awaited<ReturnType<typeof searchContactsRequest>>['items']>[number];

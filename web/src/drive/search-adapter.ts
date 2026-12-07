@@ -9,9 +9,9 @@ import {
   validateDriveSearch,
   type DriveRouteParams,
   type SearchHit,
-} from './search';
+} from './search-query';
 
-export { validateDriveSearch, type DriveRouteParams } from './search';
+export { validateDriveSearch, type DriveRouteParams } from './search-query';
 
 type NoteFolderList = components['schemas']['NoteFolderList'];
 
