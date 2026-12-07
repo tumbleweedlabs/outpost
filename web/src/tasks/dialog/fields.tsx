@@ -7,6 +7,8 @@ import { MiniMonth } from '../../calendar/mini-month';
 import { parseClockTime, startSuggestions } from '../../calendar/quick-time';
 import { formatDueDate, formatTaskTime, minutesToHHMM } from '../api/format';
 import { nextMondayISO } from './helpers';
+import '../tasks.css';
+import './dialog.css';
 
 export { FollowDetachConfirmDialog, FollowLeadField } from './follow-fields';
 export {

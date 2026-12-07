@@ -28,6 +28,7 @@ import { TaskDialogSubtasksSection } from './subtasks-section';
 import { useTaskDialogActions } from './use-task-dialog-actions';
 import { useTaskDialogAutosave } from './use-task-dialog-autosave';
 import { useTaskDialogKeyboard } from './use-task-dialog-keyboard';
+import './dialog.css';
 
 export interface TaskDialogBodyProps {
   userID: string;

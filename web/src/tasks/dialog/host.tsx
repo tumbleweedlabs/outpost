@@ -4,7 +4,7 @@ import { APIError } from '../../api/result';
 import { useTask } from '../api/queries';
 import type { Task, TaskActionExtensions, TaskColumn, TaskDialogSlots } from '../api/types';
 import type { TasksView } from '../search-params';
-import '../tasks.css';
+import './dialog.css';
 import { TaskDialogBody } from './body';
 import { NewTaskDialogBody } from './new-task-dialog';
 

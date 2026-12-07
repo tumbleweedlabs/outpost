@@ -6,6 +6,7 @@ import { TaskSnoozeDialog } from './snooze-menu';
 import { TaskTagActionDialog } from './tag-picker';
 import { orderedBoardTasks } from './task-dialog';
 import { WaitingOnDialog } from './waiting-picker';
+import './dialog/dialog.css';
 
 export function MakeSubtaskDialog({
   task,

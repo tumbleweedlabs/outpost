@@ -21,6 +21,8 @@ import {
   type DropSpot,
   type TaskCardDragData,
 } from './drag';
+import './list.css';
+import './tasks.css';
 
 export type ListGroupBy = 'column' | 'due' | 'priority' | 'tag' | 'none';
 export type ListSortBy = 'manual' | 'due' | 'priority' | 'newest';

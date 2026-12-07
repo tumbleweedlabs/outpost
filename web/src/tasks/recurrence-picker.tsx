@@ -1,6 +1,7 @@
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import type { WeekStart } from '../calendar/dates';
 import type { TaskRecurrence, TaskRecurrenceInput } from './api/types';
+import './dialog/dialog.css';
 
 type RecurrenceFrequency = TaskRecurrence['frequency'];
 type FrequencyOption = 'none' | RecurrenceFrequency;

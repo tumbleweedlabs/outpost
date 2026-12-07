@@ -7,6 +7,7 @@ import { BoardColumn } from './board-column';
 import { dropLines } from './drag';
 import type { QuickAddSubmitPayload } from './quick-add';
 import { useBoardDrag } from './use-board-drag';
+import './board.css';
 
 export { BoardColumn };
 

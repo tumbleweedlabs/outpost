@@ -27,6 +27,7 @@ import { patchTaskRequest } from './api/mutations';
 import { useSharedTags, useTask } from './api/queries';
 import type { Task, TaskWaitingOn, TaskWaitingOnInput, TaskWaitingOnKind } from './api/types';
 import { normalizeTag } from './quick-add-parser';
+import './tasks.css';
 
 type WaitingKindTab = 'all' | TaskWaitingOnKind;
 
