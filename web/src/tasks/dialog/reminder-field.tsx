@@ -2,6 +2,7 @@ import { useId } from 'react';
 import { type TimeFormat } from '../../calendar/dates';
 import { formatTaskTime } from '../api/format';
 import type { TaskReminder, TaskReminderInput } from '../api/types';
+import './dialog.css';
 
 export type TimedReminderPreset = 'at_time' | '5m' | '15m' | '30m' | '60m' | '1d' | 'none';
 export type DateReminderPreset = 'none' | 'on_day' | 'day_before';

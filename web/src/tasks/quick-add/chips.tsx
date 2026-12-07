@@ -8,6 +8,9 @@ import type {
   TaskQuickAddPrefillLink,
   TaskQuickAddPrefillWaitingOn,
 } from './prefill';
+import '../add-to-tasks.css';
+import '../link-picker.css';
+import '../tasks.css';
 
 /** Deduplicate chips for the preview strip, keeping the first occurrence of each chip. */
 export function dedupePreviewChips(chips: readonly QuickAddParsedChip[]): QuickAddParsedChip[] {

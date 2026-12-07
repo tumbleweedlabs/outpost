@@ -27,6 +27,7 @@ import {
 } from './fields';
 import { shouldDropNewTaskDraft } from './helpers';
 import { DialogMarkdownEditor } from './lazy-markdown-editor';
+import './dialog.css';
 
 export function NewTaskDialogBody({
   userID,

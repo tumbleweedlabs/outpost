@@ -1,4 +1,4 @@
-import './tasks.css';
+import './dialog/dialog.css';
 
 export {
   dialogSiblings,

@@ -17,6 +17,7 @@ import { ListView, type ListGroup, type ListPrefs } from './list-view';
 import type { QuickAddSubmitPayload } from './quick-add';
 import type { TasksSearch, TasksView } from './search-params';
 import { TodayView, UpcomingView } from './today-upcoming-views';
+import './tasks.css';
 
 export function TasksToolbar({
   view,

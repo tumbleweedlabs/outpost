@@ -5,6 +5,8 @@ import { showToast } from '../../components/ui/toast';
 import { useCreateTask } from '../api/mutations';
 import type { Task } from '../api/types';
 import { DueChip, TaskCheck } from '../card';
+import '../tasks.css';
+import './dialog.css';
 
 export function TaskDialogSubtasksSection({
   userID,
