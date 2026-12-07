@@ -850,18 +850,30 @@ test('discards blank signature-only new drafts on Escape, Close, flush, and pop-
   await expect(signature).toContainText('Alice');
   await expect.poll(async () => (await drafts(page)).length).toBe(0);
 
-  // 5) Pop-out window close discards a blank signature-only new draft.
+  // 5) Pop-out window close (both in-page Close and browser window close) discards a blank signature-only new draft,
+  //    and strips ?new=1 from the URL after first read.
   const popupPromise = context.waitForEvent('page');
   await sheet.getByRole('button', { name: 'Pop out', exact: true }).click();
   const popup = await popupPromise;
   await expect(sheet).toHaveCount(0);
-  await expect(popup).toHaveURL(/\/compose\/drf_/u);
   const popupSheet = popup.getByTestId('compose-sheet');
   await expect(popupSheet.getByTestId('compose-body').locator('[data-signature]')).toContainText('Alice');
+  await expect(popup).toHaveURL(/\/compose\/drf_[^?]+$/u);
   await expect.poll(async () => (await drafts(page)).length).toBe(1);
   const popupClosed = popup.waitForEvent('close');
   await popupSheet.getByRole('button', { name: 'Close', exact: true }).click();
   await popupClosed;
+  await expect.poll(async () => (await drafts(page)).length).toBe(0);
+
+  await page.keyboard.press('c');
+  await expect(signature).toContainText('Alice');
+  const popup2Promise = context.waitForEvent('page');
+  await sheet.getByRole('button', { name: 'Pop out', exact: true }).click();
+  const popup2 = await popup2Promise;
+  await expect(sheet).toHaveCount(0);
+  await expect(popup2.getByTestId('compose-sheet').getByTestId('compose-body').locator('[data-signature]')).toContainText('Alice');
+  await expect.poll(async () => (await drafts(page)).length).toBe(1);
+  await popup2.close();
   await expect.poll(async () => (await drafts(page)).length).toBe(0);
 
   // 6) Editing the signature itself counts as content: Escape minimizes and preserves it.

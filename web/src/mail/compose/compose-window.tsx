@@ -13,7 +13,20 @@ import './compose.css';
 // Sending, closing or discarding closes the window.
 export function ComposeWindow({ userID, draftID }: { userID: string; draftID: string }) {
   const [finished, setFinished] = useState(false);
-  const [isNewSession] = useState(() => new URLSearchParams(window.location.search).get('new') === '1');
+  const [isNewSession] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('new') !== '1') return false;
+    // Strip the flag after first read so reloads or reopened history entries
+    // treat the draft as a reopened draft rather than a current-session new one.
+    params.delete('new');
+    const search = params.toString();
+    window.history.replaceState(
+      window.history.state,
+      '',
+      `${window.location.pathname}${search ? `?${search}` : ''}${window.location.hash}`,
+    );
+    return true;
+  });
   // Load accounts and identities in parallel with the draft so signature
   // matching is ready before a popped-out new draft can be closed.
   const accountsQuery = useMailAccounts(userID);
