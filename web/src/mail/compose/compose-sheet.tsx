@@ -10,7 +10,7 @@ import { formatSize } from '../../drive/views';
 import { useMailAccounts } from '../accounts-query';
 import { undoAndReopen } from '../outbox/outbox';
 import { AttachButton, AttachmentChips, encodedSize, messageLimit, SizeWarning, useFileDrop, type PendingUpload } from './attachments';
-import { attachFromDrive, attachmentFromDraft, isBlank, isUntouchedNewCompose, sendDraft, uploadAttachment, type ComposeFields, type DraftRef, type DriveAttachOutcome } from './drafts';
+import { attachFromDrive, attachmentFromDraft, isBlank, isDiscardableNewDraft, sendDraft, uploadAttachment, type ComposeFields, type DraftRef, type DriveAttachOutcome } from './drafts';
 import { ComposeDriveActions } from './drive-attach';
 import { SaveConflict, SaveStatus, useAutosave, useDraft } from './autosave';
 import { ComposeEditor } from './editor';
@@ -83,14 +83,16 @@ type Status = { text: string; error?: boolean } | null;
 // below the message it answers. Popped out, the same form fills
 // its own browser window.
 export function ComposeSheet({
-  userID, session, mode = 'docked', onDone, onInlineMount,
+  userID, session, mode = 'docked', isNewSession, onDone, onInlineMount,
 }: {
   userID: string;
   session: ComposeSession;
   mode?: 'docked' | 'inline' | 'window';
+  isNewSession?: boolean;
   onDone?: () => void;
   onInlineMount?: (key: number) => void;
 }) {
+  const isReopenedDraft = isNewSession !== undefined ? !isNewSession : session.seed.draft !== undefined;
   const storedView = useCompose((s) => s.view);
   const setView = useCompose((s) => s.setView);
   const closeSession = useCompose((s) => s.close);
@@ -102,6 +104,7 @@ export function ComposeSheet({
   const view = mode === 'docked' ? storedView : mode;
   const done = useCallback(() => (onDone ? onDone() : closeSession(session.key)), [onDone, closeSession, session.key]);
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const windowRef = useRef<HTMLElement>(null);
   const toInputRef = useRef<HTMLInputElement>(null);
   const titleID = useId();
   const bodyLabelID = useId();
@@ -116,9 +119,12 @@ export function ComposeSheet({
   // Quoting inline rewrites the body, so the editor starts over from it.
   const [editorKey, setEditorKey] = useState(0);
   const sendingNow = useRef(false);
+  const closingNow = useRef(false);
   const closeFailed = useRef(false);
   const editorRef = useRef<Editor | null>(null);
   const [uploads, setUploads] = useState<PendingUpload[]>([]);
+  const uploadsCountRef = useRef(0);
+  uploadsCountRef.current = uploads.length;
   const uploading = useRef(0);
   // The cancel function of each upload still on its way, by upload key.
   // Closing the composer cancels them: nothing is left to show the file.
@@ -180,6 +186,8 @@ export function ComposeSheet({
   const latest = useRef(current);
   latest.current = current;
   const activeSignature = signatureOf(chosenIdentity(identities, current), current.source !== null);
+  const activeSignatureRef = useRef(activeSignature);
+  activeSignatureRef.current = activeSignature;
   const draft = useDraft(session.key, session.seed.draft, fields, activeSignature);
   useAutosave(current, draft.autosave);
   useEffect(() => {
@@ -222,20 +230,52 @@ export function ComposeSheet({
     toInputRef.current?.focus();
   }, []);
 
+  // Inline, the reply scrolls into view below the message it answers,
+  // keeping as much of that message on screen as fits.
+  const inlineRef = useRef<HTMLElement>(null);
+
+  const isBlankNewDraft = useCallback((root?: HTMLElement | null) => {
+    const container = root ?? (mode === 'window' ? windowRef.current : mode === 'inline' ? inlineRef.current : dialogRef.current);
+    const hasUncommittedRecipients = Array.from(
+      container?.querySelectorAll<HTMLInputElement>('.compose-chip-input input') ?? [],
+    ).some((input) => input.value.trim().length > 0);
+    return isDiscardableNewDraft({
+      isReopenedDraft,
+      isReplyOrForward: session.seed.reply !== undefined || latest.current.source !== null,
+      fields: latest.current,
+      signature: activeSignatureRef.current,
+      hasUncommittedRecipients,
+      hasUploads: uploadsCountRef.current > 0 || uploading.current > 0,
+    });
+  }, [isReopenedDraft, mode, session.seed.reply]);
+
   useEffect(() => {
     if (mode === 'window') return undefined;
     setFlush(async () => {
+      let discarding = isBlankNewDraft();
       try {
+        if (discarding) {
+          await draft.discard();
+          if (isBlankNewDraft()) return;
+          // The user typed while the empty draft was being deleted: resume and save it.
+          discarding = false;
+          draft.resume();
+        }
         await draft.save(latest.current);
         // Store anything typed while the first save was on its way.
         await draft.save(latest.current);
       } catch (error) {
-        setStatus({ text: `${errorText(error)} This message was not saved, so it is still open.`, error: true });
+        setStatus({
+          text: discarding
+            ? `${errorText(error)} This draft could not be discarded, so it is still open.`
+            : `${errorText(error)} This message was not saved, so it is still open.`,
+          error: true,
+        });
         throw error;
       }
     });
     return () => setFlush(null);
-  }, [draft, mode, setFlush]);
+  }, [draft, isBlankNewDraft, mode, setFlush]);
 
   // Leaving the conversation moves an inline reply to the docked sheet with
   // what was typed. The store ignores this once the message is closed, sent
@@ -253,9 +293,6 @@ export function ComposeSheet({
     };
   }, [dock, mode, onInlineMount, session]);
 
-  // Inline, the reply scrolls into view below the message it answers,
-  // keeping as much of that message on screen as fits.
-  const inlineRef = useRef<HTMLElement>(null);
   useEffect(() => {
     if (mode === 'inline') inlineRef.current?.scrollIntoView({ block: 'nearest' });
   }, [mode]);
@@ -273,11 +310,26 @@ export function ComposeSheet({
 
   useEffect(() => {
     const onHide = () => {
-      if (document.visibilityState === 'hidden') void draft.save(latest.current).catch(() => undefined);
+      if (document.visibilityState === 'hidden' && !isBlankNewDraft()) {
+        void draft.save(latest.current).catch(() => undefined);
+      }
     };
     document.addEventListener('visibilitychange', onHide);
     return () => document.removeEventListener('visibilitychange', onHide);
-  }, [draft]);
+  }, [draft, isBlankNewDraft]);
+
+  // If the user closes a popped-out new composer via the browser window's own
+  // close button or Cmd+W while it is still blank/signature-only, discard the
+  // server draft created by Pop out using a keepalive DELETE.
+  useEffect(() => {
+    if (mode !== 'window') return undefined;
+    const onPageHide = () => {
+      if (sendingNow.current || closingNow.current || !isBlankNewDraft()) return;
+      draft.discardKeepalive();
+    };
+    window.addEventListener('pagehide', onPageHide);
+    return () => window.removeEventListener('pagehide', onPageHide);
+  }, [draft, isBlankNewDraft, mode]);
 
   const update = useCallback((patch: Partial<ComposeFields>) => {
     setFields((value) => ({ ...value, ...patch }));
@@ -432,16 +484,38 @@ export function ComposeSheet({
   }, [send]);
 
   const close = useCallback(async () => {
+    if (closingNow.current) return;
     // A file still uploading is added to this sheet only, so it waits.
     if (uploading.current > 0) return setStatus({ text: 'Wait for the files to finish attaching.', error: true });
+    let discarding = isBlankNewDraft();
+    closingNow.current = true;
     try {
-      await draft.save(latest.current);
+      if (discarding) {
+        await draft.discard();
+        if (!isBlankNewDraft()) {
+          // The user typed while the empty draft was being deleted: keep the
+          // composer open and save their new content instead of closing.
+          discarding = false;
+          draft.resume();
+          await draft.save(latest.current);
+          return;
+        }
+      } else {
+        await draft.save(latest.current);
+      }
       done();
     } catch (error) {
-      setStatus({ text: `${errorText(error)} Close again to leave without saving.`, error: true });
+      setStatus({
+        text: discarding
+          ? `${errorText(error)} Close again to leave without discarding.`
+          : `${errorText(error)} Close again to leave without saving.`,
+        error: true,
+      });
       closeFailed.current = true;
+    } finally {
+      closingNow.current = false;
     }
-  }, [done, draft]);
+  }, [done, draft, isBlankNewDraft]);
 
   const discard = useCallback(async () => {
     try {
@@ -466,13 +540,14 @@ export function ComposeSheet({
       const saved = await draft.save(latest.current, true);
       if (!saved) throw new Error('Choose an account that can send mail first.');
       if (!popup) throw new Error('Your browser blocked the new window. Allow pop-ups for Outpost and try again.');
-      popup.location.href = `/compose/${saved.id}`;
+      const isNewMessage = !isReopenedDraft && session.seed.reply === undefined && latest.current.source === null;
+      popup.location.href = `/compose/${saved.id}${isNewMessage ? '?new=1' : ''}`;
       done();
     } catch (error) {
       popup?.close();
       setStatus({ text: errorText(error), error: true });
     }
-  }, [done, draft, session.key]);
+  }, [done, draft, isReopenedDraft, session.key, session.seed.reply]);
 
   function handleEscape(root: HTMLElement | null): boolean {
     // Nested popovers or modal dialogs (Schedule send, Drive picker) own their Escape.
@@ -487,23 +562,35 @@ export function ComposeSheet({
       dock(session.key, seedFromFields(latest.current, session), 'minimized');
       return true;
     }
-    const hasUncommittedRecipients = Array.from(
-      root?.querySelectorAll<HTMLInputElement>('.compose-chip-input input') ?? [],
-    ).some((input) => input.value.trim().length > 0);
-    const untouched = isUntouchedNewCompose({
-      isReopenedDraft: session.seed.draft !== undefined,
-      isReplyOrForward: session.seed.reply !== undefined || latest.current.source !== null,
-      hasSavedDraft: draft.hasStoredOrSaving(),
-      fields: latest.current,
-      signature: activeSignature,
-      hasUncommittedRecipients,
-      hasUploads: uploads.length > 0 || uploading.current > 0,
-    });
-    if (untouched) {
+    if (isBlankNewDraft(root)) {
       const opener = openerRef.current;
-      done();
-      if (opener && opener !== document.body && opener.isConnected) {
-        opener.focus({ preventScroll: true });
+      const finish = () => {
+        done();
+        if (opener && opener !== document.body && opener.isConnected) {
+          opener.focus({ preventScroll: true });
+        }
+      };
+      if (draft.hasStoredOrSaving()) {
+        if (closingNow.current) return true;
+        closingNow.current = true;
+        void draft.discard().then(
+          () => {
+            closingNow.current = false;
+            if (!isBlankNewDraft(root)) {
+              draft.resume();
+              void draft.save(latest.current).catch(() => undefined);
+              return;
+            }
+            finish();
+          },
+          (error) => {
+            closingNow.current = false;
+            setStatus({ text: errorText(error), error: true });
+          },
+        );
+      } else {
+        void draft.discard().catch(() => undefined);
+        finish();
       }
     } else {
       changeView('minimized');
@@ -847,7 +934,7 @@ export function ComposeSheet({
 
   if (mode === 'window') {
     return (
-      <main className="compose-sheet" data-view="window" data-testid="compose-sheet" data-dropping={drop.over ? '' : undefined} aria-labelledby={titleID} onKeyDown={onKeyDown}>
+      <main ref={windowRef} className="compose-sheet" data-view="window" data-testid="compose-sheet" data-dropping={drop.over ? '' : undefined} aria-labelledby={titleID} onKeyDown={onKeyDown}>
         {header}
         {form}
       </main>

@@ -1,14 +1,17 @@
 /*
  * The User menu, at the top right of the Workspace Header: User Settings,
- * Admin (Admins only), Activity & uploads, Keyboard shortcuts and Sign out.
- * Its avatar wears a ring while the User is in User Settings or Admin.
+ * Admin (Admins only), Activity & uploads, Keyboard shortcuts, Light / Dark /
+ * System appearance switcher, and Sign out. Its avatar wears a ring while the
+ * User is in User Settings or Admin.
  */
 import { Link } from '@tanstack/react-router';
-import { Activity, Keyboard, LogOut, Settings, Shield } from 'lucide-react';
+import { Activity, Keyboard, LogOut, Monitor, Moon, Settings, Shield, Sun } from 'lucide-react';
 import { useCallback, useContext, useRef, useState } from 'react';
+import { useAppearanceMutation, type ModePref } from '../appearance/use-appearance-mutation';
 import { Tip } from '../components/ui/icon-button';
 import { KeyChips } from '../components/ui/key-chips';
-import { Menu, MenuItem, MenuLinkItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
+import { Menu, MenuItem, MenuLinkItem, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
+import { showToast } from '../components/ui/toast';
 import { useDriveUploads } from '../drive/uploads';
 import { shortcutBinding } from '../shortcuts/registry';
 import { shellNavigationProps } from './chrome';
@@ -16,6 +19,12 @@ import type { HeaderSlotProps } from './header-slots';
 import { ShellShortcutActions } from './shortcut-actions';
 import { UserAvatar } from './user-avatar';
 import './user-menu.css';
+
+const appearanceModes = [
+  { value: 'light', label: 'Light', icon: Sun },
+  { value: 'dark', label: 'Dark', icon: Moon },
+  { value: 'system', label: 'System', icon: Monitor },
+] as const;
 
 function isUnder(path: string, prefix: string) {
   return path === prefix || path.startsWith(prefix + '/');
@@ -27,6 +36,9 @@ export function UserMenu({ user, path, shortcuts, signingOut, signOut }: HeaderS
 }) {
   const runAction = useContext(ShellShortcutActions);
   const { hasActivity, openActivity } = useDriveUploads();
+  const { appearance, pick } = useAppearanceMutation(user.id, {
+    onError: (message) => showToast({ id: 'appearance-error', message, tone: 'error' }),
+  });
   const trigger = useRef<HTMLButtonElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const suppressFinalFocus = useRef(false);
@@ -71,6 +83,28 @@ export function UserMenu({ user, path, shortcuts, signingOut, signOut }: HeaderS
         <Keyboard size={17} aria-hidden="true" /> Keyboard shortcuts
         <KeyChips binding={shortcutBinding('shell.cheatSheet', shortcuts)} />
       </MenuItem>
+      <MenuSeparator className="menu-separator" />
+      <div aria-hidden="true" className="user-menu-section-label">Appearance</div>
+      {/* Laid out in a compact 3-up row; Base UI Menu keeps vertical ArrowUp/ArrowDown navigation across all items. */}
+      <MenuRadioGroup
+        className="user-menu-appearance"
+        value={appearance.mode}
+        onValueChange={(value) => pick({ mode: value as ModePref })}
+        aria-label="Appearance"
+        data-testid="user-menu-appearance"
+      >
+        {appearanceModes.map(({ value, label, icon: Icon }) => (
+          <MenuRadioItem
+            key={value}
+            value={value}
+            className="user-menu-appearance-option"
+            data-testid={`user-menu-appearance-${value}`}
+          >
+            <Icon size={14} aria-hidden="true" />
+            <span>{label}</span>
+          </MenuRadioItem>
+        ))}
+      </MenuRadioGroup>
       <MenuSeparator className="menu-separator" />
       <MenuItem className="menu-item" disabled={signingOut} onClick={signOut}>
         <LogOut size={17} aria-hidden="true" /> Sign out

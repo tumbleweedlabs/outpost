@@ -1,11 +1,8 @@
-import { useMutation, useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
+import { useSuspenseQuery } from '@tanstack/react-query';
 import { Monitor, Moon, Sun } from 'lucide-react';
-import { useRef, useState } from 'react';
-import { apiClient } from '../api/client';
-import { applyAppearance } from '../appearance/use-appearance';
 import { preferencesQuery } from '../api/queries';
 import { themeNames, type Appearance } from '../appearance/theme';
-import { savePreferences } from './save-preferences';
+import { useAppearanceMutation } from '../appearance/use-appearance-mutation';
 import './appearance.css';
 
 const modes = [
@@ -20,61 +17,8 @@ const surfaces = [
 ] as const;
 
 export function AppearanceSettings({ userID }: { userID: string }) {
-  const queryClient = useQueryClient();
-  const options = preferencesQuery(userID);
-  const { data: prefs } = useSuspenseQuery(options);
-  // Choices show at once. Saves run one after another, each with the newest
-  // version tag and every choice not yet saved, so quick clicks never trip
-  // over each other or flash back to an older choice.
-  const [picked, setPicked] = useState<Partial<Appearance>>({});
-  const [failed, setFailed] = useState<string>();
-  const unsaved = useRef<Partial<Appearance>>({});
-  const mutationKey = ['settings', 'appearance', userID];
-  const saved = () => queryClient.getQueryData(options.queryKey) ?? prefs;
-  const change = useMutation({
-    mutationKey,
-    scope: { id: mutationKey.join(':') },
-    mutationFn: async () => {
-      const body = { ...unsaved.current };
-      if (Object.keys(body).length === 0) return saved();
-      const result = await savePreferences(queryClient, userID,
-        await apiClient.PATCH('/api/v1/me/preferences', {
-          params: { header: { 'If-Match': saved().etag } }, body,
-        }),
-        'Appearance changed in another session. Try again.',
-      );
-      for (const key of Object.keys(body) as (keyof Appearance)[]) {
-        if (unsaved.current[key] === body[key]) delete unsaved.current[key];
-      }
-      // Choices made while this save ran stay on screen until their own save.
-      if (Object.keys(unsaved.current).length > 0) {
-        queryClient.setQueryData(options.queryKey, { ...result, ...unsaved.current });
-      }
-      return result;
-    },
-    onError(error) {
-      unsaved.current = {};
-      setPicked({});
-      setFailed(error.message);
-      void queryClient.invalidateQueries({ queryKey: options.queryKey });
-    },
-    onSettled() {
-      if (queryClient.isMutating({ mutationKey }) > 1) return;
-      const { theme, mode, surface } = saved();
-      applyAppearance({ theme, mode, surface });
-      setPicked({});
-    },
-  });
-  const chosen = { ...prefs, ...picked };
-
-  function pick(patch: Partial<Appearance>) {
-    const next = { ...chosen, ...patch };
-    unsaved.current = { ...unsaved.current, ...patch };
-    setFailed(undefined);
-    setPicked((current) => ({ ...current, ...patch }));
-    applyAppearance({ theme: next.theme, mode: next.mode, surface: next.surface });
-    change.mutate();
-  }
+  useSuspenseQuery(preferencesQuery(userID));
+  const { appearance: chosen, pick, error: failed } = useAppearanceMutation(userID);
 
   return (
     <section id="appearance" className="settings-group appearance-settings" data-testid="appearance-settings" aria-labelledby="appearance-title">
