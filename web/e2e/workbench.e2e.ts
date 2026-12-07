@@ -192,7 +192,6 @@ test('docked and minimized Compose shift left by --workbench-offset while expand
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await connectSendingAccount(context, origin, fakeMail);
-  await setPreferences(context, origin, { tasks_float_shown: false });
   await page.goto('/mail');
   await expect(page.getByRole('button', { name: 'Compose', exact: true })).toBeVisible();
 
@@ -353,4 +352,200 @@ test('mobile (<768px) hides Workbench toggle and drawer and shows grouped list v
   await expect(page.getByTestId(`tasks-row-${task.ref}`)).toBeVisible();
   await page.keyboard.press('Control+BracketRight');
   await expect(page.getByTestId('workbench-drawer')).toHaveCount(0);
+});
+
+test('Workbench lazy-loads TaskDialogHost without opening drawer and supports baseline Inbox quick-add and task open', async ({
+  page,
+  context,
+  origin,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, { calendar_timezone: 'UTC' });
+
+  const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Work' });
+  const icalendar = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Test//EN',
+    'BEGIN:VEVENT',
+    'UID:wb-lazy-dialog@example.test',
+    'DTSTAMP:20261206T000000Z',
+    'DTSTART:20261215T170000Z',
+    'DTEND:20261215T180000Z',
+    'SUMMARY:Architecture Sync',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
+  ].join('\r\n');
+  const event = await post<{ id: string }>(context, origin, '/calendar/events', {
+    calendar_id: calendar.id,
+    icalendar,
+  });
+
+  const linkedTask = await post<{ id: string; ref: string }>(context, origin, '/tasks', {
+    title: 'Draft ADR outline',
+    links: [{ kind: 'event', target_id: event.id }],
+  });
+
+  // Fresh page load on Calendar with Workbench closed: clicking a linked task
+  // lazy-loads TaskDialogHost and opens the Task dialog without forcing Workbench open.
+  await page.goto('/calendar?view=agenda&date=2026-12-15');
+  await expect(page.getByTestId('workbench-drawer')).toHaveCount(0);
+  await expect(page.getByTestId('task-dialog')).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Architecture Sync', exact: true }).click();
+  const eventPopover = page.getByTestId('calendar-event-popover');
+  await expect(eventPopover).toBeVisible();
+  const eventLinked = eventPopover.getByTestId('calendar-event-linked-tasks');
+  await expect(eventLinked.getByTestId(`linked-task-row-${linkedTask.ref}`)).toContainText('Draft ADR outline');
+
+  await eventLinked.getByTestId(`linked-task-open-${linkedTask.ref}`).click();
+  const dialog = page.getByTestId('task-dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByTestId('task-dialog-title')).toHaveValue('Draft ADR outline');
+  await expect(dialog.getByTestId(`task-link-event-${event.id}`)).toContainText('Architecture Sync');
+  await expect(page).toHaveURL(/\/calendar/);
+  await expect(page.getByTestId('workbench-drawer')).toHaveCount(0);
+
+  await page.keyboard.press('Escape');
+  await expect(dialog).not.toBeVisible();
+
+  // Opening Workbench shows baseline Inbox quick-add and active tasks list.
+  await page.getByTestId('workbench-toggle').click();
+  await expect(page.getByTestId('workbench-drawer')).toBeVisible();
+  const quickAdd = page.getByTestId('workbench-quick-add');
+  await expect(quickAdd).toBeVisible();
+  await quickAdd.fill('Buy stamps');
+  await quickAdd.press('Enter');
+  await expect(page.getByTestId('workbench-task-rows')).toContainText('Buy stamps');
+
+  await page.getByTestId(`workbench-task-open-${linkedTask.ref}`).click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByTestId('task-dialog-title')).toHaveValue('Draft ADR outline');
+  await dialog.getByTestId('task-dialog-close').click();
+  await expect(dialog).not.toBeVisible();
+});
+
+test.describe('Workbench cross-pillar Task hosts on phones (< 768px)', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test('keeps quick-add capture in header + menu over other Pillars', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/setup', admin);
+
+    await page.goto('/calendar');
+    await expect(page.getByRole('button', { name: 'Today', exact: true })).toBeVisible();
+    await expect(page.getByTestId('workbench-drawer')).toHaveCount(0);
+    await expect(page.getByTestId('workbench-toggle')).toBeHidden();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+
+    await page.getByTestId('header-new-chevron').tap();
+    const menu = page.getByTestId('header-new-menu');
+    await expect(menu).toBeVisible();
+    await menu.getByRole('menuitem', { name: 'New task', exact: true }).click();
+
+    const phoneQuickAdd = page.getByTestId('task-phone-quick-add');
+    await expect(phoneQuickAdd).toBeVisible();
+    await expect(page).toHaveURL(/\/calendar/);
+
+    const input = page.getByTestId('task-phone-quick-add-input');
+    await expect(input).toBeFocused();
+    await input.fill('Pick up groceries tomorrow');
+    await page.getByTestId('task-phone-quick-add-submit').click();
+
+    await expect(phoneQuickAdd).not.toBeVisible();
+    await expect(page.locator('.toast-viewport')).toContainText(/Added to Inbox · T-01/);
+    await expect(page).toHaveURL(/\/calendar/);
+
+    const tasksRes = await context.request.get(origin + '/api/v1/tasks?view=board');
+    await expect(tasksRes).toBeOK();
+    const tasksData = (await tasksRes.json()) as { items: { title: string; due_date?: string }[] };
+    expect(tasksData.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ title: 'Pick up groceries', due_date: localISO(1) }),
+      ]),
+    );
+  });
+
+  test('lazy-loads TaskDialogHost with full-viewport single-column mobile layout when opened from Calendar', async ({
+    page,
+    context,
+    origin,
+  }) => {
+    await post(context, origin, '/auth/setup', admin);
+    await setPreferences(context, origin, { calendar_timezone: 'UTC' });
+
+    const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Work' });
+    const icalendar = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Test//EN',
+      'BEGIN:VEVENT',
+      'UID:wb-phone-dialog-layout@example.test',
+      'DTSTAMP:20261206T000000Z',
+      'DTSTART:20261215T170000Z',
+      'DTEND:20261215T180000Z',
+      'SUMMARY:Mobile Kickoff',
+      'END:VEVENT',
+      'END:VCALENDAR',
+      '',
+    ].join('\r\n');
+    const event = await post<{ id: string }>(context, origin, '/calendar/events', {
+      calendar_id: calendar.id,
+      icalendar,
+    });
+
+    const linkedTask = await post<{ id: string; ref: string }>(context, origin, '/tasks', {
+      title: 'Confirm launch checklist',
+      links: [{ kind: 'event', target_id: event.id }],
+    });
+
+    await page.goto('/calendar?view=agenda&date=2026-12-15');
+    await expect(page.getByTestId('workbench-drawer')).toHaveCount(0);
+    await expect(page.getByTestId('task-dialog')).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'Mobile Kickoff', exact: true }).click();
+    const eventLinked = page.getByTestId('calendar-event-linked-tasks');
+    await expect(eventLinked.getByTestId(`linked-task-row-${linkedTask.ref}`)).toContainText('Confirm launch checklist');
+
+    await eventLinked.getByTestId(`linked-task-open-${linkedTask.ref}`).click();
+    const dialog = page.getByTestId('task-dialog');
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByTestId('task-dialog-title')).toHaveValue('Confirm launch checklist');
+    await expect(page).toHaveURL(/\/calendar/);
+
+    await expect
+      .poll(async () => {
+        const dialogBox = await dialog.boundingBox();
+        const mainBox = await dialog.locator('.task-dialog-main').boundingBox();
+        const fieldsBox = await dialog.locator('.task-dialog-fields').boundingBox();
+        if (!dialogBox || !mainBox || !fieldsBox) return null;
+        const docScrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+        const dialogFitsWidth = await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
+        return {
+          x: Math.round(dialogBox.x),
+          y: Math.round(dialogBox.y),
+          width: Math.round(dialogBox.width),
+          height: Math.round(dialogBox.height),
+          stacked: fieldsBox.y >= mainBox.y + mainBox.height - 1,
+          aligned: Math.abs(fieldsBox.x - mainBox.x) <= 2,
+          docFitsViewport: docScrollWidth <= 390,
+          dialogFitsWidth,
+        };
+      })
+      .toEqual({
+        x: 0,
+        y: 0,
+        width: 390,
+        height: 844,
+        stacked: true,
+        aligned: true,
+        docFitsViewport: true,
+        dialogFitsWidth: true,
+      });
+
+    await dialog.getByTestId('task-dialog-close').click();
+    await expect(dialog).not.toBeVisible();
+    await expect(page).toHaveURL(/\/calendar/);
+  });
 });

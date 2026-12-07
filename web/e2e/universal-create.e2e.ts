@@ -154,19 +154,18 @@ test.describe('Universal Create (Split + New)', () => {
     await expect(page.getByTestId('pillar-sidebar').getByRole('button', { name: 'New address book', exact: true })).toBeVisible();
     await expect(page.locator('.contacts-empty').getByRole('button', { name: 'New contact', exact: true }).first()).toBeVisible();
 
-    // Story 8: choosing New task from + New in another Pillar opens (and unhides if needed)
-    // the floating Task List with quick-add focused without navigating away from Contacts.
-    await page.getByTestId('task-float-hide').click();
-    await expect(page.getByTestId('task-float')).toHaveCount(0);
+    // Choosing New task from + New in another Pillar opens Workbench on the Tasks tab
+    // with quick-add focused without navigating away from Contacts.
+    await expect(page.getByTestId('workbench-drawer')).toHaveCount(0);
     await chevron.click();
     await expect(menu).toBeVisible();
     await menu.getByRole('menuitem', { name: 'New task', exact: true }).click();
     await expect(page).toHaveURL(/\/contacts/);
-    await expect(page.getByTestId('task-float')).toBeVisible();
-    await expect(page.getByTestId('task-float')).toHaveAttribute('data-view', 'docked');
-    await expect(page.getByTestId('task-float-quick-add')).toBeFocused();
-    await page.getByTestId('task-float-hide').click();
-    await expect(page.getByTestId('task-float')).toHaveCount(0);
+    await expect(page.getByTestId('workbench-drawer')).toBeVisible();
+    await expect(page.getByTestId('workbench-tab-tasks')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('workbench-quick-add')).toBeFocused();
+    await page.getByTestId('workbench-close').click();
+    await expect(page.getByTestId('workbench-drawer')).toHaveCount(0);
 
     // 6. Outside a Pillar (User Settings): single + New menu button with all 6 primaries in rail order, no separator.
     await page.goto('/settings');
@@ -577,7 +576,7 @@ test.describe('Universal Create (Split + New)', () => {
     await driveFolderInput.press('Enter');
     await expect(page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Archive', exact: true })).toBeVisible();
 
-    // 8. Cross-Pillar `create:task Call plumber` opens the floating Task List quick-add pre-filled without leaving Drive or auto-creating.
+    // 8. Cross-Pillar `create:task Call plumber` opens Workbench quick-add pre-filled without leaving Drive or auto-creating.
     await page.keyboard.press('ControlOrMeta+k');
     await searchInput.fill('create:task Call plumber');
     await expect(dropdown.getByTestId('header-search-create-tasks.newTask')).toBeVisible();
@@ -586,9 +585,9 @@ test.describe('Universal Create (Split + New)', () => {
     await expect(dropdown).toHaveCount(0);
     await expect(searchInput).toHaveValue('');
     await expect(page).toHaveURL(/\/drive/);
-    await expect(page.getByTestId('task-float')).toBeVisible();
-    await expect(page.getByTestId('task-float-quick-add')).toHaveValue('Call plumber');
-    await expect(page.getByTestId('task-float-quick-add')).toBeFocused();
+    await expect(page.getByTestId('workbench-drawer')).toBeVisible();
+    await expect(page.getByTestId('workbench-quick-add')).toHaveValue('Call plumber');
+    await expect(page.getByTestId('workbench-quick-add')).toBeFocused();
 
     // Confirm nothing auto-sent Email, auto-invited/created Calendar events, or auto-uploaded files.
     expect(unsafeWrites).toEqual([]);

@@ -53,7 +53,7 @@ export const settingsGroups: { label: string; sections: SettingsSection[] }[] = 
       { id: 'calendar-contacts', label: 'Calendar & Contacts', title: 'Calendar & contacts accounts', icon: CalendarSync,
         to: '/settings/calendar-contacts', keywords: ['sync', 'dav', 'caldav', 'carddav', 'google', 'icloud'] },
       { id: 'tasks', label: 'Tasks', icon: SquareCheckBig, to: '/settings/tasks',
-        keywords: ['auto-archive', 'archive', 'reminders', 'task list', 'floating', 'board', 'columns', 'preferences'] },
+        keywords: ['auto-archive', 'archive', 'reminders', 'board', 'columns', 'preferences'] },
       { id: 'notes', label: 'Notes', icon: NotebookPen, to: '/settings/notes', keywords: ['note folders', 'attachments'] },
     ],
   },
@@ -92,8 +92,6 @@ export const settingsControls: SettingsControl[] = [
   { id: 'tasks-default-timed-reminder', label: 'Default reminder for timed tasks', section: 'tasks', hash: 'tasks-default-timed-reminder', keywords: ['tasks', 'reminder', 'timed', 'due time'] },
   { id: 'tasks-default-date-reminder', label: 'Default reminder for date-only tasks', section: 'tasks', hash: 'tasks-default-date-reminder', keywords: ['tasks', 'reminder', 'date-only', 'all-day'] },
   { id: 'tasks-date-reminder-time', label: 'Time of day for date-only reminders', section: 'tasks', hash: 'tasks-date-reminder-time', keywords: ['tasks', 'reminder', 'time', '9:00'] },
-  { id: 'tasks-float-shown', label: 'Show the Task List', section: 'tasks', hash: 'tasks-float-shown', keywords: ['tasks', 'task list', 'floating'] },
-  { id: 'tasks-float-source', label: 'List shown in Task List', section: 'tasks', hash: 'tasks-float-source', keywords: ['tasks', 'task list', 'floating', 'today', 'upcoming', 'inbox'] },
   { id: 'tasks-notifications', label: 'Tasks notifications', section: 'notifications', hash: 'tasks-notifications', keywords: ['tasks', 'reminders', 'desktop notifications', 'badge'] },
 ];
 

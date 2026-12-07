@@ -19,7 +19,7 @@ import {
 import type { Task, TaskLinkInput, TaskLinkKind, TaskSearchHit } from './api/types';
 import { TaskLinkIcon } from './link-picker';
 import type { TaskQuickAddPrefill } from './quick-add';
-import { requestTaskFloatQuickAdd, useTaskFloatStore } from './task-float-store';
+import { requestWorkbenchQuickAdd, useWorkbenchStore } from '../workbench/workbench-store';
 import './add-to-tasks.css';
 
 export type CrossPillarLinkKind = Exclude<TaskLinkKind, 'task'>;
@@ -54,7 +54,7 @@ export interface TaskSurfaceNotice {
 export interface AddToTasksControllerOptions {
   /** Extension slot for #602's "Shows" lead-time chip & follow payload on Calendar events/birthdays. */
   extraQuickAdd?: AddToTasksQuickAddExtra | (() => AddToTasksQuickAddExtra | undefined);
-  /** Runs before focusing the floating Task List (e.g. closing an open lightbox or popover). */
+  /** Runs before focusing Workbench quick-add (e.g. closing an open lightbox or popover). */
   onBeforeNewTask?: () => void;
   /** Runs before opening the "Add to a task…" picker (e.g. closing a phone Sheet or Popover). */
   onBeforeExistingPicker?: () => void;
@@ -715,7 +715,7 @@ const useAddToTaskPickerStore = create<AddToTaskPickerStoreState>((set) => ({
   onNotice: undefined,
   returnFocusTo: null,
   open: (target, options) => {
-    useTaskFloatStore.getState().setAddToTaskPickerOpen(true);
+    useWorkbenchStore.getState().setAddToTaskPickerOpen(true);
     set({
       target,
       onLinked: options?.onLinked,
@@ -724,7 +724,7 @@ const useAddToTaskPickerStore = create<AddToTaskPickerStoreState>((set) => ({
     });
   },
   close: () => {
-    useTaskFloatStore.getState().setAddToTaskPickerOpen(false);
+    useWorkbenchStore.getState().setAddToTaskPickerOpen(false);
     set({
       target: null,
       onLinked: undefined,
@@ -734,9 +734,9 @@ const useAddToTaskPickerStore = create<AddToTaskPickerStoreState>((set) => ({
   },
 }));
 
-// Keep picker state cleared when TaskFloatBar dismisses it on route change
-// before TaskFloatSurface finishes lazy-loading.
-useTaskFloatStore.subscribe((state, prev) => {
+// Keep picker state cleared when WorkbenchStub dismisses it on route change
+// before WorkbenchDrawer finishes lazy-loading.
+useWorkbenchStore.subscribe((state, prev) => {
   if (!state.addToTaskPickerOpen && prev.addToTaskPickerOpen && useAddToTaskPickerStore.getState().target !== null) {
     useAddToTaskPickerStore.getState().close();
   }
@@ -800,7 +800,7 @@ export function useAddToTasksController(
       if (!effective) return;
       onBeforeNewTask?.();
       const extra = typeof extraQuickAdd === 'function' ? extraQuickAdd() : extraQuickAdd;
-      requestTaskFloatQuickAdd(buildAddToTasksPrefill(effective, extra));
+      requestWorkbenchQuickAdd(buildAddToTasksPrefill(effective, extra));
     },
     [extraQuickAdd, onBeforeNewTask, target],
   );

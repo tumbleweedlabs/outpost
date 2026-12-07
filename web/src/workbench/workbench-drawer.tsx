@@ -1,16 +1,24 @@
 /*
- * Lazy-loaded Workbench right-edge drawer.
+ * Lazy-loaded Workbench right-edge drawer and cross-pillar Task hosts.
  *
  * Non-modal overlay below WorkspaceHeader with zero backdrop and zero layout
  * shift, an accessible left-edge resize handle reusing split-pane-math.ts,
  * Mini Calendar at top, and a compact Tasks/Scratchpad tab switcher below.
+ *
+ * Cross-pillar Task hosts (TaskDialogHost, AddToTaskPickerHost,
+ * TaskPhoneQuickAddDialog, TaskTagActionDialog, TaskSnoozeDialog) mount here
+ * whenever triggered outside `/tasks`, even when the Workbench drawer itself
+ * is closed or hidden on phones.
  */
+import { useQuery } from '@tanstack/react-query';
 import { useLocation } from '@tanstack/react-router';
 import { X } from 'lucide-react';
 import {
   useCallback,
   useContext,
+  useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -21,6 +29,15 @@ import { Tip } from '../components/ui/icon-button';
 import { splitKeyAction } from '../components/ui/split-pane-math';
 import { ShellShortcuts } from '../shell/shortcut-actions';
 import { shortcutBinding } from '../shortcuts/registry';
+import { AddToTaskPickerHost, closeAddToExistingTaskPicker } from '../tasks/add-to-tasks';
+import { taskColumnsQuery } from '../tasks/api/columns';
+import { useTasksTimezone } from '../tasks/api/counts';
+import { useLocalToday, useTasksList } from '../tasks/api/queries';
+import { TaskSnoozeDialog } from '../tasks/snooze-menu';
+import { TaskTagActionDialog } from '../tasks/tag-picker';
+import { TaskDialogHost } from '../tasks/task-dialog';
+import { TaskPhoneQuickAddDialog } from './task-phone-quick-add';
+import { useWorkbenchTaskActions } from './use-workbench-task-actions';
 import { WorkbenchMiniCalendar } from './workbench-mini-calendar';
 import {
   clampWorkbenchWidth,
@@ -31,6 +48,7 @@ import {
   workbenchWidthBounds,
   type WorkbenchTab,
 } from './workbench-store';
+import { WorkbenchTasksPanel } from './workbench-tasks-panel';
 import './workbench-drawer.css';
 
 const INNER_OVERLAY_SELECTOR = [
@@ -82,10 +100,18 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
   const open = useWorkbenchStore((s) => s.open);
   const activeTab = useWorkbenchStore((s) => s.activeTab);
   const width = useWorkbenchStore((s) => s.width);
+  const openTaskRef = useWorkbenchStore((s) => s.openTaskRef);
+  const quickAddRequest = useWorkbenchStore((s) => s.quickAddRequest);
+  const phoneQuickAddOpen = useWorkbenchStore((s) => s.phoneQuickAddOpen);
+  const phoneQuickAddSeed = useWorkbenchStore((s) => s.phoneQuickAddSeed);
+  const phoneQuickAddPrefill = useWorkbenchStore((s) => s.phoneQuickAddPrefill);
   const closeWorkbench = useWorkbenchStore((s) => s.closeWorkbench);
   const setActiveTab = useWorkbenchStore((s) => s.setActiveTab);
   const setWidth = useWorkbenchStore((s) => s.setWidth);
   const resetWidth = useWorkbenchStore((s) => s.resetWidth);
+  const setOpenTaskRef = useWorkbenchStore((s) => s.setOpenTaskRef);
+  const clearQuickAddRequest = useWorkbenchStore((s) => s.clearQuickAddRequest);
+  const closePhoneQuickAdd = useWorkbenchStore((s) => s.closePhoneQuickAdd);
 
   const headingId = useId();
   const tasksTabId = useId();
@@ -109,7 +135,66 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
   const effectiveWidth = clampWorkbenchWidth(width, viewportWidth);
   const inTasks = isTasksPath(pathname);
   const shownTab: WorkbenchTab = effectiveWorkbenchTab(activeTab, pathname);
+  const showDrawer = open && !isPhone;
+  const showTasksPanel = showDrawer && !inTasks && shownTab === 'tasks';
   const toggleBinding = shortcutBinding('shell.toggleWorkbench', shortcuts);
+
+  const tasksTimezone = useTasksTimezone(userID);
+  const today = useLocalToday(userID, tasksTimezone);
+  const {
+    toggleDone,
+    snoozeTask,
+    bulkTasks,
+    handleToggleDone,
+    handleSnoozeTask,
+    handleApplyTags,
+    snoozeDialog,
+    setSnoozeDialog,
+    tagDialog,
+    setTagDialog,
+    actionExtensions,
+    timezone,
+    weekStart,
+    timeFormat,
+  } = useWorkbenchTaskActions(userID, today);
+
+  const columnsQuery = useQuery({
+    ...taskColumnsQuery(userID, tasksTimezone),
+    enabled: !inTasks,
+  });
+  const columns = useMemo(() => columnsQuery.data ?? [], [columnsQuery.data]);
+  const inboxColumn = useMemo(() => columns.find((col) => col.role === 'inbox'), [columns]);
+  const doneColumnIDs = useMemo(
+    () => new Set(columns.filter((col) => col.role === 'done').map((col) => col.id)),
+    [columns],
+  );
+
+  const tasksQuery = useTasksList(userID, 'board', {
+    enabled: showTasksPanel,
+  });
+  const activeTasks = useMemo(() => {
+    const items = tasksQuery.data ?? [];
+    return items.filter(
+      (task) => !task.parent_id && !task.deleted_at && !task.archived_at && !doneColumnIDs.has(task.column_id),
+    );
+  }, [doneColumnIDs, tasksQuery.data]);
+
+  // Clear surface-local task overlays on route changes (WorkbenchStub clears store-level overlays).
+  const prevPathnameRef = useRef(pathname);
+  useEffect(() => {
+    if (prevPathnameRef.current === pathname) return;
+    prevPathnameRef.current = pathname;
+    closeAddToExistingTaskPicker();
+    setSnoozeDialog(null);
+    setTagDialog(null);
+  }, [pathname, setSnoozeDialog, setTagDialog]);
+
+  // On `/tasks`, the Tasks pillar handles quick-add directly; clear any stale request.
+  useEffect(() => {
+    if (inTasks && quickAddRequest) {
+      clearQuickAddRequest(quickAddRequest.id);
+    }
+  }, [clearQuickAddRequest, inTasks, quickAddRequest]);
 
   const handleDrawerKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLElement>) => {
@@ -211,147 +296,206 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
     (next === 'tasks' ? tasksTabRef : scratchpadTabRef).current?.focus();
   }
 
-  if (!open || isPhone) {
-    return null;
-  }
-
   const style: CSSProperties = {
     '--workbench-width': `${effectiveWidth}px`,
   } as CSSProperties;
 
   return (
-    <aside
-      ref={drawerRef}
-      id={WORKBENCH_DRAWER_ID}
-      className="workbench-drawer"
-      data-workbench="true"
-      data-testid="workbench-drawer"
-      data-dragging={dragging ? 'true' : undefined}
-      aria-labelledby={headingId}
-      style={style}
-      onKeyDown={handleDrawerKeyDown}
-    >
-      <div
-        className="workbench-resize-handle"
-        role="separator"
-        tabIndex={0}
-        aria-label="Resize Workbench"
-        aria-controls={WORKBENCH_DRAWER_ID}
-        aria-orientation="vertical"
-        aria-valuemin={bounds.min}
-        aria-valuemax={bounds.max}
-        aria-valuenow={effectiveWidth}
-        aria-valuetext={`${effectiveWidth} pixels`}
-        title="Drag to resize. Double-click to reset."
-        data-testid="workbench-resize-handle"
-        onPointerDown={handleSeparatorPointerDown}
-        onPointerMove={handleSeparatorPointerMove}
-        onPointerUp={finishDrag}
-        onPointerCancel={finishDrag}
-        onLostPointerCapture={finishDrag}
-        onDoubleClick={() => resetWidth({ userID })}
-        onKeyDown={handleSeparatorKeyDown}
-      />
-
-      <header className="workbench-header">
-        <h2 id={headingId} className="workbench-title">
-          Workbench
-        </h2>
-        <Tip side="bottom" label="Close Workbench" shortcut={toggleBinding}>
-          <button
-            type="button"
-            className="icon-button workbench-close"
-            data-testid="workbench-close"
-            aria-label="Close Workbench"
-            onClick={closeWorkbench}
-          >
-            <X size={15} strokeWidth={1.75} aria-hidden="true" />
-          </button>
-        </Tip>
-      </header>
-
-      <div className="workbench-content">
-        <WorkbenchMiniCalendar userID={userID} />
-
-        {inTasks ? (
-          <div className="workbench-section-header" data-testid="workbench-scratchpad-heading">
-            <span>Scratchpad</span>
-          </div>
-        ) : (
+    <>
+      {showDrawer && (
+        <aside
+          ref={drawerRef}
+          id={WORKBENCH_DRAWER_ID}
+          className="workbench-drawer"
+          data-workbench="true"
+          data-testid="workbench-drawer"
+          data-dragging={dragging ? 'true' : undefined}
+          aria-labelledby={headingId}
+          style={style}
+          onKeyDown={handleDrawerKeyDown}
+        >
           <div
-            className="workbench-tabs"
-            role="tablist"
-            aria-label="Workbench panels"
-            data-testid="workbench-tabs"
-            onKeyDown={handleTabListKeyDown}
-          >
-            <button
-              ref={tasksTabRef}
-              id={tasksTabId}
-              type="button"
-              role="tab"
-              className="workbench-tab"
-              data-testid="workbench-tab-tasks"
-              aria-selected={shownTab === 'tasks'}
-              aria-controls={shownTab === 'tasks' ? tasksPanelId : undefined}
-              tabIndex={shownTab === 'tasks' ? 0 : -1}
-              onClick={() => setActiveTab('tasks')}
-            >
-              Tasks
-            </button>
-            <button
-              ref={scratchpadTabRef}
-              id={scratchpadTabId}
-              type="button"
-              role="tab"
-              className="workbench-tab"
-              data-testid="workbench-tab-scratchpad"
-              aria-selected={shownTab === 'scratchpad'}
-              aria-controls={shownTab === 'scratchpad' ? scratchpadPanelId : undefined}
-              tabIndex={shownTab === 'scratchpad' ? 0 : -1}
-              onClick={() => setActiveTab('scratchpad')}
-            >
-              Scratchpad
-            </button>
-          </div>
-        )}
+            className="workbench-resize-handle"
+            role="separator"
+            tabIndex={0}
+            aria-label="Resize Workbench"
+            aria-controls={WORKBENCH_DRAWER_ID}
+            aria-orientation="vertical"
+            aria-valuemin={bounds.min}
+            aria-valuemax={bounds.max}
+            aria-valuenow={effectiveWidth}
+            aria-valuetext={`${effectiveWidth} pixels`}
+            title="Drag to resize. Double-click to reset."
+            data-testid="workbench-resize-handle"
+            onPointerDown={handleSeparatorPointerDown}
+            onPointerMove={handleSeparatorPointerMove}
+            onPointerUp={finishDrag}
+            onPointerCancel={finishDrag}
+            onLostPointerCapture={finishDrag}
+            onDoubleClick={() => resetWidth({ userID })}
+            onKeyDown={handleSeparatorKeyDown}
+          />
 
-        <div className="workbench-body">
-          {shownTab === 'tasks' ? (
-            <div
-              id={tasksPanelId}
-              role="tabpanel"
-              aria-labelledby={tasksTabId}
-              className="workbench-panel"
-              data-testid="workbench-panel-tasks"
-            >
-              <div className="workbench-placeholder">
-                <p className="workbench-placeholder-title">Tasks</p>
-                <p className="workbench-placeholder-copy">
-                  Quick tasks grouped by Column, Today, and Upcoming will appear here.
-                </p>
+          <header className="workbench-header">
+            <h2 id={headingId} className="workbench-title">
+              Workbench
+            </h2>
+            <Tip side="bottom" label="Close Workbench" shortcut={toggleBinding}>
+              <button
+                type="button"
+                className="icon-button workbench-close"
+                data-testid="workbench-close"
+                aria-label="Close Workbench"
+                onClick={closeWorkbench}
+              >
+                <X size={15} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            </Tip>
+          </header>
+
+          <div className="workbench-content">
+            <WorkbenchMiniCalendar userID={userID} />
+
+            {inTasks ? (
+              <div className="workbench-section-header" data-testid="workbench-scratchpad-heading">
+                <span>Scratchpad</span>
               </div>
-            </div>
-          ) : (
-            <div
-              id={scratchpadPanelId}
-              role={inTasks ? 'region' : 'tabpanel'}
-              aria-labelledby={inTasks ? undefined : scratchpadTabId}
-              aria-label={inTasks ? 'Scratchpad' : undefined}
-              className="workbench-panel"
-              data-testid="workbench-panel-scratchpad"
-            >
-              <div className="workbench-placeholder">
-                <p className="workbench-placeholder-title">Scratchpad</p>
-                <p className="workbench-placeholder-copy">
-                  Your pinned Scratchpad note for quick jotting across Pillars will appear here.
-                </p>
+            ) : (
+              <div
+                className="workbench-tabs"
+                role="tablist"
+                aria-label="Workbench panels"
+                data-testid="workbench-tabs"
+                onKeyDown={handleTabListKeyDown}
+              >
+                <button
+                  ref={tasksTabRef}
+                  id={tasksTabId}
+                  type="button"
+                  role="tab"
+                  className="workbench-tab"
+                  data-testid="workbench-tab-tasks"
+                  aria-selected={shownTab === 'tasks'}
+                  aria-controls={shownTab === 'tasks' ? tasksPanelId : undefined}
+                  tabIndex={shownTab === 'tasks' ? 0 : -1}
+                  onClick={() => setActiveTab('tasks')}
+                >
+                  Tasks
+                </button>
+                <button
+                  ref={scratchpadTabRef}
+                  id={scratchpadTabId}
+                  type="button"
+                  role="tab"
+                  className="workbench-tab"
+                  data-testid="workbench-tab-scratchpad"
+                  aria-selected={shownTab === 'scratchpad'}
+                  aria-controls={shownTab === 'scratchpad' ? scratchpadPanelId : undefined}
+                  tabIndex={shownTab === 'scratchpad' ? 0 : -1}
+                  onClick={() => setActiveTab('scratchpad')}
+                >
+                  Scratchpad
+                </button>
               </div>
+            )}
+
+            <div className="workbench-body">
+              {shownTab === 'tasks' ? (
+                <div
+                  id={tasksPanelId}
+                  role="tabpanel"
+                  aria-labelledby={tasksTabId}
+                  className="workbench-panel"
+                  data-testid="workbench-panel-tasks"
+                >
+                  <WorkbenchTasksPanel
+                    userID={userID}
+                    today={today}
+                    timeFormat={timeFormat}
+                    inboxColumnID={inboxColumn?.id}
+                    tasks={activeTasks}
+                    isLoading={tasksQuery.isLoading}
+                    pendingToggle={toggleDone.isPending}
+                    onOpenTask={(ref) => setOpenTaskRef(ref)}
+                    onToggleDone={handleToggleDone}
+                    onCloseWorkbench={closeWorkbench}
+                  />
+                </div>
+              ) : (
+                <div
+                  id={scratchpadPanelId}
+                  role={inTasks ? 'region' : 'tabpanel'}
+                  aria-labelledby={inTasks ? undefined : scratchpadTabId}
+                  aria-label={inTasks ? 'Scratchpad' : undefined}
+                  className="workbench-panel"
+                  data-testid="workbench-panel-scratchpad"
+                >
+                  <div className="workbench-placeholder">
+                    <p className="workbench-placeholder-title">Scratchpad</p>
+                    <p className="workbench-placeholder-copy">
+                      Your pinned Scratchpad note for quick jotting across Pillars will appear here.
+                    </p>
+                  </div>
+                </div>
+              )}
             </div>
+          </div>
+        </aside>
+      )}
+
+      {!inTasks && (
+        <>
+          <TaskPhoneQuickAddDialog
+            userID={userID}
+            open={phoneQuickAddOpen}
+            seed={phoneQuickAddSeed}
+            prefill={phoneQuickAddPrefill}
+            today={today}
+            timeFormat={timeFormat}
+            inboxColumnID={inboxColumn?.id}
+            onClose={closePhoneQuickAdd}
+            onOpenTask={(ref) => setOpenTaskRef(ref)}
+          />
+          <AddToTaskPickerHost userID={userID} />
+          <TaskDialogHost
+            userID={userID}
+            taskRef={openTaskRef}
+            view="board"
+            today={today}
+            columns={columns}
+            contextTasks={activeTasks}
+            pendingToggle={toggleDone.isPending}
+            paused={Boolean(snoozeDialog) || Boolean(tagDialog)}
+            onNavigateTask={(nextRef) => setOpenTaskRef(nextRef)}
+            onClose={() => setOpenTaskRef(null)}
+            onToggleDone={handleToggleDone}
+            actionExtensions={actionExtensions}
+          />
+          {tagDialog && (
+            <TaskTagActionDialog
+              userID={userID}
+              targets={tagDialog.targets}
+              pending={bulkTasks.isPending}
+              onApply={(addTags, removeTags) => handleApplyTags(tagDialog.targets, addTags, removeTags)}
+              onClose={() => setTagDialog(null)}
+            />
           )}
-        </div>
-      </div>
-    </aside>
+          {snoozeDialog && (
+            <TaskSnoozeDialog
+              task={snoozeDialog.task}
+              initialMode={snoozeDialog.mode}
+              today={today}
+              timezone={timezone}
+              weekStart={weekStart}
+              timeFormat={timeFormat}
+              pending={snoozeTask.isPending}
+              onSnooze={(dueDate, dueTime) => handleSnoozeTask(snoozeDialog.task, dueDate, dueTime)}
+              onClose={() => setSnoozeDialog(null)}
+            />
+          )}
+        </>
+      )}
+    </>
   );
 }
 
