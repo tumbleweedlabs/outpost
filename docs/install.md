@@ -257,7 +257,7 @@ for anything that is wrong, and exits with an error when a check fails. It is
 safe to run while Outpost is serving. It checks:
 
 - the settings, and the permissions on the data directory and key file;
-- the database's integrity and pending migrations;
+- the database's integrity, Tasks search index, and pending migrations;
 - that the Master Key opens the stored keys;
 - that each Storage Backend can be reached and written;
 - the Drive preview tools;

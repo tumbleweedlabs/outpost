@@ -2,28 +2,30 @@
 
 # Outpost
 
-A self-hosted personal cloud for individuals, families, and small teams. Outpost brings **Mail**, **Drive**, **Notes**, **Calendar**, and **Contacts** together in one private workspace you run on your own hardware.
+A self-hosted personal cloud for individuals, families, and small teams. Outpost brings **Mail**, **Calendar**, **Contacts**, **Tasks**, **Drive**, and **Notes** together in one private workspace you run on your own hardware.
 
 **[User Guide (GitHub Wiki)](https://github.com/tumbleweedlabs/outpost/wiki)** · **[Install](docs/install.md)** · **[Changelog](CHANGELOG.md)**
 
-> **Latest release:** [v1.0.0-rc.4](https://github.com/tumbleweedlabs/outpost/releases/tag/v1.0.0-rc.4) — see the [v1.0.0-rc.4 release notes](docs/releases/v1.0.0-rc.4.md) for what's new and upgrade steps.
+> **Latest release:** [v1.0.0-rc.5](https://github.com/tumbleweedlabs/outpost/releases/tag/v1.0.0-rc.5) — adds **Tasks** as Outpost's sixth app (Kanban board, List view, subtasks, scheduling, recurrence, blockers, reminders, floating Task List, and cross-app links). See the [v1.0.0-rc.5 release notes](docs/releases/v1.0.0-rc.5.md) for what's new and upgrade steps.
 
-![Outpost workspace showing Notes alongside Mail, Drive, Calendar, and Contacts](docs/images/outpost-workspace.png)
+![Outpost workspace showing Notes alongside Mail, Calendar, Contacts, Tasks, and Drive](docs/images/outpost-workspace.png)
 
 ## Why Outpost
 
 - **You own your data — in plain files, with no lock-in.** Drive files and Notes are stored as ordinary files and Obsidian-compatible Markdown on your local disk or S3-compatible bucket, not locked inside a proprietary database blob. You can browse them directly, back them up with standard tools, or sync them alongside tools like Syncthing.
-- **Built for daily productivity, obsessed with usability.** Outpost is designed to feel quick and calm during real work: unified cross-app search and command palette, shared multi-selection and right-click menus, customizable keyboard shortcuts across every app, background desktop notifications via Web Push, live Styled and Raw Markdown editing, native file previews, and unsaved drafts preserved as you switch between apps.
+- **Built for daily productivity, obsessed with usability.** Outpost is designed to feel quick and calm during real work: unified cross-app search and command palette, shared multi-selection and right-click menus, customizable keyboard shortcuts across every app, a Kanban Tasks board and floating Task List linked across every app, background desktop notifications via Web Push, live Styled and Raw Markdown editing, native file previews, and unsaved drafts preserved as you switch between apps.
 - **Works alongside the apps you already use.** Outpost speaks open standards — CalDAV, CardDAV, IMAP, POP3, and SMTP — and syncs with Google, iCloud, Fastmail, and Microsoft 365. Your phone and desktop apps keep working right next to the web workspace.
 - **Private and self-contained by default.** Outpost ships as a single Go binary (or one Docker container) backed by SQLite. All fonts, icons, and scripts are served by your Instance with zero external tracking, remote images in email are blocked until you choose to load them, and every User gets a private Workspace that even the server Admin cannot read.
 
 ## Inside Outpost
 
-| [Mail](https://github.com/tumbleweedlabs/outpost/wiki/Mail) | [Drive](https://github.com/tumbleweedlabs/outpost/wiki/Drive) |
+| [Mail](https://github.com/tumbleweedlabs/outpost/wiki/Mail) | [Calendar](https://github.com/tumbleweedlabs/outpost/wiki/Calendar) |
 | :---: | :---: |
-| ![Outpost Mail showing a multi-message conversation with attachments](docs/images/outpost-mail.png) | ![Outpost Drive showing folder navigation, file list, and Details inspector](docs/images/outpost-drive.png) |
-| **[Calendar](https://github.com/tumbleweedlabs/outpost/wiki/Calendar)** | **[Contacts](https://github.com/tumbleweedlabs/outpost/wiki/Contacts)** |
-| ![Outpost Calendar showing a multi-calendar Week view with Birthdays](docs/images/outpost-calendar.png) | ![Outpost Contacts showing Address Books, Contact Groups, and Recent mail](docs/images/outpost-contacts.png) |
+| ![Outpost Mail showing Comfortable rows, Contacts avatars, Pin, linked tasks, and attachments](docs/images/outpost-mail.png) | ![Outpost Calendar showing a multi-calendar Week view with Birthdays and Tasks overlays](docs/images/outpost-calendar.png) |
+| **[Contacts](https://github.com/tumbleweedlabs/outpost/wiki/Contacts)** | **[Tasks](https://github.com/tumbleweedlabs/outpost/wiki/Tasks)** |
+| ![Outpost Contacts showing Address Books, Contact Groups, and linked tasks](docs/images/outpost-contacts.png) | ![Outpost Tasks showing Kanban Board columns, subtasks, tags, Waiting On blockers, and links](docs/images/outpost-tasks.png) |
+| **[Drive](https://github.com/tumbleweedlabs/outpost/wiki/Drive)** | **[Floating Task List](https://github.com/tumbleweedlabs/outpost/wiki/Tasks#floating-task-list)** |
+| ![Outpost Drive showing folder navigation, file list, and Details inspector](docs/images/outpost-drive.png) | ![Floating Task List docked alongside Mail for quick capture across any app](docs/images/outpost-tasks-float.png) |
 
 ## Documentation
 
@@ -32,7 +34,7 @@ A self-hosted personal cloud for individuals, families, and small teams. Outpost
 For detailed, end-user documentation on how to use Outpost day to day, see the **[Outpost User Guide on the GitHub Wiki](https://github.com/tumbleweedlabs/outpost/wiki)**:
 
 - [Getting Started & Workspace Tour](https://github.com/tumbleweedlabs/outpost/wiki/Getting-Started), [Search & Command Palette](https://github.com/tumbleweedlabs/outpost/wiki/Search-and-Command-Palette), and [Keyboard Shortcuts](https://github.com/tumbleweedlabs/outpost/wiki/Keyboard-Shortcuts)
-- Apps: [Mail](https://github.com/tumbleweedlabs/outpost/wiki/Mail), [Drive](https://github.com/tumbleweedlabs/outpost/wiki/Drive), [Share Links](https://github.com/tumbleweedlabs/outpost/wiki/Share-Links), [Notes](https://github.com/tumbleweedlabs/outpost/wiki/Notes), [Calendar](https://github.com/tumbleweedlabs/outpost/wiki/Calendar), and [Contacts](https://github.com/tumbleweedlabs/outpost/wiki/Contacts)
+- Apps: [Mail](https://github.com/tumbleweedlabs/outpost/wiki/Mail), [Calendar](https://github.com/tumbleweedlabs/outpost/wiki/Calendar), [Contacts](https://github.com/tumbleweedlabs/outpost/wiki/Contacts), [Tasks](https://github.com/tumbleweedlabs/outpost/wiki/Tasks), [Drive](https://github.com/tumbleweedlabs/outpost/wiki/Drive), [Share Links](https://github.com/tumbleweedlabs/outpost/wiki/Share-Links), and [Notes](https://github.com/tumbleweedlabs/outpost/wiki/Notes)
 - Account & devices: [Sync & Native Apps (CalDAV & CardDAV)](https://github.com/tumbleweedlabs/outpost/wiki/Sync-and-Native-Apps), [User Settings](https://github.com/tumbleweedlabs/outpost/wiki/User-Settings), and [Admin Guide (In-App)](https://github.com/tumbleweedlabs/outpost/wiki/Admin-Guide)
 
 ### Running an Instance
@@ -93,7 +95,7 @@ The container image bundles FFmpeg, libvips with the libheif/libde265 HEIC decod
 
 ## Upgrading
 
-See [Upgrade](docs/upgrade.md) for the standard upgrade procedure. Version-specific notes and migration details live in [`docs/releases/`](docs/releases/) (for example, [v1.0.0-rc.4](docs/releases/v1.0.0-rc.4.md)) and [CHANGELOG.md](CHANGELOG.md).
+See [Upgrade](docs/upgrade.md) for the standard upgrade procedure. Version-specific notes and migration details live in [`docs/releases/`](docs/releases/) (for example, [v1.0.0-rc.5](docs/releases/v1.0.0-rc.5.md)) and [CHANGELOG.md](CHANGELOG.md).
 
 ## Administration and infrastructure configuration
 
@@ -185,7 +187,7 @@ In **Admin → Users & invites**, opening a User and clicking **Revoke all Share
 
 ### Background desktop notifications (Web Push)
 
-Outpost can deliver new-mail notifications and Calendar reminders through browser Web Push even when no Outpost tab is open (requires HTTPS). Pushes carry only an event type and opaque ID through allowlisted browser push services; the service worker fetches notification text over the signed-in User's session so message and event content never passes through third-party push relays. Admins can disable Web Push Instance-wide in **Admin → General → Notifications** (`OUTPOST_WEB_PUSH_ENABLED` or `[web_push] enabled` in `outpost.toml`, default `true`).
+Outpost can deliver new-mail notifications, Calendar reminders, and Task reminders through browser Web Push even when no Outpost tab is open (requires HTTPS). Pushes carry only an event type and opaque ID through allowlisted browser push services; the service worker fetches notification text over the signed-in User's session so message, event, and task content never passes through third-party push relays. Admins can disable Web Push Instance-wide in **Admin → General → Notifications** (`OUTPOST_WEB_PUSH_ENABLED` or `[web_push] enabled` in `outpost.toml`, default `true`).
 
 ### Direct TLS and graceful shutdown
 
@@ -211,7 +213,7 @@ Common targets:
 - `make check-config-docs` / `make generate-config-docs` — verify or regenerate [`docs/configuration.md`](docs/configuration.md) from `internal/config`
 - `make check-vulns` — scan Go and production web dependencies for vulnerabilities
 - `make check-deploy` / `make check-packaging` — validate `deploy/` manifests, systemd units, release binary, and Docker smoke tests
-- `make check-new-tests BASE=origin/master` — stress newly added or changed Go tests (`-race -count=5 -shuffle=on`) and Playwright specs (`--repeat-each=3`), then rerun under CPU load (`scripts/under-load`)
+- `make check-new-tests BASE=origin/main` — stress newly added or changed Go tests (`-race -count=5 -shuffle=on`) and Playwright specs (`--repeat-each=3`), then rerun under CPU load (`scripts/under-load`)
 - `make test-loaded` — run the full Go suite and all Playwright scenarios once under CPU load
 - `make test-smoke` — build the embedded binary and run Chromium end-to-end tests against fresh temporary Instances (fails if Chromium requests any external HTTP origin; traces and logs saved to `web/test-results/` on failure)
 - `make lint-workflows` — lint `.github/workflows/` with `actionlint`
@@ -219,21 +221,21 @@ Common targets:
 
 ### Required checks (`make ci-local`)
 
-`master` requires the `go` and `contract` commit statuses on every pull request. Push your branch, then run:
+`main` requires the `go` and `contract` commit statuses on every pull request. Push your branch, then run:
 
 ```sh
-make ci-local                  # tests pushed HEAD merged with origin/master
+make ci-local                  # tests pushed HEAD merged with origin/main
 make ci-local COMMIT=<commit>  # tests any pushed commit
 ```
 
-`scripts/ci-local` merges the pushed commit with `origin/master` inside a Linux container (`scripts/ci-local.Dockerfile`: Go, Node 26, and Chromium) without touching your checkout, runs every job behind both checks, and posts `go` and `contract` statuses to GitHub. Requires Docker (on macOS, e.g. `colima start --cpu 10 --memory 24`). Use `scripts/ci-local --no-post` to run without posting statuses. Job logs are kept in `~/.cache/outpost-ci-local/<commit>-<time>/`.
+`scripts/ci-local` merges the pushed commit with `origin/main` inside a Linux container (`scripts/ci-local.Dockerfile`: Go, Node 26, and Chromium) without touching your checkout, runs every job behind both checks, and posts `go` and `contract` statuses to GitHub. Requires Docker (on macOS, e.g. `colima start --cpu 10 --memory 24`). Use `scripts/ci-local --no-post` to run without posting statuses. Job logs are kept in `~/.cache/outpost-ci-local/<commit>-<time>/`.
 
 | Check      | Jobs behind it                                | Run one by hand                                                |
 | ---------- | --------------------------------------------- | -------------------------------------------------------------- |
 | `go`       | `go-vet`, `go-rest`, `go-app-1` to `go-app-6` | `make ci-go-vet`, `make ci-go-rest`, `make ci-go-app SHARD=2/6` |
 | `contract` | `contract-checks`, `e2e`                      | `make ci-contract-checks`, `make ci-e2e`                       |
 
-`.github/workflows/ci.yml` can also be triggered manually on GitHub's runners (`gh workflow run ci.yml --ref <branch>`, after merging `origin/master`), where `internal/app` runs in 4 slices (`scripts/go-test-shard`) and Playwright scenarios run in 3 slices.
+`.github/workflows/ci.yml` can also be triggered manually on GitHub's runners (`gh workflow run ci.yml --ref <branch>`, after merging `origin/main`), where `internal/app` runs in 4 slices (`scripts/go-test-shard`) and Playwright scenarios run in 3 slices.
 
 ### Notices, seeding, and the load gate
 
@@ -264,6 +266,6 @@ Requires `python3` with `venv` and a running Docker daemon. Pinned Python packag
 After changing HTTP API endpoints or schemas, run `make generate-openapi` and commit both [`api/openapi.json`](api/openapi.json) and [`web/src/api/schema.d.ts`](web/src/api/schema.d.ts).
 
 - `make check-openapi` diffs the live CLI OpenAPI dump against `api/openapi.json`, verifies generated TypeScript types, and runs `tsc --noEmit`.
-- `make oasdiff BASE=origin/master` runs `scripts/check-api-break` (also part of `contract`). Before the `v1.0.0` tag exists it reports changes against `BASE`; once `v1.0.0` is tagged it fails on any breaking change to `/api/v1` ([ADR-0013](docs/adr/0013-api-contract-delta-sync-streaming-and-versioning.md)).
+- `make oasdiff BASE=origin/main` runs `scripts/check-api-break` (also part of `contract`). Before the `v1.0.0` tag exists it reports changes against `BASE`; once `v1.0.0` is tagged it fails on any breaking change to `/api/v1` ([ADR-0013](docs/adr/0013-api-contract-delta-sync-streaming-and-versioning.md)).
 - `go test ./internal/app -run TestOpenAPIWorkspaceIDIsolation` verifies that every authenticated `{id}` operation has a workspace-isolation test covering authorized access and cross-Workspace denial.
 - Share Link policy is exposed as `limits.share_max_lifetime_hours` on `GET /api/v1/me/capabilities`, updated via `shares_max_lifetime_hours` on `PATCH /api/v1/admin/settings`, and bulk-revoked per User via `POST /api/v1/admin/users/{id}/share-links/revoke`.
