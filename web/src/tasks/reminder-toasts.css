@@ -3,8 +3,11 @@
 @layer components.tasks {
   .task-reminder-tray {
     position: fixed;
-    inset: auto 1rem calc(1rem + var(--calendar-tray-offset, 0px)) auto;
-    inline-size: min(22rem, calc(100% - 2rem));
+    inset-block-start: auto;
+    inset-block-end: calc(1rem + var(--calendar-tray-offset, 0px));
+    inset-inline-start: auto;
+    inset-inline-end: calc(1rem + var(--workbench-offset, 0px));
+    inline-size: min(22rem, calc(100% - 2rem - var(--workbench-offset, 0px)));
     max-block-size: calc(100dvb - 2rem - var(--calendar-tray-offset, 0px));
     margin: 0;
     padding: 0.25rem;

@@ -4,6 +4,7 @@ import {
   configuredShortcuts,
   contextualShortcutGroups,
   createShortcutMatcher,
+  deleteLegacyShortcutAliases,
   destructiveShortcutActions,
   keyboardStrokes,
   parseBinding,
@@ -21,11 +22,13 @@ import {
   isEditingTarget,
   isSelectTarget,
   isTextEntryTarget,
+  isWorkbenchTarget,
   SELECT_TARGET_SELECTOR,
   shortcutTargetKind,
   shouldIgnoreShortcutKeyEvent,
   shouldSkipGlobalKeyDownForTarget,
   TEXT_ENTRY_TARGET_SELECTOR,
+  WORKBENCH_TARGET_SELECTOR,
 } from './use-shortcuts';
 import { editorDefaultKeymap } from '../notes/editor-buffer';
 
@@ -393,12 +396,13 @@ describe('Pillar navigation shortcuts', () => {
     expect(saved.find(({ id }) => id === 'nav.notes')?.binding).toBe('alt+shift+n');
   });
 
-  it('binds Ctrl+[ (Toggle App Drawer) and Ctrl+] (Toggle Task List) with physical bracket matching on European layouts', () => {
+  it('binds Ctrl+[ (Toggle App Drawer) and Ctrl+] (Toggle Workbench) with physical bracket matching on European layouts', () => {
     const sidebar = shortcuts.find((entry) => entry.id === 'shell.toggleSidebar');
-    const taskList = shortcuts.find((entry) => entry.id === 'shell.toggleTaskList');
+    const workbench = shortcuts.find((entry) => entry.id === 'shell.toggleWorkbench');
     expect(sidebar?.label).toBe('Toggle App Drawer');
     expect(sidebar?.binding).toBe('ctrl+[');
-    expect(taskList?.binding).toBe('ctrl+]');
+    expect(workbench?.label).toBe('Toggle Workbench');
+    expect(workbench?.binding).toBe('ctrl+]');
 
     const matcher = createShortcutMatcher(shortcuts);
     // Bare `[` and `]` no longer trigger drawer toggles so typing Markdown brackets works everywhere.
@@ -407,30 +411,48 @@ describe('Pillar navigation shortcuts', () => {
 
     // US layout: Ctrl+[ and Ctrl+] match directly.
     expect(matcher.press(keyboardStrokes(keyPress('[', 'BracketLeft', { ctrl: true })), 2)).toEqual({ action: 'shell.toggleSidebar' });
-    expect(matcher.press(keyboardStrokes(keyPress(']', 'BracketRight', { ctrl: true })), 3)).toEqual({ action: 'shell.toggleTaskList' });
+    expect(matcher.press(keyboardStrokes(keyPress(']', 'BracketRight', { ctrl: true })), 3)).toEqual({ action: 'shell.toggleWorkbench' });
 
     // German layout: BracketLeft is ü, BracketRight is +.
     const german = layout({ BracketLeft: 'ü', BracketRight: '+' });
     expect(keyboardStrokes(keyPress('ü', 'BracketLeft', { ctrl: true }), german)).toEqual(['ctrl+ü', 'ctrl+[']);
     expect(keyboardStrokes(keyPress('+', 'BracketRight', { ctrl: true }), german)).toEqual(['ctrl++', 'ctrl+]']);
     expect(matcher.press(keyboardStrokes(keyPress('ü', 'BracketLeft', { ctrl: true }), german), 4)).toEqual({ action: 'shell.toggleSidebar' });
-    expect(matcher.press(keyboardStrokes(keyPress('+', 'BracketRight', { ctrl: true }), german), 5)).toEqual({ action: 'shell.toggleTaskList' });
+    expect(matcher.press(keyboardStrokes(keyPress('+', 'BracketRight', { ctrl: true }), german), 5)).toEqual({ action: 'shell.toggleWorkbench' });
 
     // French AZERTY layout: BracketLeft is Dead (^), BracketRight is $.
     const french = layout({ BracketLeft: '^', BracketRight: '$' });
     expect(matcher.press(keyboardStrokes(keyPress('Dead', 'BracketLeft', { ctrl: true }), french), 6)).toEqual({ action: 'shell.toggleSidebar' });
-    expect(matcher.press(keyboardStrokes(keyPress('$', 'BracketRight', { ctrl: true }), french), 7)).toEqual({ action: 'shell.toggleTaskList' });
+    expect(matcher.press(keyboardStrokes(keyPress('$', 'BracketRight', { ctrl: true }), french), 7)).toEqual({ action: 'shell.toggleWorkbench' });
 
     // Nordic layout: BracketLeft is å, BracketRight is Dead (¨).
     const nordic = layout({ BracketLeft: 'å', BracketRight: '¨' });
     expect(matcher.press(keyboardStrokes(keyPress('å', 'BracketLeft', { ctrl: true }), nordic), 8)).toEqual({ action: 'shell.toggleSidebar' });
-    expect(matcher.press(keyboardStrokes(keyPress('Dead', 'BracketRight', { ctrl: true }), nordic), 9)).toEqual({ action: 'shell.toggleTaskList' });
+    expect(matcher.press(keyboardStrokes(keyPress('Dead', 'BracketRight', { ctrl: true }), nordic), 9)).toEqual({ action: 'shell.toggleWorkbench' });
 
     // AltGraph and Shift+Ctrl+[ (`{`) must not falsely match `ctrl+[`.
     expect(keyboardStrokes(keyPress('ü', 'BracketLeft', { ctrl: true, alt: true, altGraph: true }), german)).toEqual(['ctrl+alt+ü']);
     expect(matcher.press(keyboardStrokes(keyPress('ü', 'BracketLeft', { ctrl: true, alt: true, altGraph: true }), german), 10)).toBeNull();
     expect(keyboardStrokes(keyPress('{', 'BracketLeft', { ctrl: true, shift: true }))).toEqual(['ctrl+{']);
     expect(matcher.press(keyboardStrokes(keyPress('{', 'BracketLeft', { ctrl: true, shift: true })), 11)).toBeNull();
+  });
+
+  it('preserves user overrides saved under legacy shell.toggleTaskList for shell.toggleWorkbench', () => {
+    const migrated = configuredShortcuts({ 'shell.toggleTaskList': 'alt+w' });
+    expect(migrated.find((entry) => entry.id === 'shell.toggleWorkbench')?.binding).toBe('alt+w');
+    expect(createShortcutMatcher(migrated).press('alt+w', 0)).toEqual({ action: 'shell.toggleWorkbench' });
+    expect(createShortcutMatcher(migrated).press('ctrl+]', 1)).toBeNull();
+
+    // Explicit override under shell.toggleWorkbench wins over legacy shell.toggleTaskList.
+    const both = configuredShortcuts({
+      'shell.toggleTaskList': 'alt+w',
+      'shell.toggleWorkbench': 'alt+b',
+    });
+    expect(both.find((entry) => entry.id === 'shell.toggleWorkbench')?.binding).toBe('alt+b');
+
+    const mutable: Record<string, string> = { 'shell.toggleTaskList': 'alt+w', 'nav.email': 'g m' };
+    deleteLegacyShortcutAliases(mutable, 'shell.toggleWorkbench');
+    expect(mutable).toEqual({ 'nav.email': 'g m' });
   });
 
   it('allows modified nav.* and drawer toggles inside text-entry targets while blocking rebound plain-letter chords and non-allowed actions', () => {
@@ -457,7 +479,7 @@ describe('Pillar navigation shortcuts', () => {
     expect(coordinator.dispatch('ctrl+]', 3, 'text')).toBe(true);
     // Non-allowed modified Pillar shortcut (`drive.hiddenFiles` = `mod+.`) stays blocked in text fields.
     expect(coordinator.dispatch('ctrl+.', 4, 'text')).toBe(false);
-    expect(fired).toEqual(['nav.email', 'nav.drive', 'shell.toggleSidebar', 'shell.toggleTaskList']);
+    expect(fired).toEqual(['nav.email', 'nav.drive', 'shell.toggleSidebar', 'shell.toggleWorkbench']);
     unregister();
 
     // User-rebound plain-letter / Shift-only / two-key chords for nav.* or drawer toggles
@@ -465,7 +487,7 @@ describe('Pillar navigation shortcuts', () => {
     const customDefs = configuredShortcuts({
       'nav.email': 'g m',
       'shell.toggleSidebar': 'shift+b',
-      'shell.toggleTaskList': 'q',
+      'shell.toggleWorkbench': 'q',
     });
     const customFired: string[] = [];
     const unregCustom = coordinator.register({
@@ -481,8 +503,54 @@ describe('Pillar navigation shortcuts', () => {
     expect(coordinator.dispatch('m', 21, 'none')).toBe(true);
     expect(coordinator.dispatch('shift+b', 22, 'none')).toBe(true);
     expect(coordinator.dispatch('q', 23, 'none')).toBe(true);
-    expect(customFired).toEqual(['nav.email', 'shell.toggleSidebar', 'shell.toggleTaskList']);
+    expect(customFired).toEqual(['nav.email', 'shell.toggleSidebar', 'shell.toggleWorkbench']);
     unregCustom();
+  });
+
+  it('isolates background Pillar shortcuts when focus is inside [data-workbench] while keeping shell toggles active', () => {
+    const fakeEl = (matchedSelectors: readonly string[]) => ({
+      isContentEditable: false,
+      closest: (selector: string) => (matchedSelectors.includes(selector) ? {} : null),
+    }) as unknown as EventTarget;
+
+    const workbenchButton = fakeEl([WORKBENCH_TARGET_SELECTOR]);
+    const workbenchInput = fakeEl([TEXT_ENTRY_TARGET_SELECTOR, WORKBENCH_TARGET_SELECTOR]);
+    expect(isWorkbenchTarget(workbenchButton)).toBe(true);
+    expect(shortcutTargetKind(workbenchButton)).toBe('workbench');
+    expect(shortcutTargetKind(workbenchInput)).toBe('text');
+
+    const coordinator = createShortcutCoordinator();
+    const fired: ShortcutActionId[] = [];
+    const unregMail = coordinator.register({
+      order: 1,
+      definitions: shortcuts,
+      activePillar: 'Email',
+      onAction: (action) => fired.push(action),
+    });
+
+    // Background Mail shortcuts and Pillar-level `c` never fire while focus is inside Workbench.
+    for (const key of ['j', 'k', 'e', '#', 'c']) {
+      expect(coordinator.dispatch(key, 0, 'workbench')).toBe(false);
+    }
+    // Shell toggle & nav shortcuts still work from Workbench.
+    expect(coordinator.dispatch('ctrl+]', 10, 'workbench')).toBe(true);
+    expect(coordinator.dispatch('alt+shift+d', 20, 'workbench')).toBe(true);
+    expect(fired).toEqual(['shell.toggleWorkbench', 'nav.drive']);
+    unregMail();
+
+    // Background Tasks shortcuts (including Delete) never fire while focus is inside Workbench.
+    const tasksFired: ShortcutActionId[] = [];
+    const unregTasks = coordinator.register({
+      order: 2,
+      definitions: shortcuts,
+      activePillar: 'Tasks',
+      onAction: (action) => tasksFired.push(action),
+    });
+    for (const key of ['j', 'k', 'e', '#', 'delete', 'x']) {
+      expect(coordinator.dispatch(key, 30, 'workbench')).toBe(false);
+    }
+    expect(tasksFired).toEqual([]);
+    unregTasks();
   });
 
   it('splits text-entry targets from <select> dropdowns and passes shell shortcuts through <select> without hijacking Pillar keys', () => {
@@ -530,7 +598,7 @@ describe('Pillar navigation shortcuts', () => {
     expect(coordinator.dispatch('arrowdown', 5, 'select')).toBe(false);
     expect(coordinator.dispatch('arrowup', 6, 'select')).toBe(false);
     expect(coordinator.dispatch('e', 7, 'select')).toBe(false);
-    expect(fired).toEqual(['nav.email', 'shell.toggleSidebar', 'shell.toggleTaskList', 'shell.cheatSheet', 'shell.focusFilter']);
+    expect(fired).toEqual(['nav.email', 'shell.toggleSidebar', 'shell.toggleWorkbench', 'shell.cheatSheet', 'shell.focusFilter']);
     unreg();
 
     // User-rebound Navigation chord (`g m`) also passes through on `<select>`.

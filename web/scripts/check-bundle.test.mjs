@@ -429,6 +429,48 @@ describe('check-bundle', () => {
     expect(result.violations.some((v) => v.code === 'banned-lazy-module' && v.message.includes('[workspace]') && v.message.includes('src/mail/compose/compose-sheet.tsx'))).toBe(true);
   });
 
+  it('allows workbench-stub and workbench-store in shell while banning static workbench-drawer leaks', () => {
+    const allowedDir = createPassingFixture({
+      modules: {
+        'src/shell/workspace.tsx': {
+          importedIds: [
+            'node_modules/react/index.js',
+            'node_modules/zustand/esm/index.mjs',
+            'src/api/queries.ts',
+            'src/shell/rail.tsx',
+            'src/workbench/workbench-store.ts',
+            'src/workbench/workbench-stub.tsx',
+          ],
+        },
+      },
+    });
+    const allowedRes = checkBundle({ buildDir: allowedDir });
+    expect(allowedRes.ok).toBe(true);
+    expect(allowedRes.violations).toEqual([]);
+
+    const leakedDrawerDir = createPassingFixture({
+      chunks: {
+        'assets/workspace.js': {
+          moduleIds: [
+            'src/shell/workspace.tsx',
+            'src/shell/rail.tsx',
+            'src/shell/rail.css',
+            'src/workbench/workbench-drawer.tsx',
+          ],
+          imports: ['assets/index.js'],
+          css: ['assets/workspace.css'],
+        },
+      },
+    });
+    const leakedRes = checkBundle({ buildDir: leakedDrawerDir });
+    expect(leakedRes.ok).toBe(false);
+    expect(
+      leakedRes.violations.some(
+        (v) => v.code === 'banned-lazy-module' && v.message.includes('[workspace]') && v.message.includes('src/workbench/workbench-drawer.tsx'),
+      ),
+    ).toBe(true);
+  });
+
   it('fails when an always-loaded shell module statically imports outside its allowlist', () => {
     const dir = createPassingFixture({
       modules: {

@@ -22,7 +22,9 @@ export const TEXT_ENTRY_TARGET_SELECTOR =
 
 export const SELECT_TARGET_SELECTOR = 'select';
 
-export type ShortcutTargetKind = 'none' | 'text' | 'select';
+export const WORKBENCH_TARGET_SELECTOR = '[data-workbench]';
+
+export type ShortcutTargetKind = 'none' | 'text' | 'select' | 'workbench';
 
 interface ElementLike {
   isContentEditable?: boolean;
@@ -60,14 +62,22 @@ export function isSelectTarget(target: EventTarget | undefined): boolean {
   return Boolean(element?.closest(SELECT_TARGET_SELECTOR));
 }
 
+/** True when focus is inside the Workbench drawer. */
+export function isWorkbenchTarget(target: EventTarget | undefined): boolean {
+  const element = resolveTargetElement(target);
+  return Boolean(element?.closest(WORKBENCH_TARGET_SELECTOR));
+}
+
 export function shortcutTargetKind(target: EventTarget | undefined): ShortcutTargetKind {
   if (isTextEntryTarget(target)) return 'text';
   if (isSelectTarget(target)) return 'select';
+  if (isWorkbenchTarget(target)) return 'workbench';
   return 'none';
 }
 
 export function isEditingTarget(target: EventTarget | undefined): boolean {
-  return shortcutTargetKind(target) !== 'none';
+  const kind = shortcutTargetKind(target);
+  return kind === 'text' || kind === 'select';
 }
 
 export interface ShortcutRegistration<Id extends string = ShortcutActionId> {
@@ -87,7 +97,7 @@ function isEditingAllowedAction(action: string): boolean {
     action === 'palette.open' ||
     action === 'shell.newMenu' ||
     action === 'shell.toggleSidebar' ||
-    action === 'shell.toggleTaskList' ||
+    action === 'shell.toggleWorkbench' ||
     action.startsWith('nav.')
   );
 }
@@ -197,10 +207,10 @@ export function createShortcutCoordinator<Id extends string = ShortcutActionId>(
         matcher.reset();
         return false;
       }
-      if (targetKind === 'select') {
+      if (targetKind === 'select' || targetKind === 'workbench') {
         if ('action' in match) {
           const scope = scopes.get(match.action);
-          if (!scope || !isSharedShortcutScope(scope)) {
+          if (!scope || !isSharedShortcutScope(scope) || (targetKind === 'workbench' && match.action === 'shell.create')) {
             matcher.reset();
             return false;
           }

@@ -176,13 +176,13 @@ describe('floating Task List state & helpers', () => {
     expect(useCompose.getState().view).toBe('minimized');
   });
 
-  it('registers ctrl+] as the customizable Shell shortcut for Toggle Task List', () => {
-    expect(shortcutBinding('shell.toggleTaskList', shortcuts)).toBe('ctrl+]');
+  it('registers ctrl+] as the customizable Shell shortcut for Toggle Workbench', () => {
+    expect(shortcutBinding('shell.toggleWorkbench', shortcuts)).toBe('ctrl+]');
     expect(createShortcutMatcher(shortcuts, 'Email').press('ctrl+]', 0)).toEqual({
-      action: 'shell.toggleTaskList',
+      action: 'shell.toggleWorkbench',
     });
     // Conflicts with another Shell shortcut when remapped onto 'ctrl+['.
-    expect(validateBindings({ 'shell.toggleTaskList': 'ctrl+[' })['shell.toggleTaskList']).toMatch(/conflicts/i);
+    expect(validateBindings({ 'shell.toggleWorkbench': 'ctrl+[' })['shell.toggleWorkbench']).toMatch(/conflicts/i);
   });
 
   it('activates lazy TaskFloatSurface mount on each of the mount triggers and stays lazy while minimized', () => {

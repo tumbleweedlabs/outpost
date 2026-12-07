@@ -6,12 +6,15 @@
      dimmed, blurred backdrop when expanded. */
   .compose-sheet {
     position: fixed;
-    inset: auto 1rem 1rem auto;
+    inset-block-start: auto;
+    inset-block-end: 1rem;
+    inset-inline-start: auto;
+    inset-inline-end: calc(1rem + var(--workbench-offset, 0px));
     margin: 0;
     padding: 0;
     display: flex;
     flex-direction: column;
-    inline-size: min(36rem, calc(100vw - 2rem));
+    inline-size: min(36rem, calc(100vw - 2rem - var(--workbench-offset, 0px)));
     block-size: min(34rem, calc(100dvh - 2rem));
     overflow: hidden;
     border: 1px solid var(--border-hairline);
@@ -31,7 +34,7 @@
 
   .compose-sheet[data-view="minimized"] {
     block-size: auto;
-    inline-size: min(20rem, calc(100vw - 2rem));
+    inline-size: min(20rem, calc(100vw - 2rem - var(--workbench-offset, 0px)));
   }
 
   .compose-sheet[data-view="expanded"] {
