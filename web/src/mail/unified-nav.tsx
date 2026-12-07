@@ -162,6 +162,40 @@ export function waitingForDefaultInbox(options: {
   );
 }
 
+/**
+ * Identifies the current list scope for row selection and Undo restore.
+ * Uses `'default'` whenever the User has not explicitly picked a view so
+ * automatic default-view transitions (such as `all_inboxes` -> a single
+ * account's `Inbox` if folders arrive late after a failed or retried sync)
+ * keep row selection and Undo's open-message restore intact.
+ */
+export function mailSelectionScopeKey({
+  validPickedSelection,
+  selection,
+  searchActive,
+  filtersOnList,
+  filter,
+  grouping,
+}: {
+  validPickedSelection: MailSelection | null;
+  selection: MailSelection;
+  searchActive: boolean;
+  filtersOnList: boolean;
+  filter: string;
+  grouping: boolean;
+}): string {
+  const selectionViewKey = validPickedSelection === null
+    ? 'default'
+    : validPickedSelection.kind === 'scheduled'
+      ? 'scheduled'
+      : `${validPickedSelection.kind}:${validPickedSelection.id}`;
+  return searchActive
+    ? `search:${filtersOnList ? `${selectionViewKey}:` : ''}${filter.trim()}`
+    : selection.kind === 'scheduled'
+      ? 'scheduled'
+      : `${selectionViewKey}:${grouping}`;
+}
+
 /** Drag-and-drop wiring for Unified sidebar items (such as Flagged). */
 export interface UnifiedNavDrop {
   dragging: boolean;
