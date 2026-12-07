@@ -1,6 +1,8 @@
 import type { QueryClient } from '@tanstack/react-query';
 import type { EventSourceMessage } from 'eventsource-parser/stream';
 import { applyMailCounts, mailFoldersKey, type MailFolder } from '../mail/api';
+import { storageUsageKey } from '../settings/storage-queries';
+import { syncConnectionsKey } from '../settings/sync-queries';
 import { hasFlaggedEventDeletedNotices } from '../tasks/api';
 import { connectEvents, startEventStream, type ConnectionStatus, type EventStreamConnect } from './events';
 
@@ -283,7 +285,7 @@ export function createWorkspaceEventDispatcher(
       usageRefresh ??= setTimeout(() => {
         usageRefresh = undefined;
         if (!active) return;
-        void queryClient.invalidateQueries({ queryKey: ['storage-usage', userID] });
+        void queryClient.invalidateQueries({ queryKey: storageUsageKey(userID) });
       }, storageUsageRefreshDelayMs);
     }
 
@@ -304,7 +306,7 @@ export function createWorkspaceEventDispatcher(
       const job = parseJSONObject(data);
       if (!job) return;
       if (job.kind === 'sync.calendar_feed') {
-        void queryClient.invalidateQueries({ queryKey: ['calendar', userID, 'sync-connections'] });
+        void queryClient.invalidateQueries({ queryKey: syncConnectionsKey(userID) });
       }
       if (
         job.status === 'succeeded'

@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import { useMailAccounts } from '../settings/mail';
+import { useMailAccounts } from '../mail/accounts-query';
 import { cannotSendReason, identityLabel, useMailIdentities, useOwnName, type MailIdentity } from '../mail/identities';
 import { attendeeKey } from './attendees';
 import './invitations.css';

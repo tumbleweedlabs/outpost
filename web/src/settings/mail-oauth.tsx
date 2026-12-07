@@ -6,9 +6,9 @@ import { apiClient } from '../api/client';
 import { newIdempotencyKey } from '../api/idempotency';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
+import { mailAccountsKey } from '../mail/accounts-query';
 import type { MailAccount } from '../mail/api';
-import { mailAccountsKey } from './mail';
-import { reconnectHash } from './mail-reconnect';
+import { reconnectHash } from './mail-reconnect-hash';
 import './mail-oauth.css';
 
 type CreatedAccount = components['schemas']['MailAccountResource'];
