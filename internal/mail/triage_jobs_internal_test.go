@@ -858,11 +858,11 @@ func TestSettleMoveRollbackRestoresFlagged(t *testing.T) {
 	}
 }
 
-// TestBackToBackMarkUnreadAndFlagOutOfOrderNoConflict reproduces the Undo
-// sequence (mark_unread immediately followed by flag) and executes the second
-// store_flags job BEFORE the first. Because the second job inherits the
-// pending \Seen baseline from the queued mark_unread job, it reconciles both
-// flags instead of mistaking the server's unapplied \Seen for a conflict.
+// TestBackToBackMarkUnreadAndFlagOutOfOrderNoConflict exercises the real
+// ActOnMessages (mark_unread then flag, as Undo runs) and UpdateMessage
+// (PATCH is_read while a flag job is queued) paths end to end, verifying the
+// queued store_flags payloads inherit the pending baseline and succeed without
+// a false conflict even when the second job reaches IMAP before the first.
 func TestBackToBackMarkUnreadAndFlagOutOfOrderNoConflict(t *testing.T) {
 	t.Parallel()
 	const (
@@ -893,35 +893,61 @@ func TestBackToBackMarkUnreadAndFlagOutOfOrderNoConflict(t *testing.T) {
 	})
 
 	f := newThreadFixture(t)
+	mgr, err := jobs.NewManager(jobs.Options{Store: f.store, Clock: f.svc.clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.svc.jobs = mgr
+	var userID string
+	if err := f.store.Reader().QueryRowContext(t.Context(), `SELECT user_id FROM workspaces WHERE id = ?`, f.ws).Scan(&userID); err != nil {
+		t.Fatal(err)
+	}
 	acctID := f.account(f.ws)
 	inboxID := f.folder(f.ws, acctID, "INBOX", RoleInbox)
 	f.exec(`UPDATE mail_folders SET uidvalidity = ?, highest_modseq = 10, last_synced_uid = ? WHERE id = ?`, uidValidity, int64(uid), inboxID)
-	msgID := f.insert(f.ws, acctID, inboxID, seedMsg{subject: "Undo race"})[0]
+	ids := f.insert(f.ws, acctID, inboxID, seedMsg{subject: "Undo race"}, seedMsg{subject: "Patch race"})
+	msgID, patchMsgID := ids[0], ids[1]
 	f.exec(`UPDATE mail_messages SET uidvalidity = ?, uid = ?, flags_json = '["\\Seen"]', is_read = 1, is_flagged = 0, modseq = 10 WHERE id = ?`, uidValidity, int64(uid), msgID)
+	f.exec(`UPDATE mail_messages SET uidvalidity = ?, uid = ?, flags_json = '[]', is_read = 0, is_flagged = 0, modseq = 10 WHERE id = ?`, uidValidity, int64(uid+1), patchMsgID)
 
-	// Simulate mark_unread having queued job1 with PriorFlags=[\Seen] and updated DB to unread.
-	job1Item := storeFlagsItem{MessageID: msgID, FolderID: inboxID, BaseUIDValidity: uidValidity, BaseModSeq: 10, PriorFlags: []string{string(imap.FlagSeen)}}
-	raw1, err := json.Marshal(storeFlagsPayload{Items: []storeFlagsItem{job1Item}})
+	// 1. Real ActOnMessages path: mark_unread immediately followed by flag.
+	if _, err := f.svc.ActOnMessages(t.Context(), f.ws, userID, MessageActionParams{
+		Action:     ActionMarkUnread,
+		MessageIDs: []string{msgID},
+	}); err != nil {
+		t.Fatalf("ActOnMessages mark_unread: %v", err)
+	}
+	if _, err := f.svc.ActOnMessages(t.Context(), f.ws, userID, MessageActionParams{
+		Action:     ActionFlag,
+		MessageIDs: []string{msgID},
+	}); err != nil {
+		t.Fatalf("ActOnMessages flag: %v", err)
+	}
+
+	pendingRows, err := f.store.Queries().ListPendingMailFlagWrites(t.Context(), sql.NullString{String: f.ws, Valid: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.exec(`INSERT INTO jobs (id, workspace_id, pool, kind, dedupe_key, payload_json, status, attempts, max_attempts, run_at, created_at, updated_at)
-		VALUES ('job_undo_unread', ?, 'io', ?, 'mail.store_flags:batch:job_undo_unread', ?, 'queued', 0, 5, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
-		f.ws, KindStoreFlags, string(raw1))
-	f.exec(`UPDATE mail_messages SET flags_json = '[]', is_read = 0, is_flagged = 0, version = version + 1 WHERE id = ?`, msgID)
-
-	// Compute job2's PriorFlags via pendingFlagPriorsTx + priorFlagsWithPending,
-	// then update DB to flagged (what ActionFlag does right after ActionMarkUnread).
-	pending, err := pendingFlagPriorsTx(t.Context(), f.store.Queries(), f.ws)
-	if err != nil {
-		t.Fatal(err)
+	var queuedItems []storeFlagsItem
+	for _, r := range pendingRows {
+		var pl storeFlagsPayload
+		if err := json.Unmarshal([]byte(r.PayloadJson), &pl); err != nil {
+			t.Fatal(err)
+		}
+		for _, it := range pl.Items {
+			if it.MessageID == msgID {
+				queuedItems = append(queuedItems, it)
+			}
+		}
 	}
-	pend, hasPending := pending[msgID]
-	job2Prior := priorFlagsWithPending("[]", false, false, false, true, pend, hasPending)
-	if !slices.Equal(job2Prior, []string{string(imap.FlagSeen)}) {
-		t.Fatalf("job2 PriorFlags = %v, want [\\Seen]", job2Prior)
+	if len(queuedItems) != 2 {
+		t.Fatalf("queued store_flags items for %s = %d, want 2", msgID, len(queuedItems))
 	}
-	f.exec(`UPDATE mail_messages SET flags_json = '["\\Flagged"]', is_read = 0, is_flagged = 1, version = version + 1 WHERE id = ?`, msgID)
+	for i, it := range queuedItems {
+		if !slices.Equal(it.PriorFlags, []string{string(imap.FlagSeen)}) {
+			t.Fatalf("queued item %d PriorFlags = %v, want [\\Seen]", i, it.PriorFlags)
+		}
+	}
 
 	acctRow, err := f.store.Queries().GetMailAccountForSync(t.Context(), sqlcgen.GetMailAccountForSyncParams{WorkspaceID: f.ws, ID: acctID})
 	if err != nil {
@@ -931,18 +957,17 @@ func TestBackToBackMarkUnreadAndFlagOutOfOrderNoConflict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	job2Item := storeFlagsItem{MessageID: msgID, FolderID: inboxID, BaseUIDValidity: uidValidity, BaseModSeq: 10, PriorFlags: job2Prior}
 	sess := &triageSession{client: client, conn: wire, acct: acctRow}
 
 	// Execute job2 BEFORE job1, then job1.
-	if err := f.svc.storeAccountFlags(t.Context(), sess, map[string][]flagTarget{inboxID: {{item: job2Item, row: msgRow}}}); err != nil {
+	if err := f.svc.storeAccountFlags(t.Context(), sess, map[string][]flagTarget{inboxID: {{item: queuedItems[1], row: msgRow}}}); err != nil {
 		t.Fatalf("job2 storeAccountFlags: %v", err)
 	}
 	msgRow, err = f.store.Queries().GetMailMessage(t.Context(), sqlcgen.GetMailMessageParams{WorkspaceID: f.ws, ID: msgID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.svc.storeAccountFlags(t.Context(), sess, map[string][]flagTarget{inboxID: {{item: job1Item, row: msgRow}}}); err != nil {
+	if err := f.svc.storeAccountFlags(t.Context(), sess, map[string][]flagTarget{inboxID: {{item: queuedItems[0], row: msgRow}}}); err != nil {
 		t.Fatalf("job1 storeAccountFlags: %v", err)
 	}
 
@@ -958,5 +983,43 @@ func TestBackToBackMarkUnreadAndFlagOutOfOrderNoConflict(t *testing.T) {
 	}
 	if after.IsRead != 0 || after.IsFlagged != 1 {
 		t.Fatalf("local row after out-of-order jobs: read=%d flagged=%d, want 0 and 1", after.IsRead, after.IsFlagged)
+	}
+
+	// 2. Real UpdateMessage (PATCH is_read) path while a flag job is queued:
+	// the PATCH job must inherit PriorFlags without \Flagged so it does not
+	// treat the unapplied \Flagged as a server conflict.
+	if _, err := f.svc.ActOnMessages(t.Context(), f.ws, userID, MessageActionParams{
+		Action:     ActionFlag,
+		MessageIDs: []string{patchMsgID},
+	}); err != nil {
+		t.Fatalf("ActOnMessages flag on patchMsg: %v", err)
+	}
+	markRead := true
+	if _, err := f.svc.UpdateMessage(t.Context(), f.ws, userID, patchMsgID, UpdateMessageParams{IsRead: &markRead}); err != nil {
+		t.Fatalf("UpdateMessage is_read=true: %v", err)
+	}
+	pendingRows, err = f.store.Queries().ListPendingMailFlagWrites(t.Context(), sql.NullString{String: f.ws, Valid: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var patchItems []storeFlagsItem
+	for _, r := range pendingRows {
+		var pl storeFlagsPayload
+		if err := json.Unmarshal([]byte(r.PayloadJson), &pl); err != nil {
+			t.Fatal(err)
+		}
+		for _, it := range pl.Items {
+			if it.MessageID == patchMsgID {
+				patchItems = append(patchItems, it)
+			}
+		}
+	}
+	if len(patchItems) != 2 {
+		t.Fatalf("queued store_flags items for %s = %d, want 2", patchMsgID, len(patchItems))
+	}
+	for i, it := range patchItems {
+		if len(it.PriorFlags) != 0 {
+			t.Fatalf("patch queued item %d PriorFlags = %v, want empty (unapplied \\Flagged cleared from prior)", i, it.PriorFlags)
+		}
 	}
 }

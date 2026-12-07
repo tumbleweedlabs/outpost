@@ -429,12 +429,12 @@ func (s *Service) UpdateMessage(ctx context.Context, workspaceID, userID, messag
 				}
 				base = max(existing.Modseq, f.HighestModseq)
 			}
-			pendingPriors, err := pendingFlagPriorsTx(ctx, q, workspaceID)
+			pendingPriors, err := pendingFlagPriorsTx(ctx, q, workspaceID, map[string]bool{existing.ID: true})
 			if err != nil {
 				return err
 			}
 			pend, hasPending := pendingPriors[existing.ID]
-			prior := priorFlagsWithPending(existing.FlagsJson, existing.IsRead != 0, existing.IsFlagged != 0, true, false, pend, hasPending)
+			prior := priorFlagsWithPending(existing.FlagsJson, existing.IsRead != 0, existing.IsFlagged != 0, wantRead != (existing.IsRead != 0), false, pend, hasPending)
 			payload, err := json.Marshal(storeFlagsPayload{
 				MessageID: updated.ID,
 				Items: []storeFlagsItem{{
