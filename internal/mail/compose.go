@@ -579,6 +579,136 @@ func (s *Service) UpdateDraft(ctx context.Context, workspaceID, userID, draftID,
 	return out, nil
 }
 
+// DiscardDraftsParams names the local drafts and/or synced remote drafts to
+// discard in one request, or all=true to discard every draft in the Workspace
+// (optionally scoped to AccountID).
+type DiscardDraftsParams struct {
+	DraftIDs   []string
+	MessageIDs []string
+	All        bool
+	AccountID  string
+}
+
+// DiscardMailDraftsResult reports which local drafts and remote draft messages
+// were discarded.
+type DiscardMailDraftsResult struct {
+	DraftIDs     []string `json:"draft_ids" doc:"Outpost drafts (drf_...) discarded."`
+	MessageIDs   []string `json:"message_ids" doc:"Synced remote draft messages (msg_...) discarded."`
+	DeletedCount int64    `json:"deleted_count" doc:"Total number of drafts discarded."`
+}
+
+// discardLocalDraftTx deletes one Outpost-owned draft row, cancels any queued
+// draft-sync job, queues remote IMAP cleanup for any synced or in-flight copy,
+// removes any stale cached mail_messages copy, and records the sync deletion.
+func (s *Service) discardLocalDraftTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, current sqlcgen.MailDraft) (wsync.Change, error) {
+	if _, err := q.DeleteMailDraft(ctx, sqlcgen.DeleteMailDraftParams{WorkspaceID: workspaceID, ID: current.ID}); err != nil {
+		return wsync.Change{}, err
+	}
+	if s.jobs != nil {
+		if err := s.jobs.CancelQueuedTx(ctx, q, workspaceID, draftSyncDedupeKey(current.ID)); err != nil {
+			return wsync.Change{}, err
+		}
+	}
+	if current.RemoteAccountID != "" && (current.RemoteUid > 0 || current.RemoteMessageID != "") {
+		if err := s.enqueueRemoteDeleteTx(ctx, q, workspaceID, current.RemoteAccountID, current.RemoteFolderName, current.RemoteUidvalidity, current.RemoteUid, current.RemoteMessageID); err != nil {
+			return wsync.Change{}, err
+		}
+		if err := s.enqueueDraftCleanupTx(ctx, q, workspaceID, current.RemoteAccountID); err != nil {
+			return wsync.Change{}, err
+		}
+		if err := q.DeleteCachedDraftMessage(ctx, sqlcgen.DeleteCachedDraftMessageParams{
+			WorkspaceID:     workspaceID,
+			MailAccountID:   current.RemoteAccountID,
+			FolderName:      current.RemoteFolderName,
+			Uidvalidity:     current.RemoteUidvalidity,
+			Uid:             current.RemoteUid,
+			MessageIDHeader: current.RemoteMessageID,
+		}); err != nil {
+			return wsync.Change{}, err
+		}
+	}
+	if current.PendingSyncMessageID != "" {
+		if df, ok, err := findDraftsFolderForAccount(ctx, q, workspaceID, current.MailAccountID); err != nil {
+			return wsync.Change{}, err
+		} else if ok {
+			if err := s.enqueueRemoteDeleteTx(ctx, q, workspaceID, current.MailAccountID, df.ImapName, 0, 0, current.PendingSyncMessageID); err != nil {
+				return wsync.Change{}, err
+			}
+			if err := s.enqueueDraftCleanupTx(ctx, q, workspaceID, current.MailAccountID); err != nil {
+				return wsync.Change{}, err
+			}
+			if err := q.DeleteCachedDraftMessage(ctx, sqlcgen.DeleteCachedDraftMessageParams{
+				WorkspaceID:     workspaceID,
+				MailAccountID:   current.MailAccountID,
+				FolderName:      df.ImapName,
+				Uidvalidity:     0,
+				Uid:             0,
+				MessageIDHeader: current.PendingSyncMessageID,
+			}); err != nil {
+				return wsync.Change{}, err
+			}
+		}
+	}
+	return s.appendDraftChangeTx(ctx, q, workspaceID, current.ID, "", wsync.OpDelete)
+}
+
+// discardRemoteDraftMessageTx removes one unowned remote synced draft message
+// (msg_... in a RoleDrafts folder) locally and queues permanent IMAP expunge
+// via mail_draft_remote_deletes (or forgets it locally for POP3 accounts). It
+// never parses MIME or opens the draft, so drafts with attachments discard
+// cleanly too.
+func (s *Service) discardRemoteDraftMessageTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	workspaceID string,
+	msg sqlcgen.MailMessage,
+	folder sqlcgen.MailFolder,
+	acct sqlcgen.MailAccount,
+) (wsync.Change, error) {
+	if err := q.DeleteMailMessageByID(ctx, sqlcgen.DeleteMailMessageByIDParams{
+		WorkspaceID: workspaceID,
+		ID:          msg.ID,
+	}); err != nil {
+		return wsync.Change{}, err
+	}
+	if isLocalAccount(acct.Protocol) {
+		if err := s.forgetLocalMessagesTx(ctx, q, workspaceID, acct, []sqlcgen.MailMessage{msg}); err != nil {
+			return wsync.Change{}, err
+		}
+	} else {
+		if err := s.enqueueRemoteDeleteTx(ctx, q, workspaceID, msg.MailAccountID, folder.ImapName, msg.Uidvalidity, msg.Uid, msg.MessageIDHeader); err != nil {
+			return wsync.Change{}, err
+		}
+		if err := s.enqueueDraftCleanupTx(ctx, q, workspaceID, msg.MailAccountID); err != nil {
+			return wsync.Change{}, err
+		}
+	}
+	return wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
+		WorkspaceID:  workspaceID,
+		Pillar:       "mail",
+		ResourceType: "mail_message",
+		ResourceID:   msg.ID,
+		ParentID:     folder.ID,
+		Op:           wsync.OpDelete,
+	})
+}
+
+func dedupeStrings(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	return out
+}
+
 // DeleteDraft discards a draft. When ifMatch is set it must match.
 func (s *Service) DeleteDraft(ctx context.Context, workspaceID, userID, draftID, ifMatch string) error {
 	if !id.IsValid(id.PrefixMailDraft, draftID) {
@@ -599,35 +729,7 @@ func (s *Service) DeleteDraft(ctx context.Context, workspaceID, userID, draftID,
 		if currentETag := mailDraftETag(current.ID, current.Version); strings.TrimSpace(ifMatch) != "" && !etagMatches(ifMatch, currentETag) {
 			return &VersionConflictError{CurrentETag: currentETag}
 		}
-		if _, err := q.DeleteMailDraft(ctx, sqlcgen.DeleteMailDraftParams{WorkspaceID: workspaceID, ID: draftID}); err != nil {
-			return err
-		}
-		if s.jobs != nil {
-			if err := s.jobs.CancelQueuedTx(ctx, q, workspaceID, draftSyncDedupeKey(draftID)); err != nil {
-				return err
-			}
-		}
-		if current.RemoteAccountID != "" && (current.RemoteUid > 0 || current.RemoteMessageID != "") {
-			if err := s.enqueueRemoteDeleteTx(ctx, q, workspaceID, current.RemoteAccountID, current.RemoteFolderName, current.RemoteUidvalidity, current.RemoteUid, current.RemoteMessageID); err != nil {
-				return err
-			}
-			if err := s.enqueueDraftCleanupTx(ctx, q, workspaceID, current.RemoteAccountID); err != nil {
-				return err
-			}
-		}
-		if current.PendingSyncMessageID != "" {
-			if df, ok, err := findDraftsFolderForAccount(ctx, q, workspaceID, current.MailAccountID); err != nil {
-				return err
-			} else if ok {
-				if err := s.enqueueRemoteDeleteTx(ctx, q, workspaceID, current.MailAccountID, df.ImapName, 0, 0, current.PendingSyncMessageID); err != nil {
-					return err
-				}
-				if err := s.enqueueDraftCleanupTx(ctx, q, workspaceID, current.MailAccountID); err != nil {
-					return err
-				}
-			}
-		}
-		change, err = s.appendDraftChangeTx(ctx, q, workspaceID, draftID, "", wsync.OpDelete)
+		change, err = s.discardLocalDraftTx(ctx, q, workspaceID, current)
 		return err
 	})
 	if err != nil {
@@ -635,6 +737,265 @@ func (s *Service) DeleteDraft(ctx context.Context, workspaceID, userID, draftID,
 	}
 	s.notifyChanges([]wsync.Change{change})
 	return nil
+}
+
+// DiscardDrafts discards one or more Outpost-owned drafts (drf_...) and/or
+// unowned remote synced drafts (msg_... in a RoleDrafts folder) atomically, or
+// every draft in the Workspace / Account when p.All is true.
+//
+// Strict 404 isolation: if any explicitly named draft_id or message_id does not
+// exist in workspaceID, or any message_id is not an unowned message in a
+// RoleDrafts folder, the entire transaction fails with 404 and zero partial
+// discards.
+func (s *Service) DiscardDrafts(ctx context.Context, workspaceID, userID string, p DiscardDraftsParams) (DiscardMailDraftsResult, error) {
+	accountID := strings.TrimSpace(p.AccountID)
+	if p.All {
+		if len(p.DraftIDs) > 0 || len(p.MessageIDs) > 0 {
+			return DiscardMailDraftsResult{}, fmt.Errorf("%w: cannot combine all with draft_ids or message_ids", ErrInvalidDraft)
+		}
+		if accountID != "" && !id.IsValid(id.PrefixMailAccount, accountID) {
+			return DiscardMailDraftsResult{}, ErrAccountNotFound
+		}
+	} else {
+		if len(p.DraftIDs) == 0 && len(p.MessageIDs) == 0 {
+			return DiscardMailDraftsResult{}, fmt.Errorf("%w: name at least one draft to discard", ErrInvalidDraft)
+		}
+		if accountID != "" {
+			return DiscardMailDraftsResult{}, fmt.Errorf("%w: account_id is only allowed when all is true", ErrInvalidDraft)
+		}
+	}
+
+	reqDraftIDs := dedupeStrings(p.DraftIDs)
+	reqMessageIDs := dedupeStrings(p.MessageIDs)
+	for _, did := range reqDraftIDs {
+		if !id.IsValid(id.PrefixMailDraft, did) {
+			return DiscardMailDraftsResult{}, ErrDraftNotFound
+		}
+	}
+	for _, mid := range reqMessageIDs {
+		if !id.IsValid(id.PrefixMessage, mid) {
+			return DiscardMailDraftsResult{}, ErrMessageNotFound
+		}
+	}
+
+	var (
+		out     = DiscardMailDraftsResult{DraftIDs: []string{}, MessageIDs: []string{}}
+		touched = map[string]map[string]bool{}
+		changes []wsync.Change
+	)
+	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		out = DiscardMailDraftsResult{DraftIDs: []string{}, MessageIDs: []string{}}
+		touched = map[string]map[string]bool{}
+		changes = nil
+		if err := ensureActiveWorkspaceTx(ctx, q, userID, workspaceID); err != nil {
+			return err
+		}
+
+		type remoteDraftTarget struct {
+			msg    sqlcgen.MailMessage
+			folder sqlcgen.MailFolder
+			acct   sqlcgen.MailAccount
+		}
+		var (
+			localDrafts  []sqlcgen.MailDraft
+			remoteDrafts []remoteDraftTarget
+		)
+		foldersByID := map[string]sqlcgen.MailFolder{}
+		acctsByID := map[string]sqlcgen.MailAccount{}
+		loadAccount := func(acctID string) (sqlcgen.MailAccount, error) {
+			if acct, ok := acctsByID[acctID]; ok {
+				return acct, nil
+			}
+			acct, err := requireAccountTx(ctx, q, workspaceID, acctID)
+			if err != nil {
+				return sqlcgen.MailAccount{}, err
+			}
+			acctsByID[acctID] = acct
+			return acct, nil
+		}
+
+		if p.All {
+			if accountID != "" {
+				if _, err := loadAccount(accountID); err != nil {
+					return err
+				}
+			}
+			allDrafts, err := q.ListMailDrafts(ctx, sqlcgen.ListMailDraftsParams{
+				WorkspaceID: workspaceID,
+				PageSize:    -1,
+			})
+			if err != nil {
+				return err
+			}
+			for _, d := range allDrafts {
+				if accountID == "" || d.MailAccountID == accountID {
+					localDrafts = append(localDrafts, d)
+				}
+			}
+			folders, err := q.ListMailFolders(ctx, sqlcgen.ListMailFoldersParams{
+				WorkspaceID: workspaceID,
+				AccountID:   accountID,
+			})
+			if err != nil {
+				return err
+			}
+			for _, f := range folders {
+				if f.Role != RoleDrafts {
+					continue
+				}
+				acct, err := loadAccount(f.MailAccountID)
+				if err != nil {
+					return err
+				}
+				msgs, err := q.ListMailMessagesInFolderForEmpty(ctx, sqlcgen.ListMailMessagesInFolderForEmptyParams{
+					WorkspaceID: workspaceID,
+					FolderID:    f.ID,
+				})
+				if err != nil {
+					return err
+				}
+				for _, m := range msgs {
+					owned, err := q.DraftsFolderMessageOwned(ctx, sqlcgen.DraftsFolderMessageOwnedParams{
+						WorkspaceID:     workspaceID,
+						FolderID:        f.ID,
+						Uidvalidity:     m.Uidvalidity,
+						Uid:             m.Uid,
+						MessageIDHeader: m.MessageIDHeader,
+					})
+					if err != nil {
+						return err
+					}
+					if owned {
+						continue
+					}
+					remoteDrafts = append(remoteDrafts, remoteDraftTarget{msg: m, folder: f, acct: acct})
+				}
+			}
+		} else {
+			// Phase 1: Validate every target before discarding anything so any
+			// missing/foreign/non-Drafts ID fails the whole batch with 404.
+			localDrafts = make([]sqlcgen.MailDraft, 0, len(reqDraftIDs))
+			for _, did := range reqDraftIDs {
+				d, err := q.GetMailDraft(ctx, sqlcgen.GetMailDraftParams{WorkspaceID: workspaceID, ID: did})
+				if errors.Is(err, sql.ErrNoRows) {
+					return ErrDraftNotFound
+				}
+				if err != nil {
+					return err
+				}
+				localDrafts = append(localDrafts, d)
+			}
+			remoteDrafts = make([]remoteDraftTarget, 0, len(reqMessageIDs))
+			for _, mid := range reqMessageIDs {
+				msg, err := q.GetMailMessage(ctx, sqlcgen.GetMailMessageParams{WorkspaceID: workspaceID, ID: mid})
+				if errors.Is(err, sql.ErrNoRows) {
+					return ErrMessageNotFound
+				}
+				if err != nil {
+					return err
+				}
+				folder, ok := foldersByID[msg.FolderID]
+				if !ok {
+					folder, err = q.GetMailFolder(ctx, sqlcgen.GetMailFolderParams{WorkspaceID: workspaceID, ID: msg.FolderID})
+					if errors.Is(err, sql.ErrNoRows) {
+						return ErrMessageNotFound
+					}
+					if err != nil {
+						return err
+					}
+					foldersByID[msg.FolderID] = folder
+				}
+				if folder.Role != RoleDrafts {
+					return ErrMessageNotFound
+				}
+				owned, err := q.DraftsFolderMessageOwned(ctx, sqlcgen.DraftsFolderMessageOwnedParams{
+					WorkspaceID:     workspaceID,
+					FolderID:        folder.ID,
+					Uidvalidity:     msg.Uidvalidity,
+					Uid:             msg.Uid,
+					MessageIDHeader: msg.MessageIDHeader,
+				})
+				if err != nil {
+					return err
+				}
+				if owned {
+					return ErrMessageNotFound
+				}
+				acct, err := loadAccount(msg.MailAccountID)
+				if err != nil {
+					return err
+				}
+				remoteDrafts = append(remoteDrafts, remoteDraftTarget{msg: msg, folder: folder, acct: acct})
+			}
+		}
+
+		// Phase 2: Discard all validated local drafts and remote draft messages.
+		markTouched := func(acctID, folderID string) {
+			if touched[acctID] == nil {
+				touched[acctID] = map[string]bool{}
+			}
+			touched[acctID][folderID] = true
+		}
+		for _, d := range localDrafts {
+			ch, err := s.discardLocalDraftTx(ctx, q, workspaceID, d)
+			if err != nil {
+				return err
+			}
+			changes = append(changes, ch)
+			out.DraftIDs = append(out.DraftIDs, d.ID)
+			if d.RemoteAccountID != "" {
+				if df, ok, err := findDraftsFolderForAccount(ctx, q, workspaceID, d.RemoteAccountID); err != nil {
+					return err
+				} else if ok {
+					markTouched(d.RemoteAccountID, df.ID)
+				}
+			}
+			if d.PendingSyncMessageID != "" {
+				if df, ok, err := findDraftsFolderForAccount(ctx, q, workspaceID, d.MailAccountID); err != nil {
+					return err
+				} else if ok {
+					markTouched(d.MailAccountID, df.ID)
+				}
+			}
+		}
+		for _, rt := range remoteDrafts {
+			ch, err := s.discardRemoteDraftMessageTx(ctx, q, workspaceID, rt.msg, rt.folder, rt.acct)
+			if err != nil {
+				return err
+			}
+			changes = append(changes, ch)
+			out.MessageIDs = append(out.MessageIDs, rt.msg.ID)
+			markTouched(rt.msg.MailAccountID, rt.folder.ID)
+		}
+
+		nowStr := db.FormatTime(s.clock.Now().UTC())
+		for acctID, fids := range touched {
+			for fid := range fids {
+				if err := q.RefreshMailFolderCounts(ctx, sqlcgen.RefreshMailFolderCountsParams{
+					UpdatedAt:   nowStr,
+					WorkspaceID: workspaceID,
+					ID:          fid,
+				}); err != nil {
+					return err
+				}
+				ch, err := appendFolderChangeTx(ctx, s, q, workspaceID, acctID, fid, wsync.OpUpsert)
+				if err != nil {
+					return err
+				}
+				changes = append(changes, ch)
+			}
+		}
+		out.DeletedCount = int64(len(out.DraftIDs) + len(out.MessageIDs))
+		return nil
+	})
+	if err != nil {
+		return DiscardMailDraftsResult{}, err
+	}
+	if len(touched) > 0 {
+		s.publishTouchedCounts(ctx, workspaceID, touched)
+	}
+	s.notifyChanges(changes)
+	return out, nil
 }
 
 // SendDraft turns a draft into an Outbox entry and queues it for SMTP using

@@ -2213,6 +2213,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mail/drafts/discard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Discard one or more local Outpost drafts and/or synced remote drafts, or empty all drafts
+         * @description Atomically discards Outpost-owned drafts (drf_..., cancelling queued draft sync and queueing remote IMAP cleanup) and unowned synced remote drafts (msg_... in a Drafts folder, expunging directly even when they have attachments). If any requested draft_id or message_id is missing, belongs to another Workspace, or (for message_id) is not an unowned message in a Drafts folder, the entire request fails with 404 and discards nothing. Pass all=true (optionally with account_id) to discard every draft in scope.
+         */
+        post: operations["discardMailDrafts"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mail/drafts/view": {
         parameters: {
             query?: never;
@@ -2381,8 +2401,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Permanently delete every message in a Trash or Spam folder
-         * @description Snapshots the messages currently in a Trash or Spam folder, removes them locally, and permanently deletes that snapshot on the mail server in the background so mail arriving later stays. Empty Spam deletes permanently and never moves mail to Trash. For POP3 accounts, follows delete_on_empty_trash for both Trash and Spam and keeps downloaded message IDs so deleted mail never downloads again. Folders without the trash or spam role answer 422 folder_cannot_empty; folders with messages still moving in answer 409 mail_message_moving.
+         * Permanently delete every message or draft in a Drafts, Trash or Spam folder
+         * @description Snapshots the messages currently in a Drafts, Trash or Spam folder, removes them locally, and permanently deletes that snapshot on the mail server in the background so mail arriving later stays. Empty Drafts discards both local Outpost drafts on that account and unowned remote synced drafts while leaving unsent Outbox copies untouched. Empty Spam deletes permanently and never moves mail to Trash. For POP3 accounts, follows delete_on_empty_trash for both Trash and Spam and keeps downloaded message IDs so deleted mail never downloads again. Folders without the drafts, trash or spam role answer 422 folder_cannot_empty; folders with messages still moving in answer 409 mail_message_moving.
          */
         post: operations["emptyMailFolder"];
         delete?: never;
@@ -6510,6 +6530,27 @@ export interface components {
             wall_end?: string;
             wall_start: string;
         };
+        DiscardMailDraftsBody: {
+            /** @description Optional Mail Account (mac_...) scoping all=true. */
+            account_id?: string;
+            /** @description Discard every draft in the Workspace, or every draft for account_id when set. */
+            all?: boolean;
+            /** @description Outpost drafts to discard (drf_...). */
+            draft_ids?: string[] | null;
+            /** @description Synced remote draft messages in a Drafts folder to discard (msg_...). */
+            message_ids?: string[] | null;
+        };
+        DiscardMailDraftsResult: {
+            /**
+             * Format: int64
+             * @description Total number of drafts discarded.
+             */
+            deleted_count: number;
+            /** @description Outpost drafts (drf_...) discarded. */
+            draft_ids: string[] | null;
+            /** @description Synced remote draft messages (msg_...) discarded. */
+            message_ids: string[] | null;
+        };
         DisconnectCounts: {
             /**
              * Format: int64
@@ -6699,9 +6740,13 @@ export interface components {
         EmptyMailFolderResult: {
             /**
              * Format: int64
-             * @description How many messages were removed from the folder.
+             * @description How many messages or drafts were removed from the folder.
              */
             deleted_count: number;
+            /** @description Outpost drafts (drf_...) discarded when emptying a Drafts folder. */
+            discarded_draft_ids?: string[] | null;
+            /** @description Synced remote draft messages (msg_...) discarded when emptying a Drafts folder. */
+            discarded_message_ids?: string[] | null;
             /** @description The folder with its updated counts. */
             folder: components["schemas"]["MailFolderResource"];
         };
@@ -24363,6 +24408,121 @@ export interface operations {
             };
         };
     };
+    discardMailDrafts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiscardMailDraftsBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiscardMailDraftsResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     listMailDraftsView: {
         parameters: {
             query?: {
@@ -25804,7 +25964,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Mail folder identifier (mfl_...). Must hold the trash or spam role. */
+                /** @description Mail folder identifier (mfl_...). Must hold the drafts, trash or spam role. */
                 id: string;
             };
             cookie?: never;

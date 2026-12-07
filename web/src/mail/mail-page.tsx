@@ -249,9 +249,15 @@ export function MailPage({
             userID={userID}
             accounts={view.accounts}
             title={view.headingLabel}
+            phone={phone}
             mailboxes={mailboxesButton}
             lead={<PillarBarLead hideOnPhone />}
             accountID={view.selectedFolder?.account_id}
+            folder={view.selectedFolder}
+            syncPending={view.syncPending}
+            shortcuts={view.shortcuts}
+            onSync={view.selectedFolder ? view.handleSyncAll : undefined}
+            onEmptyFolder={(folder) => setFolderDialog({ kind: 'empty', folder })}
           />
         ) : (
           <>

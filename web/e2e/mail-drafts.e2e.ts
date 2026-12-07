@@ -1,0 +1,256 @@
+import type { Page } from '@playwright/test';
+import {
+  connectSendingAccount,
+  expect,
+  test,
+  type FakeMailServer,
+} from './instance';
+
+interface DraftsViewResponse {
+  items: { kind: 'draft' | 'message'; id: string; subject: string }[];
+  total_count: number;
+}
+
+async function createLocalDraft(page: Page, origin: string, accountID: string, subject: string, body = '<p>Draft body</p>') {
+  const response = await page.request.post(`${origin}/api/v1/mail/drafts`, {
+    headers: { Origin: origin },
+    data: { account_id: accountID, subject, body_html: body },
+  });
+  await expect(response).toBeOK();
+  return (await response.json()) as { id: string; etag: string; subject: string };
+}
+
+async function triggerSync(page: Page, origin: string, accountID: string) {
+  const response = await page.request.post(`${origin}/api/v1/mail/accounts/${accountID}/sync`, {
+    headers: { Origin: origin },
+  });
+  await expect(response).toBeOK();
+}
+
+async function fetchDraftsView(page: Page, origin: string): Promise<DraftsViewResponse> {
+  const response = await page.request.get(`${origin}/api/v1/mail/drafts/view`);
+  await expect(response).toBeOK();
+  return (await response.json()) as DraftsViewResponse;
+}
+
+async function deliverRemoteDraftWithAttachment(fakeMail: FakeMailServer, subject: string) {
+  const raw = [
+    'From: Alice <alice@example.test>',
+    'To: Samira <samira@studio.example>',
+    `Subject: ${subject}`,
+    'Date: Mon, 30 Nov 2026 09:05:00 +0000',
+    `Message-ID: <remote-att-${subject.replace(/\W+/gu, '-').toLowerCase()}@example.test>`,
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/mixed; boundary="draft-boundary"',
+    '',
+    '--draft-boundary',
+    'Content-Type: text/plain; charset=utf-8',
+    '',
+    'Draft started on phone with an attachment.',
+    '--draft-boundary',
+    'Content-Type: application/pdf',
+    'Content-Disposition: attachment; filename="notes.pdf"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    'JVBERi0xLjQ=',
+    '--draft-boundary--',
+    '',
+  ].join('\r\n');
+  await fakeMail.deliverMessage({
+    mailbox: 'Drafts',
+    subject,
+    body: 'Draft started on phone with an attachment.',
+    raw,
+    flags: ['\\Draft', '\\Seen'],
+  });
+}
+
+test('bulk selects, navigates by keyboard, and discards local and remote drafts (including attachments)', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await deliverRemoteDraftWithAttachment(fakeMail, 'Remote draft with file');
+  await fakeMail.deliverMessage({
+    mailbox: 'Drafts',
+    from: 'Alice <alice@example.test>',
+    to: ['Samira <samira@studio.example>'],
+    subject: 'Remote plain draft',
+    body: 'Started on another device.',
+    flags: ['\\Draft', '\\Seen'],
+  });
+
+  const account = await connectSendingAccount(context, origin, fakeMail);
+  await triggerSync(page, origin, account.id);
+  await expect.poll(async () => (await fetchDraftsView(page, origin)).total_count).toBe(2);
+
+  await createLocalDraft(page, origin, account.id, 'Local draft Alpha');
+  await createLocalDraft(page, origin, account.id, 'Local draft Beta');
+  await createLocalDraft(page, origin, account.id, 'Local draft Gamma');
+
+  await page.goto('/mail');
+  const unifiedNav = page.getByRole('navigation', { name: 'Unified views' });
+  await unifiedNav.getByRole('button', { name: /^Drafts\b/u }).click();
+
+  const draftsView = page.getByTestId('mail-drafts-view');
+  const rows = draftsView.getByTestId('mail-draft-row');
+  await expect(rows).toHaveCount(5);
+  await expect(draftsView.getByTestId('mail-drafts-count')).toHaveText('5');
+
+  // 1. Keyboard navigation: j / k and ArrowDown / ArrowUp move selection without opening composer,
+  // and Enter opens the focused draft.
+  await page.keyboard.press('j');
+  await expect(rows.nth(0)).toHaveAttribute('data-selected', 'true');
+  await expect(page.getByTestId('compose-sheet')).toHaveCount(0);
+
+  await page.keyboard.press('ArrowDown');
+  await expect(rows.nth(1)).toHaveAttribute('data-selected', 'true');
+  await page.keyboard.press('k');
+  await expect(rows.nth(0)).toHaveAttribute('data-selected', 'true');
+
+  // Enter opens the focused local draft (newest: Local draft Gamma).
+  await page.keyboard.press('Enter');
+  const sheet = page.getByTestId('compose-sheet');
+  await expect(sheet).toBeVisible();
+  await expect(sheet.getByLabel('Subject', { exact: true })).toHaveValue('Local draft Gamma');
+  await sheet.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+
+  // 2. Shift+Click range selection opens the bulk bar with Discard selected, Select all, Clear.
+  await rows.nth(0).click({ modifiers: ['ControlOrMeta'] });
+  await rows.nth(2).click({ modifiers: ['Shift'] });
+  const bulkBar = draftsView.getByTestId('mail-drafts-bulk-bar');
+  await expect(bulkBar).toBeVisible();
+  await expect(bulkBar).toContainText('3 selected');
+  await expect(bulkBar.getByRole('button', { name: 'Discard selected' })).toBeVisible();
+  await expect(bulkBar.getByRole('button', { name: 'Select all' })).toBeVisible();
+  await expect(bulkBar.getByRole('button', { name: 'Clear selection' })).toBeVisible();
+
+  // Escape clears selection and restores the normal PillarBar.
+  await page.keyboard.press('Escape');
+  await expect(bulkBar).toHaveCount(0);
+
+  // 3. Ctrl/Cmd+A selects all 5 drafts; Clear button clears.
+  await page.keyboard.press('ControlOrMeta+a');
+  await expect(bulkBar).toBeVisible();
+  await expect(bulkBar).toContainText('5 selected');
+  await bulkBar.getByRole('button', { name: 'Clear selection' }).click();
+  await expect(bulkBar).toHaveCount(0);
+
+  // 4. Right-click single draft shows Open draft & Discard, and discarding removes it.
+  const remoteAttRow = rows.filter({ hasText: 'Remote draft with file' });
+  await remoteAttRow.click({ button: 'right' });
+  const ctxMenu = page.getByRole('menu');
+  await expect(ctxMenu.getByRole('menuitem')).toHaveText(['Open draft', 'Discard']);
+  await ctxMenu.getByRole('menuitem', { name: 'Discard', exact: true }).click();
+  await expect(rows).toHaveCount(4);
+  await expect(remoteAttRow).toHaveCount(0);
+
+  // 5. Multi-select right-click shows "Discard 2 drafts" and discards both local + remote together.
+  const alphaRow = rows.filter({ hasText: 'Local draft Alpha' });
+  const remotePlainRow = rows.filter({ hasText: 'Remote plain draft' });
+  await alphaRow.click({ modifiers: ['ControlOrMeta'] });
+  await remotePlainRow.click({ modifiers: ['ControlOrMeta'] });
+  await expect(bulkBar).toContainText('2 selected');
+  await alphaRow.click({ button: 'right' });
+  const batchMenu = page.getByRole('menu');
+  await expect(batchMenu.getByRole('menuitem')).toHaveText(['Discard 2 drafts']);
+  await batchMenu.getByRole('menuitem', { name: 'Discard 2 drafts' }).click();
+  await expect(rows).toHaveCount(2);
+
+  // 6. Delete key discards the selected remaining draft.
+  await page.keyboard.press('j');
+  await page.keyboard.press('Delete');
+  await expect(rows).toHaveCount(1);
+
+  // 7. Unified PillarBar Empty Drafts confirms and empties the last draft.
+  await draftsView.getByTestId('mail-empty-drafts-button').click();
+  const confirm = page.getByTestId('mail-empty-drafts-confirm');
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole('button', { name: 'Empty Drafts', exact: true }).click();
+  await expect(draftsView).toContainText('No drafts.');
+  await expect.poll(async () => (await fetchDraftsView(page, origin)).total_count).toBe(0);
+});
+
+test('closes open composer without saving when its draft is discarded or Drafts folder is emptied', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await fakeMail.deliverMessage({
+    mailbox: 'Drafts',
+    from: 'Alice <alice@example.test>',
+    to: ['Samira <samira@studio.example>'],
+    subject: 'Promoted remote draft',
+    body: 'Remote text to edit.',
+    flags: ['\\Draft', '\\Seen'],
+  });
+  const account = await connectSendingAccount(context, origin, fakeMail);
+  await triggerSync(page, origin, account.id);
+  await expect.poll(async () => (await fetchDraftsView(page, origin)).total_count).toBe(1);
+
+  await createLocalDraft(page, origin, account.id, 'Open local draft');
+  await createLocalDraft(page, origin, account.id, 'Second local draft');
+
+  await page.goto('/mail');
+
+  // Track any unexpected 404 PUT /api/v1/mail/drafts/* from stale autosave after discard.
+  const staleSaves: number[] = [];
+  page.on('response', (res) => {
+    if (res.request().method() === 'PUT' && res.url().includes('/api/v1/mail/drafts/') && res.status() === 404) {
+      staleSaves.push(res.status());
+    }
+  });
+
+  // Navigate to the account's Drafts folder (mailbox-scoped: shows Sync + Empty Drafts).
+  const accountGroup = page.locator(`.mail-account-group[data-account-id="${account.id}"]`);
+  const draftsFolderBtn = accountGroup.getByRole('button', { name: /^Drafts\b/u });
+  await draftsFolderBtn.click();
+
+  const draftsView = page.getByTestId('mail-drafts-view');
+  const rows = draftsView.getByTestId('mail-draft-row');
+  await expect(rows).toHaveCount(3);
+  await expect(draftsView.getByRole('button', { name: 'Sync now', exact: true })).toBeVisible();
+  await expect(draftsView.getByTestId('mail-empty-drafts-button')).toBeVisible();
+
+  // 1. Open local draft in composer, make an unsaved edit, then right-click Discard it in DraftsView.
+  const openLocalRow = rows.filter({ hasText: 'Open local draft' });
+  await openLocalRow.getByRole('button').click();
+  const sheet = page.getByTestId('compose-sheet');
+  await expect(sheet).toBeVisible();
+  await sheet.getByLabel('Subject', { exact: true }).fill('Open local draft edited');
+
+  await openLocalRow.click({ button: 'right', position: { x: 40, y: 12 } });
+  await page.getByRole('menu').getByRole('menuitem', { name: 'Discard', exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+  await expect(rows).toHaveCount(2);
+
+  // 2. Open remote synced draft (promoting msg_* -> drf_*), then Empty Drafts from sidebar context menu.
+  const promotedRow = rows.filter({ hasText: 'Promoted remote draft' });
+  await promotedRow.getByRole('button').click();
+  await expect(sheet).toBeVisible();
+  await expect(sheet.getByLabel('Subject', { exact: true })).toHaveValue('Promoted remote draft');
+
+  await draftsFolderBtn.click({ button: 'right' });
+  const folderMenu = page.getByRole('menu');
+  const emptyItem = folderMenu.getByRole('menuitem', { name: 'Empty Drafts' });
+  await expect(emptyItem).not.toHaveAttribute('aria-disabled', 'true');
+  await emptyItem.click();
+
+  const folderDialog = page.getByTestId('mail-folder-dialog');
+  await expect(folderDialog.getByRole('heading', { name: 'Empty Drafts?' })).toBeVisible();
+  await folderDialog.getByRole('button', { name: 'Empty Drafts', exact: true }).click();
+
+  await expect(sheet).toHaveCount(0);
+  await expect(draftsView).toContainText('No drafts.');
+  await expect.poll(async () => (await fetchDraftsView(page, origin)).total_count).toBe(0);
+
+  // Empty Drafts in sidebar context menu is now disabled.
+  await draftsFolderBtn.click({ button: 'right' });
+  await expect(page.getByRole('menu').getByRole('menuitem', { name: 'Empty Drafts' })).toHaveAttribute('aria-disabled', 'true');
+  await page.keyboard.press('Escape');
+
+  expect(staleSaves).toEqual([]);
+});

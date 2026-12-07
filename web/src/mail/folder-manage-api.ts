@@ -4,6 +4,7 @@ import { checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { newIdempotencyKey } from '../api/idempotency';
 import { mailFoldersKey, type MailFolder } from './api';
+import { closeDiscardedCompose } from './compose/store';
 
 export type EmptyMailFolderResult = components['schemas']['EmptyMailFolderResult'];
 
@@ -57,6 +58,12 @@ export function useEmptyMailFolder(userID: string, onEmptied?: (folder: MailFold
       queryClient.setQueryData<MailFolder[]>(mailFoldersKey(userID), (folders) =>
         folders?.map((f) => (f.id === result.folder.id ? result.folder : f)),
       );
+      if (result.folder.role === 'drafts') {
+        closeDiscardedCompose({
+          draftIDs: result.discarded_draft_ids,
+          messageIDs: result.discarded_message_ids,
+        });
+      }
       onEmptied?.(result.folder);
     },
     onSettled: () => {
@@ -64,6 +71,7 @@ export function useEmptyMailFolder(userID: string, onEmptied?: (folder: MailFold
       void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'conversation'] });
       void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'messages'] });
       void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'message'] });
+      void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'drafts-view'] });
       void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'search'] });
       void queryClient.invalidateQueries({ queryKey: mailFoldersKey(userID) });
     },

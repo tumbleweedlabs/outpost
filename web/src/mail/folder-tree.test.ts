@@ -115,4 +115,38 @@ describe('mailFolderMenuActions', () => {
     if (emptySpamItem?.kind === 'item') emptySpamItem.onSelect({ target: spamTarget, count: 1 });
     expect(onEmpty).toHaveBeenCalledTimes(1);
   });
+
+  it('offers Empty Drafts on the drafts role using emptyCount (reflecting local + remote drafts)', () => {
+    const emptyDrafts = resolveContextMenuEntries(mailFolderMenuActions, {
+      target: makeTarget({
+        folder: makeFolder({ id: 'fld_drafts', imap_name: 'Drafts', display_name: 'Drafts', role: 'drafts', total_count: 0 }),
+        protected: true,
+        canEmpty: true,
+        emptyCount: 0,
+      }),
+      count: 1,
+    });
+    expect(emptyDrafts.map((entry) => (entry.kind === 'separator' ? '---' : entry.label))).toEqual([
+      'New folder inside',
+      '---',
+      'Empty Drafts',
+    ]);
+    const disabledItem = emptyDrafts.find((entry) => entry.kind === 'item' && entry.id === 'empty');
+    expect(disabledItem?.kind === 'item' && disabledItem.disabled).toBe(true);
+    expect(disabledItem?.kind === 'item' && disabledItem.tone).toBe('danger');
+
+    const onEmpty = vi.fn();
+    const populatedTarget = makeTarget({
+      folder: makeFolder({ id: 'fld_drafts', imap_name: 'Drafts', display_name: 'Drafts', role: 'drafts', total_count: 0 }),
+      protected: true,
+      canEmpty: true,
+      emptyCount: 2,
+      onEmpty,
+    });
+    const populatedDrafts = resolveContextMenuEntries(mailFolderMenuActions, { target: populatedTarget, count: 1 });
+    const enabledItem = populatedDrafts.find((entry) => entry.kind === 'item' && entry.id === 'empty');
+    expect(enabledItem?.kind === 'item' && enabledItem.disabled).toBe(false);
+    if (enabledItem?.kind === 'item') enabledItem.onSelect({ target: populatedTarget, count: 1 });
+    expect(onEmpty).toHaveBeenCalledTimes(1);
+  });
 });
