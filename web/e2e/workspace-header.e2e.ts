@@ -363,10 +363,11 @@ test('every Pillar has the same rail pin, and the sidebar toggle names itself on
   await expect(rail).toHaveAttribute('data-expanded', 'false');
 
   // The sidebar toggle says what it does, with its shortcut: on hover...
+  const sidebarKeys = process.platform === 'darwin' ? ['⌃', '['] : ['Ctrl', '['];
   const sidebarToggle = page.getByTestId('sidebar-toggle');
   await sidebarToggle.hover();
   await expect(tip('Hide sidebar')).toBeVisible();
-  await expect(tip('Hide sidebar').locator('kbd')).toHaveText('[');
+  await expect(tip('Hide sidebar').locator('kbd')).toHaveText(sidebarKeys);
   await sidebarToggle.click();
   await expect(page.getByTestId('pillar-sidebar')).toBeHidden();
   await page.mouse.move(720, 600);
@@ -378,5 +379,5 @@ test('every Pillar has the same rail pin, and the sidebar toggle names itself on
   await sidebarToggle.focus();
   await expect(sidebarToggle).toBeFocused();
   await expect(tip('Show sidebar')).toBeVisible();
-  await expect(tip('Show sidebar').locator('kbd')).toHaveText('[');
+  await expect(tip('Show sidebar').locator('kbd')).toHaveText(sidebarKeys);
 });
