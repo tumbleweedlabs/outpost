@@ -133,22 +133,23 @@ export function keptFiles(fields: ComposeFields, stored: MailDraft | null): Comp
 // An editor with nothing typed still holds an empty paragraph, and a new
 // message holds its identity's signature (signature, while untouched).
 export function isBlank(fields: ComposeFields, signature?: MailIdentity): boolean {
+  const strippedHTML = fields.plainText ? '' : withoutSignatureHTML(fields.bodyHTML, signature);
   const text = fields.plainText
     ? withoutSignatureText(fields.bodyText, signature).trim()
-    : withoutSignatureHTML(fields.bodyHTML, signature).replace(/<[^>]*>/gu, '').trim() ||
+    : strippedHTML.replace(/<[^>]*>/gu, '').trim() ||
       (fields.plainText === null ? withoutSignatureText(fields.bodyText, signature).trim() : '');
   return fields.to.length + fields.cc.length + fields.bcc.length === 0 && !fields.subject.trim() && !text &&
-    !fields.quoteHTML && fields.attachments.length === 0 && !/<img\b/u.test(fields.bodyHTML);
+    !fields.quoteHTML && fields.attachments.length === 0 && !/<img\b/u.test(strippedHTML);
 }
 
-// Whether Escape should close a composer without saving anything. Only a brand
-// new message with no typed text, no recipients, no attachments and no stored
-// draft qualifies; reopened drafts, replies, forwards and edited messages
-// minimise instead.
-export function isUntouchedNewCompose({
+// Whether a current-session new-message composer is blank (or holds only the
+// untouched auto-inserted signature) and should be discarded and closed instead
+// of saved or minimised. Reopened drafts, replies, forwards, and drafts with
+// any recipients (including uncommitted input), subject, attachments, uploads,
+// or body copy beyond the untouched signature are always preserved.
+export function isDiscardableNewDraft({
   isReopenedDraft,
   isReplyOrForward,
-  hasSavedDraft,
   fields,
   signature,
   hasUncommittedRecipients,
@@ -156,13 +157,12 @@ export function isUntouchedNewCompose({
 }: {
   isReopenedDraft: boolean;
   isReplyOrForward: boolean;
-  hasSavedDraft: boolean;
   fields: ComposeFields;
   signature?: MailIdentity;
   hasUncommittedRecipients: boolean;
   hasUploads: boolean;
 }): boolean {
-  if (isReopenedDraft || isReplyOrForward || hasSavedDraft) return false;
+  if (isReopenedDraft || isReplyOrForward) return false;
   if (hasUncommittedRecipients || hasUploads) return false;
   return isBlank(fields, signature);
 }
@@ -221,6 +221,18 @@ export async function deleteDraft(ref: DraftRef): Promise<void> {
   });
   if (result.response.status === 404) return;
   checkResponse(result);
+}
+
+// Best-effort delete during pop-out window teardown (pagehide), where a normal
+// fetch would be cancelled before reaching the server. Still carries If-Match
+// so a newer edit from another device is never deleted.
+export function deleteDraftKeepalive(ref: DraftRef): void {
+  void fetch(`/api/v1/mail/drafts/${encodeURIComponent(ref.id)}`, {
+    method: 'DELETE',
+    headers: { 'If-Match': ref.etag },
+    credentials: 'same-origin',
+    keepalive: true,
+  }).catch(() => undefined);
 }
 
 // sendDraft hands the saved draft to the Outbox. Pass deliverAt to schedule it
