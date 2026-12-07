@@ -36,6 +36,14 @@ _Avoid_: Left bar, app bar, nav bar
 The persistent top bar across all Pillars holding the unified search bar, Universal Create (`+ New`) menu, notification bell, and User menu.
 _Avoid_: Top bar, header bar
 
+**App Drawer**:
+The collapsible sidebar on the left side of the active Pillar (toggled with `[`), holding that app's folders, calendars, tags, and views.
+_Avoid_: Left sidebar, folder pane, pillar sidebar
+
+**Workbench**:
+The non-modal, resizable right-edge drawer toggled with `]` that floats over the active Pillar without shifting its layout, holding cross-Pillar day-to-day tools (mini calendar month view, grouped Tasks list, and Scratch Notes backed by a pinned Note). Desktop only; replaces the floating Task List.
+_Avoid_: Companion panel, productivity pane, right rail, sidecar, task drawer
+
 **User Settings**:
 The single Workspace-wide screen for managing a User's preferences across all Pillars, separate from Admin settings.
 _Avoid_: Preferences menu, account settings
