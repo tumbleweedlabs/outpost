@@ -35,16 +35,20 @@ function addOneDay(day: string): string {
 
 function expectedNextWholeHour(instant: Date, timeZone: string): { start: string; end: string } {
   const wall = wallClockInZone(instant, timeZone);
-  const day = wall.slice(0, 10);
-  const hour = Number(wall.slice(11, 13)) + 1;
-  const startDay = hour >= 24 ? addOneDay(day) : day;
-  const startHour = hour % 24;
-  const endHour = startHour + 1;
-  const endDay = endHour >= 24 ? addOneDay(startDay) : startDay;
-  const fmt = (d: string, h: number) => `${d}T${String(h % 24).padStart(2, '0')}:00`;
+  const minutes = Number(wall.slice(14, 16));
+  const seconds = Number(wall.slice(17, 19));
+  const msToNextHour = (60 - minutes) * 60_000 - seconds * 1_000 - instant.getUTCMilliseconds();
+  let startMs = instant.getTime() + (msToNextHour > 0 ? msToNextHour : 3_600_000);
+  let startWall = wallClockInZone(new Date(startMs), timeZone);
+  const startMinutes = Number(startWall.slice(14, 16));
+  if (startMinutes !== 0) {
+    startMs += (60 - startMinutes) * 60_000;
+    startWall = wallClockInZone(new Date(startMs), timeZone);
+  }
+  const endWall = wallClockInZone(new Date(startMs + 3_600_000), timeZone);
   return {
-    start: fmt(startDay, startHour),
-    end: fmt(endDay, endHour),
+    start: startWall.slice(0, 16),
+    end: endWall.slice(0, 16),
   };
 }
 
