@@ -13,9 +13,7 @@ import {
 import { SlidersHorizontal } from 'lucide-react';
 import {
   useCallback,
-  useLayoutEffect,
   useMemo,
-  useRef,
   useSyncExternalStore,
 } from 'react';
 import { apiClient } from '../api/client';
@@ -482,28 +480,18 @@ export function createWorkbenchFilterMutationOptions(
   };
 }
 
+function showWorkbenchFilterErrorToast(message: string) {
+  showToast({
+    id: 'workbench-task-filters-error',
+    message: 'Could not save task filters',
+    detail: message,
+    tone: 'error',
+  });
+}
+
 export function useWorkbenchTaskFilterPrefs(userID: string) {
   const queryClient = useQueryClient();
   const { data: prefs } = useQuery(preferencesQuery(userID));
-  const onErrorRef = useRef((message: string) => {
-    showToast({
-      id: 'workbench-task-filters-error',
-      message: 'Could not save task filters',
-      detail: message,
-      tone: 'error',
-    });
-  });
-
-  useLayoutEffect(() => {
-    onErrorRef.current = (message: string) => {
-      showToast({
-        id: 'workbench-task-filters-error',
-        message: 'Could not save task filters',
-        detail: message,
-        tone: 'error',
-      });
-    };
-  }, []);
 
   const subscribe = useCallback(
     (listener: () => void) => subscribeWorkbenchFilterQueue(userID, listener),
@@ -517,7 +505,7 @@ export function useWorkbenchTaskFilterPrefs(userID: string) {
 
   const { mutate } = useMutation(
     createWorkbenchFilterMutationOptions(queryClient, userID, {
-      onError: (message) => onErrorRef.current(message),
+      onError: showWorkbenchFilterErrorToast,
     }),
   );
 

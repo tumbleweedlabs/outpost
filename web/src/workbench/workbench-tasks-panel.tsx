@@ -81,6 +81,17 @@ function isTaskBlocked(task: Task): boolean {
   return Boolean(task.is_blocked) || (task.waiting_on?.length ?? 0) > 0;
 }
 
+function taskMatchesAnyTagFilter(taskTags: readonly string[] | null | undefined, activeFilters: readonly string[]): boolean {
+  if (activeFilters.length === 0) return true;
+  if (!taskTags || taskTags.length === 0) return false;
+  return taskTags.some((rawTag) => {
+    const tag = rawTag.toLowerCase();
+    return activeFilters.some((f) => tag === f || tag.startsWith(`${f}/`));
+  });
+}
+
+type QuickAddTarget = { kind: 'section'; columnID: string } | { kind: 'banner' } | null;
+
 export interface WorkbenchTasksPanelProps {
   userID: string;
   today: string;
@@ -164,7 +175,7 @@ export function WorkbenchTasksPanel({
   );
 
   const [collapsedSections, setCollapsedSections] = useState<ReadonlySet<string>>(() => new Set());
-  const [addingColumnID, setAddingColumnID] = useState<string | null>(null);
+  const [addingTarget, setAddingTarget] = useState<QuickAddTarget>(null);
   const [quickAddSeed, setQuickAddSeed] = useState('');
   const [quickAddPrefill, setQuickAddPrefill] = useState<TaskQuickAddPrefill | null>(null);
   const [quickAddKey, setQuickAddKey] = useState(0);
@@ -173,19 +184,9 @@ export function WorkbenchTasksPanel({
   const quickAddInputRef = useRef<HTMLInputElement>(null);
   const addButtonRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
 
-  const effectiveAddingColumnID =
-    addingColumnID === 'inbox' ? (inboxColumn?.id ?? 'inbox') : addingColumnID;
-  const isAddingInbox =
-    effectiveAddingColumnID === 'inbox'
-    || (inboxColumn !== undefined && effectiveAddingColumnID === inboxColumn.id);
-
-  const inboxSectionVisible =
-    filter.scope === 'columns'
-    && inboxColumn !== undefined
-    && selectedColumns.some((col) => col.id === inboxColumn.id)
-    && !collapsedSections.has(inboxColumn.id);
-
   // Consume external quick-add triggers (+ New -> New task, create:task, Add to Tasks -> New task).
+  // Placement is locked per trigger so a cold Workbench never unmounts and drops typed text when
+  // taskColumnsQuery resolves mid-input.
   useEffect(() => {
     if (!quickAddRequest) return;
     const req = quickAddRequest;
@@ -197,22 +198,28 @@ export function WorkbenchTasksPanel({
       setQuickAddPrefill(null);
       setQuickAddSeed(req.seed ?? '');
     }
-    setAddingColumnID('inbox');
-    if (inboxColumn) {
+    const inboxReadyInColumns =
+      filter.scope === 'columns'
+      && inboxColumn !== undefined
+      && selectedColumns.some((col) => col.id === inboxColumn.id);
+    if (inboxReadyInColumns && inboxColumn) {
+      setAddingTarget({ kind: 'section', columnID: inboxColumn.id });
       setCollapsedSections((prev) => {
         if (!prev.has(inboxColumn.id)) return prev;
         const next = new Set(prev);
         next.delete(inboxColumn.id);
         return next;
       });
+    } else {
+      setAddingTarget({ kind: 'banner' });
     }
     setQuickAddKey((k) => k + 1);
     setFocusTick((t) => t + 1);
-  }, [clearQuickAddRequest, inboxColumn, quickAddRequest]);
+  }, [clearQuickAddRequest, filter.scope, inboxColumn, quickAddRequest, selectedColumns]);
 
   // Focus the freshly mounted quick-add input after React commits the keyed remount.
   useEffect(() => {
-    if (focusTick === 0 || effectiveAddingColumnID === null) return;
+    if (focusTick === 0 || addingTarget === null) return;
     const focusNow = () => {
       const input = quickAddInputRef.current;
       if (input && input.isConnected) {
@@ -226,25 +233,33 @@ export function WorkbenchTasksPanel({
       focusNow();
     });
     return () => cancelAnimationFrame(frame);
-  }, [effectiveAddingColumnID, focusTick, quickAddKey]);
+  }, [addingTarget, focusTick, quickAddKey]);
 
-  const toggleSection = useCallback((sectionKey: string) => {
-    setCollapsedSections((prev) => {
-      const next = new Set(prev);
-      if (next.has(sectionKey)) {
-        next.delete(sectionKey);
-      } else {
-        next.add(sectionKey);
-        setAddingColumnID((cur) => (cur === sectionKey ? null : cur));
+  const toggleSection = useCallback(
+    (sectionKey: string) => {
+      const willCollapse = !collapsedSections.has(sectionKey);
+      setCollapsedSections((prev) => {
+        const next = new Set(prev);
+        if (next.has(sectionKey)) {
+          next.delete(sectionKey);
+        } else {
+          next.add(sectionKey);
+        }
+        return next;
+      });
+      if (willCollapse) {
+        setAddingTarget((cur) =>
+          cur?.kind === 'section' && cur.columnID === sectionKey ? null : cur,
+        );
       }
-      return next;
-    });
-  }, []);
+    },
+    [collapsedSections],
+  );
 
   const openSectionQuickAdd = useCallback((columnID: string) => {
     setQuickAddPrefill(null);
     setQuickAddSeed('');
-    setAddingColumnID(columnID);
+    setAddingTarget({ kind: 'section', columnID });
     setCollapsedSections((prev) => {
       if (!prev.has(columnID)) return prev;
       const next = new Set(prev);
@@ -256,16 +271,16 @@ export function WorkbenchTasksPanel({
   }, []);
 
   const closeInlineQuickAdd = useCallback(() => {
-    const closingID = effectiveAddingColumnID;
-    setAddingColumnID(null);
+    const closingColumnID = addingTarget?.kind === 'section' ? addingTarget.columnID : null;
+    setAddingTarget(null);
     setQuickAddSeed('');
     setQuickAddPrefill(null);
-    if (closingID && closingID !== 'inbox') {
+    if (closingColumnID) {
       requestAnimationFrame(() => {
-        addButtonRefs.current.get(closingID)?.focus();
+        addButtonRefs.current.get(closingColumnID)?.focus();
       });
     }
-  }, [effectiveAddingColumnID]);
+  }, [addingTarget]);
 
   const handleQuickAddSubmit = useCallback(
     async (targetColumn: TaskColumn | undefined, payload: QuickAddSubmitPayload): Promise<boolean> => {
@@ -283,10 +298,16 @@ export function WorkbenchTasksPanel({
         });
         setQuickAddSeed('');
         setQuickAddPrefill(null);
+        const hiddenByTagFilter =
+          filter.tags.length > 0 && !taskMatchesAnyTagFilter(created.tags, filter.tags);
+        const detailParts = [
+          created.title,
+          ...(hiddenByTagFilter ? ['Hidden by active tag filter'] : []),
+        ].filter(Boolean);
         showToast({
           id: 'workbench-quick-add',
           message: `Added to ${columnName} · ${created.ref}`,
-          detail: created.title,
+          detail: detailParts.join(' · '),
           action: {
             label: 'Open',
             run: () => onOpenTask(created.ref),
@@ -302,7 +323,7 @@ export function WorkbenchTasksPanel({
         return false;
       }
     },
-    [createTask, onOpenTask],
+    [createTask, filter.tags, onOpenTask],
   );
 
   const handleShowNow = useCallback(
@@ -332,28 +353,26 @@ export function WorkbenchTasksPanel({
   const handleChangeScope = useCallback(
     (nextScope: WorkbenchTaskScope) => {
       if (nextScope === filter.scope) return;
-      if (nextScope !== 'columns' && !isAddingInbox) {
-        setAddingColumnID(null);
+      if (nextScope !== 'columns') {
+        setAddingTarget((cur) => (cur?.kind === 'section' ? null : cur));
       }
       onUpdateFilter({ workbench_task_scope: nextScope });
     },
-    [filter.scope, isAddingInbox, onUpdateFilter],
+    [filter.scope, onUpdateFilter],
   );
 
   const handleToggleColumn = useCallback(
     (columnID: string) => {
       const next = toggleColumnFilter(filter.columns, columnID, activeColumns);
       if (next === null) return;
-      if (
-        addingColumnID === columnID
-        && next.length > 0
-        && !next.includes(columnID)
-      ) {
-        setAddingColumnID(null);
+      if (next.length > 0 && !next.includes(columnID)) {
+        setAddingTarget((cur) =>
+          cur?.kind === 'section' && cur.columnID === columnID ? null : cur,
+        );
       }
       onUpdateFilter({ workbench_task_columns: next });
     },
-    [activeColumns, addingColumnID, filter.columns, onUpdateFilter],
+    [activeColumns, filter.columns, onUpdateFilter],
   );
 
   const handleToggleTag = useCallback(
@@ -479,7 +498,7 @@ export function WorkbenchTasksPanel({
     && activeColumns.length > 0
     && selectedColumns.length < activeColumns.length;
 
-  const showFloatingInboxBanner = isAddingInbox && !inboxSectionVisible;
+  const showFloatingInboxBanner = addingTarget?.kind === 'banner';
 
   return (
     <div className="workbench-tasks-panel" data-testid="workbench-tasks-panel" data-scope={filter.scope}>
@@ -548,41 +567,47 @@ export function WorkbenchTasksPanel({
 
       {filter.scope === 'columns' && (
         <div className="workbench-task-sections" data-testid="workbench-task-rows">
-          {columnGroups.map((group) => (
-            <WorkbenchColumnSection
-              key={group.column.id}
-              group={group}
-              collapsed={collapsedSections.has(group.column.id)}
-              canDrag={canDrag}
-              draggingID={draggingID}
-              drop={drop}
-              isAdding={effectiveAddingColumnID === group.column.id}
-              userID={userID}
-              today={today}
-              timeFormat={timeFormat}
-              pendingToggle={pendingToggle}
-              quickAddKey={quickAddKey}
-              quickAddSeed={quickAddSeed}
-              quickAddPrefill={quickAddPrefill}
-              quickAddInputRef={quickAddInputRef}
-              registerAddButton={(el) => {
-                if (el) addButtonRefs.current.set(group.column.id, el);
-                else addButtonRefs.current.delete(group.column.id);
-              }}
-              onToggleCollapse={() => toggleSection(group.column.id)}
-              onUpdateDrop={updateDrop}
-              onOpenQuickAdd={() => openSectionQuickAdd(group.column.id)}
-              onCloseQuickAdd={closeInlineQuickAdd}
-              onSubmitQuickAdd={(payload) => handleQuickAddSubmit(group.column, payload)}
-              onPrefillConsumed={() => setQuickAddPrefill(null)}
-              onOpenTask={onOpenTask}
-              onToggleDone={onToggleDone}
-            />
-          ))}
-          {!isLoading && columnGroups.length === 0 && (
-            <p className="workbench-task-empty" data-testid="workbench-task-empty">
-              No active columns available.
-            </p>
+          {isLoading && columnGroups.length === 0 ? (
+            <p className="workbench-task-empty" role="status">Loading tasks…</p>
+          ) : (
+            <>
+              {columnGroups.map((group) => (
+                <WorkbenchColumnSection
+                  key={group.column.id}
+                  group={group}
+                  collapsed={collapsedSections.has(group.column.id)}
+                  canDrag={canDrag}
+                  draggingID={draggingID}
+                  drop={drop}
+                  isAdding={addingTarget?.kind === 'section' && addingTarget.columnID === group.column.id}
+                  userID={userID}
+                  today={today}
+                  timeFormat={timeFormat}
+                  pendingToggle={pendingToggle}
+                  quickAddKey={quickAddKey}
+                  quickAddSeed={quickAddSeed}
+                  quickAddPrefill={quickAddPrefill}
+                  quickAddInputRef={quickAddInputRef}
+                  registerAddButton={(el) => {
+                    if (el) addButtonRefs.current.set(group.column.id, el);
+                    else addButtonRefs.current.delete(group.column.id);
+                  }}
+                  onToggleCollapse={() => toggleSection(group.column.id)}
+                  onUpdateDrop={updateDrop}
+                  onOpenQuickAdd={() => openSectionQuickAdd(group.column.id)}
+                  onCloseQuickAdd={closeInlineQuickAdd}
+                  onSubmitQuickAdd={(payload) => handleQuickAddSubmit(group.column, payload)}
+                  onPrefillConsumed={() => setQuickAddPrefill(null)}
+                  onOpenTask={onOpenTask}
+                  onToggleDone={onToggleDone}
+                />
+              ))}
+              {!isLoading && columnGroups.length === 0 && (
+                <p className="workbench-task-empty" data-testid="workbench-task-empty">
+                  No active columns available.
+                </p>
+              )}
+            </>
           )}
         </div>
       )}
@@ -863,16 +888,20 @@ function WorkbenchColumnSection({
     });
   }, [canDrag]);
 
-  const { lines, end } = useMemo(() => {
-    if (!canDrag) return { lines: new Map<string, 'before' | 'after'>(), end: false };
+  const { lines, end, dropTarget } = useMemo(() => {
+    if (!canDrag) {
+      return { lines: new Map<string, 'before' | 'after'>(), end: false, dropTarget: false };
+    }
     if (collapsed) {
       const sameCol = draggingID !== null && group.tasks.some((t) => t.id === draggingID);
       return {
         lines: new Map<string, 'before' | 'after'>(),
-        end: !sameCol && drop?.group === group.column.id && draggingID !== null,
+        end: false,
+        dropTarget: !sameCol && drop?.group === group.column.id && draggingID !== null,
       };
     }
-    return dropLines(group.tasks, drop, group.column.id, draggingID);
+    const result = dropLines(group.tasks, drop, group.column.id, draggingID);
+    return { ...result, dropTarget: false };
   }, [canDrag, collapsed, draggingID, drop, group.column.id, group.tasks]);
 
   const isInbox = group.column.role === 'inbox';
@@ -887,6 +916,7 @@ function WorkbenchColumnSection({
       data-testid={`workbench-section-${group.slug}`}
       data-collapsed={collapsed ? 'true' : undefined}
       data-drop-end={end ? 'true' : undefined}
+      data-drop-target={dropTarget ? 'true' : undefined}
     >
       <h3 id={headingId} className="workbench-task-section-heading">
         <button

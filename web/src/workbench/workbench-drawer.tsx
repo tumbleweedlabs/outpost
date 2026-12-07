@@ -186,6 +186,7 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
   const tasksQuery = useTasksList(userID, taskListView, {
     enabled: showTasksPanel,
     tags: taskFilter.tags,
+    keepPreviousDataSameView: true,
   });
   const taskTagsQuery = useTaskTags(userID, {
     enabled: showTasksPanel,
