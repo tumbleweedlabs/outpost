@@ -127,6 +127,7 @@ export function TaskFloatBar({ userID }: { userID: string }) {
   const broadcastTriggered = useTaskFloatStore((s) => s.broadcastTriggered);
   const markBroadcastTriggered = useTaskFloatStore((s) => s.markBroadcastTriggered);
   const addToTaskPickerOpen = useTaskFloatStore((s) => s.addToTaskPickerOpen);
+  const setAddToTaskPickerOpen = useTaskFloatStore((s) => s.setAddToTaskPickerOpen);
   const quickAddRequest = useTaskFloatStore((s) => s.quickAddRequest);
   const phoneQuickAddOpen = useTaskFloatStore((s) => s.phoneQuickAddOpen);
   const closePhoneQuickAdd = useTaskFloatStore((s) => s.closePhoneQuickAdd);
@@ -168,8 +169,11 @@ export function TaskFloatBar({ userID }: { userID: string }) {
     if (useTaskFloatStore.getState().phoneQuickAddOpen) {
       closePhoneQuickAdd();
     }
+    if (useTaskFloatStore.getState().addToTaskPickerOpen) {
+      setAddToTaskPickerOpen(false);
+    }
     clearFocusQuickAddRequest();
-  }, [clearFocusQuickAddRequest, closePhoneQuickAdd, pathname, setOpenTaskRef]);
+  }, [clearFocusQuickAddRequest, closePhoneQuickAdd, pathname, setAddToTaskPickerOpen, setOpenTaskRef]);
 
   // Cross-tab BroadcastChannel sync with /tasks/float pop-out window.
   useEffect(() => {
@@ -304,6 +308,12 @@ export function TaskFloatBar({ userID }: { userID: string }) {
     void navigate({ to: '/tasks' });
   }, [navigate]);
 
+  const handleBarKeyDown = useCallback((event: React.KeyboardEvent<HTMLElement>) => {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    document.getElementById('workspace-main')?.focus();
+  }, []);
+
   const shouldMountNow = shouldMountTaskFloatSurface({
     inTasks,
     isPhone,
@@ -339,6 +349,7 @@ export function TaskFloatBar({ userID }: { userID: string }) {
       data-view="minimized"
       data-folded={autoFolded ? 'true' : undefined}
       aria-label="Task List"
+      onKeyDown={handleBarKeyDown}
     >
       <header className="task-float-header">
         <button
@@ -407,9 +418,13 @@ export function TaskFloatBar({ userID }: { userID: string }) {
   ) : null;
 
   if (mountSurface) {
+    // Only keep the minimized bar as Suspense fallback when the float is actually
+    // minimized (or auto-folded), so a saved docked/expanded view never flashes as
+    // a bottom-right bar before jumping open.
+    const suspenseFallback = view === 'minimized' || autoFolded ? minimizedBar : null;
     return (
-      <Suspense fallback={minimizedBar}>
-        <LazyTaskFloatSurface userID={userID} mode="in-tab" hostManaged />
+      <Suspense fallback={suspenseFallback}>
+        <LazyTaskFloatSurface userID={userID} mode="in-tab" />
       </Suspense>
     );
   }

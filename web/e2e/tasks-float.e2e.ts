@@ -487,18 +487,35 @@ test.describe('on phones (< 768px)', () => {
 
     // Verify tasks.css mobile media query loaded with the lazy chunk: full-viewport sheet,
     // single-column stacked layout (main above fields), and zero horizontal overflow.
-    const dialogBox = (await dialog.boundingBox())!;
-    expect(Math.round(dialogBox.x)).toBe(0);
-    expect(Math.round(dialogBox.y)).toBe(0);
-    expect(Math.round(dialogBox.width)).toBe(390);
-    expect(Math.round(dialogBox.height)).toBe(844);
-
-    const mainBox = (await dialog.locator('.task-dialog-main').boundingBox())!;
-    const fieldsBox = (await dialog.locator('.task-dialog-fields').boundingBox())!;
-    expect(fieldsBox.y).toBeGreaterThanOrEqual(mainBox.y + mainBox.height - 1);
-    expect(Math.abs(fieldsBox.x - mainBox.x)).toBeLessThanOrEqual(2);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-    expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    await expect
+      .poll(async () => {
+        const dialogBox = await dialog.boundingBox();
+        const mainBox = await dialog.locator('.task-dialog-main').boundingBox();
+        const fieldsBox = await dialog.locator('.task-dialog-fields').boundingBox();
+        if (!dialogBox || !mainBox || !fieldsBox) return null;
+        const docScrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+        const dialogFitsWidth = await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
+        return {
+          x: Math.round(dialogBox.x),
+          y: Math.round(dialogBox.y),
+          width: Math.round(dialogBox.width),
+          height: Math.round(dialogBox.height),
+          stacked: fieldsBox.y >= mainBox.y + mainBox.height - 1,
+          aligned: Math.abs(fieldsBox.x - mainBox.x) <= 2,
+          docFitsViewport: docScrollWidth <= 390,
+          dialogFitsWidth,
+        };
+      })
+      .toEqual({
+        x: 0,
+        y: 0,
+        width: 390,
+        height: 844,
+        stacked: true,
+        aligned: true,
+        docFitsViewport: true,
+        dialogFitsWidth: true,
+      });
 
     await dialog.getByTestId('task-dialog-close').click();
     await expect(dialog).not.toBeVisible();

@@ -85,8 +85,7 @@ export function isPopoutChannelMessage(type: FloatChannelMessage['type']): boole
   return (
     type === 'popout-opened' ||
     type === 'popout-pong' ||
-    type === 'popout-closed' ||
-    type === 'focus-quick-add'
+    type === 'popout-closed'
   );
 }
 

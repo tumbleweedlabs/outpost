@@ -75,7 +75,6 @@ import {
   getPopoutWindow,
   isTasksPath,
   NARROW_COMPOSE_MEDIA_QUERY,
-  nextToggleOutcome,
   PHONE_MEDIA_QUERY,
   postFloatMessage,
   resolveFloatSource,
@@ -621,11 +620,9 @@ function TaskPhoneQuickAddDialog({
 export interface TaskFloatSurfaceProps {
   userID: string;
   mode: 'in-tab' | 'window';
-  /** True when mounted by TaskFloatBar, which owns hydration, in-tab BroadcastChannel, and toggleRequest. */
-  hostManaged?: boolean;
 }
 
-export function TaskFloatSurface({ userID, mode, hostManaged = false }: TaskFloatSurfaceProps) {
+export function TaskFloatSurface({ userID, mode }: TaskFloatSurfaceProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const pathname = useLocation({ select: (location) => location.pathname });
@@ -644,7 +641,6 @@ export function TaskFloatSurface({ userID, mode, hostManaged = false }: TaskFloa
   const setShownOverride = useTaskFloatStore((s) => s.setShownOverride);
   const sourceOverride = useTaskFloatStore((s) => s.sourceOverride);
   const setSourceOverride = useTaskFloatStore((s) => s.setSourceOverride);
-  const toggleRequest = useTaskFloatStore((s) => s.toggleRequest);
   const focusQuickAddRequest = useTaskFloatStore((s) => s.focusQuickAddRequest);
   const requestFocusQuickAdd = useTaskFloatStore((s) => s.requestFocusQuickAdd);
   const clearFocusQuickAddRequest = useTaskFloatStore((s) => s.clearFocusQuickAddRequest);
@@ -695,37 +691,25 @@ export function TaskFloatSurface({ userID, mode, hostManaged = false }: TaskFloa
   const [quickAddKey, setQuickAddKey] = useState(0);
   const [flash, setFlash] = useState<{ ref: string; title: string } | null>(null);
 
-  // Close overlays opened from the floating Task List when the route changes (e.g. clicking a [[note]] link or navigating to /tasks).
+  // Close surface-local overlays when the route changes (TaskFloatBar clears store-level overlays).
   const prevPathnameRef = useRef(pathname);
   useEffect(() => {
     if (mode !== 'in-tab') return;
     if (prevPathnameRef.current === pathname) return;
     prevPathnameRef.current = pathname;
-    if (!hostManaged) {
-      if (useTaskFloatStore.getState().openTaskRef !== null) {
-        setOpenTaskRef(null);
-      }
-      if (useTaskFloatStore.getState().phoneQuickAddOpen) {
-        closePhoneQuickAdd();
-      }
-      clearFocusQuickAddRequest();
-    }
     closeAddToExistingTaskPicker();
     setSnoozeDialog(null);
     setTagDialog(null);
-  }, [clearFocusQuickAddRequest, closePhoneQuickAdd, hostManaged, mode, pathname, setOpenTaskRef, setSnoozeDialog, setTagDialog]);
+  }, [mode, pathname, setSnoozeDialog, setTagDialog]);
 
-  // Hydrate per-device localStorage view state when mounted standalone (outside TaskFloatBar).
+  // Clear any pending "added to Inbox" flash timer on unmount or user change.
   useEffect(() => {
-    if (mode === 'in-tab' && !hostManaged) {
-      useTaskFloatStore.getState().hydrateUser(userID);
-    }
     return () => {
       if (flashTimerRef.current !== undefined) {
         window.clearTimeout(flashTimerRef.current);
       }
     };
-  }, [hostManaged, mode, userID]);
+  }, [userID]);
 
   const focusQuickAdd = useCallback(() => {
     const existing =
@@ -743,12 +727,11 @@ export function TaskFloatSurface({ userID, mode, hostManaged = false }: TaskFloa
     });
   }, []);
 
-  // Cross-tab BroadcastChannel sync with /tasks/float pop-out window.
-  // When hostManaged is true in-tab, TaskFloatBar owns the in-tab BroadcastChannel listener.
+  // Cross-tab BroadcastChannel sync for the standalone /tasks/float pop-out window.
+  // In-tab BroadcastChannel sync is owned by TaskFloatBar.
   useEffect(() => {
     const channel = floatChannel;
-    if (!channel) return;
-    if (mode === 'in-tab' && hostManaged) return;
+    if (!channel || mode !== 'window') return;
     const onMessage = (event: MessageEvent<unknown>) => {
       const msg = event.data as Partial<FloatChannelMessage> | null;
       if (!msg || typeof msg !== 'object' || msg.userID !== userID) return;
@@ -756,39 +739,27 @@ export function TaskFloatSurface({ userID, mode, hostManaged = false }: TaskFloa
         void queryClient.invalidateQueries({ queryKey: preferencesQuery(userID).queryKey });
         return;
       }
-      if (mode === 'in-tab') {
-        if (msg.type === 'popout-opened' || msg.type === 'popout-pong') {
-          setPopoutOpen(true);
-        } else if (msg.type === 'popout-closed') {
-          setPopoutWindow(null);
-          setPopoutOpen(false);
+      if (msg.type === 'popout-ping') {
+        postFloatMessage({ type: 'popout-pong', userID });
+      } else if (msg.type === 'focus-quick-add') {
+        window.focus();
+        if (msg.prefill) {
+          setQuickAddPrefill(msg.prefill);
+          setQuickAddSeed(msg.prefill.title ?? '');
+          setQuickAddKey((k) => k + 1);
+        } else if (typeof msg.seed === 'string') {
+          setQuickAddPrefill(null);
+          setQuickAddSeed(msg.seed);
+          setQuickAddKey((k) => k + 1);
         }
-      } else if (mode === 'window') {
-        if (msg.type === 'popout-ping') {
-          postFloatMessage({ type: 'popout-pong', userID });
-        } else if (msg.type === 'focus-quick-add') {
-          window.focus();
-          if (msg.prefill) {
-            setQuickAddPrefill(msg.prefill);
-            setQuickAddSeed(msg.prefill.title ?? '');
-            setQuickAddKey((k) => k + 1);
-          } else if (typeof msg.seed === 'string') {
-            setQuickAddPrefill(null);
-            setQuickAddSeed(msg.seed);
-            setQuickAddKey((k) => k + 1);
-          }
-          focusQuickAdd();
-        }
+        focusQuickAdd();
       }
     };
     channel.addEventListener('message', onMessage);
-    if (mode === 'in-tab') {
-      postFloatMessage({ type: 'popout-ping', userID });
-    }
     return () => {
       channel.removeEventListener('message', onMessage);
     };
-  }, [focusQuickAdd, hostManaged, mode, queryClient, setPopoutOpen, userID]);
+  }, [focusQuickAdd, mode, queryClient, userID]);
 
   const shown = mode === 'window' ? true : (shownOverride ?? prefs?.tasks_float_shown ?? true);
   const rawSource = sourceOverride ?? prefs?.tasks_float_source ?? 'today';
@@ -885,59 +856,6 @@ export function TaskFloatSurface({ userID, mode, hostManaged = false }: TaskFloa
     clearFocusQuickAddRequest(focusQuickAddRequest);
     focusQuickAdd();
   }, [clearFocusQuickAddRequest, focusQuickAdd, focusQuickAddRequest, isCollapsed, isVisible, mode]);
-
-  // Handle `]` shortcut and Workspace Header toggle requests when mounted standalone (outside TaskFloatBar).
-  const lastToggleRef = useRef(toggleRequest);
-  useEffect(() => {
-    if (mode !== 'in-tab' || hostManaged) return;
-    if (toggleRequest === lastToggleRef.current) return;
-    lastToggleRef.current = toggleRequest;
-    if (inTasks || isPhone) return;
-
-    if (popoutOpen) {
-      const popup = getPopoutWindow();
-      if (popup?.closed) {
-        setPopoutWindow(null);
-        setPopoutOpen(false);
-      } else {
-        postFloatMessage({ type: 'focus-quick-add', userID });
-        popup?.focus();
-        return;
-      }
-    }
-
-    const currentShown = useTaskFloatStore.getState().shownOverride ?? prefs?.tasks_float_shown ?? true;
-    const currentView = useTaskFloatStore.getState().view;
-    const outcome = nextToggleOutcome(currentShown, currentView);
-
-    if (outcome.nextView !== currentView) {
-      setView(outcome.nextView, userID);
-    }
-    if (outcome.nextShown !== currentShown) {
-      persistShown(outcome.nextShown);
-    }
-    if (outcome.focusQuickAdd) {
-      if (isNarrowForCompose && composeDockedOpen) {
-        useCompose.getState().setView('minimized');
-      }
-      requestFocusQuickAdd();
-    }
-  }, [
-    composeDockedOpen,
-    hostManaged,
-    inTasks,
-    isNarrowForCompose,
-    isPhone,
-    mode,
-    persistShown,
-    popoutOpen,
-    prefs?.tasks_float_shown,
-    requestFocusQuickAdd,
-    setPopoutOpen,
-    setView,
-    toggleRequest,
-    userID,
-  ]);
 
   // Handle `+ New` -> New task and `create:task ...` outside `/tasks`.
   useEffect(() => {
@@ -1447,11 +1365,6 @@ export function TaskFloatSurface({ userID, mode, hostManaged = false }: TaskFloa
 }
 
 export default TaskFloatSurface;
-
-/** Mounted standalone (outside TaskFloatBar) to host the floating Task List, phone + quick-add, and TaskDialogHost. */
-export function TaskFloat({ userID }: { userID: string }) {
-  return <TaskFloatSurface userID={userID} mode="in-tab" />;
-}
 
 /** Standalone popped-out Task List window served at `/tasks/float`. */
 export function TaskFloatWindow({ userID }: { userID: string }) {
