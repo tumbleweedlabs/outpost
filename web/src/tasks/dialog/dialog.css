@@ -1,0 +1,845 @@
+@reference "../../styles.css";
+
+@layer components.tasks {
+  /* ------------------------------------------------------------ Delete column dialog */
+  .tasks-delete-column-form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+    padding: 0 1.25rem 1.25rem;
+  }
+
+  .tasks-delete-column-copy {
+    font-size: 0.875rem;
+    color: var(--text-secondary);
+  }
+
+  .tasks-delete-column-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    font-size: 0.8125rem;
+  }
+
+  .tasks-delete-column-field label {
+    font-weight: 500;
+    color: var(--text-primary);
+  }
+
+  .tasks-delete-column-field select {
+    padding: 0.45rem 0.6rem;
+    border-radius: 0.4rem;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    font-size: 0.875rem;
+  }
+
+  /* ------------------------------------------------------------ Make subtask of dialog */
+  .tasks-nest-dialog {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    padding: 0 1.25rem 1.25rem;
+    min-inline-size: min(26rem, calc(100vw - 3rem));
+  }
+
+  .tasks-nest-note {
+    font-size: 0.8125rem;
+    color: var(--text-secondary);
+  }
+
+  .tasks-nest-search {
+    inline-size: 100%;
+    padding: 0.45rem 0.6rem;
+    border-radius: 0.4rem;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    font-size: 0.875rem;
+  }
+
+  .tasks-nest-search:focus {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+  }
+
+  .tasks-nest-empty {
+    font-size: 0.8125rem;
+    color: var(--text-muted);
+    padding: 0.75rem 0;
+  }
+
+  .tasks-nest-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    max-block-size: 18rem;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .tasks-nest-option {
+    inline-size: 100%;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.45rem 0.55rem;
+    border-radius: 0.4rem;
+    font-size: 0.8125rem;
+    color: var(--text-primary);
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .tasks-nest-option[aria-disabled="true"] {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .tasks-nest-option[data-active],
+  .tasks-nest-option:hover {
+    background: var(--bg-hover);
+  }
+
+  .tasks-nest-option-ref {
+    flex: none;
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tasks-nest-option-title {
+    flex: 1;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .tasks-nest-option-col {
+    flex: none;
+    font-size: 0.72rem;
+    color: var(--text-muted);
+  }
+
+  /* ------------------------------------------------------------ Task dialog */
+  .task-dialog {
+    /* Fixed size so stepping between tasks never jumps under the pointer. */
+    margin: auto;
+    padding: 0;
+    inline-size: min(56rem, calc(100vw - 2rem));
+    block-size: min(40rem, 85dvh);
+    max-inline-size: calc(100vw - 2rem);
+    max-block-size: 85dvh;
+    overflow: hidden;
+    border-radius: 0.75rem;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-overlay);
+  }
+
+  .task-dialog:modal {
+    overscroll-behavior: contain;
+  }
+
+  .task-dialog::backdrop {
+    background: var(--overlay-scrim);
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
+
+  .task-dialog-body {
+    display: flex;
+    flex-direction: column;
+    block-size: 100%;
+    min-block-size: 0;
+  }
+
+  .task-dialog-header {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.4rem 0.5rem 0.4rem 1rem;
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .task-dialog-crumbs {
+    flex: 1;
+    min-inline-size: 0;
+    display: flex;
+    align-items: center;
+    gap: 0.3rem;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    overflow: hidden;
+  }
+
+  .task-dialog-crumbs > svg {
+    flex: none;
+  }
+
+  .task-dialog-column {
+    flex: none;
+    white-space: nowrap;
+  }
+
+  .task-dialog-crumb-parent {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-secondary);
+    border-radius: 0.25rem;
+    padding: 0.1rem 0.25rem;
+  }
+
+  .task-dialog-crumb-parent:hover {
+    background: var(--bg-hover);
+    color: var(--accent-text);
+  }
+
+  .task-dialog-crumb-current {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .task-dialog-nav {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 0.125rem;
+  }
+
+  .task-dialog-conflict {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.5rem 1rem;
+    font-size: 0.8125rem;
+    background: color-mix(in srgb, var(--status-warn) 14%, var(--bg-elevated));
+    border-block-end: 1px solid var(--border-hairline);
+    color: var(--text-primary);
+  }
+
+  .task-dialog-columns {
+    flex: 1;
+    min-block-size: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 15rem;
+  }
+
+  .task-dialog-main,
+  .task-dialog-fields {
+    min-block-size: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .task-dialog-main {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+    padding: 1rem 1.25rem;
+  }
+
+  .task-dialog-title-row {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+  }
+
+  .task-dialog-title-row .task-check {
+    inline-size: 1.2rem;
+    block-size: 1.2rem;
+    margin-block-start: 0;
+  }
+
+  .task-dialog-title {
+    flex: 1;
+    min-inline-size: 0;
+    font-size: 1.125rem;
+    font-weight: 600;
+    line-height: 1.35;
+    background: transparent;
+    border: 0;
+    padding: 0.15rem 0;
+    color: var(--text-primary);
+  }
+
+  .task-dialog-title:focus {
+    outline: none;
+    box-shadow: 0 1px 0 var(--accent);
+  }
+
+  .task-dialog-description {
+    border-radius: 0.45rem;
+    background: var(--bg-subtle);
+    border: 1px solid transparent;
+    transition: border-color 120ms;
+  }
+
+  .task-dialog-description:focus-within {
+    border-color: var(--border-strong);
+  }
+
+  .task-dialog-description .notes-editor-host,
+  .task-dialog-description-loading {
+    min-block-size: 6.5rem;
+    max-block-size: none;
+  }
+
+  .task-dialog-section h3 {
+    font-size: 0.6875rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+    margin-block-end: 0.35rem;
+  }
+
+  .task-dialog-subtasks {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .task-dialog-subtasks li {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.3rem 0.35rem;
+    font-size: 0.8125rem;
+    border-radius: 0.35rem;
+  }
+
+  .task-dialog-subtasks li:hover {
+    background: var(--bg-hover);
+  }
+
+  .task-dialog-subtasks li > button:not(.task-check) {
+    flex: 1;
+    min-inline-size: 0;
+    text-align: start;
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+  }
+
+  .task-dialog-subtasks li[data-done] > button:not(.task-check) {
+    text-decoration: line-through;
+    color: var(--text-muted);
+  }
+
+  .task-dialog-add-sub {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.35rem;
+    color: var(--text-muted);
+    border-radius: 0.35rem;
+  }
+
+  .task-dialog-add-sub:focus-within {
+    background: var(--bg-subtle);
+  }
+
+  .task-dialog-add-sub input {
+    flex: 1;
+    min-inline-size: 0;
+    background: transparent;
+    border: 0;
+    font-size: 0.8125rem;
+    color: var(--text-primary);
+  }
+
+  .task-dialog-add-sub input:focus {
+    outline: none;
+  }
+
+  .task-dialog-fields {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 1rem;
+    border-inline-start: 1px solid var(--border-hairline);
+    background: var(--bg-subtle);
+  }
+
+  .task-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+
+  .task-field-label {
+    font-size: 0.6875rem;
+    font-weight: 600;
+    color: var(--text-muted);
+  }
+
+  .task-field select,
+  .task-field input {
+    padding: 0.35rem 0.45rem;
+    border-radius: 0.35rem;
+    font-size: 0.8125rem;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-hairline);
+    color: var(--text-primary);
+  }
+
+  .task-field select:disabled,
+  .task-field input:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+
+  .task-dialog-footer {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1rem;
+    padding: 0.5rem 1rem;
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    border-block-start: 1px solid var(--border-hairline);
+  }
+
+  .task-dialog-status {
+    flex: 1;
+    display: grid;
+    place-items: center;
+    padding: 2rem;
+    font-size: 0.875rem;
+    color: var(--text-muted);
+  }
+
+  .task-dialog-banner {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.45rem 1rem;
+    font-size: 0.8125rem;
+    background: var(--bg-subtle);
+    border-block-end: 1px solid var(--border-hairline);
+    color: var(--text-secondary);
+  }
+
+  .task-dialog-event-deleted {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.5rem 1rem;
+    font-size: 0.8125rem;
+    background: color-mix(in srgb, var(--status-warn) 14%, var(--bg-elevated));
+    border-block-end: 1px solid var(--border-hairline);
+    color: var(--text-primary);
+  }
+
+  .task-dialog-event-deleted-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex: none;
+  }
+
+  .task-dialog-follow-summary {
+    display: block;
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: var(--accent-text);
+    line-height: 1.35;
+  }
+
+  /* ------------------------------------------------------------ Follow detach dialog */
+  .task-follow-detach-dialog {
+    margin: auto;
+    padding: 1.25rem;
+    inline-size: min(26rem, calc(100vw - 2rem));
+    max-inline-size: calc(100vw - 2rem);
+    border-radius: 0.75rem;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-overlay);
+  }
+
+  .task-follow-detach-dialog[open] {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .task-follow-detach-dialog:modal {
+    overscroll-behavior: contain;
+  }
+
+  .task-follow-detach-dialog::backdrop {
+    background: var(--overlay-scrim);
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
+
+  .task-follow-detach-title {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 600;
+    line-height: 1.35;
+  }
+
+  .task-follow-detach-message {
+    margin: 0;
+    font-size: 0.875rem;
+    line-height: 1.45;
+    color: var(--text-secondary);
+  }
+
+  .task-follow-detach-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    margin-block-start: 0.25rem;
+  }
+
+  /* ------------------------------------------------------------ Date pickers & Snooze dialog */
+  .task-date-control,
+  .task-time-input-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+  }
+
+  .task-date-trigger {
+    flex: 1;
+    min-inline-size: 0;
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.35rem 0.5rem;
+    border-radius: 0.35rem;
+    font-size: 0.8125rem;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-hairline);
+    color: var(--text-primary);
+    text-align: start;
+  }
+
+  .task-date-trigger[data-empty] {
+    color: var(--text-muted);
+  }
+
+  .task-date-trigger:hover:not(:disabled) {
+    border-color: var(--border-strong);
+  }
+
+  .task-date-trigger:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+  }
+
+  .task-time-input-wrap input {
+    flex: 1;
+    min-inline-size: 0;
+  }
+
+  .task-time-input-wrap input[aria-invalid="true"] {
+    border-color: var(--status-err);
+  }
+
+  .task-inline-clear {
+    flex: none;
+    display: grid;
+    place-items: center;
+    inline-size: 1.5rem;
+    block-size: 1.5rem;
+    border-radius: 0.3rem;
+    color: var(--text-muted);
+  }
+
+  .task-inline-clear:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .task-date-popover {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.65rem;
+    inline-size: 16rem;
+  }
+
+  .task-date-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+  }
+
+  .task-date-preset-btn {
+    padding: 0.2rem 0.45rem;
+    font-size: 0.75rem;
+    min-block-size: 1.6rem;
+  }
+
+  .task-dialog-schedule-note,
+  .task-dialog-upcoming-note {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    font-size: 0.72rem;
+    color: var(--text-muted);
+  }
+
+  .task-dialog-show-now {
+    font-size: 0.72rem;
+    font-weight: 550;
+    color: var(--accent-text);
+    white-space: nowrap;
+  }
+
+  .task-dialog-show-now:hover:not(:disabled) {
+    text-decoration: underline;
+  }
+
+  .task-snooze-dialog {
+    margin: auto;
+    padding: 0;
+    inline-size: min(19.5rem, calc(100vw - 2rem));
+    max-inline-size: calc(100vw - 2rem);
+    border-radius: 0.75rem;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-overlay);
+    overflow: hidden;
+  }
+
+  .task-snooze-dialog::backdrop {
+    background: var(--overlay-scrim);
+  }
+
+  .task-snooze-dialog-inner {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .task-snooze-dialog-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.65rem 0.65rem 0.55rem 1rem;
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .task-snooze-dialog-header h2 {
+    font-size: 0.875rem;
+    font-weight: 600;
+  }
+
+  .task-snooze-presets {
+    display: flex;
+    flex-direction: column;
+    padding: 0.4rem;
+    gap: 2px;
+  }
+
+  .task-snooze-option {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.45rem 0.65rem;
+    border-radius: 0.4rem;
+    font-size: 0.8125rem;
+    color: var(--text-primary);
+    text-align: start;
+  }
+
+  .task-snooze-option:hover:not(:disabled),
+  .task-snooze-option:focus-visible {
+    background: var(--bg-hover);
+    outline: none;
+  }
+
+  .task-snooze-option:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+
+  .task-snooze-option:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .task-snooze-pick-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+  }
+
+  .task-snooze-custom {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 0.85rem 1rem 1rem;
+  }
+
+  .task-snooze-time-row {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+
+  .task-snooze-zone {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+  }
+
+  .task-snooze-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.45rem;
+  }
+
+  /* ------------------------------------------------------------ Recurrence editor */
+  .task-recurrence {
+    gap: 0.4rem;
+  }
+
+  .task-recurrence-inline-row {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  .task-recurrence-inline-label {
+    font-size: 0.75rem;
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+
+  .task-recurrence-num {
+    inline-size: 3.5rem;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .task-recurrence-weekdays {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 0.2rem;
+    border: 0;
+    padding: 0;
+    margin: 0;
+  }
+
+  .task-recurrence-day {
+    display: grid;
+    place-items: center;
+    block-size: 1.65rem;
+    border-radius: 0.35rem;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    font-size: 0.7rem;
+    font-weight: 600;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .task-recurrence-day:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+  }
+
+  .task-recurrence-day[data-active] {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-fg);
+  }
+
+  .task-recurrence-day:has(input:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  .task-recurrence-stop {
+    align-self: flex-start;
+    padding: 0.2rem 0.55rem;
+    font-size: 0.75rem;
+  }
+
+  /* ------------------------------------------------------------ Tag action dialog */
+  .tasks-tag-dialog-form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+    padding: 0 1.25rem 1.25rem;
+  }
+
+  .tasks-tag-dialog-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+
+  /* ------------------------------------------------------------ Dialog responsive, forced-colors & motion overrides */
+  @media (width < 768px) {
+    .task-dialog {
+      margin: 0;
+      inset: 0;
+      inline-size: 100dvw;
+      max-inline-size: 100dvw;
+      block-size: 100dvh;
+      max-block-size: 100dvh;
+      border-radius: 0;
+      border: 0;
+      box-shadow: none;
+    }
+
+    .task-dialog-columns {
+      grid-template-columns: minmax(0, 1fr);
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
+
+    .task-dialog-main,
+    .task-dialog-fields {
+      overflow-y: visible;
+    }
+
+    .task-dialog-fields {
+      border-inline-start: 0;
+      border-block-start: 1px solid var(--border-hairline);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .task-dialog[open] {
+      border: 1px solid CanvasText;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .task-dialog-description {
+      transition: none;
+    }
+  }
+}

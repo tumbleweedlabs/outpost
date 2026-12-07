@@ -284,3 +284,75 @@ test('Tasks rail badge honors Count, Dot, and Off modes, hides at zero, and skip
   await expect(rail.getByTestId('tasks-rail-count')).toHaveText('2');
   expect(countsRequests).toBeGreaterThan(0);
 });
+
+test('Navigation Rail and Workspace Header stay mounted while a delayed Pillar chunk loads', async ({ page, context, origin }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+  await page.goto('/mail');
+
+  const rail = page.getByTestId('navigation-rail');
+  const header = page.getByTestId('workspace-header');
+  await expect(rail).toBeVisible();
+  await expect(header).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Mail', exact: true })).toBeVisible();
+
+  await page.evaluate(() => {
+    const railEl = document.querySelector('[data-testid="navigation-rail"]');
+    const headerEl = document.querySelector('[data-testid="workspace-header"]');
+    const tracker = { unmounted: false, sawOpeningOutpost: false, stop: () => {} };
+    const check = () => {
+      if (!railEl?.isConnected || !headerEl?.isConnected) tracker.unmounted = true;
+      if (document.body.textContent?.includes('Opening Outpost…')) tracker.sawOpeningOutpost = true;
+    };
+    const observer = new MutationObserver(check);
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    tracker.stop = () => observer.disconnect();
+    Reflect.set(window, '__shellContinuity', tracker);
+  });
+
+  let releaseChunk!: () => void;
+  const released = new Promise<void>((resolve) => { releaseChunk = resolve; });
+  let onChunkRequested!: () => void;
+  const chunkRequested = new Promise<void>((resolve) => { onChunkRequested = resolve; });
+
+  await page.route(/\/assets\/agenda-[^/]+\.js$/, async (route) => {
+    onChunkRequested();
+    await released;
+    await route.continue();
+  });
+
+  try {
+    await page.getByTestId('nav-calendar').click();
+    await chunkRequested;
+
+    await expect(page.getByTestId('workspace-pending')).toBeVisible();
+    await expect(rail).toBeVisible();
+    await expect(header).toBeVisible();
+    await expect(page.getByText('Opening Outpost…')).toHaveCount(0);
+
+    const duringPending = await page.evaluate(() => {
+      const tracker = Reflect.get(window, '__shellContinuity') as { unmounted: boolean; sawOpeningOutpost: boolean };
+      return { unmounted: tracker.unmounted, sawOpeningOutpost: tracker.sawOpeningOutpost };
+    });
+    expect(duringPending).toEqual({ unmounted: false, sawOpeningOutpost: false });
+
+    releaseChunk();
+    await expect(page).toHaveURL(/\/calendar/);
+    await expect(page.getByRole('button', { name: 'Today', exact: true })).toBeVisible();
+    await expect(page.getByTestId('workspace-pending')).toHaveCount(0);
+
+    const afterLoad = await page.evaluate(() => {
+      const tracker = Reflect.get(window, '__shellContinuity') as {
+        unmounted: boolean;
+        sawOpeningOutpost: boolean;
+        stop: () => void;
+      };
+      tracker.stop();
+      return { unmounted: tracker.unmounted, sawOpeningOutpost: tracker.sawOpeningOutpost };
+    });
+    expect(afterLoad).toEqual({ unmounted: false, sawOpeningOutpost: false });
+  } finally {
+    releaseChunk();
+    await page.unroute(/\/assets\/agenda-[^/]+\.js$/);
+  }
+});

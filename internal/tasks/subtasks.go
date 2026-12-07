@@ -362,3 +362,22 @@ func attachSubtasksAndParentTitles(allRows []sqlcgen.Task, resources []TaskResou
 	}
 	return nil
 }
+
+func (s *Service) syncSubtaskColumnsTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, parentID, newColumnID, nowStr string) error {
+	moved, err := q.UpdateSubtasksColumnByParent(ctx, sqlcgen.UpdateSubtasksColumnByParentParams{
+		ColumnID:    newColumnID,
+		UpdatedAt:   nowStr,
+		WorkspaceID: workspaceID,
+		ParentID:    sql.NullString{String: parentID, Valid: true},
+		ColumnID_2:  newColumnID,
+	})
+	if err != nil {
+		return fmt.Errorf("tasks: sync subtask columns: %w", err)
+	}
+	for _, sub := range moved {
+		if err := s.recordTaskChangeTx(ctx, q, workspaceID, sub.ID, sub.ParentID.String, TaskETag(sub.ID, sub.Version), wsync.OpUpsert); err != nil {
+			return err
+		}
+	}
+	return nil
+}

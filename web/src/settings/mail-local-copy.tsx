@@ -5,7 +5,7 @@ import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import { SavedMark } from '../components/ui/switch-row';
 import type { MailAccount } from '../mail/api';
-import { mailAccountsKey } from './mail';
+import { mailAccountsKey } from '../mail/accounts-query';
 import './mail-local-copy.css';
 
 type LocalCopyWindow = MailAccount['local_copy_window'];

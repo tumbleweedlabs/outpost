@@ -12,16 +12,16 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { DriveItemPicker } from '../drive/item-picker';
+import { LazyBoundary, lazyComponent } from '../components/ui/lazy-boundary';
 import type { Item as DriveItem } from '../drive/listing';
 import { useRecentItems, type RecentItem } from '../shell/recent-items';
-import {
-  searchWorkspaceLinks,
-  type TaskLink,
-  type TaskLinkKind,
-  type WorkspaceSearchResults,
-} from './api';
+import { searchWorkspaceLinks } from './api/links';
+import type { TaskLink, TaskLinkKind, WorkspaceSearchResults } from './api/types';
 import './link-picker.css';
+
+const LazyDriveItemPicker = lazyComponent(() =>
+  import('../drive/item-picker').then((m) => ({ default: m.DriveItemPicker })),
+);
 
 export type LinkKindFilter = 'all' | TaskLinkKind;
 
@@ -781,15 +781,22 @@ function TaskLinkPicker({
               </button>
             </div>
             <div className="task-link-drive-dialog-body">
-              <DriveItemPicker
-                userID={userID}
-                selection="file"
-                confirmLabel="Link file"
-                rememberAs="tasks-link-drive"
-                itemHint={(item) => (linkedKeys.has(linkKey('file', item.id)) ? 'Linked' : undefined)}
-                close={() => setDriveOpen(false)}
-                submit={handleDrivePick}
-              />
+              <LazyBoundary
+                label="Drive picker"
+                fallback={<p className="muted" role="status">Loading Drive…</p>}
+                resetKey={driveOpen}
+                onError={() => setDriveOpen(false)}
+              >
+                <LazyDriveItemPicker
+                  userID={userID}
+                  selection="file"
+                  confirmLabel="Link file"
+                  rememberAs="tasks-link-drive"
+                  itemHint={(item) => (linkedKeys.has(linkKey('file', item.id)) ? 'Linked' : undefined)}
+                  close={() => setDriveOpen(false)}
+                  submit={handleDrivePick}
+                />
+              </LazyBoundary>
             </div>
           </>
         )}

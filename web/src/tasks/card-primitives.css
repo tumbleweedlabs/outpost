@@ -1,0 +1,35 @@
+@reference "../styles.css";
+
+@layer components.tasks {
+  .task-due[data-overdue] {
+    color: var(--status-err);
+    font-weight: 550;
+  }
+
+  .task-check {
+    flex: none;
+    display: grid;
+    place-items: center;
+    inline-size: 1rem;
+    block-size: 1rem;
+    margin-block-start: 1px;
+    border-radius: 999px;
+    border: 1.5px solid var(--border-strong);
+    color: var(--accent-fg);
+  }
+
+  .task-check[data-size="sm"] {
+    inline-size: 0.8rem;
+    block-size: 0.8rem;
+    margin: 0;
+  }
+
+  .task-check:hover {
+    border-color: var(--accent);
+  }
+
+  .task-check[data-done] {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+}

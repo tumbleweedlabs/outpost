@@ -544,4 +544,48 @@ test.describe('Read-only Share Links', () => {
       await anonContext.close();
     }
   });
+
+  test('/s/:token requests no Workspace, Pillar chunks, or drive.css', async ({ context, browser, origin, dataDir }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke');
+    await writeFile(join(root, 'Notes', 'ChunkCheck.txt'), 'Public share chunk isolation check');
+
+    async function driveItems(parent?: string): Promise<components['schemas']['Item'][]> {
+      const res = await context.request.get(origin + '/api/v1/drive/items' + (parent ? '?parent_id=' + parent : ''));
+      await expect(res).toBeOK();
+      return (await res.json()).items;
+    }
+    const folder = (await driveItems()).find((item) => item.name === 'Notes')!;
+    await expect.poll(async () => (await driveItems(folder.id)).map(({ name }) => name)).toContain('ChunkCheck.txt');
+    const target = (await driveItems(folder.id)).find((item) => item.name === 'ChunkCheck.txt')!;
+    const share = await post<components['schemas']['ShareLink']>(context, origin, '/shares', { item_id: target.id });
+
+    const anon = await browser.newContext({ baseURL: origin, serviceWorkers: 'block' });
+    try {
+      const recipient = await anon.newPage();
+      const assetRequests: string[] = [];
+      recipient.on('request', (req) => {
+        const pathname = new URL(req.url()).pathname;
+        if (pathname.startsWith('/assets/')) assetRequests.push(pathname);
+      });
+
+      await recipient.goto(new URL(share.url!).pathname);
+      await expect(recipient.getByRole('heading', { name: 'ChunkCheck.txt', exact: true })).toBeVisible();
+      await expect(recipient.getByText('Public share chunk isolation check')).toBeVisible();
+
+      expect(assetRequests.some((path) => /^\/assets\/public-[^/]+\.js$/.test(path))).toBe(true);
+      expect(
+        assetRequests.filter((path) =>
+          /^\/assets\/(workspace|mail-page|mail|agenda|calendar|contacts-page|tasks-page|task-dialog|task-float|tasks|notes-page|notes|browser|drive|markdown-editor|compose|compose-sheet|compose-window|pdf|layout|users|general|system|jobs|logs|audit|backups|smtp|oidc|connected-accounts|sync-dav|security|shortcuts|notifications|storage|kit)-[^/]+\.(js|css)$/.test(path),
+        ),
+        'Public share page must not fetch Workspace, Pillar, Settings, Admin, or heavy vendor chunks',
+      ).toEqual([]);
+      expect(
+        assetRequests.filter((path) => path.endsWith('.css') && !/^\/assets\/(index|controls|icon-button|key-chips|preview-text|views)-[^/]+\.css$/.test(path)),
+        'Public share page must not fetch drive.css or other Pillar/Settings/Admin stylesheets',
+      ).toEqual([]);
+    } finally {
+      await anon.close();
+    }
+  });
 });

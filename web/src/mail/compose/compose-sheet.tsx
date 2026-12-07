@@ -7,7 +7,7 @@ import { requireData } from '../../api/result';
 import type { Item } from '../../drive/listing';
 import type { ShareLink } from '../../drive/shares';
 import { formatSize } from '../../drive/views';
-import { useMailAccounts } from '../../settings/mail';
+import { useMailAccounts } from '../accounts-query';
 import { undoAndReopen } from '../outbox/outbox';
 import { AttachButton, AttachmentChips, encodedSize, messageLimit, SizeWarning, useFileDrop, type PendingUpload } from './attachments';
 import { attachFromDrive, attachmentFromDraft, isBlank, isUntouchedNewCompose, sendDraft, uploadAttachment, type ComposeFields, type DraftRef, type DriveAttachOutcome } from './drafts';
@@ -83,12 +83,13 @@ type Status = { text: string; error?: boolean } | null;
 // below the message it answers. Popped out, the same form fills
 // its own browser window.
 export function ComposeSheet({
-  userID, session, mode = 'docked', onDone,
+  userID, session, mode = 'docked', onDone, onInlineMount,
 }: {
   userID: string;
   session: ComposeSession;
   mode?: 'docked' | 'inline' | 'window';
   onDone?: () => void;
+  onInlineMount?: (key: number) => void;
 }) {
   const storedView = useCompose((s) => s.view);
   const setView = useCompose((s) => s.setView);
@@ -243,13 +244,14 @@ export function ComposeSheet({
   useEffect(() => {
     if (mode !== 'inline') return undefined;
     mounted.current = true;
+    onInlineMount?.(session.key);
     return () => {
       mounted.current = false;
       queueMicrotask(() => {
         if (!mounted.current) dock(session.key, seedFromFields(latest.current, session));
       });
     };
-  }, [dock, mode, session]);
+  }, [dock, mode, onInlineMount, session]);
 
   // Inline, the reply scrolls into view below the message it answers,
   // keeping as much of that message on screen as fits.

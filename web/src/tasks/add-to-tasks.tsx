@@ -6,26 +6,20 @@ import { create } from 'zustand';
 import { IconButton } from '../components/ui/icon-button';
 import { showToast } from '../components/ui/toast';
 import { useRecentItems, type RecentItem } from '../shell/recent-items';
+import { formatDueDate, formatTaskTime, isTaskEffectivelyDone } from './api/format';
+import { toTaskLinkInputs, useLinkedTasks } from './api/links';
+import { patchTaskRequest } from './api/mutations';
 import {
-  formatDueDate,
-  formatTaskTime,
   getTaskRequest,
-  isTaskEffectivelyDone,
-  patchTaskRequest,
   searchTasksRequest,
-  toTaskLinkInputs,
-  useLinkedTasks,
   useLocalToday,
   useTasksCalendarPrefs,
   useTasksList,
-  type Task,
-  type TaskLinkInput,
-  type TaskLinkKind,
-  type TaskSearchHit,
-} from './api';
+} from './api/queries';
+import type { Task, TaskLinkInput, TaskLinkKind, TaskSearchHit } from './api/types';
 import { TaskLinkIcon } from './link-picker';
 import type { TaskQuickAddPrefill } from './quick-add';
-import { requestTaskFloatQuickAdd } from './task-float';
+import { requestTaskFloatQuickAdd, useTaskFloatStore } from './task-float-store';
 import './add-to-tasks.css';
 
 export type CrossPillarLinkKind = Exclude<TaskLinkKind, 'task'>;
@@ -720,21 +714,33 @@ const useAddToTaskPickerStore = create<AddToTaskPickerStoreState>((set) => ({
   onLinked: undefined,
   onNotice: undefined,
   returnFocusTo: null,
-  open: (target, options) =>
+  open: (target, options) => {
+    useTaskFloatStore.getState().setAddToTaskPickerOpen(true);
     set({
       target,
       onLinked: options?.onLinked,
       onNotice: options?.onNotice,
       returnFocusTo: options?.returnFocusTo ?? null,
-    }),
-  close: () =>
+    });
+  },
+  close: () => {
+    useTaskFloatStore.getState().setAddToTaskPickerOpen(false);
     set({
       target: null,
       onLinked: undefined,
       onNotice: undefined,
       returnFocusTo: null,
-    }),
+    });
+  },
 }));
+
+// Keep picker state cleared when TaskFloatBar dismisses it on route change
+// before TaskFloatSurface finishes lazy-loading.
+useTaskFloatStore.subscribe((state, prev) => {
+  if (!state.addToTaskPickerOpen && prev.addToTaskPickerOpen && useAddToTaskPickerStore.getState().target !== null) {
+    useAddToTaskPickerStore.getState().close();
+  }
+});
 
 export function openAddToExistingTaskPicker(
   target: AddToTasksTarget,

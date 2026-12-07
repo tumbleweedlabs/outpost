@@ -329,6 +329,13 @@
   @media (max-width: 40rem) {
     .compose-notice { inset-block-end: 4.75rem; }
   }
+
+  /* On a phone the toast stacks above Undo send too. */
+  @media (width < 768px) {
+    :root:has(.compose-notice) .toast-viewport {
+      --toast-bottom: calc(8rem + env(safe-area-inset-bottom));
+    }
+  }
 }
 
 @layer components.mail {
