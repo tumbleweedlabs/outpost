@@ -3,6 +3,7 @@ import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { mailFoldersKey } from './api';
+import type { UndoPoint } from './mail-list-rows';
 import type { MailMessageAction } from './triage-api';
 
 /** A message an action moved, and where it was before. */
@@ -94,6 +95,43 @@ export async function undoMoves(queryClient: QueryClient, userID: string, moved:
     }
     void queryClient.invalidateQueries({ queryKey: mailFoldersKey(userID) });
   }
+}
+
+export interface UndoRestoreTargets {
+  clearSelection: () => void;
+  enterTouchMode: (id: string) => void;
+  toggleSelection: (id: string) => void;
+  setSingleSelection: (id: string) => void;
+  openPassively: (id: string) => void;
+}
+
+/**
+ * Restores the list selection and open message after Undo when the User is
+ * still in the same list scope. Returns true if the scope matched and restore
+ * ran, false when the User navigated away before Undo finished.
+ */
+export function restoreUndoPoint(
+  before: UndoPoint,
+  currentScopeKey: string,
+  stackedViewport: boolean,
+  targets: UndoRestoreTargets,
+): boolean {
+  if (before.scopeKey !== currentScopeKey) return false;
+  if (before.selected.length >= 2 || (before.touchMode && before.selected.length > 0)) {
+    targets.clearSelection();
+    if (before.touchMode) {
+      for (const id of before.selected) targets.enterTouchMode(id);
+    } else {
+      for (const id of before.selected) targets.toggleSelection(id);
+    }
+  } else if (before.open && !stackedViewport) {
+    targets.setSingleSelection(before.open);
+  }
+  // The message comes back open, but unread until the User reads it.
+  if (before.open && !stackedViewport) {
+    targets.openPassively(before.open);
+  }
+  return true;
 }
 
 function plural(count: number, noun: string) {

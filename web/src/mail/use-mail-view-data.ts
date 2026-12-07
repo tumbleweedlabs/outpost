@@ -22,6 +22,7 @@ import {
   allInboxesUnread as countAllInboxesUnread,
   defaultInboxAccount,
   defaultMailSelection,
+  mailSelectionScopeKey,
   needsPostSyncFolderCheck,
   unifiedViewLabel,
   waitingForDefaultInbox,
@@ -231,16 +232,14 @@ export function useMailViewData({ userID, pickedSelection, filter, outboxOpen }:
   const snoozedCount = useSnoozedCount(userID, folders, grouping);
   const scheduledCount = useScheduledMessages(userID).data?.pages[0]?.total_count ?? 0;
 
-  const selectionViewKey = validPickedSelection === null
-    ? 'default'
-    : validPickedSelection.kind === 'scheduled'
-      ? 'scheduled'
-      : `${validPickedSelection.kind}:${validPickedSelection.id}`;
-  const selectionScopeKey = search.active
-    ? `search:${filtersOnList ? `${selectionViewKey}:` : ''}${filter.trim()}`
-    : selection.kind === 'scheduled'
-      ? 'scheduled'
-      : `${selectionViewKey}:${grouping}`;
+  const selectionScopeKey = mailSelectionScopeKey({
+    validPickedSelection,
+    selection,
+    searchActive: search.active,
+    filtersOnList,
+    filter,
+    grouping,
+  });
   const selectableRows = useMemo(
     () => visibleRows.filter((row) => !row.id.startsWith('drf_')),
     [visibleRows],
