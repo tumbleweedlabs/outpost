@@ -163,7 +163,7 @@ describe('standalone Markdown editor cursor theme, list paste, and hanging inden
     expect(css).toContain('border-left-color: var(--accent)');
     expect(css).toContain('caret-color: var(--accent)');
     expect(css).toContain('.cm-line.cm-styled-list-line');
-    expect(css).toContain('padding-inline-start:');
+    expect(css).toContain('padding-inline:');
     expect(css).toContain('text-indent:');
   });
 

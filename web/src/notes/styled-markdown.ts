@@ -128,7 +128,7 @@ const pendingFormats = [['**', '**'], ['~~', '~~'], ['*', '*']] as const;
 // Outranks CodeMirror's unlayered base `.cm-line { padding: 0 2px 0 6px }` rule.
 const styledListTheme = EditorView.theme({
   '.cm-line.cm-styled-list-line': {
-    paddingInlineStart: 'calc(6px + min(var(--cm-list-indent, 0em), 45%) + var(--cm-list-marker, 0em))',
+    paddingInline: 'calc(6px + min(var(--cm-list-indent, 0em), 45%) + var(--cm-list-marker, 0em)) 2px',
     textIndent: 'calc(-1 * var(--cm-list-marker, 0em))',
   },
   '.cm-line.cm-styled-list-line > *': {

@@ -7,17 +7,21 @@ import { frontmatterEnd } from './obsidian-syntax';
 const excludedAncestors = new Set(['FencedCode', 'CodeBlock', 'Frontmatter', 'ObsidianComment']);
 
 /**
- * Leading indentation + duplicate Markdown list/task marker or external Unicode
- * bullet on the first pasted line. Task markers are tested before plain bullet
- * markers so `- [ ] item` strips the entire task prefix rather than just `- `.
+ * Leading indentation + duplicate marker on the first pasted line.
+ * When pasting onto a task line (`- [ ] |` / `- [x] |`), strip an incoming
+ * task prefix (`- [ ] ` / `- [x] `) whole so we don't produce `- [ ] [ ] `.
+ * When pasting onto a plain bullet/ordered line (`- |` / `1. |`), strip only
+ * the list/Unicode marker so an incoming task keeps its `[ ] ` checkbox.
  */
-const pastedListPrefix = /^([ \t]*)(?:(?:[-*+]|\d{1,9}[.)])[ \t]+\[[ xX]\](?:[ \t]+|$)|[-*+][ \t]+|\d{1,9}[.)][ \t]+|[•◦▪–—][ \t\u00a0]+)/;
+const pastedTaskOrListPrefix = /^([ \t]*)(?:(?:[-*+]|\d{1,9}[.)])[ \t]+\[[ xX]\](?:[ \t]+|$)|[-*+][ \t]+|\d{1,9}[.)][ \t]+|[•◦▪–—][ \t\u00a0]+)/;
+const pastedPlainListPrefix = /^([ \t]*)(?:[-*+][ \t]+|\d{1,9}[.)][ \t]+|[•◦▪–—][ \t\u00a0]+)/;
 
 interface ListLineTarget {
   lineFrom: number;
   lineTo: number;
   indent: string;
   markerEnd: number;
+  isTask: boolean;
 }
 
 function inExcludedNode(node: SyntaxNode | null): boolean {
@@ -58,6 +62,7 @@ function listLineTarget(state: EditorState, pos: number): ListLineTarget | null 
     lineTo: line.to,
     indent,
     markerEnd: rawMarkerEnd + 1,
+    isTask,
   };
 }
 
@@ -125,7 +130,8 @@ export function transformListPaste(state: EditorState, text: string): Text | nul
 
   const rawLines = text.split(/\r\n|\r|\n/);
   const firstLine = rawLines[0] ?? '';
-  const match = pastedListPrefix.exec(firstLine);
+  const prefixPattern = target.isTask ? pastedTaskOrListPrefix : pastedPlainListPrefix;
+  const match = prefixPattern.exec(firstLine);
   if (!match) return null;
 
   const firstIndent = match[1]!;
