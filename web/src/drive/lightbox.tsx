@@ -19,6 +19,7 @@ import { fileKind, fileKindLabel } from './file-kind';
 import { folderPath, formatSize, modifiedTime } from './views';
 import { AddToTasksMenu, type TaskSurfaceNotice } from '../tasks/add-to-tasks';
 import { LinkedTasksList } from '../tasks/linked-tasks';
+import './preview.css';
 
 type PreviewMetadata = components['schemas']['PreviewDetails'] & { path?: string };
 

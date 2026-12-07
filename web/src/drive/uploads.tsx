@@ -10,7 +10,7 @@ import { useUnloadBlocker } from '../shell/unload-guard';
 import { sendTusUpload, terminateTusUpload } from './tus-upload';
 import { resolveUploadFolder, type UploadSelectionEntry, type UploadSource } from './upload-folders';
 import { sendUpload, uploadAttempt, type Collision, type CollisionChoice, type UploadAttempt, type UploadOutcome, type UploadProgress } from './upload-request';
-import './drive.css';
+import './uploads.css';
 
 type UploadFinished = (upload?: {
   item: Extract<UploadOutcome, { kind: 'success' }>['result'];
