@@ -80,7 +80,8 @@ func (f *FakeClock) Now() time.Time {
 }
 
 // Advance moves the clock forward by d, firing all due timers and tickers in
-// chronological order up to the new time.
+// chronological order up to the new time. Tickers fire at most once per Advance
+// call, matching time.Ticker's drop-on-slow-receiver behavior.
 func (f *FakeClock) Advance(d time.Duration) {
 	if d <= 0 {
 		return
@@ -136,7 +137,19 @@ func (f *FakeClock) advanceLocked(target time.Time) {
 		f.now = earliest.deadline
 		fireTime := earliest.deadline
 		if earliest.period > 0 {
-			earliest.deadline = earliest.deadline.Add(earliest.period)
+			// Advance past target in O(1) so large clock jumps (e.g., 31 days
+			// with a 5s ticker) do not spin hundreds of thousands of times
+			// dropping ticks onto a 1-buffered channel.
+			for !earliest.deadline.After(target) {
+				remaining := target.Sub(earliest.deadline)
+				fullSteps := remaining / earliest.period
+				if fullSteps > 0 {
+					earliest.deadline = earliest.deadline.Add(fullSteps * earliest.period)
+				}
+				if !earliest.deadline.After(target) {
+					earliest.deadline = earliest.deadline.Add(earliest.period)
+				}
+			}
 		} else {
 			earliest.active = false
 		}
