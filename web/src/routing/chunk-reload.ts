@@ -4,12 +4,15 @@
  * When a running tab requests a lazily loaded JS or CSS chunk that no longer
  * exists on the server after an Outpost upgrade, reload the page once so the
  * browser fetches the new index.html and asset manifest. A sessionStorage
- * timestamp guard and an offline check prevent reload loops when the client is
- * offline or the server is genuinely failing.
+ * timestamp guard, offline check, unload-guard check, and speculative-preload
+ * check prevent reload loops, unexpected "Leave site?" prompts, and surprise
+ * reloads on link hover.
  */
+import { unloadGuardRegistry } from '../shell/unload-guard';
 
 export const CHUNK_RELOAD_STORAGE_KEY = 'outpost:chunk-reload';
 export const DEFAULT_CHUNK_RELOAD_COOLDOWN_MS = 15_000;
+const RELOAD_IN_FLIGHT_RESET_MS = 4_000;
 
 const CHUNK_ERROR_PATTERNS = [
   /failed to fetch dynamically imported module/i,
@@ -21,6 +24,21 @@ const CHUNK_ERROR_PATTERNS = [
 ];
 
 let reloadInFlight = false;
+let reloadResetTimer: ReturnType<typeof setTimeout> | undefined;
+const reloadStateListeners = new Set<() => void>();
+
+function notifyReloadStateListeners(): void {
+  for (const listener of reloadStateListeners) {
+    listener();
+  }
+}
+
+export function subscribeChunkReloadInFlight(listener: () => void): () => void {
+  reloadStateListeners.add(listener);
+  return () => {
+    reloadStateListeners.delete(listener);
+  };
+}
 
 export class ChunkLoadError extends Error {
   constructor(cause: unknown) {
@@ -35,6 +53,8 @@ export interface ChunkReloadOptions {
   reload?: () => void;
   now?: () => number;
   isOnline?: () => boolean;
+  isBlocked?: () => boolean;
+  isSpeculative?: () => boolean;
   cooldownMs?: number;
 }
 
@@ -53,9 +73,33 @@ function defaultIsOnline(): boolean {
   return typeof navigator === 'undefined' ? true : navigator.onLine !== false;
 }
 
+function defaultIsBlocked(): boolean {
+  return unloadGuardRegistry.shouldBlock();
+}
+
 function defaultReload(): void {
   if (typeof window !== 'undefined') {
     window.location.reload();
+  }
+}
+
+function clearReloadResetTimer(): void {
+  if (reloadResetTimer !== undefined) {
+    clearTimeout(reloadResetTimer);
+    reloadResetTimer = undefined;
+  }
+}
+
+function markReloadInFlight(): void {
+  clearReloadResetTimer();
+  reloadInFlight = true;
+  notifyReloadStateListeners();
+  if (typeof setTimeout === 'function') {
+    reloadResetTimer = setTimeout(() => {
+      reloadInFlight = false;
+      reloadResetTimer = undefined;
+      notifyReloadStateListeners();
+    }, RELOAD_IN_FLIGHT_RESET_MS);
   }
 }
 
@@ -86,8 +130,8 @@ export function isChunkLoadError(error: unknown): boolean {
 
 /**
  * Wraps browser dynamic-import failures in ChunkLoadError so TanStack Router's
- * built-in lazyRouteComponent fallback does not bypass our offline and
- * one-shot cooldown guard with a second reload.
+ * built-in lazyRouteComponent fallback does not bypass our offline, unload-guard,
+ * and one-shot cooldown checks with a second reload.
  */
 export function wrapChunkLoadError(error: unknown): unknown {
   if (error instanceof ChunkLoadError) return error;
@@ -102,11 +146,17 @@ export function isChunkReloadInFlight(): boolean {
 /**
  * Triggers a one-shot page reload when a stale chunk fails to load.
  * Returns true if a reload was initiated, or false if suppressed (offline,
- * already reloaded within the cooldown window, or sessionStorage unavailable).
+ * unload guard active, speculative hover preload, already reloaded within the
+ * cooldown window, or sessionStorage unavailable).
  */
 export function tryChunkReload(options: ChunkReloadOptions = {}): boolean {
   const isOnline = options.isOnline ?? defaultIsOnline;
   if (!isOnline()) return false;
+
+  const isBlocked = options.isBlocked ?? defaultIsBlocked;
+  if (isBlocked()) return false;
+
+  if (options.isSpeculative?.()) return false;
 
   const storage = options.storage !== undefined ? options.storage : defaultSessionStorage();
   if (!storage) return false;
@@ -135,14 +185,18 @@ export function tryChunkReload(options: ChunkReloadOptions = {}): boolean {
     return false;
   }
 
-  reloadInFlight = true;
+  markReloadInFlight();
   const reload = options.reload ?? defaultReload;
   reload();
   return true;
 }
 
 export function clearChunkReloadGuard(storage?: Storage | null): void {
-  reloadInFlight = false;
+  clearReloadResetTimer();
+  if (reloadInFlight) {
+    reloadInFlight = false;
+    notifyReloadStateListeners();
+  }
   const target = storage !== undefined ? storage : defaultSessionStorage();
   if (!target) return;
   try {
@@ -152,26 +206,11 @@ export function clearChunkReloadGuard(storage?: Storage | null): void {
   }
 }
 
-export function clearExpiredChunkReloadGuard(
-  options: Pick<ChunkReloadOptions, 'storage' | 'now' | 'cooldownMs'> = {},
-): void {
-  const storage = options.storage !== undefined ? options.storage : defaultSessionStorage();
-  if (!storage) return;
-  const now = options.now ?? Date.now;
-  const cooldownMs = options.cooldownMs ?? DEFAULT_CHUNK_RELOAD_COOLDOWN_MS;
-  try {
-    const raw = storage.getItem(CHUNK_RELOAD_STORAGE_KEY);
-    if (raw === null) return;
-    const timestamp = Number(raw);
-    if (!Number.isFinite(timestamp) || now() - timestamp >= cooldownMs) {
-      storage.removeItem(CHUNK_RELOAD_STORAGE_KEY);
-    }
-  } catch {
-    // Ignore storage-blocked errors.
-  }
-}
-
 export function handleVitePreloadError(event: Event, options: ChunkReloadOptions = {}): boolean {
+  if (reloadInFlight) {
+    event.preventDefault();
+    return true;
+  }
   const reloaded = tryChunkReload(options);
   if (reloaded) {
     event.preventDefault();

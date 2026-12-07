@@ -3,7 +3,6 @@ import {
   CHUNK_RELOAD_STORAGE_KEY,
   ChunkLoadError,
   clearChunkReloadGuard,
-  clearExpiredChunkReloadGuard,
   DEFAULT_CHUNK_RELOAD_COOLDOWN_MS,
   handleVitePreloadError,
   installChunkReloadHandler,
@@ -39,6 +38,7 @@ function createMemoryStorage(): Storage {
 
 afterEach(() => {
   clearChunkReloadGuard(null);
+  vi.useRealTimers();
 });
 
 describe('isChunkLoadError', () => {
@@ -81,14 +81,14 @@ describe('tryChunkReload', () => {
     const reload = vi.fn();
     let clock = 1_000_000;
 
-    expect(tryChunkReload({ storage, reload, now: () => clock, isOnline: () => true })).toBe(true);
+    expect(tryChunkReload({ storage, reload, now: () => clock, isOnline: () => true, isBlocked: () => false })).toBe(true);
     expect(reload).toHaveBeenCalledTimes(1);
     expect(storage.getItem(CHUNK_RELOAD_STORAGE_KEY)).toBe(String(clock));
     expect(isChunkReloadInFlight()).toBe(true);
 
     // Immediate repeat failure after reload does not loop.
     clock += 1_500;
-    expect(tryChunkReload({ storage, reload, now: () => clock, isOnline: () => true })).toBe(false);
+    expect(tryChunkReload({ storage, reload, now: () => clock, isOnline: () => true, isBlocked: () => false })).toBe(false);
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
@@ -97,11 +97,11 @@ describe('tryChunkReload', () => {
     const reload = vi.fn();
     let clock = 1_000_000;
 
-    expect(tryChunkReload({ storage, reload, now: () => clock, isOnline: () => true })).toBe(true);
+    expect(tryChunkReload({ storage, reload, now: () => clock, isOnline: () => true, isBlocked: () => false })).toBe(true);
     expect(reload).toHaveBeenCalledTimes(1);
 
     clock += DEFAULT_CHUNK_RELOAD_COOLDOWN_MS;
-    expect(tryChunkReload({ storage, reload, now: () => clock, isOnline: () => true })).toBe(true);
+    expect(tryChunkReload({ storage, reload, now: () => clock, isOnline: () => true, isBlocked: () => false })).toBe(true);
     expect(reload).toHaveBeenCalledTimes(2);
   });
 
@@ -110,38 +110,41 @@ describe('tryChunkReload', () => {
     const reload = vi.fn();
     const clock = 1_000_000;
 
-    expect(tryChunkReload({ storage, reload, now: () => clock, isOnline: () => true })).toBe(true);
+    expect(tryChunkReload({ storage, reload, now: () => clock, isOnline: () => true, isBlocked: () => false })).toBe(true);
     clearChunkReloadGuard(storage);
     expect(storage.getItem(CHUNK_RELOAD_STORAGE_KEY)).toBeNull();
     expect(isChunkReloadInFlight()).toBe(false);
 
-    expect(tryChunkReload({ storage, reload, now: () => clock + 100, isOnline: () => true })).toBe(true);
+    expect(tryChunkReload({ storage, reload, now: () => clock + 100, isOnline: () => true, isBlocked: () => false })).toBe(true);
     expect(reload).toHaveBeenCalledTimes(2);
   });
 
-  it('clears expired guard entries without clearing active cooldown entries', () => {
-    const storage = createMemoryStorage();
-    storage.setItem(CHUNK_RELOAD_STORAGE_KEY, '1000000');
-
-    clearExpiredChunkReloadGuard({ storage, now: () => 1_005_000 });
-    expect(storage.getItem(CHUNK_RELOAD_STORAGE_KEY)).toBe('1000000');
-
-    clearExpiredChunkReloadGuard({ storage, now: () => 1_000_000 + DEFAULT_CHUNK_RELOAD_COOLDOWN_MS });
-    expect(storage.getItem(CHUNK_RELOAD_STORAGE_KEY)).toBeNull();
-  });
-
-  it('never reloads when offline', () => {
+  it('never reloads when offline, blocked by unload guard, or during speculative hover preload', () => {
     const storage = createMemoryStorage();
     const reload = vi.fn();
 
-    expect(tryChunkReload({ storage, reload, now: () => 1_000, isOnline: () => false })).toBe(false);
+    expect(tryChunkReload({ storage, reload, now: () => 1_000, isOnline: () => false, isBlocked: () => false })).toBe(false);
+    expect(tryChunkReload({ storage, reload, now: () => 1_000, isOnline: () => true, isBlocked: () => true })).toBe(false);
+    expect(tryChunkReload({ storage, reload, now: () => 1_000, isOnline: () => true, isBlocked: () => false, isSpeculative: () => true })).toBe(false);
     expect(reload).not.toHaveBeenCalled();
     expect(storage.getItem(CHUNK_RELOAD_STORAGE_KEY)).toBeNull();
   });
 
+  it('resets reloadInFlight if the browser stays on the page after a reload attempt', () => {
+    vi.useFakeTimers();
+    const storage = createMemoryStorage();
+    const reload = vi.fn();
+
+    expect(tryChunkReload({ storage, reload, now: () => 1_000, isOnline: () => true, isBlocked: () => false })).toBe(true);
+    expect(isChunkReloadInFlight()).toBe(true);
+
+    vi.advanceTimersByTime(5_000);
+    expect(isChunkReloadInFlight()).toBe(false);
+  });
+
   it('fails safe without reloading when sessionStorage is unavailable or throws', () => {
     const reload = vi.fn();
-    expect(tryChunkReload({ storage: null, reload, isOnline: () => true })).toBe(false);
+    expect(tryChunkReload({ storage: null, reload, isOnline: () => true, isBlocked: () => false })).toBe(false);
     expect(reload).not.toHaveBeenCalled();
 
     const brokenStorage = {
@@ -149,26 +152,35 @@ describe('tryChunkReload', () => {
       getItem: () => { throw new DOMException('Blocked', 'SecurityError'); },
       setItem: () => { throw new DOMException('Blocked', 'SecurityError'); },
     } as Storage;
-    expect(tryChunkReload({ storage: brokenStorage, reload, isOnline: () => true })).toBe(false);
+    expect(tryChunkReload({ storage: brokenStorage, reload, isOnline: () => true, isBlocked: () => false })).toBe(false);
     expect(reload).not.toHaveBeenCalled();
   });
 });
 
 describe('vite:preloadError handler', () => {
-  it('prevents default and reloads once, then lets repeat failures surface', () => {
+  it('prevents secondary preload errors while a reload is in flight, then lets repeat post-reload failures surface', () => {
+    vi.useFakeTimers();
     const storage = createMemoryStorage();
     const reload = vi.fn();
     let clock = 50_000;
 
     const first = new Event('vite:preloadError', { cancelable: true });
-    expect(handleVitePreloadError(first, { storage, reload, now: () => clock, isOnline: () => true })).toBe(true);
+    expect(handleVitePreloadError(first, { storage, reload, now: () => clock, isOnline: () => true, isBlocked: () => false })).toBe(true);
     expect(first.defaultPrevented).toBe(true);
     expect(reload).toHaveBeenCalledTimes(1);
 
+    // Secondary preload error for another dependency of the same chunk while unloading.
+    const secondary = new Event('vite:preloadError', { cancelable: true });
+    expect(handleVitePreloadError(secondary, { storage, reload, now: () => clock + 10, isOnline: () => true, isBlocked: () => false })).toBe(true);
+    expect(secondary.defaultPrevented).toBe(true);
+    expect(reload).toHaveBeenCalledTimes(1);
+
+    // Simulate fresh runtime after reload (reloadInFlight cleared, sessionStorage still in cooldown).
+    vi.advanceTimersByTime(5_000);
     clock += 500;
-    const second = new Event('vite:preloadError', { cancelable: true });
-    expect(handleVitePreloadError(second, { storage, reload, now: () => clock, isOnline: () => true })).toBe(false);
-    expect(second.defaultPrevented).toBe(false);
+    const afterReload = new Event('vite:preloadError', { cancelable: true });
+    expect(handleVitePreloadError(afterReload, { storage, reload, now: () => clock, isOnline: () => true, isBlocked: () => false })).toBe(false);
+    expect(afterReload.defaultPrevented).toBe(false);
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
@@ -176,7 +188,7 @@ describe('vite:preloadError handler', () => {
     const storage = createMemoryStorage();
     const reload = vi.fn();
     const target = new EventTarget();
-    const uninstall = installChunkReloadHandler(target, { storage, reload, now: () => 1_000, isOnline: () => true });
+    const uninstall = installChunkReloadHandler(target, { storage, reload, now: () => 1_000, isOnline: () => true, isBlocked: () => false });
 
     const event = new Event('vite:preloadError', { cancelable: true });
     target.dispatchEvent(event);

@@ -5,9 +5,9 @@ import '@fontsource-variable/inter';
 import '@fontsource-variable/jetbrains-mono';
 import './styles.css';
 import { installChunkReloadHandler } from './routing/chunk-reload';
-import { queryClient, router } from './routing/router';
+import { isSpeculativePreload, queryClient, router } from './routing/router';
 
-installChunkReloadHandler();
+installChunkReloadHandler(undefined, { isSpeculative: isSpeculativePreload });
 
 createRoot(document.getElementById('root')!).render(
   <QueryClientProvider client={queryClient}>
