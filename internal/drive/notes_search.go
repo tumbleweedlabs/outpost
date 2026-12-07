@@ -180,8 +180,8 @@ func (s *Service) SearchNotes(ctx context.Context, workspaceID string, opts Note
 func buildNoteSearchFromWhere(workspaceID string, parsed parsedNoteSearch, propertiesEnabled bool) (string, []any) {
 	var query strings.Builder
 	query.WriteString(`FROM notes_fts
-JOIN notes_fts_entries AS entry ON entry.fts_rowid = notes_fts.rowid AND entry.item_id = notes_fts.item_id
-JOIN indexed_note_metadata AS note ON note.workspace_id = entry.workspace_id AND note.item_id = entry.item_id
+CROSS JOIN notes_fts_entries AS entry ON entry.fts_rowid = notes_fts.rowid AND entry.item_id = notes_fts.item_id
+CROSS JOIN indexed_note_metadata AS note ON note.workspace_id = entry.workspace_id AND note.item_id = entry.item_id
 WHERE notes_fts MATCH ? AND note.workspace_id = ?`)
 	columns := "{title name headings tags aliases rel_path body_text"
 	if propertiesEnabled {
@@ -242,7 +242,7 @@ type noteSearchRow struct {
 	position searchCursor
 }
 
-func queryNoteSearchRows(ctx context.Context, tx *sql.Tx, fromWhere string, baseArgs []any, hasText bool, sortBy string, rankDay int64, after *searchCursor, limit int, propertiesEnabled bool) ([]noteSearchRow, error) {
+func buildNoteSearchPageQuery(fromWhere string, baseArgs []any, hasText bool, sortBy string, rankDay int64, after *searchCursor, limit int, propertiesEnabled bool) (string, []any) {
 	// Recency can increase the magnitude of the negative BM25 score by at
 	// most 10%, with half the extra weight at a month old.
 	var query strings.Builder
@@ -298,8 +298,12 @@ func queryNoteSearchRows(ctx context.Context, tx *sql.Tx, fromWhere string, base
 	}
 	query.WriteString("ORDER BY " + order + " LIMIT ?")
 	args = append(args, limit+1)
+	return query.String(), args
+}
 
-	rows, err := tx.QueryContext(ctx, query.String(), args...)
+func queryNoteSearchRows(ctx context.Context, tx *sql.Tx, fromWhere string, baseArgs []any, hasText bool, sortBy string, rankDay int64, after *searchCursor, limit int, propertiesEnabled bool) ([]noteSearchRow, error) {
+	query, args := buildNoteSearchPageQuery(fromWhere, baseArgs, hasText, sortBy, rankDay, after, limit, propertiesEnabled)
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("Notes search: execute query: %w", err)
 	}
