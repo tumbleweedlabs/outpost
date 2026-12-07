@@ -32,7 +32,7 @@ import { shortcutBinding } from '../shortcuts/registry';
 import { AddToTaskPickerHost, closeAddToExistingTaskPicker } from '../tasks/add-to-tasks';
 import { taskColumnsQuery } from '../tasks/api/columns';
 import { useTasksTimezone } from '../tasks/api/counts';
-import { useLocalToday, useTasksList } from '../tasks/api/queries';
+import { useLocalToday, useTasksList, useTaskTags } from '../tasks/api/queries';
 import { TaskSnoozeDialog } from '../tasks/snooze-menu';
 import { TaskTagActionDialog } from '../tasks/tag-picker';
 import { TaskDialogHost } from '../tasks/task-dialog';
@@ -48,6 +48,7 @@ import {
   workbenchWidthBounds,
   type WorkbenchTab,
 } from './workbench-store';
+import { useWorkbenchTaskFilterPrefs } from './workbench-tasks-filter';
 import { WorkbenchTasksPanel } from './workbench-tasks-panel';
 import './workbench-drawer.css';
 
@@ -169,16 +170,36 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
     [columns],
   );
 
-  const tasksQuery = useTasksList(userID, 'board', {
+  const {
+    filter: taskFilter,
+    updateFilter: updateTaskFilter,
+    resetFilters: resetTaskFilters,
+  } = useWorkbenchTaskFilterPrefs(userID);
+
+  const taskListView =
+    taskFilter.scope === 'today'
+      ? 'today'
+      : taskFilter.scope === 'upcoming'
+        ? 'upcoming'
+        : 'board';
+
+  const tasksQuery = useTasksList(userID, taskListView, {
+    enabled: showTasksPanel,
+    tags: taskFilter.tags,
+  });
+  const taskTagsQuery = useTaskTags(userID, {
     enabled: showTasksPanel,
   });
+  const taskTags = useMemo(() => taskTagsQuery.data ?? [], [taskTagsQuery.data]);
+
   const activeTasks = useMemo(() => {
-    if (!columnsQuery.data) return [];
     const items = tasksQuery.data ?? [];
+    if (taskFilter.scope !== 'columns') return items;
+    if (!columnsQuery.data) return [];
     return items.filter(
       (task) => !task.parent_id && !task.deleted_at && !task.archived_at && !doneColumnIDs.has(task.column_id),
     );
-  }, [columnsQuery.data, doneColumnIDs, tasksQuery.data]);
+  }, [columnsQuery.data, doneColumnIDs, taskFilter.scope, tasksQuery.data]);
 
   // Clear surface-local task overlays on route changes (WorkbenchStub clears store-level overlays).
   const prevPathnameRef = useRef(pathname);
@@ -412,14 +433,19 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
                   <WorkbenchTasksPanel
                     userID={userID}
                     today={today}
+                    timezone={timezone}
                     timeFormat={timeFormat}
-                    inboxColumnID={inboxColumn?.id}
+                    columns={columns}
                     tasks={activeTasks}
-                    isLoading={tasksQuery.isLoading || columnsQuery.isPending}
+                    taskTags={taskTags}
+                    filter={taskFilter}
+                    onUpdateFilter={updateTaskFilter}
+                    onResetFilters={resetTaskFilters}
+                    isLoading={tasksQuery.isLoading || (taskFilter.scope === 'columns' && columnsQuery.isPending)}
+                    toggleDone={toggleDone}
                     pendingToggle={toggleDone.isPending}
                     onOpenTask={(ref) => setOpenTaskRef(ref)}
                     onToggleDone={handleToggleDone}
-                    onCloseWorkbench={closeWorkbench}
                   />
                 </div>
               ) : (
@@ -461,7 +487,7 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
           <TaskDialogHost
             userID={userID}
             taskRef={openTaskRef}
-            view="board"
+            view={taskListView}
             today={today}
             columns={columns}
             contextTasks={activeTasks}
