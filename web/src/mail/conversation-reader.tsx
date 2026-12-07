@@ -1,5 +1,6 @@
-import { ChevronsDownUp, ChevronsUpDown, Paperclip, Pin, Star } from 'lucide-react';
+import { CalendarPlus, ChevronsDownUp, ChevronsUpDown, Paperclip, Pin, Star } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { IconButton } from '../components/ui/icon-button';
 import {
   useMailConversation,
   useMailMessage,
@@ -7,6 +8,7 @@ import {
   type MailAccount,
   type MailConversationMessage,
 } from './api';
+import { useAddMailToCalendar } from './add-to-calendar';
 import { MailAttachments } from './attachments';
 import { MailBackButton } from './back-button';
 import { PillarBar } from '../shell/pillar-frame';
@@ -401,6 +403,7 @@ function ConversationMessage({
 /** A message's recipients, body and attachments, loaded once the User opens it. */
 function ConversationMessageBody({ userID, messageID, replies }: { userID: string; messageID: string; replies: ReactNode }) {
   const query = useMailMessage(userID, messageID);
+  const addMailToCalendar = useAddMailToCalendar();
   const message = query.data;
   if (query.isPending) {
     return (
@@ -427,6 +430,14 @@ function ConversationMessageBody({ userID, messageID, replies }: { userID: strin
             variant="icon"
             testID={`mail-message-add-to-tasks-${message.id}`}
           />
+          {!message.is_draft && (
+            <IconButton
+              icon={CalendarPlus}
+              label="Add to calendar"
+              data-testid={`mail-message-add-to-calendar-${message.id}`}
+              onClick={() => addMailToCalendar(message)}
+            />
+          )}
           {replies}
         </div>
       </div>

@@ -52,3 +52,29 @@ export function wallTime(day: string, minutes: number) {
   const mm = String(minutes % 60).padStart(2, '0');
   return `${day}T${hh}:${mm}:00`;
 }
+
+// nextWholeHourRange returns the next whole hour after `instant` in the user's
+// preferred calendar clock with a 1-hour real duration, skipping nonexistent
+// wall times across spring-forward DST transitions and crossing midnight cleanly.
+export function nextWholeHourRange(
+  instant: Date,
+  wallClock: (at: Date) => string,
+): { start: string; end: string } {
+  const nowWall = wallClock(instant);
+  const minutes = Number(nowWall.slice(14, 16));
+  const seconds = Number(nowWall.slice(17, 19));
+  const msToNextHour = (60 - minutes) * 60_000 - seconds * 1_000 - instant.getUTCMilliseconds();
+  let startMs = instant.getTime() + (msToNextHour > 0 ? msToNextHour : 3_600_000);
+  let startWall = wallClock(new Date(startMs));
+  // Zones with sub-hour DST transitions (e.g. Australia/Lord_Howe) can land on :30;
+  // advance to the next whole hour so the seeded slot always starts on :00.
+  const startMinutes = Number(startWall.slice(14, 16));
+  if (startMinutes !== 0) {
+    startMs += (60 - startMinutes) * 60_000;
+    startWall = wallClock(new Date(startMs));
+  }
+  return {
+    start: startWall,
+    end: wallClock(new Date(startMs + 3_600_000)),
+  };
+}

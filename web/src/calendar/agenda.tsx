@@ -44,10 +44,11 @@ import { MiniMonth } from './mini-month';
 import { subscriptionsAttentionTarget, syncAttentionReason, syncConnectionNeedsAttention } from './sidebar-sync';
 import { AgendaList, calendarColor, CalendarScheduleContextMenu, MonthGrid, TimeGrid, type ScheduleEventActionOptions } from './schedule';
 import { QuickCreate, type CreateDraft } from './quick-create';
+import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { showToast } from '../components/ui/toast';
 import { findShellCreateMenuAnchor, findShellPrimaryCreateTrigger } from '../shell/chrome';
 import { deletePending, deleteWithUndo, usePendingDeletes, type PendingDelete } from './pending-deletes';
-import { wallTime } from './quick-time';
+import { nextWholeHourRange, wallTime } from './quick-time';
 import { CalendarSearchPanel, hitKey, type CalendarSearchHit } from './search';
 import { ContextMenu } from '../components/ui/context-menu';
 import { Popover } from '../components/ui/popover';
@@ -81,11 +82,12 @@ type EventTiming = {
   createDetails?: CreateDetails;
   restoredDraft?: CalendarEventDraftSession;
   seedTitle?: string;
+  seedDescription?: string;
 };
-type EventForm = { selection: Event | 'new'; anchor?: HTMLElement | null; startAction?: EventStartAction } & EventTiming;
+type EventForm = { selection: Event | 'new'; anchor?: HTMLElement | null; startAction?: EventStartAction; formID?: number } & EventTiming;
 
-function eventFormKey({ selection, timeChange, startAction }: EventForm) {
-  return selection === 'new' ? 'new' : JSON.stringify([selection.id, selection.recurrence_id, timeChange, startAction]);
+function eventFormKey({ selection, timeChange, startAction, formID }: EventForm) {
+  return selection === 'new' ? `new:${formID ?? 0}` : JSON.stringify([selection.id, selection.recurrence_id, timeChange, startAction]);
 }
 
 // A sideways swipe on a phone changes the period; it ignores swipes that
@@ -293,6 +295,8 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     };
   });
   const [eventDialogScrim, setEventDialogScrim] = useState(false);
+  const [confirmReplaceDraftSeed, setConfirmReplaceDraftSeed] = useState<CreateActionSeed | null>(null);
+  const nextEventFormID = useRef(0);
   useEffect(() => () => {
     useCalendarEventDraft.getState().clearIfClean(userID);
   }, [userID]);
@@ -339,7 +343,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   });
   const linkedEvent = listedEvent ?? (search.event ? fetchedEvent.data : undefined);
   const linkMissing = !!search.event && fetchedEvent.error instanceof APIError && fetchedEvent.error.status === 404;
-  const linkedForm = useMemo(() => linkedEvent ? { selection: linkedEvent, anchor: null } : undefined, [linkedEvent]);
+  const linkedForm = useMemo<EventForm | undefined>(() => linkedEvent ? { selection: linkedEvent, anchor: null } : undefined, [linkedEvent]);
   const eventForm = search.event ? linkedForm : localEvent;
   const openEventItem = eventForm && eventForm.selection !== 'new' ? eventForm.selection : undefined;
   useEffect(() => {
@@ -467,7 +471,8 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     retry.current = undefined;
     const anchor = from && from !== document.body ? from : null;
     const startAction: EventStartAction | undefined = remove ? 'delete' : duplicate ? 'duplicate' : edit ? 'edit' : undefined;
-    setEventForm({ selection, anchor, startAction, ...rest });
+    const formID = selection === 'new' ? ++nextEventFormID.current : undefined;
+    setEventForm({ selection, anchor, startAction, formID, ...rest });
     setDraft(undefined);
     if (selection !== 'new') {
       setSelected(selection.id);
@@ -726,7 +731,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
 
   // Escape closes an unavailable link first, then the search results.
   useEffect(() => {
-    if (eventForm || calendarForm || openTaskRef || (!searchOpen && !search.event)) return;
+    if (eventForm || calendarForm || openTaskRef || confirmReplaceDraftSeed || (!searchOpen && !search.event)) return;
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
       event.preventDefault();
@@ -735,7 +740,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     };
     window.addEventListener('keydown', onEscape);
     return () => window.removeEventListener('keydown', onEscape);
-  }, [eventForm, calendarForm, openTaskRef, searchOpen, search.event, closeLinkedEvent, closeSearch]);
+  }, [eventForm, calendarForm, openTaskRef, confirmReplaceDraftSeed, searchOpen, search.event, closeLinkedEvent, closeSearch]);
 
   function closeForms() {
     setCalendarForm(undefined);
@@ -848,10 +853,37 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   });
   calendarCreateRef.current = {
     newEvent: (seed?: CreateActionSeed) => {
-      if (!canCreate || pending || eventForm || calendarForm || openTaskRef) return;
+      if (!canCreate) {
+        showToast({
+          id: 'calendar-no-writable',
+          message: 'No writable calendar available',
+          detail: 'Create a local calendar to add events.',
+          tone: 'error',
+          action: {
+            label: 'Create calendar',
+            run: () => openCalendar('new'),
+          },
+        });
+        return;
+      }
+      if (pending) return;
       const seedTitle = seed?.title?.trim();
-      if (seedTitle) {
-        openEvent('new', { seedTitle });
+      const seedDescription = seed?.description?.trim();
+      const hasSeed = Boolean(seedTitle || seedDescription);
+      if (hasSeed && hasCalendarDraftForUser(useCalendarEventDraft.getState().session, userID)) {
+        setConfirmReplaceDraftSeed({
+          ...(seedTitle ? { title: seedTitle } : {}),
+          ...(seedDescription ? { description: seedDescription } : {}),
+        });
+        return;
+      }
+      if (eventForm || calendarForm || openTaskRef) return;
+      if (hasSeed) {
+        openEvent('new', {
+          createTime: nextWholeHourRange(new Date(), clock.wallClock),
+          ...(seedTitle ? { seedTitle } : {}),
+          ...(seedDescription ? { seedDescription } : {}),
+        });
       } else if (narrow) {
         if (!draft) newOnPhone();
       } else {
@@ -889,12 +921,12 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   }, [pendingCreate, calendars.isSuccess, prefsSettled]);
 
   const onShortcut = useCallback((action: ShortcutActionId) => {
-    if (action === 'shell.focusFilter' && (eventForm || calendarForm || openTaskRef)) return;
+    if (action === 'shell.focusFilter' && (eventForm || calendarForm || openTaskRef || confirmReplaceDraftSeed)) return;
     if (!action.startsWith('calendar.')) {
       shellAction(action);
       return;
     }
-    if (pending || eventForm || calendarForm || openTaskRef) return;
+    if (pending || eventForm || calendarForm || openTaskRef || confirmReplaceDraftSeed) return;
     switch (action) {
       case 'calendar.newEvent': if (canCreate) openEvent('new'); break;
       case 'calendar.today': goToDate(todayForView(today, view)); break;
@@ -906,7 +938,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       case 'calendar.agenda': goToView('agenda'); break;
       case 'calendar.delete': deleteSelectedKey.current(); break;
     }
-  }, [shellAction, pending, eventForm, calendarForm, openTaskRef, canCreate, openEvent, goToDate, goToView, today, date, view, narrow]);
+  }, [shellAction, pending, eventForm, calendarForm, openTaskRef, confirmReplaceDraftSeed, canCreate, openEvent, goToDate, goToView, today, date, view, narrow]);
   useShortcuts(onShortcut, false, shortcuts);
 
   async function save(action: () => Promise<void>, scope: 'editor' | 'calendar' | 'preferences' | 'grid' | 'response' = 'editor') {
@@ -1541,11 +1573,16 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
           )}
         </section>
       </PillarLayout>
-      {eventForm && <EventDialog key={eventFormKey(eventForm)} {...eventForm} userID={userID} calendars={calendars.data ?? []}
-        defaultCalendarID={prefs?.calendar_default_id} preferencesSettled={prefsSettled}
-        date={date} timezone={clock.zone} timeZones={timeZones} format={format} pending={pending} error={error}
-        onClose={closeForms} onDraftEditorOpenChange={setEventDialogScrim} onSaved={eventSaved} onDelete={deleteEvent} save={save} retryKey={retryKey} />}
-      {quickCreateOpen && draft && <QuickCreate draft={draft} calendars={writableCalendars}
+      {eventForm && (() => {
+        const { formID: _formID, ...eventDialogProps } = eventForm;
+        return (
+          <EventDialog key={eventFormKey(eventForm)} {...eventDialogProps} confirmingReplace={Boolean(confirmReplaceDraftSeed)} userID={userID} calendars={calendars.data ?? []}
+            defaultCalendarID={prefs?.calendar_default_id} preferencesSettled={prefsSettled}
+            date={date} timezone={clock.zone} timeZones={timeZones} format={format} pending={pending} error={error}
+            onClose={closeForms} onDraftEditorOpenChange={setEventDialogScrim} onSaved={eventSaved} onDelete={deleteEvent} save={save} retryKey={retryKey} />
+        );
+      })()}
+      {quickCreateOpen && draft && !confirmReplaceDraftSeed && <QuickCreate draft={draft} calendars={writableCalendars}
         format={format} pending={pending} error={error} showDay={view === 'agenda' || view === 'month'} anchor={draftAnchor.current}
         onChange={(next) => {
           if (next.calendar_id !== draft.calendar_id) draftCalendarPicked.current = true;
@@ -1558,6 +1595,32 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
           setDraft(undefined);
           setError('');
         }} onMore={draftOptions} />}
+      {confirmReplaceDraftSeed && (
+        <ConfirmDialog
+          title="Discard your unsaved event draft?"
+          message="You have unsaved edits to another event. Discard them to start this new event, or resume your draft."
+          confirmLabel="Discard draft"
+          cancelLabel="Resume draft"
+          destructive
+          testID="discard-calendar-draft"
+          onConfirm={() => {
+            const nextSeed = confirmReplaceDraftSeed;
+            setConfirmReplaceDraftSeed(null);
+            draftBaseline.current = undefined;
+            draftAnchor.current = null;
+            useCalendarEventDraft.getState().clear(userID);
+            setDraft(undefined);
+            openEvent('new', {
+              createTime: nextWholeHourRange(new Date(), clock.wallClock),
+              ...(nextSeed.title ? { seedTitle: nextSeed.title } : {}),
+              ...(nextSeed.description ? { seedDescription: nextSeed.description } : {}),
+            });
+          }}
+          close={() => {
+            setConfirmReplaceDraftSeed(null);
+          }}
+        />
+      )}
       {openTaskRef && (
         <TaskDialogHost
           userID={userID}
