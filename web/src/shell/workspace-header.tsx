@@ -14,7 +14,7 @@ import { HeaderNotifications } from './header-notifications';
 import { HeaderSearch } from './header-search';
 import type { HeaderSlotProps } from './header-slots';
 import { UserMenu } from './user-menu';
-import { TaskListToggle } from '../tasks/task-float';
+import { TaskListToggle } from '../tasks/task-float-bar';
 import './workspace-header.css';
 
 export function WorkspaceHeader({ signingOut, signOut, ...slot }: HeaderSlotProps & {

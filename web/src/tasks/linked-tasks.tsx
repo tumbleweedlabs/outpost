@@ -14,7 +14,7 @@ import {
 } from './api';
 import { DueChip, TaskCheck } from './card';
 import type { TaskSurfaceNotice } from './add-to-tasks';
-import { openTaskDialog } from './task-float';
+import { openTaskDialog } from './task-float-store';
 import './add-to-tasks.css';
 
 export interface PartitionedLinkedTasks {
