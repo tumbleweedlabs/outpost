@@ -1,7 +1,7 @@
 import { Popover as BasePopover } from '@base-ui/react/popover';
 import { Calendar, X } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import '../../calendar/calendar.css';
+import '../../calendar/mini-month.css';
 import { addDays, type TimeFormat, type WeekStart } from '../../calendar/dates';
 import { MiniMonth } from '../../calendar/mini-month';
 import { parseClockTime, startSuggestions } from '../../calendar/quick-time';
