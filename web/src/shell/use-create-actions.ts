@@ -23,7 +23,7 @@ import {
 import { useCallback, useContext, useMemo } from 'react';
 import { useDriveUploads } from '../drive/uploads';
 import { openCompose } from '../mail/compose/store';
-import { requestTaskFloatQuickAdd } from '../tasks/task-float-store';
+import { requestWorkbenchQuickAdd } from '../workbench/workbench-store';
 import {
   createPillarForPath,
   mergeCreateAvailability,
@@ -98,7 +98,7 @@ export function useCreateActions(path: string) {
       return;
     }
     if (action.id === 'tasks.newTask') {
-      requestTaskFloatQuickAdd(normalizedSeed);
+      requestWorkbenchQuickAdd(normalizedSeed);
       return;
     }
     queuePendingCreate(action.id, normalizedSeed);

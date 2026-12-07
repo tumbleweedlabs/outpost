@@ -8,7 +8,7 @@ import { useLocalToday, useTasksCalendarPrefs } from './api/queries';
 import type { Task, TaskLinkKind } from './api/types';
 import { DueChip, TaskCheck } from './card-primitives';
 import type { TaskSurfaceNotice } from './add-to-tasks';
-import { openTaskDialog } from './task-float-store';
+import { openTaskDialog } from '../workbench/workbench-store';
 import './add-to-tasks.css';
 
 export interface PartitionedLinkedTasks {

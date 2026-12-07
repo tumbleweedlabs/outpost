@@ -108,7 +108,7 @@ describe('tasks/api leaf module boundaries', () => {
     expect(cycles).toEqual([]);
   });
 
-  it('keeps reminder-toasts, rail-badge, task-float-bar, and realtime/dispatcher free of Task mutation hooks and UI modules', () => {
+  it('keeps reminder-toasts, rail-badge, workbench-stub, workbench-store, and realtime/dispatcher free of Task mutation hooks and UI modules', () => {
     const forbiddenForAll = [
       /^tasks\/api\/mutations\.ts$/,
       /^tasks\/api\/columns\.ts$/,
@@ -116,14 +116,15 @@ describe('tasks/api leaf module boundaries', () => {
       /^tasks\/tasks-page\.tsx$/,
       /^tasks\/card\.tsx$/,
       /^tasks\/task-dialog\.tsx$/,
-      /^tasks\/task-float\.tsx$/,
+      /^workbench\/workbench-drawer\.tsx$/,
       /^tasks\/tasks\.css$/,
     ];
 
     for (const entry of [
       'tasks/reminder-toasts.tsx',
       'tasks/rail-badge.tsx',
-      'tasks/task-float-bar.tsx',
+      'workbench/workbench-stub.tsx',
+      'workbench/workbench-store.ts',
       'realtime/dispatcher.ts',
     ]) {
       const imports = collectTransitiveStaticRuntimeImports(entry);
@@ -131,10 +132,13 @@ describe('tasks/api leaf module boundaries', () => {
       expect(violations, `${entry} transitively imports forbidden Tasks modules`).toEqual([]);
     }
 
-    for (const entry of ['tasks/rail-badge.tsx', 'tasks/task-float-bar.tsx']) {
+    for (const entry of ['tasks/rail-badge.tsx', 'workbench/workbench-stub.tsx']) {
       const imports = collectTransitiveStaticRuntimeImports(entry);
       expect(imports.filter((file) => file.startsWith('tasks/api/'))).toEqual(['tasks/api/counts.ts']);
     }
+
+    const storeImports = collectTransitiveStaticRuntimeImports('workbench/workbench-store.ts');
+    expect(storeImports.filter((file) => file.startsWith('tasks/'))).toEqual([]);
 
     const dispatcherImports = collectTransitiveStaticRuntimeImports('realtime/dispatcher.ts');
     expect(dispatcherImports.filter((file) => file.startsWith('tasks/api/'))).toEqual(['tasks/api/cache.ts']);

@@ -673,13 +673,12 @@ test.describe('Task reminder Web Push', () => {
       for (const n of [...swGlobal.__shownNotifications]) n.close();
     });
 
-    // 3b. Open firstTask in the Task dialog from the floating Task List on /drive
+    // 3b. Open firstTask in the Task dialog from Workbench on /drive
     //     (URL stays /drive, so suppression proves TaskDialogBody's
     //     useReportOpenNotificationTarget(task.id) works independently of URL).
-    await setPreferences(context, origin, { tasks_float_shown: true, tasks_float_source: 'inbox' });
     await page.goto('/drive');
-    await page.getByTestId('task-float-bar').click();
-    await page.getByTestId(`task-float-open-${firstTask.ref}`).click();
+    await page.getByTestId('workbench-toggle').click();
+    await page.getByTestId(`workbench-task-open-${firstTask.ref}`).click();
     await expect(dialog).toBeVisible();
     await expect(page).toHaveURL(new RegExp('/drive$'));
     await page.bringToFront();

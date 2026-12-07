@@ -1,4 +1,11 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { dirname, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { QueryClient } from '@tanstack/react-query';
+import ts from 'typescript';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { preferencesQuery } from '../api/queries';
+import type { Task, TaskColumn } from '../tasks/api/types';
 import { shouldCloseWorkbenchOnEscape } from './workbench-drawer';
 import {
   clampWorkbenchWidth,
@@ -19,6 +26,25 @@ import {
   writeStoredWorkbenchWidth,
   type WorkbenchMountTriggers,
 } from './workbench-store';
+import {
+  activeTaskColumns,
+  buildWorkbenchColumnGroups,
+  buildWorkbenchTodayGroups,
+  buildWorkbenchUpcomingGroups,
+  columnSlug,
+  createWorkbenchFilterMutationOptions,
+  getWorkbenchFilterQueueSnapshot,
+  hasActiveWorkbenchTaskFilter,
+  MAX_WORKBENCH_TASK_TAGS,
+  queueWorkbenchFilterPatch,
+  resetWorkbenchFilterStoreForTests,
+  resolveSelectedColumnIDs,
+  resolveWorkbenchFilterState,
+  toggleColumnFilter,
+  toggleTagFilter,
+  type Preferences,
+  type WorkbenchTaskFilterPatch,
+} from './workbench-tasks-filter';
 
 function makeMemoryStorage(): Storage {
   const map = new Map<string, string>();
@@ -224,5 +250,375 @@ describe('workbench store & helpers', () => {
     expect(shouldCloseWorkbenchOnEscape(baseEvent, capturingDoc)).toBe(true);
     expect(queriedSelector).toContain('[data-workbench] [popover]:popover-open');
     expect(queriedSelector).not.toMatch(/(?:^|,\s*)\[popover\]:popover-open/);
+  });
+
+  it('keeps Workspace shell and Workbench stub free of workbench-drawer, Tasks UI/CSS, Calendar CSS, and drag-and-drop', () => {
+    const srcRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+    const resolveLocal = (fromFile: string, specifier: string): string | null => {
+      if (!specifier.startsWith('.')) return null;
+      const base = resolve(dirname(fromFile), specifier);
+      for (const candidate of [
+        base,
+        `${base}.ts`,
+        `${base}.tsx`,
+        `${base}.css`,
+        resolve(base, 'index.ts'),
+        resolve(base, 'index.tsx'),
+      ]) {
+        if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
+      }
+      return null;
+    };
+    const staticRuntimeSpecifiers = (filePath: string): string[] => {
+      const source = readFileSync(filePath, 'utf8');
+      const kind = filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+      const ast = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, false, kind);
+      const out: string[] = [];
+      for (const stmt of ast.statements) {
+        if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
+          if (stmt.importClause?.isTypeOnly) continue;
+          if (
+            stmt.importClause &&
+            !stmt.importClause.name &&
+            stmt.importClause.namedBindings &&
+            ts.isNamedImports(stmt.importClause.namedBindings) &&
+            stmt.importClause.namedBindings.elements.length > 0 &&
+            stmt.importClause.namedBindings.elements.every((el) => el.isTypeOnly)
+          ) {
+            continue;
+          }
+          out.push(stmt.moduleSpecifier.text);
+        } else if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)) {
+          if (stmt.isTypeOnly) continue;
+          out.push(stmt.moduleSpecifier.text);
+        }
+      }
+      return out;
+    };
+    const collectGraph = (entryRel: string): { local: string[]; external: string[] } => {
+      const seen = new Set<string>();
+      const external = new Set<string>();
+      const queue = [resolve(srcRoot, entryRel)];
+      while (queue.length > 0) {
+        const current = queue.shift()!;
+        if (seen.has(current)) continue;
+        seen.add(current);
+        if (current.endsWith('.css')) continue;
+        for (const spec of staticRuntimeSpecifiers(current)) {
+          if (spec.startsWith('.')) {
+            const target = resolveLocal(current, spec);
+            if (target && !seen.has(target)) queue.push(target);
+          } else {
+            external.add(spec);
+          }
+        }
+      }
+      return {
+        local: [...seen].map((file) => relative(srcRoot, file).replaceAll('\\', '/')).sort(),
+        external: [...external].sort(),
+      };
+    };
+
+    const forbiddenLocal = [
+      /^workbench\/workbench-drawer\.tsx$/,
+      /^workbench\/workbench-tasks-panel\.tsx$/,
+      /^workbench\/workbench-tasks-filter\.tsx$/,
+      /^workbench\/workbench-tasks\.css$/,
+      /^workbench\/task-phone-quick-add\.tsx$/,
+      /^tasks\/quick-add\.tsx$/,
+      /^tasks\/task-dialog\.tsx$/,
+      /^tasks\/dialog\//,
+      /^tasks\/tasks\.css$/,
+      /^calendar\/calendar\.css$/,
+    ];
+
+    for (const entry of [
+      'shell/workspace.tsx',
+      'workbench/workbench-store.ts',
+      'workbench/workbench-stub.tsx',
+    ]) {
+      const { local, external } = collectGraph(entry);
+      const localViolations = local.filter((file) => forbiddenLocal.some((pattern) => pattern.test(file)));
+      expect(localViolations, `${entry} statically imports lazy Workbench/Pillar modules`).toEqual([]);
+      expect(
+        external.filter((pkg) => pkg.startsWith('@atlaskit/pragmatic-drag-and-drop') || pkg.startsWith('@codemirror/')),
+        `${entry} statically imports heavy vendor libraries`,
+      ).toEqual([]);
+    }
+  });
+});
+
+function makeColumn(overrides: Partial<TaskColumn> & Pick<TaskColumn, 'id' | 'name'>): TaskColumn {
+  return {
+    position: 'a0',
+    task_count: 0,
+    etag: '"col-1"',
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-01T00:00:00Z',
+    ...overrides,
+  };
+}
+
+function makeTask(overrides: Partial<Task> & Pick<Task, 'id' | 'ref' | 'title' | 'column_id'>): Task {
+  return {
+    task_number: 1,
+    position: 'a0',
+    priority: 'none',
+    description: '',
+    has_recurrence: false,
+    version: 1,
+    etag: '"tsk-1"',
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-01T00:00:00Z',
+    ...overrides,
+  };
+}
+
+function makePrefs(overrides?: Partial<Preferences>): Preferences {
+  return {
+    theme: 'graphite',
+    mode: 'system',
+    surface: 'inset',
+    drive_layout: 'list',
+    drive_root_layout: 'default',
+    notes_layout: 'compact',
+    notes_sort: 'modified',
+    notes_attachment_destination: { location: 'note_folder' },
+    notes_auto_update_links: true,
+    notes_attachment_syntax: 'wiki',
+    calendar_week_start: 'sunday',
+    calendar_time_format: '12h',
+    calendar_timezone: 'UTC',
+    calendar_birthdays_enabled: true,
+    calendar_birthdays_visible: true,
+    calendar_tasks_enabled: true,
+    calendar_tasks_visible: true,
+    calendar_desktop_notifications: false,
+    mail_layout: 'right_split',
+    mail_density: 'compact',
+    mail_conversation_grouping: true,
+    mail_mark_read_delay: 'short_pause',
+    mail_undo_send_seconds: 5,
+    mail_badge_mode: 'count',
+    mail_tab_title_count: false,
+    mail_desktop_notifications: false,
+    tasks_auto_archive: '2w',
+    tasks_default_timed_reminder: 'at_time',
+    tasks_default_date_reminder: 'none',
+    tasks_date_reminder_time: '09:00',
+    tasks_float_shown: false,
+    tasks_float_source: 'today',
+    tasks_desktop_notifications: false,
+    tasks_badge_mode: 'count',
+    workbench_task_scope: 'columns',
+    workbench_task_columns: [],
+    workbench_task_tags: [],
+    show_hidden_files: false,
+    shortcuts: {},
+    etag: '"prefs-v1"',
+    ...overrides,
+  };
+}
+
+describe('workbench tasks filter & grouping', () => {
+  const inbox = makeColumn({ id: 'col_inbox', name: 'Inbox', role: 'inbox' });
+  const todo = makeColumn({ id: 'col_todo', name: 'To Do' });
+  const doing = makeColumn({ id: 'col_doing', name: 'In Progress' });
+  const custom = makeColumn({ id: 'col_waiting', name: 'Waiting Review' });
+  const done = makeColumn({ id: 'col_done', name: 'Done', role: 'done' });
+  const allCols = [inbox, todo, doing, custom, done];
+  const activeCols = activeTaskColumns(allCols);
+
+  beforeEach(() => {
+    resetWorkbenchFilterStoreForTests();
+  });
+
+  it('excludes Done from active Columns and resolves Column multi-select filters cleanly', () => {
+    expect(activeCols.map((c) => c.id)).toEqual(['col_inbox', 'col_todo', 'col_doing', 'col_waiting']);
+    expect(columnSlug(inbox)).toBe('inbox');
+    expect(columnSlug(todo)).toBe('to-do');
+    expect(columnSlug(custom)).toBe('waiting-review');
+
+    // Empty stored list defaults to all active non-Done columns.
+    expect(resolveSelectedColumnIDs([], activeCols)).toEqual(['col_inbox', 'col_todo', 'col_doing', 'col_waiting']);
+    // Explicit subset preserves display order and ignores deleted or Done IDs.
+    expect(resolveSelectedColumnIDs(['col_doing', 'col_done', 'col_inbox', 'col_deleted'], activeCols)).toEqual([
+      'col_inbox',
+      'col_doing',
+    ]);
+    // All-deleted or Done-only stored list falls back to all active columns.
+    expect(resolveSelectedColumnIDs(['col_done', 'col_deleted'], activeCols)).toEqual([
+      'col_inbox',
+      'col_todo',
+      'col_doing',
+      'col_waiting',
+    ]);
+
+    // Unchecking one column persists the remaining subset.
+    expect(toggleColumnFilter([], 'col_doing', activeCols)).toEqual(['col_inbox', 'col_todo', 'col_waiting']);
+    // Re-checking the last unchecked column normalizes back to [] ("all").
+    expect(toggleColumnFilter(['col_inbox', 'col_todo', 'col_waiting'], 'col_doing', activeCols)).toEqual([]);
+    // Cannot uncheck the sole remaining selected column.
+    expect(toggleColumnFilter(['col_inbox'], 'col_inbox', activeCols)).toBeNull();
+  });
+
+  it('toggles #tag filters with normalization and cap, and computes active-filter indicator', () => {
+    expect(toggleTagFilter([], '#Work')).toEqual(['work']);
+    expect(toggleTagFilter(['work'], 'WORK')).toEqual([]);
+    expect(toggleTagFilter(['work'], 'Project/Alpha')).toEqual(['work', 'project/alpha']);
+    expect(toggleTagFilter([], '   #  ')).toBeNull();
+
+    const fullTags = Array.from({ length: MAX_WORKBENCH_TASK_TAGS }, (_, i) => `tag${i}`);
+    expect(toggleTagFilter(fullTags, 'overflow')).toBeNull();
+    expect(toggleTagFilter(fullTags, 'tag0')?.length).toBe(MAX_WORKBENCH_TASK_TAGS - 1);
+
+    expect(hasActiveWorkbenchTaskFilter({ scope: 'columns', columns: [], tags: [] }, activeCols)).toBe(false);
+    expect(
+      hasActiveWorkbenchTaskFilter(
+        { scope: 'columns', columns: activeCols.map((c) => c.id), tags: [] },
+        activeCols,
+      ),
+    ).toBe(false);
+    expect(hasActiveWorkbenchTaskFilter({ scope: 'today', columns: [], tags: [] }, activeCols)).toBe(true);
+    expect(hasActiveWorkbenchTaskFilter({ scope: 'upcoming', columns: [], tags: [] }, activeCols)).toBe(true);
+    expect(hasActiveWorkbenchTaskFilter({ scope: 'columns', columns: ['col_inbox'], tags: [] }, activeCols)).toBe(true);
+    expect(hasActiveWorkbenchTaskFilter({ scope: 'columns', columns: [], tags: ['work'] }, activeCols)).toBe(true);
+  });
+
+  it('builds Column, Today, and Upcoming groups while preserving empty selected Columns', () => {
+    const t1 = makeTask({ id: 'tsk_1', ref: 'T-01', title: 'Inbox item', column_id: 'col_inbox' });
+    const t2 = makeTask({ id: 'tsk_2', ref: 'T-02', title: 'Subtask', column_id: 'col_inbox', parent_id: 'tsk_1' });
+    const t3 = makeTask({ id: 'tsk_3', ref: 'T-03', title: 'Done item', column_id: 'col_done' });
+    const t4 = makeTask({ id: 'tsk_4', ref: 'T-04', title: 'In progress item', column_id: 'col_doing' });
+
+    const groups = buildWorkbenchColumnGroups([t1, t2, t3, t4], [inbox, todo, doing]);
+    expect(groups.map((g) => [g.slug, g.tasks.map((t) => t.ref)])).toEqual([
+      ['inbox', ['T-01']],
+      ['to-do', []],
+      ['in-progress', ['T-04']],
+    ]);
+
+    const overdue = makeTask({ id: 'tsk_o', ref: 'T-05', title: 'Late', column_id: 'col_todo', due_date: '2026-12-06' });
+    const dueToday = makeTask({ id: 'tsk_t', ref: 'T-06', title: 'Today', column_id: 'col_todo', due_date: '2026-12-07' });
+    const doneLate = makeTask({
+      id: 'tsk_d',
+      ref: 'T-07',
+      title: 'Finished late',
+      column_id: 'col_done',
+      due_date: '2026-12-05',
+      completed_at: '2026-12-07T08:00:00Z',
+    });
+    const todayRes = buildWorkbenchTodayGroups([overdue, dueToday, doneLate], '2026-12-07');
+    expect(todayRes.overdue.map((t) => t.ref)).toEqual(['T-05']);
+    expect(todayRes.dueToday.map((t) => t.ref)).toEqual(['T-06', 'T-07']);
+
+    const up2 = makeTask({ id: 'tsk_u2', ref: 'T-09', title: 'Later', column_id: 'col_todo', start_date: '2026-12-12' });
+    const up1 = makeTask({ id: 'tsk_u1', ref: 'T-08', title: 'Sooner', column_id: 'col_todo', start_date: '2026-12-09' });
+    const upRecurring = makeTask({
+      id: 'tsk_u3',
+      ref: 'T-10',
+      title: 'Returning',
+      column_id: 'col_done',
+      completed_at: '2026-12-07T00:00:00Z',
+      return_date: '2026-12-09',
+    });
+    const upcomingRes = buildWorkbenchUpcomingGroups([up2, up1, upRecurring]);
+    expect(upcomingRes.map((g) => [g.date, g.tasks.map((t) => t.ref)])).toEqual([
+      ['2026-12-09', ['T-08', 'T-10']],
+      ['2026-12-12', ['T-09']],
+    ]);
+  });
+
+  it('persists Workbench task filter preferences with If-Match and recovers from stale 412 ETags', async () => {
+    const userID = 'usr_alice';
+    const queryClient = new QueryClient();
+    const { queryKey } = preferencesQuery(userID);
+    queryClient.setQueryData(queryKey, makePrefs({ etag: '"prefs-v1"' }));
+
+    const patchCalls: Array<{ ifMatch?: string; body: WorkbenchTaskFilterPatch }> = [];
+    const patchPreferences = vi.fn(async ({ ifMatch, body }: { ifMatch?: string; body: WorkbenchTaskFilterPatch }) => {
+      patchCalls.push({ ifMatch, body });
+      if (ifMatch === '"prefs-v1"') {
+        return { response: new Response(null, { status: 412 }) };
+      }
+      return {
+        response: new Response(null, { status: 200 }),
+        data: makePrefs({
+          etag: '"prefs-v3"',
+          workbench_task_scope: body.workbench_task_scope ?? 'columns',
+          workbench_task_columns: body.workbench_task_columns ?? [],
+          workbench_task_tags: body.workbench_task_tags ?? [],
+        }),
+      };
+    });
+    const getPreferences = vi.fn(async () => ({
+      response: new Response(null, { status: 200 }),
+      data: makePrefs({ etag: '"prefs-v2"' }),
+    }));
+    const onError = vi.fn();
+
+    const options = createWorkbenchFilterMutationOptions(queryClient, userID, {
+      patchPreferences,
+      getPreferences,
+      onError,
+    });
+
+    let triggered = 0;
+    queueWorkbenchFilterPatch(
+      queryClient,
+      userID,
+      { workbench_task_scope: 'today', workbench_task_tags: ['work'] },
+      () => {
+        triggered += 1;
+      },
+    );
+    expect(triggered).toBe(1);
+    expect(resolveWorkbenchFilterState(queryClient.getQueryData(queryKey), getWorkbenchFilterQueueSnapshot(userID).pending)).toEqual({
+      scope: 'today',
+      columns: [],
+      tags: ['work'],
+    });
+
+    const result = await options.mutationFn!(undefined as never, {} as never);
+    expect(patchCalls).toEqual([
+      { ifMatch: '"prefs-v1"', body: { workbench_task_scope: 'today', workbench_task_tags: ['work'] } },
+      { ifMatch: '"prefs-v2"', body: { workbench_task_scope: 'today', workbench_task_tags: ['work'] } },
+    ]);
+    expect(getPreferences).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
+    expect(result?.etag).toBe('"prefs-v3"');
+    expect(queryClient.getQueryData<Preferences>(queryKey)?.workbench_task_scope).toBe('today');
+    expect(queryClient.getQueryData<Preferences>(queryKey)?.workbench_task_tags).toEqual(['work']);
+    expect(getWorkbenchFilterQueueSnapshot(userID).pending).toEqual({});
+  });
+
+  it('rolls back pending filter overrides and reports error when persistence fails after retry', async () => {
+    const userID = 'usr_bob';
+    const queryClient = new QueryClient();
+    const { queryKey } = preferencesQuery(userID);
+    queryClient.setQueryData(queryKey, makePrefs({ etag: '"prefs-v1"' }));
+
+    const onError = vi.fn();
+    const options = createWorkbenchFilterMutationOptions(queryClient, userID, {
+      patchPreferences: async () => ({ response: new Response(null, { status: 412 }) }),
+      getPreferences: async () => ({
+        response: new Response(null, { status: 200 }),
+        data: makePrefs({ etag: '"prefs-v2"' }),
+      }),
+      onError,
+    });
+
+    queueWorkbenchFilterPatch(queryClient, userID, { workbench_task_scope: 'upcoming' }, () => {});
+    let caught: Error | null = null;
+    try {
+      await options.mutationFn!(undefined as never, {} as never);
+    } catch (err) {
+      caught = err as Error;
+      options.onError?.(caught, undefined as never, undefined, {} as never);
+    }
+    expect(caught?.message).toContain('another session');
+    expect(onError).toHaveBeenCalledWith('Task filters changed in another session. Try again.');
+    expect(getWorkbenchFilterQueueSnapshot(userID).pending).toEqual({});
+    expect(queryClient.getQueryData<Preferences>(queryKey)?.workbench_task_scope).toBe('columns');
   });
 });

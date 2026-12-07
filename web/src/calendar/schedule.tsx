@@ -8,7 +8,7 @@ import { Popover } from '../components/ui/popover';
 import { AddToTasksMenu, type AddToTasksQuickAddExtra } from '../tasks/add-to-tasks';
 import { buildBirthdayFollowQuickAddExtra } from '../tasks/follow';
 import { LinkedTasksList } from '../tasks/linked-tasks';
-import { openTaskDialog } from '../tasks/task-float-store';
+import { openTaskDialog } from '../workbench/workbench-store';
 import { calendarColor } from './color';
 import {
   addDays, compactTimeRange, eventCardTime, eventRange, eventDayLabel, eventTimeLabel, formatDate, formatMinutes, isScheduledEvent, isScheduledTask, layoutDayStrips, layoutTimedEvents, wallMinutes,
