@@ -379,7 +379,7 @@
     outline-offset: -2px;
   }
 
-  .notes-move-row[data-current] .notes-folder-button {
+  .notes-move-row:is([data-current], [data-unavailable]) .notes-folder-button {
     color: var(--text-muted);
   }
 

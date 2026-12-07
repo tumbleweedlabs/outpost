@@ -30,8 +30,10 @@ export interface MovableFolder {
 // One toast for every note move, so an older Undo never reverses a newer move.
 const moveToast = 'notes-move';
 
-function errorMessage(reason: unknown) {
-  return reason instanceof APIError || reason instanceof Error ? reason.message : 'Could not move the note. Try again.';
+function errorMessage(reason: unknown, kind: 'note' | 'folder' = 'note') {
+  return reason instanceof APIError || reason instanceof Error
+    ? reason.message
+    : `Could not move the ${kind}. Try again.`;
 }
 
 /**
@@ -101,7 +103,7 @@ export async function moveFolderWithUndo({ folder, destination, destinationName,
           await undo();
           showToast({ id: moveToast, message: `Moved “${folder.name}” back` });
         } catch (reason) {
-          showToast({ id: moveToast, tone: 'error', message: errorMessage(reason) });
+          showToast({ id: moveToast, tone: 'error', message: errorMessage(reason, 'folder') });
         } finally {
           await after();
         }
@@ -111,26 +113,34 @@ export async function moveFolderWithUndo({ folder, destination, destinationName,
 }
 
 /**
- * Picks where one or more notes go. It opens on the Notes folders with the
- * notes' shared folder marked (when all share one) and nothing picked: click a
- * folder, then Move (Enter on the picked folder or a double-click also moves).
- * New folder makes one in place and selects it. "Other location in Drive…"
- * swaps in the full Drive picker, the only way out of Notes.
+ * Picks where one or more notes (or a Notes folder) go. It opens on the Notes
+ * folders with the current parent marked (when known) and nothing picked: click
+ * a folder, then Move (Enter on the picked folder or a double-click also moves).
+ * When moving a folder, `canTransferTo` disables the folder itself and its
+ * descendants. New folder makes one in place and selects it. "Other location in
+ * Drive…" swaps in the full Drive picker, the only way out of Notes.
  */
-export function NoteMoveDialog({ userID, note, notes, close, move }: {
+export function NoteMoveDialog({ userID, note, notes, folder, close, move }: {
   userID: string;
   note?: MovableNote;
   notes?: readonly MovableNote[];
+  folder?: MovableFolder;
   close: () => void;
   /** Does the move; rejects with what failed, which the dialog shows. */
   move: (destination: string | undefined, name?: string) => Promise<void>;
 }) {
   const items = notes && notes.length > 0 ? notes : note ? [note] : [];
   const first = items[0];
-  const single = items.length === 1 ? first : undefined;
-  const commonParentID = first?.parent_id && items.every((item) => item.parent_id === first.parent_id)
-    ? first.parent_id
-    : undefined;
+  const single = !folder && items.length === 1 ? first : undefined;
+  const transferItems = folder
+    ? [{ id: folder.id, kind: 'folder' as const, path: folder.path, parent_id: folder.parent_id }]
+    : items;
+  const commonParentID = folder
+    ? (folder.parent_id || undefined)
+    : first?.parent_id && items.every((item) => item.parent_id === first.parent_id)
+      ? first.parent_id
+      : undefined;
+  const sourcePath = folder ? folder.path : (first?.path ?? '');
   const folders = useNoteFolders(userID);
   const [drive, setDrive] = useState(false);
   const [selected, setSelected] = useState<NoteFolder>();
@@ -151,7 +161,7 @@ export function NoteMoveDialog({ userID, note, notes, close, move }: {
     }
   });
 
-  // Focus starts on the first folder the notes can move to.
+  // Focus starts on the first folder the notes or folder can move to.
   useEffect(() => {
     if (drive) return;
     const radio = tree.current?.querySelector<HTMLInputElement>('input[type="radio"]:not(:disabled)');
@@ -166,22 +176,37 @@ export function NoteMoveDialog({ userID, note, notes, close, move }: {
       await move(destination, name);
       close();
     } catch (reason) {
-      setError(errorMessage(reason));
+      setError(errorMessage(reason, folder ? 'folder' : 'note'));
       setPending(false);
     }
   }
 
-  function confirm(folder: NoteFolder | undefined = selected) {
-    if (folder && folder.id !== commonParentID) void run(folder.id, folder.name);
+  function canSelectDestination(target: NoteFolder, ancestors: readonly string[]) {
+    return canTransferTo(transferItems, target.id, ancestors, 'move');
+  }
+
+  function confirm(target: NoteFolder | undefined = selected, ancestors?: readonly string[]) {
+    if (!target) return;
+    if (ancestors) {
+      if (!canSelectDestination(target, ancestors)) return;
+    } else if (
+      target.id === commonParentID ||
+      (folder && (target.id === folder.id || target.path.startsWith(folder.path + '/')))
+    ) {
+      return;
+    }
+    void run(target.id, target.name);
   }
 
   const tops = folders.data ?? [];
-  // New folder goes in the selected folder, else the Notes folder that holds the first note.
-  const newParent = selected ?? (first ? tops.find((folder) => first.path.startsWith(folder.path + '/')) : undefined) ?? tops[0];
+  // New folder goes in the selected folder, else the Notes folder that holds the source item.
+  const newParent = selected ?? (sourcePath ? tops.find((topFolder) => sourcePath.startsWith(topFolder.path + '/')) : undefined) ?? tops[0];
   const nav: MoveTreeNav = {
-    userID, current: commonParentID, notePath: first?.path ?? '', selected: selected?.id, pending, open,
-    toggle: (folder, expanded) => setOpen((state) => ({ ...state, [folder.id]: expanded })),
-    select: setSelected, confirm,
+    userID, current: commonParentID, sourcePath, selected: selected?.id, pending, open,
+    canSelect: canSelectDestination,
+    toggle: (target, expanded) => setOpen((state) => ({ ...state, [target.id]: expanded })),
+    select: setSelected,
+    confirm,
   };
 
   if (drive) {
@@ -190,26 +215,32 @@ export function NoteMoveDialog({ userID, note, notes, close, move }: {
         initialFocus={firstPickerControl} close={() => { if (!pending) close(); }}>
         <DriveFolderPicker userID={userID} pending={pending} error={error} confirmLabel="Move here"
           initialFolder={commonParentID} invalidMessage="Choose a different folder."
-          canSelect={(folder, crumbs) => canTransferTo([...items], folder, crumbs.map(({ id }) => id))}
-          firstControl={firstPickerControl} close={close} submit={(folder) => run(folder)} />
+          canBrowse={folder ? (item) => item.id !== folder.id : undefined}
+          canSelect={(dest, crumbs) => canTransferTo(transferItems, dest, crumbs.map(({ id }) => id), 'move')}
+          firstControl={firstPickerControl} close={close} submit={(dest) => run(dest)} />
       </Dialog>
     );
   }
 
+  const dialogTitle = folder ? 'Move folder' : single ? 'Move note' : `Move ${items.length} notes`;
   return (
-    <Dialog title={single ? 'Move note' : `Move ${items.length} notes`} testID="note-move-dialog" variant="account" close={() => { if (!pending) close(); }}>
+    <Dialog title={dialogTitle} testID="note-move-dialog" variant="account" close={() => { if (!pending) close(); }}>
       <p className="notes-move-what">
-        {single ? <>Move <bdi>“{single.title}”</bdi> to:</> : <>Move {items.length} notes to:</>}
+        {folder
+          ? <>Move <bdi>“{folder.name}”</bdi> to:</>
+          : single
+            ? <>Move <bdi>“{single.title}”</bdi> to:</>
+            : <>Move {items.length} notes to:</>}
       </p>
       <div ref={tree} role="radiogroup" aria-label="Note folders" className="notes-move-tree">
         {folders.isPending && <p className="muted">Loading folders…</p>}
         {folders.isError && <button type="button" className="secondary-button" onClick={() => void folders.refetch()}>Reload folders</button>}
         {tops.length > 0 && <MoveTree folders={tops} nav={nav} top />}
       </div>
-      {newParent && <MoveNewFolder userID={userID} parent={newParent} disabled={pending} onCreated={(folder) => {
+      {newParent && <MoveNewFolder userID={userID} parent={newParent} disabled={pending} onCreated={(created) => {
         setOpen((state) => ({ ...state, [newParent.id]: true }));
-        setSelected(folder);
-        setFocusID(folder.id);
+        setSelected(created);
+        setFocusID(created.id);
       }} />}
       {error && <p className="drive-error" role="alert">{error}</p>}
       <div className="account-actions notes-move-actions">
@@ -226,40 +257,53 @@ export function NoteMoveDialog({ userID, note, notes, close, move }: {
 
 interface MoveTreeNav {
   userID: string;
-  /** The note's folder, which is marked and cannot be picked. */
+  /** The current parent folder, which is marked and cannot be picked. */
   current?: string;
-  notePath: string;
+  sourcePath: string;
   selected?: string;
   pending: boolean;
   open: Record<string, boolean>;
+  canSelect: (folder: NoteFolder, ancestors: readonly string[]) => boolean;
   toggle: (folder: NoteFolder, expanded: boolean) => void;
   select: (folder: NoteFolder) => void;
-  confirm: (folder: NoteFolder) => void;
+  confirm: (folder: NoteFolder, ancestors: readonly string[]) => void;
 }
 
-function MoveTree({ folders, nav, top = false }: { folders: readonly NoteFolder[]; nav: MoveTreeNav; top?: boolean }) {
+function MoveTree({ folders, nav, top = false, ancestors = [] }: {
+  folders: readonly NoteFolder[];
+  nav: MoveTreeNav;
+  top?: boolean;
+  ancestors?: readonly string[];
+}) {
   return (
     <ul className="notes-tree">
-      {folders.map((folder) => <MoveBranch key={folder.id} folder={folder} nav={nav} top={top} />)}
+      {folders.map((folder) => <MoveBranch key={folder.id} folder={folder} nav={nav} top={top} ancestors={ancestors} />)}
     </ul>
   );
 }
 
-function MoveBranch({ folder, nav, top }: { folder: NoteFolder; nav: MoveTreeNav; top: boolean }) {
+function MoveBranch({ folder, nav, top, ancestors }: {
+  folder: NoteFolder;
+  nav: MoveTreeNav;
+  top: boolean;
+  ancestors: readonly string[];
+}) {
   const current = nav.current === folder.id;
-  const expanded = nav.open[folder.id] ?? (top || nav.notePath.startsWith(folder.path + '/'));
+  const allowed = nav.canSelect(folder, ancestors);
+  const expanded = nav.open[folder.id] ?? (top || nav.sourcePath.startsWith(folder.path + '/'));
   const query = useListing(nav.userID, folder.id, true, undefined, expanded);
   const children = (query.data?.pages.flatMap((page) => page.items ?? []) ?? [])
     .map((item: Item) => ({ id: item.id, name: item.name, path: item.path }));
   const empty = expanded && query.isSuccess && children.length === 0 && !query.hasNextPage;
+  const childAncestors = [...ancestors, folder.id];
 
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (event.key === 'Enter') {
       event.preventDefault();
       // The dialog opens with nothing picked: Enter on a folder picks it, and
-      // Enter again moves the note there.
-      if (nav.selected === folder.id) nav.confirm(folder);
-      else if (!current && !nav.pending) nav.select(folder);
+      // Enter again moves there.
+      if (nav.selected === folder.id) nav.confirm(folder, ancestors);
+      else if (allowed && !nav.pending) nav.select(folder);
     } else if (event.key === 'ArrowRight' && !expanded && !empty) {
       event.preventDefault();
       nav.toggle(folder, true);
@@ -271,16 +315,16 @@ function MoveBranch({ folder, nav, top }: { folder: NoteFolder; nav: MoveTreeNav
 
   return (
     <li>
-      <div className="notes-tree-row notes-move-row" data-current={current || undefined}>
+      <div className="notes-tree-row notes-move-row" data-current={current || undefined} data-unavailable={(!allowed && !current) || undefined}>
         <button type="button" className="notes-folder-disclosure" aria-expanded={expanded} tabIndex={-1}
           aria-label={(expanded ? 'Collapse ' : 'Expand ') + folder.name} data-empty={empty || undefined}
           onClick={() => nav.toggle(folder, !expanded)}>
           <ChevronRight size={14} aria-hidden="true" />
         </button>
-        <label className="notes-folder-button" onDoubleClick={() => { if (!current && !nav.pending) nav.confirm(folder); }}>
+        <label className="notes-folder-button" onDoubleClick={() => { if (allowed && !nav.pending) nav.confirm(folder, ancestors); }}>
           <input type="radio" name="note-move-destination" className="notes-move-radio" value={folder.id}
-            checked={nav.selected === folder.id} disabled={current || nav.pending}
-            onChange={() => nav.select(folder)} onKeyDown={onKeyDown} />
+            checked={nav.selected === folder.id} disabled={!allowed || nav.pending}
+            onChange={() => { if (allowed) nav.select(folder); }} onKeyDown={onKeyDown} />
           <Folder size={15} aria-hidden="true" /><bdi>{folder.name}</bdi>
           {current && <span className="notes-count">Current</span>}
         </label>
@@ -289,7 +333,7 @@ function MoveBranch({ folder, nav, top }: { folder: NoteFolder; nav: MoveTreeNav
         {query.isError && !query.data && <button type="button" className="secondary-button" onClick={() => void query.refetch()}>
           Reload subfolders
         </button>}
-        {children.length > 0 && <MoveTree folders={children} nav={nav} />}
+        {children.length > 0 && <MoveTree folders={children} nav={nav} ancestors={childAncestors} />}
         {query.hasNextPage && <button type="button" className="secondary-button" disabled={query.isFetchingNextPage}
           onClick={() => void query.fetchNextPage()}>Load more folders</button>}
       </div>}
