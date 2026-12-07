@@ -576,9 +576,13 @@ test.describe('Read-only Share Links', () => {
       expect(assetRequests.some((path) => /^\/assets\/public-[^/]+\.js$/.test(path))).toBe(true);
       expect(
         assetRequests.filter((path) =>
-          /^\/assets\/(workspace|mail-page|agenda|calendar|contacts-page|tasks-page|task-dialog|tasks|notes-page|notes|browser|drive|markdown-editor|compose)-[^/]+\.(js|css)$/.test(path),
+          /^\/assets\/(workspace|mail-page|mail|agenda|calendar|contacts-page|tasks-page|task-dialog|task-float|tasks|notes-page|notes|browser|drive|markdown-editor|compose|compose-sheet|compose-window|pdf|layout|users|general|system|jobs|logs|audit|backups|smtp|oidc|connected-accounts|sync-dav|security|shortcuts|notifications|storage|kit)-[^/]+\.(js|css)$/.test(path),
         ),
-        'Public share page must not fetch Workspace, Pillar chunks, or drive.css',
+        'Public share page must not fetch Workspace, Pillar, Settings, Admin, or heavy vendor chunks',
+      ).toEqual([]);
+      expect(
+        assetRequests.filter((path) => path.endsWith('.css') && !/^\/assets\/(index|controls|icon-button|key-chips|preview-text|views)-[^/]+\.css$/.test(path)),
+        'Public share page must not fetch drive.css or other Pillar/Settings/Admin stylesheets',
       ).toEqual([]);
     } finally {
       await anon.close();

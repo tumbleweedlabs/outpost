@@ -12,7 +12,7 @@ import {
   type RouteComponent,
 } from '@tanstack/react-router';
 import { QueryClient, useQuery } from '@tanstack/react-query';
-import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import { accountLinkToken } from '../account/auth-links';
 import { Standalone } from '../account/standalone';
 import { adminRedirects } from '../admin/sections';
@@ -35,10 +35,11 @@ import { validateNoteSearch } from '../notes/search-query';
 import { pillars } from '../shell/pillars';
 import { validateTasksSearch } from '../tasks/search-params';
 import {
+  ChunkLoadError,
   clearChunkReloadGuard,
-  clearExpiredChunkReloadGuard,
   isChunkLoadError,
   isChunkReloadInFlight,
+  subscribeChunkReloadInFlight,
   tryChunkReload,
   wrapChunkLoadError,
 } from './chunk-reload';
@@ -46,14 +47,14 @@ import { validateNext } from './next';
 
 export const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 1 } } });
 
-function lazyPage<T extends Record<string, any>, TKey extends keyof T>(
+function lazyPage<T extends Record<string, unknown>, TKey extends keyof T>(
   importer: () => Promise<T>,
   exportName: TKey,
 ) {
   return lazyRouteComponent(
     () => importer().then((mod) => {
-      if (!mod && isChunkReloadInFlight()) {
-        return new Promise<T>(() => {});
+      if (!mod) {
+        throw new ChunkLoadError('Reloading after stale chunk');
       }
       return mod;
     }).catch((error) => {
@@ -161,16 +162,17 @@ function Root() {
 
 function RouteError({ error, reset }: ErrorComponentProps) {
   const router = useRouter();
-  const [reloading, setReloading] = useState(() => isChunkReloadInFlight());
+  const chunkError = isChunkLoadError(error);
+  const reloadInFlight = useSyncExternalStore(subscribeChunkReloadInFlight, isChunkReloadInFlight, () => false);
 
   useEffect(() => {
-    if (!isChunkLoadError(error)) return;
-    if (isChunkReloadInFlight() || tryChunkReload()) {
-      setReloading(true);
+    if (!chunkError) return;
+    if (!isChunkReloadInFlight()) {
+      tryChunkReload();
     }
-  }, [error]);
+  }, [chunkError, error]);
 
-  if (reloading) {
+  if (chunkError && reloadInFlight) {
     return <Standalone title="Opening Outpost…" />;
   }
 
@@ -264,7 +266,10 @@ const mailCompose = createRoute({
             try {
               const mod = await import('../mail/compose/compose-sheet');
               if (!mod && isChunkReloadInFlight()) return;
-              if (cancelled) return;
+              if (cancelled) {
+                handledRef.current = Symbol('unhandled');
+                return;
+              }
               const opened = await mod.openMailtoCompose(parsed);
               if (!opened) {
                 showToast({ message: 'Save or close the current draft before opening this email link.' });
@@ -884,9 +889,20 @@ export const router = createRouter({
   defaultPreload: 'intent',
 });
 
-router.subscribe('onResolved', () => {
-  clearExpiredChunkReloadGuard();
-});
+let activeSpeculativePreloads = 0;
+const basePreloadRoute = router.preloadRoute.bind(router);
+router.preloadRoute = async (...args) => {
+  activeSpeculativePreloads += 1;
+  try {
+    return await basePreloadRoute(...args);
+  } finally {
+    activeSpeculativePreloads = Math.max(0, activeSpeculativePreloads - 1);
+  }
+};
+
+export function isSpeculativePreload(): boolean {
+  return activeSpeculativePreloads > 0 && router.state.status !== 'pending';
+}
 
 declare module '@tanstack/react-router' {
   interface Register {
