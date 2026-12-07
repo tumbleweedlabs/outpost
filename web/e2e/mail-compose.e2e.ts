@@ -893,7 +893,7 @@ test('discards blank signature-only new drafts on Escape, Close, flush, and pop-
   // 7) Reopened draft (even when cleared to untouched signature) is never silently discarded on Escape, Close, or pop-out close.
   const unifiedNav = page.getByRole('navigation', { name: 'Unified views' });
   await unifiedNav.getByRole('button', { name: /^Drafts/u }).click();
-  await page.getByTestId('mail-drafts-view').getByRole('button').first().click();
+  await page.getByTestId('mail-drafts-view').getByTestId('mail-draft-row').first().getByRole('button').click();
   await expect(sheet).toBeVisible();
   await signature.locator('p').click();
   await page.keyboard.press('End');

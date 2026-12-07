@@ -30,7 +30,7 @@ type deleteMailFolderInput struct {
 }
 
 type emptyMailFolderInput struct {
-	ID string `path:"id" doc:"Mail folder identifier (mfl_...). Must hold the trash or spam role."`
+	ID string `path:"id" doc:"Mail folder identifier (mfl_...). Must hold the drafts, trash or spam role."`
 }
 
 type mailFolderCreateOutput struct {
@@ -122,12 +122,13 @@ func registerFolderManageRoutes(deps RouteDeps) {
 	})
 
 	empty := mailOperation("emptyMailFolder", http.MethodPost, mailFoldersPath+"/{id}/empty",
-		"Permanently delete every message in a Trash or Spam folder")
-	empty.Description = "Snapshots the messages currently in a Trash or Spam folder, removes them locally, " +
+		"Permanently delete every message or draft in a Drafts, Trash or Spam folder")
+	empty.Description = "Snapshots the messages currently in a Drafts, Trash or Spam folder, removes them locally, " +
 		"and permanently deletes that snapshot on the mail server in the background so mail arriving later stays. " +
+		"Empty Drafts discards both local Outpost drafts on that account and unowned remote synced drafts while leaving unsent Outbox copies untouched. " +
 		"Empty Spam deletes permanently and never moves mail to Trash. " +
 		"For POP3 accounts, follows delete_on_empty_trash for both Trash and Spam and keeps downloaded message IDs " +
-		"so deleted mail never downloads again. Folders without the trash or spam role answer 422 folder_cannot_empty; " +
+		"so deleted mail never downloads again. Folders without the drafts, trash or spam role answer 422 folder_cannot_empty; " +
 		"folders with messages still moving in answer 409 mail_message_moving."
 	huma.Register(deps.AuthedAPI, empty, func(ctx context.Context, in *emptyMailFolderInput) (*emptyMailFolderOutput, error) {
 		svc, principal, err := requireMailService(ctx, deps)

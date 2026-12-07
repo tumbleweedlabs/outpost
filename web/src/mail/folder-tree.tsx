@@ -97,12 +97,14 @@ function ancestorIDs(folders: MailFolder[], id: string | undefined): Set<string>
   return out;
 }
 
-/** New folder, Rename, Delete, Empty Trash/Spam and dropping messages, for one account's tree. */
+/** New folder, Rename, Delete, Empty Drafts/Trash/Spam and dropping messages, for one account's tree. */
 export interface FolderTreeManage {
   onNewFolder: (parent?: MailFolder) => void;
   onRename: (folder: MailFolder) => void;
   onDelete: (folder: MailFolder) => void;
   onEmpty: (folder: MailFolder) => void;
+  /** Total unsent drafts (local + remote) for this account, so Empty Drafts reflects local drafts too. */
+  draftsCount?: number;
   /** Whether mail rows are currently being dragged. */
   dragging: boolean;
   /** The folder the listed messages are in, which does not take them back. */
@@ -122,6 +124,8 @@ export interface MailFolderMenuTarget {
   folder: MailFolder;
   protected: boolean;
   canEmpty: boolean;
+  /** Count of removable items in this folder (for Drafts, includes local Outpost drafts). */
+  emptyCount?: number;
   checkedCount: number;
   takesChecked: boolean;
   onMoveChecked: () => void;
@@ -167,12 +171,17 @@ export const mailFolderMenuActions = defineContextMenuActions<MailFolderMenuTarg
   },
   {
     id: 'empty',
-    label: ({ target }) => (target.folder.role === 'spam' ? 'Empty Spam' : 'Empty Trash'),
+    label: ({ target }) =>
+      target.folder.role === 'spam'
+        ? 'Empty Spam'
+        : target.folder.role === 'drafts'
+          ? 'Empty Drafts'
+          : 'Empty Trash',
     scope: 'any',
     tone: 'danger',
     separatorBefore: true,
     visible: ({ target }) => target.canEmpty,
-    disabled: ({ target }) => target.folder.total_count === 0,
+    disabled: ({ target }) => (target.emptyCount ?? target.folder.total_count) === 0,
     onSelect: ({ target }) => target.onEmpty(),
   },
 ]);
@@ -300,7 +309,8 @@ export function MailFolderTree({
     return {
       folder,
       protected: folderIsProtected(folder, folders),
-      canEmpty: folder.selectable && (folder.role === 'trash' || folder.role === 'spam'),
+      canEmpty: folder.selectable && (folder.role === 'trash' || folder.role === 'spam' || folder.role === 'drafts'),
+      emptyCount: folder.role === 'drafts' ? (manage?.draftsCount ?? folder.total_count) : folder.total_count,
       checkedCount: manage?.checkedCount ?? 0,
       takesChecked,
       onMoveChecked: () => manage?.onMoveChecked(folder),

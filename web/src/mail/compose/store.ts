@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { markDraftKeeperDiscarded } from './autosave';
 import { fieldsFromDraft, getDraft, type ComposeAttachment, type ComposeInlineImage, type DraftRef, type MailDraft } from './drafts';
 
 export type ComposeView = 'docked' | 'minimized' | 'expanded';
@@ -40,6 +41,9 @@ export interface ComposeSeed {
   bodyText?: string;
   // The stored draft these fields came from, when reopening one.
   draft?: DraftRef;
+  // The synced remote draft message (msg_...) promoted to create `draft`, when
+  // opened from the Drafts view.
+  sourceDraftMessageID?: string;
 }
 
 // Where a reply was sent from, so Undo or reopening a failed send puts it
@@ -112,9 +116,16 @@ export interface ComposeSession {
   movedFromInline?: boolean;
 }
 
+export interface DiscardedDraftTargets {
+  draftIDs?: readonly string[] | null;
+  messageIDs?: readonly string[] | null;
+}
+
 interface ComposeState {
   session: ComposeSession | null;
   view: ComposeView;
+  /** The server draft ID (drf_...) currently backed by the open session, if stored. */
+  activeDraftID: string | null;
   /** True while the open compose/reply session holds non-blank draft content. */
   hasDraft: boolean;
   /** True while the open compose/reply session has edits not yet saved to the server. */
@@ -137,7 +148,11 @@ interface ComposeState {
   // What the docked sheet holds right now. The docked sheet registers this.
   capture: (() => ComposeSeed) | null;
   setCapture: (capture: (() => ComposeSeed) | null) => void;
+  setActiveDraftID: (key: number, draftID: string | null) => void;
   setDraftStatus: (key: number, hasDraft: boolean, hasUnsavedChanges: boolean) => void;
+  // Closes the active compose session immediately without saving when its draft
+  // or promoted remote draft message was discarded from Drafts view / Empty Drafts.
+  discardOpenDrafts: (targets: DiscardedDraftTargets) => void;
   // Closes the sheet for session `key` only, so a send that finishes after
   // another message opened never closes the newer one.
   close: (key: number) => void;
@@ -153,6 +168,7 @@ let nextKey = 0;
 export const useCompose = create<ComposeState>((set, get) => ({
   session: null,
   view: 'docked',
+  activeDraftID: null,
   hasDraft: false,
   hasUnsavedChanges: false,
   flush: null,
@@ -183,6 +199,7 @@ export const useCompose = create<ComposeState>((set, get) => ({
     set({
       session: { key: ++nextKey, seed: resolvedSeed, placement: resolvedPlacement },
       view: 'docked',
+      activeDraftID: resolvedSeed.draft?.id ?? null,
       hasDraft: false,
       hasUnsavedChanges: false,
       flush: null,
@@ -200,20 +217,46 @@ export const useCompose = create<ComposeState>((set, get) => ({
     if (!hasInlineHost(threadID)) return;
     set({ session: { key: session.key, seed: capture?.() ?? session.seed, placement: 'inline', movedFromInline: false }, capture: null });
   },
+  setActiveDraftID: (key, draftID) => {
+    const state = get();
+    if (state.session?.key !== key || state.activeDraftID === draftID) return;
+    set({ activeDraftID: draftID });
+  },
   setDraftStatus: (key, hasDraft, hasUnsavedChanges) => {
     const state = get();
     if (state.session?.key !== key) return;
     if (state.hasDraft === hasDraft && state.hasUnsavedChanges === hasUnsavedChanges) return;
     set({ hasDraft, hasUnsavedChanges });
   },
+  discardOpenDrafts: ({ draftIDs, messageIDs }) => {
+    const state = get();
+    const { session } = state;
+    if (!session) return;
+    const openDraftID = state.activeDraftID ?? session.seed.draft?.id ?? null;
+    const openMessageID = session.seed.sourceDraftMessageID ?? null;
+    const matchedDraft = openDraftID !== null && Boolean(draftIDs?.includes(openDraftID));
+    const matchedMessage = openMessageID !== null && Boolean(messageIDs?.includes(openMessageID));
+    if (!matchedDraft && !matchedMessage) return;
+    markDraftKeeperDiscarded(session.key);
+    set({
+      session: null,
+      view: 'docked',
+      activeDraftID: null,
+      hasDraft: false,
+      hasUnsavedChanges: false,
+      flush: null,
+      capture: null,
+    });
+  },
   close: (key) => {
     if (get().session?.key === key) {
-      set({ session: null, view: 'docked', hasDraft: false, hasUnsavedChanges: false, flush: null });
+      set({ session: null, view: 'docked', activeDraftID: null, hasDraft: false, hasUnsavedChanges: false, flush: null });
     }
   },
   reset: () => set({
     session: null,
     view: 'docked',
+    activeDraftID: null,
     hasDraft: false,
     hasUnsavedChanges: false,
     flush: null,
@@ -259,6 +302,39 @@ export async function openDraft(id: string) {
 // A popped-out window tells the tab that opened it when it sends, so the
 // send toast shows where the user is.
 const sentChannel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('outpost-compose-sent');
+const discardedChannel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('outpost-compose-discarded');
+
+export function closeDiscardedCompose(targets: DiscardedDraftTargets) {
+  if (!targets.draftIDs?.length && !targets.messageIDs?.length) return;
+  useCompose.getState().discardOpenDrafts(targets);
+  discardedChannel?.postMessage({
+    draftIDs: targets.draftIDs ? [...targets.draftIDs] : [],
+    messageIDs: targets.messageIDs ? [...targets.messageIDs] : [],
+  });
+}
+
+export function subscribeDiscardedDrafts(listener: (targets: DiscardedDraftTargets) => void): () => void {
+  if (!discardedChannel) return () => undefined;
+  const onMessage = (event: MessageEvent<unknown>) => {
+    if (!event.data || typeof event.data !== 'object') return;
+    const data = event.data as { draftIDs?: unknown; messageIDs?: unknown };
+    const draftIDs = Array.isArray(data.draftIDs) ? data.draftIDs.filter((v): v is string => typeof v === 'string') : [];
+    const messageIDs = Array.isArray(data.messageIDs) ? data.messageIDs.filter((v): v is string => typeof v === 'string') : [];
+    if (draftIDs.length > 0 || messageIDs.length > 0) listener({ draftIDs, messageIDs });
+  };
+  discardedChannel.addEventListener('message', onMessage);
+  return () => discardedChannel.removeEventListener('message', onMessage);
+}
+
+discardedChannel?.addEventListener('message', (event: MessageEvent<unknown>) => {
+  if (!event.data || typeof event.data !== 'object') return;
+  const data = event.data as { draftIDs?: unknown; messageIDs?: unknown };
+  const draftIDs = Array.isArray(data.draftIDs) ? data.draftIDs.filter((v): v is string => typeof v === 'string') : [];
+  const messageIDs = Array.isArray(data.messageIDs) ? data.messageIDs.filter((v): v is string => typeof v === 'string') : [];
+  if (draftIDs.length > 0 || messageIDs.length > 0) {
+    useCompose.getState().discardOpenDrafts({ draftIDs, messageIDs });
+  }
+});
 
 export function announceSent(outboxID: string, deliverAt?: string) {
   sentChannel?.postMessage(deliverAt ? { outboxID, deliverAt } : outboxID);

@@ -1,12 +1,21 @@
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from '../../api/client';
 import { requireData } from '../../api/result';
 import type { components } from '../../api/schema';
+import { mailFoldersKey } from '../api';
 import { fieldsFromDraft } from '../compose/drafts';
-import { openCompose } from '../compose/store';
+import { closeDiscardedCompose, openCompose } from '../compose/store';
 
 export type DraftsViewItem = components['schemas']['MailDraftsViewItem'];
 export type DraftsViewPage = components['schemas']['MailDraftsViewPage'];
+export type DiscardMailDraftsResult = components['schemas']['DiscardMailDraftsResult'];
+
+export interface DiscardDraftsRequest {
+  draftIDs?: string[];
+  messageIDs?: string[];
+  all?: boolean;
+  accountID?: string;
+}
 
 // Under ['mail', userID], so the mail change stream refreshes it as drafts
 // are saved, synced, sent or discarded.
@@ -36,7 +45,41 @@ export async function openRemoteDraft(messageID: string) {
       params: { path: { id: messageID } },
     }),
   );
-  return openCompose({ ...fieldsFromDraft(draft), draft: { id: draft.id, etag: draft.etag } });
+  return openCompose({
+    ...fieldsFromDraft(draft),
+    draft: { id: draft.id, etag: draft.etag },
+    sourceDraftMessageID: messageID,
+  });
+}
+
+// discardMailDrafts discards one or more local/remote drafts (or every draft in
+// scope when `all` is true) and closes the open composer immediately if any
+// discarded draft or promoted remote message is currently open.
+export async function discardMailDrafts(req: DiscardDraftsRequest): Promise<DiscardMailDraftsResult> {
+  const result = requireData(
+    await apiClient.POST('/api/v1/mail/drafts/discard', {
+      body: {
+        draft_ids: req.draftIDs && req.draftIDs.length > 0 ? req.draftIDs : undefined,
+        message_ids: req.messageIDs && req.messageIDs.length > 0 ? req.messageIDs : undefined,
+        all: req.all || undefined,
+        account_id: req.accountID || undefined,
+      },
+    }),
+  );
+  closeDiscardedCompose({ draftIDs: result.draft_ids, messageIDs: result.message_ids });
+  return result;
+}
+
+export function useDiscardMailDrafts(userID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: discardMailDrafts,
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'drafts-view'] });
+      void queryClient.invalidateQueries({ queryKey: mailFoldersKey(userID) });
+      void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'search'] });
+    },
+  });
 }
 
 // useDraftsView pages through every draft, newest first. With an account it
