@@ -451,8 +451,8 @@ func TestEmptyMailFolderHTTP(t *testing.T) {
 		})
 		ids := folderIDs(a.folders)
 
-		// Only Trash and Spam may be emptied.
-		for _, name := range []string{"INBOX", "Sent", "Drafts", "Archive", "Projects"} {
+		// Only Drafts, Trash and Spam may be emptied.
+		for _, name := range []string{"INBOX", "Sent", "Archive", "Projects"} {
 			a.folderReq(t, http.MethodPost, mailFoldersManagePath+"/"+ids[name]+"/empty", nil,
 				http.StatusUnprocessableEntity, "folder_cannot_empty")
 		}

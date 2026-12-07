@@ -6,6 +6,10 @@
     @apply flex min-h-0 min-w-0 flex-1 flex-col;
   }
 
+  .drafts-pane:focus {
+    outline: none;
+  }
+
   .drafts-scroll {
     @apply flex-1 overflow-y-auto;
     overscroll-behavior: contain;
@@ -17,7 +21,25 @@
     list-style: none;
   }
 
-  .drafts-row { border-block-end: 1px solid var(--border-hairline); }
+  .drafts-row {
+    display: block;
+    inline-size: 100%;
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .drafts-row[data-selected="true"] {
+    background: var(--selection-bg);
+  }
+
+  @media (hover: hover) {
+    .drafts-row:not([data-selected="true"]):hover {
+      background: var(--bg-hover);
+    }
+  }
+
+  .drafts-row[data-menu-target]:not([data-selected="true"]) {
+    background: var(--bg-hover);
+  }
 
   .drafts-row-button {
     @apply grid w-full gap-0.5 px-3.5 py-2.5 text-start;
@@ -27,7 +49,10 @@
     cursor: pointer;
   }
 
-  .drafts-row-button:hover { background: var(--bg-hover); }
+  .drafts-row-button:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -2px;
+  }
 
   .drafts-row-top { @apply flex min-w-0 items-center gap-2; }
 
@@ -52,6 +77,30 @@
   }
 
   .drafts-row-snippet[data-error] { color: var(--status-err); }
+
+  .drafts-empty-button {
+    @apply shrink-0 px-2.5 text-xs;
+    min-block-size: var(--control-size);
+    color: var(--status-err);
+  }
+
+  .drafts-bulk-bar {
+    gap: 0.5rem;
+    padding-inline: 0.75rem;
+  }
+
+  .drafts-bulk-actions {
+    @apply flex min-w-0 flex-1 items-center gap-1.5;
+  }
+
+  .drafts-bulk-btn {
+    @apply inline-flex shrink-0 items-center gap-1.5 px-2.5 text-xs;
+    min-block-size: var(--control-size);
+  }
+
+  .drafts-bulk-discard[data-danger="true"] {
+    color: var(--status-err);
+  }
 
   .drafts-more { @apply m-3; }
 }

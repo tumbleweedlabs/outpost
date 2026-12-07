@@ -108,6 +108,22 @@ type mailDraftsViewOutput struct {
 	Body         MailDraftsViewPage
 }
 
+type discardMailDraftsBody struct {
+	DraftIDs   []string `json:"draft_ids,omitempty" maxItems:"500" doc:"Outpost drafts to discard (drf_...)."`
+	MessageIDs []string `json:"message_ids,omitempty" maxItems:"500" doc:"Synced remote draft messages in a Drafts folder to discard (msg_...)."`
+	All        bool     `json:"all,omitempty" doc:"Discard every draft in the Workspace, or every draft for account_id when set."`
+	AccountID  string   `json:"account_id,omitempty" maxLength:"64" doc:"Optional Mail Account (mac_...) scoping all=true."`
+}
+
+type discardMailDraftsInput struct {
+	Body discardMailDraftsBody
+}
+
+type discardMailDraftsOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         DiscardMailDraftsResult
+}
+
 type openRemoteMailDraftInput struct {
 	ID string `path:"id" doc:"Synced remote draft message identifier (msg_...)."`
 }
@@ -192,6 +208,31 @@ func registerComposeRoutes(deps RouteDeps) {
 			return nil, mapComposeError(ctx, deps, err)
 		}
 		return &mailDraftsViewOutput{CacheControl: privateNoStore, Body: page}, nil
+	})
+
+	discardDraftsOp := mailOperation(
+		"discardMailDrafts", http.MethodPost, mailDraftsPath+"/discard",
+		"Discard one or more local Outpost drafts and/or synced remote drafts, or empty all drafts",
+	)
+	discardDraftsOp.Description = "Atomically discards Outpost-owned drafts (drf_..., cancelling queued draft sync and queueing remote IMAP cleanup) " +
+		"and unowned synced remote drafts (msg_... in a Drafts folder, expunging directly even when they have attachments). " +
+		"If any requested draft_id or message_id is missing, belongs to another Workspace, or (for message_id) is not an unowned message in a Drafts folder, " +
+		"the entire request fails with 404 and discards nothing. Pass all=true (optionally with account_id) to discard every draft in scope."
+	huma.Register(deps.AuthedAPI, discardDraftsOp, func(ctx context.Context, in *discardMailDraftsInput) (*discardMailDraftsOutput, error) {
+		svc, principal, err := requireMailService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		res, err := svc.DiscardDrafts(ctx, principal.WorkspaceID, principal.UserID, DiscardDraftsParams{
+			DraftIDs:   in.Body.DraftIDs,
+			MessageIDs: in.Body.MessageIDs,
+			All:        in.Body.All,
+			AccountID:  in.Body.AccountID,
+		})
+		if err != nil {
+			return nil, mapComposeError(ctx, deps, err)
+		}
+		return &discardMailDraftsOutput{CacheControl: privateNoStore, Body: res}, nil
 	})
 
 	huma.Register(deps.AuthedAPI, mailOperation(
@@ -413,6 +454,8 @@ func mapComposeError(ctx context.Context, deps RouteDeps, err error) error {
 		return newProblem(ctx, http.StatusConflict, "outbox_busy", err.Error())
 	case errors.Is(err, ErrOutboxCalendar):
 		return newProblem(ctx, http.StatusConflict, "calendar_message", err.Error())
+	case errors.Is(err, ErrFolderMessagesMoving), errors.Is(err, ErrMessageMoving):
+		return newProblem(ctx, http.StatusConflict, "mail_message_moving", err.Error())
 	case errors.As(err, &rejected):
 		return newProblem(ctx, http.StatusUnprocessableEntity, "smtp_rejected", rejected.Error())
 	default:
