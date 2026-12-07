@@ -9,7 +9,7 @@ import type { components } from '../api/schema';
 import { EmptyState } from '../components/ui/empty-state';
 import { RelativeTime } from '../components/ui/relative-time';
 import { showToast } from '../components/ui/toast';
-import { mailAccountsPath, useMailAccounts } from '../mail/accounts-query';
+import { type MailAccount, useMailAccounts } from '../mail/accounts-query';
 import { UndoSendSetting } from '../mail/outbox/undo-send-setting';
 import { MailDensitySetting } from '../mail/reading-layout';
 import { mailtoHandlerTemplate } from '../mail/mailto';
@@ -20,12 +20,11 @@ import { MailRemoteImageSenders } from './mail-remote-images';
 import { savePreferences } from './save-preferences';
 import './settings.css';
 
-export type MailAccount = components['schemas']['MailAccountResource'];
+export type { MailAccount };
 export type ProviderPreset = components['schemas']['ProviderPreset'];
 export type SecurityMode = MailAccount['imap_security'];
 export type ProviderID = ProviderPreset['id'];
 
-export { mailAccountsPath };
 export const mailAccountsTestPath = '/api/v1/mail/accounts/test' as const;
 const mailProvidersPath = '/api/v1/mail/providers' as const;
 

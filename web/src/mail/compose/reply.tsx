@@ -11,12 +11,8 @@ import { hasInlineHost, openCompose, registerInlineHost, useCompose, type ReplyK
 import '../conversation-reader.css';
 import '../mail.css';
 
-let composeSheetLoaded = false;
 const LazyComposeSheet = lazy(() =>
-  import('./compose-sheet').then((m) => {
-    composeSheetLoaded = true;
-    return { default: m.ComposeSheet };
-  }),
+  import('./compose-sheet').then((m) => ({ default: m.ComposeSheet })),
 );
 
 const replyShortcuts: Partial<Record<ShortcutActionId, ReplyKind>> = {
@@ -163,6 +159,10 @@ export function InlineReply({ userID, threadID }: { userID: string; threadID: st
   const undock = useCompose((s) => s.undock);
   const session = useCompose((s) => s.session);
   const view = useCompose((s) => s.view);
+  const mountedKeyRef = useRef<number | null>(null);
+  const handleInlineMount = useCallback((key: number) => {
+    mountedKeyRef.current = key;
+  }, []);
   useEffect(() => {
     // Children's effects run before their parent's, so this slot counts as a
     // host itself before asking for the reply back.
@@ -170,16 +170,19 @@ export function InlineReply({ userID, threadID }: { userID: string; threadID: st
     undock(threadID);
     return () => {
       release();
-      // If the user leaves the conversation before the lazy ComposeSheet chunk
+      // If the user leaves the conversation before the lazy ComposeSheet
       // finishes mounting, dock the session so the reply does not stay hidden.
-      if (!composeSheetLoaded) {
-        queueMicrotask(() => {
-          const current = useCompose.getState().session;
-          if (current?.placement === 'inline' && current.seed.reply?.threadID === threadID && !hasInlineHost(threadID)) {
-            useCompose.getState().dock(current.key, current.seed);
-          }
-        });
-      }
+      queueMicrotask(() => {
+        const current = useCompose.getState().session;
+        if (
+          current?.placement === 'inline'
+          && current.seed.reply?.threadID === threadID
+          && mountedKeyRef.current !== current.key
+          && !hasInlineHost(threadID)
+        ) {
+          useCompose.getState().dock(current.key, current.seed);
+        }
+      });
     };
   }, [threadID, undock]);
   useEffect(() => {
@@ -188,7 +191,7 @@ export function InlineReply({ userID, threadID }: { userID: string; threadID: st
   if (session?.placement !== 'inline' || session.seed.reply?.threadID !== threadID) return null;
   return (
     <Suspense fallback={null}>
-      <LazyComposeSheet key={session.key} userID={userID} session={session} mode="inline" />
+      <LazyComposeSheet key={session.key} userID={userID} session={session} mode="inline" onInlineMount={handleInlineMount} />
     </Suspense>
   );
 }

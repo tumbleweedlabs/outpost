@@ -1024,11 +1024,4 @@
       }
     }
   }
-
-  /* On a phone the toast stacks above Undo send too. */
-  @media (width < 768px) {
-    :root:has(.compose-notice) .toast-viewport {
-      --toast-bottom: calc(8rem + env(safe-area-inset-bottom));
-    }
-  }
 }
