@@ -250,6 +250,13 @@ describe('search-entries', () => {
       expect(resolveSeeAllPillar(tagQuery, 'notes', allPillars)).toBe('notes');
     });
 
+    it('suppresses non-Tasks See all promotion for unscoped T-<digits> queries while keeping explicit scopes', () => {
+      expect(resolveSeeAllPillar(parseSearchQuery('T-0', allPillars), 'drive', allPillars)).toBeUndefined();
+      expect(resolveSeeAllPillar(parseSearchQuery('T-01', allPillars), 'drive', allPillars)).toBeUndefined();
+      expect(resolveSeeAllPillar(parseSearchQuery('drive: T-0', allPillars), 'drive', allPillars)).toBe('drive');
+      expect(resolveSeeAllPillar(parseSearchQuery('T-0', allPillars, 'drive'), 'drive', allPillars)).toBe('drive');
+    });
+
     it('returns undefined when query is empty, in command mode, outside a pillar, or pillar disabled', () => {
       expect(resolveSeeAllPillar(parseSearchQuery('', allPillars, 'drive'), 'drive', allPillars)).toBeUndefined();
       expect(resolveSeeAllPillar(parseSearchQuery('> sidebar', allPillars, 'drive'), 'drive', allPillars)).toBeUndefined();
