@@ -1,4 +1,4 @@
-import { MutationObserver, QueryClient } from '@tanstack/react-query';
+import { MutationObserver, QueryClient, QueryObserver } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { preferencesQuery } from '../api/queries';
 import type { components } from '../api/schema';
@@ -164,7 +164,6 @@ describe('useAppearanceMutation shared queue & ETag serialization', () => {
     expect(applied).toEqual([{ theme: 'cobalt', mode: 'system', surface: 'inset' }]);
     expect(getAppearanceQueueSnapshot(userID).pending).toEqual({ theme: 'cobalt' });
 
-    // Wait a microtask so mutation #1 reaches patchPreferences.
     await vi.waitFor(() => expect(requests).toHaveLength(1));
     expect(requests[0]!.ifMatch).toBe('"preferences-1"');
     expect(requests[0]!.body).toEqual({ theme: 'cobalt' });
@@ -173,9 +172,6 @@ describe('useAppearanceMutation shared queue & ETag serialization', () => {
     const p2 = userMenuSurface.pick({ mode: 'dark' });
     expect(applied[applied.length - 1]).toEqual({ theme: 'cobalt', mode: 'dark', surface: 'inset' });
     expect(getAppearanceQueueSnapshot(userID).pending).toEqual({ theme: 'cobalt', mode: 'dark' });
-
-    // Mutation #2 must stay queued behind mutation #1 because both share the per-user scope.
-    await Promise.resolve();
     expect(requests).toHaveLength(1);
 
     // Resolve PATCH #1 with new ETag "preferences-2".
@@ -190,7 +186,7 @@ describe('useAppearanceMutation shared queue & ETag serialization', () => {
       etag: '"preferences-2"',
     });
 
-    // Mutation #2 now starts with the fresh ETag from PATCH #1 and only the remaining unsaved field.
+    // Mutation #2 now starts with the fresh ETag from PATCH #1 (proving strict serialization).
     await vi.waitFor(() => expect(requests).toHaveLength(2));
     expect(requests[1]!.ifMatch).toBe('"preferences-2"');
     expect(requests[1]!.body).toEqual({ mode: 'dark' });
@@ -320,16 +316,66 @@ describe('useAppearanceMutation shared queue & ETag serialization', () => {
     await Promise.all([p1, p2]);
 
     expect(patchPreferences).toHaveBeenCalledTimes(1);
-    expect(getAppearanceQueueSnapshot(userID)).toEqual({
-      pending: {},
-      error: 'Appearance changed in another session. Try again.',
-    });
+    expect(getAppearanceQueueSnapshot(userID).pending).toEqual({});
     expect(onError).toHaveBeenCalledWith('Appearance changed in another session. Try again.');
     expect(applied[applied.length - 1]).toEqual({ theme: 'cobalt', mode: 'light', surface: 'hybrid' });
+    expect(invalidateSpy).toHaveBeenCalledTimes(1);
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: preferencesQuery(userID).queryKey });
     expect(listener).toHaveBeenCalled();
 
     unsubscribe();
+  });
+
+  it('keeps freshly refetched server data when a second save in a burst hits 412', async () => {
+    const queryClient = createTestQueryClient();
+    const userID = 'user-burst-412';
+    const initial = makePreferences({ theme: 'graphite', mode: 'system', surface: 'inset', etag: '"preferences-1"' });
+    const confirmedFirst = makePreferences({ theme: 'cobalt', mode: 'system', surface: 'inset', etag: '"preferences-2"' });
+    const remoteUpdate = makePreferences({ theme: 'nordic', mode: 'light', surface: 'flat', etag: '"preferences-3"' });
+
+    queryClient.setQueryData(preferencesQuery(userID).queryKey, initial);
+    const activeObserver = new QueryObserver(queryClient, {
+      queryKey: preferencesQuery(userID).queryKey,
+      queryFn: async () => remoteUpdate,
+      staleTime: Infinity,
+    });
+    const unsubscribeQuery = activeObserver.subscribe(() => undefined);
+
+    const applied: Appearance[] = [];
+    const onError = vi.fn();
+    const d1 = createDeferred<ReturnType<typeof okResult>>();
+    const d2 = createDeferred<ReturnType<typeof conflictResult>>();
+    const patchPreferences = vi
+      .fn()
+      .mockImplementationOnce(() => d1.promise)
+      .mockImplementationOnce(() => d2.promise);
+
+    const caller = createCaller(queryClient, userID, {
+      patchPreferences,
+      apply: (next) => applied.push(next),
+      readApplied: () => normalizeAppearance(initial),
+      onError,
+    });
+
+    try {
+      const p1 = caller.pick({ theme: 'cobalt' });
+      await vi.waitFor(() => expect(patchPreferences).toHaveBeenCalledTimes(1));
+      const p2 = caller.pick({ mode: 'dark' });
+
+      d1.resolve(okResult(confirmedFirst));
+      await p1;
+
+      await vi.waitFor(() => expect(patchPreferences).toHaveBeenCalledTimes(2));
+      d2.resolve(conflictResult());
+      await p2;
+
+      // Fresh remoteUpdate (e3) from the 412 refetch must NOT be overwritten by older confirmedFirst (e2).
+      expect(queryClient.getQueryData<Preferences>(preferencesQuery(userID).queryKey)).toEqual(remoteUpdate);
+      expect(applied[applied.length - 1]).toEqual({ theme: 'nordic', mode: 'light', surface: 'flat' });
+      expect(onError).toHaveBeenCalledWith('Appearance changed in another session. Try again.');
+    } finally {
+      unsubscribeQuery();
+    }
   });
 
   it('reverts only the failed second patch while keeping the confirmed first patch in cache', async () => {
@@ -339,6 +385,7 @@ describe('useAppearanceMutation shared queue & ETag serialization', () => {
     queryClient.setQueryData(preferencesQuery(userID).queryKey, initial);
 
     const applied: Appearance[] = [];
+    const onError = vi.fn();
     const d1 = createDeferred<ReturnType<typeof okResult>>();
     const d2 = createDeferred<ReturnType<typeof errorResult>>();
     const patchPreferences = vi
@@ -350,6 +397,7 @@ describe('useAppearanceMutation shared queue & ETag serialization', () => {
       patchPreferences,
       apply: (next) => applied.push(next),
       readApplied: () => normalizeAppearance(initial),
+      onError,
     });
 
     const p1 = caller.pick({ theme: 'nordic' });
@@ -366,19 +414,22 @@ describe('useAppearanceMutation shared queue & ETag serialization', () => {
 
     expect(queryClient.getQueryData<Preferences>(preferencesQuery(userID).queryKey)).toEqual(confirmedFirst);
     expect(applied[applied.length - 1]).toEqual({ theme: 'nordic', mode: 'system', surface: 'inset' });
-    expect(getAppearanceQueueSnapshot(userID)).toEqual({ pending: {}, error: 'save failed' });
+    expect(getAppearanceQueueSnapshot(userID).pending).toEqual({});
+    expect(onError).toHaveBeenCalledWith('save failed');
   });
 
   it('reverts to pre-load fallback appearance when a pre-load PATCH fails', async () => {
     const queryClient = createTestQueryClient();
     const userID = 'user-preload-fail';
     const applied: Appearance[] = [];
+    const onError = vi.fn();
     const fallback: Appearance = { theme: 'stone', mode: 'light', surface: 'flat' };
 
     const caller = createCaller(queryClient, userID, {
       patchPreferences: vi.fn(async () => errorResult(503, 'service unavailable')),
       apply: (next) => applied.push(next),
       readApplied: () => fallback,
+      onError,
     });
 
     await caller.pick({ mode: 'dark' });
@@ -387,17 +438,16 @@ describe('useAppearanceMutation shared queue & ETag serialization', () => {
       { theme: 'stone', mode: 'dark', surface: 'flat' },
       fallback,
     ]);
-    expect(getAppearanceQueueSnapshot(userID)).toEqual({
-      pending: {},
-      error: 'service unavailable',
-    });
+    expect(getAppearanceQueueSnapshot(userID).pending).toEqual({});
+    expect(onError).toHaveBeenCalledWith('service unavailable');
   });
 
-  it('keeps pending queues isolated across users', async () => {
+  it('keeps pending queues isolated across users and prunes idle queues after unsubscribe', async () => {
     const queryClient = createTestQueryClient();
     queryClient.setQueryData(preferencesQuery('user-a').queryKey, makePreferences({ mode: 'system' }));
     queryClient.setQueryData(preferencesQuery('user-b').queryKey, makePreferences({ mode: 'light' }));
 
+    const unsubscribeA = subscribeAppearanceQueue('user-a', () => undefined);
     const dA = createDeferred<ReturnType<typeof okResult>>();
     const callerA = createCaller(queryClient, 'user-a', {
       patchPreferences: vi.fn(() => dA.promise),
@@ -407,10 +457,15 @@ describe('useAppearanceMutation shared queue & ETag serialization', () => {
 
     const pA = callerA.pick({ mode: 'dark' });
     expect(getAppearanceQueueSnapshot('user-a').pending).toEqual({ mode: 'dark' });
+    expect(getAppearanceQueueSnapshot('user-a').pickVersion).toBe(1);
     expect(getAppearanceQueueSnapshot('user-b').pending).toEqual({});
+    expect(getAppearanceQueueSnapshot('user-b').pickVersion).toBe(0);
 
     dA.resolve(okResult(makePreferences({ mode: 'dark', etag: '"preferences-2"' })));
     await pA;
-    expect(getAppearanceQueueSnapshot('user-a').pending).toEqual({});
+    unsubscribeA();
+
+    // After settling and unsubscribing, the queue prunes cleanly back to the empty snapshot.
+    expect(getAppearanceQueueSnapshot('user-a')).toEqual({ pending: {}, pickVersion: 0 });
   });
 });

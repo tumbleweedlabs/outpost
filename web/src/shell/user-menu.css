@@ -44,6 +44,7 @@
   }
   .user-menu-appearance-option > svg { flex: none; }
   .user-menu-appearance-option[data-checked] {
+    @apply font-semibold;
     background: var(--bg-elevated);
     color: var(--text-primary);
     box-shadow: var(--shadow-sheet);
@@ -57,7 +58,6 @@
     background: var(--selection-bg);
     color: var(--text-primary);
   }
-  .user-menu-appearance-option[data-disabled] { cursor: default; opacity: .55; }
 
   @media (forced-colors: active) {
     .user-avatar { border: 1px solid CanvasText; }
@@ -70,8 +70,10 @@
     }
     .user-menu-appearance-option[data-checked] > svg { color: HighlightText; }
     .user-menu-appearance-option[data-highlighted] {
-      outline: 2px solid Highlight;
-      outline-offset: -2px;
+      position: relative;
+      z-index: 1;
+      outline: 2px solid CanvasText;
+      outline-offset: 1px;
     }
   }
 }

@@ -85,6 +85,7 @@ export function UserMenu({ user, path, shortcuts, signingOut, signOut }: HeaderS
       </MenuItem>
       <MenuSeparator className="menu-separator" />
       <div aria-hidden="true" className="user-menu-section-label">Appearance</div>
+      {/* Laid out in a compact 3-up row; Base UI Menu keeps vertical ArrowUp/ArrowDown navigation across all items. */}
       <MenuRadioGroup
         className="user-menu-appearance"
         value={appearance.mode}
