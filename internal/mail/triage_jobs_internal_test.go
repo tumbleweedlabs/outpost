@@ -738,3 +738,225 @@ func TestDeleteMessagesRetryAfterDisconnectAndSettle(t *testing.T) {
 		t.Fatalf("Trash counts after settle = %d/%d, want 1/1", gotFolder.TotalCount, gotFolder.UnreadCount)
 	}
 }
+
+// TestApplySeenInDestBatchesSeenAndUnflag verifies that applySeenInDest batches
+// both +FLAGS.SILENT (\Seen) and -FLAGS.SILENT (\Flagged) in the destination
+// mailbox for items moved to Trash or Spam.
+func TestApplySeenInDestBatchesSeenAndUnflag(t *testing.T) {
+	t.Parallel()
+	const uidValidity = 77
+	var storeArgs []string
+	_, client, _ := startScriptedIMAP(t, uidValidity, 10, []imap.Flag{imap.FlagFlagged}, 5, func(s *scriptedIMAPServer, tag, args string) []string {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		storeArgs = append(storeArgs, args)
+		return []string{tag + " OK STORE completed"}
+	})
+
+	items := []moveJobItem{
+		{MessageID: "msg_1", Seen: true, Unflag: true},
+		{MessageID: "msg_2", Seen: true, Unflag: true},
+		{MessageID: "msg_3", Unflag: true},
+	}
+	mapped := map[string]destLoc{
+		"msg_1": {uidValidity: uidValidity, uid: 10},
+		"msg_2": {uidValidity: uidValidity, uid: 11},
+		"msg_3": {uidValidity: uidValidity, uid: 12},
+	}
+	selected, gotValidity, err := applySeenInDest(client, "Trash", items, mapped, true)
+	if err != nil {
+		t.Fatalf("applySeenInDest: %v", err)
+	}
+	if !selected || gotValidity != uidValidity {
+		t.Fatalf("applySeenInDest = (selected=%v validity=%d), want (true, %d)", selected, gotValidity, uidValidity)
+	}
+	if len(storeArgs) != 2 {
+		t.Fatalf("STORE commands = %v, want 2 batched commands (+\\Seen and -\\Flagged)", storeArgs)
+	}
+	upper0 := strings.ToUpper(storeArgs[0])
+	upper1 := strings.ToUpper(storeArgs[1])
+	if !strings.Contains(upper0, "10:11") || !strings.Contains(upper0, "+FLAGS.SILENT") || !strings.Contains(upper0, `\SEEN`) {
+		t.Fatalf("first STORE = %q, want UIDs 10:11 +FLAGS.SILENT (\\Seen)", storeArgs[0])
+	}
+	if !strings.Contains(upper1, "10:12") || !strings.Contains(upper1, "-FLAGS.SILENT") || !strings.Contains(upper1, `\FLAGGED`) {
+		t.Fatalf("second STORE = %q, want UIDs 10:12 -FLAGS.SILENT (\\Flagged)", storeArgs[1])
+	}
+}
+
+// TestSettleMoveRollbackRestoresFlagged verifies that settleMove with restore=true
+// restores is_flagged=1 and \Flagged when Unflag && WasFlagged and no newer
+// pending store_flags job exists, while leaving local flags alone when a newer
+// pending flag write exists.
+func TestSettleMoveRollbackRestoresFlagged(t *testing.T) {
+	t.Parallel()
+	f := newThreadFixture(t)
+	acctID := f.account(f.ws)
+	inboxID := f.folder(f.ws, acctID, "INBOX", RoleInbox)
+	trashID := f.folder(f.ws, acctID, "Trash", RoleTrash)
+
+	// msg1: was unread & flagged, moved to Trash (now read & unflagged), no pending flag job.
+	// msg2: was read & flagged, moved to Trash (now read & unflagged), no pending flag job.
+	// msg3: was unread & flagged, moved to Trash, has a newer pending store_flags job.
+	ids := f.insert(f.ws, acctID, trashID,
+		seedMsg{subject: "Unread flagged"},
+		seedMsg{subject: "Read flagged"},
+		seedMsg{subject: "Pending flag write"},
+	)
+	msg1, msg2, msg3 := ids[0], ids[1], ids[2]
+	f.exec(`UPDATE mail_messages SET uidvalidity = 0, uid = -1, flags_json = '["\\Seen"]', is_read = 1, is_flagged = 0 WHERE id = ?`, msg1)
+	f.exec(`UPDATE mail_messages SET uidvalidity = 0, uid = -2, flags_json = '["\\Seen"]', is_read = 1, is_flagged = 0 WHERE id = ?`, msg2)
+	f.exec(`UPDATE mail_messages SET uidvalidity = 0, uid = -3, flags_json = '["\\Seen"]', is_read = 1, is_flagged = 0 WHERE id = ?`, msg3)
+
+	// Insert a queued store_flags job for msg3 so rollback skips restoring msg3's flags.
+	rawFlagPayload, err := json.Marshal(storeFlagsPayload{
+		Items: []storeFlagsItem{{MessageID: msg3, FolderID: trashID, BaseUIDValidity: 0}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exec(`INSERT INTO jobs (id, workspace_id, pool, kind, dedupe_key, payload_json, status, attempts, max_attempts, run_at, created_at, updated_at)
+		VALUES ('job_pending_flag', ?, 'io', ?, 'mail.store_flags:batch:job_pending_flag', ?, 'queued', 0, 5, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+		f.ws, KindStoreFlags, string(rawFlagPayload))
+
+	payload := moveJobPayload{
+		AccountID:      acctID,
+		SourceFolderID: inboxID,
+		UIDValidity:    99,
+		DestFolderID:   trashID,
+		Items: []moveJobItem{
+			{MessageID: msg1, UID: 1, PlaceholderUID: -1, Seen: true, WasUnread: true, Unflag: true, WasFlagged: true},
+			{MessageID: msg2, UID: 2, PlaceholderUID: -2, Seen: true, WasUnread: false, Unflag: true, WasFlagged: true},
+			{MessageID: msg3, UID: 3, PlaceholderUID: -3, Seen: true, WasUnread: true, Unflag: true, WasFlagged: true},
+		},
+	}
+	if err := f.svc.settleMove(t.Context(), f.ws, payload, nil, nil, true, nil); err != nil {
+		t.Fatalf("settleMove restore: %v", err)
+	}
+
+	got1, err := f.store.Queries().GetMailMessage(t.Context(), sqlcgen.GetMailMessageParams{WorkspaceID: f.ws, ID: msg1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got1.FolderID != inboxID || got1.IsRead != 0 || got1.IsFlagged != 1 || !slices.Equal(decodeStringSlice(got1.FlagsJson), []string{string(imap.FlagFlagged)}) {
+		t.Fatalf("msg1 after rollback = (folder=%s read=%d flagged=%d flags=%s), want INBOX unread+flagged", got1.FolderID, got1.IsRead, got1.IsFlagged, got1.FlagsJson)
+	}
+
+	got2, err := f.store.Queries().GetMailMessage(t.Context(), sqlcgen.GetMailMessageParams{WorkspaceID: f.ws, ID: msg2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got2.FolderID != inboxID || got2.IsRead != 1 || got2.IsFlagged != 1 || !slices.Equal(decodeStringSlice(got2.FlagsJson), []string{string(imap.FlagFlagged), string(imap.FlagSeen)}) {
+		t.Fatalf("msg2 after rollback = (folder=%s read=%d flagged=%d flags=%s), want INBOX read+flagged", got2.FolderID, got2.IsRead, got2.IsFlagged, got2.FlagsJson)
+	}
+
+	got3, err := f.store.Queries().GetMailMessage(t.Context(), sqlcgen.GetMailMessageParams{WorkspaceID: f.ws, ID: msg3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got3.FolderID != inboxID || got3.IsRead != 1 || got3.IsFlagged != 0 {
+		t.Fatalf("msg3 with pending flag write after rollback = (folder=%s read=%d flagged=%d), want INBOX keeping local read=1 flagged=0", got3.FolderID, got3.IsRead, got3.IsFlagged)
+	}
+}
+
+// TestBackToBackMarkUnreadAndFlagOutOfOrderNoConflict reproduces the Undo
+// sequence (mark_unread immediately followed by flag) and executes the second
+// store_flags job BEFORE the first. Because the second job inherits the
+// pending \Seen baseline from the queued mark_unread job, it reconciles both
+// flags instead of mistaking the server's unapplied \Seen for a conflict.
+func TestBackToBackMarkUnreadAndFlagOutOfOrderNoConflict(t *testing.T) {
+	t.Parallel()
+	const (
+		uidValidity = 55
+		uid         = imap.UID(19)
+	)
+	srv, client, wire := startScriptedIMAP(t, uidValidity, uid, []imap.Flag{imap.FlagSeen}, 10, func(s *scriptedIMAPServer, tag, args string) []string {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		upper := strings.ToUpper(args)
+		switch {
+		case strings.Contains(upper, "+FLAGS"):
+			if strings.Contains(upper, `\FLAGGED`) && !slices.Contains(s.flags, imap.FlagFlagged) {
+				s.flags = append(s.flags, imap.FlagFlagged)
+			}
+		case strings.Contains(upper, "-FLAGS"):
+			if strings.Contains(upper, `\SEEN`) {
+				s.flags = slices.DeleteFunc(s.flags, func(fl imap.Flag) bool { return fl == imap.FlagSeen })
+			}
+		default:
+			return []string{tag + " BAD unexpected STORE: " + args}
+		}
+		s.modseq++
+		return []string{
+			fmt.Sprintf("* 1 FETCH (UID %d FLAGS (%s) MODSEQ (%d))", s.uid, formatIMAPFlags(s.flags), s.modseq),
+			tag + " OK STORE completed",
+		}
+	})
+
+	f := newThreadFixture(t)
+	acctID := f.account(f.ws)
+	inboxID := f.folder(f.ws, acctID, "INBOX", RoleInbox)
+	f.exec(`UPDATE mail_folders SET uidvalidity = ?, highest_modseq = 10, last_synced_uid = ? WHERE id = ?`, uidValidity, int64(uid), inboxID)
+	msgID := f.insert(f.ws, acctID, inboxID, seedMsg{subject: "Undo race"})[0]
+	f.exec(`UPDATE mail_messages SET uidvalidity = ?, uid = ?, flags_json = '["\\Seen"]', is_read = 1, is_flagged = 0, modseq = 10 WHERE id = ?`, uidValidity, int64(uid), msgID)
+
+	// Simulate mark_unread having queued job1 with PriorFlags=[\Seen] and updated DB to unread.
+	job1Item := storeFlagsItem{MessageID: msgID, FolderID: inboxID, BaseUIDValidity: uidValidity, BaseModSeq: 10, PriorFlags: []string{string(imap.FlagSeen)}}
+	raw1, err := json.Marshal(storeFlagsPayload{Items: []storeFlagsItem{job1Item}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exec(`INSERT INTO jobs (id, workspace_id, pool, kind, dedupe_key, payload_json, status, attempts, max_attempts, run_at, created_at, updated_at)
+		VALUES ('job_undo_unread', ?, 'io', ?, 'mail.store_flags:batch:job_undo_unread', ?, 'queued', 0, 5, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+		f.ws, KindStoreFlags, string(raw1))
+	f.exec(`UPDATE mail_messages SET flags_json = '[]', is_read = 0, is_flagged = 0, version = version + 1 WHERE id = ?`, msgID)
+
+	// Compute job2's PriorFlags via pendingFlagPriorsTx + priorFlagsWithPending,
+	// then update DB to flagged (what ActionFlag does right after ActionMarkUnread).
+	pending, err := pendingFlagPriorsTx(t.Context(), f.store.Queries(), f.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pend, hasPending := pending[msgID]
+	job2Prior := priorFlagsWithPending("[]", false, false, false, true, pend, hasPending)
+	if !slices.Equal(job2Prior, []string{string(imap.FlagSeen)}) {
+		t.Fatalf("job2 PriorFlags = %v, want [\\Seen]", job2Prior)
+	}
+	f.exec(`UPDATE mail_messages SET flags_json = '["\\Flagged"]', is_read = 0, is_flagged = 1, version = version + 1 WHERE id = ?`, msgID)
+
+	acctRow, err := f.store.Queries().GetMailAccountForSync(t.Context(), sqlcgen.GetMailAccountForSyncParams{WorkspaceID: f.ws, ID: acctID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgRow, err := f.store.Queries().GetMailMessage(t.Context(), sqlcgen.GetMailMessageParams{WorkspaceID: f.ws, ID: msgID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job2Item := storeFlagsItem{MessageID: msgID, FolderID: inboxID, BaseUIDValidity: uidValidity, BaseModSeq: 10, PriorFlags: job2Prior}
+	sess := &triageSession{client: client, conn: wire, acct: acctRow}
+
+	// Execute job2 BEFORE job1, then job1.
+	if err := f.svc.storeAccountFlags(t.Context(), sess, map[string][]flagTarget{inboxID: {{item: job2Item, row: msgRow}}}); err != nil {
+		t.Fatalf("job2 storeAccountFlags: %v", err)
+	}
+	msgRow, err = f.store.Queries().GetMailMessage(t.Context(), sqlcgen.GetMailMessageParams{WorkspaceID: f.ws, ID: msgID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.storeAccountFlags(t.Context(), sess, map[string][]flagTarget{inboxID: {{item: job1Item, row: msgRow}}}); err != nil {
+		t.Fatalf("job1 storeAccountFlags: %v", err)
+	}
+
+	srv.mu.Lock()
+	gotServerFlags := slices.Clone(srv.flags)
+	srv.mu.Unlock()
+	if !slices.Equal(gotServerFlags, []imap.Flag{imap.FlagFlagged}) {
+		t.Fatalf("server flags = %v, want [\\Flagged]", gotServerFlags)
+	}
+	after, err := f.store.Queries().GetMailMessage(t.Context(), sqlcgen.GetMailMessageParams{WorkspaceID: f.ws, ID: msgID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.IsRead != 0 || after.IsFlagged != 1 {
+		t.Fatalf("local row after out-of-order jobs: read=%d flagged=%d, want 0 and 1", after.IsRead, after.IsFlagged)
+	}
+}

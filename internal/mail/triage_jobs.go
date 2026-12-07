@@ -67,11 +67,17 @@ type moveJobItem struct {
 	MessageIDHeader string `json:"message_id_header,omitempty"`
 	PlaceholderUID  int64  `json:"placeholder_uid"`
 	// Seen sets the message's read flag once it is in the destination,
-	// for mail moved to Spam.
+	// for mail moved to Trash or Spam.
 	Seen bool `json:"seen,omitempty"`
 	// WasUnread records whether the message was unread before the move, so a
 	// failed move that restores the message restores its unread state too.
 	WasUnread bool `json:"was_unread,omitempty"`
+	// Unflag clears the message's flagged state once it is in the destination,
+	// for mail moved to Trash or Spam.
+	Unflag bool `json:"unflag,omitempty"`
+	// WasFlagged records whether the message was flagged before the move, so a
+	// failed move that restores the message restores its flagged state too.
+	WasFlagged bool `json:"was_flagged,omitempty"`
 	// Unseen clears the message's read flag once it is in the destination,
 	// for mail that comes back from Snooze unread.
 	Unseen bool `json:"unseen,omitempty"`
@@ -818,13 +824,14 @@ func (s *Service) moveMessages(ctx context.Context, rc jobs.RunContext, p moveJo
 	return s.settleMove(ctx, ws, p, mapped, preMoveModSeq, false, rc.CompleteTx)
 }
 
-// applySeenInDest updates the \Seen flag of moved messages marked Seen or
-// Unseen, at their new UIDs in the destination. It reports whether dest was
-// selected and its UIDVALIDITY, so the caller can reuse the selection.
+// applySeenInDest updates the \Seen and \Flagged flags of moved messages
+// marked Seen, Unseen, or Unflag, at their new UIDs in the destination. It
+// reports whether dest was selected and its UIDVALIDITY, so the caller can
+// reuse the selection.
 func applySeenInDest(c *imapclient.Client, destName string, items []moveJobItem, mapped map[string]destLoc, condstore bool) (bool, uint32, error) {
 	need := false
 	for _, it := range items {
-		if _, ok := mapped[it.MessageID]; ok && (it.Seen || it.Unseen) {
+		if _, ok := mapped[it.MessageID]; ok && (it.Seen || it.Unseen || it.Unflag) {
 			need = true
 			break
 		}
@@ -840,26 +847,34 @@ func applySeenInDest(c *imapclient.Client, destName string, items []moveJobItem,
 	if err != nil {
 		return false, 0, fmt.Errorf("select %s: %w", destName, err)
 	}
-	var addSet, delSet imap.UIDSet
+	var addSeenSet, delSeenSet, delFlaggedSet imap.UIDSet
 	for _, it := range items {
 		loc, ok := mapped[it.MessageID]
 		if !ok || loc.uidValidity != sel.UIDValidity {
 			continue
 		}
 		if it.Unseen {
-			delSet.AddNum(loc.uid)
+			delSeenSet.AddNum(loc.uid)
 		} else if it.Seen {
-			addSet.AddNum(loc.uid)
+			addSeenSet.AddNum(loc.uid)
+		}
+		if it.Unflag {
+			delFlaggedSet.AddNum(loc.uid)
 		}
 	}
-	if len(addSet) > 0 {
-		if err := c.Store(addSet, &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagSeen}}, nil).Close(); err != nil {
+	if len(addSeenSet) > 0 {
+		if err := c.Store(addSeenSet, &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagSeen}}, nil).Close(); err != nil {
 			return false, 0, fmt.Errorf("imap store +flags \\Seen in %s: %w", destName, err)
 		}
 	}
-	if len(delSet) > 0 {
-		if err := c.Store(delSet, &imap.StoreFlags{Op: imap.StoreFlagsDel, Silent: true, Flags: []imap.Flag{imap.FlagSeen}}, nil).Close(); err != nil {
+	if len(delSeenSet) > 0 {
+		if err := c.Store(delSeenSet, &imap.StoreFlags{Op: imap.StoreFlagsDel, Silent: true, Flags: []imap.Flag{imap.FlagSeen}}, nil).Close(); err != nil {
 			return false, 0, fmt.Errorf("imap store -flags \\Seen in %s: %w", destName, err)
+		}
+	}
+	if len(delFlaggedSet) > 0 {
+		if err := c.Store(delFlaggedSet, &imap.StoreFlags{Op: imap.StoreFlagsDel, Silent: true, Flags: []imap.Flag{imap.FlagFlagged}}, nil).Close(); err != nil {
+			return false, 0, fmt.Errorf("imap store -flags \\Flagged in %s: %w", destName, err)
 		}
 	}
 	return true, sel.UIDValidity, nil
@@ -902,7 +917,9 @@ func (s *Service) settleMove(
 		resync := false
 		settledIDs := map[string]bool{}
 		var pendingFlags map[string]bool
-		if restore && slices.ContainsFunc(p.Items, func(it moveJobItem) bool { return it.Seen && it.WasUnread }) {
+		if restore && slices.ContainsFunc(p.Items, func(it moveJobItem) bool {
+			return (it.Seen && it.WasUnread) || (it.Unflag && it.WasFlagged)
+		}) {
 			var err error
 			pendingFlags, err = pendingFlagWritesTx(ctx, q, ws)
 			if err != nil {
@@ -981,23 +998,38 @@ func (s *Service) settleMove(
 			if n > 0 {
 				settledIDs[it.MessageID] = true
 				version := row.Version + 1
-				if restore && it.Seen && it.WasUnread && row.IsRead != 0 && !pendingFlags[it.MessageID] {
-					flags, err := json.Marshal(setIMAPFlag(decodeStringSlice(row.FlagsJson), string(imap.FlagSeen), false))
-					if err != nil {
-						return err
+				if restore && !pendingFlags[it.MessageID] {
+					restoreUnread := it.Seen && it.WasUnread && row.IsRead != 0
+					restoreFlagged := it.Unflag && it.WasFlagged && row.IsFlagged == 0
+					if restoreUnread || restoreFlagged {
+						flags := decodeStringSlice(row.FlagsJson)
+						isRead := row.IsRead
+						isFlagged := row.IsFlagged
+						if restoreUnread {
+							flags = setIMAPFlag(flags, string(imap.FlagSeen), false)
+							isRead = 0
+						}
+						if restoreFlagged {
+							flags = setIMAPFlag(flags, string(imap.FlagFlagged), true)
+							isFlagged = 1
+						}
+						raw, err := json.Marshal(flags)
+						if err != nil {
+							return err
+						}
+						updated, err := q.UpdateMailMessageLocalFlags(ctx, sqlcgen.UpdateMailMessageLocalFlagsParams{
+							FlagsJson:   string(raw),
+							IsRead:      isRead,
+							IsFlagged:   isFlagged,
+							UpdatedAt:   nowStr,
+							WorkspaceID: ws,
+							ID:          it.MessageID,
+						})
+						if err != nil {
+							return err
+						}
+						version = updated.Version
 					}
-					updated, err := q.UpdateMailMessageLocalFlags(ctx, sqlcgen.UpdateMailMessageLocalFlagsParams{
-						FlagsJson:   string(flags),
-						IsRead:      0,
-						IsFlagged:   row.IsFlagged,
-						UpdatedAt:   nowStr,
-						WorkspaceID: ws,
-						ID:          it.MessageID,
-					})
-					if err != nil {
-						return err
-					}
-					version = updated.Version
 				}
 				if err := record(it.MessageID, to.FolderID, version, wsync.OpUpsert); err != nil {
 					return err

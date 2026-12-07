@@ -429,6 +429,12 @@ func (s *Service) UpdateMessage(ctx context.Context, workspaceID, userID, messag
 				}
 				base = max(existing.Modseq, f.HighestModseq)
 			}
+			pendingPriors, err := pendingFlagPriorsTx(ctx, q, workspaceID)
+			if err != nil {
+				return err
+			}
+			pend, hasPending := pendingPriors[existing.ID]
+			prior := priorFlagsWithPending(existing.FlagsJson, existing.IsRead != 0, existing.IsFlagged != 0, true, false, pend, hasPending)
 			payload, err := json.Marshal(storeFlagsPayload{
 				MessageID: updated.ID,
 				Items: []storeFlagsItem{{
@@ -436,7 +442,7 @@ func (s *Service) UpdateMessage(ctx context.Context, workspaceID, userID, messag
 					FolderID:        existing.FolderID,
 					BaseUIDValidity: existing.Uidvalidity,
 					BaseModSeq:      base,
-					PriorFlags:      storedFlags(existing.FlagsJson),
+					PriorFlags:      prior,
 				}},
 			})
 			if err != nil {
