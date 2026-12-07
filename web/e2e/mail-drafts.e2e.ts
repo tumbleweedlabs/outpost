@@ -254,3 +254,77 @@ test('closes open composer without saving when its draft is discarded or Drafts 
 
   expect(staleSaves).toEqual([]);
 });
+
+test.describe('touch multi-select on phone', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+  test('enters multi-select mode on long-press, cancels on scroll, toggles on tap, and discards or exits via Done', async ({
+    page,
+    context,
+    origin,
+    fakeMail,
+  }) => {
+    const account = await connectSendingAccount(context, origin, fakeMail);
+    await createLocalDraft(page, origin, account.id, 'Touch draft one', '<p>One</p>');
+    await createLocalDraft(page, origin, account.id, 'Touch draft two', '<p>Two</p>');
+    await createLocalDraft(page, origin, account.id, 'Touch draft three', '<p>Three</p>');
+
+    await page.goto('/mail');
+    await page.getByTestId('mail-list-pane').getByRole('button', { name: 'Mailboxes' }).tap();
+    await page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Unified views' }).getByRole('button', { name: /^Drafts\b/u }).tap();
+
+    const draftsView = page.getByTestId('mail-drafts-view');
+    const rows = draftsView.getByTestId('mail-draft-row');
+    await expect(rows).toHaveCount(3);
+
+    const rowOf = (subject: string) => rows.filter({ hasText: subject });
+    const bulkBar = page.getByTestId('mail-drafts-bulk-bar');
+    const sheet = page.getByTestId('mail-compose-sheet');
+    const cdp = await context.newCDPSession(page);
+
+    // Dragging cancels long-press and selects nothing.
+    const oneBox = (await rowOf('Touch draft one').getByRole('button').boundingBox())!;
+    const onePoint = { x: oneBox.x + oneBox.width / 2, y: oneBox.y + oneBox.height / 2 };
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [onePoint] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: onePoint.x, y: onePoint.y - 40 }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await expect(bulkBar).toHaveCount(0);
+    await expect(rowOf('Touch draft one')).not.toHaveAttribute('data-selected', 'true');
+
+    // Long-press enters touch multi-select mode with "1 selected" and Done without opening Compose.
+    const holdBox = (await rowOf('Touch draft one').getByRole('button').boundingBox())!;
+    const holdPoint = { x: holdBox.x + holdBox.width / 2, y: holdBox.y + holdBox.height / 2 };
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [holdPoint] });
+    await expect(bulkBar.getByRole('status')).toHaveText('1 selected');
+    await expect(bulkBar.getByRole('button', { name: 'Done', exact: true })).toBeVisible();
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await expect(rowOf('Touch draft one')).toHaveAttribute('data-selected', 'true');
+    await expect(sheet).toHaveCount(0);
+
+    // Tapping another row toggles it instead of opening Compose.
+    await rowOf('Touch draft two').getByRole('button').tap();
+    await expect(bulkBar.getByRole('status')).toHaveText('2 selected');
+    await expect(rowOf('Touch draft two')).toHaveAttribute('data-selected', 'true');
+    await expect(sheet).toHaveCount(0);
+
+    // Done exits touch multi-select mode and clears selection.
+    await bulkBar.getByRole('button', { name: 'Done', exact: true }).tap();
+    await expect(bulkBar).toHaveCount(0);
+    await expect(rowOf('Touch draft one')).not.toHaveAttribute('data-selected', 'true');
+    await expect(rowOf('Touch draft two')).not.toHaveAttribute('data-selected', 'true');
+
+    // Re-enter via long-press, add a second draft, and discard both from the bulk bar.
+    const hold2Box = (await rowOf('Touch draft one').getByRole('button').boundingBox())!;
+    const hold2Point = { x: hold2Box.x + hold2Box.width / 2, y: hold2Box.y + hold2Box.height / 2 };
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [hold2Point] });
+    await expect(bulkBar.getByRole('status')).toHaveText('1 selected');
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await rowOf('Touch draft two').getByRole('button').tap();
+    await expect(bulkBar.getByRole('status')).toHaveText('2 selected');
+    await bulkBar.getByRole('button', { name: 'Discard selected' }).tap();
+
+    await expect(rows).toHaveCount(1);
+    await expect(rowOf('Touch draft three')).toBeVisible();
+    await expect(bulkBar).toHaveCount(0);
+  });
+});

@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, FileText, Loader2, RefreshCw, Trash2, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { SelectionCount, useSelectionController } from '../../components/selection';
@@ -7,7 +8,7 @@ import { IconButton } from '../../components/ui/icon-button';
 import { PillarBar } from '../../shell/pillar-frame';
 import { configuredShortcuts, type ShortcutActionId } from '../../shortcuts/registry';
 import { useShortcuts } from '../../shortcuts/use-shortcuts';
-import type { MailAccount, MailFolder } from '../api';
+import { mailFoldersKey, type MailAccount, type MailFolder } from '../api';
 import { openDraft, useCompose } from '../compose/store';
 import { formatAddressDisplay, formatShortDate } from '../format';
 import { openRemoteDraft, useDiscardMailDrafts, useDraftsView, type DraftsViewItem } from './drafts';
@@ -181,6 +182,7 @@ export function DraftsView({
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirmEmpty, setConfirmEmpty] = useState(false);
 
+  const queryClient = useQueryClient();
   const query = useDraftsView(userID, accountID);
   const discard = useDiscardMailDrafts(userID);
   const pages = query.data?.pages ?? [];
@@ -192,8 +194,12 @@ export function DraftsView({
 
   const open = useCallback(async (item: DraftsViewItem) => {
     if (openingIDRef.current === item.id) return;
-    if (item.kind === 'draft' && useCompose.getState().activeDraftID === item.id) {
-      useCompose.getState().setView('docked');
+    const compose = useCompose.getState();
+    const alreadyOpen =
+      (item.kind === 'draft' && (compose.activeDraftID ?? compose.session?.seed.draft?.id) === item.id) ||
+      (item.kind === 'message' && compose.session?.seed.sourceDraftMessageID === item.id);
+    if (alreadyOpen) {
+      compose.setView('docked');
       return;
     }
     openingIDRef.current = item.id;
@@ -205,8 +211,13 @@ export function DraftsView({
       return next;
     });
     try {
-      if (item.kind === 'draft') await openDraft(item.id);
-      else await openRemoteDraft(item.id);
+      if (item.kind === 'draft') {
+        await openDraft(item.id);
+      } else {
+        await openRemoteDraft(item.id);
+        void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'drafts-view'] });
+        void queryClient.invalidateQueries({ queryKey: mailFoldersKey(userID) });
+      }
     } catch (err) {
       const msg = errorText(err);
       setRowErrors((prev) => ({ ...prev, [item.id]: msg }));
@@ -214,7 +225,7 @@ export function DraftsView({
       if (openingIDRef.current === item.id) openingIDRef.current = null;
       setOpeningID((cur) => (cur === item.id ? null : cur));
     }
-  }, []);
+  }, [queryClient, userID]);
 
   const selection = useSelectionController<DraftsViewItem>({
     items,
@@ -254,8 +265,21 @@ export function DraftsView({
           ? null
           : (remaining[Math.min(Math.max(firstRemovedIndex, 0), remaining.length - 1)]?.id ?? null);
 
-      const draftIDs = targets.filter((t) => t.kind === 'draft').map((t) => t.id);
-      const messageIDs = targets.filter((t) => t.kind === 'message').map((t) => t.id);
+      const compose = useCompose.getState();
+      const promotedMessageID = compose.session?.seed.sourceDraftMessageID ?? null;
+      const promotedDraftID = compose.activeDraftID ?? compose.session?.seed.draft?.id ?? null;
+      const draftIDSet = new Set<string>();
+      const messageIDs: string[] = [];
+      for (const t of targets) {
+        if (t.kind === 'draft') {
+          draftIDSet.add(t.id);
+        } else if (promotedMessageID === t.id && promotedDraftID) {
+          draftIDSet.add(promotedDraftID);
+        } else {
+          messageIDs.push(t.id);
+        }
+      }
+      const draftIDs = [...draftIDSet];
       setActionError(null);
       try {
         await discard.mutateAsync({ draftIDs, messageIDs });
@@ -370,7 +394,11 @@ export function DraftsView({
           state.selectedItems[0];
         if (!target) return;
         event.preventDefault();
-        void state.open(target);
+        if (state.selection.touchMode) {
+          state.selection.select(target.id, 'toggle');
+        } else {
+          void state.open(target);
+        }
         return;
       }
 

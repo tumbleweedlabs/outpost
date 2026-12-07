@@ -868,6 +868,9 @@ func (s *Service) DiscardDrafts(ctx context.Context, workspaceID, userID string,
 					if owned {
 						continue
 					}
+					if m.Uidvalidity == 0 {
+						return ErrFolderMessagesMoving
+					}
 					remoteDrafts = append(remoteDrafts, remoteDraftTarget{msg: m, folder: f, acct: acct})
 				}
 			}
@@ -920,6 +923,9 @@ func (s *Service) DiscardDrafts(ctx context.Context, workspaceID, userID string,
 				}
 				if owned {
 					return ErrMessageNotFound
+				}
+				if msg.Uidvalidity == 0 {
+					return ErrMessageMoving
 				}
 				acct, err := loadAccount(msg.MailAccountID)
 				if err != nil {

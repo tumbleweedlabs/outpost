@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { markDraftKeeperDiscarded } from './autosave';
+import { holdDraftKeeperDiscard, markDraftKeeperDiscarded } from './autosave';
 import { fieldsFromDraft, getDraft, type ComposeAttachment, type ComposeInlineImage, type DraftRef, type MailDraft } from './drafts';
 
 export type ComposeView = 'docked' | 'minimized' | 'expanded';
@@ -303,6 +303,33 @@ export async function openDraft(id: string) {
 // send toast shows where the user is.
 const sentChannel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('outpost-compose-sent');
 const discardedChannel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('outpost-compose-discarded');
+
+// beginDiscardOpenDrafts pauses autosave and suppresses 404 conflicts on the
+// open compose session while a bulk-discard or Empty Drafts request targeting
+// it is in flight. Calling the returned release function resumes normal saving
+// if the request fails; on success, closeDiscardedCompose marks the keeper
+// discarded permanently.
+export function beginDiscardOpenDrafts(targets: {
+  draftIDs?: readonly string[] | null;
+  messageIDs?: readonly string[] | null;
+  all?: boolean;
+  accountID?: string;
+}): () => void {
+  const state = useCompose.getState();
+  const { session } = state;
+  if (!session) return () => undefined;
+  const openDraftID = state.activeDraftID ?? session.seed.draft?.id ?? null;
+  const openMessageID = session.seed.sourceDraftMessageID ?? null;
+  const openAccountID = state.capture?.().accountID ?? session.seed.accountID ?? '';
+  const matchedAll =
+    Boolean(targets.all) &&
+    (openDraftID !== null || openMessageID !== null) &&
+    (!targets.accountID || openAccountID === targets.accountID);
+  const matchedDraft = openDraftID !== null && Boolean(targets.draftIDs?.includes(openDraftID));
+  const matchedMessage = openMessageID !== null && Boolean(targets.messageIDs?.includes(openMessageID));
+  if (!matchedAll && !matchedDraft && !matchedMessage) return () => undefined;
+  return holdDraftKeeperDiscard(session.key);
+}
 
 export function closeDiscardedCompose(targets: DiscardedDraftTargets) {
   if (!targets.draftIDs?.length && !targets.messageIDs?.length) return;
