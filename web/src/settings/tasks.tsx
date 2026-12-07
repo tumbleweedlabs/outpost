@@ -1,11 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useMemo, useState } from 'react';
+import { useId, useState } from 'react';
 import { apiClient } from '../api/client';
 import { preferencesQuery } from '../api/queries';
 import type { components } from '../api/schema';
-import { SettingName, SwitchRow, useSavedMarks } from '../components/ui/switch-row';
-import { useTaskColumns } from '../tasks/api/columns';
+import { SettingName, useSavedMarks } from '../components/ui/switch-row';
 import { savePreferences } from './save-preferences';
 import './settings.css';
 import './tasks.css';
@@ -16,8 +15,6 @@ type TasksPreferencePatch = Pick<
   | 'tasks_default_timed_reminder'
   | 'tasks_default_date_reminder'
   | 'tasks_date_reminder_time'
-  | 'tasks_float_shown'
-  | 'tasks_float_source'
 >;
 
 type TasksAutoArchive = NonNullable<TasksPreferencePatch['tasks_auto_archive']>;
@@ -65,7 +62,6 @@ export function TasksSettings({ userID }: { userID: string }) {
   const client = useQueryClient();
   const options = preferencesQuery(userID);
   const { data: prefs, isError } = useQuery(options);
-  const columnsQuery = useTaskColumns(userID);
   const marks = useSavedMarks();
   // Show each pick immediately while sequential mutations commit with the latest ETag.
   const [draft, setDraft] = useState<TasksPreferencePatch>({});
@@ -106,25 +102,11 @@ export function TasksSettings({ userID }: { userID: string }) {
     draft.tasks_default_date_reminder ?? prefs?.tasks_default_date_reminder ?? 'none';
   const savedDateReminderTime = draft.tasks_date_reminder_time ?? prefs?.tasks_date_reminder_time ?? '09:00';
   const dateReminderTimeValue = timeInput ?? savedDateReminderTime;
-  const floatShown = draft.tasks_float_shown ?? prefs?.tasks_float_shown ?? true;
-
-  const columns = useMemo(() => columnsQuery.data ?? [], [columnsQuery.data]);
-  const inboxColumn = useMemo(() => columns.find((col) => col.role === 'inbox'), [columns]);
-  const validSavedFloatSource = useMemo(() => {
-    const raw = prefs?.tasks_float_source ?? 'today';
-    const normalized = inboxColumn && raw === inboxColumn.id ? 'inbox' : raw;
-    if (normalized === 'today' || normalized === 'upcoming' || normalized === 'inbox') {
-      return normalized;
-    }
-    return columns.some((col) => col.id === normalized) ? normalized : 'today';
-  }, [columns, inboxColumn, prefs?.tasks_float_source]);
-  const floatSource = draft.tasks_float_source ?? validSavedFloatSource;
 
   const autoArchiveID = useId();
   const timedReminderID = useId();
   const dateReminderID = useId();
   const dateReminderTimeID = useId();
-  const floatSourceID = useId();
 
   const archiveSectionError = Boolean(change.error && change.variables && 'tasks_auto_archive' in change.variables);
   const remindersSectionError = Boolean(
@@ -135,11 +117,6 @@ export function TasksSettings({ userID }: { userID: string }) {
         || 'tasks_default_date_reminder' in change.variables
         || 'tasks_date_reminder_time' in change.variables
       ),
-  );
-  const floatSectionError = Boolean(
-    change.error
-      && change.variables
-      && ('tasks_float_shown' in change.variables || 'tasks_float_source' in change.variables),
   );
 
   function save(patch: TasksPreferencePatch) {
@@ -243,54 +220,6 @@ export function TasksSettings({ userID }: { userID: string }) {
           </div>
         </div>
         {remindersSectionError && change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
-      </section>
-
-      <section className="settings-group" data-testid="tasks-settings-float" aria-labelledby="settings-tasks-float">
-        <h2 id="settings-tasks-float">Task List</h2>
-        <div id="tasks-float-shown">
-          <SwitchRow
-            label="Show the Task List"
-            description="Keep the floating Task List available in the bottom-right corner across other Pillars. Stays in sync with the header toggle and the ] shortcut."
-            checked={floatShown}
-            disabled={!prefs}
-            saved={marks.count('tasks_float_shown')}
-            onChange={(on) => save({ tasks_float_shown: on })}
-          />
-        </div>
-        <div id="tasks-float-source" className="account-field">
-          <SettingName htmlFor={floatSourceID} saved={marks.count('tasks_float_source')}>
-            List shown
-          </SettingName>
-          <select
-            id={floatSourceID}
-            data-testid="tasks-float-source-select"
-            value={floatSource}
-            disabled={!prefs || columnsQuery.isPending || columnsQuery.isError}
-            onChange={(event) => save({ tasks_float_source: event.currentTarget.value })}
-          >
-            <option value="today">Today</option>
-            <option value="upcoming">Upcoming</option>
-            <optgroup label="Columns">
-              {columns.length === 0 ? (
-                <option value="inbox">Inbox</option>
-              ) : (
-                <>
-                  {!inboxColumn && <option value="inbox">Inbox</option>}
-                  {columns.map((column) => (
-                    <option key={column.id} value={column.role === 'inbox' ? 'inbox' : column.id}>
-                      {column.name}
-                    </option>
-                  ))}
-                </>
-              )}
-            </optgroup>
-          </select>
-          <p className="muted settings-help">
-            Matches the menu in the floating Task List header and syncs across your devices.
-          </p>
-          {columnsQuery.isError && <p role="alert" className="inline-error">Could not load Board columns.</p>}
-        </div>
-        {floatSectionError && change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
       </section>
 
       <p className="muted settings-help tasks-settings-links">

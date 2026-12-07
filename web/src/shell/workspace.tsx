@@ -22,8 +22,6 @@ import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { ToastHost } from '../components/ui/toast';
 import { openCompose } from '../mail/compose/store';
 import { TaskReminderToasts } from '../tasks/reminder-toasts';
-import { TaskFloatBar } from '../tasks/task-float-bar';
-import { useTaskFloatStore } from '../tasks/task-float-store';
 import { requestToggleWorkbench, useWorkbenchStore } from '../workbench/workbench-store';
 import { WorkbenchStub } from '../workbench/workbench-stub';
 import { createPillarForPath, primaryCreateAction, runRegisteredCreateHandler, useCreateRegistry } from './create-actions';
@@ -93,7 +91,6 @@ function WorkspaceChrome({ user }: { user: User }) {
       setUnloadGuardSuppressed(false);
       setShortcutCardOpen(false);
       useMailShellSlots.getState().resetMailShellSlots();
-      useTaskFloatStore.getState().reset();
       useWorkbenchStore.getState().reset(user.id);
       clearAllDraftsForUser(user.id);
     };
@@ -195,10 +192,9 @@ function WorkspaceChrome({ user }: { user: User }) {
                   </main>
                 </ShellToday.Provider>
               </ShellShortcutActions.Provider>
+              <WorkbenchStub userID={user.id} />
             </ShellShortcuts.Provider>
             <MailDockedComposerMount userID={user.id} />
-            <TaskFloatBar userID={user.id} />
-            <WorkbenchStub userID={user.id} />
             {capabilities?.features.mail && <MailLiveHost userID={user.id} />}
             {capabilities?.features.calendar && prefs && <CalendarReminderToasts userID={user.id}
               timezone={prefs.calendar_timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'}
