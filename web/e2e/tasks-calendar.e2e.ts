@@ -400,8 +400,6 @@ test('creates event- and birthday-following tasks with Shows lead-time chip, edi
   const [, bMonth, bDay] = eventDay.split('-');
   await setCalendarPrefs(context, origin, {
     calendar_timezone: 'America/New_York',
-    tasks_float_shown: true,
-    tasks_float_source: 'inbox',
   });
 
   const cal = await post<{ id: string }>(context, origin, '/calendars', { name: 'Work' });
@@ -437,7 +435,7 @@ test('creates event- and birthday-following tasks with Shows lead-time chip, edi
   await eventPopover.getByTestId('calendar-event-add-to-tasks').click();
   await page.getByTestId('add-to-tasks-new').click();
 
-  const floatInput = page.getByTestId('task-float-quick-add');
+  const floatInput = page.getByTestId('workbench-quick-add');
   await expect(floatInput).toBeVisible();
   await expect(floatInput).toHaveValue('Quarterly Review');
   await expect(page.getByTestId(`tasks-quick-add-link-event-${event.id}`)).toBeVisible();
