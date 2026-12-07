@@ -570,17 +570,20 @@ func TestWorkbenchPreferencesValidationLegacyFallbackAndPruning(t *testing.T) {
 	}
 
 	// Legacy tasks_float_source fallback when workbench_task_scope is unset.
+	// Legacy Preferences always serialized tasks_float_source:"today" by default, so
+	// only an explicit non-default "upcoming" carries over while "today" lands on "columns".
 	legacyCases := []struct {
 		slug      string
 		doc       string
 		wantScope string
 	}{
-		{"legacy-today", `{"tasks_float_source":"today"}`, "today"},
+		{"legacy-today-default", `{"tasks_float_source":"today"}`, "columns"},
 		{"legacy-upcoming", `{"tasks_float_source":"upcoming"}`, "upcoming"},
 		{"legacy-inbox", `{"tasks_float_source":"inbox"}`, "columns"},
 		{"legacy-col", `{"tasks_float_source":"col_0123456789"}`, "columns"},
 		{"legacy-none", `{"theme":"nordic"}`, "columns"},
-		{"explicit-wins", `{"tasks_float_source":"today","workbench_task_scope":"columns"}`, "columns"},
+		{"explicit-columns", `{"tasks_float_source":"upcoming","workbench_task_scope":"columns"}`, "columns"},
+		{"explicit-today", `{"tasks_float_source":"today","workbench_task_scope":"today"}`, "today"},
 		{"explicit-upcoming", `{"tasks_float_source":"today","workbench_task_scope":"upcoming"}`, "upcoming"},
 	}
 	for _, tc := range legacyCases {

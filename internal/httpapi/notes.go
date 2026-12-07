@@ -329,7 +329,7 @@ func registerNotes(api huma.API, deps Dependencies) {
 
 func registerScratchpad(api huma.API, deps Dependencies) {
 	op := accountOperation("openScratchpadNote", http.MethodPost, notesBasePath+"/scratchpad", "Open or create the pinned Scratchpad note", "Notes")
-	op.Errors = append(op.Errors, http.StatusForbidden, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
+	op.Errors = append(op.Errors, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
 	huma.Register(api, op, func(ctx context.Context, _ *struct{}) (*noteDocumentOutput, error) {
 		svc, p, err := driveRequest(ctx, deps)
 		if err != nil {
