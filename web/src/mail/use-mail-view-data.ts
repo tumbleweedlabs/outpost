@@ -1,8 +1,9 @@
-import { useQuery } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { preferencesQuery } from '../api/queries';
 import { useMailAccounts } from './accounts-query';
 import {
+  mailFoldersKey,
   useMailConversations,
   useMailFolders,
   useMailMessages,
@@ -19,8 +20,11 @@ import { useSnoozedCount } from './snooze/snooze-api';
 import { userTimeZone } from './time-presets';
 import {
   allInboxesUnread as countAllInboxesUnread,
+  defaultInboxAccount,
   defaultMailSelection,
+  needsPostSyncFolderCheck,
   unifiedViewLabel,
+  waitingForDefaultInbox,
   type MailSelection,
 } from './unified-nav';
 
@@ -32,6 +36,7 @@ interface UseMailViewDataOptions {
 }
 
 export function useMailViewData({ userID, pickedSelection, filter, outboxOpen }: UseMailViewDataOptions) {
+  const queryClient = useQueryClient();
   const accountsQuery = useMailAccounts(userID);
   const foldersQuery = useMailFolders(userID);
   const prefsQuery = useQuery(preferencesQuery(userID));
@@ -60,13 +65,27 @@ export function useMailViewData({ userID, pickedSelection, filter, outboxOpen }:
       : `${selection.kind}:${selection.id}`;
   const grouping = prefsQuery.data?.mail_conversation_grouping ?? true;
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   // Auto-trigger initial sync once for newly connected pending accounts when opening Mail.
   const autoSyncedRef = useRef<Set<string>>(new Set());
+  const [failedAutoSyncIDs, setFailedAutoSyncIDs] = useState<string[]>([]);
   useEffect(() => {
     for (const account of accounts) {
       if (account.state === 'pending' && !account.last_synced_at && !autoSyncedRef.current.has(account.id)) {
         autoSyncedRef.current.add(account.id);
-        syncAccount.mutate(account.id);
+        const accountID = account.id;
+        void syncAccount.mutateAsync(accountID).catch(() => {
+          if (mountedRef.current) {
+            setFailedAutoSyncIDs((prev) => (prev.includes(accountID) ? prev : [...prev, accountID]));
+          }
+        });
       }
     }
   }, [accounts, syncAccount]);
@@ -99,8 +118,53 @@ export function useMailViewData({ userID, pickedSelection, filter, outboxOpen }:
     [selection],
   );
 
-  // Wait for the folders too, so a single account opens on its Inbox without first loading All Inboxes.
-  const listEnabled = accounts.length > 0 && prefsSettled && foldersSettled && selection.kind !== 'scheduled';
+  const targetInboxAccount = defaultInboxAccount(accounts, startupAccountID);
+  // Track when the default Inbox account was seen pending its first sync so
+  // that if GET /accounts finishes ahead of GET /folders, we wait for one
+  // post-sync folder fetch before falling back to All Inboxes.
+  const [pendingTargetID, setPendingTargetID] = useState<string | null>(null);
+  const [postSyncCheckedID, setPostSyncCheckedID] = useState<string | null>(null);
+  const [postSyncRefetchingID, setPostSyncRefetchingID] = useState<string | null>(null);
+  if (targetInboxAccount && targetInboxAccount.state === 'pending' && !targetInboxAccount.last_synced_at) {
+    if (pendingTargetID !== targetInboxAccount.id) setPendingTargetID(targetInboxAccount.id);
+    if (postSyncCheckedID === targetInboxAccount.id) setPostSyncCheckedID(null);
+  }
+  const needsPostSyncFolders = needsPostSyncFolderCheck({
+    target: targetInboxAccount,
+    folders,
+    hasPickedSelection: validPickedSelection !== null,
+    pendingTargetID,
+    postSyncCheckedID,
+  });
+  useEffect(() => {
+    if (!needsPostSyncFolders || !targetInboxAccount) return;
+    const accountID = targetInboxAccount.id;
+    setPostSyncCheckedID(accountID);
+    setPostSyncRefetchingID(accountID);
+    void queryClient
+      .refetchQueries({ queryKey: mailFoldersKey(userID) }, { cancelRefetch: true })
+      .finally(() => {
+        if (mountedRef.current) {
+          setPostSyncRefetchingID((cur) => (cur === accountID ? null : cur));
+        }
+      });
+  }, [needsPostSyncFolders, targetInboxAccount, queryClient, userID]);
+
+  // Wait for the folders (and the sole/startup account's first sync) too, so a
+  // single account opens directly on its Inbox without first loading All
+  // Inboxes and then unmounting the list to reload Inbox.
+  const waitingForInbox = waitingForDefaultInbox({
+    accounts,
+    folders,
+    startupAccountID,
+    selection,
+    hasPickedSelection: validPickedSelection !== null,
+    syncFailed: Boolean(targetInboxAccount && failedAutoSyncIDs.includes(targetInboxAccount.id)),
+    postSyncFoldersPending:
+      needsPostSyncFolders || Boolean(targetInboxAccount && postSyncRefetchingID === targetInboxAccount.id),
+  });
+  const listEnabled =
+    accounts.length > 0 && prefsSettled && foldersSettled && !waitingForInbox && selection.kind !== 'scheduled';
   const messagesQuery = useMailMessages(userID, messageFilter, listEnabled && !grouping);
   const conversationsQuery = useMailConversations(userID, messageFilter, listEnabled && grouping);
   const listQuery = grouping ? conversationsQuery : messagesQuery;
