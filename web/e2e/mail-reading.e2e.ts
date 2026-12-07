@@ -199,6 +199,7 @@ test('loads older Inbox mail on scroll without skipping or repeating rows when n
   await page.goto('/mail');
   const listPane = page.getByTestId('mail-list-pane');
   const listEnd = listPane.locator('.mail-list-end');
+  await expect(listPane.getByRole('heading', { name: 'Inbox', level: 2, exact: true })).toBeVisible();
   await expect(listEnd).toHaveText('Loading older mail…');
   await expect(listPane.locator('.mail-message-row')).toHaveCount(50);
   await expect(listPane.getByRole('button', { name: /Load more/ })).toHaveCount(0);
@@ -269,6 +270,8 @@ test('keeps the loaded Inbox rows when older mail fails to load, and loads it on
   await page.goto('/mail');
   const listPane = page.getByTestId('mail-list-pane');
   const listEnd = listPane.locator('.mail-list-end');
+  await expect(listPane.getByRole('heading', { name: 'Inbox', level: 2, exact: true })).toBeVisible();
+  await expect(listEnd).toHaveText('Loading older mail…');
   await expect(listPane.locator('.mail-message-row')).toHaveCount(50);
 
   // Every request for the second page fails until the test lets it through.
