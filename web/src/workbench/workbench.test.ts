@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { preferencesQuery } from '../api/queries';
 import type { Task, TaskColumn } from '../tasks/api/types';
 import { shouldCloseWorkbenchOnEscape } from './workbench-drawer';
+import { deriveScratchpadNoteTitle } from './workbench-scratchpad-panel';
 import {
   clampWorkbenchWidth,
   effectiveWorkbenchTab,
@@ -324,7 +325,11 @@ describe('workbench store & helpers', () => {
       /^workbench\/workbench-tasks-panel\.tsx$/,
       /^workbench\/workbench-tasks-filter\.tsx$/,
       /^workbench\/workbench-tasks\.css$/,
+      /^workbench\/workbench-scratchpad-panel\.tsx$/,
+      /^workbench\/workbench-scratchpad\.css$/,
       /^workbench\/task-phone-quick-add\.tsx$/,
+      /^notes\/markdown-editor\.tsx$/,
+      /^notes\/notes\.css$/,
       /^tasks\/quick-add\.tsx$/,
       /^tasks\/task-dialog\.tsx$/,
       /^tasks\/dialog\//,
@@ -345,6 +350,53 @@ describe('workbench store & helpers', () => {
         `${entry} statically imports heavy vendor libraries`,
       ).toEqual([]);
     }
+
+    // Workbench drawer itself keeps CodeMirror and Notes CSS behind the lazy Scratchpad editor import.
+    const drawerGraph = collectGraph('workbench/workbench-drawer.tsx');
+    expect(
+      drawerGraph.local.filter((file) => /^notes\/(markdown-editor\.tsx|notes\.css)$/.test(file)),
+      'workbench-drawer.tsx statically imports markdown-editor or notes.css',
+    ).toEqual([]);
+    expect(
+      drawerGraph.external.filter((pkg) => pkg.startsWith('@codemirror/')),
+      'workbench-drawer.tsx statically imports @codemirror/*',
+    ).toEqual([]);
+  });
+});
+
+describe('deriveScratchpadNoteTitle', () => {
+  it('returns empty string for empty or whitespace-only Scratchpad content', () => {
+    expect(deriveScratchpadNoteTitle('')).toBe('');
+    expect(deriveScratchpadNoteTitle('   \n\t\n  ')).toBe('');
+  });
+
+  it('derives title from the first heading or non-empty line, stripping Markdown syntax', () => {
+    expect(deriveScratchpadNoteTitle('# Weekly Sync\n\n- Action item')).toBe('Weekly Sync');
+    expect(deriveScratchpadNoteTitle('\n\n## Q4 Planning ##\nDetails')).toBe('Q4 Planning');
+    expect(deriveScratchpadNoteTitle('Plain first line\nSecond line')).toBe('Plain first line');
+    expect(deriveScratchpadNoteTitle('- [ ] Buy groceries\n- [ ] Walk dog')).toBe('Buy groceries');
+    expect(deriveScratchpadNoteTitle('1. First step\n2. Second step')).toBe('First step');
+    expect(deriveScratchpadNoteTitle('> Quoted idea\nBody')).toBe('Quoted idea');
+    expect(deriveScratchpadNoteTitle('# **Bold** & [Docs](https://example.com) and [[Target|Alias]]')).toBe(
+      'Bold & Docs and Alias',
+    );
+  });
+
+  it('skips leading YAML frontmatter and thematic breaks, sanitizes illegal chars, and falls back safely', () => {
+    expect(deriveScratchpadNoteTitle('---\ntags: [work]\n---\n\n# After Frontmatter\nBody')).toBe('After Frontmatter');
+    expect(deriveScratchpadNoteTitle('---\n\nReal line below')).toBe('Real line below');
+    expect(deriveScratchpadNoteTitle('  ...Project: A/B <Draft>?...  ')).toBe('Project A B Draft');
+    expect(deriveScratchpadNoteTitle('///???***')).toBe('Scratchpad note');
+  });
+
+  it('caps overly long titles within character and UTF-8 byte limits', () => {
+    const longAscii = 'a'.repeat(120);
+    const derivedAscii = deriveScratchpadNoteTitle(longAscii);
+    expect(derivedAscii.length).toBeLessThanOrEqual(80);
+
+    const longEmoji = '📝'.repeat(60);
+    const derivedEmoji = deriveScratchpadNoteTitle(longEmoji);
+    expect(new TextEncoder().encode(derivedEmoji).length).toBeLessThanOrEqual(180);
   });
 });
 

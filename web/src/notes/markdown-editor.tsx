@@ -37,9 +37,11 @@ import {
   createStyledExtension,
   detectLineSeparator,
   editorDefaultKeymap,
+  externalSync,
   outpostSyntaxTheme,
   propertyEdit,
   serializeEditorDoc,
+  syncEditorDoc,
   type EditorMode,
 } from './editor-buffer';
 import { emptyFormatState, FormatBar, readFormatState, sameFormatState, type FormatState } from './format-bar';
@@ -400,6 +402,8 @@ export interface StandaloneMarkdownStateConfig {
   doc: string;
   scope?: StandaloneWikilinkScope;
   scopeCompartment?: Compartment;
+  readOnly?: boolean;
+  readOnlyCompartment?: Compartment;
   placeholder?: string;
   ariaLabel?: string;
   onDocChange?: (nextDoc: string) => void;
@@ -410,6 +414,8 @@ export function createStandaloneMarkdownState({
   doc,
   scope,
   scopeCompartment,
+  readOnly = false,
+  readOnlyCompartment,
   placeholder,
   ariaLabel = 'Description',
   onDocChange,
@@ -417,6 +423,10 @@ export function createStandaloneMarkdownState({
 }: StandaloneMarkdownStateConfig): EditorState {
   const lineSeparator = detectLineSeparator(doc);
   const scopeExtension = scope ? standaloneWikilinkScope.of(scope) : [];
+  const readOnlyExtension = [
+    EditorState.readOnly.of(readOnly),
+    EditorView.editable.of(!readOnly),
+  ];
   const extensions = [
     EditorState.lineSeparator.of(lineSeparator),
     history(),
@@ -456,12 +466,13 @@ export function createStandaloneMarkdownState({
       },
     }),
     scopeCompartment ? scopeCompartment.of(scopeExtension) : scopeExtension,
+    readOnlyCompartment ? readOnlyCompartment.of(readOnlyExtension) : readOnlyExtension,
   ];
   if (placeholder) extensions.push(cmPlaceholder(placeholder));
   if (onDocChange) {
     extensions.push(
       EditorView.updateListener.of((update) => {
-        if (update.docChanged) {
+        if (update.docChanged && !update.transactions.every((tr) => tr.annotation(externalSync))) {
           onDocChange(serializeEditorDoc(update.state));
         }
       }),
@@ -533,6 +544,12 @@ export interface NoteMarkdownEditorProps {
   userID: string;
   note: NoteDocument;
   initialContent: string;
+  /** Live shared-session draft content; syncs edits from sibling editors in the same tab. */
+  liveContent?: string;
+  /** Origin ID of the last edit in the shared session, or null for external/programmatic resets. */
+  liveOrigin?: string | null;
+  /** Stable origin ID for this mounted editor instance. */
+  editorOrigin?: string;
   mode: EditorMode;
   propertiesDisabled?: boolean;
   onChange: (nextContent: string) => void;
@@ -555,6 +572,14 @@ export interface StandaloneMarkdownEditorProps {
   docKey: string;
   userID: string;
   initialContent: string;
+  /** Live shared-session draft content; syncs edits from sibling editors in the same tab. */
+  liveContent?: string;
+  /** Origin ID of the last edit in the shared session, or null for external/programmatic resets. */
+  liveOrigin?: string | null;
+  /** Stable origin ID for this mounted editor instance. */
+  editorOrigin?: string;
+  /** Makes the editor non-editable (e.g. read-only Workspaces). */
+  readOnly?: boolean;
   onChange: (nextContent: string) => void;
   placeholder?: string;
   ariaLabel?: string;
@@ -581,6 +606,10 @@ function StandaloneMarkdownEditor({
   docKey,
   userID,
   initialContent,
+  liveContent,
+  liveOrigin,
+  editorOrigin,
+  readOnly = false,
   onChange,
   placeholder,
   ariaLabel = 'Description',
@@ -597,14 +626,17 @@ function StandaloneMarkdownEditor({
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const scopeCompartment = useRef(new Compartment());
+  const readOnlyCompartment = useRef(new Compartment());
   const currentKey = useRef(docKey);
   const initialContentRef = useRef(initialContent);
+  const readOnlyRef = useRef(readOnly);
   const onChangeRef = useRef(onChange);
   const onBlurRef = useRef(onBlur);
   const onOpenTaskRef = useRef(onOpenTask);
   const onOpenNoteRef = useRef(onOpenNote);
 
   initialContentRef.current = initialContent;
+  readOnlyRef.current = readOnly;
   onChangeRef.current = onChange;
   onBlurRef.current = onBlur;
   onOpenTaskRef.current = onOpenTask;
@@ -691,6 +723,8 @@ function StandaloneMarkdownEditor({
     doc,
     scope: scopeRef.current,
     scopeCompartment: scopeCompartment.current,
+    readOnly: readOnlyRef.current,
+    readOnlyCompartment: readOnlyCompartment.current,
     placeholder,
     ariaLabel,
     onDocChange: (nextDoc) => onChangeRef.current(nextDoc),
@@ -716,11 +750,31 @@ function StandaloneMarkdownEditor({
     const view = viewRef.current;
     if (!view) return;
     if (currentKey.current !== docKey) {
+      const sameDocument = currentKey.current.split(':', 1)[0] === docKey.split(':', 1)[0];
       currentKey.current = docKey;
       const state = buildStandaloneState(initialContent);
-      view.setState(state);
-      view.scrollDOM.scrollTop = 0;
-      view.scrollDOM.scrollLeft = 0;
+      if (sameDocument) {
+        const previous = view.state.selection;
+        const clamp = (position: number) => Math.min(position, state.doc.length);
+        const selection = EditorSelection.create(
+          previous.ranges.map(({ anchor, head }) => EditorSelection.range(clamp(anchor), clamp(head))),
+          previous.mainIndex,
+        );
+        const { scrollTop, scrollLeft } = view.scrollDOM;
+        view.setState(state.update({ selection }).state);
+        view.scrollDOM.scrollTop = scrollTop;
+        view.scrollDOM.scrollLeft = scrollLeft;
+      } else {
+        view.setState(state);
+        view.scrollDOM.scrollTop = 0;
+        view.scrollDOM.scrollLeft = 0;
+      }
+      return;
+    }
+    if (liveContent !== undefined) {
+      if (!editorOrigin || liveOrigin !== editorOrigin) {
+        syncEditorDoc(view, liveContent, buildStandaloneState);
+      }
       return;
     }
     // Sync server/external description updates (e.g. returning after a prior
@@ -729,13 +783,22 @@ function StandaloneMarkdownEditor({
       const state = buildStandaloneState(initialContent);
       view.setState(state);
     }
-  }, [buildStandaloneState, docKey, initialContent]);
+  }, [buildStandaloneState, docKey, editorOrigin, initialContent, liveContent, liveOrigin]);
 
   useEffect(() => {
     viewRef.current?.dispatch({
       effects: scopeCompartment.current.reconfigure(standaloneWikilinkScope.of(scope)),
     });
   }, [scope]);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: readOnlyCompartment.current.reconfigure([
+        EditorState.readOnly.of(readOnly),
+        EditorView.editable.of(!readOnly),
+      ]),
+    });
+  }, [readOnly]);
 
   return (
     <div
@@ -752,6 +815,9 @@ function NoteMarkdownEditor({
   userID,
   note,
   initialContent,
+  liveContent,
+  liveOrigin,
+  editorOrigin,
   mode,
   propertiesDisabled = false,
   onChange,
@@ -864,22 +930,30 @@ function NoteMarkdownEditor({
   useLayoutEffect(() => {
     const view = viewRef.current;
     const compartment = modeCompartmentRef.current;
-    if (!view || !compartment || currentKey.current === docKey) return;
-    currentKey.current = docKey;
+    if (!view || !compartment) return;
+    if (currentKey.current !== docKey) {
+      currentKey.current = docKey;
 
-    const state = buildState(initialContent, initialModeRef.current, compartment);
-    const previous = view.state.selection;
-    const clamp = (position: number) => Math.min(position, state.doc.length);
-    const selection = EditorSelection.create(
-      previous.ranges.map(({ anchor, head }) => EditorSelection.range(clamp(anchor), clamp(head))),
-      previous.mainIndex,
-    );
-    const { scrollTop, scrollLeft } = view.scrollDOM;
-    view.setState(state.update({ selection }).state);
-    view.scrollDOM.scrollTop = scrollTop;
-    view.scrollDOM.scrollLeft = scrollLeft;
-    setSource(initialContent);
-  }, [docKey, initialContent]);
+      const state = buildState(initialContent, initialModeRef.current, compartment);
+      const previous = view.state.selection;
+      const clamp = (position: number) => Math.min(position, state.doc.length);
+      const selection = EditorSelection.create(
+        previous.ranges.map(({ anchor, head }) => EditorSelection.range(clamp(anchor), clamp(head))),
+        previous.mainIndex,
+      );
+      const { scrollTop, scrollLeft } = view.scrollDOM;
+      view.setState(state.update({ selection }).state);
+      view.scrollDOM.scrollTop = scrollTop;
+      view.scrollDOM.scrollLeft = scrollLeft;
+      setSource(initialContent);
+      return;
+    }
+    if (liveContent !== undefined && (!editorOrigin || liveOrigin !== editorOrigin)) {
+      if (syncEditorDoc(view, liveContent, (doc) => buildState(doc, initialModeRef.current, compartment))) {
+        setSource(liveContent);
+      }
+    }
+  }, [docKey, editorOrigin, initialContent, liveContent, liveOrigin]);
 
   // Single-buffer Compartment reconfiguration: preserves cursor, selection,
   // viewport scroll anchor, undo/redo history, and untouched document bytes.
