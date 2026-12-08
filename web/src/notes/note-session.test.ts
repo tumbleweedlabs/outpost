@@ -1153,6 +1153,40 @@ describe('NoteSession — StrictMode lifecycle and dispose cancellation races', 
     expect(harness.session.getSnapshot().draftOrigin).toBeNull();
     expect(harness.session.dirty()).toBe(false);
   });
+
+  it('validates immediately inside flushSave when a reconnect validation timer is pending', async () => {
+    const harness = createTestHarness();
+    const initial = makeDoc({ content: 'Initial', etag: '"etag-1"' });
+    await harness.open(initial);
+
+    harness.session.onChange('Edited before reconnect', 'workbench');
+    // Reconnect triggers requestRefresh(true) with 50ms delay (validate=true, validating=false).
+    harness.emitRefresh(true);
+
+    harness.getNote.mockResolvedValueOnce(initial);
+    harness.saveNote.mockResolvedValueOnce(makeSaveResult(makeDoc({ content: 'Edited before reconnect', etag: '"etag-2"' })));
+
+    await harness.session.flushSave();
+    expect(harness.getNote).toHaveBeenCalledTimes(2);
+    expect(harness.saveNote).toHaveBeenCalledWith('note-1', 'Edited before reconnect', '"etag-1"');
+    expect(harness.session.dirty()).toBe(false);
+  });
+
+  it('suppresses autosave and flushSave while readOnly is enabled', async () => {
+    const harness = createTestHarness({
+      initialDraft: {
+        base: makeDoc({ content: 'Server copy', etag: '"etag-1"' }),
+        content: 'Stale local draft',
+        conflicted: false,
+      },
+    });
+    harness.session.setReadOnly(true);
+    await harness.open(makeDoc({ content: 'Server copy', etag: '"etag-1"' }));
+
+    await vi.advanceTimersByTimeAsync(1000);
+    await harness.session.flushSave();
+    expect(harness.saveNote).not.toHaveBeenCalled();
+  });
 });
 
 describe('createNoteSessionRegistry', () => {
@@ -1408,5 +1442,20 @@ describe('createNoteSessionRegistry', () => {
 
     lease2.release();
     expect(env.registry.has('user-a', 'scratch-1')).toBe(false);
+  });
+
+  it('does not expose unretained getOrCreate entries in has() and bounds staging entries', () => {
+    const env = createRegistryHarness();
+    const staged = env.registry.getOrCreate('user-a', 'aborted-render');
+    expect(env.registry.has('user-a', 'aborted-render')).toBe(false);
+    expect(env.registry.refCount('user-a', 'aborted-render')).toBe(0);
+
+    // Retaining promotes the staged entry to active.
+    const lease = env.registry.retain(staged);
+    expect(env.registry.has('user-a', 'aborted-render')).toBe(true);
+    expect(env.registry.refCount('user-a', 'aborted-render')).toBe(1);
+
+    lease.release();
+    expect(env.registry.has('user-a', 'aborted-render')).toBe(false);
   });
 });

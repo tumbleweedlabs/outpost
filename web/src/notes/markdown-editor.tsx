@@ -750,11 +750,25 @@ function StandaloneMarkdownEditor({
     const view = viewRef.current;
     if (!view) return;
     if (currentKey.current !== docKey) {
+      const sameDocument = currentKey.current.split(':', 1)[0] === docKey.split(':', 1)[0];
       currentKey.current = docKey;
       const state = buildStandaloneState(initialContent);
-      view.setState(state);
-      view.scrollDOM.scrollTop = 0;
-      view.scrollDOM.scrollLeft = 0;
+      if (sameDocument) {
+        const previous = view.state.selection;
+        const clamp = (position: number) => Math.min(position, state.doc.length);
+        const selection = EditorSelection.create(
+          previous.ranges.map(({ anchor, head }) => EditorSelection.range(clamp(anchor), clamp(head))),
+          previous.mainIndex,
+        );
+        const { scrollTop, scrollLeft } = view.scrollDOM;
+        view.setState(state.update({ selection }).state);
+        view.scrollDOM.scrollTop = scrollTop;
+        view.scrollDOM.scrollLeft = scrollLeft;
+      } else {
+        view.setState(state);
+        view.scrollDOM.scrollTop = 0;
+        view.scrollDOM.scrollLeft = 0;
+      }
       return;
     }
     if (liveContent !== undefined) {

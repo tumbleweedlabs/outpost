@@ -85,6 +85,7 @@ export interface NoteSession {
   dirty: () => boolean;
   draft: () => string;
   pending: () => boolean;
+  setReadOnly: (readOnly: boolean) => void;
   onChange: (content: string, origin?: string | null) => void;
   flushSave: () => Promise<void>;
   rename: (name: string) => Promise<boolean | undefined>;
@@ -183,6 +184,7 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
   let draftContent = '';
   let problem: NoteProblem | null = null;
   let offline = false;
+  let readOnly = false;
   let validate = false;
   let validating = false;
   let refreshQueued = false;
@@ -556,9 +558,19 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
     return currentOperation;
   }
 
+  function setReadOnly(next: boolean) {
+    if (readOnly === next) return;
+    readOnly = next;
+    if (readOnly) {
+      clearSaveTimer();
+    } else if (active && !operation) {
+      scheduleSave();
+    }
+  }
+
   function scheduleSave() {
     clearSaveTimer();
-    if (!active || !dirty() || problem || offline || validate || validating) return;
+    if (!active || readOnly || !dirty() || problem || offline || validate || validating) return;
     const runEpoch = epoch;
     update({ status: 'dirty' }, runEpoch);
     saveTimer = timers.setTimeout(() => {
@@ -646,6 +658,7 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
   }
 
   async function flushSave(): Promise<void> {
+    if (readOnly) return;
     if (flushPromise) {
       await flushPromise;
       return;
@@ -661,11 +674,19 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
           await refreshPromise.catch(() => undefined);
           continue;
         }
-        if (problem || offline || validate || validating || !base || !dirty()) {
+        if (readOnly || problem || offline || !base || !dirty()) {
+          break;
+        }
+        if (validate && !validating) {
+          clearRefreshTimer();
+          await refresh();
+          continue;
+        }
+        if (validate || validating) {
           break;
         }
         await save(base.etag);
-        if (!isAlive(runEpoch) || saveFailed || problem || offline) break;
+        if (!isAlive(runEpoch) || saveFailed || problem || offline || readOnly) break;
       }
     })().finally(() => {
       if (flushPromise === run) flushPromise = null;
@@ -895,6 +916,7 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
     dirty,
     draft,
     pending,
+    setReadOnly,
     onChange,
     flushSave,
     rename,

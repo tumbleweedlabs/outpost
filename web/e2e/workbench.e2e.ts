@@ -981,13 +981,22 @@ test('Workbench Scratchpad opens pinned Scratchpad.md on /tasks, flushes on clos
 
   // Type and immediately close Workbench before the 450ms autosave debounce fires:
   // unmount flushes pending edits cleanly.
+  let putsBeforeClose = 0;
+  let closedClicked = false;
+  page.on('request', (req) => {
+    if (req.url().includes(`/api/v1/notes/${scratchpadDoc.id}`) && req.method() === 'PUT' && !closedClicked) {
+      putsBeforeClose += 1;
+    }
+  });
   await wbEditor.click();
-  await page.keyboard.type('Flushed on close');
+  await page.keyboard.insertText('Flushed on close');
   const closeFlushResp = page.waitForResponse(
     (r) => r.url().includes(`/api/v1/notes/${scratchpadDoc.id}`) && r.request().method() === 'PUT' && r.ok(),
   );
+  closedClicked = true;
   await page.getByTestId('workbench-close').click();
   await closeFlushResp;
+  expect(putsBeforeClose).toBe(0);
   await expect(page.getByTestId('workbench-drawer')).toHaveCount(0);
 
   // Navigate to Notes: Scratchpad.md appears under Pinned and contains the flushed text.
@@ -1089,25 +1098,42 @@ test('Workbench Scratchpad Save as Note flushes first, sends Idempotency-Key, pr
   await expect(saveAsNoteBtn).toBeDisabled();
 
   // Type content and immediately click Save as Note without waiting for autosave debounce.
+  // Track request ordering to verify Scratchpad PUT flush happens BEFORE POST /api/v1/notes,
+  // and Scratchpad clear PUT happens ONLY AFTER 201 Created succeeds.
+  const requestOrder: string[] = [];
+  page.on('request', (req) => {
+    const pathname = new URL(req.url()).pathname;
+    if (pathname === `/api/v1/notes/${scratchpadDoc.id}` && req.method() === 'PUT') {
+      const body = req.postDataJSON() as { content?: string } | null;
+      requestOrder.push(body?.content === '' ? 'put-clear' : 'put-flush');
+    } else if (pathname === '/api/v1/notes' && req.method() === 'POST') {
+      requestOrder.push('post-create');
+    }
+  });
+
   await wbEditor.click();
-  await page.keyboard.type('# Sprint Retro');
-  await page.keyboard.press('Enter');
-  await page.keyboard.press('Enter');
-  await page.keyboard.type('- Keep pairing');
+  await page.keyboard.insertText('# Sprint Retro\n\n- Keep pairing');
   await expect(saveAsNoteBtn).toBeEnabled();
 
-  // Simulate a transient 500 on POST /api/v1/notes: Scratchpad must NOT be cleared.
-  let failedIdempotencyKey: string | null = null;
+  // Simulate a dropped response after the server creates the Note: browser sees 503 so
+  // Scratchpad must NOT be cleared, and retry with the same Idempotency-Key must replay
+  // the exact same created Note ID (zero duplicates).
+  let firstIdempotencyKey: string | null = null;
+  let serverCreatedID: string | null = null;
   await page.route('**/api/v1/notes', async (route) => {
     if (route.request().method() !== 'POST') {
       await route.continue();
       return;
     }
-    failedIdempotencyKey = route.request().headers()['idempotency-key'] ?? null;
+    firstIdempotencyKey = route.request().headers()['idempotency-key'] ?? null;
+    const realResp = await route.fetch();
+    expect(realResp.status()).toBe(201);
+    const createdPayload = (await realResp.json()) as { id: string };
+    serverCreatedID = createdPayload.id;
     await route.fulfill({
-      status: 500,
+      status: 503,
       contentType: 'application/problem+json',
-      body: JSON.stringify({ status: 500, code: 'internal_error', title: 'Internal Error', detail: 'Temporary storage error.' }),
+      body: JSON.stringify({ status: 503, code: 'unavailable', title: 'Service Unavailable', detail: 'Temporary storage error.' }),
     });
   });
 
@@ -1115,9 +1141,12 @@ test('Workbench Scratchpad Save as Note flushes first, sends Idempotency-Key, pr
   await expect(page.getByTestId('workbench-scratchpad-error')).toContainText('Temporary storage error.');
   await expect(wbEditor).toContainText('Sprint Retro');
   await expect(wbEditor).toContainText('Keep pairing');
-  expect(failedIdempotencyKey).toMatch(/^[0-9a-f-]{36}$/i);
+  expect(firstIdempotencyKey).toMatch(/^[0-9a-f-]{36}$/i);
+  expect(serverCreatedID).toBeTruthy();
+  expect(requestOrder).toEqual(['put-flush', 'post-create']);
 
-  // Retry succeeds with 201 Created and reuses the same Idempotency-Key for the unchanged payload.
+  // Retry succeeds with 201 Created, reuses the exact same Idempotency-Key, and receives
+  // the replayed server note ID (zero duplicates), then clears Scratchpad.
   await page.unroute('**/api/v1/notes');
   let retryIdempotencyKey: string | null = null;
   const createRespPromise = page.waitForResponse((r) => {
@@ -1133,11 +1162,13 @@ test('Workbench Scratchpad Save as Note flushes first, sends Idempotency-Key, pr
   await saveAsNoteBtn.click();
   const createResp = await createRespPromise;
   expect(createResp.status()).toBe(201);
-  expect(retryIdempotencyKey).toBe(failedIdempotencyKey);
+  expect(retryIdempotencyKey).toBe(firstIdempotencyKey);
   const created = (await createResp.json()) as { id: string; title: string };
+  expect(created.id).toBe(serverCreatedID);
   expect(created.title).toBe('Sprint Retro');
 
   await clearPutPromise;
+  expect(requestOrder).toEqual(['put-flush', 'post-create', 'post-create', 'put-clear']);
   await expect(wbEditor).not.toContainText('Sprint Retro');
   await expect(wbEditor.locator('.cm-placeholder')).toHaveText('Jot down quick notes…');
   await expect(saveAsNoteBtn).toBeDisabled();
