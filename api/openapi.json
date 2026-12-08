@@ -10431,10 +10431,11 @@
             "type": "boolean"
           },
           "tasks_float_shown": {
+            "description": "Legacy (replaced by workbench_task_*); kept for backward compatibility.",
             "type": "boolean"
           },
           "tasks_float_source": {
-            "description": "List shown in the floating Task List: today, upcoming, inbox, or a Column ID (col_...) in this Workspace.",
+            "description": "Legacy (replaced by workbench_task_*); kept for backward compatibility.",
             "maxLength": 64,
             "type": "string"
           },
@@ -10727,11 +10728,11 @@
             "type": "boolean"
           },
           "tasks_float_shown": {
-            "description": "Show the floating Task List across other Pillars.",
+            "description": "Legacy (replaced by workbench_task_*); kept for backward compatibility.",
             "type": "boolean"
           },
           "tasks_float_source": {
-            "description": "List shown in the floating Task List: today, upcoming, inbox, or a Column ID (col_...) in this Workspace.",
+            "description": "Legacy (replaced by workbench_task_*); kept for backward compatibility.",
             "type": "string"
           },
           "theme": {

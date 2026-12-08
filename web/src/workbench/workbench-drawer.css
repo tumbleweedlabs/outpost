@@ -1,6 +1,6 @@
 @reference "../styles.css";
 
-@layer components.shell {
+@layer components.workbench {
   .workbench-drawer {
     position: fixed;
     inset-block: var(--workspace-header-size) 0;

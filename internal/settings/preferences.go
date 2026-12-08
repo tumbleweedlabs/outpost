@@ -67,8 +67,8 @@ type Preferences struct {
 	TasksDefaultTimedReminder    string                     `json:"tasks_default_timed_reminder" enum:"none,at_time,5m,15m,30m,60m,1d" doc:"Default reminder for new tasks with a due time."`
 	TasksDefaultDateReminder     string                     `json:"tasks_default_date_reminder" enum:"none,on_day,day_before" doc:"Default reminder for new date-only tasks."`
 	TasksDateReminderTime        string                     `json:"tasks_date_reminder_time" pattern:"^([01][0-9]|2[0-3]):[0-5][0-9]$" doc:"Floating local clock time (HH:MM) for date-only task reminders."`
-	TasksFloatShown              bool                       `json:"tasks_float_shown" doc:"Show the floating Task List across other Pillars."`
-	TasksFloatSource             string                     `json:"tasks_float_source" doc:"List shown in the floating Task List: today, upcoming, inbox, or a Column ID (col_...) in this Workspace."`
+	TasksFloatShown              bool                       `json:"tasks_float_shown" doc:"Legacy (replaced by workbench_task_*); kept for backward compatibility."`
+	TasksFloatSource             string                     `json:"tasks_float_source" doc:"Legacy (replaced by workbench_task_*); kept for backward compatibility."`
 	TasksDesktopNotifications    bool                       `json:"tasks_desktop_notifications" doc:"Allow desktop Task reminders while an Outpost tab is open and browser permission is granted."`
 	TasksBadgeMode               string                     `json:"tasks_badge_mode" enum:"count,dot,off" doc:"Tasks rail due-today badge style."`
 	WorkbenchTaskScope           string                     `json:"workbench_task_scope" enum:"columns,today,upcoming" doc:"Task list scope shown in Workbench: columns, today, or upcoming."`
@@ -118,8 +118,8 @@ type PreferencePatch struct {
 	TasksDefaultTimedReminder    *string                     `json:"tasks_default_timed_reminder,omitempty" enum:"none,at_time,5m,15m,30m,60m,1d"`
 	TasksDefaultDateReminder     *string                     `json:"tasks_default_date_reminder,omitempty" enum:"none,on_day,day_before"`
 	TasksDateReminderTime        *string                     `json:"tasks_date_reminder_time,omitempty" pattern:"^([01][0-9]|2[0-3]):[0-5][0-9]$" maxLength:"5"`
-	TasksFloatShown              *bool                       `json:"tasks_float_shown,omitempty"`
-	TasksFloatSource             *string                     `json:"tasks_float_source,omitempty" maxLength:"64" doc:"List shown in the floating Task List: today, upcoming, inbox, or a Column ID (col_...) in this Workspace."`
+	TasksFloatShown              *bool                       `json:"tasks_float_shown,omitempty" doc:"Legacy (replaced by workbench_task_*); kept for backward compatibility."`
+	TasksFloatSource             *string                     `json:"tasks_float_source,omitempty" maxLength:"64" doc:"Legacy (replaced by workbench_task_*); kept for backward compatibility."`
 	TasksDesktopNotifications    *bool                       `json:"tasks_desktop_notifications,omitempty"`
 	TasksBadgeMode               *string                     `json:"tasks_badge_mode,omitempty" enum:"count,dot,off"`
 	WorkbenchTaskScope           *string                     `json:"workbench_task_scope,omitempty" enum:"columns,today,upcoming" doc:"Task list scope shown in Workbench: columns, today, or upcoming."`

@@ -88,7 +88,7 @@ function weekStartOffset(weekday: number, weekStart: MailWeekStart): number {
 
 /**
  * True for chronological mail views (Inbox, All Inboxes, Sent, Archive, All Mail,
- * Flagged, Trash, Spam, custom folders); false in Search, Outbox, Scheduled, and Drafts.
+ * Starred, Trash, Spam, custom folders); false in Search, Outbox, Scheduled, and Drafts.
  */
 export function shouldGroupMailList(options: {
   searchActive: boolean;
