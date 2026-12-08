@@ -72,6 +72,7 @@ Tasks live in their own Pillar ([ADR-0028](0028-tasks-storage-api-and-realtime.m
   - **Opening a link tries the stored `msg_` ID first.** If that copy is gone, the server looks for the same Message-ID anywhere in the Workspace (preferring the same Mail Account and non-Trash folders first), updates the link to the copy it finds and opens it.
   - **Found only in Trash-role folders**, the link shows "In Trash". **Found nowhere**, it shows "Deleted · Re: Invoice from Dana, 3 Dec". It comes back to life if the email reappears, for example when a removed Mail Account is added again.
   - **The tasks linked to an email are looked up by Workspace and Message-ID,** so they show on every copy of it, in every folder.
+  - **Calendar events created via Mail's "Add to calendar" reuse this same private link pattern** (`calendar_event_email_links`), storing the link strictly in Outpost's local SQLite database and never serializing it into iCalendar `VEVENT` payloads, `.ics` exports, CalDAV/Google sync, or outgoing invite emails.
   - **An email with no Message-ID** is linked by its `msg_` ID alone.
 - **An event link does the same with the event's UID,** the permanent identifier every calendar event carries, so an event moved to another calendar in another app keeps its links.
 - **Notes, Drive files, Contacts and Tasks need no fallback.** Their IDs stay the same when they are renamed or moved.
