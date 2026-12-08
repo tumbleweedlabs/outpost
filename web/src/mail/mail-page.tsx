@@ -10,6 +10,7 @@ import { openDraft } from './compose/store';
 import { DraftsView } from './drafts/drafts-view';
 import type { FolderDialogState } from './folder-manage';
 import { MailDialogs } from './mail-dialogs';
+import type { MailListSort } from './mail-list-groups';
 import { MailListPane } from './mail-list-pane';
 import type { ListRow } from './mail-list-rows';
 import { MailReadingPane } from './mail-reading-pane';
@@ -43,11 +44,14 @@ export function MailPage({
   openMessageID,
   onMessageOpened,
   phoneScreen,
+  sort,
   onPhoneScreen,
 }: {
   userID: string;
   /** The screen a phone shows over the list, from the address. */
   phoneScreen?: MailPhoneScreen;
+  /** Optional list ordering override (`newest` keeps pinned rows inline chronologically). */
+  sort?: MailListSort;
   /** Shows a phone screen as a new history entry, or leaves one. */
   onPhoneScreen: (screen: MailPhoneScreen | undefined, how: 'push' | 'replace' | 'back') => void;
 } & MailSearchLink) {
@@ -72,7 +76,7 @@ export function MailPage({
 
   const readingLayout = useMailLayout(userID);
   const rowDensity = useMailDensity(userID);
-  const view = useMailViewData({ userID, pickedSelection, filter, outboxOpen });
+  const view = useMailViewData({ userID, pickedSelection, filter, outboxOpen, sort });
 
   const reading = useMailReading({
     userID,
@@ -121,6 +125,22 @@ export function MailPage({
   useEffect(() => {
     if (openMessageID) rowSelection.setSingle(openMessageID);
   }, [openMessageID, rowSelection]);
+
+  // Keep rows hidden inside collapsed sections out of selection state so
+  // re-expanding never resurrects stale selections and keyboard/bulk triage
+  // never targets hidden messages.
+  function handleToggleSection(sectionKey: string) {
+    const { nowCollapsed, rowIDs } = view.toggleSection(sectionKey);
+    if (nowCollapsed) {
+      for (const id of rowIDs) rowSelection.deselect(id);
+    }
+  }
+  useEffect(() => {
+    if (view.collapsedRowIDs.size === 0 || rowSelection.selectedIds.size === 0) return;
+    for (const id of rowSelection.selectedIds) {
+      if (view.collapsedRowIDs.has(id)) rowSelection.deselect(id);
+    }
+  }, [view.collapsedRowIDs, rowSelection]);
 
   const shortcutBindings = useMailShortcutBindings(view.shortcuts);
   const selectedRows = rowSelection.selectedItems;
@@ -299,6 +319,7 @@ export function MailPage({
                   triage={triage}
                   conversationToggleReadRef={conversationToggleReadRef}
                   onOpenFolderDialog={setFolderDialog}
+                  onToggleSection={handleToggleSection}
                 />
               }
               reader={
