@@ -1,9 +1,11 @@
 import { Menu as BaseMenu } from '@base-ui/react/menu';
 import { Check, ChevronRight } from 'lucide-react';
 import type { ReactNode } from 'react';
+import { addDays } from '../calendar/dates';
 import { ContextMenu, type ContextMenuSelection } from '../components/ui/context-menu';
 import { showToast } from '../components/ui/toast';
 import type { Task, TaskActionExtensions, TaskColumn, TaskMenuItemSlot } from './api/types';
+import { nextMondayISO } from './dialog/helpers';
 import './tasks.css';
 
 export const TASK_PRIORITY_OPTIONS: readonly { value: Task['priority']; label: string }[] = [
@@ -12,20 +14,6 @@ export const TASK_PRIORITY_OPTIONS: readonly { value: Task['priority']; label: s
   { value: 'low', label: 'Low' },
   { value: 'none', label: 'None' },
 ];
-
-function addDaysISO(isoDate: string, days: number): string {
-  const [y, m, d] = isoDate.split('-').map(Number);
-  if (!y || !m || !d) return isoDate;
-  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
-}
-
-function nextMondayISO(isoDate: string): string {
-  const [y, m, d] = isoDate.split('-').map(Number);
-  if (!y || !m || !d) return isoDate;
-  const dayOfWeek = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
-  const daysUntilMonday = dayOfWeek === 0 ? 1 : 8 - dayOfWeek;
-  return addDaysISO(isoDate, daysUntilMonday);
-}
 
 export function copyTaskText(text: string, successMessage: string): void {
   if (!navigator.clipboard?.writeText) {
@@ -186,7 +174,7 @@ export function TaskActionMenuContent({
               <BaseMenu.Popup className="menu-popup" aria-label="Set due date">
                 {[
                   { label: 'Today', value: today },
-                  { label: 'Tomorrow', value: addDaysISO(today, 1) },
+                  { label: 'Tomorrow', value: addDays(today, 1) },
                   { label: 'Next week', value: nextMondayISO(today) },
                 ].map((opt) => {
                   const isCurrent = !isMulti && task.due_date === opt.value;

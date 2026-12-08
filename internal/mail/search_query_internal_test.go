@@ -83,4 +83,14 @@ func TestParseMailSearchHasAttachmentsAndInAccount(t *testing.T) {
 			t.Fatalf("-in:anywhere = %+v, want text fallback without account predicate", negAnywhere)
 		}
 	})
+
+	t.Run("in:mail and in:email act as redundant Mail scope instead of account filter", func(t *testing.T) {
+		want := parseMailSearch("invoice", time.UTC)
+		for _, raw := range []string{"invoice in:mail", "invoice in:email", "in:mail invoice"} {
+			got := parseMailSearch(raw, time.UTC)
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("%q = %+v, want %+v", raw, got, want)
+			}
+		}
+	})
 }

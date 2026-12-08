@@ -40,29 +40,6 @@
     accent-color: var(--accent);
   }
 
-  /* The filters in use, under the header, only while some are. */
-  .mail-active-filters {
-    @apply m-0 flex flex-wrap gap-1.5 px-3.5 py-2;
-    list-style: none;
-    border-block-end: 1px solid var(--border-hairline);
-  }
-
-  .mail-filter-chip {
-    @apply inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-full ps-2.5 pe-2 text-xs font-medium;
-    color: var(--accent-text);
-    background: var(--selection-bg);
-    border: 1px solid currentColor;
-  }
-
-  .mail-filter-chip:hover {
-    color: var(--text-primary);
-  }
-
-  .mail-filter-chip:focus-visible {
-    outline: 2px solid var(--accent-text);
-    outline-offset: 1px;
-  }
-
   .mail-search-chips {
     @apply flex flex-wrap items-center gap-1.5 px-3.5 py-2;
     border-block-end: 1px solid var(--border-hairline);
@@ -93,7 +70,6 @@
   }
 
   @media (pointer: coarse) {
-    .mail-filter-chip,
     .mail-search-chip {
       min-block-size: 2.25rem;
       padding-inline: 0.75rem;
@@ -112,8 +88,7 @@
   }
 
   @media (forced-colors: active) {
-    .mail-filter-trigger[data-active],
-    .mail-filter-chip {
+    .mail-filter-trigger[data-active] {
       outline: 1px solid Highlight;
     }
   }
