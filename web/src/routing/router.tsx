@@ -226,7 +226,7 @@ const mail = createRoute({
   component: withPreload(function MailRoute() {
     const navigate = mail.useNavigate();
     const router = useRouter();
-    const { q, message, view } = mail.useSearch();
+    const { q, message, view, sort } = mail.useSearch();
     const onMessageOpened = useCallback(() => {
       void navigate({ search: (current) => ({ ...current, message: undefined }), replace: true, resetScroll: false });
     }, [navigate]);
@@ -235,7 +235,7 @@ const mail = createRoute({
       else void navigate({ search: (current) => ({ ...current, view: next }), replace: how === 'replace', resetScroll: false });
     }, [navigate, router]);
     return <LazyMailPage userID={mail.useRouteContext().user.id} query={q ?? ''} openMessageID={message}
-      phoneScreen={view} onPhoneScreen={onPhoneScreen}
+      phoneScreen={view} sort={sort} onPhoneScreen={onPhoneScreen}
       onQueryChange={(query) => {
         void navigate({ search: (current) => ({ ...current, q: query || undefined }), replace: true, resetScroll: false });
       }}

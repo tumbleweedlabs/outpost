@@ -144,6 +144,11 @@ export function NoteEditorPane({
   const titleErrorID = useId();
   const confirmationTitleID = useId();
   const leaveDialogTitleID = useId();
+  const editorOrigin = useId();
+
+  const handleEditorChange = useCallback((nextContent: string) => {
+    session.onChange(nextContent, editorOrigin);
+  }, [editorOrigin, session.onChange]);
 
   const shownTitle = (title: string | undefined) => title === undefined || placeholderTitle.test(title) ? '' : title;
   useEffect(() => {
@@ -636,10 +641,13 @@ export function NoteEditorPane({
             note={doc}
             userID={userID}
             docKey={`${doc.id}:${session.source.revision}`}
-            initialContent={session.source.content}
+            initialContent={session.draftContent}
+            liveContent={session.draftContent}
+            liveOrigin={session.draftOrigin}
+            editorOrigin={editorOrigin}
             mode={mode}
             propertiesDisabled={Boolean(problem)}
-            onChange={session.onChange}
+            onChange={handleEditorChange}
             onToggleMode={toggleMode}
             editorViewRef={editorViewRef}
             openTemplate={prefs?.notes_templates_folder_id ? openTemplate : undefined}

@@ -1393,8 +1393,8 @@
 
   .notes-editor-host {
     @apply flex min-h-0 flex-1 flex-col;
-    min-block-size: 20rem;
-    max-block-size: calc(100dvh - 15rem);
+    min-block-size: var(--notes-editor-min-block-size, 20rem);
+    max-block-size: var(--notes-editor-max-block-size, calc(100dvh - 15rem));
   }
 
   .notes-editor-host .cm-editor {

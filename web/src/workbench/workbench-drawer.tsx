@@ -49,6 +49,7 @@ import {
   type WorkbenchTab,
 } from './workbench-store';
 import { useWorkbenchTaskFilterPrefs } from './workbench-tasks-filter';
+import { WorkbenchScratchpadPanel } from './workbench-scratchpad-panel';
 import { WorkbenchTasksPanel } from './workbench-tasks-panel';
 import './workbench-drawer.css';
 
@@ -458,12 +459,7 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
                   className="workbench-panel"
                   data-testid="workbench-panel-scratchpad"
                 >
-                  <div className="workbench-placeholder">
-                    <p className="workbench-placeholder-title">Scratchpad</p>
-                    <p className="workbench-placeholder-copy">
-                      Your pinned Scratchpad note for quick jotting across Pillars will appear here.
-                    </p>
-                  </div>
+                  <WorkbenchScratchpadPanel userID={userID} />
                 </div>
               )}
             </div>
