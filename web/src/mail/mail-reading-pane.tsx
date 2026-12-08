@@ -1,5 +1,5 @@
 import { ListPlus, Mail, Plus } from 'lucide-react';
-import type { MutableRefObject } from 'react';
+import { useEffect, type MutableRefObject } from 'react';
 import { MenuItem } from '../components/ui/menu';
 import { PillarBar, PillarBarLead } from '../shell/pillar-frame';
 import { AddToTasksMenu, type AddToTasksTarget, type useAddToTasksController } from '../tasks/add-to-tasks';
@@ -30,6 +30,8 @@ interface MailReadingPaneProps {
   view: MailViewData;
   reading: MailReadingController;
   triage: MailTriageController;
+  pendingPrintRowID?: string | null;
+  onPrintHandled?: () => void;
 }
 
 export function MailReadingPane({
@@ -44,6 +46,8 @@ export function MailReadingPane({
   view,
   reading,
   triage,
+  pendingPrintRowID,
+  onPrintHandled,
 }: MailReadingPaneProps) {
   const { accountsByID, showMultipleAccounts, backTo, markReadDelay } = view;
   const {
@@ -62,6 +66,16 @@ export function MailReadingPane({
   const activeAccount = activeMessage ? accountsByID.get(activeMessage.account_id) : undefined;
   const phoneBar = (messages: readonly ReplySource[]) =>
     phone && selectedSummary ? { userID, threadID: selectedSummary.id, messages } : undefined;
+  const printPendingForSelection = Boolean(pendingPrintRowID && selectedSummary?.id === pendingPrintRowID);
+
+  useEffect(() => {
+    if (!printPendingForSelection || readingConversation || activeMessageQuery.isPending || !activeMessage) return;
+    const frame = requestAnimationFrame(() => {
+      onPrintHandled?.();
+      printReader();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [printPendingForSelection, readingConversation, activeMessageQuery.isPending, activeMessage, onPrintHandled]);
 
   function renderAddToTasksPhoneItems(target: AddToTasksTarget) {
     return (
@@ -145,6 +159,9 @@ export function MailReadingPane({
           }}
           toggleReadRef={conversationToggleReadRef}
           onBack={() => reading.closeReader()}
+          onOpenSource={reading.openSource}
+          printWhenReady={printPendingForSelection}
+          onPrintHandled={onPrintHandled}
         />
       ) : selectedSummary ? (
         <article className="mail-reader">
@@ -196,7 +213,11 @@ export function MailReadingPane({
               onAddToCalendar={
                 activeMessage && !activeMessage.is_draft ? () => addMailToCalendar(activeMessage) : undefined
               }
-              onViewSource={activeMessage ? () => reading.setSourceOpen(true) : undefined}
+              onViewSource={
+                activeMessage
+                  ? () => reading.openSource({ messageID: activeMessage.id, subject: activeMessage.subject })
+                  : undefined
+              }
               onPrint={activeMessage ? printReader : undefined}
             />
             <ReplyShortcuts
