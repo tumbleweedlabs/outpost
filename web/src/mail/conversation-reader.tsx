@@ -1,5 +1,6 @@
-import { ChevronsDownUp, ChevronsUpDown, Paperclip, Pin, Star } from 'lucide-react';
+import { CalendarPlus, ChevronsDownUp, ChevronsUpDown, Paperclip, Pin, Star } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { IconButton } from '../components/ui/icon-button';
 import {
   useMailConversation,
   useMailMessage,
@@ -7,6 +8,7 @@ import {
   type MailAccount,
   type MailConversationMessage,
 } from './api';
+import { useAddMailToCalendar } from './add-to-calendar';
 import { MailAttachments } from './attachments';
 import { MailBackButton } from './back-button';
 import { PillarBar } from '../shell/pillar-frame';
@@ -19,7 +21,6 @@ import { InlineReply, MessageReplyButtons, ReplyShortcuts, useInlineHost, useInl
 import { formatAddressDisplay, formatFullDate, formatShortDate, senderInitial } from './format';
 import { MailHTMLBody } from './html-body';
 import { MailInvitation } from './invitation';
-import { MailSourceDialog } from './source-dialog';
 import { printReader } from './thread-bar';
 import './conversation-reader.css';
 
@@ -69,6 +70,11 @@ interface ConversationReaderProps {
   onBack: () => void;
   /** The list Back returns to, by name. */
   backTo: string;
+  /** Opens the shared Original message source dialog for the given message. */
+  onOpenSource: (target: { messageID: string; subject: string }) => void;
+  /** When true, prints this conversation as soon as its messages finish loading. */
+  printWhenReady?: boolean;
+  onPrintHandled?: () => void;
 }
 
 /**
@@ -91,11 +97,13 @@ export function ConversationReader({
   toggleReadRef,
   onBack,
   backTo,
+  onOpenSource,
+  printWhenReady,
+  onPrintHandled,
 }: ConversationReaderProps) {
   const conversationQuery = useMailConversation(userID, threadID, includeTrash);
   useReportOpenNotificationTarget(threadID);
   const updateRead = useUpdateMailMessagesRead(userID);
-  const [sourceOpen, setSourceOpen] = useState(false);
   const conversation = conversationQuery.data ?? null;
   const messages = useMemo(() => conversation?.messages ?? [], [conversation]);
   const newest = messages[0] ?? null;
@@ -234,6 +242,15 @@ export function ConversationReader({
     setOpenIDs(Object.fromEntries(messages.map((m) => [m.id, open])));
   }
 
+  useEffect(() => {
+    if (!printWhenReady || conversationQuery.isPending || !conversation || messages.length === 0) return;
+    const frame = requestAnimationFrame(() => {
+      onPrintHandled?.();
+      printReader();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [printWhenReady, conversationQuery.isPending, conversation, messages.length, onPrintHandled]);
+
   const account = conversation ? accountsByID.get(conversation.account_id) : undefined;
 
   return (
@@ -247,7 +264,9 @@ export function ConversationReader({
           pinned: conversation ? messages.some((m) => m.is_pinned) : undefined,
           unread: anyUnread || !newest,
           onToggleRead: handleToggleRead,
-          onViewSource: () => setSourceOpen(true),
+          onViewSource: () => {
+            if (newest) onOpenSource({ messageID: newest.id, subject: newest.subject });
+          },
           onPrint: printReader,
         })}
         <ReplyShortcuts userID={userID} threadID={threadID} messages={messages} />
@@ -327,14 +346,6 @@ export function ConversationReader({
           </ol>
         </div>
       )}
-
-      <MailSourceDialog
-        userID={userID}
-        messageID={newest?.id ?? null}
-        subject={newest?.subject ?? ''}
-        open={sourceOpen}
-        onClose={() => setSourceOpen(false)}
-      />
     </article>
   );
 }
@@ -380,7 +391,7 @@ function ConversationMessage({
         </span>
         <span className="mail-row-meta">
           {message.is_pinned && <Pin size={13} className="mail-pin-icon" aria-label="Pinned" />}
-          {message.is_flagged && <Star size={13} className="mail-flag-icon" aria-label="Flagged" />}
+          {message.is_flagged && <Star size={13} className="mail-flag-icon" aria-label="Starred" />}
           {message.has_attachments && <Paperclip size={13} aria-label="Has attachment" />}
           <time dateTime={when} title={formatFullDate(when)}>
             {formatShortDate(when)}
@@ -401,6 +412,7 @@ function ConversationMessage({
 /** A message's recipients, body and attachments, loaded once the User opens it. */
 function ConversationMessageBody({ userID, messageID, replies }: { userID: string; messageID: string; replies: ReactNode }) {
   const query = useMailMessage(userID, messageID);
+  const addMailToCalendar = useAddMailToCalendar();
   const message = query.data;
   if (query.isPending) {
     return (
@@ -427,6 +439,14 @@ function ConversationMessageBody({ userID, messageID, replies }: { userID: strin
             variant="icon"
             testID={`mail-message-add-to-tasks-${message.id}`}
           />
+          {!message.is_draft && (
+            <IconButton
+              icon={CalendarPlus}
+              label="Add to calendar"
+              data-testid={`mail-message-add-to-calendar-${message.id}`}
+              onClick={() => addMailToCalendar(message)}
+            />
+          )}
           {replies}
         </div>
       </div>

@@ -28,8 +28,52 @@
   .menu-item > .key-chips { margin-inline-start: auto; padding-inline-start: 1rem; }
   .menu-item[aria-current="page"] { color: var(--accent-text); }
 
+  .user-menu-section-label {
+    @apply px-2 pt-0.5 text-xs font-medium;
+    color: var(--text-muted);
+  }
+  .user-menu-appearance {
+    @apply grid grid-cols-3 gap-0.5 rounded-lg p-0.5;
+    background: var(--bg-hover);
+    border: 1px solid var(--border-hairline);
+  }
+  .user-menu-appearance-option {
+    @apply flex min-w-0 cursor-pointer items-center justify-center gap-1 rounded-md px-1.5 text-xs font-medium whitespace-nowrap;
+    min-block-size: var(--control-size);
+    color: var(--text-secondary);
+  }
+  .user-menu-appearance-option > svg { flex: none; }
+  .user-menu-appearance-option[data-checked] {
+    @apply font-semibold;
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-sheet);
+  }
+  .user-menu-appearance-option[data-checked] > svg { color: var(--accent-text); }
+  .user-menu-appearance-option[data-highlighted] {
+    outline: 1px solid var(--accent-text);
+    outline-offset: -1px;
+  }
+  .user-menu-appearance-option[data-highlighted]:not([data-checked]) {
+    background: var(--selection-bg);
+    color: var(--text-primary);
+  }
+
   @media (forced-colors: active) {
     .user-avatar { border: 1px solid CanvasText; }
     .user-menu-trigger[data-active] .user-avatar { outline: 2px solid Highlight; outline-offset: 2px; }
+    .user-menu-appearance { border: 1px solid CanvasText; }
+    .user-menu-appearance-option[data-checked] {
+      background: Highlight;
+      color: HighlightText;
+      border: 1px solid Highlight;
+    }
+    .user-menu-appearance-option[data-checked] > svg { color: HighlightText; }
+    .user-menu-appearance-option[data-highlighted] {
+      position: relative;
+      z-index: 1;
+      outline: 2px solid CanvasText;
+      outline-offset: 1px;
+    }
   }
 }

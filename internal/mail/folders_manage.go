@@ -52,8 +52,8 @@ var (
 	ErrFolderExists = errors.New("A folder with that name already exists.")
 	// ErrFolderHasChildren rejects deleting a folder that has folders under it.
 	ErrFolderHasChildren = errors.New("This folder has folders inside it. Delete or move those first.")
-	// ErrFolderCannotEmpty rejects emptying a folder other than Trash or Spam.
-	ErrFolderCannotEmpty = errors.New("Only Trash and Spam folders can be emptied.")
+	// ErrFolderCannotEmpty rejects emptying a folder other than Drafts, Trash or Spam.
+	ErrFolderCannotEmpty = errors.New("Only Drafts, Trash and Spam folders can be emptied.")
 	// ErrFolderMessagesMoving rejects emptying a folder while messages are still moving into it.
 	ErrFolderMessagesMoving = errors.New("Messages are still moving into this folder. Try again in a moment.")
 	// ErrMailAccountNeedsReconnect means the account must be reconnected in
@@ -61,11 +61,13 @@ var (
 	ErrMailAccountNeedsReconnect = errors.New("Reconnect this Mail Account in Mail settings before changing its folders.")
 )
 
-// EmptyMailFolderResult reports what emptying a Trash or Spam folder removed
-// locally (and queued for permanent server deletion on IMAP accounts).
+// EmptyMailFolderResult reports what emptying a Drafts, Trash or Spam folder
+// removed locally (and queued for permanent server deletion on IMAP accounts).
 type EmptyMailFolderResult struct {
-	Folder       MailFolderResource `json:"folder" doc:"The folder with its updated counts."`
-	DeletedCount int64              `json:"deleted_count" doc:"How many messages were removed from the folder."`
+	Folder              MailFolderResource `json:"folder" doc:"The folder with its updated counts."`
+	DeletedCount        int64              `json:"deleted_count" doc:"How many messages or drafts were removed from the folder."`
+	DiscardedDraftIDs   []string           `json:"discarded_draft_ids,omitempty" doc:"Outpost drafts (drf_...) discarded when emptying a Drafts folder."`
+	DiscardedMessageIDs []string           `json:"discarded_message_ids,omitempty" doc:"Synced remote draft messages (msg_...) discarded when emptying a Drafts folder."`
 }
 
 // FolderNotEmptyError rejects deleting a folder that still holds mail.
@@ -610,11 +612,13 @@ func (s *Service) DeleteFolder(ctx context.Context, workspaceID, userID, folderI
 	})
 }
 
-// EmptyFolder snapshots every message currently in a Trash or Spam folder,
-// deletes those rows locally, updates folder counts, and queues permanent
-// deletion of that exact snapshot on the server (IMAP) or forgets their POP3
-// records while honoring delete_on_empty_trash (POP3). Mail arriving after the
-// snapshot is never touched.
+// EmptyFolder snapshots every message currently in a Drafts, Trash or Spam
+// folder, deletes those rows locally, updates folder counts, and queues
+// permanent deletion of that exact snapshot on the server (IMAP) or forgets
+// their POP3 records while honoring delete_on_empty_trash (POP3). On a Drafts
+// folder it also discards every local Outpost draft on that account and leaves
+// unsent Outbox copies untouched. Mail arriving after the snapshot is never
+// touched.
 func (s *Service) EmptyFolder(ctx context.Context, workspaceID, userID, folderID string) (EmptyMailFolderResult, error) {
 	if !id.IsValid(id.PrefixMailFolder, folderID) {
 		return EmptyMailFolderResult{}, ErrFolderNotFound
@@ -638,7 +642,7 @@ func (s *Service) EmptyFolder(ctx context.Context, workspaceID, userID, folderID
 		if err != nil {
 			return err
 		}
-		if !folder.Selectable || !hiddenRole(folder.Role) {
+		if !folder.Selectable || (!hiddenRole(folder.Role) && folder.Role != RoleDrafts) {
 			return ErrFolderCannotEmpty
 		}
 		acct, err := q.GetMailAccount(ctx, sqlcgen.GetMailAccountParams{WorkspaceID: workspaceID, ID: folder.MailAccountID})
@@ -652,6 +656,93 @@ func (s *Service) EmptyFolder(ctx context.Context, workspaceID, userID, folderID
 			return ErrMailAccountNeedsReconnect
 		}
 		accountID = acct.ID
+
+		if folder.Role == RoleDrafts {
+			allDrafts, err := q.ListMailDrafts(ctx, sqlcgen.ListMailDraftsParams{
+				WorkspaceID: workspaceID,
+				PageSize:    -1,
+			})
+			if err != nil {
+				return err
+			}
+			var acctDrafts []sqlcgen.MailDraft
+			for _, d := range allDrafts {
+				if d.MailAccountID == acct.ID {
+					acctDrafts = append(acctDrafts, d)
+				}
+			}
+			msgs, err := q.ListMailMessagesInFolderForEmpty(ctx, sqlcgen.ListMailMessagesInFolderForEmptyParams{
+				WorkspaceID: workspaceID,
+				FolderID:    folder.ID,
+			})
+			if err != nil {
+				return err
+			}
+			var unownedMsgs []sqlcgen.MailMessage
+			for _, m := range msgs {
+				owned, err := q.DraftsFolderMessageOwned(ctx, sqlcgen.DraftsFolderMessageOwnedParams{
+					WorkspaceID:     workspaceID,
+					FolderID:        folder.ID,
+					Uidvalidity:     m.Uidvalidity,
+					Uid:             m.Uid,
+					MessageIDHeader: m.MessageIDHeader,
+				})
+				if err != nil {
+					return err
+				}
+				if !owned {
+					if m.Uidvalidity == 0 {
+						return ErrFolderMessagesMoving
+					}
+					unownedMsgs = append(unownedMsgs, m)
+				}
+			}
+			var discardedDraftIDs, discardedMessageIDs []string
+			for _, d := range acctDrafts {
+				ch, err := s.discardLocalDraftTx(ctx, q, workspaceID, d)
+				if err != nil {
+					return err
+				}
+				last = ch
+				discardedDraftIDs = append(discardedDraftIDs, d.ID)
+			}
+			for _, m := range unownedMsgs {
+				ch, err := s.discardRemoteDraftMessageTx(ctx, q, workspaceID, m, folder, acct)
+				if err != nil {
+					return err
+				}
+				last = ch
+				discardedMessageIDs = append(discardedMessageIDs, m.ID)
+			}
+			nowStr := db.FormatTime(s.clock.Now().UTC())
+			if err := q.RefreshMailFolderCounts(ctx, sqlcgen.RefreshMailFolderCountsParams{
+				UpdatedAt:   nowStr,
+				WorkspaceID: workspaceID,
+				ID:          folder.ID,
+			}); err != nil {
+				return err
+			}
+			folderRes, err := s.folderResourceTx(ctx, q, workspaceID, acct.ID, folder.ID)
+			if err != nil {
+				return err
+			}
+			deletedCount := int64(len(discardedDraftIDs) + len(discardedMessageIDs))
+			countsChanged = folderRes.TotalCount != folder.TotalCount || folderRes.UnreadCount != folder.UnreadCount
+			if deletedCount > 0 || countsChanged {
+				ch, err := appendFolderChangeTx(ctx, s, q, workspaceID, acct.ID, folder.ID, wsync.OpUpsert)
+				if err != nil {
+					return err
+				}
+				last = ch
+			}
+			out = EmptyMailFolderResult{
+				Folder:              folderRes,
+				DeletedCount:        deletedCount,
+				DiscardedDraftIDs:   discardedDraftIDs,
+				DiscardedMessageIDs: discardedMessageIDs,
+			}
+			return nil
+		}
 
 		msgs, err := q.ListMailMessagesInFolderForEmpty(ctx, sqlcgen.ListMailMessagesInFolderForEmptyParams{
 			WorkspaceID: workspaceID,

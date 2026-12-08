@@ -1,6 +1,6 @@
 import { Link, useLocation } from '@tanstack/react-router';
 import { ChevronLeft, Mail } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useSelectionController } from '../components/selection';
 import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
 import { PillarBar, PillarBarLead, PillarLayout } from '../shell/pillar-frame';
@@ -10,6 +10,7 @@ import { openDraft } from './compose/store';
 import { DraftsView } from './drafts/drafts-view';
 import type { FolderDialogState } from './folder-manage';
 import { MailDialogs } from './mail-dialogs';
+import type { MailListSort } from './mail-list-groups';
 import { MailListPane } from './mail-list-pane';
 import type { ListRow } from './mail-list-rows';
 import { MailReadingPane } from './mail-reading-pane';
@@ -43,11 +44,14 @@ export function MailPage({
   openMessageID,
   onMessageOpened,
   phoneScreen,
+  sort,
   onPhoneScreen,
 }: {
   userID: string;
   /** The screen a phone shows over the list, from the address. */
   phoneScreen?: MailPhoneScreen;
+  /** Optional list ordering override (`newest` keeps pinned rows inline chronologically). */
+  sort?: MailListSort;
   /** Shows a phone screen as a new history entry, or leaves one. */
   onPhoneScreen: (screen: MailPhoneScreen | undefined, how: 'push' | 'replace' | 'back') => void;
 } & MailSearchLink) {
@@ -67,12 +71,13 @@ export function MailPage({
   const mailTasks = useAddToTasksController(userID, null);
   const [outboxOpen, setOutboxOpen] = useState(() => restored?.outboxOpen ?? false);
   const [folderDialog, setFolderDialog] = useState<FolderDialogState | null>(null);
+  const [pendingPrintRowID, setPendingPrintRowID] = useState<string | null>(null);
   const listPaneRef = useRef<HTMLElement>(null);
   const conversationToggleReadRef = useRef<(() => void) | null>(null);
 
   const readingLayout = useMailLayout(userID);
   const rowDensity = useMailDensity(userID);
-  const view = useMailViewData({ userID, pickedSelection, filter, outboxOpen });
+  const view = useMailViewData({ userID, pickedSelection, filter, outboxOpen, sort });
 
   const reading = useMailReading({
     userID,
@@ -90,6 +95,12 @@ export function MailPage({
     rememberMailView(viewCacheKey, { selection: pickedSelection, selectedMessageID: reading.selectedMessageID, outboxOpen });
   }, [viewCacheKey, pickedSelection, reading.selectedMessageID, outboxOpen]);
 
+  useEffect(() => {
+    if (pendingPrintRowID && reading.selectedMessageID !== pendingPrintRowID) {
+      setPendingPrintRowID(null);
+    }
+  }, [pendingPrintRowID, reading.selectedMessageID]);
+
   function openRowFromList(row: ListRow) {
     if (row.id.startsWith('drf_')) {
       void openDraft(row.id).catch(() => undefined);
@@ -97,6 +108,13 @@ export function MailPage({
     }
     reading.handleSelectMessage(row.id);
     if (view.search.active) reading.setPinnedMessageID(row.id);
+  }
+
+  function handlePrintRow(row: ListRow) {
+    if (row.id !== reading.selectedSummary?.id) {
+      openRowFromList(row);
+    }
+    setPendingPrintRowID(row.id);
   }
 
   const rowSelection = useSelectionController<ListRow>({
@@ -121,6 +139,64 @@ export function MailPage({
   useEffect(() => {
     if (openMessageID) rowSelection.setSingle(openMessageID);
   }, [openMessageID, rowSelection]);
+
+  // Keep rows hidden inside collapsed sections out of selection state so
+  // re-expanding never resurrects stale selections and keyboard/bulk triage
+  // never targets hidden messages. If the currently open row moves into a
+  // different collapsed section (e.g. clicking Pin while Pinned is collapsed,
+  // or Unpin while Today is collapsed), expand that destination section so the
+  // reading pane stays open instead of closing unexpectedly.
+  const openSectionKey = reading.selectedMessageID
+    ? view.sections.find((s) => s.rows.some((r) => r.id === reading.selectedMessageID))?.key ?? null
+    : null;
+  const prevOpenSectionRef = useRef<{
+    scopeKey: string;
+    messageID: string | null;
+    sectionKey: string | null;
+  }>({
+    scopeKey: view.selectionScopeKey,
+    messageID: reading.selectedMessageID,
+    sectionKey: openSectionKey,
+  });
+
+  function handleToggleSection(sectionKey: string) {
+    const { nowCollapsed, rowIDs } = view.toggleSection(sectionKey);
+    if (nowCollapsed) {
+      for (const id of rowIDs) rowSelection.deselect(id);
+    }
+  }
+  useLayoutEffect(() => {
+    const prev = prevOpenSectionRef.current;
+    const movedOpenIntoCollapsed =
+      prev.scopeKey === view.selectionScopeKey &&
+      prev.messageID !== null &&
+      prev.messageID === reading.selectedMessageID &&
+      prev.sectionKey !== null &&
+      openSectionKey !== null &&
+      prev.sectionKey !== openSectionKey &&
+      view.collapsedSectionKeys.has(openSectionKey);
+    prevOpenSectionRef.current = {
+      scopeKey: view.selectionScopeKey,
+      messageID: reading.selectedMessageID,
+      sectionKey: openSectionKey,
+    };
+    if (movedOpenIntoCollapsed && openSectionKey !== null) {
+      view.expandSection(openSectionKey);
+      return;
+    }
+    if (view.collapsedRowIDs.size === 0 || rowSelection.selectedIds.size === 0) return;
+    for (const id of rowSelection.selectedIds) {
+      if (view.collapsedRowIDs.has(id)) rowSelection.deselect(id);
+    }
+  }, [
+    openSectionKey,
+    reading.selectedMessageID,
+    rowSelection,
+    view,
+    view.collapsedRowIDs,
+    view.collapsedSectionKeys,
+    view.selectionScopeKey,
+  ]);
 
   const shortcutBindings = useMailShortcutBindings(view.shortcuts);
   const selectedRows = rowSelection.selectedItems;
@@ -249,9 +325,15 @@ export function MailPage({
             userID={userID}
             accounts={view.accounts}
             title={view.headingLabel}
+            phone={phone}
             mailboxes={mailboxesButton}
             lead={<PillarBarLead hideOnPhone />}
             accountID={view.selectedFolder?.account_id}
+            folder={view.selectedFolder}
+            syncPending={view.syncPending}
+            shortcuts={view.shortcuts}
+            onSync={view.selectedFolder ? view.handleSyncAll : undefined}
+            onEmptyFolder={(folder) => setFolderDialog({ kind: 'empty', folder })}
           />
         ) : (
           <>
@@ -291,8 +373,11 @@ export function MailPage({
                   rowSelection={rowSelection}
                   reading={reading}
                   triage={triage}
+                  mailTasks={mailTasks}
                   conversationToggleReadRef={conversationToggleReadRef}
                   onOpenFolderDialog={setFolderDialog}
+                  onToggleSection={handleToggleSection}
+                  onPrintRow={handlePrintRow}
                 />
               }
               reader={
@@ -308,6 +393,8 @@ export function MailPage({
                   view={view}
                   reading={reading}
                   triage={triage}
+                  pendingPrintRowID={pendingPrintRowID}
+                  onPrintHandled={() => setPendingPrintRowID(null)}
                 />
               }
             />

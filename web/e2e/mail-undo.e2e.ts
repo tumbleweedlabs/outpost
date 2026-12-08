@@ -64,13 +64,18 @@ test('E then Z puts the message back in the Inbox, unread and open; Ctrl+Z and t
   await expect(rows).toHaveCount(3);
   await expect(row('Alder report')).toHaveAttribute('data-unread', 'true');
 
-  // Ctrl+Z undoes a move to Trash.
+  // Star Alder report, move it to Trash with #, then Ctrl+Z restores it unread and starred.
+  const item = (subject: string) => listPane.locator('.mail-row-item', { hasText: subject });
+  await page.keyboard.press('s');
+  await expect(item('Alder report').getByLabel('Starred')).toBeVisible();
   await page.keyboard.press('#');
   await expect(row('Alder report')).toHaveCount(0);
   await expect(toast('Moved 1 message to Trash')).toBeVisible();
   await page.keyboard.press('Control+z');
   await expect(openRow).toContainText('Alder report');
   await expect(rows).toHaveCount(3);
+  await expect(row('Alder report')).toHaveAttribute('data-unread', 'true');
+  await expect(item('Alder report').getByLabel('Starred')).toBeVisible();
 
   // The Undo button undoes a snooze of the middle message: it is back, and
   // nothing is snoozed.

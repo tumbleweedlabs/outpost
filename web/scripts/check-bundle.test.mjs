@@ -114,7 +114,7 @@ function createPassingFixture(overrides = {}) {
           'src/shell/rail.tsx',
           'src/shell/rail.css',
           'src/tasks/rail-badge.css',
-          'src/tasks/task-float.css',
+          'src/workbench/workbench-stub.css',
           'src/tasks/reminder-toasts.css',
           'src/calendar/reminder-toasts.css',
           'src/drive/uploads.css',
@@ -170,7 +170,7 @@ function createPassingFixture(overrides = {}) {
           'node_modules/zustand/esm/index.mjs',
           'src/api/queries.ts',
           'src/shell/rail.tsx',
-          'src/tasks/task-float-store.ts',
+          'src/workbench/workbench-store.ts',
         ],
       },
       'src/shell/rail.tsx': {
@@ -429,6 +429,48 @@ describe('check-bundle', () => {
     expect(result.violations.some((v) => v.code === 'banned-lazy-module' && v.message.includes('[workspace]') && v.message.includes('src/mail/compose/compose-sheet.tsx'))).toBe(true);
   });
 
+  it('allows workbench-stub and workbench-store in shell while banning static workbench-drawer leaks', () => {
+    const allowedDir = createPassingFixture({
+      modules: {
+        'src/shell/workspace.tsx': {
+          importedIds: [
+            'node_modules/react/index.js',
+            'node_modules/zustand/esm/index.mjs',
+            'src/api/queries.ts',
+            'src/shell/rail.tsx',
+            'src/workbench/workbench-store.ts',
+            'src/workbench/workbench-stub.tsx',
+          ],
+        },
+      },
+    });
+    const allowedRes = checkBundle({ buildDir: allowedDir });
+    expect(allowedRes.ok).toBe(true);
+    expect(allowedRes.violations).toEqual([]);
+
+    const leakedDrawerDir = createPassingFixture({
+      chunks: {
+        'assets/workspace.js': {
+          moduleIds: [
+            'src/shell/workspace.tsx',
+            'src/shell/rail.tsx',
+            'src/shell/rail.css',
+            'src/workbench/workbench-drawer.tsx',
+          ],
+          imports: ['assets/index.js'],
+          css: ['assets/workspace.css'],
+        },
+      },
+    });
+    const leakedRes = checkBundle({ buildDir: leakedDrawerDir });
+    expect(leakedRes.ok).toBe(false);
+    expect(
+      leakedRes.violations.some(
+        (v) => v.code === 'banned-lazy-module' && v.message.includes('[workspace]') && v.message.includes('src/workbench/workbench-drawer.tsx'),
+      ),
+    ).toBe(true);
+  });
+
   it('fails when an always-loaded shell module statically imports outside its allowlist', () => {
     const dir = createPassingFixture({
       modules: {
@@ -444,6 +486,62 @@ describe('check-bundle', () => {
     expect(result.ok).toBe(false);
     expect(result.violations.some((v) => v.code === 'shell-import-disallowed' && v.message.includes('src/shell/rail.tsx') && v.message.includes('src/tasks/tasks-page.tsx'))).toBe(true);
     expect(result.violations.some((v) => v.code === 'shell-import-disallowed' && v.message.includes('src/shell/rail.tsx') && v.message.includes('yaml'))).toBe(true);
+  });
+
+  it('allows src/appearance/use-appearance-mutation.ts in the shell while keeping src/settings/save-preferences.ts disallowed', () => {
+    const allowedDir = createPassingFixture({
+      modules: {
+        'src/shell/workspace.tsx': {
+          importedIds: [
+            'node_modules/react/index.js',
+            'node_modules/zustand/esm/index.mjs',
+            'src/api/queries.ts',
+            'src/shell/rail.tsx',
+            'src/shell/user-menu.tsx',
+            'src/workbench/workbench-store.ts',
+          ],
+        },
+        'src/shell/user-menu.tsx': {
+          importedIds: [
+            'src/appearance/use-appearance-mutation.ts',
+            'src/components/ui/menu.tsx',
+          ],
+        },
+      },
+    });
+    const allowedRes = checkBundle({ buildDir: allowedDir });
+    expect(allowedRes.ok).toBe(true);
+    expect(allowedRes.violations).toEqual([]);
+
+    const disallowedDir = createPassingFixture({
+      modules: {
+        'src/shell/workspace.tsx': {
+          importedIds: [
+            'node_modules/react/index.js',
+            'node_modules/zustand/esm/index.mjs',
+            'src/api/queries.ts',
+            'src/shell/rail.tsx',
+            'src/shell/user-menu.tsx',
+            'src/workbench/workbench-store.ts',
+          ],
+        },
+        'src/shell/user-menu.tsx': {
+          importedIds: [
+            'src/settings/save-preferences.ts',
+          ],
+        },
+      },
+    });
+    const disallowedRes = checkBundle({ buildDir: disallowedDir });
+    expect(disallowedRes.ok).toBe(false);
+    expect(
+      disallowedRes.violations.some(
+        (v) =>
+          v.code === 'shell-import-disallowed'
+          && v.message.includes('src/shell/user-menu.tsx')
+          && v.message.includes('src/settings/save-preferences.ts'),
+      ),
+    ).toBe(true);
   });
 
   it('fails closed when build metadata is missing or omits CSS sources for a styled chunk', () => {

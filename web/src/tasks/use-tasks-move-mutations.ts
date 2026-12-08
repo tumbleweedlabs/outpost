@@ -22,7 +22,7 @@ export function useTasksMoveMutations({
   timezone: string;
   today: string;
   tasks: readonly Task[];
-  selection: SelectionController<Task>;
+  selection?: SelectionController<Task>;
   moveTask: ReturnType<typeof useMoveTask>;
   toggleDone: ReturnType<typeof useToggleTaskDone>;
 }) {
@@ -79,7 +79,7 @@ export function useTasksMoveMutations({
                 ),
             );
             if (options?.keepFocus) {
-              selection.setSingle(task.id);
+              selection?.setSingle(task.id);
               focusTaskElement(task.id);
             }
             const cascaded = updated.cascaded_subtask_ids ?? [];
@@ -141,7 +141,7 @@ export function useTasksMoveMutations({
                           }
                         }
                         if (options?.keepFocus) {
-                          selection.setSingle(task.id);
+                          selection?.setSingle(task.id);
                           focusTaskElement(task.id);
                         }
                         announceTaskAction(`Undid move of ${task.ref}`);
@@ -164,7 +164,7 @@ export function useTasksMoveMutations({
                         await moveTask.mutateAsync({ task: fresh, column_id: prevColID });
                       }
                       if (options?.keepFocus) {
-                        selection.setSingle(task.id);
+                        selection?.setSingle(task.id);
                         focusTaskElement(task.id);
                       }
                       announceTaskAction(`Undid move of ${task.ref}`);
@@ -225,7 +225,7 @@ export function useTasksMoveMutations({
           { task: latestSource, parent_id: targetParent.id },
           {
             onSuccess: () => {
-              selection.setSingle(targetParent.id);
+              selection?.setSingle(targetParent.id);
               const msg = `Made ${source.ref} a subtask of ${targetParent.ref}`;
               announceTaskAction(msg);
               showToast({
@@ -267,7 +267,7 @@ export function useTasksMoveMutations({
                             parent_id: source.id,
                           });
                         }
-                        selection.setSingle(source.id);
+                        selection?.setSingle(source.id);
                         announceTaskAction(`Restored ${source.ref} as a top-level task`);
                       } catch (err) {
                         showToast({
@@ -320,7 +320,7 @@ export function useTasksMoveMutations({
         },
         {
           onSuccess: () => {
-            selection.setSingle(subtask.id);
+            selection?.setSingle(subtask.id);
             const msg = destColumn
               ? `Promoted ${subtask.ref} to ${destColumn.name}`
               : `Promoted ${subtask.ref} to a task`;

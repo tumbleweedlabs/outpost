@@ -58,7 +58,7 @@ export function isMailRowsDrag(event: DragEvent): boolean {
   return Array.from(event.dataTransfer.types).includes(MAIL_ROWS_DRAG_TYPE);
 }
 
-/** Evaluates dropping dragged mail onto a Unified sidebar item (Flagged). */
+/** Evaluates dropping dragged mail onto a Unified sidebar item (Starred). */
 export function evaluateUnifiedDrop(ctx: MailDragContext, viewID: UnifiedNavID): MailDropVerdict {
   if (ctx.rows.length === 0 || viewID !== 'flagged') return { status: 'noop' };
   if (!ctx.fromSearch && ctx.fromUnifiedView === 'flagged') return { status: 'noop' };

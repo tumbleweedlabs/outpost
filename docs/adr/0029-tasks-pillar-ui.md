@@ -2,7 +2,7 @@
 status: accepted
 ---
 
-# Tasks open in a dialog over a minimal Board, with a fixed floating Task List
+# Tasks open in a dialog over a minimal Board, paired with Workbench
 
 The Tasks Pillar is a Kanban Board of compact Cards, also viewable as a List. Two layouts were possible. The Board could keep a detail pane beside it, which makes it quick to go from card to card. Or each task could open in a focused dialog over the Board. Tasks picks the dialog and makes up for it with next and previous controls. Everything else follows the shell in [ADR-0008](0008-web-ui-shell-navigation-and-design-system.md) and the storage rules in [ADR-0028](0028-tasks-storage-api-and-realtime.md).
 
@@ -58,24 +58,16 @@ The Tasks Pillar is a Kanban Board of compact Cards, also viewable as a List. Tw
 - **Next and previous.** ↑/↓ buttons in the header open the previous or next card in Board order: down a Column, then on into the next one. In a list they follow the list. Inside a Subtask they step through its parent's Subtasks. `j`/`k` and the arrow keys do the same while nobody is typing, and `x` checks off the open task without closing it.
 - **Subtasks open in the same dialog** with a breadcrumb back to the parent ("T-12 Plan trip › T-15 Book flights"). `Esc` returns to the parent first, then closes. Dialogs never stack.
 
-### The floating Task List
+### Workbench (Tasks & Scratchpad)
 
-- **One fixed place: the bottom-right corner.** It can't be dragged or resized. Other floating pieces line up to its left, from the right edge: Task List, Mail composer, then the Activity & Uploads tray. When the window is too narrow for them side by side, the Task List folds to its bar while the composer is open, and comes back when the composer closes.
-- **States, copied from the Mail composer:**
-  - **Docked:** 320px wide, growing with the list to about 420px tall and then scrolling.
-  - **Minimized:** a slim bar reading "Tasks · 3 today", the same size as a minimized composer (320px wide, 42px tall).
-  - **Expanded:** a large centred sheet for focused work. It is still a list, with room for each row's Column.
-  - **Popped out:** its own browser window.
-  - **Hidden.**
-
-  Only one thing is expanded at a time: expanding the Task List sends an expanded composer back to its corner, and the reverse.
-- **`]` and the header icon** show or hide it and put the cursor in quick-add. `Esc` steps back one level at a time: it closes an open Task dialog first, then shrinks an expanded list, then returns focus to the page without hiding the list.
-- **What it lists:** Today (the default), Upcoming, Inbox or any Column, picked from a menu in its header. Upcoming rows show the day each task comes back ("Shows Dec 8"). Rows never show tags.
-- **Quick-add always lands in Inbox.** A task added while another list is showing flashes "Added to Inbox · T-42", which opens the task when clicked. A typed date gives the task a due date.
-- **It stays small.** You can quick-add, check off with Undo, and click a task to open the Task dialog over the current Pillar. Each row shows the checkbox, title, due date, and small blocked and repeat icons. Dragging, Subtask expanding and inline editing happen only on the Board. The header has Minimize, Expand, Pop out, Hide and "Open Board".
-- **Hidden in the Tasks Pillar.** Going to Tasks hides both the list and the header icon, and `]` does nothing there. Leaving Tasks brings them back as they were.
-- **Shown or hidden, and which list it shows, belong to the account** and appear in Settings → Tasks. Docked, minimized or expanded is remembered per device, as the composer's is. A new User starts with it shown and minimized, so the feature is found.
-- **Phones** have no floating Task List. Quick-add lives in `+`.
+- **A non-modal, resizable right-edge overlay drawer** fixed below the Workspace Header (`Ctrl+]` and the header toggle, desktop only). It opens over the active Pillar with a crisp hairline border and soft shadow without shifting the page layout. Its left edge drags or resizes via keyboard (`360px` default, `300px` min, `min(560px, 50vw)` max), saved per user per browser in `localStorage`.
+- **Overlay coordination and keyboard isolation:** While Workbench is open on desktop, `:root` publishes `--workbench-offset` so docked/minimized Mail Compose, the Activity & Uploads tray, toasts, and reminder trays shift cleanly to its left, while an expanded Mail Compose modal sits above it. `Esc` closes Workbench when focus is inside it and no inner popover, menu, or input consumes it. Focus inside Workbench isolates background Pillar single-key shortcuts (`j`/`k`/`e`/`#`/`Delete`) while leaving Pillar shortcuts active whenever focus is in the Pillar.
+- **Pinned Mini Calendar at top:** Displays a compact month grid with ISO week numbers (`W`), a single filled circular indicator on today's date, and a `Today` button between `<` and `>` to jump back to the current month; clicking any day navigates to `/calendar` on that date.
+- **Compact Tasks / Scratchpad switcher below Mini Calendar:**
+  - **Tasks panel:** A Microsoft To Do–style single grouped list. In **Columns** scope (default), collapsible section headers group active non-Done Columns (Inbox, To Do, In Progress, plus custom Columns; **Done** excluded). **Today** and **Upcoming** scopes show scheduled tasks. A **Filter** popover switches between Columns (multi-select checkboxes), Today, and Upcoming, plus multi-select `#tag` OR pills and Reset, persisted per account via `GET`/`PATCH /api/v1/me/preferences` (`workbench_task_scope`, `workbench_task_columns`, `workbench_task_tags`). Tasks can be dragged across section headers to change Columns and reordered within a section, checked off with Undo, and clicked once to open the Task dialog over the current Pillar. Each section has an inline `+ Add task` input creating directly into that Column; external triggers (`+ New → New task`, Mail "Add to Tasks") open Workbench on Tasks with Inbox quick-add focused and prefilled.
+  - **Scratchpad panel:** Stored privately on disk (`<data_dir>/scratchpads/<workspace_id>.md`) and mirrored in SQLite (`note_scratchpads`) for strong-ETag concurrency and `VACUUM INTO` backup/restore (`GET`/`PUT /api/v1/notes/scratchpad`), keeping it hidden from Drive and Notes folders so it can never be accidentally deleted and works even on S3 or read-only Drive Workspaces. Also surfaced as a top-level **Scratchpad** entry in the Notes App Drawer (`/notes?view=scratchpad`) below **All notes** and **Today**. Both views share a single live session (no `412` conflicts) and the Notes rich-text formatting bar (`Aa`, `B`, `I`, checklist, link), plus a one-click **Save as Note** button that flushes, creates a new Note with `Idempotency-Key`, and clears Scratchpad only after `201 Created` succeeds.
+  - **Inside the Tasks Pillar (`/tasks`):** Workbench stays available on desktop, hiding the Tasks tab and opening straight to **Scratchpad** so two task lists never sit side by side (remembering the preferred tab on other Pillars).
+- **Phones (`<768px`)** have no Workbench drawer or header toggle. Quick-add lives in `+`, and `/tasks` renders List view.
 
 ### Settings
 
@@ -85,14 +77,14 @@ The Tasks Pillar is a Kanban Board of compact Cards, also viewable as a List. Tw
     - Tasks with a time: At the due time (the default), 5, 15, 30 or 60 minutes before, 1 day before, or No reminder.
     - Tasks with only a date: No reminder (the default), On the day, or The day before.
     - Time of day for date-only reminders: 9:00 by default.
-  - **Task List:** "Show the Task List" and "List shown" (Today by default). They belong to the account, so every device matches, and the header icon, `]` and the menu in the list's header change these same settings.
+  - Workbench's Tasks filter preferences (`workbench_task_scope`, `workbench_task_columns`, `workbench_task_tags`) are edited directly inside Workbench's Filter popover and sync per account rather than adding a separate Settings form.
 - **Settings → Notifications** gets a Tasks section beside Calendar and Mail: desktop notifications, and Count (the default), Dot or Off for the badge on the Tasks icon.
 - **Settings → Calendar** holds the switches for the Birthdays and Tasks calendars and the Import section ([ADR-0030](0030-tasks-across-the-pillars.md)).
 - **Not settings:** the Columns a Board starts with (always Inbox, To Do, In Progress and Done, then edited on the Board), and "N days before due", which is set on each task.
 
 ### Selection, menus and shortcuts
 
-- **Click selects, double-click or `Enter` opens,** on Board cards and List rows. The floating Task List is the exception: it has no selection, so one click opens a task there.
+- **Click selects, double-click or `Enter` opens,** on Board cards and List rows. Workbench's Tasks panel is the exception: it has no multi-select, so one click opens a task there.
 - **The keyboard works from the start.** The arrow keys and `j`/`k` work as soon as the page loads, and the first press selects the first card. `x` keeps the task selected as it moves to Done, so the keyboard isn't lost. Closing the dialog leaves its card selected, or the parent card when a Subtask was open.
 - **Selection** is click, Cmd-click and Shift-click, as in Mail, Drive and Notes. The round checkbox only completes a task. With several selected, the toolbar offers Move, Tag, Priority, Due date, Archive and Delete.
 - **The right-click menu** on a card or row holds Open, Check off, Move to ▸, Waiting on…, Snooze ▸, Priority ▸, Add tag…, Make subtask of…, Copy link, Copy `T-12`, Archive and Delete. The dialog's menu holds the same items, minus Open.
@@ -111,12 +103,10 @@ The Tasks Pillar is a Kanban Board of compact Cards, also viewable as a List. Tw
 - **A plain grey for blocked cards.** It doesn't adapt to the theme, and it reads as "disabled" when the card is still the User's work.
 - **Hatched and warm-tint waiting surfaces.** Both were tried beside the sunken one in the prototype, and the sunken one was picked.
 - **A dialog that sizes to each task.** Stepping between tasks made it grow and shrink under the pointer.
-- **Tags in the Task List's menu.** Today is the clearest answer to "what do I do now", so the list sticks to Today, Upcoming and Columns. Tag filters live on the Board.
-- **Double-click to open in the Task List.** With no selection there, a single click would do nothing.
-- **A Task List you can drag anywhere and resize.** It added saved positions and sizes per device for little gain. One fixed corner is easier to find, and it sits beside the composer the way Gmail places several compose windows in a row.
-- **A mini Board in the Task List.** Dragging and nesting in a 320px list repeats the Board badly. The list is for capture and checking off.
+- **A fixed bottom-right 5-state floating Task List (`minimized`, `docked`, `folded`, `expanded`, `window`) and `/tasks/float` pop-out window.** Capping the floating card at ~420px felt cramped, juggling five layout states and `<85rem` auto-fold mutual-exclusion with Mail Compose proved brittle, and a tiny corner box left no room for a mini calendar or scratchpad. Replaced by the full-height, resizable right-edge **Workbench** drawer, which coordinates overlays with one `--workbench-offset` CSS variable.
+- **Backing Scratchpad with a pinned `Notes/Scratchpad.md` file inside Drive.** Users could accidentally delete, rename, or unpin it, it cluttered Drive/Pinned notes, and read-only Drive Workspaces couldn't save it. Moved to a private local file (`<data_dir>/scratchpads/<workspace_id>.md`) mirrored in SQLite, paired with a dedicated top-level Scratchpad slot in the Notes App Drawer.
+- **Double-click to open in Workbench's Tasks panel.** With no multi-select there, a single click opens the task directly.
+- **A full Kanban mini-Board inside Workbench.** Nesting subtasks and side-by-side columns belong on the full `/tasks` Board; Workbench stays a single vertical grouped list with drag-and-drop across collapsible Column headers.
 - **A scroll area inside cards.** It makes a scroll inside a scroll, which is fiddly with a trackpad.
-- **A Task List hidden for new Users.** Behind a header icon and `]`, most Users would never find it.
-- **Remembering per device whether the Task List shows, and what.** Hiding it on one computer and finding it still showing on another would be surprising.
 - **Settings for starting Columns and a default "days before due".** Each would be used once at most, and both are easier to set where they show.
 - **Task export.** The Instance backup and the API cover getting tasks out for now. Export and import are left for later.

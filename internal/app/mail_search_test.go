@@ -232,7 +232,9 @@ func TestMailSearchOperatorsHTTP(t *testing.T) {
 		{"to:ranger canyon", []string{"Canyon permit"}},
 		{"to:samira", []string{}},
 		{"has:attachment", []string{"Canyon photos"}},
+		{"has:attachments", []string{"Canyon photos"}},
 		{"canyon -has:attachment", []string{"Canyon permit", "Canyon budget"}},
+		{"canyon -has:attachments", []string{"Canyon permit", "Canyon budget"}},
 		{"canyon is:unread", []string{"Canyon permit", "Canyon photos"}},
 		{"canyon is:read", []string{"Canyon budget"}},
 		{"is:flagged", []string{"Canyon budget"}},
@@ -245,6 +247,12 @@ func TestMailSearchOperatorsHTTP(t *testing.T) {
 		{"canyon account:" + acct.ID, []string{"Canyon permit", "Canyon budget", "Canyon photos"}},
 		{"canyon account:nobody@example.test", []string{}},
 		{"canyon -account:alice@example.test", []string{}},
+		{"canyon in:alice@example.test", []string{"Canyon permit", "Canyon budget", "Canyon photos"}},
+		{`canyon in:"local copy"`, []string{"Canyon permit", "Canyon budget", "Canyon photos"}},
+		{"canyon in:" + acct.ID, []string{"Canyon permit", "Canyon budget", "Canyon photos"}},
+		{"canyon in:nobody@example.test", []string{}},
+		{"canyon -in:alice@example.test", []string{}},
+		{`canyon -in:"Local copy"`, []string{}},
 		// An operator it does not know is searched as words.
 		{"is:canyon", []string{}},
 		{"after:someday canyon", []string{}},
@@ -533,6 +541,9 @@ func TestMailSearchWorkspaceIsolationHTTP(t *testing.T) {
 	assertSearchSubjects(t, f, f.bobCookie, "summit", "Summit plan for Bob")
 	assertSearchSubjects(t, f, f.bobCookie, "account:"+aliceAcct.ID)
 	assertSearchSubjects(t, f, f.bobCookie, "account:alice@example.test")
+	assertSearchSubjects(t, f, f.bobCookie, "in:"+aliceAcct.ID)
+	assertSearchSubjects(t, f, f.bobCookie, "in:alice@example.test")
+	assertSearchSubjects(t, f, f.bobCookie, `in:"Local copy"`)
 	assertSearchSubjects(t, f, f.bobCookie, "folder:"+aliceInbox.ID)
 	assertSearchSubjects(t, f, f.bobCookie, "summit folder:"+aliceInbox.ID)
 	// Text never reaches the Workspace token column or FTS5 syntax.
@@ -623,4 +634,78 @@ func TestMailSearchBackfillsExistingMailHTTP(t *testing.T) {
 	assertSearchSubjects(t, f, cookie, `"body of recent"`, "Recent trail notes")
 	assertSearchSubjects(t, f, cookie, "from:samira in:trash", "Discarded trail")
 	assertSearchSubjects(t, f, cookie, `"trail map"`, "Recent trail notes")
+}
+
+// in:<accountname> resolves connected Mail Accounts by name, address or ID,
+// supports negation and multi-account OR, keeps Trash out by default, and
+// preserves folder role precedence when an account shares a folder role name.
+func TestMailSearchInAccountNameAndPrecedenceHTTP(t *testing.T) {
+	t.Parallel()
+	fake, personalMail := seedFolderAccount(t, fakemail.Options{})
+	workMail, err := fake.AddAccount("work@example.test", "work-pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inboxNamedMail, err := fake.AddAccount("inboxacct@example.test", "inbox-pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, acct := range []*fakemail.Account{workMail, inboxNamedMail} {
+		if err := acct.CreateMailbox("Archive", imap.MailboxAttrArchive); err != nil {
+			t.Fatal(err)
+		}
+		if err := acct.CreateMailbox("Trash", imap.MailboxAttrTrash); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	deliverSeed(t, personalMail, "INBOX", fakemail.SeedMessage{
+		From: "Samira <samira@studio.example>", Subject: "Personal trail plan", Date: localCopyRecent,
+	})
+	deliverRaw(t, workMail, "INBOX", localCopyRawWithAttachment(t, "Work trail packet", localCopyRecent), localCopyRecent)
+	deliverSeed(t, workMail, "Trash", fakemail.SeedMessage{
+		From: "Samira <samira@studio.example>", Subject: "Work trashed trail", Date: localCopyRecent,
+	})
+	deliverSeed(t, inboxNamedMail, "Archive", fakemail.SeedMessage{
+		From: "Samira <samira@studio.example>", Subject: "Archived trail in inbox-named account", Date: localCopyRecent,
+	})
+
+	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
+	stream := openMailSSE(t, f, f.aliceCookie)
+	personalAcct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
+		"name": "Personal", "email": "alice@example.test", "imap_host": "imap.example.test", "imap_port": 993,
+		"imap_security": "tls", "imap_username": "alice@example.test", "imap_password": "folders-pw",
+	})
+	workAcct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
+		"name": "Work Mail", "email": "work@example.test", "imap_host": "imap.example.test", "imap_port": 993,
+		"imap_security": "tls", "imap_username": "work@example.test", "imap_password": "work-pw",
+	})
+	inboxNamedAcct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
+		"name": "Inbox", "email": "inboxacct@example.test", "imap_host": "imap.example.test", "imap_port": 993,
+		"imap_security": "tls", "imap_username": "inboxacct@example.test", "imap_password": "inbox-pw",
+	})
+	for _, id := range []string{personalAcct.ID, workAcct.ID, inboxNamedAcct.ID} {
+		triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, id, "succeeded")
+	}
+
+	for _, tc := range []struct {
+		q    string
+		want []string
+	}{
+		{"trail in:personal", []string{"Personal trail plan"}},
+		{`trail in:"work mail"`, []string{"Work trail packet"}},
+		{`trail in:"work mail" in:trash`, []string{"Work trashed trail"}},
+		{"trail in:work@example.test has:attachments", []string{"Work trail packet"}},
+		{"trail -has:attachments in:personal", []string{"Personal trail plan"}},
+		{`trail in:personal in:"work mail"`, []string{"Personal trail plan", "Work trail packet"}},
+		{"trail -in:personal", []string{"Work trail packet", "Archived trail in inbox-named account"}},
+		{`trail -in:"work mail" -in:personal`, []string{"Archived trail in inbox-named account"}},
+		// Folder role `in:inbox` takes precedence over the Mail Account named "Inbox".
+		{"trail in:inbox", []string{"Personal trail plan", "Work trail packet"}},
+		// The account named "Inbox" is still addressable by email address or ID.
+		{"trail in:inboxacct@example.test", []string{"Archived trail in inbox-named account"}},
+		{"trail in:" + inboxNamedAcct.ID, []string{"Archived trail in inbox-named account"}},
+	} {
+		assertSearchSubjects(t, f, f.aliceCookie, tc.q, tc.want...)
+	}
 }

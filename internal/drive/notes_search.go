@@ -16,7 +16,7 @@ import (
 
 type NoteSearchOptions struct {
 	Query    string
-	Tag      string
+	Tags     []string
 	Folder   string
 	FolderID string
 	Sort     string
@@ -42,6 +42,7 @@ type NoteSearchResults struct {
 
 type parsedNoteSearch struct {
 	parsedSearchQuery
+	anyTags       []string
 	includeTags   []string
 	excludeTags   []string
 	propertyName  string
@@ -52,11 +53,11 @@ func parseNoteSearch(opts NoteSearchOptions) (parsedNoteSearch, error) {
 	parsed := parsedNoteSearch{parsedSearchQuery: parseSearchQuery(SearchOptions{
 		Folder: opts.Folder, FolderID: opts.FolderID,
 	})}
-	if tag, err := noteTagFilter(opts.Tag); err != nil {
+	anyTags, err := noteTagFilters(opts.Tags)
+	if err != nil {
 		return parsed, err
-	} else if tag != "" {
-		parsed.includeTags = append(parsed.includeTags, tag)
 	}
+	parsed.anyTags = anyTags
 	// An equality expression is a standalone filter. Normal text search,
 	// including a quoted expression, continues to use the regular lexer.
 	if name, value, ok := strings.Cut(opts.Query, " = "); ok {
@@ -91,7 +92,7 @@ func parseNoteSearch(opts NoteSearchOptions) (parsedNoteSearch, error) {
 		}
 		addSearchTextTerm(&parsed.parsedSearchQuery, lex.Text, lex.Quoted, lex.Negated)
 	}
-	parsed.hasUserFilter = parsed.hasUserFilter || len(parsed.includeTags) > 0 || len(parsed.excludeTags) > 0
+	parsed.hasUserFilter = parsed.hasUserFilter || len(parsed.anyTags) > 0 || len(parsed.includeTags) > 0 || len(parsed.excludeTags) > 0
 	return parsed, nil
 }
 
@@ -117,7 +118,10 @@ func (s *Service) SearchNotes(ctx context.Context, workspaceID string, opts Note
 	if err != nil {
 		return results, err
 	}
-	fingerprint := searchFingerprint("notes", workspaceID, opts.Query, opts.Tag, opts.Folder, opts.FolderID, sortBy)
+	fpParts := make([]string, 0, 7+len(parsed.anyTags))
+	fpParts = append(fpParts, "notes", workspaceID, opts.Query, opts.Folder, opts.FolderID, sortBy, strconv.Itoa(len(parsed.anyTags)))
+	fpParts = append(fpParts, parsed.anyTags...)
+	fingerprint := searchFingerprint(fpParts...)
 	// Freeze the recency calculation for subsequent pages of this search.
 	rankDay := s.clock.Now().Unix() / 86400
 	var after *searchCursor
@@ -211,6 +215,18 @@ WHERE notes_fts MATCH ? AND note.workspace_id = ?`)
 	for _, folder := range parsed.excludeFolders {
 		query.WriteString(" AND NOT ")
 		args = appendNoteFolderPredicate(&query, args, folder)
+	}
+	if len(parsed.anyTags) > 0 {
+		query.WriteString(` AND EXISTS (SELECT 1 FROM note_tag_paths AS tag
+		WHERE tag.workspace_id = note.workspace_id AND tag.item_id = note.item_id AND tag.path IN (`)
+		for i, tag := range parsed.anyTags {
+			if i > 0 {
+				query.WriteString(", ")
+			}
+			query.WriteByte('?')
+			args = append(args, tag)
+		}
+		query.WriteString("))")
 	}
 	const tagPredicate = `EXISTS (SELECT 1 FROM note_tag_paths AS tag
 		WHERE tag.workspace_id = note.workspace_id AND tag.item_id = note.item_id AND tag.path = ?)`

@@ -23,7 +23,7 @@ import {
 import { useCallback, useContext, useMemo } from 'react';
 import { useDriveUploads } from '../drive/uploads';
 import { openCompose } from '../mail/compose/store';
-import { requestTaskFloatQuickAdd } from '../tasks/task-float-store';
+import { requestWorkbenchQuickAdd } from '../workbench/workbench-store';
 import {
   createPillarForPath,
   mergeCreateAvailability,
@@ -79,7 +79,14 @@ export function useCreateActions(path: string) {
     const state = availability[action.id];
     if (state?.disabled || state?.hidden) return;
     const trimmedTitle = seed?.title?.trim();
-    const normalizedSeed: CreateActionSeed | undefined = trimmedTitle ? { title: trimmedTitle } : undefined;
+    const trimmedDescription = seed?.description?.trim();
+    const normalizedSeed: CreateActionSeed | undefined =
+      trimmedTitle || trimmedDescription
+        ? {
+            ...(trimmedTitle ? { title: trimmedTitle } : {}),
+            ...(trimmedDescription ? { description: trimmedDescription } : {}),
+          }
+        : undefined;
     if (runRegisteredCreateHandler(action.id, normalizedSeed)) return;
     if (action.id === 'mail.compose') {
       if (activePillar !== 'mail') void navigate({ to: '/mail' });
@@ -91,7 +98,7 @@ export function useCreateActions(path: string) {
       return;
     }
     if (action.id === 'tasks.newTask') {
-      requestTaskFloatQuickAdd(normalizedSeed);
+      requestWorkbenchQuickAdd(normalizedSeed);
       return;
     }
     queuePendingCreate(action.id, normalizedSeed);

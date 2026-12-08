@@ -30,6 +30,7 @@ func registerCalendarEventResponse(api huma.API, deps Dependencies) {
 		out.Body.SyncState = detail.SyncState
 		out.Body.SyncDetail = detail.SyncDetail
 		out.Body.Participation = detail.Participation
+		out.Body.LinkedEmail = detail.LinkedEmail
 		return out, nil
 	})
 }

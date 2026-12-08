@@ -1,5 +1,5 @@
 import type { components } from '../api/schema';
-import { createCalendarClock, type CalendarEvent } from './dates';
+import { addDays, createCalendarClock, type CalendarEvent } from './dates';
 
 type EventDocument = components['schemas']['CalendarEventDocument'];
 type EventTimes = Pick<CalendarEvent, 'start' | 'end'> & Pick<EventDocument, 'wall_start' | 'wall_end' | 'timezone' | 'end_timezone'>;
@@ -7,7 +7,117 @@ export type GridTimeChange = { kind: 'move'; start: string; newDay?: boolean } |
 export type GridCreateTime = { start: string; end?: string };
 
 const hours = 3_600_000;
+const dayMs = 24 * hours;
+const dateRe = /^(\d{4})-(\d{2})-(\d{2})$/;
+const wallRe = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/;
 const timeError = 'That time is skipped or repeats because of a clock change. Choose another time or use the event editor.';
+
+function parseCivilDateUTC(value: string): number | undefined {
+  const match = dateRe.exec(value);
+  if (!match) return undefined;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31) return undefined;
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
+    return undefined;
+  }
+  return date.getTime();
+}
+
+function parseWallDateTimeUTC(value: string): number | undefined {
+  const match = wallRe.exec(value);
+  if (!match) return undefined;
+  const dayStart = parseCivilDateUTC(`${match[1]}-${match[2]}-${match[3]}`);
+  if (dayStart === undefined) return undefined;
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = match[6] ? Number(match[6]) : 0;
+  if (hour > 23 || minute > 59 || second > 59) return undefined;
+  return dayStart + ((hour * 60 + minute) * 60 + second) * 1000;
+}
+
+function formatWallDateTimeUTC(ms: number): string | undefined {
+  const date = new Date(ms);
+  const year = date.getUTCFullYear();
+  if (!Number.isFinite(year) || year < 1 || year > 9999) return undefined;
+  const pad = (n: number, len = 2) => String(n).padStart(len, '0');
+  return `${pad(year, 4)}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}T${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}`;
+}
+
+/**
+ * Returns the positive duration of a valid Start/End pair (in civil days for
+ * all-day events, or milliseconds for timed events), or `undefined` when either
+ * endpoint is missing, invalid, or End is at/before Start.
+ */
+export function validEventDuration(start: string, end: string, allDay: boolean): number | undefined {
+  if (!start || !end) return undefined;
+  if (allDay) {
+    const startMs = parseCivilDateUTC(start);
+    const endMs = parseCivilDateUTC(end);
+    if (startMs === undefined || endMs === undefined) return undefined;
+    const days = Math.round((endMs - startMs) / dayMs);
+    return days > 0 ? days : undefined;
+  }
+  const startMs = parseWallDateTimeUTC(start);
+  const endMs = parseWallDateTimeUTC(end);
+  if (startMs === undefined || endMs === undefined) return undefined;
+  const diff = endMs - startMs;
+  return diff > 0 ? diff : undefined;
+}
+
+/**
+ * Shifts `prevEnd` by the event's current duration when `Start` changes so
+ * `End` moves with `Start` and never ends up before `Start`.
+ *
+ * - Keeps empty `prevEnd` empty (no explicit end).
+ * - Leaves `prevEnd` unchanged when `nextStart` is empty or partial/invalid.
+ * - Uses civil-day arithmetic for all-day events (DST-safe).
+ * - Uses wall-clock arithmetic for timed events.
+ * - Falls back to `preservedDuration` when `prevStart` was temporarily cleared
+ *   while typing, or to 1 day / 1 hour when `prevEnd` was manually placed at or
+ *   before `prevStart`.
+ */
+export function shiftEndForStartChange(
+  prevStart: string,
+  prevEnd: string,
+  nextStart: string,
+  allDay: boolean,
+  preservedDuration?: number,
+): string {
+  if (!prevEnd) return '';
+  if (allDay) {
+    if (parseCivilDateUTC(nextStart) === undefined) return prevEnd;
+    const prevStartMs = parseCivilDateUTC(prevStart);
+    const prevEndMs = parseCivilDateUTC(prevEnd);
+    let days: number;
+    if (prevStartMs !== undefined && prevEndMs !== undefined) {
+      const diff = Math.round((prevEndMs - prevStartMs) / dayMs);
+      days = diff > 0 ? diff : 1;
+    } else if (preservedDuration !== undefined && preservedDuration > 0) {
+      days = Math.round(preservedDuration);
+    } else {
+      days = 1;
+    }
+    return addDays(nextStart, days);
+  }
+  const nextStartMs = parseWallDateTimeUTC(nextStart);
+  if (nextStartMs === undefined) return prevEnd;
+  const prevStartMs = parseWallDateTimeUTC(prevStart);
+  const prevEndMs = parseWallDateTimeUTC(prevEnd);
+  let durationMs: number;
+  if (prevStartMs !== undefined && prevEndMs !== undefined) {
+    const diff = prevEndMs - prevStartMs;
+    durationMs = diff > 0 ? diff : hours;
+  } else if (preservedDuration !== undefined && preservedDuration > 0) {
+    durationMs = preservedDuration;
+  } else {
+    durationMs = hours;
+  }
+  return formatWallDateTimeUTC(nextStartMs + durationMs) ?? prevEnd;
+}
 
 function wallValue(value: string) {
   return new Date(value + 'Z').getTime();

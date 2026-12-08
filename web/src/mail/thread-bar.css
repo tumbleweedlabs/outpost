@@ -97,7 +97,13 @@
     fill: currentColor;
   }
 
-  .mail-thread-bar .mail-bar-flag[aria-pressed="true"] svg {
+  .mail-thread-bar .mail-bar-flag svg,
+  .menu-item .mail-bar-flag-icon {
+    fill: none;
+  }
+
+  .mail-thread-bar .mail-bar-flag[aria-pressed="true"] svg,
+  .menu-item .mail-bar-flag-icon[data-starred="true"] {
     color: var(--status-warn);
     fill: currentColor;
   }

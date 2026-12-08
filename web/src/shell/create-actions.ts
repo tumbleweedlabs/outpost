@@ -77,9 +77,19 @@ export interface CreateActionAvailability {
   hint?: string;
 }
 
+/** Private Outpost-only email reference carried from Mail "Add to calendar". */
+export interface LinkedEmailSeed {
+  message_id: string;
+  subject: string;
+  sender?: string;
+  sent_at?: string;
+}
+
 /** Optional pre-fill payload carried by `create:` (#485) or cross-Pillar triggers. */
 export interface CreateActionSeed {
   title?: string;
+  description?: string;
+  linkedEmail?: LinkedEmailSeed;
 }
 
 export interface ParsedCreateQuery {

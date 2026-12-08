@@ -25,13 +25,13 @@ type noteFoldersOutput struct {
 }
 
 type listNotesInput struct {
-	Tag      string `query:"tag" maxLength:"256" doc:"Match an inline or YAML tag and its descendants. Case-insensitive."`
-	ParentID string `query:"parent_id" doc:"Optional Workspace Notes folder or descendant ID."`
-	Preview  bool   `query:"preview" doc:"Include a bounded Markdown prefix for each available note."`
-	Direct   bool   `query:"direct" doc:"List only notes directly in the selected folder."`
-	Sort     string `query:"sort" default:"modified" enum:"modified,name,created" doc:"Pins always come first. Created sorts by the time Outpost first indexed the file."`
-	Cursor   string `query:"cursor" maxLength:"4096" doc:"Opaque pagination cursor."`
-	Limit    int    `query:"limit" default:"50" minimum:"1" maximum:"200"`
+	Tag      []string `query:"tag,explode" maxItems:"20" required:"false" doc:"Repeatable tag filter with OR semantics; matches notes carrying any specified inline or YAML tag or a nested descendant. Case-insensitive."`
+	ParentID string   `query:"parent_id" doc:"Optional Workspace Notes folder or descendant ID."`
+	Preview  bool     `query:"preview" doc:"Include a bounded Markdown prefix for each available note."`
+	Direct   bool     `query:"direct" doc:"List only notes directly in the selected folder."`
+	Sort     string   `query:"sort" default:"modified" enum:"modified,name,created" doc:"Pins always come first. Created sorts by the time Outpost first indexed the file."`
+	Cursor   string   `query:"cursor" maxLength:"4096" doc:"Opaque pagination cursor."`
+	Limit    int      `query:"limit" default:"50" minimum:"1" maximum:"200"`
 }
 
 type listNotesOutput struct {
@@ -91,6 +91,7 @@ type noteRenameOutput struct {
 }
 
 type listNoteTagsInput struct {
+	Sort   string `query:"sort" default:"name" enum:"name,count" doc:"Tag ordering: name (alphabetical path) or count (most-used descending, tie-broken alphabetically by path)."`
 	Cursor string `query:"cursor" maxLength:"4096" doc:"Opaque pagination cursor."`
 	Limit  int    `query:"limit" default:"50" minimum:"1" maximum:"200"`
 }
@@ -112,6 +113,7 @@ func registerNotes(api huma.API, deps Dependencies) {
 	registerNoteAttachments(api, deps)
 	registerNoteLinks(api, deps)
 	registerToday(api, deps)
+	registerScratchpad(api, deps)
 	registerInsertTemplate(api, deps)
 
 	tagsOp := accountOperation("listNoteTags", http.MethodGet, notesBasePath+"/tags", "List nested Note tags and counts", "Notes")
@@ -121,7 +123,9 @@ func registerNotes(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		tags, err := svc.ListNoteTags(ctx, principal.WorkspaceID, input.Cursor, input.Limit)
+		tags, err := svc.ListNoteTags(ctx, principal.WorkspaceID, drive.NoteTagListOptions{
+			Sort: input.Sort, Cursor: input.Cursor, Limit: input.Limit,
+		})
 		if err != nil {
 			return nil, mapNoteError(ctx, deps, err)
 		}
@@ -164,7 +168,7 @@ func registerNotes(api huma.API, deps Dependencies) {
 			return nil, err
 		}
 		listing, err := svc.ListNotes(ctx, principal.WorkspaceID, drive.NoteListOptions{
-			ParentID: input.ParentID, Tag: input.Tag, Direct: input.Direct, Preview: input.Preview, Sort: input.Sort, Cursor: input.Cursor, Limit: input.Limit,
+			ParentID: input.ParentID, Tags: input.Tag, Direct: input.Direct, Preview: input.Preview, Sort: input.Sort, Cursor: input.Cursor, Limit: input.Limit,
 		})
 		if err != nil {
 			return nil, mapNoteError(ctx, deps, err)
@@ -323,6 +327,70 @@ func registerNotes(api huma.API, deps Dependencies) {
 			return nil, mapNoteError(ctx, deps, err)
 		}
 		return &noteRenameOutput{CacheControl: "private, no-store", ETag: result.ETag, Body: result}, nil
+	})
+}
+
+type scratchpadOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	ETag         string `header:"ETag"`
+	Body         drive.ScratchpadDocument
+}
+
+type saveScratchpadInput struct {
+	IfMatch string `header:"If-Match" required:"false" doc:"Required strong ETag of the loaded Scratchpad version."`
+	Body    struct {
+		Content string `json:"content" doc:"Complete UTF-8 Markdown Scratchpad content to write verbatim."`
+	}
+}
+
+func registerScratchpad(api huma.API, deps Dependencies) {
+	getOp := accountOperation("getScratchpad", http.MethodGet, notesBasePath+"/scratchpad", "Read the Workspace's private Scratchpad", "Notes")
+	getOp.Errors = append(getOp.Errors, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
+	huma.Register(api, getOp, func(ctx context.Context, _ *struct{}) (*scratchpadOutput, error) {
+		svc, p, err := driveRequest(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		doc, err := svc.GetScratchpad(ctx, p.WorkspaceID)
+		if err != nil {
+			return nil, mapNoteError(ctx, deps, err)
+		}
+		return &scratchpadOutput{CacheControl: "private, no-store", ETag: doc.ETag, Body: doc}, nil
+	})
+
+	saveOp := accountOperation("saveScratchpad", http.MethodPut, notesBasePath+"/scratchpad", "Conditionally save the Workspace's private Scratchpad", "Notes")
+	saveOp.MaxBodyBytes = drive.MaxNoteBytes + (64 << 10)
+	saveOp.Errors = append(saveOp.Errors, http.StatusForbidden, http.StatusPreconditionFailed, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
+	huma.Register(api, saveOp, func(ctx context.Context, input *saveScratchpadInput) (*scratchpadOutput, error) {
+		svc, p, err := driveRequest(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		accounts, err := availableAuth(deps)
+		if err != nil {
+			return nil, err
+		}
+		if input.IfMatch == "" {
+			prob := NewProblem(http.StatusPreconditionRequired, "if_match_required", "Send the current strong ETag in If-Match to save the Scratchpad.")
+			prob.RequestID = logging.RequestIDFromContext(ctx)
+			return nil, prob
+		}
+		if !strongUploadETag(input.IfMatch) {
+			prob := NewProblem(http.StatusUnprocessableEntity, "invalid_if_match", "Supply one strong ETag in If-Match.")
+			prob.RequestID = logging.RequestIDFromContext(ctx)
+			return nil, prob
+		}
+		doc, err := svc.SaveScratchpad(ctx, p.WorkspaceID, input.IfMatch, []byte(input.Body.Content),
+			func(ctx context.Context, q *sqlcgen.Queries) error {
+				if err := accounts.AuthorizeMutation(ctx, q, p, false, false); err != nil {
+					return mapAuthError(ctx, deps.Logger, err)
+				}
+				return nil
+			})
+		if err != nil {
+			return nil, mapNoteError(ctx, deps, err)
+		}
+		return &scratchpadOutput{CacheControl: "private, no-store", ETag: doc.ETag, Body: doc}, nil
 	})
 }
 

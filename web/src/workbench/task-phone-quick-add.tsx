@@ -1,12 +1,12 @@
 import { X } from 'lucide-react';
 import { useCallback, useId, useLayoutEffect, useRef } from 'react';
-import { showToast } from '../../components/ui/toast';
-import { useCreateTask } from '../api/mutations';
+import { showToast } from '../components/ui/toast';
+import { useCreateTask } from '../tasks/api/mutations';
 import {
   TaskQuickAdd,
   type QuickAddSubmitPayload,
   type TaskQuickAddPrefill,
-} from '../quick-add';
+} from '../tasks/quick-add';
 
 export interface TaskPhoneQuickAddDialogProps {
   userID: string;

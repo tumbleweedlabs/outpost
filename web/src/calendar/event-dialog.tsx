@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { Ellipsis, Link2, MapPin, Pencil, Trash2, X } from 'lucide-react';
+import { Ellipsis, Link2, Mail, MapPin, Pencil, Trash2, X } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { apiClient } from '../api/client';
 import { checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
@@ -17,8 +18,9 @@ import { calendarColor } from './schedule';
 import { TimeZoneField } from './time-zone-field';
 import { convertWall, viewerWall, zoneLabel } from './time-zones';
 import { changeEventTiming, getCalendarEvent, patchCalendarEvent, type RecurrenceScope } from './event-mutation';
-import type { GridCreateTime, GridTimeChange } from './event-timing';
+import { shiftEndForStartChange, validEventDuration, type GridCreateTime, type GridTimeChange } from './event-timing';
 import type { PendingDelete } from './pending-deletes';
+import type { LinkedEmailSeed } from '../shell/create-actions';
 
 import { AlarmEditor, type AlarmDraft } from './alarm-editor';
 import { AttendeeField } from './attendee-field';
@@ -42,7 +44,7 @@ import { isShellNavigationEvent } from '../shell/chrome';
 import { AddToTasksMenu, type AddToTasksQuickAddExtra } from '../tasks/add-to-tasks';
 import { buildEventFollowQuickAddExtra, deleteEventWithFollowingTasksLabel } from '../tasks/follow';
 import { LinkedTasksList } from '../tasks/linked-tasks';
-import { openTaskDialog } from '../tasks/task-float-store';
+import { openTaskDialog } from '../workbench/workbench-store';
 import {
   createCalendarDraftFields,
   createCalendarEventDraftSession,
@@ -99,8 +101,15 @@ function secondsStep(allDay: boolean, value: string) {
   return allDay || /T\d\d:\d\d(:00)?$/.test(value) ? undefined : 1;
 }
 
-function initialDraft(date: string, calendar: string, timezone: string, event?: EventEditSource, alarmSource = event): Draft {
-  return createCalendarDraftFields(date, calendar, timezone, event, alarmSource);
+function initialDraft(
+  date: string,
+  calendar: string,
+  timezone: string,
+  event?: EventEditSource,
+  alarmSource = event,
+  linkedEmailSource?: EventDocument['linked_email'],
+): Draft {
+  return createCalendarDraftFields(date, calendar, timezone, event, alarmSource, linkedEmailSource);
 }
 
 function isCalendarDraftMode(mode: Mode): mode is Exclude<CalendarDraftMode, 'quickCreate'> {
@@ -126,6 +135,16 @@ function payload(draft: Draft, original?: Draft) {
     ...(!original || original.attendees.join('\n') !== attendees.join('\n') ? { attendees } : {}),
     ...(draft.recurrence ? { recurrence: draft.recurrence } : {}),
   };
+}
+
+function linkedEmailPatch(draft: Draft, original?: Draft): { linked_email_id?: string | null } {
+  const origID = original?.linkedEmail?.message_id ?? '';
+  const nextID = draft.linkedEmail?.message_id ?? '';
+  if (!original) {
+    return nextID ? { linked_email_id: nextID } : {};
+  }
+  if (origID === nextID) return {};
+  return { linked_email_id: nextID || null };
 }
 
 function normalizeWall(value: string) {
@@ -164,7 +183,7 @@ function InvitationResponse({ event, pending, respond }: { event: EventDocument;
   </div>;
 }
 
-export function EventDialog({ selection, createTime, createDetails, timeChange, anchor, startAction, restoredDraft, seedTitle, addToTasksExtra, userID, calendars, defaultCalendarID, preferencesSettled = true, date, timezone, timeZones,
+export function EventDialog({ selection, createTime, createDetails, timeChange, anchor, startAction, restoredDraft, seedTitle, seedDescription, seedLinkedEmail, confirmingReplace, addToTasksExtra, userID, calendars, defaultCalendarID, preferencesSettled = true, date, timezone, timeZones,
   format, pending, error, onClose, onDraftEditorOpenChange, onSaved, onDelete, save, retryKey }: {
   selection: CalendarEvent | 'new';
   /** The event card or row it opened from; its popover sits beside it. */
@@ -176,8 +195,14 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   timeChange?: GridTimeChange;
   /** Restored in-session draft when returning to Calendar from another Pillar. */
   restoredDraft?: CalendarEventDraftSession;
-  /** Optional initial title seeded from `create:event <title>` (#485). */
+  /** Optional initial title seeded from `create:event <title>` (#485) or cross-Pillar triggers. */
   seedTitle?: string;
+  /** Optional initial description seeded from cross-Pillar triggers. */
+  seedDescription?: string;
+  /** Optional private Outpost-only Linked Email seeded from Mail "Add to calendar". */
+  seedLinkedEmail?: LinkedEmailSeed;
+  /** True while the parent page is confirming whether to replace the current draft. */
+  confirmingReplace?: boolean;
   /** Optional extension slot for #602's event-following "Shows" lead-time chip & follow payload. */
   addToTasksExtra?: AddToTasksQuickAddExtra;
   userID: string;
@@ -224,7 +249,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   const [mode, setMode] = useState<Mode>(() => (
     restoredDraft && restoredDraft.mode !== 'quickCreate'
       ? restoredDraft.mode
-      : selection === 'new' ? (createDetails ? 'create' : 'quick') : timeChange ? 'editScope' : 'details'
+      : selection === 'new' ? (createDetails || seedDescription || seedLinkedEmail ? 'create' : 'quick') : timeChange ? 'editScope' : 'details'
   ));
   const [confirmReplaceDraft, setConfirmReplaceDraft] = useState(false);
   const [draft, setDraft] = useState<Draft>(() => (
@@ -232,6 +257,8 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       ...newBaseline,
       ...(createDetails ? { summary: createDetails.summary } : {}),
       ...(seedTitle ? { summary: seedTitle } : {}),
+      ...(seedDescription ? { description: seedDescription } : {}),
+      ...(seedLinkedEmail ? { linkedEmail: seedLinkedEmail } : {}),
     }
   ));
   const [snapshot, setSnapshot] = useState<EventDocument | undefined>(() => restoredDraft?.snapshot);
@@ -322,7 +349,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   }, [draftEditor, narrow, mode, onDraftEditorOpenChange]);
 
   useEffect(() => {
-    if (!isCalendarDraftMode(mode)) return;
+    if (!isCalendarDraftMode(mode) || pending) return;
     useCalendarEventDraft.getState().setSession(createCalendarEventDraftSession({
       userID,
       selection,
@@ -335,7 +362,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       createTime,
       createDetails,
     }));
-  }, [userID, selection, mode, draft, original, newBaseline, snapshot, scope, quick, createTime, createDetails]);
+  }, [userID, selection, mode, pending, draft, original, newBaseline, snapshot, scope, quick, createTime, createDetails]);
 
   useLayoutEffect(() => {
     if (inPopover || draftEditor) return;
@@ -372,9 +399,32 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     }
   }, [selection, restoredDraft, createDetails, preferencesSettled, writable, draft.calendar_id, defaultCalendar]);
 
+  const lastValidDurationRef = useRef<{ allDay: boolean; duration: number } | undefined>(undefined);
+  const currentDuration = validEventDuration(draft.start, draft.end, draft.allDay);
+  if (currentDuration !== undefined) {
+    lastValidDurationRef.current = { allDay: draft.allDay, duration: currentDuration };
+  }
+
   function update<K extends keyof Draft>(key: K, value: Draft[K]) {
     if (key === 'calendar_id') userPickedCalendar.current = true;
     setDraft((current) => ({ ...current, [key]: value }));
+  }
+
+  function updateStart(rawValue: string) {
+    const nextStart = normalizeWall(rawValue);
+    setDraft((current) => {
+      const preserved = lastValidDurationRef.current?.allDay === current.allDay
+        ? lastValidDurationRef.current.duration
+        : undefined;
+      const nextEnd = shiftEndForStartChange(
+        current.start,
+        current.end,
+        nextStart,
+        current.allDay,
+        preserved,
+      );
+      return { ...current, start: nextStart, end: nextEnd };
+    });
   }
 
   function updateRecurrence(recurrence?: RecurrenceRule) {
@@ -407,7 +457,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   }
 
   function prepareEdit(source?: EventEditSource, alarmSource = source) {
-    const next = initialDraft(date, defaultCalendar, timezone, source, alarmSource);
+    const next = initialDraft(date, defaultCalendar, timezone, source, alarmSource, snapshot?.linked_email ?? event?.linked_email);
     setOriginal(next);
     setDraft(next);
     setMode('edit');
@@ -512,7 +562,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
 
   function popoverClosed(open: boolean, reason?: string, triggerEvent?: Event) {
     if (open || pending) return;
-    if (confirmReplaceDraft) return;
+    if (confirmReplaceDraft || confirmingReplace) return;
     if (mode === 'quickEdit') {
       // Clicking or focusing the Workspace Header or Navigation Rail preserves the draft.
       if (isShellNavigationEvent(reason, triggerEvent)) return;
@@ -679,13 +729,20 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
         return;
       }
       if (action === 'edit' && snapshot) {
-        const body = payload(using, original);
+        const body = {
+          ...payload(using, original),
+          ...(!scoped || wholeSeries ? linkedEmailPatch(using, original) : {}),
+        };
         if (Object.keys(body).length === 0) return;
         const edited = await patchCalendarEvent(snapshot, body, query);
         if (!snapshot.recurring) onSaved(edited);
         return;
       }
-      const body = { ...payload(draft), calendar_id: draft.calendar_id };
+      const body = {
+        ...payload(draft),
+        ...(draft.linkedEmail?.message_id ? { linked_email_id: draft.linkedEmail.message_id } : {}),
+        calendar_id: draft.calendar_id,
+      };
       onSaved(requireData(await apiClient.POST('/api/v1/calendar/events', {
         body, params: { query: invitations, header: { 'Idempotency-Key': retryKey({ ...body, ...invitations }) } },
       })));
@@ -812,6 +869,46 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
           params: { path: { id: event.id }, header: { 'If-Match': event.etag } }, body: { status },
         }));
       }, 'response')} />}
+    {event?.linked_email && (
+      <div className="calendar-event-linked-email" data-testid="calendar-event-linked-email">
+        <span className="calendar-event-linked-email-heading">Linked email</span>
+        {event.linked_email.status === 'deleted' ? (
+          <div className="calendar-linked-email-row" data-status="deleted">
+            <Mail size={14} strokeWidth={1.75} aria-hidden="true" />
+            <span className="calendar-linked-email-text">
+              <span className="calendar-linked-email-subject" title={event.linked_email.subject || '(No subject)'}>
+                {event.linked_email.subject || '(No subject)'}
+              </span>
+              {event.linked_email.sender && (
+                <span className="calendar-linked-email-sender">{event.linked_email.sender}</span>
+              )}
+            </span>
+            <span className="calendar-linked-email-status" data-status="deleted">Deleted</span>
+          </div>
+        ) : (
+          <Link
+            to="/mail"
+            search={{ message: event.linked_email.message_id }}
+            className="calendar-linked-email-row calendar-linked-email-link"
+            data-status={event.linked_email.status}
+            onClick={onClose}
+          >
+            <Mail size={14} strokeWidth={1.75} aria-hidden="true" />
+            <span className="calendar-linked-email-text">
+              <span className="calendar-linked-email-subject" title={event.linked_email.subject || '(No subject)'}>
+                {event.linked_email.subject || '(No subject)'}
+              </span>
+              {event.linked_email.sender && (
+                <span className="calendar-linked-email-sender">{event.linked_email.sender}</span>
+              )}
+            </span>
+            {event.linked_email.status === 'in_trash' && (
+              <span className="calendar-linked-email-status" data-status="in_trash">In Trash</span>
+            )}
+          </Link>
+        )}
+      </div>
+    )}
     {selection !== 'new' && eventID && (
       <LinkedTasksList
         userID={userID}
@@ -966,7 +1063,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
                   onChange={(change) => toggleAllDay(change.currentTarget.checked)} /> All day</label>
                 <div className="calendar-event-times">
                   <label>Start<input type={dateType} step={secondsStep(draft.allDay, draft.start)} required value={draft.start} disabled={timingLocked}
-                    onChange={(change) => update('start', normalizeWall(change.currentTarget.value))} /></label>
+                    onChange={(change) => updateStart(change.currentTarget.value)} /></label>
                   {(full || createTime?.end) && <label>End<input type={dateType} step={secondsStep(draft.allDay, draft.end)} value={draft.end}
                     aria-describedby={draft.allDay ? id + '-exclusive' : undefined}
                     onChange={(change) => update('end', normalizeWall(change.currentTarget.value))} /></label>}
@@ -985,6 +1082,43 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
                   {mode === 'edit' && (wholeSeries || scope === 'following') && <p>Occurrences with their own reminders keep those reminders.</p>}
                   <label>Meeting URL<input inputMode="url" value={draft.url} onChange={(change) => update('url', change.currentTarget.value)} /></label>
                   <label>Description<textarea rows={3} value={draft.description} onChange={(change) => update('description', change.currentTarget.value)} /></label>
+                  {draft.linkedEmail && (
+                    <div className="calendar-linked-email-field" data-testid="calendar-form-linked-email">
+                      <span className="calendar-linked-email-label">Linked email</span>
+                      <div className="calendar-linked-email-chip" data-status={draft.linkedEmail.status ?? 'live'}>
+                        <Mail size={14} strokeWidth={1.75} aria-hidden="true" />
+                        <span className="calendar-linked-email-text">
+                          <span className="calendar-linked-email-subject" title={draft.linkedEmail.subject || '(No subject)'}>
+                            {draft.linkedEmail.subject || '(No subject)'}
+                          </span>
+                          {draft.linkedEmail.sender && (
+                            <span className="calendar-linked-email-sender">{draft.linkedEmail.sender}</span>
+                          )}
+                        </span>
+                        {draft.linkedEmail.status === 'in_trash' && (
+                          <span className="calendar-linked-email-status" data-status="in_trash">In Trash</span>
+                        )}
+                        {draft.linkedEmail.status === 'deleted' && (
+                          <span className="calendar-linked-email-status" data-status="deleted">Deleted</span>
+                        )}
+                        {(!scoped || wholeSeries) && (
+                          <button
+                            type="button"
+                            className="calendar-linked-email-remove"
+                            aria-label="Remove linked email"
+                            onClick={() => update('linkedEmail', undefined)}
+                          >
+                            <X size={14} strokeWidth={1.75} aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+                      <small>
+                        {scoped && !wholeSeries
+                          ? 'Linked email applies to the entire series. Edit the entire series to remove it.'
+                          : 'Private to you in Outpost. Never synced to external calendars or sent to attendees.'}
+                      </small>
+                    </div>
+                  )}
                   <label>Availability<select value={draft.availability} onChange={(change) => update('availability', change.currentTarget.value === 'free' ? 'free' : 'busy')}>
                     <option value="busy">Busy</option><option value="free">Free</option>
                   </select></label>

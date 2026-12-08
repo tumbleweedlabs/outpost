@@ -1,5 +1,5 @@
 import { useMutation } from '@tanstack/react-query';
-import { CalendarDays, FolderPlus, Notebook, Trash2 } from 'lucide-react';
+import { CalendarDays, FolderPlus, Notebook, NotebookPen, Trash2 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
@@ -7,18 +7,20 @@ import type { NoteFolder } from './api';
 import { NoteFolderTree, type FolderNavigation } from './navigation';
 
 /**
- * The folders pane: All notes and Today, the folder tree with note counts,
+ * The folders pane: All notes, Today, Scratchpad, the folder tree with note counts,
  * an inline New folder row, Tags, then Recently deleted. On narrow screens the same pane
  * opens from the folder picker at the top of the note list.
  */
 export function NotesFolderPane({
-  folders, nav, allSelected, totalCount, onAll, deletedSelected, onDeleted, today, todayPending, newFolderParent, onFolderCreated, tags, status,
+  folders, nav, allSelected, totalCount, onAll, scratchpadSelected, onScratchpad, deletedSelected, onDeleted, today, todayPending, newFolderParent, onFolderCreated, tags, status,
 }: {
   folders: readonly NoteFolder[];
   nav: FolderNavigation;
   allSelected: boolean;
   totalCount: number;
   onAll: () => void;
+  scratchpadSelected: boolean;
+  onScratchpad: () => void;
   deletedSelected: boolean;
   /** Shows Recently deleted; omitted until the Notes folder is known. */
   onDeleted?: () => void;
@@ -50,6 +52,19 @@ export function NotesFolderPane({
               </button>
             </div>
           </li>}
+          <li>
+            <div className="notes-tree-row" aria-current={scratchpadSelected ? 'page' : undefined}>
+              <button
+                type="button"
+                className="notes-folder-button notes-folder-top"
+                data-testid="notes-nav-scratchpad"
+                aria-current={scratchpadSelected ? 'page' : undefined}
+                onClick={onScratchpad}
+              >
+                <NotebookPen size={16} strokeWidth={1.5} aria-hidden="true" /><span>Scratchpad</span>
+              </button>
+            </div>
+          </li>
         </ul>
         {folders.length > 0 && <>
           <h2 className="notes-pane-heading">Folders</h2>

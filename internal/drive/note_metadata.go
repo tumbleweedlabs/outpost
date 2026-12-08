@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -44,29 +45,91 @@ func detectNotePreview(ctx context.Context, store *db.Store) bool {
 		`SELECT count(*) FROM pragma_table_info('note_metadata') WHERE name = 'preview_markdown'`).Scan(&n) == nil && n > 0
 }
 
-func (s *Service) ListNoteTags(ctx context.Context, workspaceID, cursor string, limit int) (NoteTagList, error) {
+type NoteTagListOptions struct {
+	Sort   string
+	Cursor string
+	Limit  int
+}
+
+func (s *Service) ListNoteTags(ctx context.Context, workspaceID string, opts NoteTagListOptions) (NoteTagList, error) {
 	if err := s.workspaceStatus(workspaceID); err != nil {
 		return NoteTagList{}, err
 	}
-	limit, err := pagination.NormalizeLimit(limit)
+	limit, err := pagination.NormalizeLimit(opts.Limit)
 	if err != nil {
 		return NoteTagList{}, err
 	}
-	scope := workspaceID + ":note_tags"
-	var after string
-	if cursor != "" {
-		key, err := pagination.DecodeCursor(cursor)
-		if err != nil || key.Timestamp != scope || key.ID == "" {
-			return NoteTagList{}, pagination.ErrInvalidCursor
-		}
-		after = key.ID
+	sortBy := opts.Sort
+	if sortBy == "" {
+		sortBy = "name"
 	}
-	rows, err := s.store.Reader().QueryContext(ctx, `
-		SELECT tag.path, count(*)
-		FROM note_tag_paths AS tag
-		JOIN indexed_note_metadata AS meta ON meta.workspace_id = tag.workspace_id AND meta.item_id = tag.item_id
-		WHERE tag.workspace_id = ? AND tag.path > ?
-		GROUP BY tag.path ORDER BY tag.path LIMIT ?`, workspaceID, after, limit+1)
+	var (
+		rows    *sql.Rows
+		keyFunc func(NoteTag) pagination.Cursor
+	)
+	switch sortBy {
+	case "name":
+		scope := workspaceID + ":note_tags"
+		var after string
+		if opts.Cursor != "" {
+			key, err := pagination.DecodeCursor(opts.Cursor)
+			if err != nil || key.Timestamp != scope || key.ID == "" {
+				return NoteTagList{}, pagination.ErrInvalidCursor
+			}
+			after = key.ID
+		}
+		rows, err = s.store.Reader().QueryContext(ctx, `
+			SELECT tag.path, count(*)
+			FROM note_tag_paths AS tag
+			JOIN indexed_note_metadata AS meta ON meta.workspace_id = tag.workspace_id AND meta.item_id = tag.item_id
+			WHERE tag.workspace_id = ? AND tag.path > ?
+			GROUP BY tag.path ORDER BY tag.path LIMIT ?`, workspaceID, after, limit+1)
+		keyFunc = func(tag NoteTag) pagination.Cursor {
+			return pagination.Cursor{Timestamp: scope, ID: tag.Path}
+		}
+	case "count":
+		scopePrefix := workspaceID + ":note_tags:count:"
+		var (
+			hasCursor  int
+			afterCount int
+			afterPath  string
+		)
+		if opts.Cursor != "" {
+			key, err := pagination.DecodeCursor(opts.Cursor)
+			if err != nil || key.ID == "" {
+				return NoteTagList{}, pagination.ErrInvalidCursor
+			}
+			countText, ok := strings.CutPrefix(key.Timestamp, scopePrefix)
+			if !ok {
+				return NoteTagList{}, pagination.ErrInvalidCursor
+			}
+			count, parseErr := strconv.Atoi(countText)
+			if parseErr != nil || count <= 0 {
+				return NoteTagList{}, pagination.ErrInvalidCursor
+			}
+			hasCursor = 1
+			afterCount = count
+			afterPath = key.ID
+		}
+		rows, err = s.store.Reader().QueryContext(ctx, `
+			WITH tag_counts AS (
+				SELECT tag.path AS path, count(*) AS cnt
+				FROM note_tag_paths AS tag
+				JOIN indexed_note_metadata AS meta ON meta.workspace_id = tag.workspace_id AND meta.item_id = tag.item_id
+				WHERE tag.workspace_id = ?
+				GROUP BY tag.path
+			)
+			SELECT path, cnt
+			FROM tag_counts
+			WHERE (? = 0 OR cnt < ? OR (cnt = ? AND path > ?))
+			ORDER BY cnt DESC, path ASC
+			LIMIT ?`, workspaceID, hasCursor, afterCount, afterCount, afterPath, limit+1)
+		keyFunc = func(tag NoteTag) pagination.Cursor {
+			return pagination.Cursor{Timestamp: scopePrefix + strconv.Itoa(tag.Count), ID: tag.Path}
+		}
+	default:
+		return NoteTagList{}, ErrInvalidSearch
+	}
 	if err != nil {
 		return NoteTagList{}, err
 	}
@@ -82,9 +145,7 @@ func (s *Service) ListNoteTags(ctx context.Context, workspaceID, cursor string, 
 	if err := rows.Err(); err != nil {
 		return NoteTagList{}, err
 	}
-	page, err := pagination.BuildPage(tags, limit, func(tag NoteTag) pagination.Cursor {
-		return pagination.Cursor{Timestamp: scope, ID: tag.Path}
-	})
+	page, err := pagination.BuildPage(tags, limit, keyFunc)
 	return NoteTagList{Page: page}, err
 }
 
@@ -449,4 +510,31 @@ func noteTagFilter(value string) (string, error) {
 		return "", ErrInvalidNoteTag
 	}
 	return tag, nil
+}
+
+// noteTagFilters normalizes, deduplicates, and canonically sorts repeatable tag
+// query parameters. Empty entries are ignored; any invalid tag returns
+// ErrInvalidNoteTag.
+func noteTagFilters(values []string) ([]string, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]struct{}, len(values))
+	out := make([]string, 0, len(values))
+	for _, raw := range values {
+		tag, err := noteTagFilter(raw)
+		if err != nil {
+			return nil, err
+		}
+		if tag == "" {
+			continue
+		}
+		if _, dup := seen[tag]; dup {
+			continue
+		}
+		seen[tag] = struct{}{}
+		out = append(out, tag)
+	}
+	slices.Sort(out)
+	return out, nil
 }

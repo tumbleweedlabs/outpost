@@ -9,7 +9,7 @@ import {
   useState,
   type KeyboardEvent,
 } from 'react';
-import '../calendar/calendar.css';
+import '../calendar/mini-month.css';
 import { addDays, addMonths, formatDate, type TimeFormat, type WeekStart } from '../calendar/dates';
 import { MiniMonth } from '../calendar/mini-month';
 import { parseClockTime, startSuggestions } from '../calendar/quick-time';

@@ -495,6 +495,7 @@ test('Right-click context menu on Cards (single & multi-selection) and shared Ta
   await expect(menu.getByRole('menuitem', { name: 'Open' })).toBeVisible();
   await expect(menu.getByRole('menuitem', { name: 'Check off' })).toBeVisible();
   await expect(menu.getByRole('menuitem', { name: 'Move to' })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Due date' })).toBeVisible();
   await expect(menu.getByRole('menuitem', { name: 'Priority' })).toBeVisible();
   await expect(menu.getByRole('menuitem', { name: 'Copy link' })).toBeVisible();
   await expect(menu.getByRole('menuitem', { name: 'Copy T-01' })).toBeVisible();

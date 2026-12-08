@@ -66,12 +66,17 @@ test.describe('keyboard shortcuts', () => {
     const driveDetails = keysButton(page, 'Drive', 'Toggle Details');
     const calendarNewEvent = keysButton(page, 'Calendar', 'New event');
     const calendarToday = keysButton(page, 'Calendar', 'Today');
-    const shellSidebar = keysButton(page, 'Layout', 'Toggle sidebar');
+    const shellSidebar = keysButton(page, 'Layout', 'Toggle App Drawer');
+    const shellWorkbench = keysButton(page, 'Layout', 'Toggle Workbench');
     await expect(driveDetails).toHaveAccessibleName(/, now I$/);
     await expect(calendarNewEvent).toHaveAccessibleName(/, now N$/);
+    await expect(shellSidebar).toHaveAccessibleName(/, now Ctrl \[$/);
+    await expect(shellWorkbench).toHaveAccessibleName(/, now Ctrl \]$/);
+    await expect(keysButton(page, 'Go to', 'Go to Mail')).toHaveAccessibleName(/, now Alt Shift M$/);
     const goToNotes = keysButton(page, 'Go to', 'Go to Notes');
     await expect(goToNotes).toHaveAccessibleName(/, now Alt Shift N$/);
     await expect(keysButton(page, 'Go to', 'Go to User Settings')).toHaveAccessibleName(/, now Alt Shift S$/);
+    await expect(keysButton(page, 'Go to', 'Go to Admin')).toHaveAccessibleName(/, now Alt Shift A$/);
 
     // The filter narrows the list.
     await settings.getByRole('searchbox', { name: 'Filter shortcuts' }).fill('details');
@@ -105,7 +110,7 @@ test.describe('keyboard shortcuts', () => {
     await shellSidebar.click();
     await page.keyboard.press('n');
     await page.keyboard.press('Enter');
-    await expect(rowError(page, 'Layout', 'Toggle sidebar')).toHaveText(/Conflicts with “New event”/);
+    await expect(rowError(page, 'Layout', 'Toggle App Drawer')).toHaveText(/Conflicts with “New event”/);
 
     await driveDetails.click();
     await page.keyboard.press('/');
@@ -187,6 +192,7 @@ test.describe('keyboard shortcuts', () => {
     await expect(page).toHaveURL(/\/calendar/);
 
     // In Calendar, pressing `n` opens New event and existing view shortcuts keep working.
+    await expect(page.getByRole('button', { name: 'Today', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'New event', exact: true })).toBeEnabled();
     await page.keyboard.press('n');
     const newEventDialog = page.getByRole('dialog', { name: 'New event' });
@@ -201,7 +207,7 @@ test.describe('keyboard shortcuts', () => {
 
     // In Mail, Calendar and Drive shortcuts (`n`, `a`) do not fire,
     // while Global and Navigation shortcuts keep working.
-    await page.keyboard.press('Alt+Shift+KeyE');
+    await page.keyboard.press('Alt+Shift+KeyM');
     await expect(page).toHaveURL(/\/mail$/);
     await page.keyboard.press('n');
     await page.keyboard.press('a');
@@ -249,7 +255,7 @@ test.describe('keyboard shortcuts', () => {
     await expect(goToDrive).toHaveAccessibleName(/, now ⌥ ⇧ D$/);
     await expect(goToDrive.locator('kbd')).toHaveText(['⌥', '⇧', 'D']);
 
-    // In a text field Option+Shift+E types ´, so no shortcut takes the key.
+    // In a text field an unbound Option+Shift key (Option+Shift+E -> ´) is not taken by shortcuts.
     const filter = settings.getByRole('searchbox', { name: 'Filter shortcuts' });
     await filter.focus();
     expect(await macKeyPress(filter, { key: '´', code: 'KeyE', altKey: true, shiftKey: true })).toBe(false);
@@ -267,14 +273,18 @@ test.describe('keyboard shortcuts', () => {
     await expect(goToNotes).toHaveAccessibleName(/, now ⌥ N$/);
     await expect(page.getByTestId('toast').filter({ hasText: 'Go to Notes: ⌥ N' })).toBeVisible();
 
+    // Option+Shift+M opens Mail even while focused in a text field.
+    await filter.focus();
+    expect(await macKeyPress(filter, { key: 'Â', code: 'KeyM', altKey: true, shiftKey: true })).toBe(true);
+    await expect(page).toHaveURL(/\/mail$/);
+
     // Outside a text field the same keys open the Pillars.
     const body = page.locator('body');
-    await goToNotes.blur();
     expect(await macKeyPress(body, { key: 'Dead', code: 'KeyN', altKey: true })).toBe(true);
     await expect(page).toHaveURL(/\/notes$/);
     expect(await macKeyPress(body, { key: 'Î', code: 'KeyD', altKey: true, shiftKey: true })).toBe(true);
     await expect(page).toHaveURL(/\/drive$/);
-    expect(await macKeyPress(body, { key: '´', code: 'KeyE', altKey: true, shiftKey: true })).toBe(true);
+    expect(await macKeyPress(body, { key: 'Â', code: 'KeyM', altKey: true, shiftKey: true })).toBe(true);
     await expect(page).toHaveURL(/\/mail$/);
     expect(await macKeyPress(body, { key: 'Ç', code: 'KeyC', altKey: true, shiftKey: true })).toBe(true);
     await expect(page).toHaveURL(/\/calendar$/);
@@ -282,6 +292,106 @@ test.describe('keyboard shortcuts', () => {
     await expect(page).toHaveURL(/\/contacts$/);
     expect(await macKeyPress(body, { key: 'Í', code: 'KeyS', altKey: true, shiftKey: true })).toBe(true);
     await expect(page).toHaveURL(/\/settings$/);
+  });
+
+  test('Alt+Shift+M opens Mail; Alt+Shift+<key>, Ctrl+[, and Ctrl+] work inside Notes editor, text inputs, and <select> dropdowns while typing [ and ] in Notes works normally', async ({ page, context, origin }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/notes', { name: 'ShortcutNote.md', content: '# ShortcutNote\n\nBody ' });
+
+    await page.goto('/notes');
+    const list = page.getByRole('navigation', { name: 'Notes list' });
+    await list.getByRole('link', { name: /ShortcutNote/ }).click();
+    const editor = page.locator('.cm-content[aria-label="Note editor"]');
+    await expect(editor).toBeVisible();
+
+    // Place caret at the end of the body line and type bare `[` and `]` normally.
+    await editor.click();
+    await page.keyboard.press('End');
+    await page.keyboard.type('[]');
+    await expect(editor).toContainText('Body []');
+
+    // Ctrl+[ toggles the Notes App Drawer while focus stays inside CodeMirror.
+    const sidebar = page.getByTestId('pillar-sidebar');
+    await expect(sidebar).toBeVisible();
+    await page.keyboard.press('Control+BracketLeft');
+    await expect(sidebar).toBeHidden();
+    await page.keyboard.press('Control+BracketLeft');
+    await expect(sidebar).toBeVisible();
+
+    // Ctrl+] toggles Workbench from inside CodeMirror.
+    const workbench = page.getByTestId('workbench-drawer');
+    await expect(workbench).toHaveCount(0);
+    await editor.click();
+    await page.keyboard.press('Control+BracketRight');
+    await expect(workbench).toBeVisible();
+    await editor.click();
+    await page.keyboard.press('Control+BracketRight');
+    await expect(workbench).toHaveCount(0);
+
+    // Alt+Shift+M switches to Mail directly from inside the Notes editor (and Alt+Shift+E does not).
+    await editor.click();
+    await page.keyboard.press('Alt+Shift+KeyE');
+    await expect(page).toHaveURL(/\/notes/);
+    await page.keyboard.press('Alt+Shift+KeyM');
+    await expect(page).toHaveURL(/\/mail$/);
+
+    // Inside a text input (header search), Ctrl+[, Ctrl+], and Alt+Shift+<key> all fire.
+    await page.goto('/contacts');
+    const searchInput = page.getByTestId('header-search-input');
+    const contactsSidebar = page.getByTestId('pillar-sidebar');
+    await expect(contactsSidebar).toBeVisible();
+    await searchInput.click();
+    await page.keyboard.press('Control+BracketLeft');
+    await expect(contactsSidebar).toBeHidden();
+    await page.keyboard.press('Control+BracketLeft');
+    await expect(contactsSidebar).toBeVisible();
+    await page.keyboard.press('Control+BracketRight');
+    await expect(workbench).toBeVisible();
+    await page.keyboard.press('Control+BracketRight');
+    await expect(workbench).toHaveCount(0);
+    await searchInput.click();
+    await page.keyboard.press('Alt+Shift+KeyM');
+    await expect(page).toHaveURL(/\/mail$/);
+
+    // Inside a `<select>` dropdown, Ctrl+[, Ctrl+], and Alt+Shift+<key> pass through without blocking.
+    await page.goto('/contacts');
+    const sortSelect = page.getByRole('combobox', { name: 'Sort contacts' });
+    await expect(sortSelect).toBeVisible();
+    await sortSelect.focus();
+    await expect(sortSelect).toBeFocused();
+    await page.keyboard.press('Control+BracketLeft');
+    await expect(contactsSidebar).toBeHidden();
+    await page.keyboard.press('Control+BracketLeft');
+    await expect(contactsSidebar).toBeVisible();
+    await sortSelect.focus();
+    await page.keyboard.press('Control+BracketRight');
+    await expect(workbench).toBeVisible();
+    await page.keyboard.press('Control+BracketRight');
+    await expect(workbench).toHaveCount(0);
+    await sortSelect.focus();
+    await page.keyboard.press('Alt+Shift+KeyM');
+    await expect(page).toHaveURL(/\/mail$/);
+
+    // User-rebound plain-letter chord (`g m` for Go to Mail) never hijacks typing in inputs,
+    // while still working outside text inputs.
+    await page.goto('/settings/shortcuts');
+    const goToMail = keysButton(page, 'Go to', 'Go to Mail');
+    await goToMail.click();
+    await page.keyboard.press('g');
+    await page.keyboard.press('m');
+    await expect(goToMail).toHaveAccessibleName(/, now G then M$/);
+
+    const filter = page.getByTestId('shortcut-settings').getByRole('searchbox', { name: 'Filter shortcuts' });
+    await filter.focus();
+    await page.keyboard.type('gm');
+    await expect(filter).toHaveValue('gm');
+    await expect(page).toHaveURL(/\/settings\/shortcuts$/);
+
+    await filter.blur();
+    await page.keyboard.press('g');
+    await page.keyboard.press('m');
+    await expect(page).toHaveURL(/\/mail$/);
   });
 });
 
@@ -454,7 +564,7 @@ test.describe('contextual ? shortcuts card', () => {
     await expect(card).toHaveCount(0);
     await expect(dropdown).toBeVisible();
     await expect(searchInput).toBeFocused();
-    await expect(page.getByTestId('header-search-scope')).toContainText('In: Calendar');
+    await expect(page.getByTestId('header-search-scope')).toContainText('in:calendar');
   });
 
   test.describe('in Drive', () => {
@@ -679,5 +789,42 @@ test.describe('contextual ? shortcuts card', () => {
 
     await card.getByRole('button', { name: 'Close keyboard shortcuts' }).click();
     await expect(card).toHaveCount(0);
+  });
+
+  test('Alt+Shift+A opens Admin for Admin users (including from text inputs) and stays hidden/inactive for regular users', async ({ page, context, browser, origin }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await post(context, origin, '/auth/setup', admin);
+    await post(context, origin, '/admin/users', {
+      email: 'regular-shortcut@outpost.test',
+      display_name: 'Regular User',
+      password: 'regular-password-123',
+    });
+
+    await page.goto('/calendar');
+    await expect(page.getByRole('heading', { level: 1, name: 'Calendar', exact: true })).toBeVisible();
+
+    // Even when focused inside a text input (header search), Alt+Shift+A navigates to /admin.
+    const searchInput = page.getByTestId('header-search-input');
+    await searchInput.click();
+    await expect(searchInput).toBeFocused();
+    await page.keyboard.press('Alt+Shift+KeyA');
+    await expect(page).toHaveURL(/\/admin/);
+
+    // Non-admin users do not see Go to Admin in Settings -> Shortcuts and Alt+Shift+A does not navigate.
+    const userContext = await browser.newContext({ baseURL: origin, serviceWorkers: 'block', viewport: { width: 1440, height: 900 } });
+    try {
+      await post(userContext, origin, '/auth/login', { identifier: 'regular-shortcut@outpost.test', password: 'regular-password-123' });
+      const userPage = await userContext.newPage();
+      await userPage.goto('/settings/shortcuts');
+      await expect(userPage.getByTestId('shortcut-settings')).toBeVisible();
+      await expect(userPage.getByTestId('shortcut-nav.settings')).toBeVisible();
+      await expect(userPage.getByTestId('shortcut-nav.admin')).toHaveCount(0);
+      await userPage.goto('/calendar');
+      await expect(userPage.getByRole('heading', { level: 1, name: 'Calendar', exact: true })).toBeVisible();
+      await userPage.keyboard.press('Alt+Shift+KeyA');
+      await expect(userPage).toHaveURL(/\/calendar/);
+    } finally {
+      await userContext.close();
+    }
   });
 });

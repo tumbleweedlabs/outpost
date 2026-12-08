@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { downloadItemURL } from '../drive/download';
 import { AddToTasksMenu } from '../tasks/add-to-tasks';
 import { LinkedTasksList } from '../tasks/linked-tasks';
-import { openTaskDialog } from '../tasks/task-float-store';
+import { openTaskDialog } from '../workbench/workbench-store';
 import { isMarkdownFile } from './api';
 import { isPlainLinkClick, noteLinkHref, readRelatedLinks, type RelatedNoteLink } from './link-api';
 

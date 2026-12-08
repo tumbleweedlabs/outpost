@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { admin, expect, openCalendarConnection, openSubscribeToCalendar, post, profile, regularUser, searchIn, test } from './instance';
+import { admin, expect, openCalendarConnection, openSubscribeToCalendar, post, profile, regularUser, searchIn, setPreferences, test } from './instance';
 import type { components } from '../src/api/schema';
 import type { Page } from '@playwright/test';
 
@@ -993,7 +993,7 @@ test('searches Calendar immediately, opens a moved occurrence, and restores the 
   await page.keyboard.press('/');
   const input = page.getByTestId('header-search-input');
   await expect(input).toBeFocused();
-  await expect(page.getByTestId('header-search-scope')).toContainText('In: Calendar');
+  await expect(page.getByTestId('header-search-scope')).toContainText('in:calendar');
   await input.fill('cafe');
   await input.press('Enter');
   const search = page.getByRole('region', { name: 'Matching events' });
@@ -1135,7 +1135,7 @@ test('names the period in one toolbar row, flags another time zone, and moves ar
     await expect(create).toHaveCount(0);
     await page.keyboard.press('/');
     await expect(page.getByTestId('header-search-input')).toBeFocused();
-    await expect(page.getByTestId('header-search-scope')).toContainText('In: Calendar');
+    await expect(page.getByTestId('header-search-scope')).toContainText('in:calendar');
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('header-search-input')).not.toBeFocused();
 
@@ -1240,7 +1240,7 @@ test('finds an event from Workspace search and keeps the results open beside the
   await page.keyboard.press('/');
   const input = page.getByTestId('header-search-input');
   await expect(input).toBeFocused();
-  await expect(page.getByTestId('header-search-scope')).toContainText('In: Calendar');
+  await expect(page.getByTestId('header-search-scope')).toContainText('in:calendar');
   await input.fill('standup');
   await input.press('Enter');
   const results = page.getByRole('region', { name: 'Matching events' });
@@ -2032,13 +2032,19 @@ test('supports right-click actions on Calendar events across views with read-onl
   const meetingCard = timed.getByRole('button', { name: 'Design review' });
   await expect(meetingCard).toBeVisible();
 
-  // 1) Writable event with meeting link: Open, Edit, Duplicate, Join meeting, Delete.
+  // 1) Writable event with meeting link: Open, Edit, Duplicate, Join meeting, Add to Tasks, Export, Move to, Delete.
   await meetingCard.click({ button: 'right' });
   const menu = page.getByRole('menu', { name: 'Actions for Design review' });
   await expect(menu).toBeVisible();
   await expect(menu.getByRole('menuitem', { name: 'Open', exact: true })).toBeVisible();
   await expect(menu.getByRole('menuitem', { name: 'Edit', exact: true })).toBeVisible();
   await expect(menu.getByRole('menuitem', { name: 'Duplicate', exact: true })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Add to Tasks: New task', exact: true })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Add to a task…', exact: true })).toBeVisible();
+  const exportItem = menu.getByRole('menuitem', { name: 'Export event', exact: true });
+  await expect(exportItem).toBeVisible();
+  await expect(exportItem).toHaveAttribute('href', /\/api\/v1\/calendar\/events\/[^/]+\/export$/);
+  await expect(exportItem).toHaveAttribute('download', '');
   await expect(menu.getByRole('menuitem', { name: 'Delete', exact: true })).toBeVisible();
   const joinItem = menu.getByRole('menuitem', { name: 'Join meeting', exact: true });
   await expect(joinItem).toBeVisible();
@@ -2281,10 +2287,94 @@ test('supports right-click on empty time slots, Month days, sidebar calendars, a
   // Empty 16:00 slot offers no New event menu when no writable calendar exists.
   await roColumn.click({ button: 'right', position: { x: Math.round(roBox!.width / 2), y: Math.round(roBox!.height * (16 / 24) + 4) } });
   await expect(page.getByRole('menu')).toHaveCount(0);
-  // Existing event with no writable calendar offers only Open (no Edit, Copy/Duplicate, or Delete).
+  // Existing event with no writable calendar offers Open, Add to Tasks, and Export (no Edit, Copy/Duplicate, Move, or Delete).
   await roTimed.getByRole('button', { name: 'Afternoon workshop' }).click({ button: 'right' });
   const roOnlyMenu = page.getByRole('menu', { name: 'Actions for Afternoon workshop' });
-  await expect(roOnlyMenu.getByRole('menuitem')).toHaveText(['Open']);
+  await expect(roOnlyMenu.getByRole('menuitem')).toHaveText([
+    'Open',
+    'Add to Tasks: New task',
+    'Add to a task…',
+    'Export event',
+  ]);
+});
+
+test('auto-shifts End when editing Start and supports right-click Move to and Add to Tasks', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const work = await post<components['schemas']['CalendarResource']>(context, origin, '/calendars', { name: 'Work' });
+  const personal = await post<components['schemas']['CalendarResource']>(context, origin, '/calendars', { name: 'Personal' });
+  const timedEvent = await post<components['schemas']['CalendarEventDocument']>(context, origin, '/calendar/events', {
+    calendar_id: work.id,
+    summary: 'Design sprint',
+    start: '2027-03-16T09:00:00',
+    end: '2027-03-16T11:00:00',
+    timezone: 'UTC',
+  });
+  await post(context, origin, '/calendar/events', {
+    calendar_id: work.id,
+    summary: 'Offsite retreat',
+    start: '2027-03-16',
+    end: '2027-03-19',
+  });
+  await setPreferences(context, origin, { calendar_timezone: 'UTC' });
+
+  // 1) Timed event Start -> End auto-shift preserves custom 2-hour duration and recovers if End < Start.
+  await page.goto(`/calendar?view=day&date=2027-03-16&event=${encodeURIComponent(timedEvent.id)}`);
+  const popover = page.getByTestId('calendar-event-popover');
+  await expect(popover).toBeVisible();
+  await popover.getByRole('button', { name: 'Edit event', exact: true }).click();
+  await popover.getByRole('button', { name: 'More options', exact: true }).click();
+  const editDialog = page.getByRole('dialog', { name: 'Edit event' });
+  await expect(editDialog).toBeVisible();
+  const startInput = editDialog.getByLabel('Start', { exact: true });
+  const endInput = editDialog.getByLabel('End', { exact: true });
+  await expect(startInput).toHaveValue('2027-03-16T09:00');
+  await expect(endInput).toHaveValue('2027-03-16T11:00');
+
+  await startInput.fill('2027-03-16T14:00');
+  await expect(endInput).toHaveValue('2027-03-16T16:00');
+
+  // If End was manually placed before Start, shifting Start applies a positive 1-hour fallback.
+  await endInput.fill('2027-03-16T12:00');
+  await startInput.fill('2027-03-16T15:00');
+  await expect(endInput).toHaveValue('2027-03-16T16:00');
+  await editDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(editDialog).toHaveCount(0);
+
+  // 2) Multi-day all-day event Start -> End auto-shift preserves 3-day span.
+  await page.getByRole('button', { name: 'Offsite retreat', exact: true }).click();
+  await expect(popover).toBeVisible();
+  await popover.getByRole('button', { name: 'Edit event', exact: true }).click();
+  await expect(editDialog).toBeVisible();
+  await expect(editDialog.getByLabel('Start', { exact: true })).toHaveValue('2027-03-16');
+  await expect(editDialog.getByLabel('End', { exact: true })).toHaveValue('2027-03-19');
+  await editDialog.getByLabel('Start', { exact: true }).fill('2027-03-20');
+  await expect(editDialog.getByLabel('End', { exact: true })).toHaveValue('2027-03-23');
+  await editDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(editDialog).toHaveCount(0);
+
+  // 3) Right-click Move to moves the event to another writable Calendar and Add to Tasks opens quick-add.
+  const sprintCard = page.getByRole('region', { name: 'Timed events' }).getByRole('button', { name: 'Design sprint' });
+  await expect(sprintCard).toBeVisible();
+  await sprintCard.click({ button: 'right' });
+  const sprintMenu = page.getByRole('menu', { name: 'Actions for Design sprint' });
+  await expect(sprintMenu).toBeVisible();
+  await expect(sprintMenu.getByRole('menuitem', { name: 'Move to Personal', exact: true })).toBeVisible();
+  const movedResponse = page.waitForResponse(
+    (res) => res.url().endsWith(`/api/v1/calendar/events/${timedEvent.id}`) && res.request().method() === 'PATCH' && res.ok(),
+  );
+  await sprintMenu.getByRole('menuitem', { name: 'Move to Personal', exact: true }).click();
+  await movedResponse;
+
+  const afterMoveRes = await context.request.get(`${origin}/api/v1/calendar/events/${timedEvent.id}`);
+  await expect(afterMoveRes).toBeOK();
+  const afterMove = (await afterMoveRes.json()) as { calendar_id: string };
+  expect(afterMove.calendar_id).toBe(personal.id);
+
+  // Right-click "Add to Tasks: New task" opens the Workbench quick-add prefilled with the event.
+  await sprintCard.click({ button: 'right' });
+  await expect(sprintMenu).toBeVisible();
+  await sprintMenu.getByRole('menuitem', { name: 'Add to Tasks: New task', exact: true }).click();
+  await expect(page.getByTestId('workbench-quick-add')).toHaveValue('Design sprint');
 });
 
 test('pre-selects Default Calendar in quick-create and event editor while keeping an existing event calendar', async ({ page, context, origin, dataDir }) => {

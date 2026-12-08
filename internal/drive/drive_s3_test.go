@@ -1497,9 +1497,14 @@ func TestDriveS3FailedRetentionDoesNotBlockOtherWrites(t *testing.T) {
 	if data, _ := s3.Object(bucket, key); string(data) != "external replacement" {
 		t.Fatalf("retention removed the outside replacement: %q", data)
 	}
-	jobs := list()
-	if len(jobs) != 2 {
-		t.Fatalf("retention requeued the same failed cleanup: %+v", jobs)
+	var purgeJobs []drive.S3JobActivity
+	for _, job := range list() {
+		if job.Operation == drive.S3Purge {
+			purgeJobs = append(purgeJobs, job)
+		}
+	}
+	if len(purgeJobs) != 1 || purgeJobs[0].Status != "failed" || purgeJobs[0].Attempts != 1 {
+		t.Fatalf("retention requeued the same failed cleanup: %+v", purgeJobs)
 	}
 }
 

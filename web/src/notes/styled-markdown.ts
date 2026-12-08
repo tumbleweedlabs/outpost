@@ -3,8 +3,20 @@ import { EditorSelection, EditorState as State, findClusterBreak, Prec, type Tra
 import { Decoration, EditorView, keymap, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import { pendingStart } from './format-commands';
 import { idleSourceDecorations, selectionTouches } from './idle-source';
+import { listPaste } from './list-paste';
 import { frontmatterEnd } from './obsidian-syntax';
-import { CalloutLabel, CommentWidget, ListMarkWidget, TableWidget, TaskWidget, type TableRow } from './styled-widgets';
+import {
+  BULLET_MARKER_WIDTH_EM,
+  CalloutLabel,
+  CommentWidget,
+  LIST_INDENT_STEP_EM,
+  ListMarkWidget,
+  TASK_MARKER_WIDTH_EM,
+  TableWidget,
+  TaskWidget,
+  orderedMarkerWidthEm,
+  type TableRow,
+} from './styled-widgets';
 
 type MarkdownNode = ReturnType<typeof syntaxTree>['topNode'];
 
@@ -113,6 +125,38 @@ interface StyledDecorations {
 
 const pendingFormats = [['**', '**'], ['~~', '~~'], ['*', '*']] as const;
 
+// Outranks CodeMirror's unlayered base `.cm-line { padding: 0 2px 0 6px }` rule.
+const styledListTheme = EditorView.theme({
+  '.cm-line.cm-styled-list-line': {
+    paddingInline: 'calc(6px + min(var(--cm-list-indent, 0em), 45%) + var(--cm-list-marker, 0em)) 2px',
+    textIndent: 'calc(-1 * var(--cm-list-marker, 0em))',
+  },
+  '.cm-line.cm-styled-list-line > *': {
+    textIndent: '0',
+  },
+});
+
+function indentColumns(leading: string, tabSize: number): number {
+  let cols = 0;
+  for (const ch of leading) {
+    cols += ch === '\t' ? tabSize - (cols % tabSize) : 1;
+  }
+  return cols;
+}
+
+function formatEm(value: number): string {
+  return `${Number(value.toFixed(3))}em`;
+}
+
+function listLineDecoration(indentEm: number, markerEm: number): Decoration {
+  return Decoration.line({
+    class: 'cm-styled-list-line',
+    attributes: {
+      style: `--cm-list-indent: ${formatEm(indentEm)}; --cm-list-marker: ${formatEm(markerEm)};`,
+    },
+  });
+}
+
 function inlineDecorations(view: EditorView): StyledDecorations {
   const { state } = view;
   const visible = view.viewport;
@@ -126,6 +170,14 @@ function inlineDecorations(view: EditorView): StyledDecorations {
     decorations.push(decoration.range(from, to));
     atomic.push(hiddenMark.range(from, to));
     if (inline) inlineMarks.push(hiddenMark.range(from, to));
+  }
+
+  function applyListHangingIndent(lineFrom: number, markerStart: number, markerEm: number): number {
+    const leading = state.sliceDoc(lineFrom, markerStart);
+    if (!/^[ \t]*$/.test(leading)) return markerStart;
+    const indentEm = indentColumns(leading, state.tabSize) * LIST_INDENT_STEP_EM;
+    decorations.push(listLineDecoration(indentEm, markerEm).range(lineFrom));
+    return lineFrom;
   }
 
   function result(): StyledDecorations {
@@ -168,7 +220,8 @@ function inlineDecorations(view: EditorView): StyledDecorations {
         const label = readText(state, node.parent!, to, line.to).trim() || 'Task';
         const checked = /[xX]/.test(state.sliceDoc(from + 1, from + 2));
         const widget = new TaskWidget(from + 1, checked, label);
-        conceal(start, to + space, false, Decoration.replace({ widget }));
+        const replaceFrom = applyListHangingIndent(line.from, start, TASK_MARKER_WIDTH_EM);
+        conceal(replaceFrom, to + space, false, Decoration.replace({ widget }));
         if (checked) {
           const textStart = to + /^[ \t]*/.exec(state.sliceDoc(to, line.to))![0].length;
           if (textStart < line.to) decorations.push(doneTask.range(textStart, line.to));
@@ -210,9 +263,13 @@ function inlineDecorations(view: EditorView): StyledDecorations {
       } else if (name === 'ListMark' && !node.parent?.getChild('Task')) {
         const list = node.parent?.parent?.name;
         if (list === 'BulletList' || list === 'OrderedList') {
+          const line = state.doc.lineAt(from);
           const space = /[ \t]/.test(state.sliceDoc(to, to + 1)) ? 1 : 0;
-          const text = list === 'BulletList' ? '•' : state.sliceDoc(from, to);
-          conceal(from, to + space, false, Decoration.replace({ widget: new ListMarkWidget(text) }));
+          const rawMarker = state.sliceDoc(from, to);
+          const text = list === 'BulletList' ? '•' : rawMarker;
+          const markerEm = list === 'BulletList' ? BULLET_MARKER_WIDTH_EM : orderedMarkerWidthEm(rawMarker);
+          const replaceFrom = applyListHangingIndent(line.from, from, markerEm);
+          conceal(replaceFrom, to + space, false, Decoration.replace({ widget: new ListMarkWidget(text) }));
         }
       } else if (name === 'QuoteMark') {
         let quote = node.parent;
@@ -389,9 +446,11 @@ const inlinePreview = ViewPlugin.fromClass(class {
 }, { decorations: (plugin) => plugin.value.decorations });
 
 export const styledMarkdown = [
+  styledListTheme,
   idleWidgets,
   inlinePreview,
   caretAfterLineMarker,
+  listPaste,
   EditorView.atomicRanges.of((view) => view.plugin(inlinePreview)?.value.atomic ?? Decoration.none),
   Prec.highest(keymap.of([
     { key: 'ArrowLeft', run: leaveLineMarkerBack },

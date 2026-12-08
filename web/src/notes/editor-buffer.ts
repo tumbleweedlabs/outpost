@@ -1,5 +1,5 @@
 import { autocompletion } from '@codemirror/autocomplete';
-import { Annotation, Compartment, EditorState, StateField, Text, type Extension } from '@codemirror/state';
+import { Annotation, Compartment, EditorSelection, EditorState, StateField, Text, Transaction, type Extension } from '@codemirror/state';
 import {
   Decoration,
   EditorView,
@@ -8,6 +8,7 @@ import {
   keymap,
   lineNumbers,
   type DecorationSet,
+  type KeyBinding,
 } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
@@ -25,6 +26,23 @@ import { completeWikilink, wikilinkWidgets } from './wikilink-editor';
 
 export type EditorMode = 'styled' | 'raw';
 export const propertyEdit = Annotation.define<boolean>();
+export const externalSync = Annotation.define<boolean>();
+
+/**
+ * CodeMirror's default keymap minus bindings that collide with Outpost's global
+ * shell shortcuts:
+ * - `Mod-[` and `Mod-]` (which bind `Ctrl-[` / `Ctrl-]` on Windows/Linux and
+ *   would swallow the drawer toggles; `Tab` / `Shift+Tab` handles indenting)
+ * - `mac: 'Shift-Alt-m'` (`toggleTabFocusMode`), which would otherwise swallow
+ *   `Option+Shift+M` (`nav.email`) on macOS.
+ */
+export const editorDefaultKeymap: readonly KeyBinding[] = defaultKeymap
+  .filter((binding) => binding.key !== 'Mod-[' && binding.key !== 'Mod-]')
+  .map((binding) => {
+    if (binding.mac !== 'Shift-Alt-m') return binding;
+    const { mac: _dropped, ...rest } = binding;
+    return rest;
+  });
 
 /**
  * Detect whether a UTF-8 Markdown document uses pure CRLF line endings.
@@ -45,6 +63,67 @@ export function detectLineSeparator(content: string): '\r\n' | '\n' {
  */
 export function serializeEditorDoc(state: EditorState): string {
   return state.doc.sliceString(0, state.doc.length, state.lineBreak);
+}
+
+/**
+ * Synchronize a live CodeMirror view with an external draft update (for example
+ * from another editor in the same tab sharing the same NoteSession, or a
+ * programmatic clear after Save as Note) without triggering onDocChange back
+ * into the session or polluting local undo history.
+ */
+export function syncEditorDoc(
+  view: EditorView,
+  nextDoc: string,
+  rebuildState: (doc: string) => EditorState,
+): boolean {
+  const currentDoc = serializeEditorDoc(view.state);
+  if (currentDoc === nextDoc) return false;
+
+  const nextLineSeparator = detectLineSeparator(nextDoc);
+  if (nextLineSeparator !== view.state.lineBreak) {
+    const state = rebuildState(nextDoc);
+    const previous = view.state.selection;
+    const clamp = (position: number) => Math.min(position, state.doc.length);
+    const selection = EditorSelection.create(
+      previous.ranges.map(({ anchor, head }) => EditorSelection.range(clamp(anchor), clamp(head))),
+      previous.mainIndex,
+    );
+    const { scrollTop, scrollLeft } = view.scrollDOM;
+    view.setState(state.update({ selection }).state);
+    view.scrollDOM.scrollTop = scrollTop;
+    view.scrollDOM.scrollLeft = scrollLeft;
+    return true;
+  }
+
+  const currentInternal = view.state.doc.toString();
+  const nextInternal = nextLineSeparator === '\r\n'
+    ? nextDoc.split('\r\n').join('\n')
+    : nextDoc;
+
+  let prefix = 0;
+  const maxPrefix = Math.min(currentInternal.length, nextInternal.length);
+  while (prefix < maxPrefix && currentInternal.charCodeAt(prefix) === nextInternal.charCodeAt(prefix)) {
+    prefix++;
+  }
+  let suffix = 0;
+  const maxSuffix = Math.min(currentInternal.length - prefix, nextInternal.length - prefix);
+  while (
+    suffix < maxSuffix &&
+    currentInternal.charCodeAt(currentInternal.length - 1 - suffix) ===
+      nextInternal.charCodeAt(nextInternal.length - 1 - suffix)
+  ) {
+    suffix++;
+  }
+
+  const from = prefix;
+  const to = currentInternal.length - suffix;
+  const insert = nextInternal.slice(prefix, nextInternal.length - suffix);
+
+  view.dispatch({
+    changes: { from, to, insert },
+    annotations: [externalSync.of(true), Transaction.addToHistory.of(false)],
+  });
+  return true;
 }
 
 export const outpostHighlightStyle = HighlightStyle.define([
@@ -95,6 +174,7 @@ const styledFrontmatter = StateField.define<DecorationSet>({
 
 const protectHiddenFrontmatter = EditorState.changeFilter.of((transaction) => {
   if (!transaction.docChanged || transaction.annotation(propertyEdit) ||
+    transaction.annotation(externalSync) ||
     transaction.isUserEvent('undo') || transaction.isUserEvent('redo')) return true;
   const hidden = transaction.startState.field(styledFrontmatter).iter();
   if (!hidden.value) return true;
@@ -121,14 +201,25 @@ export function createStyledExtension(openTemplate?: OpenTemplatePicker): Extens
   ];
 }
 
-// CodeMirror's own base theme sets a monospace font outside our CSS layers, so
-// the font for each mode is set here, where it outranks that default.
+// CodeMirror's own base theme sets fonts and black cursors outside our CSS
+// layers, so both mode typography and theme-aware cursors are set here, where
+// they outrank those defaults.
+const cursorThemeSpec = {
+  '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--accent)' },
+  '.cm-content': { caretColor: 'var(--accent)' },
+  '@media (forced-colors: active)': {
+    '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'CanvasText' },
+    '.cm-content': { caretColor: 'auto' },
+  },
+};
 const styledTheme = EditorView.theme({
+  ...cursorThemeSpec,
   '.cm-scroller': { fontFamily: 'var(--font-sans)', fontSize: '0.96875rem', lineHeight: '1.7' },
   // Writing, not code: no bar behind the line the cursor is on.
   '.cm-activeLine': { backgroundColor: 'transparent' },
 });
 const rawTheme = EditorView.theme({
+  ...cursorThemeSpec,
   '.cm-scroller': { fontFamily: 'var(--font-mono)', fontSize: '0.875rem', lineHeight: '1.65' },
   // Override CodeMirror's unlayered light/dark gutter band and border so only
   // halftoned line numbers render transparently in both light and dark themes.
@@ -217,7 +308,7 @@ export function createMarkdownEditorState({
             },
           }]
         : []),
-      ...defaultKeymap,
+      ...editorDefaultKeymap,
       ...historyKeymap,
       ...searchKeymap,
       indentWithTab,
@@ -230,7 +321,7 @@ export function createMarkdownEditorState({
   if (onDocChange) {
     extensions.push(
       EditorView.updateListener.of((update) => {
-        if (update.docChanged) {
+        if (update.docChanged && !update.transactions.every((tr) => tr.annotation(externalSync))) {
           onDocChange(serializeEditorDoc(update.state));
         }
       }),

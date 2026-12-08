@@ -4,6 +4,7 @@ import {
   configuredShortcuts,
   contextualShortcutGroups,
   createShortcutMatcher,
+  deleteLegacyShortcutAliases,
   destructiveShortcutActions,
   keyboardStrokes,
   parseBinding,
@@ -16,7 +17,20 @@ import {
   type ShortcutActionId,
   type ShortcutDefinition,
 } from './registry';
-import { createShortcutCoordinator, shouldIgnoreShortcutKeyEvent } from './use-shortcuts';
+import {
+  createShortcutCoordinator,
+  isEditingTarget,
+  isSelectTarget,
+  isTextEntryTarget,
+  isWorkbenchTarget,
+  SELECT_TARGET_SELECTOR,
+  shortcutTargetKind,
+  shouldIgnoreShortcutKeyEvent,
+  shouldSkipGlobalKeyDownForTarget,
+  TEXT_ENTRY_TARGET_SELECTOR,
+  WORKBENCH_TARGET_SELECTOR,
+} from './use-shortcuts';
+import { editorDefaultKeymap } from '../notes/editor-buffer';
 
 type TestActionId = (typeof shortcuts)[number]['id'] | 'email.replyAll';
 
@@ -63,13 +77,13 @@ describe('workspace shortcuts', () => {
 
   it('keeps valid swaps and falls back for conflicting saved bindings', () => {
     const definitions = configuredShortcuts({
-      'nav.drive': 'alt+shift+e', 'nav.email': 'alt+shift+d',
+      'nav.drive': 'alt+shift+m', 'nav.email': 'alt+shift+d',
       'nav.notes': 'q', 'nav.contacts': 'q', 'nav.settings': 'y s',
     });
     const matcher = createShortcutMatcher(definitions);
     expect(matcher.press('q', 0)).toBeNull();
     expect(matcher.press('alt+shift+d', 200)).toEqual({ action: 'nav.email' });
-    expect(matcher.press('alt+shift+e', 300)).toEqual({ action: 'nav.drive' });
+    expect(matcher.press('alt+shift+m', 300)).toEqual({ action: 'nav.drive' });
     expect(matcher.press('alt+shift+n', 400)).toEqual({ action: 'nav.notes' });
     matcher.press('y', 500);
     expect(matcher.press('s', 600)).toEqual({ action: 'nav.settings' });
@@ -201,7 +215,7 @@ describe('workspace shortcuts', () => {
     expect(outsidePillarMatcher.press('i', 200)).toBeNull();
     expect(outsidePillarMatcher.press('v', 250)).toBeNull();
     expect(outsidePillarMatcher.press('?', 300)).toEqual({ action: 'shell.cheatSheet' });
-    expect(outsidePillarMatcher.press('alt+shift+e', 500)).toEqual({ action: 'nav.email' });
+    expect(outsidePillarMatcher.press('alt+shift+m', 500)).toEqual({ action: 'nav.email' });
   });
 
   it('coordinates shell chords and pillar single-key shortcuts across registrations', () => {
@@ -284,22 +298,53 @@ function layout(keys: Record<string, string>) {
 describe('Pillar navigation shortcuts', () => {
   it('opens each Pillar and User Settings with Alt+Shift and its letter, and no longer with G', () => {
     const matcher = createShortcutMatcher(shortcuts);
-    expect(matcher.press('alt+shift+e', 0)).toEqual({ action: 'nav.email' });
+    expect(matcher.press('alt+shift+m', 0)).toEqual({ action: 'nav.email' });
+    expect(matcher.press('alt+shift+e', 0)).toBeNull();
     expect(matcher.press('alt+shift+d', 1)).toEqual({ action: 'nav.drive' });
     expect(matcher.press('alt+shift+n', 2)).toEqual({ action: 'nav.notes' });
     expect(matcher.press('alt+shift+c', 3)).toEqual({ action: 'nav.calendar' });
     expect(matcher.press('alt+shift+k', 4)).toEqual({ action: 'nav.contacts' });
     expect(matcher.press('alt+shift+s', 5)).toEqual({ action: 'nav.settings' });
-    expect(matcher.press('g', 6)).toBeNull();
-    expect(matcher.press('e', 7)).toBeNull();
+    expect(matcher.press('alt+shift+a', 6)).toEqual({ action: 'nav.admin' });
+    expect(matcher.press('g', 7)).toBeNull();
+    expect(matcher.press('e', 8)).toBeNull();
     expect(validateBindings({})).toEqual({});
+  });
+
+  it('allows nav.admin inside text inputs and select dropdowns when registered for Admin users', () => {
+    const fired: ShortcutActionId[] = [];
+    const coordinator = createShortcutCoordinator();
+    const unregister = coordinator.register({
+      order: 1,
+      definitions: shortcuts,
+      activePillar: 'Email',
+      onAction: (action) => fired.push(action),
+    });
+
+    expect(coordinator.dispatch('alt+shift+a', 10, 'text')).toBe(true);
+    expect(coordinator.dispatch('alt+shift+a', 20, 'select')).toBe(true);
+    expect(fired).toEqual(['nav.admin', 'nav.admin']);
+    unregister();
+
+    // Non-admin users filter nav.admin out of active shortcuts so Alt+Shift+A does nothing.
+    const nonAdminFired: ShortcutActionId[] = [];
+    const unregisterNonAdmin = coordinator.register({
+      order: 1,
+      definitions: shortcuts.filter(({ id }) => id !== 'nav.admin'),
+      activePillar: 'Email',
+      onAction: (action) => nonAdminFired.push(action),
+    });
+    expect(coordinator.dispatch('alt+shift+a', 30, 'none')).toBe(false);
+    expect(nonAdminFired).toEqual([]);
+    unregisterNonAdmin();
   });
 
   it('matches the physical key when macOS Option+Shift types an accented character', () => {
     // What a Mac with a US keyboard reports for Option+Shift and each letter.
     const typed = [
-      ['´', 'KeyE', 'nav.email'], ['Î', 'KeyD', 'nav.drive'], ['˜', 'KeyN', 'nav.notes'],
+      ['Â', 'KeyM', 'nav.email'], ['Î', 'KeyD', 'nav.drive'], ['˜', 'KeyN', 'nav.notes'],
       ['Ç', 'KeyC', 'nav.calendar'], ['\uf8ff', 'KeyK', 'nav.contacts'], ['Í', 'KeyS', 'nav.settings'],
+      ['Å', 'KeyA', 'nav.admin'],
     ] as const;
     const matcher = createShortcutMatcher(shortcuts);
     for (const [key, code, action] of typed) {
@@ -323,9 +368,9 @@ describe('Pillar navigation shortcuts', () => {
     expect(keyboardStrokes(keyPress('Æ', 'KeyQ', { alt: true, shift: true }))).toEqual(['alt+shift+æ', 'alt+shift+q']);
 
     // A Russian keyboard prints no Latin letter on the key, so the US letter stands in.
-    const russian = layout({ KeyE: 'у', KeyD: 'в' });
+    const russian = layout({ KeyM: 'ь', KeyD: 'в' });
     const matcher = createShortcutMatcher(shortcuts);
-    expect(matcher.press(keyboardStrokes(keyPress('У', 'KeyE', { alt: true, shift: true }), russian), 0)).toEqual({ action: 'nav.email' });
+    expect(matcher.press(keyboardStrokes(keyPress('Ь', 'KeyM', { alt: true, shift: true }), russian), 0)).toEqual({ action: 'nav.email' });
     expect(matcher.press(keyboardStrokes(keyPress('В', 'KeyD', { alt: true, shift: true }), russian), 1)).toEqual({ action: 'nav.drive' });
   });
 
@@ -345,7 +390,7 @@ describe('Pillar navigation shortcuts', () => {
   });
 
   it('leaves a key press alone when Alt is not held, when it is AltGr, or when it already names its key', () => {
-    expect(keyboardStrokes(keyPress('E', 'KeyE', { alt: true, shift: true }))).toEqual(['alt+shift+e']);
+    expect(keyboardStrokes(keyPress('M', 'KeyM', { alt: true, shift: true }))).toEqual(['alt+shift+m']);
     expect(keyboardStrokes(keyPress('e', 'KeyE'))).toEqual(['e']);
     expect(keyboardStrokes(keyPress('é', 'Digit2'))).toEqual(['é']);
     expect(keyboardStrokes(keyPress('?', 'Slash', { shift: true }))).toEqual(['?']);
@@ -381,23 +426,240 @@ describe('Pillar navigation shortcuts', () => {
     expect(saved.find(({ id }) => id === 'nav.notes')?.binding).toBe('alt+shift+n');
   });
 
-  it('keeps Alt+Shift typing in a text field out of the shortcuts', () => {
+  it('binds Ctrl+[ (Toggle App Drawer) and Ctrl+] (Toggle Workbench) with physical bracket matching on European layouts', () => {
+    const sidebar = shortcuts.find((entry) => entry.id === 'shell.toggleSidebar');
+    const workbench = shortcuts.find((entry) => entry.id === 'shell.toggleWorkbench');
+    expect(sidebar?.label).toBe('Toggle App Drawer');
+    expect(sidebar?.binding).toBe('ctrl+[');
+    expect(workbench?.label).toBe('Toggle Workbench');
+    expect(workbench?.binding).toBe('ctrl+]');
+
+    const matcher = createShortcutMatcher(shortcuts);
+    // Bare `[` and `]` no longer trigger drawer toggles so typing Markdown brackets works everywhere.
+    expect(matcher.press('[', 0)).toBeNull();
+    expect(matcher.press(']', 1)).toBeNull();
+
+    // US layout: Ctrl+[ and Ctrl+] match directly.
+    expect(matcher.press(keyboardStrokes(keyPress('[', 'BracketLeft', { ctrl: true })), 2)).toEqual({ action: 'shell.toggleSidebar' });
+    expect(matcher.press(keyboardStrokes(keyPress(']', 'BracketRight', { ctrl: true })), 3)).toEqual({ action: 'shell.toggleWorkbench' });
+
+    // German layout: BracketLeft is ü, BracketRight is +.
+    const german = layout({ BracketLeft: 'ü', BracketRight: '+' });
+    expect(keyboardStrokes(keyPress('ü', 'BracketLeft', { ctrl: true }), german)).toEqual(['ctrl+ü', 'ctrl+[']);
+    expect(keyboardStrokes(keyPress('+', 'BracketRight', { ctrl: true }), german)).toEqual(['ctrl++', 'ctrl+]']);
+    expect(matcher.press(keyboardStrokes(keyPress('ü', 'BracketLeft', { ctrl: true }), german), 4)).toEqual({ action: 'shell.toggleSidebar' });
+    expect(matcher.press(keyboardStrokes(keyPress('+', 'BracketRight', { ctrl: true }), german), 5)).toEqual({ action: 'shell.toggleWorkbench' });
+
+    // French AZERTY layout: BracketLeft is Dead (^), BracketRight is $.
+    const french = layout({ BracketLeft: '^', BracketRight: '$' });
+    expect(matcher.press(keyboardStrokes(keyPress('Dead', 'BracketLeft', { ctrl: true }), french), 6)).toEqual({ action: 'shell.toggleSidebar' });
+    expect(matcher.press(keyboardStrokes(keyPress('$', 'BracketRight', { ctrl: true }), french), 7)).toEqual({ action: 'shell.toggleWorkbench' });
+
+    // Nordic layout: BracketLeft is å, BracketRight is Dead (¨).
+    const nordic = layout({ BracketLeft: 'å', BracketRight: '¨' });
+    expect(matcher.press(keyboardStrokes(keyPress('å', 'BracketLeft', { ctrl: true }), nordic), 8)).toEqual({ action: 'shell.toggleSidebar' });
+    expect(matcher.press(keyboardStrokes(keyPress('Dead', 'BracketRight', { ctrl: true }), nordic), 9)).toEqual({ action: 'shell.toggleWorkbench' });
+
+    // AltGraph and Shift+Ctrl+[ (`{`) must not falsely match `ctrl+[`.
+    expect(keyboardStrokes(keyPress('ü', 'BracketLeft', { ctrl: true, alt: true, altGraph: true }), german)).toEqual(['ctrl+alt+ü']);
+    expect(matcher.press(keyboardStrokes(keyPress('ü', 'BracketLeft', { ctrl: true, alt: true, altGraph: true }), german), 10)).toBeNull();
+    expect(keyboardStrokes(keyPress('{', 'BracketLeft', { ctrl: true, shift: true }))).toEqual(['ctrl+{']);
+    expect(matcher.press(keyboardStrokes(keyPress('{', 'BracketLeft', { ctrl: true, shift: true })), 11)).toBeNull();
+  });
+
+  it('preserves user overrides saved under legacy shell.toggleTaskList for shell.toggleWorkbench', () => {
+    const migrated = configuredShortcuts({ 'shell.toggleTaskList': 'alt+w' });
+    expect(migrated.find((entry) => entry.id === 'shell.toggleWorkbench')?.binding).toBe('alt+w');
+    expect(createShortcutMatcher(migrated).press('alt+w', 0)).toEqual({ action: 'shell.toggleWorkbench' });
+    expect(createShortcutMatcher(migrated).press('ctrl+]', 1)).toBeNull();
+
+    // Explicit override under shell.toggleWorkbench wins over legacy shell.toggleTaskList.
+    const both = configuredShortcuts({
+      'shell.toggleTaskList': 'alt+w',
+      'shell.toggleWorkbench': 'alt+b',
+    });
+    expect(both.find((entry) => entry.id === 'shell.toggleWorkbench')?.binding).toBe('alt+b');
+
+    const mutable: Record<string, string> = { 'shell.toggleTaskList': 'alt+w', 'nav.email': 'g m' };
+    deleteLegacyShortcutAliases(mutable, 'shell.toggleWorkbench');
+    expect(mutable).toEqual({ 'nav.email': 'g m' });
+  });
+
+  it('allows modified nav.* and drawer toggles inside text-entry targets while blocking rebound plain-letter chords and non-allowed actions', () => {
     const coordinator = createShortcutCoordinator();
     const fired: string[] = [];
     const unregister = coordinator.register({
-      order: 1, definitions: shortcuts, activePillar: null, onAction: (action) => fired.push(action),
+      order: 1, definitions: shortcuts, activePillar: 'Drive', onAction: (action) => fired.push(action),
     });
-    const optionShiftE = keyboardStrokes(keyPress('´', 'KeyE', { alt: true, shift: true }));
-    expect(coordinator.dispatch(optionShiftE, 0, true)).toBe(false);
-    expect(fired).toEqual([]);
-    expect(coordinator.dispatch(optionShiftE, 1, false)).toBe(true);
-    expect(fired).toEqual(['nav.email']);
+
+    // Early-return gate in onGlobalKeyDown lets Alt/Ctrl/Meta through inside text-entry targets
+    // and skips unmodified or Shift-only keystrokes.
+    expect(shouldSkipGlobalKeyDownForTarget('text', { altKey: false, ctrlKey: false, metaKey: false })).toBe(true);
+    expect(shouldSkipGlobalKeyDownForTarget('text', { altKey: true, ctrlKey: false, metaKey: false })).toBe(false);
+    expect(shouldSkipGlobalKeyDownForTarget('text', { altKey: false, ctrlKey: true, metaKey: false })).toBe(false);
+    expect(shouldSkipGlobalKeyDownForTarget('text', { altKey: false, ctrlKey: false, metaKey: true })).toBe(false);
+    // `<select>` dropdowns never hit the text-entry early return.
+    expect(shouldSkipGlobalKeyDownForTarget('select', { altKey: false, ctrlKey: false, metaKey: false })).toBe(false);
+
+    // Modified nav.* (including macOS Option+Shift+M -> Â) and Ctrl+[/] fire while editing text.
+    const optionShiftM = keyboardStrokes(keyPress('Â', 'KeyM', { alt: true, shift: true }));
+    expect(coordinator.dispatch(optionShiftM, 0, 'text')).toBe(true);
+    expect(coordinator.dispatch('alt+shift+d', 1, true)).toBe(true);
+    expect(coordinator.dispatch('ctrl+[', 2, 'text')).toBe(true);
+    expect(coordinator.dispatch('ctrl+]', 3, 'text')).toBe(true);
+    // Non-allowed modified Pillar shortcut (`drive.hiddenFiles` = `mod+.`) stays blocked in text fields.
+    expect(coordinator.dispatch('ctrl+.', 4, 'text')).toBe(false);
+    expect(fired).toEqual(['nav.email', 'nav.drive', 'shell.toggleSidebar', 'shell.toggleWorkbench']);
     unregister();
+
+    // User-rebound plain-letter / Shift-only / two-key chords for nav.* or drawer toggles
+    // never hijack typing inside text-entry targets, but still fire outside text fields.
+    const customDefs = configuredShortcuts({
+      'nav.email': 'g m',
+      'shell.toggleSidebar': 'shift+b',
+      'shell.toggleWorkbench': 'q',
+    });
+    const customFired: string[] = [];
+    const unregCustom = coordinator.register({
+      order: 2, definitions: customDefs, activePillar: 'Notes', onAction: (action) => customFired.push(action),
+    });
+    expect(coordinator.dispatch('g', 10, 'text')).toBe(false);
+    expect(coordinator.dispatch('m', 11, 'text')).toBe(false);
+    expect(coordinator.dispatch('shift+b', 12, 'text')).toBe(false);
+    expect(coordinator.dispatch('q', 13, 'text')).toBe(false);
+    expect(customFired).toEqual([]);
+
+    expect(coordinator.dispatch('g', 20, 'none')).toBe(true);
+    expect(coordinator.dispatch('m', 21, 'none')).toBe(true);
+    expect(coordinator.dispatch('shift+b', 22, 'none')).toBe(true);
+    expect(coordinator.dispatch('q', 23, 'none')).toBe(true);
+    expect(customFired).toEqual(['nav.email', 'shell.toggleSidebar', 'shell.toggleWorkbench']);
+    unregCustom();
+  });
+
+  it('isolates background Pillar shortcuts when focus is inside [data-workbench] while keeping shell toggles active', () => {
+    const fakeEl = (matchedSelectors: readonly string[]) => ({
+      isContentEditable: false,
+      closest: (selector: string) => (matchedSelectors.includes(selector) ? {} : null),
+    }) as unknown as EventTarget;
+
+    const workbenchButton = fakeEl([WORKBENCH_TARGET_SELECTOR]);
+    const workbenchInput = fakeEl([TEXT_ENTRY_TARGET_SELECTOR, WORKBENCH_TARGET_SELECTOR]);
+    expect(isWorkbenchTarget(workbenchButton)).toBe(true);
+    expect(shortcutTargetKind(workbenchButton)).toBe('workbench');
+    expect(shortcutTargetKind(workbenchInput)).toBe('text');
+
+    const coordinator = createShortcutCoordinator();
+    const fired: ShortcutActionId[] = [];
+    const unregMail = coordinator.register({
+      order: 1,
+      definitions: shortcuts,
+      activePillar: 'Email',
+      onAction: (action) => fired.push(action),
+    });
+
+    // Background Mail shortcuts and Pillar-level `c` never fire while focus is inside Workbench.
+    for (const key of ['j', 'k', 'e', '#', 'c']) {
+      expect(coordinator.dispatch(key, 0, 'workbench')).toBe(false);
+    }
+    // Shell toggle & nav shortcuts still work from Workbench.
+    expect(coordinator.dispatch('ctrl+]', 10, 'workbench')).toBe(true);
+    expect(coordinator.dispatch('alt+shift+d', 20, 'workbench')).toBe(true);
+    expect(fired).toEqual(['shell.toggleWorkbench', 'nav.drive']);
+    unregMail();
+
+    // Background Tasks shortcuts (including Delete) never fire while focus is inside Workbench.
+    const tasksFired: ShortcutActionId[] = [];
+    const unregTasks = coordinator.register({
+      order: 2,
+      definitions: shortcuts,
+      activePillar: 'Tasks',
+      onAction: (action) => tasksFired.push(action),
+    });
+    for (const key of ['j', 'k', 'e', '#', 'delete', 'x']) {
+      expect(coordinator.dispatch(key, 30, 'workbench')).toBe(false);
+    }
+    expect(tasksFired).toEqual([]);
+    unregTasks();
+  });
+
+  it('splits text-entry targets from <select> dropdowns and passes shell shortcuts through <select> without hijacking Pillar keys', () => {
+    const fakeEl = (matchedSelectors: readonly string[], isContentEditable = false) => ({
+      isContentEditable,
+      closest: (selector: string) => (matchedSelectors.includes(selector) ? {} : null),
+    }) as unknown as EventTarget;
+
+    const textInput = fakeEl([TEXT_ENTRY_TARGET_SELECTOR]);
+    const editableDiv = fakeEl([], true);
+    const selectEl = fakeEl([SELECT_TARGET_SELECTOR]);
+    const buttonEl = fakeEl([]);
+    const textNodeInSelect = { parentElement: selectEl } as unknown as EventTarget;
+
+    expect(isTextEntryTarget(textInput)).toBe(true);
+    expect(isTextEntryTarget(editableDiv)).toBe(true);
+    expect(isTextEntryTarget(selectEl)).toBe(false);
+    expect(isSelectTarget(selectEl)).toBe(true);
+    expect(isSelectTarget(textNodeInSelect)).toBe(true);
+    expect(isSelectTarget(textInput)).toBe(false);
+    expect(shortcutTargetKind(textInput)).toBe('text');
+    expect(shortcutTargetKind(selectEl)).toBe('select');
+    expect(shortcutTargetKind(buttonEl)).toBe('none');
+    expect(isEditingTarget(textInput)).toBe(true);
+    expect(isEditingTarget(selectEl)).toBe(true);
+    expect(isEditingTarget(buttonEl)).toBe(false);
+
+    // `<select>` dropdown passes through shared Global/Shell/Navigation shortcuts,
+    // while keeping Pillar-specific shortcuts (like Contacts ArrowDown/ArrowUp) blocked.
+    const coordinator = createShortcutCoordinator();
+    const fired: ShortcutActionId[] = [];
+    const unreg = coordinator.register({
+      order: 1,
+      definitions: shortcuts,
+      activePillar: 'Contacts',
+      onAction: (action) => fired.push(action),
+    });
+
+    expect(coordinator.dispatch('alt+shift+m', 0, 'select')).toBe(true);
+    expect(coordinator.dispatch('ctrl+[', 1, 'select')).toBe(true);
+    expect(coordinator.dispatch('ctrl+]', 2, 'select')).toBe(true);
+    expect(coordinator.dispatch('?', 3, 'select')).toBe(true);
+    expect(coordinator.dispatch('/', 4, 'select')).toBe(true);
+    // Pillar keys stay blocked on `<select>` so dropdown navigation keeps working natively.
+    expect(coordinator.dispatch('arrowdown', 5, 'select')).toBe(false);
+    expect(coordinator.dispatch('arrowup', 6, 'select')).toBe(false);
+    expect(coordinator.dispatch('e', 7, 'select')).toBe(false);
+    expect(fired).toEqual(['nav.email', 'shell.toggleSidebar', 'shell.toggleWorkbench', 'shell.cheatSheet', 'shell.focusFilter']);
+    unreg();
+
+    // User-rebound Navigation chord (`g m`) also passes through on `<select>`.
+    const seqFired: ShortcutActionId[] = [];
+    const unregSeq = coordinator.register({
+      order: 2,
+      definitions: sequenceShortcuts,
+      activePillar: 'Calendar',
+      onAction: (action) => seqFired.push(action),
+    });
+    expect(coordinator.dispatch('g', 10, 'select')).toBe(true);
+    expect(coordinator.dispatch('e', 11, 'select')).toBe(true);
+    expect(coordinator.dispatch('arrowleft', 12, 'select')).toBe(false);
+    expect(seqFired).toEqual(['nav.email']);
+    unregSeq();
+  });
+
+  it('excludes Mod-[ and Mod-] (and macOS Shift-Alt-m) from CodeMirror default keymap', () => {
+    expect(editorDefaultKeymap.some((binding) => binding.key === 'Mod-[' || binding.key === 'Mod-]')).toBe(false);
+    expect(editorDefaultKeymap.some((binding) => binding.mac === 'Shift-Alt-m')).toBe(false);
+    // Ordinary editor bindings remain intact.
+    expect(editorDefaultKeymap.some((binding) => binding.key === 'Enter')).toBe(true);
   });
 
   it('writes a shortcut out with its modifier keys named', () => {
-    expect(shortcutLabel('alt+shift+e', false)).toBe('Alt+Shift+E');
-    expect(shortcutLabel('alt+shift+e', true)).toBe('⌥⇧E');
+    expect(shortcutLabel('alt+shift+m', false)).toBe('Alt+Shift+M');
+    expect(shortcutLabel('alt+shift+m', true)).toBe('⌥⇧M');
+    expect(shortcutLabel('ctrl+[', false)).toBe('Ctrl+[');
+    expect(shortcutLabel('ctrl+[', true)).toBe('⌃[');
+    expect(shortcutLabel('ctrl+]', false)).toBe('Ctrl+]');
+    expect(shortcutLabel('ctrl+]', true)).toBe('⌃]');
     expect(shortcutLabel('mod+k', false)).toBe('Ctrl+K');
     expect(shortcutLabel('mod+k', true)).toBe('⌘K');
     expect(shortcutLabel('q n', false)).toBe('Q N');

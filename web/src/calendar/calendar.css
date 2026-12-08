@@ -85,26 +85,16 @@
   @media (forced-colors: active) {
     .calendar-search-panel { border-color: CanvasText; }
   }
-  .calendar-day-headings button:hover, .calendar-date-button:hover { background: var(--bg-subtle); }
+  .calendar-day-headings button:hover { background: var(--bg-subtle); }
 
-  .calendar-mini-heading, .calendar-sidebar-heading { @apply flex items-center gap-0.5; }
-  .calendar-mini-heading strong, .calendar-sidebar-heading h2 { @apply mr-auto min-w-0 text-sm font-semibold; overflow-wrap: anywhere; }
-  .calendar-mini table { @apply w-full table-fixed text-center text-xs; }
-  .calendar-mini th { @apply py-1 font-medium; color: var(--text-secondary); }
-  .calendar-mini td { @apply p-0; }
-  .calendar-date-button { @apply min-h-7 min-w-7 rounded-sm text-xs; }
-  .calendar-mini .calendar-date-button { @apply w-full; }
-  .calendar-date-button[data-outside], .calendar-month-day[data-outside] > button { color: var(--text-secondary); }
-  /* One meaning everywhere: a filled circle is today, a ring is the picked day. */
-  .calendar-date-button[aria-current="date"] { background: var(--accent); color: var(--accent-fg); font-weight: 700; }
-  .calendar-date-button[aria-current="date"]:hover { background: var(--accent); }
-  .calendar-mini [aria-selected="true"] > button, .calendar-month-day[data-picked] > .calendar-date-button {
+  .calendar-sidebar-heading { @apply flex items-center gap-0.5; }
+  .calendar-sidebar-heading h2 { @apply mr-auto min-w-0 text-sm font-semibold; overflow-wrap: anywhere; }
+  .calendar-month-day[data-outside] > button { color: var(--text-secondary); }
+  .calendar-month-day[data-picked] > .calendar-date-button {
     box-shadow: inset 0 0 0 2px var(--accent);
     font-weight: 700;
   }
-  .calendar-mini [aria-selected="true"] > button:not([aria-current="date"]),
   .calendar-month-day[data-picked] > .calendar-date-button:not([aria-current="date"]) { color: var(--accent-text); }
-  .calendar-mini [aria-selected="true"] > button[aria-current="date"],
   .calendar-month-day[data-picked] > .calendar-date-button[aria-current="date"] {
     box-shadow: 0 0 0 2px var(--bg-elevated), 0 0 0 4px var(--accent);
   }
@@ -556,6 +546,13 @@
     max-block-size: 100%;
     overscroll-behavior: contain;
   }
+  @media (width >= 768px) {
+    /* Leave bottom clearance below the centered Calendar draft editor so a
+       minimized Mail composer never overlaps its Save event button. */
+    :root:has(.compose-sheet:popover-open) .calendar-event-dialog-backdrop {
+      padding-block-end: 4.5rem;
+    }
+  }
   .calendar-quick-sheet-head {
     @apply mb-2 flex items-center justify-between gap-2;
   }
@@ -620,6 +617,72 @@
   .calendar-event-details { @apply grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm; }
   .calendar-event-details dt { color: var(--text-secondary); }
   .calendar-event-description { white-space: pre-wrap; }
+
+  /* Private Outpost-only Linked Email row in EventDialog form and details popover */
+  .calendar-linked-email-field { @apply grid min-w-0 gap-1; }
+  .calendar-linked-email-label { @apply text-sm font-normal; color: var(--text-primary); }
+  .calendar-event-linked-email {
+    @apply grid min-w-0 gap-1 pt-2;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+  .calendar-event-linked-email-heading {
+    @apply text-xs font-medium;
+    color: var(--text-secondary);
+  }
+  .calendar-linked-email-chip,
+  .calendar-linked-email-row {
+    @apply flex min-w-0 items-center gap-2 rounded-md px-2.5 py-1.5 text-sm;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-subtle);
+    color: var(--text-primary);
+  }
+  .calendar-linked-email-chip svg,
+  .calendar-linked-email-row svg {
+    @apply shrink-0;
+    color: var(--text-muted);
+  }
+  .calendar-linked-email-link {
+    text-decoration: none;
+    transition: background-color 120ms ease, border-color 120ms ease;
+  }
+  .calendar-linked-email-link:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+  }
+  .calendar-linked-email-link:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .calendar-linked-email-row[data-status="deleted"],
+  .calendar-linked-email-chip[data-status="deleted"] {
+    color: var(--text-muted);
+  }
+  .calendar-linked-email-text { @apply grid min-w-0 flex-1; }
+  .calendar-linked-email-subject { @apply truncate font-medium; }
+  .calendar-linked-email-sender {
+    @apply truncate text-xs;
+    color: var(--text-secondary);
+  }
+  .calendar-linked-email-status {
+    @apply shrink-0 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium whitespace-nowrap;
+    background: var(--badge-bg);
+    color: var(--text-muted);
+  }
+  .calendar-linked-email-status[data-status="in_trash"] {
+    color: var(--status-warn);
+  }
+  .calendar-linked-email-remove {
+    @apply grid size-6 shrink-0 place-items-center rounded;
+    color: var(--text-muted);
+  }
+  .calendar-linked-email-remove:hover {
+    background: var(--bg-active);
+    color: var(--text-primary);
+  }
+  .calendar-linked-email-remove:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
 
   /* The day and week grid fills the window, down to the tab bar on a phone:
      the page stops growing with its content, and the grid scrolls through

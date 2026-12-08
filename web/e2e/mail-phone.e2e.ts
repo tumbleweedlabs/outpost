@@ -124,14 +124,15 @@ test('search opens in the Workspace Header and stays as it was after reading a r
   await expect(search).toHaveValue('note 03');
   await expect(hits).toHaveCount(1);
 
-  // Unread lives in Filter, and shows as a removable chip.
+  // Unread lives in Filter, and shows as a removable inline lowercase pill in the header search bar.
   await listPane.getByRole('button', { name: 'Filter', exact: true }).click();
   const filters = page.getByTestId('mail-filter');
   await filters.getByRole('checkbox', { name: 'Unread' }).check();
   await page.keyboard.press('Escape');
   await expect(search).toHaveValue('note 03');
-  await expect(listPane.getByRole('list', { name: 'Filters in use' }).getByRole('button')).toHaveText(['Unread']);
-  await listPane.getByRole('button', { name: 'Remove filter: Unread' }).click();
+  await expect(listPane.getByRole('list', { name: 'Filters in use' })).toHaveCount(0);
+  await expect(page.getByTestId('header-search-filter')).toHaveText(['is:unread']);
+  await page.getByRole('button', { name: 'Remove filter: is:unread' }).click();
   await expect(search).toHaveValue('note 03');
 
   // Close search clears the search and dismisses the phone search bar.
@@ -151,9 +152,16 @@ test('the bottom bar archives the open message, and More holds the rest', async 
   const bar = readingPane.getByTestId('mail-thread-bar');
   await bar.getByRole('button', { name: 'More actions' }).click();
   const menu = page.getByRole('menu').filter({ visible: true });
-  for (const name of ['Reply all', 'Forward', 'Move to folder', 'Flag', 'Mark read', 'Spam', 'View source', 'Print']) {
+  for (const name of ['Reply all', 'Forward', 'Move to folder', 'Star', 'Mark read', 'Spam', 'View source', 'Print']) {
     await expect(menu.getByRole('menuitem', { name, exact: true })).toBeVisible();
   }
+  const starItem = menu.getByRole('menuitem', { name: 'Star', exact: true });
+  await expect(starItem.locator('svg')).toHaveCSS('fill', 'none');
+  await starItem.click();
+  await bar.getByRole('button', { name: 'More actions' }).click();
+  const unstarItem = menu.getByRole('menuitem', { name: 'Unstar', exact: true });
+  await expect(unstarItem).toBeVisible();
+  await expect(unstarItem.locator('svg')).not.toHaveCSS('fill', 'none');
   await page.keyboard.press('Escape');
 
   await bar.getByRole('button', { name: 'Archive', exact: true }).click();

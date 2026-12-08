@@ -33,7 +33,7 @@ export const BANNED_LIBRARIES = [
 
 // Full Pillar stylesheets banned from entry and workspace shell static graphs.
 // Extracted shell-widget/primitive CSS files (e.g. tasks/card-primitives.css,
-// tasks/rail-badge.css, tasks/task-float.css, tasks/reminder-toasts.css,
+// tasks/rail-badge.css, workbench/workbench-stub.css, tasks/reminder-toasts.css,
 // calendar/reminder-toasts.css, drive/uploads.css, mail/shell-slots.css) are
 // intentionally excluded from this list.
 export const ALL_PILLAR_CSS = new Set([
@@ -76,10 +76,9 @@ export const BANNED_LAZY_MODULES = new Set([
   'src/settings/layout.tsx',
   'src/shares/public.tsx',
   'src/tasks/dialog/host.tsx',
-  'src/tasks/float/surface.tsx',
   'src/tasks/task-dialog.tsx',
-  'src/tasks/task-float.tsx',
   'src/tasks/tasks-page.tsx',
+  'src/workbench/workbench-drawer.tsx',
 ]);
 
 // Explicit allowlist of lightweight leaf modules that web/src/routing/
@@ -119,6 +118,7 @@ export const SHELL_ALLOWED_SRC_IMPORTS = new Set([
   'src/api/client.ts',
   'src/api/queries.ts',
   'src/api/result.ts',
+  'src/appearance/use-appearance-mutation.ts',
   'src/appearance/use-appearance.ts',
   'src/calendar/event-draft-store.ts',
   'src/calendar/reminder-toasts.tsx',
@@ -156,8 +156,8 @@ export const SHELL_ALLOWED_SRC_IMPORTS = new Set([
   'src/tasks/rail-badge.tsx',
   'src/tasks/reminder-toasts.tsx',
   'src/tasks/search-params.ts',
-  'src/tasks/task-float-bar.tsx',
-  'src/tasks/task-float-store.ts',
+  'src/workbench/workbench-store.ts',
+  'src/workbench/workbench-stub.tsx',
 ]);
 
 export const SHELL_ALLOWED_PACKAGES = new Set([

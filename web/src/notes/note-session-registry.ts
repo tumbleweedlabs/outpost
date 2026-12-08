@@ -1,0 +1,305 @@
+/*
+ * Shared same-tab NoteSession registry keyed by (userID, itemID).
+ *
+ * When multiple surfaces in the same browser tab display the same Note (for
+ * example, Workbench Scratchpad and NoteEditorPane open to Scratchpad.md), they
+ * share a single NoteSession instance via reference-counted leases so edits
+ * stay live-synced with zero self-inflicted 412 ETag conflicts or IndexedDB
+ * recovery key collisions.
+ *
+ * When a consumer unmounts with pending debounced edits, the registry flushes
+ * them before disposing the final reference (keeping the entry registered while
+ * draining so an immediate reopen reattaches to the same active session).
+ */
+import type { NoteRefreshSubscribe, WorkspaceEventDispatcher } from '../realtime/dispatcher';
+import type { NoteSession } from './note-session';
+
+export interface NoteSessionConsumer {
+  onListsChanged?: () => void;
+  dispatcher?: WorkspaceEventDispatcher | null;
+  readOnly?: boolean;
+}
+
+export interface NoteSessionRegistryHooks {
+  subscribeRefresh: NoteRefreshSubscribe;
+  onListsChanged: () => void;
+}
+
+export interface SharedNoteSessionEntry {
+  readonly key: string;
+  readonly userID: string;
+  readonly itemID: string;
+  readonly session: NoteSession;
+}
+
+export interface NoteSessionLease {
+  readonly entry: SharedNoteSessionEntry;
+  update: (next: NoteSessionConsumer) => void;
+  release: (options?: { flush?: boolean }) => void;
+}
+
+export interface NoteSessionRegistry {
+  getOrCreate: (userID: string, itemID: string) => SharedNoteSessionEntry;
+  retain: (entry: SharedNoteSessionEntry, consumer?: NoteSessionConsumer) => NoteSessionLease;
+  acquire: (userID: string, itemID: string, consumer?: NoteSessionConsumer) => NoteSessionLease;
+  refCount: (userID: string, itemID: string) => number;
+  has: (userID: string, itemID: string) => boolean;
+  clear: () => void;
+}
+
+export function noteSessionKey(userID: string, itemID: string): string {
+  return `${userID}\0${itemID}`;
+}
+
+interface RefreshBridge {
+  subscribe: NoteRefreshSubscribe;
+  setDispatcher: (dispatcher: WorkspaceEventDispatcher | null) => void;
+}
+
+function createRefreshBridge(): RefreshBridge {
+  let activeDispatcher: WorkspaceEventDispatcher | null = null;
+  let activeSubscription: { itemID: string; onRefresh: (reconnect: boolean) => void } | null = null;
+  let unsubscribeCurrent: (() => void) | null = null;
+
+  function sync() {
+    unsubscribeCurrent?.();
+    unsubscribeCurrent = null;
+    if (activeDispatcher && activeSubscription) {
+      unsubscribeCurrent = activeDispatcher.subscribeNoteRefresh(
+        activeSubscription.itemID,
+        activeSubscription.onRefresh,
+      );
+    }
+  }
+
+  return {
+    subscribe(targetItemID, onRefresh) {
+      const entry = { itemID: targetItemID, onRefresh };
+      activeSubscription = entry;
+      sync();
+      return () => {
+        if (activeSubscription === entry) {
+          activeSubscription = null;
+          sync();
+        }
+      };
+    },
+    setDispatcher(dispatcher) {
+      if (activeDispatcher === dispatcher) return;
+      activeDispatcher = dispatcher;
+      sync();
+    },
+  };
+}
+
+interface ConsumerRecord {
+  onListsChanged?: () => void;
+  dispatcher?: WorkspaceEventDispatcher | null;
+  readOnly: boolean;
+}
+
+interface InternalEntry extends SharedNoteSessionEntry {
+  consumers: Set<ConsumerRecord>;
+  refreshBridge: RefreshBridge;
+  lastOnListsChanged?: () => void;
+  refCount: number;
+  drainToken: number;
+}
+
+const MAX_STAGING_ENTRIES = 8;
+
+export function createNoteSessionRegistry(
+  factory: (userID: string, itemID: string, hooks: NoteSessionRegistryHooks) => NoteSession,
+): NoteSessionRegistry {
+  // Active (refCount > 0) and draining entries.
+  const entries = new Map<string, InternalEntry>();
+  // Bounded staging cache for entries created during render before retain() commits,
+  // so aborted renders never leak unboundedly or show up in has().
+  const staging = new Map<string, InternalEntry>();
+
+  function syncConsumers(entry: InternalEntry) {
+    let nextDispatcher: WorkspaceEventDispatcher | null = null;
+    let anyReadOnly = false;
+    for (const consumer of entry.consumers) {
+      if (!nextDispatcher && consumer.dispatcher) {
+        nextDispatcher = consumer.dispatcher;
+      }
+      if (consumer.readOnly) {
+        anyReadOnly = true;
+      }
+    }
+    entry.refreshBridge.setDispatcher(nextDispatcher);
+    entry.session.setReadOnly(anyReadOnly);
+  }
+
+  function notifyListsChanged(entry: InternalEntry) {
+    const callbacks = new Set<() => void>();
+    for (const consumer of entry.consumers) {
+      if (consumer.onListsChanged) callbacks.add(consumer.onListsChanged);
+    }
+    if (callbacks.size === 0 && entry.lastOnListsChanged) {
+      callbacks.add(entry.lastOnListsChanged);
+    }
+    for (const callback of callbacks) {
+      callback();
+    }
+  }
+
+  function hasFlushableWork(session: NoteSession): boolean {
+    if (session.pending()) return true;
+    if (!session.dirty()) return false;
+    const snap = session.getSnapshot();
+    return snap.doc !== null && !snap.problem && !snap.offline;
+  }
+
+  function getOrCreate(userID: string, itemID: string): InternalEntry {
+    const key = noteSessionKey(userID, itemID);
+    const active = entries.get(key);
+    if (active) return active;
+
+    const staged = staging.get(key);
+    if (staged) return staged;
+
+    const refreshBridge = createRefreshBridge();
+    const internal: InternalEntry = {
+      key,
+      userID,
+      itemID,
+      session: null as unknown as NoteSession,
+      consumers: new Set(),
+      refreshBridge,
+      refCount: 0,
+      drainToken: 0,
+    };
+
+    const session = factory(userID, itemID, {
+      subscribeRefresh: refreshBridge.subscribe,
+      onListsChanged: () => notifyListsChanged(internal),
+    });
+
+    Object.assign(internal, { session });
+    staging.set(key, internal);
+    if (staging.size > MAX_STAGING_ENTRIES) {
+      const oldestKey = staging.keys().next().value;
+      if (oldestKey !== undefined) staging.delete(oldestKey);
+    }
+    return internal;
+  }
+
+  function retain(entry: SharedNoteSessionEntry, consumer: NoteSessionConsumer = {}): NoteSessionLease {
+    const internal = entry as InternalEntry;
+    if (staging.get(internal.key) === internal) {
+      staging.delete(internal.key);
+    }
+    if (!entries.has(internal.key)) {
+      entries.set(internal.key, internal);
+    }
+
+    const record: ConsumerRecord = {
+      onListsChanged: consumer.onListsChanged,
+      dispatcher: consumer.dispatcher ?? null,
+      readOnly: Boolean(consumer.readOnly),
+    };
+    if (record.onListsChanged) {
+      internal.lastOnListsChanged = record.onListsChanged;
+    }
+
+    internal.consumers.add(record);
+    internal.refCount += 1;
+    internal.drainToken += 1;
+    syncConsumers(internal);
+    internal.session.start();
+
+    let released = false;
+
+    return {
+      entry: internal,
+      update(next) {
+        if (released) return;
+        if ('onListsChanged' in next) {
+          record.onListsChanged = next.onListsChanged;
+          if (next.onListsChanged) internal.lastOnListsChanged = next.onListsChanged;
+        }
+        if ('dispatcher' in next) {
+          record.dispatcher = next.dispatcher ?? null;
+        }
+        if ('readOnly' in next) {
+          record.readOnly = Boolean(next.readOnly);
+        }
+        syncConsumers(internal);
+      },
+      release(options) {
+        if (released) return;
+        released = true;
+
+        const wasReadOnly = record.readOnly;
+        internal.consumers.delete(record);
+        internal.refCount = Math.max(0, internal.refCount - 1);
+        syncConsumers(internal);
+
+        const shouldFlush = options?.flush !== false && !wasReadOnly;
+        const canFlush = shouldFlush && hasFlushableWork(internal.session);
+
+        if (internal.refCount > 0) {
+          if (canFlush) {
+            void internal.session.flushSave().catch(() => undefined);
+          }
+          return;
+        }
+
+        if (canFlush) {
+          const myDrainToken = ++internal.drainToken;
+          void internal.session.flushSave()
+            .catch(() => undefined)
+            .finally(() => {
+              if (internal.refCount === 0 && internal.drainToken === myDrainToken) {
+                internal.session.dispose();
+                if (entries.get(internal.key) === internal) {
+                  entries.delete(internal.key);
+                }
+              }
+            });
+          return;
+        }
+
+        internal.session.dispose();
+        if (entries.get(internal.key) === internal) {
+          entries.delete(internal.key);
+        }
+      },
+    };
+  }
+
+  function acquire(userID: string, itemID: string, consumer?: NoteSessionConsumer): NoteSessionLease {
+    return retain(getOrCreate(userID, itemID), consumer);
+  }
+
+  function refCount(userID: string, itemID: string): number {
+    return entries.get(noteSessionKey(userID, itemID))?.refCount ?? 0;
+  }
+
+  function has(userID: string, itemID: string): boolean {
+    return entries.has(noteSessionKey(userID, itemID));
+  }
+
+  function clear() {
+    for (const entry of entries.values()) {
+      entry.drainToken += 1;
+      entry.refCount = 0;
+      entry.consumers.clear();
+      entry.refreshBridge.setDispatcher(null);
+      entry.session.dispose();
+    }
+    entries.clear();
+    staging.clear();
+  }
+
+  return {
+    getOrCreate,
+    retain,
+    acquire,
+    refCount,
+    has,
+    clear,
+  };
+}
