@@ -45,7 +45,7 @@ export function validateMailSearch({ q, message, view, sort }: Record<string, un
 /** The filters. Each one adds or removes one search operator in the query text. */
 export const popoverFilters = [
   { operator: 'is:unread', label: 'Unread' },
-  { operator: 'is:flagged', label: 'Flagged' },
+  { operator: 'is:flagged', label: 'Starred' },
   { operator: 'has:attachment', label: 'Has attachment' },
 ] as const;
 export const anywhereFilter = { operator: 'in:anywhere', label: 'Include Trash and Spam' } as const;
@@ -79,7 +79,7 @@ export function joinMailQuery(text: string, filters: string[]): string {
 }
 
 /**
- * True when the query is only Unread, Flagged or Has attachment, with nothing
+ * True when the query is only Unread, Starred or Has attachment, with nothing
  * typed: the list then stays on the folder it shows.
  */
 export function isFilterOnlyQuery(query: string): boolean {

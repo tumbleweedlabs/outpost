@@ -151,9 +151,16 @@ test('the bottom bar archives the open message, and More holds the rest', async 
   const bar = readingPane.getByTestId('mail-thread-bar');
   await bar.getByRole('button', { name: 'More actions' }).click();
   const menu = page.getByRole('menu').filter({ visible: true });
-  for (const name of ['Reply all', 'Forward', 'Move to folder', 'Flag', 'Mark read', 'Spam', 'View source', 'Print']) {
+  for (const name of ['Reply all', 'Forward', 'Move to folder', 'Star', 'Mark read', 'Spam', 'View source', 'Print']) {
     await expect(menu.getByRole('menuitem', { name, exact: true })).toBeVisible();
   }
+  const starItem = menu.getByRole('menuitem', { name: 'Star', exact: true });
+  await expect(starItem.locator('svg')).toHaveCSS('fill', 'none');
+  await starItem.click();
+  await bar.getByRole('button', { name: 'More actions' }).click();
+  const unstarItem = menu.getByRole('menuitem', { name: 'Unstar', exact: true });
+  await expect(unstarItem).toBeVisible();
+  await expect(unstarItem.locator('svg')).not.toHaveCSS('fill', 'none');
   await page.keyboard.press('Escape');
 
   await bar.getByRole('button', { name: 'Archive', exact: true }).click();

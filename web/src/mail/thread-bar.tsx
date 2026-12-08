@@ -4,7 +4,6 @@ import {
   Clock,
   Code2,
   Ellipsis,
-  Flag,
   FolderInput,
   Forward,
   ListTodo,
@@ -16,6 +15,7 @@ import {
   Printer,
   ShieldAlert,
   ShieldCheck,
+  Star,
   Trash2,
   XCircle,
   type LucideIcon,
@@ -42,7 +42,7 @@ interface MailThreadBarProps {
   available: ReadonlySet<MailMessageAction>;
   /** Every target is pinned, so Pin unpins. */
   pinned: boolean;
-  /** Every target is flagged, so Flag unflags. */
+  /** Every target is starred, so Star unstars. */
   flagged: boolean;
   /** Some target is unread, so the read button marks read. */
   unread: boolean;
@@ -109,7 +109,7 @@ interface DesktopAction {
 
 /**
  * One row of icon buttons for the open conversation, or for the checked rows:
- * Archive, Trash, Move | Snooze, Flag, Mark read | Spam, Print, View source.
+ * Archive, Trash, Move | Snooze, Star, Mark read | Spam, Print, View source.
  * Each button keeps its place in every folder, so a run of clicks never lands
  * on the wrong one: in Spam the first button is Not spam, and in Trash the
  * second is Delete forever. As the reader pane narrows, primary labels fold
@@ -317,8 +317,9 @@ function MailDesktopBar({
       group: 'mark',
       renderInline: () => (
         <IconButton
-          icon={Flag}
-          label="Flag"
+          icon={Star}
+          label={flagged ? 'Unstar' : 'Star'}
+          aria-label="Star"
           shortcut={shortcuts['mail.flag']}
           aria-pressed={flagged}
           className="mail-bar-flag"
@@ -327,8 +328,14 @@ function MailDesktopBar({
       ),
       renderMenuItem: () => (
         <MenuItem key="flag" className="menu-item" disabled={pending} onClick={() => onAction(flagged ? 'unflag' : 'flag')}>
-          <Flag size={16} strokeWidth={1.5} aria-hidden="true" />
-          {flagged ? 'Unflag' : 'Flag'}
+          <Star
+            size={16}
+            strokeWidth={1.5}
+            className="mail-bar-flag-icon"
+            data-starred={flagged ? 'true' : 'false'}
+            aria-hidden="true"
+          />
+          {flagged ? 'Unstar' : 'Star'}
         </MenuItem>
       ),
     },
@@ -697,8 +704,14 @@ function MailPhoneBar({
           {pinned ? 'Unpin' : 'Pin'}
         </MenuItem>
         <MenuItem className="menu-item" disabled={pending} onClick={() => onAction(flagged ? 'unflag' : 'flag')}>
-          <Flag size={16} strokeWidth={1.5} aria-hidden="true" />
-          {flagged ? 'Unflag' : 'Flag'}
+          <Star
+            size={16}
+            strokeWidth={1.5}
+            className="mail-bar-flag-icon"
+            data-starred={flagged ? 'true' : 'false'}
+            aria-hidden="true"
+          />
+          {flagged ? 'Unstar' : 'Star'}
         </MenuItem>
         <MenuItem className="menu-item" onClick={onToggleRead}>
           {unread ? <MailCheck size={16} strokeWidth={1.5} aria-hidden="true" /> : <MailOpen size={16} strokeWidth={1.5} aria-hidden="true" />}

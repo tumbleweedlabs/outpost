@@ -387,12 +387,15 @@ describe('search-operators', () => {
     });
 
     it('formats human-readable chip labels for Mail, Drive, and Notes operators', () => {
-      const mailOps = parseQueryOperators('from:samira -from:bob is:unread -is:unread has:attachment in:sent before:2026-12-01', ALL_PILLARS).operators;
+      const mailOps = parseQueryOperators('from:samira -from:bob is:unread -is:unread is:flagged -is:flagged is:starred has:attachment in:sent before:2026-12-01', ALL_PILLARS).operators;
       expect(mailOps.map((op) => formatOperatorChipLabel(op, 'mail'))).toEqual([
         'From: samira',
         'Not from: bob',
         'Unread',
         'Not unread',
+        'Starred',
+        'Not starred',
+        'Starred',
         'Has attachment',
         'In: Sent',
         'Before: 2026-12-01',

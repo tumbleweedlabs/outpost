@@ -341,7 +341,7 @@ export function MailListPane({
                   const rowMeta = (
                     <span className="mail-row-meta">
                       {row.isPinned && <Pin size={13} strokeWidth={1.75} className="mail-pin-icon" aria-label="Pinned" />}
-                      {row.isFlagged && <Star size={13} strokeWidth={1.75} className="mail-flag-icon" aria-label="Flagged" />}
+                      {row.isFlagged && <Star size={13} strokeWidth={1.75} className="mail-flag-icon" aria-label="Starred" />}
                       {row.hasAttachments && <Paperclip size={13} strokeWidth={1.75} aria-label="Has attachment" />}
                       {row.snoozedUntil && <SnoozedUntil at={row.snoozedUntil} zone={zone} />}
                       <time dateTime={row.receivedAt}>{formatShortDate(row.receivedAt)}</time>

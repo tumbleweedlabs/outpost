@@ -52,7 +52,7 @@ export function MailAllInboxesSwitch({ userID, account }: { userID: string; acco
         label="Include in All Inboxes"
         description={<>
           When this is off, mail from this account stays out of All Inboxes and its unread count. It still shows in the
-          account&rsquo;s own Inbox and in Flagged, Drafts, Sent and All Mail.
+          account&rsquo;s own Inbox and in Starred, Drafts, Sent and All Mail.
         </>}
         checked={saving ?? account.include_in_all_inboxes}
         busy={action.pending}
