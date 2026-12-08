@@ -1,6 +1,6 @@
 import { Link, useLocation } from '@tanstack/react-router';
 import { ChevronLeft, Mail } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useSelectionController } from '../components/selection';
 import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
 import { PillarBar, PillarBarLead, PillarLayout } from '../shell/pillar-frame';
@@ -128,19 +128,61 @@ export function MailPage({
 
   // Keep rows hidden inside collapsed sections out of selection state so
   // re-expanding never resurrects stale selections and keyboard/bulk triage
-  // never targets hidden messages.
+  // never targets hidden messages. If the currently open row moves into a
+  // different collapsed section (e.g. clicking Pin while Pinned is collapsed,
+  // or Unpin while Today is collapsed), expand that destination section so the
+  // reading pane stays open instead of closing unexpectedly.
+  const openSectionKey = reading.selectedMessageID
+    ? view.sections.find((s) => s.rows.some((r) => r.id === reading.selectedMessageID))?.key ?? null
+    : null;
+  const prevOpenSectionRef = useRef<{
+    scopeKey: string;
+    messageID: string | null;
+    sectionKey: string | null;
+  }>({
+    scopeKey: view.selectionScopeKey,
+    messageID: reading.selectedMessageID,
+    sectionKey: openSectionKey,
+  });
+
   function handleToggleSection(sectionKey: string) {
     const { nowCollapsed, rowIDs } = view.toggleSection(sectionKey);
     if (nowCollapsed) {
       for (const id of rowIDs) rowSelection.deselect(id);
     }
   }
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const prev = prevOpenSectionRef.current;
+    const movedOpenIntoCollapsed =
+      prev.scopeKey === view.selectionScopeKey &&
+      prev.messageID !== null &&
+      prev.messageID === reading.selectedMessageID &&
+      prev.sectionKey !== null &&
+      openSectionKey !== null &&
+      prev.sectionKey !== openSectionKey &&
+      view.collapsedSectionKeys.has(openSectionKey);
+    prevOpenSectionRef.current = {
+      scopeKey: view.selectionScopeKey,
+      messageID: reading.selectedMessageID,
+      sectionKey: openSectionKey,
+    };
+    if (movedOpenIntoCollapsed && openSectionKey !== null) {
+      view.expandSection(openSectionKey);
+      return;
+    }
     if (view.collapsedRowIDs.size === 0 || rowSelection.selectedIds.size === 0) return;
     for (const id of rowSelection.selectedIds) {
       if (view.collapsedRowIDs.has(id)) rowSelection.deselect(id);
     }
-  }, [view.collapsedRowIDs, rowSelection]);
+  }, [
+    openSectionKey,
+    reading.selectedMessageID,
+    rowSelection,
+    view,
+    view.collapsedRowIDs,
+    view.collapsedSectionKeys,
+    view.selectionScopeKey,
+  ]);
 
   const shortcutBindings = useMailShortcutBindings(view.shortcuts);
   const selectedRows = rowSelection.selectedItems;

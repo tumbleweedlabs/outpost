@@ -1121,6 +1121,24 @@ test('groups Inbox by collapsible Pinned and date headers, keeps collapsed rows 
   await expect.poll(headerLabels).toEqual(['Pinned', 'Today', 'Yesterday']);
   await expect(listPane.getByTestId(`mail-group-toggle-${olderMonthKey}`)).toHaveCount(0);
 
+  // Pinning an open message while Pinned is collapsed expands Pinned so the reader stays open;
+  // unpinning it while Today is collapsed expands Today so the reader stays open too.
+  await listPane.getByTestId('mail-group-toggle-pinned').click();
+  await expect(listPane.getByTestId('mail-group-toggle-pinned')).toHaveAttribute('aria-expanded', 'false');
+  await row('Today alpha').click();
+  await expect(readingPane.getByRole('heading', { name: 'Today alpha', exact: true })).toBeVisible();
+  await readingPane.getByRole('toolbar', { name: 'Message actions' }).getByRole('button', { name: 'Pin', exact: true }).click();
+  await expect(listPane.getByTestId('mail-group-toggle-pinned')).toHaveAttribute('aria-expanded', 'true');
+  await expect(row('Today alpha')).toHaveAttribute('data-pinned', 'true');
+  await expect(readingPane.getByRole('heading', { name: 'Today alpha', exact: true })).toBeVisible();
+
+  await listPane.getByTestId('mail-group-toggle-today').click();
+  await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveAttribute('aria-expanded', 'false');
+  await readingPane.getByRole('toolbar', { name: 'Message actions' }).getByRole('button', { name: 'Pin', exact: true }).click();
+  await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveAttribute('aria-expanded', 'true');
+  await expect(row('Today alpha')).not.toHaveAttribute('data-pinned', 'true');
+  await expect(readingPane.getByRole('heading', { name: 'Today alpha', exact: true })).toBeVisible();
+
   // 3. Under sort=newest, Pinned header disappears and the pinned row stays inline in its chronological date section.
   await page.goto('/mail?sort=newest');
   await expect(rows).toHaveCount(5);
@@ -1196,9 +1214,15 @@ test('groups Inbox by collapsible Pinned and date headers, keeps collapsed rows 
   await expect(listPane.locator('.mail-list-empty')).toHaveCount(0);
   await expect(listPane.locator('.mail-list-end')).toBeAttached();
 
-  // Switching views resets collapse state on selectionScopeKey change.
+  // Switching views resets collapse state on selectionScopeKey change, and returning
+  // to Inbox keeps sections expanded (never restoring stale collapsed keys).
   const unifiedNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Unified views' });
+  const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
   await unifiedNav.getByRole('button', { name: 'All Mail', exact: true }).click();
+  await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveAttribute('aria-expanded', 'true');
+  await expect(row('Today alpha')).toBeVisible();
+  await expect(row('Today beta')).toBeVisible();
+  await accountNav.getByRole('button', { name: /^Inbox\b/ }).click();
   await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveAttribute('aria-expanded', 'true');
   await expect(row('Today alpha')).toBeVisible();
   await expect(row('Today beta')).toBeVisible();

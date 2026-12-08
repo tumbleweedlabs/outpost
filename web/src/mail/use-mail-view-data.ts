@@ -281,6 +281,14 @@ export function useMailViewData({ userID, pickedSelection, filter, outboxOpen, s
   const collapsedSectionKeys =
     collapsedState.scopeKey === selectionScopeKey ? collapsedState.keys : EMPTY_KEY_SET;
 
+  useEffect(() => {
+    setCollapsedState((prev) =>
+      prev.scopeKey === selectionScopeKey && prev.keys.size === 0
+        ? prev
+        : { scopeKey: selectionScopeKey, keys: EMPTY_KEY_SET },
+    );
+  }, [selectionScopeKey]);
+
   function toggleSection(sectionKey: string): { nowCollapsed: boolean; rowIDs: string[] } {
     const current = collapsedState.scopeKey === selectionScopeKey ? collapsedState.keys : EMPTY_KEY_SET;
     const nowCollapsed = !current.has(sectionKey);
@@ -292,6 +300,15 @@ export function useMailViewData({ userID, pickedSelection, filter, outboxOpen, s
       ? sections.find((s) => s.key === sectionKey)?.rows.map((r) => r.id) ?? []
       : [];
     return { nowCollapsed, rowIDs };
+  }
+
+  function expandSection(sectionKey: string) {
+    setCollapsedState((prev) => {
+      if (prev.scopeKey !== selectionScopeKey || !prev.keys.has(sectionKey)) return prev;
+      const next = new Set(prev.keys);
+      next.delete(sectionKey);
+      return { scopeKey: selectionScopeKey, keys: next };
+    });
   }
 
   const visibleRows = useMemo(
@@ -360,6 +377,7 @@ export function useMailViewData({ userID, pickedSelection, filter, outboxOpen, s
     collapsedRowIDs,
     hasLoadedRows,
     toggleSection,
+    expandSection,
     visibleRows,
     headingLabel,
     listTitle,
