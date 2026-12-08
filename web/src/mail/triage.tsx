@@ -90,7 +90,7 @@ export const mailMessageContextActions = defineContextMenuActions<MailContextMen
   },
   {
     id: 'flag',
-    label: ({ target }) => (target.allFlagged ? 'Unflag' : 'Flag'),
+    label: ({ target }) => (target.allFlagged ? 'Unstar' : 'Star'),
     scope: 'batch',
     visible: ({ target }) => target.allowed.has('flag') || target.allowed.has('unflag'),
     disabled: ({ target }) => target.pending,

@@ -39,7 +39,7 @@ describe('mailMessageContextActions', () => {
       'Reply all',
       'Forward',
       'Pin',
-      'Flag',
+      'Star',
       'Mark read',
       'Snooze',
       'Move',
@@ -55,7 +55,7 @@ describe('mailMessageContextActions', () => {
     });
     expect(entries[0]?.kind).toBe('item');
     const labels = entries.filter((e) => e.kind === 'item').map((e) => e.label);
-    expect(labels).toEqual(['Unpin', 'Unflag', 'Mark unread', 'Snooze', 'Move', 'Spam', 'Delete']);
+    expect(labels).toEqual(['Unpin', 'Unstar', 'Mark unread', 'Snooze', 'Move', 'Spam', 'Delete']);
   });
 
   it('respects Trash, Spam, Sent, Drafts, and no-SMTP guards', () => {
@@ -64,21 +64,21 @@ describe('mailMessageContextActions', () => {
       count: 1,
     });
     const trashLabels = trashEntries.filter((e) => e.kind === 'item').map((e) => e.label);
-    expect(trashLabels).toEqual(['Reply', 'Reply all', 'Forward', 'Pin', 'Flag', 'Mark read', 'Move', 'Spam', 'Delete forever']);
+    expect(trashLabels).toEqual(['Reply', 'Reply all', 'Forward', 'Pin', 'Star', 'Mark read', 'Move', 'Spam', 'Delete forever']);
 
     const spamEntries = resolveContextMenuEntries(mailMessageContextActions, {
       target: makeTarget({ allowed: availableActions('spam'), canSnooze: false }),
       count: 2,
     });
     const spamLabels = spamEntries.filter((e) => e.kind === 'item').map((e) => e.label);
-    expect(spamLabels).toEqual(['Pin', 'Flag', 'Mark read', 'Move', 'Not spam', 'Delete', 'Delete forever']);
+    expect(spamLabels).toEqual(['Pin', 'Star', 'Mark read', 'Move', 'Not spam', 'Delete', 'Delete forever']);
 
     const draftEntries = resolveContextMenuEntries(mailMessageContextActions, {
       target: makeTarget({ allowed: availableActions('drafts'), canReply: false, canSnooze: false }),
       count: 1,
     });
     const draftLabels = draftEntries.filter((e) => e.kind === 'item').map((e) => e.label);
-    expect(draftLabels).toEqual(['Pin', 'Flag', 'Mark read', 'Move', 'Delete']);
+    expect(draftLabels).toEqual(['Pin', 'Star', 'Mark read', 'Move', 'Delete']);
 
     const noSmtp = resolveContextMenuEntries(mailMessageContextActions, {
       target: makeTarget({ canSend: false }),

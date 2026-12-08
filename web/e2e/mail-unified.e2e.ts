@@ -125,11 +125,15 @@ test('opens on All Inboxes with two accounts, marks each row with its account, a
   expect(readStyles.subjectColor).toBe(readStyles.textPrimary);
   await expect(workTag).toBeVisible();
 
-  // Flagged (mixed view) shows the account tag for each row.
-  await unified.getByRole('button', { name: 'Flagged', exact: true }).click();
-  await expect(listPane.getByRole('heading', { name: 'Flagged', level: 2 })).toBeVisible();
-  await expect(listPane.getByRole('button', { name: /Quarterly numbers/ }).locator('.mail-account-tag[title="Work"]')).toBeVisible();
-  await expect(listPane.getByRole('button', { name: /Cabin weekend plan/ }).locator('.mail-account-tag[title="Personal"]')).toBeVisible();
+  // Starred (mixed view) shows the account tag and filled Star icon for each row.
+  await unified.getByRole('button', { name: 'Starred', exact: true }).click();
+  await expect(listPane.getByRole('heading', { name: 'Starred', level: 2 })).toBeVisible();
+  const quarterlyRow = listPane.getByRole('button', { name: /Quarterly numbers/ });
+  const cabinRow = listPane.getByRole('button', { name: /Cabin weekend plan/ });
+  await expect(quarterlyRow.locator('.mail-account-tag[title="Work"]')).toBeVisible();
+  await expect(cabinRow.locator('.mail-account-tag[title="Personal"]')).toBeVisible();
+  await expect(quarterlyRow.getByLabel('Starred')).toBeVisible();
+  await expect(quarterlyRow.getByLabel('Starred')).not.toHaveCSS('fill', 'none');
 
   // Sent lists what both accounts sent, without the mixed-view account tag.
   await unified.getByRole('button', { name: 'Sent', exact: true }).click();
