@@ -36,6 +36,7 @@
       position: static;
       grid-template-columns: minmax(0, 1fr) auto auto;
       gap: 0.25rem;
+      padding-block: 0;
       padding-inline: 0.5rem;
     }
     .workspace-header-actions { gap: 0.375rem; }
