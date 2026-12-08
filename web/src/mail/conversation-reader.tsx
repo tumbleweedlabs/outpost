@@ -21,7 +21,6 @@ import { InlineReply, MessageReplyButtons, ReplyShortcuts, useInlineHost, useInl
 import { formatAddressDisplay, formatFullDate, formatShortDate, senderInitial } from './format';
 import { MailHTMLBody } from './html-body';
 import { MailInvitation } from './invitation';
-import { MailSourceDialog } from './source-dialog';
 import { printReader } from './thread-bar';
 import './conversation-reader.css';
 
@@ -71,6 +70,11 @@ interface ConversationReaderProps {
   onBack: () => void;
   /** The list Back returns to, by name. */
   backTo: string;
+  /** Opens the shared Original message source dialog for the given message. */
+  onOpenSource: (target: { messageID: string; subject: string }) => void;
+  /** When true, prints this conversation as soon as its messages finish loading. */
+  printWhenReady?: boolean;
+  onPrintHandled?: () => void;
 }
 
 /**
@@ -93,11 +97,13 @@ export function ConversationReader({
   toggleReadRef,
   onBack,
   backTo,
+  onOpenSource,
+  printWhenReady,
+  onPrintHandled,
 }: ConversationReaderProps) {
   const conversationQuery = useMailConversation(userID, threadID, includeTrash);
   useReportOpenNotificationTarget(threadID);
   const updateRead = useUpdateMailMessagesRead(userID);
-  const [sourceOpen, setSourceOpen] = useState(false);
   const conversation = conversationQuery.data ?? null;
   const messages = useMemo(() => conversation?.messages ?? [], [conversation]);
   const newest = messages[0] ?? null;
@@ -236,6 +242,15 @@ export function ConversationReader({
     setOpenIDs(Object.fromEntries(messages.map((m) => [m.id, open])));
   }
 
+  useEffect(() => {
+    if (!printWhenReady || conversationQuery.isPending || !conversation || messages.length === 0) return;
+    const frame = requestAnimationFrame(() => {
+      onPrintHandled?.();
+      printReader();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [printWhenReady, conversationQuery.isPending, conversation, messages.length, onPrintHandled]);
+
   const account = conversation ? accountsByID.get(conversation.account_id) : undefined;
 
   return (
@@ -249,7 +264,9 @@ export function ConversationReader({
           pinned: conversation ? messages.some((m) => m.is_pinned) : undefined,
           unread: anyUnread || !newest,
           onToggleRead: handleToggleRead,
-          onViewSource: () => setSourceOpen(true),
+          onViewSource: () => {
+            if (newest) onOpenSource({ messageID: newest.id, subject: newest.subject });
+          },
           onPrint: printReader,
         })}
         <ReplyShortcuts userID={userID} threadID={threadID} messages={messages} />
@@ -329,14 +346,6 @@ export function ConversationReader({
           </ol>
         </div>
       )}
-
-      <MailSourceDialog
-        userID={userID}
-        messageID={newest?.id ?? null}
-        subject={newest?.subject ?? ''}
-        open={sourceOpen}
-        onClose={() => setSourceOpen(false)}
-      />
     </article>
   );
 }

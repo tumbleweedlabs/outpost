@@ -42,7 +42,8 @@ export function useMailReading({
   // A message the User did not pick (the next one after Archive, or one
   // reached with j/k) stays unread until they act on it in the reader.
   const [openedPassively, setOpenedPassively] = useState(false);
-  const [sourceOpen, setSourceOpen] = useState(false);
+  const [sourceTarget, setSourceTarget] = useState<{ messageID: string; subject: string } | null>(null);
+  const sourceOpen = sourceTarget !== null;
 
   // The default view can change by itself, as when a single account's Inbox
   // appears after its first sync. Keep what the User is reading open across
@@ -71,7 +72,7 @@ export function useMailReading({
     );
     setSelectionSeq((n) => n + 1);
     setOpenedPassively(false);
-    setSourceOpen(false);
+    setSourceTarget(null);
     onMessageOpened();
   }, [openMessageID, onMessageOpened]);
 
@@ -172,13 +173,21 @@ export function useMailReading({
     setSelectedMessageID(id);
     setSelectionSeq((n) => n + 1);
     setOpenedPassively(passive);
-    setSourceOpen(false);
+    setSourceTarget(null);
   }
 
   function closeReader(bumpSeq = false) {
     setSelectedMessageID(null);
     if (bumpSeq) setSelectionSeq((n) => n + 1);
-    setSourceOpen(false);
+    setSourceTarget(null);
+  }
+
+  function openSource(target: { messageID: string; subject: string }) {
+    setSourceTarget(target);
+  }
+
+  function closeSource() {
+    setSourceTarget(null);
   }
 
   /** A click, tap or scroll inside the reader means the User is reading. */
@@ -206,7 +215,9 @@ export function useMailReading({
     setPinnedMessageID,
     selectionSeq,
     sourceOpen,
-    setSourceOpen,
+    sourceTarget,
+    openSource,
+    closeSource,
     selectedSummary,
     readingConversation,
     activeMessageQuery,

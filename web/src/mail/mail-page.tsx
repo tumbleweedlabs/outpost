@@ -71,6 +71,7 @@ export function MailPage({
   const mailTasks = useAddToTasksController(userID, null);
   const [outboxOpen, setOutboxOpen] = useState(() => restored?.outboxOpen ?? false);
   const [folderDialog, setFolderDialog] = useState<FolderDialogState | null>(null);
+  const [pendingPrintRowID, setPendingPrintRowID] = useState<string | null>(null);
   const listPaneRef = useRef<HTMLElement>(null);
   const conversationToggleReadRef = useRef<(() => void) | null>(null);
 
@@ -94,6 +95,12 @@ export function MailPage({
     rememberMailView(viewCacheKey, { selection: pickedSelection, selectedMessageID: reading.selectedMessageID, outboxOpen });
   }, [viewCacheKey, pickedSelection, reading.selectedMessageID, outboxOpen]);
 
+  useEffect(() => {
+    if (pendingPrintRowID && reading.selectedMessageID !== pendingPrintRowID) {
+      setPendingPrintRowID(null);
+    }
+  }, [pendingPrintRowID, reading.selectedMessageID]);
+
   function openRowFromList(row: ListRow) {
     if (row.id.startsWith('drf_')) {
       void openDraft(row.id).catch(() => undefined);
@@ -101,6 +108,13 @@ export function MailPage({
     }
     reading.handleSelectMessage(row.id);
     if (view.search.active) reading.setPinnedMessageID(row.id);
+  }
+
+  function handlePrintRow(row: ListRow) {
+    if (row.id !== reading.selectedSummary?.id) {
+      openRowFromList(row);
+    }
+    setPendingPrintRowID(row.id);
   }
 
   const rowSelection = useSelectionController<ListRow>({
@@ -359,9 +373,11 @@ export function MailPage({
                   rowSelection={rowSelection}
                   reading={reading}
                   triage={triage}
+                  mailTasks={mailTasks}
                   conversationToggleReadRef={conversationToggleReadRef}
                   onOpenFolderDialog={setFolderDialog}
                   onToggleSection={handleToggleSection}
+                  onPrintRow={handlePrintRow}
                 />
               }
               reader={
@@ -377,6 +393,8 @@ export function MailPage({
                   view={view}
                   reading={reading}
                   triage={triage}
+                  pendingPrintRowID={pendingPrintRowID}
+                  onPrintHandled={() => setPendingPrintRowID(null)}
                 />
               }
             />

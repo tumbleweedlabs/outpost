@@ -6,6 +6,8 @@ import { ContextMenu, ContextMenuActionList } from '../components/ui/context-men
 import { IconButton } from '../components/ui/icon-button';
 import { showToast } from '../components/ui/toast';
 import { PillarBar, PillarBarLead } from '../shell/pillar-frame';
+import type { useAddToTasksController } from '../tasks/add-to-tasks';
+import { useAddMailToCalendar } from './add-to-calendar';
 import { openReply } from './compose/reply';
 import { openDraft, type ReplyKind } from './compose/store';
 import type { FolderDialogState } from './folder-manage';
@@ -38,9 +40,11 @@ interface MailListPaneProps {
   rowSelection: SelectionController<ListRow>;
   reading: MailReadingController;
   triage: MailTriageController;
+  mailTasks: ReturnType<typeof useAddToTasksController>;
   conversationToggleReadRef: RefObject<(() => void) | null>;
   onOpenFolderDialog: (state: FolderDialogState) => void;
   onToggleSection: (sectionKey: string) => void;
+  onPrintRow: (row: ListRow) => void;
 }
 
 export function MailListPane({
@@ -58,9 +62,11 @@ export function MailListPane({
   rowSelection,
   reading,
   triage,
+  mailTasks,
   conversationToggleReadRef,
   onOpenFolderDialog,
   onToggleSection,
+  onPrintRow,
 }: MailListPaneProps) {
   const {
     listInteractive,
@@ -111,6 +117,7 @@ export function MailListPane({
   });
 
   const canSend = accounts.some((account) => account.has_smtp);
+  const addMailToCalendar = useAddMailToCalendar();
 
   function startContextReply(row: ListRow, kind: ReplyKind) {
     skipContextFinalFocusRef.current = true;
@@ -122,10 +129,21 @@ export function MailListPane({
     const rows = count > 1 && selectedRows.length > 0 ? selectedRows : [row];
     const allowed = triage.allowedActionsForRows(rows);
     const role = row.folderRole ?? triage.actionScopeRole;
+    const isSingle = rows.length === 1 && !row.id.startsWith('drf_');
+    const isNonDraftSingle = isSingle && role !== 'drafts';
     const isOpenSingle = rows.length === 1 && rows[0]?.id === reading.selectedSummary?.id;
+    const taskTarget = {
+      kind: 'email' as const,
+      id: row.messageID,
+      title: row.subject || '(No subject)',
+    };
     return {
       canSend,
-      canReply: rows.length === 1 && !row.id.startsWith('drf_') && role !== 'drafts',
+      canReply: isNonDraftSingle,
+      canAddToTasks: isNonDraftSingle,
+      canAddToCalendar: isNonDraftSingle,
+      canPrint: isSingle,
+      canViewSource: isSingle,
       allPinned: rows.every((entry) => entry.isPinned),
       allFlagged: rows.every((entry) => entry.isFlagged),
       anyUnread: rows.some((entry) => !entry.isRead),
@@ -135,6 +153,7 @@ export function MailListPane({
       onReply: () => startContextReply(row, 'reply'),
       onReplyAll: () => startContextReply(row, 'reply_all'),
       onForward: () => startContextReply(row, 'forward'),
+      onArchive: () => triage.runAction('archive', rows, allowed),
       onPin: () => triage.runAction(rows.every((entry) => entry.isPinned) ? 'unpin' : 'pin', rows, allowed),
       onFlag: () => triage.runAction(rows.every((entry) => entry.isFlagged) ? 'unflag' : 'flag', rows, allowed),
       onToggleRead: () => {
@@ -153,6 +172,25 @@ export function MailListPane({
       onMove: () => {
         skipContextFinalFocusRef.current = true;
         triage.setMoveRows(rows);
+      },
+      onAddToTasksNew: () => {
+        skipContextFinalFocusRef.current = true;
+        mailTasks.startNewTask(taskTarget);
+      },
+      onAddToTasksExisting: () => {
+        skipContextFinalFocusRef.current = true;
+        mailTasks.openExistingPicker(taskTarget);
+      },
+      onAddToCalendar: () => {
+        skipContextFinalFocusRef.current = true;
+        addMailToCalendar({ subject: row.subject, from: row.primarySender });
+      },
+      onPrint: () => {
+        onPrintRow(row);
+      },
+      onViewSource: () => {
+        skipContextFinalFocusRef.current = true;
+        reading.openSource({ messageID: row.messageID, subject: row.subject });
       },
       onSpam: () => triage.runAction(allowed.has('not_spam') ? 'not_spam' : 'spam', rows, allowed),
       onTrash: () => triage.runAction('trash', rows, allowed),

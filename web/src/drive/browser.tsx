@@ -1039,12 +1039,16 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
         selection.enterTouchMode(singleItem?.id);
       }}>Select</MenuItem>
     )}
-    {phone && singleItem && <MenuItem className="menu-item" disabled={stars.isPending}
-      onClick={() => stars.mutate({ items: [singleItem], starred: !singleItem.starred })}>{singleItem.starred ? 'Unstar' : 'Star'}</MenuItem>}
+    {selectedItems.length > 0 && <MenuItem className="menu-item" disabled={stars.isPending || !withinBulkLimit}
+      onClick={() => stars.mutate({ items: selectedItems, starred: !selectedItems.every((item) => item.starred) })}>
+      {selectedItems.every((item) => item.starred) ? 'Unstar' : 'Star'}
+    </MenuItem>}
     {canDelete && <MenuItem className="menu-item" disabled={busy || !singleItem || !canMutateSelection}
       onClick={() => singleItem && startRename(singleItem)}>Rename</MenuItem>}
     {canDelete && <MenuItem className="menu-item" disabled={busy || !canMutateSelection}
       onClick={() => open({ kind: 'move', items: selectedItems })}>Move to…</MenuItem>}
+    {canWrite && <MenuItem className="menu-item" disabled={busy || !canOrganize || !withinBulkLimit}
+      onClick={() => open({ kind: 'copy', items: selectedItems })}>Copy to…</MenuItem>}
     <MenuItem className="menu-item" disabled={!canDownload || download.checking} onClick={downloadSelection}>{downloadLabel}</MenuItem>
     <MenuItem className="menu-item" disabled={busy || !canShare} onClick={shareSelection}>Share</MenuItem>
     {singleItem && singleItem.kind === 'file' && !singleItem.hidden && (

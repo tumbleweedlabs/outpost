@@ -274,7 +274,9 @@ test.describe('Drive', () => {
     await expect(rowOf('Summary.txt')).not.toHaveAttribute('data-selected');
 
     await summary.click({ button: 'right' });
+    await expect(menu.getByRole('menuitem', { name: 'Star', exact: true })).toBeEnabled();
     await expect(menu.getByRole('menuitem', { name: 'Rename' })).toBeEnabled();
+    await expect(menu.getByRole('menuitem', { name: 'Copy to…' })).toBeEnabled();
     await expect(menu.getByRole('menuitem', { name: 'Share' })).toBeEnabled();
     await page.keyboard.press('Escape');
     await expect(summary).toBeFocused();
