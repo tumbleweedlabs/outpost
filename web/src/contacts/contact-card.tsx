@@ -278,8 +278,8 @@ export function ContactCard({ userID, card, readOnly, busy, back, editShortcut, 
   );
 }
 
-function RawVCardDialog({ userID, contactID, finalFocus, close }: {
-  userID: string; contactID: string; finalFocus: RefObject<HTMLButtonElement | null>; close: () => void;
+export function RawVCardDialog({ userID, contactID, finalFocus, close }: {
+  userID: string; contactID: string; finalFocus?: RefObject<HTMLElement | null>; close: () => void;
 }) {
   const source = useQuery({
     queryKey: ['contacts', userID, 'vcard', contactID],

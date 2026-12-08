@@ -62,6 +62,7 @@ export function WorkbenchMiniCalendar({ userID }: { userID: string }) {
         today={today}
         weekStart={weekStart}
         showWeekNumbers
+        showTodayButton
         onDate={(day) => {
           void navigate({
             to: '/calendar',

@@ -536,11 +536,37 @@ test('right-click context menu handles single vs batch actions, folder guards, a
   await expect(item('Alder report')).not.toHaveAttribute('data-selected', 'true');
   await expect(readingPane.locator('.mail-message-subject')).toHaveText('Alder report');
 
-  for (const label of ['Reply', 'Reply all', 'Forward', 'Pin', 'Star', 'Mark read', 'Snooze', 'Move', 'Spam', 'Delete']) {
+  for (const label of [
+    'Reply',
+    'Reply all',
+    'Forward',
+    'Archive',
+    'Pin',
+    'Star',
+    'Mark read',
+    'Snooze',
+    'Move',
+    'Add to Tasks: New task',
+    'Add to a task…',
+    'Add to calendar',
+    'Print',
+    'View source',
+    'Spam',
+    'Trash',
+  ]) {
     await expect(menu().getByRole('menuitem', { name: label, exact: true })).toBeVisible();
   }
 
+  // View source from right-click opens the Original message source dialog for the right-clicked row.
+  await menu().getByRole('menuitem', { name: 'View source', exact: true }).click();
+  const sourceDialog = page.getByTestId('mail-source-dialog');
+  await expect(sourceDialog).toBeVisible();
+  await expect(sourceDialog).toContainText('Beech notes');
+  await sourceDialog.getByRole('button', { name: 'Close original message', exact: true }).click();
+  await expect(sourceDialog).toHaveCount(0);
+
   // Star acts on Beech notes only, and the reading pane stays on Alder report.
+  await row('Beech notes').click({ button: 'right' });
   await menu().getByRole('menuitem', { name: 'Star', exact: true }).click();
   await expect(readingPane.getByRole('heading', { name: 'Alder report', exact: true })).toBeVisible();
   await expect(item('Beech notes').getByLabel('Starred')).toBeVisible();
@@ -554,15 +580,17 @@ test('right-click context menu handles single vs batch actions, folder guards, a
   await page.getByTestId('compose-sheet').getByRole('button', { name: 'Discard draft' }).click();
   await expect(page.getByTestId('compose-body')).toHaveCount(0);
 
-  // Right-clicking an already-selected multi-selection keeps selection and hides single-only Reply/Reply all/Forward.
+  // Right-clicking an already-selected multi-selection keeps selection and hides single-only actions.
   await row('Alder report').click();
   await row('Beech notes').click({ modifiers: ['ControlOrMeta'] });
   await expect(page.getByTestId('mail-bulk-bar')).toContainText('2 selected');
   await row('Beech notes').click({ button: 'right' });
   await expect(menu()).toBeVisible();
-  for (const singleOnly of ['Reply', 'Reply all', 'Forward']) {
+  for (const singleOnly of ['Reply', 'Reply all', 'Forward', 'Add to Tasks: New task', 'Add to a task…', 'Add to calendar', 'Print', 'View source']) {
     await expect(menu().getByRole('menuitem', { name: singleOnly, exact: true })).toHaveCount(0);
   }
+  await expect(menu().getByRole('menuitem', { name: 'Archive', exact: true })).toBeVisible();
+  await expect(menu().getByRole('menuitem', { name: 'Trash', exact: true })).toBeVisible();
   await menu().getByRole('menuitem', { name: 'Mark read', exact: true }).click();
   await expect(row('Alder report')).toHaveAttribute('data-unread', 'false');
   await expect(row('Beech notes')).toHaveAttribute('data-unread', 'false');
@@ -583,9 +611,9 @@ test('right-click context menu handles single vs batch actions, folder guards, a
   await movePicker.getByRole('option', { name: 'Projects' }).click();
   await expect(row('Dogwood estimate')).toHaveCount(0);
 
-  // Delete moves to Trash; in Trash, Delete forever replaces Delete and Snooze is hidden.
+  // Trash moves to Trash; in Trash, Delete forever replaces Trash and Snooze is hidden.
   await row('Elm schedule').click({ button: 'right' });
-  await menu().getByRole('menuitem', { name: 'Delete', exact: true }).click();
+  await menu().getByRole('menuitem', { name: 'Trash', exact: true }).click();
   await expect(row('Elm schedule')).toHaveCount(0);
 
   const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
