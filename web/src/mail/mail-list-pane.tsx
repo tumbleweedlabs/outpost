@@ -1,6 +1,6 @@
 import { Link } from '@tanstack/react-router';
-import { AlertTriangle, Paperclip, Pin, RefreshCw, Star } from 'lucide-react';
-import { useMemo, useRef, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { AlertTriangle, ChevronDown, ChevronRight, Paperclip, Pin, RefreshCw, Star } from 'lucide-react';
+import { Fragment, useMemo, useRef, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import type { SelectionController } from '../components/selection';
 import { ContextMenu, ContextMenuActionList } from '../components/ui/context-menu';
 import { IconButton } from '../components/ui/icon-button';
@@ -11,6 +11,7 @@ import { openDraft, type ReplyKind } from './compose/store';
 import type { FolderDialogState } from './folder-manage';
 import { formatShortDate } from './format';
 import { MailListEnd } from './list-end';
+import type { MailListSectionKind } from './mail-list-groups';
 import type { ListRow } from './mail-list-rows';
 import { MailDensityMenu, MailLayoutPicker, type useMailDensity, type useMailLayout } from './reading-layout';
 import { useRowGestures } from './row-gestures';
@@ -39,6 +40,7 @@ interface MailListPaneProps {
   triage: MailTriageController;
   conversationToggleReadRef: RefObject<(() => void) | null>;
   onOpenFolderDialog: (state: FolderDialogState) => void;
+  onToggleSection: (sectionKey: string) => void;
 }
 
 export function MailListPane({
@@ -58,6 +60,7 @@ export function MailListPane({
   triage,
   conversationToggleReadRef,
   onOpenFolderDialog,
+  onToggleSection,
 }: MailListPaneProps) {
   const {
     listInteractive,
@@ -73,6 +76,10 @@ export function MailListPane({
     selectedFolder,
     search,
     listQuery,
+    grouped,
+    sections,
+    collapsedSectionKeys,
+    hasLoadedRows,
     visibleRows,
     selectableRowsByID,
     grouping,
@@ -307,7 +314,7 @@ export function MailListPane({
           <div className="mail-list-empty" role="alert">
             <p>Could not load messages.</p>
           </div>
-        ) : visibleRows.length === 0 ? (
+        ) : !hasLoadedRows ? (
           <div className="mail-list-empty" role="status">
             <p>No messages in this folder yet.</p>
           </div>
@@ -319,81 +326,95 @@ export function MailListPane({
               data-density={density}
               data-selecting={selecting ? '' : undefined}
             >
-              {visibleRows.map((row) => {
-                const isCurrent = reading.selectedSummary?.id === row.id;
-                const msgAccount = accountsByID.get(row.accountID);
-                const senderPhoto =
-                  density === 'comfortable'
-                    ? resolveSenderPhoto(senderPhotos, row.primarySender?.address, row.messageID)
-                    : undefined;
-                const canSwipe =
-                  phone &&
-                  !rowSelection.touchMode &&
-                  availableActions(row.folderRole ?? triage.actionScopeRole).has('archive');
-                const rowMeta = (
-                  <span className="mail-row-meta">
-                    {row.isPinned && <Pin size={13} strokeWidth={1.75} className="mail-pin-icon" aria-label="Pinned" />}
-                    {row.isFlagged && <Star size={13} strokeWidth={1.75} className="mail-flag-icon" aria-label="Flagged" />}
-                    {row.hasAttachments && <Paperclip size={13} strokeWidth={1.75} aria-label="Has attachment" />}
-                    {row.snoozedUntil && <SnoozedUntil at={row.snoozedUntil} zone={zone} />}
-                    <time dateTime={row.receivedAt}>{formatShortDate(row.receivedAt)}</time>
-                  </span>
-                );
-                const rowCount = row.count > 1 && (
-                  <span className="mail-row-count" title={`${row.count} messages`}>
-                    {row.count}
-                  </span>
-                );
-                return (
-                  <li
-                    key={row.id}
-                    className="mail-row-item"
-                    data-row-id={row.id}
-                    data-dragging={triage.dragRowIDs.has(row.id) ? 'true' : undefined}
-                    {...rowSelection.getItemProps(row)}
-                    {...rowGestures(row.id, canSwipe)}
-                    draggable={!phone}
-                    onDragStart={(e) => {
-                      // The row item is what drags: Chromium starts no drag from a
-                      // button. Dragging a selected row moves every selected row.
-                      triage.startMailDrag(e, row);
-                    }}
-                    onDragEnd={triage.clearMailDrag}
-                  >
-                    <button
-                      type="button"
-                      className="mail-message-row"
-                      data-selection-row=""
-                      data-message-id={row.messageID}
-                      data-conversation-id={grouping ? row.id : undefined}
-                      data-unread={row.isRead ? 'false' : 'true'}
-                      data-pinned={row.isPinned ? 'true' : undefined}
-                      aria-current={isCurrent ? 'true' : undefined}
-                      onClick={() => {
-                        // Mouse and touch clicks are handled in capture by rowSelection.getItemProps;
-                        // keyboard Enter/Space arrives here with detail === 0.
-                        if (rowSelection.touchMode) rowSelection.select(row.id, 'toggle');
-                        else rowSelection.select(row.id, 'replace');
+              {(() => {
+                const renderRow = (row: ListRow, sectionKind?: MailListSectionKind) => {
+                  const isCurrent = reading.selectedSummary?.id === row.id;
+                  const msgAccount = accountsByID.get(row.accountID);
+                  const senderPhoto =
+                    density === 'comfortable'
+                      ? resolveSenderPhoto(senderPhotos, row.primarySender?.address, row.messageID)
+                      : undefined;
+                  const canSwipe =
+                    phone &&
+                    !rowSelection.touchMode &&
+                    availableActions(row.folderRole ?? triage.actionScopeRole).has('archive');
+                  const rowMeta = (
+                    <span className="mail-row-meta">
+                      {row.isPinned && <Pin size={13} strokeWidth={1.75} className="mail-pin-icon" aria-label="Pinned" />}
+                      {row.isFlagged && <Star size={13} strokeWidth={1.75} className="mail-flag-icon" aria-label="Flagged" />}
+                      {row.hasAttachments && <Paperclip size={13} strokeWidth={1.75} aria-label="Has attachment" />}
+                      {row.snoozedUntil && <SnoozedUntil at={row.snoozedUntil} zone={zone} />}
+                      <time dateTime={row.receivedAt}>{formatShortDate(row.receivedAt)}</time>
+                    </span>
+                  );
+                  const rowCount = row.count > 1 && (
+                    <span className="mail-row-count" title={`${row.count} messages`}>
+                      {row.count}
+                    </span>
+                  );
+                  return (
+                    <li
+                      key={row.id}
+                      className="mail-row-item"
+                      data-row-id={row.id}
+                      data-section-kind={sectionKind}
+                      data-dragging={triage.dragRowIDs.has(row.id) ? 'true' : undefined}
+                      {...rowSelection.getItemProps(row)}
+                      {...rowGestures(row.id, canSwipe)}
+                      draggable={!phone}
+                      onDragStart={(e) => {
+                        // The row item is what drags: Chromium starts no drag from a
+                        // button. Dragging a selected row moves every selected row.
+                        triage.startMailDrag(e, row);
                       }}
+                      onDragEnd={triage.clearMailDrag}
                     >
-                      {showAccountTag && msgAccount && (
-                        <>
-                          <span
-                            className="mail-account-tag"
-                            style={{ '--mail-account-color': msgAccount.color } as CSSProperties}
-                            title={msgAccount.name}
-                            aria-hidden="true"
-                          />
-                          <span className="sr-only">{msgAccount.name}, </span>
-                        </>
-                      )}
-                      {density === 'comfortable' ? (
-                        <>
-                          <span className="mail-row-lead">
-                            <span className="mail-unread-dot" aria-hidden="true" />
-                            <MailSenderAvatar sender={row.primarySender} photo={senderPhoto} />
-                          </span>
-                          <span className="mail-row-body">
+                      <button
+                        type="button"
+                        className="mail-message-row"
+                        data-selection-row=""
+                        data-message-id={row.messageID}
+                        data-conversation-id={grouping ? row.id : undefined}
+                        data-unread={row.isRead ? 'false' : 'true'}
+                        data-pinned={row.isPinned ? 'true' : undefined}
+                        aria-current={isCurrent ? 'true' : undefined}
+                        onClick={() => {
+                          // Mouse and touch clicks are handled in capture by rowSelection.getItemProps;
+                          // keyboard Enter/Space arrives here with detail === 0.
+                          if (rowSelection.touchMode) rowSelection.select(row.id, 'toggle');
+                          else rowSelection.select(row.id, 'replace');
+                        }}
+                      >
+                        {showAccountTag && msgAccount && (
+                          <>
+                            <span
+                              className="mail-account-tag"
+                              style={{ '--mail-account-color': msgAccount.color } as CSSProperties}
+                              title={msgAccount.name}
+                              aria-hidden="true"
+                            />
+                            <span className="sr-only">{msgAccount.name}, </span>
+                          </>
+                        )}
+                        {density === 'comfortable' ? (
+                          <>
+                            <span className="mail-row-lead">
+                              <MailSenderAvatar sender={row.primarySender} photo={senderPhoto} />
+                            </span>
+                            <span className="mail-row-body">
+                              <span className="mail-row-top">
+                                <span className="mail-row-sender">
+                                  <span className="mail-row-senders">{row.senders}</span>
+                                  {rowCount}
+                                </span>
+                                {rowMeta}
+                              </span>
+                              <span className="mail-row-subject">{row.subject || '(No subject)'}</span>
+                              {row.snippet && <span className="mail-row-snippet">{row.snippet}</span>}
+                            </span>
+                          </>
+                        ) : (
+                          <>
                             <span className="mail-row-top">
                               <span className="mail-row-sender">
                                 <span className="mail-row-senders">{row.senders}</span>
@@ -403,26 +424,52 @@ export function MailListPane({
                             </span>
                             <span className="mail-row-subject">{row.subject || '(No subject)'}</span>
                             {row.snippet && <span className="mail-row-snippet">{row.snippet}</span>}
-                          </span>
-                        </>
-                      ) : (
-                        <>
-                          <span className="mail-row-top">
-                            <span className="mail-row-sender">
-                              <span className="mail-unread-dot" aria-hidden="true" />
-                              <span className="mail-row-senders">{row.senders}</span>
-                              {rowCount}
-                            </span>
-                            {rowMeta}
-                          </span>
-                          <span className="mail-row-subject">{row.subject || '(No subject)'}</span>
-                          {row.snippet && <span className="mail-row-snippet">{row.snippet}</span>}
-                        </>
-                      )}
-                    </button>
-                  </li>
-                );
-              })}
+                          </>
+                        )}
+                      </button>
+                    </li>
+                  );
+                };
+
+                if (!grouped) {
+                  return visibleRows.map((row) => renderRow(row));
+                }
+
+                return sections.map((section) => {
+                  const collapsed = collapsedSectionKeys.has(section.key);
+                  return (
+                    <Fragment key={section.key}>
+                      <li
+                        className="mail-group-header-item"
+                        data-section-kind={section.kind}
+                        data-section-key={section.key}
+                        data-collapsed={collapsed ? 'true' : undefined}
+                      >
+                        <h3 className="mail-group-heading">
+                          <button
+                            type="button"
+                            className="mail-group-toggle"
+                            aria-expanded={!collapsed}
+                            data-testid={`mail-group-toggle-${section.key}`}
+                            onClick={() => onToggleSection(section.key)}
+                          >
+                            {collapsed ? (
+                              <ChevronRight size={14} strokeWidth={1.75} className="mail-group-chevron" aria-hidden="true" />
+                            ) : (
+                              <ChevronDown size={14} strokeWidth={1.75} className="mail-group-chevron" aria-hidden="true" />
+                            )}
+                            {section.kind === 'pinned' && (
+                              <Pin size={12} strokeWidth={1.75} className="mail-group-pin-icon" aria-hidden="true" />
+                            )}
+                            <span className="mail-group-label">{section.label}</span>
+                          </button>
+                        </h3>
+                      </li>
+                      {!collapsed && section.rows.map((row) => renderRow(row, section.kind))}
+                    </Fragment>
+                  );
+                });
+              })()}
             </ul>
             <MailListEnd
               list={listQuery}

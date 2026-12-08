@@ -15,6 +15,8 @@ export interface ListRow {
   subject: string;
   snippet: string;
   receivedAt: string;
+  /** Where the row sorts in lists: received/latest time, or resurfaced snooze time when later. */
+  sortAt: string;
   isRead: boolean;
   isFlagged: boolean;
   isPinned: boolean;
@@ -51,6 +53,7 @@ export function conversationRow(c: MailConversationSummary): ListRow {
     subject: c.subject,
     snippet: c.snippet,
     receivedAt: c.latest_at,
+    sortAt: c.sort_at || c.latest_at,
     isRead: c.is_read,
     isFlagged: c.is_flagged,
     isPinned: c.is_pinned,
@@ -78,6 +81,7 @@ export function messageRow(m: MailMessageSummary): ListRow {
     subject: m.subject,
     snippet: m.snippet,
     receivedAt: m.received_at,
+    sortAt: m.sort_at || m.received_at,
     isRead: m.is_read,
     isFlagged: m.is_flagged,
     isPinned: m.is_pinned,
