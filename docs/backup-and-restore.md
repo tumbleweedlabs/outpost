@@ -6,7 +6,7 @@ machine.
 
 | Part | What it holds | How to back it up |
 | ---- | ------------- | ----------------- |
-| **Database archive** | Users, settings, Calendars, Contacts, Tasks, Mail Account settings, the Drive and Notes index, Share Links | `outpost backup` and the daily scheduled backup |
+| **Database archive** | Users, settings, Calendars, Contacts, Tasks, Scratchpads, Mail Account settings, the Drive and Notes index, Share Links | `outpost backup` and the daily scheduled backup |
 | **Master Key** | The key that unlocks saved passwords, sign-in secrets and TOTP | Copy it once, and after each rotation, to somewhere separate from the other backups |
 | **Storage Backend and data directory files** | Drive and Notes files, downloaded mail, and the backup archives themselves | Your own file backup tool, or S3 bucket versioning |
 
@@ -135,8 +135,9 @@ just before it, so the newest database archive goes along.
 - The data directory: `/var/lib/outpost` with systemd. In Docker it is the
   `outpost-data` volume; `docker volume inspect <project>_outpost-data` shows
   its folder on the host (`<project>` is usually the Compose folder's name).
-  This includes `backups/`, the downloaded mail in `cache/mail/`, and, unless
-  you moved it, Drive and Notes storage in `storage/`.
+  This includes `backups/`, private Workspace Scratchpads in `scratchpads/`, the
+  downloaded mail in `cache/mail/`, and, unless you moved it, Drive and Notes
+  storage in `storage/`.
 - Any Storage Backend folder outside the data directory: the path in
   `OUTPOST_STORAGE_LOCAL_ROOT` (or set in Admin) and any per-Workspace roots
   in `OUTPOST_WORKSPACE_LOCAL_ROOTS`. Include the `.outpost-storage-id` file
