@@ -543,10 +543,11 @@
     font-weight: 500;
   }
 
-  /* Kept for conversation-reader.tsx unread message indicators. */
+  /* Kept with original hidden visibility so conversation-reader.tsx stays unchanged. */
   .mail-unread-dot {
     @apply size-2 shrink-0 rounded-full;
     background: transparent;
+    visibility: hidden;
   }
 
   .mail-row-meta {
@@ -647,11 +648,6 @@
 
     .mail-group-header-item[data-section-kind="pinned"] .mail-group-toggle {
       color: LinkText;
-    }
-
-    .mail-conversation-message[data-unread="true"] .mail-unread-dot {
-      background: Highlight;
-      border: 1px solid Highlight;
     }
 
     .mail-row-avatar {
