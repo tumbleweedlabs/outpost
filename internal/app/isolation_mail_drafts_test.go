@@ -16,6 +16,10 @@ func init() {
 			target:  remoteDraftIsolationTarget,
 			allowed: http.StatusOK,
 		},
+		{http.MethodPost, mailDraftsPath + "/discard"}: {
+			target:  discardDraftsIsolationTarget,
+			allowed: http.StatusOK,
+		},
 	})
 }
 
@@ -59,6 +63,27 @@ func remoteDraftIsolationTarget(t *testing.T, f isolationFixture) isolationTarge
 					t.Fatalf("a cross-Workspace call opened Alice's remote draft: %+v", d)
 				}
 			}
+		},
+	}
+}
+
+// discardDraftsIsolationTarget seeds both an Outpost-owned draft and a synced
+// remote draft in Alice's Drafts folder and verifies neither is touched when
+// another Workspace or Admin calls POST /api/v1/mail/drafts/discard.
+func discardDraftsIsolationTarget(t *testing.T, f isolationFixture) isolationTarget {
+	t.Helper()
+	localTarget, _ := newMailDraftIsolationTarget(t, f)
+	remoteTarget := remoteDraftIsolationTarget(t, f)
+	return isolationTarget{
+		id: localTarget.id,
+		payload: map[string]any{
+			"draft_ids":   []string{localTarget.id},
+			"message_ids": []string{remoteTarget.id},
+		},
+		assertUnchanged: func(t *testing.T) {
+			t.Helper()
+			localTarget.assertUnchanged(t)
+			remoteTarget.assertUnchanged(t)
 		},
 	}
 }

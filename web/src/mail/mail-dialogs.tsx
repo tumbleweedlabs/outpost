@@ -53,6 +53,7 @@ export function MailDialogs({
           userID={userID}
           state={folderDialog}
           folders={folders}
+          draftsAccountCounts={view.draftsAccountCounts}
           onEmptied={(emptied) => {
             if (selection.kind === 'folder' && selection.id === emptied.id) {
               onClearSelectionAndReader();
