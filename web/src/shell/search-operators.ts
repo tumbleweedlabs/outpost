@@ -228,7 +228,7 @@ export const OPERATOR_SPECS: readonly OperatorKeySpec[] = [
     values: [
       { value: 'unread', description: 'Unread messages', pillars: ['mail'], negatablePillars: ['mail'] },
       { value: 'read', description: 'Read messages', pillars: ['mail'], negatablePillars: ['mail'] },
-      { value: 'flagged', description: 'Flagged messages', pillars: ['mail'], negatablePillars: ['mail'] },
+      { value: 'flagged', description: 'Starred messages', pillars: ['mail'], negatablePillars: ['mail'] },
       { value: 'starred', description: 'Starred Drive items', pillars: ['drive'], negatablePillars: [] },
       { value: 'hidden', description: 'Hidden dotfiles only', pillars: ['drive'], negatablePillars: [] },
       { value: 'trash', description: 'Items in Drive Trash', pillars: ['drive'], negatablePillars: [] },
@@ -380,7 +380,7 @@ const STARTERS_BY_PILLAR: Partial<Record<SearchPillar, readonly {
     { label: 'to:', insertText: 'to:', description: 'Recipient name or address', complete: false },
     { label: 'has:attachment', insertText: 'has:attachment ', description: 'Messages with attachments', complete: true },
     { label: 'is:unread', insertText: 'is:unread ', description: 'Unread messages', complete: true },
-    { label: 'is:flagged', insertText: 'is:flagged ', description: 'Flagged messages', complete: true },
+    { label: 'is:flagged', insertText: 'is:flagged ', description: 'Starred messages', complete: true },
     { label: 'in:anywhere', insertText: 'in:anywhere ', description: 'Include Trash and Spam', complete: true },
     { label: 'before:', insertText: 'before:', description: 'Before date (YYYY-MM-DD)', complete: false },
     { label: 'after:', insertText: 'after:', description: 'On or after date (YYYY-MM-DD)', complete: false },
@@ -1072,11 +1072,8 @@ export function formatOperatorChipLabel(op: ParsedOperator, pillar: SearchPillar
     case 'is':
       if (op.canonicalValue === 'unread') return neg ? 'Not unread' : 'Unread';
       if (op.canonicalValue === 'read') return neg ? 'Not read' : 'Read';
-      if (op.canonicalValue === 'flagged') return neg ? 'Not flagged' : 'Flagged';
-      if (op.canonicalValue === 'starred') {
-        if (pillar === 'mail') return neg ? 'Not flagged' : 'Flagged';
-        return 'Starred';
-      }
+      if (op.canonicalValue === 'flagged') return neg ? 'Not starred' : 'Starred';
+      if (op.canonicalValue === 'starred') return neg ? 'Not starred' : 'Starred';
       if (op.canonicalValue === 'hidden') return 'Hidden only';
       if (op.canonicalValue === 'trash') return 'In Trash';
       if (op.canonicalValue === 'open') return neg ? 'Not open' : 'Open';

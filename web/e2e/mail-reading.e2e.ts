@@ -501,7 +501,7 @@ test('adapts the reader toolbar priority overflow when resizing the split pane',
   };
 
   // Wide reader pane: every action renders inline in fixed priority order with no overflow menu.
-  const fullOrder = ['Archive', 'Trash', 'Move to folder', 'Snooze', 'Add to Tasks', 'Pin', 'Flag', 'Mark read', 'Spam', 'Print', 'View source'];
+  const fullOrder = ['Archive', 'Trash', 'Move to folder', 'Snooze', 'Add to Tasks', 'Add to calendar', 'Pin', 'Star', 'Mark read', 'Spam', 'Print', 'View source'];
   await expect.poll(buttonNames).toEqual(fullOrder);
   await expect(bar).toHaveAttribute('data-labelled', 'true');
   await expect(bar.getByRole('button', { name: 'More actions' })).toHaveCount(0);
@@ -522,7 +522,7 @@ test('adapts the reader toolbar priority overflow when resizing the split pane',
   const handle = (await separator.boundingBox())!;
   await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
   await page.mouse.down();
-  await page.mouse.move(handle.x + 220, handle.y + handle.height / 2, { steps: 6 });
+  await page.mouse.move(handle.x + 140, handle.y + handle.height / 2, { steps: 6 });
   await page.mouse.up();
 
   await expect(bar).not.toHaveAttribute('data-labelled', 'true');
@@ -544,8 +544,8 @@ test('adapts the reader toolbar priority overflow when resizing the split pane',
     'Move to folder',
     'Snooze',
     'Add to Tasks',
+    'Add to calendar',
     'Pin',
-    'Flag',
     'More actions',
   ]);
   await expectSingleRowNoClip();
@@ -573,11 +573,19 @@ test('adapts the reader toolbar priority overflow when resizing the split pane',
   await expectSingleRowNoClip();
 
   await more.click();
+  const overflowStar = menu.getByRole('menuitem', { name: 'Star', exact: true });
+  await expect(overflowStar).toBeVisible();
+  await expect(overflowStar.locator('svg')).toHaveCSS('fill', 'none');
   await expect(menu.getByRole('menuitem', { name: 'Mark read', exact: true })).toBeVisible();
   await expect(menu.getByRole('menuitem', { name: 'Spam', exact: true })).toBeVisible();
   await expect(menu.getByRole('menuitem', { name: 'Print', exact: true })).toBeVisible();
   await expect(menu.getByRole('menuitem', { name: 'View source', exact: true })).toBeVisible();
-  await page.keyboard.press('Escape');
+  await overflowStar.click();
+  await more.click();
+  const overflowUnstar = menu.getByRole('menuitem', { name: 'Unstar', exact: true });
+  await expect(overflowUnstar).toBeVisible();
+  await expect(overflowUnstar.locator('svg')).not.toHaveCSS('fill', 'none');
+  await overflowUnstar.click();
 
   // Expanding back out restores every action inline in priority order and hides More actions.
   await page.setViewportSize({ width: 1280, height: 900 });

@@ -73,9 +73,15 @@ test('triages with the keyboard, shared selection and the bulk bar', async ({ pa
   await expect(openRow).toContainText('Alder report');
   await expect(readingPane.getByRole('heading', { name: 'Alder report' })).toBeVisible();
 
-  // S flags the open message, locally and on the server.
+  // S stars the open message, locally and on the server, switching the toolbar Star from outline to filled.
+  const starBtn = readingPane.getByRole('button', { name: 'Star', exact: true });
+  await expect(starBtn).toHaveAttribute('aria-pressed', 'false');
+  await expect(starBtn.locator('svg')).toHaveCSS('fill', 'none');
   await page.keyboard.press('s');
-  await expect(readingPane.getByRole('button', { name: 'Flag', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(starBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(starBtn.locator('svg')).not.toHaveCSS('fill', 'none');
+  await expect(item('Alder report').getByLabel('Starred')).toBeVisible();
+  await expect(item('Alder report').getByLabel('Starred')).not.toHaveCSS('fill', 'none');
   await expect.poll(async () => (await fakeMail.messageFlags(uids['Alder report']!)).flags).toContain('\\Flagged');
 
   // U marks it read.
@@ -249,13 +255,13 @@ test('triages rows in All Inboxes and in search results', async ({ page, context
   await expect(row('Beech notes')).toHaveCount(0);
   await expect(rows).toHaveCount(3);
 
-  // Search for a message and flag it straight from the search results context menu.
+  // Search for a message and star it straight from the search results context menu.
   await searchIn(page, 'mail', 'invoice');
   await expect(page.getByTestId('mail-search-results')).toBeVisible();
   await expect(row('Cedar invoice')).toBeVisible();
   await row('Cedar invoice').click({ button: 'right' });
   const menu = page.getByRole('menu').filter({ visible: true });
-  await menu.getByRole('menuitem', { name: 'Flag', exact: true }).click();
+  await menu.getByRole('menuitem', { name: 'Star', exact: true }).click();
   await expect.poll(async () => (await fakeMail.messageFlags(uids['Cedar invoice']!)).flags).toContain('\\Flagged');
 });
 
@@ -530,19 +536,19 @@ test('right-click context menu handles single vs batch actions, folder guards, a
   await expect(item('Alder report')).not.toHaveAttribute('data-selected', 'true');
   await expect(readingPane.locator('.mail-message-subject')).toHaveText('Alder report');
 
-  for (const label of ['Reply', 'Reply all', 'Forward', 'Pin', 'Flag', 'Mark read', 'Snooze', 'Move', 'Spam', 'Delete']) {
+  for (const label of ['Reply', 'Reply all', 'Forward', 'Pin', 'Star', 'Mark read', 'Snooze', 'Move', 'Spam', 'Delete']) {
     await expect(menu().getByRole('menuitem', { name: label, exact: true })).toBeVisible();
   }
 
-  // Flag acts on Beech notes only, and the reading pane stays on Alder report.
-  await menu().getByRole('menuitem', { name: 'Flag', exact: true }).click();
+  // Star acts on Beech notes only, and the reading pane stays on Alder report.
+  await menu().getByRole('menuitem', { name: 'Star', exact: true }).click();
   await expect(readingPane.getByRole('heading', { name: 'Alder report', exact: true })).toBeVisible();
-  await expect(item('Beech notes').getByLabel('Flagged')).toBeVisible();
-  await expect(item('Alder report').getByLabel('Flagged')).toHaveCount(0);
+  await expect(item('Beech notes').getByLabel('Starred')).toBeVisible();
+  await expect(item('Alder report').getByLabel('Starred')).toHaveCount(0);
 
   // Single-item Reply opens the composer.
   await row('Beech notes').click({ button: 'right' });
-  await expect(menu().getByRole('menuitem', { name: 'Unflag', exact: true })).toBeVisible();
+  await expect(menu().getByRole('menuitem', { name: 'Unstar', exact: true })).toBeVisible();
   await menu().getByRole('menuitem', { name: 'Reply', exact: true }).click();
   await expect(page.getByTestId('compose-body')).toBeVisible();
   await page.getByTestId('compose-sheet').getByRole('button', { name: 'Discard draft' }).click();
@@ -675,7 +681,7 @@ test('moving to Spam or Trash marks read and clears flags locally and on the ser
 
   await expect(rows).toHaveCount(3);
   await expect(row('Prize canoe offer')).toHaveAttribute('data-unread', 'true');
-  await expect(item('Prize canoe offer').getByLabel('Flagged')).toBeVisible();
+  await expect(item('Prize canoe offer').getByLabel('Starred')).toBeVisible();
   await expect(row('Old coupon digest')).toHaveAttribute('data-unread', 'false');
   await expect(accountNav.getByRole('button', { name: /^Inbox\b/ })).toHaveAccessibleName(/^Inbox\s*2$/);
 
@@ -710,7 +716,7 @@ test('moving to Spam or Trash marks read and clears flags locally and on the ser
   await toast.getByRole('button', { name: 'Undo' }).click();
   await expect(rows).toHaveCount(3);
   await expect(row('Prize canoe offer')).toHaveAttribute('data-unread', 'true');
-  await expect(item('Prize canoe offer').getByLabel('Flagged')).toBeVisible();
+  await expect(item('Prize canoe offer').getByLabel('Starred')).toBeVisible();
   await expect(accountNav.getByRole('button', { name: /^Inbox\b/ })).toHaveAccessibleName(/^Inbox\s*2$/);
 
   const inboxFolder = await folderByRole('inbox');
@@ -735,7 +741,7 @@ test('moving to Spam or Trash marks read and clears flags locally and on the ser
   await readToast.getByRole('button', { name: 'Undo' }).click();
   await expect(rows).toHaveCount(3);
   await expect(row('Old coupon digest')).toHaveAttribute('data-unread', 'false');
-  await expect(item('Old coupon digest').getByLabel('Flagged')).toHaveCount(0);
+  await expect(item('Old coupon digest').getByLabel('Starred')).toHaveCount(0);
   let readUID = 0;
   await expect.poll(async () => {
     readUID = await settledUID(inboxFolder.id, 'Old coupon digest');
@@ -771,7 +777,7 @@ test('moving to Spam or Trash marks read and clears flags locally and on the ser
   await trashToast.getByRole('button', { name: 'Undo' }).click();
   await expect(rows).toHaveCount(3);
   await expect(row('Legit update')).toHaveAttribute('data-unread', 'true');
-  await expect(item('Legit update').getByLabel('Flagged')).toBeVisible();
+  await expect(item('Legit update').getByLabel('Starred')).toBeVisible();
 
   // Opening Spam and Trash after moving unread flagged messages shows them read and unflagged in the list.
   await row('Prize canoe offer').click();
@@ -783,11 +789,11 @@ test('moving to Spam or Trash marks read and clears flags locally and on the ser
 
   await accountNav.getByRole('button', { name: /^(Junk|Spam)\b/ }).click();
   await expect(row('Prize canoe offer')).toHaveAttribute('data-unread', 'false');
-  await expect(item('Prize canoe offer').getByLabel('Flagged')).toHaveCount(0);
+  await expect(item('Prize canoe offer').getByLabel('Starred')).toHaveCount(0);
 
   await accountNav.getByRole('button', { name: /^Trash\b/ }).click();
   await expect(row('Legit update')).toHaveAttribute('data-unread', 'false');
-  await expect(item('Legit update').getByLabel('Flagged')).toHaveCount(0);
+  await expect(item('Legit update').getByLabel('Starred')).toHaveCount(0);
 });
 
 test('pins and unpins via toolbar, bulk bar and right-click menu, sorts pinned first in Inbox and All Inboxes, and unpins on move', async ({

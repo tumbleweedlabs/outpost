@@ -59,16 +59,16 @@ test('searches Email from the / field with filters and from the Command Palette'
   await expect(results.getByRole('status')).toHaveText('3 matching messages');
   await expect(results.getByRole('button', { name: /Old permit draft/ })).toBeVisible();
   await chips.getByRole('checkbox', { name: 'Include Trash and Spam' }).uncheck();
-  await chips.getByRole('checkbox', { name: 'Flagged' }).check();
+  await chips.getByRole('checkbox', { name: 'Starred' }).check();
   await expect(search).toHaveValue('permit');
-  await expect(listPane.getByRole('list', { name: 'Filters in use' }).getByRole('button')).toHaveText(['Flagged']);
+  await expect(listPane.getByRole('list', { name: 'Filters in use' }).getByRole('button')).toHaveText(['Starred']);
   await expect(results.getByRole('status')).toHaveText('1 matching message');
   await expect(results.getByRole('button', { name: /Workshop lunch/ })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(chips).toBeHidden();
 
   // Operators typed by hand work too, and a result opens in the reading pane.
-  await listPane.getByRole('button', { name: 'Remove filter: Flagged' }).click();
+  await listPane.getByRole('button', { name: 'Remove filter: Starred' }).click();
   await search.fill('from:samira hazelnut');
   await expect(results.getByRole('status')).toHaveText('1 matching message');
   await results.getByRole('button', { name: /Quarterly permit renewal/ }).click();
@@ -89,10 +89,10 @@ test('searches Email from the / field with filters and from the Command Palette'
   // Filters leave quoted phrases alone.
   await searchIn(page, 'mail', '"is:flagged permit"');
   await filterButton.click();
-  await chips.getByRole('checkbox', { name: 'Flagged' }).check();
+  await chips.getByRole('checkbox', { name: 'Starred' }).check();
   await expect(search).toHaveValue('"is:flagged permit"');
   await expect(page).toHaveURL((url) => url.searchParams.get('q') === '"is:flagged permit" is:flagged');
-  await chips.getByRole('checkbox', { name: 'Flagged' }).uncheck();
+  await chips.getByRole('checkbox', { name: 'Starred' }).uncheck();
   await expect(search).toHaveValue('"is:flagged permit"');
   await page.keyboard.press('Escape');
   await expect(chips).toBeHidden();
@@ -234,12 +234,12 @@ test('keeps search and filters in one row above the list, with Trash and Spam on
   await layout.hover();
   await expect(page.locator('.ui-tooltip')).toHaveText('Reading layout');
 
-  // Outside a search, Filter offers Unread, Flagged and Has attachment, but no Trash and Spam.
+  // Outside a search, Filter offers Unread, Starred and Has attachment, but no Trash and Spam.
   await filter.click();
   const filters = page.getByTestId('mail-filter');
   await expect(filters.getByRole('checkbox')).toHaveCount(3);
   await expect(filters.getByRole('checkbox', { name: 'Unread' })).toBeVisible();
-  await expect(filters.getByRole('checkbox', { name: 'Flagged' })).toBeVisible();
+  await expect(filters.getByRole('checkbox', { name: 'Starred' })).toBeVisible();
   await expect(filters.getByRole('checkbox', { name: 'Has attachment' })).toBeVisible();
   await expect(filters.getByRole('checkbox', { name: 'Include Trash and Spam' })).toHaveCount(0);
   await page.keyboard.press('Escape');

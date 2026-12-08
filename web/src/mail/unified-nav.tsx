@@ -8,7 +8,7 @@ export type UnifiedNavID = MailView | 'scheduled';
 /** The views that list mail from every Mail Account, in sidebar order. */
 export const unifiedViews: readonly { id: UnifiedNavID; label: string; icon: typeof Inbox }[] = [
   { id: 'all_inboxes', label: 'All Inboxes', icon: Inbox },
-  { id: 'flagged', label: 'Flagged', icon: Star },
+  { id: 'flagged', label: 'Starred', icon: Star },
   { id: 'snoozed', label: 'Snoozed', icon: Clock },
   { id: 'scheduled', label: 'Scheduled', icon: CalendarClock },
   { id: 'drafts', label: 'Drafts', icon: FileText },
@@ -199,7 +199,7 @@ export function mailSelectionScopeKey({
       : `${selectionViewKey}:${grouping}${sortSuffix}`;
 }
 
-/** Drag-and-drop wiring for Unified sidebar items (such as Flagged). */
+/** Drag-and-drop wiring for Unified sidebar items (such as Starred). */
 export interface UnifiedNavDrop {
   dragging: boolean;
   evaluate: (view: UnifiedNavID) => MailDropVerdict;

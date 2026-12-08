@@ -645,7 +645,7 @@ test('empties Trash and Spam from the folder view button, ⋯ menu, and right-cl
   await expect(listPane.getByRole('button', { name: /Keep inbox mail/ })).toBeVisible();
 });
 
-test('drags mail onto Flagged, Spam, Trash, and folders across accounts with mixed-account folder refusal', async ({
+test('drags mail onto Starred, Spam, Trash, and folders across accounts with mixed-account folder refusal', async ({
   page,
   context,
   origin,
@@ -708,7 +708,7 @@ test('drags mail onto Flagged, Spam, Trash, and folders across accounts with mix
   const listPane = page.getByTestId('mail-list-pane');
   const rows = listPane.locator('.mail-message-row');
   const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
-  const flaggedNav = side.unifiedItem('Flagged');
+  const flaggedNav = side.unifiedItem('Starred');
   const personalProjects = side.accountFolder('Personal', 'Projects');
   const personalSpam = side.accountFolder('Personal', 'Spam');
   const personalTrash = side.accountFolder('Personal', 'Trash');
@@ -723,18 +723,18 @@ test('drags mail onto Flagged, Spam, Trash, and folders across accounts with mix
   await expect(personalSpam).toBeVisible();
   await expect(workSpam).toBeVisible();
 
-  // 1. Drag a mixed-account selection onto Flagged: flags both without moving them.
+  // 1. Drag a mixed-account selection onto Starred: stars both without moving them.
   await row('Personal report').click();
   await row('Work brief').click({ modifiers: ['ControlOrMeta'] });
   await dragOnto(page, row('Personal report'), flaggedNav, { dropHost: flaggedNav });
   await expect(rows).toHaveCount(7);
-  await expect(row('Personal report').getByLabel('Flagged')).toBeVisible();
-  await expect(row('Work brief').getByLabel('Flagged')).toBeVisible();
+  await expect(row('Personal report').getByLabel('Starred')).toBeVisible();
+  await expect(row('Work brief').getByLabel('Starred')).toBeVisible();
   await flaggedNav.click();
   await expect(rows).toHaveCount(2);
   await expect(row('Personal report')).toBeVisible();
   await expect(row('Work brief')).toBeVisible();
-  // Already in Flagged: hovering Flagged is a no-op.
+  // Already in Starred: hovering Starred is a no-op.
   await dragOnto(page, row('Personal report'), flaggedNav, { dropHost: flaggedNav, expectedDrop: null });
 
   // Return to All Inboxes.
