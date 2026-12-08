@@ -993,7 +993,7 @@ test('searches Calendar immediately, opens a moved occurrence, and restores the 
   await page.keyboard.press('/');
   const input = page.getByTestId('header-search-input');
   await expect(input).toBeFocused();
-  await expect(page.getByTestId('header-search-scope')).toContainText('In: Calendar');
+  await expect(page.getByTestId('header-search-scope')).toContainText('in:calendar');
   await input.fill('cafe');
   await input.press('Enter');
   const search = page.getByRole('region', { name: 'Matching events' });
@@ -1135,7 +1135,7 @@ test('names the period in one toolbar row, flags another time zone, and moves ar
     await expect(create).toHaveCount(0);
     await page.keyboard.press('/');
     await expect(page.getByTestId('header-search-input')).toBeFocused();
-    await expect(page.getByTestId('header-search-scope')).toContainText('In: Calendar');
+    await expect(page.getByTestId('header-search-scope')).toContainText('in:calendar');
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('header-search-input')).not.toBeFocused();
 
@@ -1240,7 +1240,7 @@ test('finds an event from Workspace search and keeps the results open beside the
   await page.keyboard.press('/');
   const input = page.getByTestId('header-search-input');
   await expect(input).toBeFocused();
-  await expect(page.getByTestId('header-search-scope')).toContainText('In: Calendar');
+  await expect(page.getByTestId('header-search-scope')).toContainText('in:calendar');
   await input.fill('standup');
   await input.press('Enter');
   const results = page.getByRole('region', { name: 'Matching events' });

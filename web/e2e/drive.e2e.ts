@@ -1362,7 +1362,7 @@ test.describe('Drive', () => {
     await page.keyboard.press('/');
     const trashSearch = page.getByTestId('header-search-input');
     await expect(trashSearch).toBeFocused();
-    await expect(page.getByTestId('header-search-scope')).toContainText('In: Drive');
+    await expect(page.getByTestId('header-search-scope')).toContainText('in:drive');
     await trashSearch.fill('bud');
     await trashSearch.press('Enter');
     const searchResults = page.getByRole('table', { name: 'Drive search results' });
@@ -1809,7 +1809,7 @@ test.describe('Drive', () => {
     // Press / outside any editor to focus Workspace Header search scoped to Drive.
     await page.keyboard.press('/');
     await expect(searchBox).toBeFocused();
-    await expect(page.getByTestId('header-search-scope')).toContainText('In: Drive');
+    await expect(page.getByTestId('header-search-scope')).toContainText('in:drive');
 
     // Typing / inside the search input inserts "/" instead of stealing or resetting focus.
     await page.keyboard.type('Files/Reports');

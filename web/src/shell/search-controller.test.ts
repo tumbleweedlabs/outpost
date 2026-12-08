@@ -510,4 +510,106 @@ describe('SearchController', () => {
     expect(h.controller.getSnapshot().search).toBe('');
     expect(h.hasPendingDebounce()).toBe(false);
   });
+
+  it('converts leading in:<app> tokens to scope pills on Space, trailing space input, or dropdown pick, and autocompletes in:<accountname>', () => {
+    const mailAccounts = [
+      { id: 'mac_personal', name: 'Personal', email: 'alice@example.test' },
+      { id: 'mac_work', name: 'Work Mail', email: 'alice@work.example' },
+    ];
+    const h = createHarness({
+      env: { activePillar: 'drive', locationSearch: {}, mailAccounts },
+    });
+
+    // 1. Unscoped `in:` lists the 6 top-level apps first.
+    h.controller.handleFocusRequest({ scope: null, open: true });
+    h.controller.handleInputValueChange('in:', 'input-change');
+    expect(h.controller.getSnapshot().operatorSuggestions.mode).toBe('value');
+    expect(h.controller.getSnapshot().operatorSuggestions.suggestions.slice(0, 6).map((s) => s.label)).toEqual([
+      'in:email',
+      'in:calendar',
+      'in:contacts',
+      'in:tasks',
+      'in:drive',
+      'in:notes',
+    ]);
+
+    // 2. Pressing Space with caret in the middle of `in:contacts` does not convert; at end of input it does.
+    h.controller.handleInputValueChange('in:contacts', 'input-change');
+    expect(h.controller.getSnapshot().scope).toBeUndefined();
+    const midSpaceOutcome = h.controller.handleKeyDown({
+      key: ' ',
+      shiftKey: false,
+      isComposing: false,
+      selectionStart: 5,
+      selectionEnd: 5,
+      highlightedEntry: null,
+      operatorEntries: [],
+      visibleEntries: [],
+    });
+    expect(midSpaceOutcome).toEqual({ preventDefault: false, stopPropagation: false, preventBaseUIHandler: false });
+    expect(h.controller.getSnapshot().scope).toBeUndefined();
+
+    const spaceOutcome = h.controller.handleKeyDown({
+      key: ' ',
+      shiftKey: false,
+      isComposing: false,
+      selectionStart: 'in:contacts'.length,
+      selectionEnd: 'in:contacts'.length,
+      highlightedEntry: null,
+      operatorEntries: [],
+      visibleEntries: [],
+    });
+    expect(spaceOutcome).toEqual({ preventDefault: true, stopPropagation: false, preventBaseUIHandler: true });
+    expect(h.controller.getSnapshot().scope).toBe('contacts');
+    expect(h.controller.getSnapshot().search).toBe('');
+    expect(h.controller.getSnapshot().open).toBe(true);
+
+    // 3. Typing `in:mail ` (alias + space via input-change) converts to `mail` scope pill.
+    h.controller.removeScopeChip();
+    h.controller.handleInputValueChange('in:mail ', 'input-change');
+    expect(h.controller.getSnapshot().scope).toBe('mail');
+    expect(h.controller.getSnapshot().search).toBe('');
+
+    // 4. Inside `mail` scope, typing `in:` shows Mail sub-filters and connected accounts (not top-level apps).
+    h.controller.handleInputValueChange('in:', 'input-change');
+    const mailInLabels = h.controller.getSnapshot().operatorSuggestions.suggestions.map((s) => s.label);
+    expect(mailInLabels).toContain('in:inbox');
+    expect(mailInLabels).toContain('in:personal');
+    expect(mailInLabels).toContain('in:"work mail"');
+    expect(mailInLabels).not.toContain('in:calendar');
+
+    // 5. Picking a top-level app scope from dropdown removes the partial token and sets the scope pill.
+    h.controller.removeScopeChip();
+    h.controller.handleInputValueChange('in:cal', 'input-change');
+    const calSuggestion = h.controller.getSnapshot().operatorSuggestions.suggestions[0]!;
+    expect(calSuggestion).toMatchObject({ label: 'in:calendar', scopePillar: 'calendar' });
+    h.controller.handleSelect({
+      id: calSuggestion.id,
+      label: calSuggestion.label,
+      kind: 'operator',
+      pillar: calSuggestion.pillar,
+      icon: ListFilter,
+      operatorSuggestion: calSuggestion,
+      run: () => {},
+    });
+    expect(h.controller.getSnapshot().scope).toBe('calendar');
+    expect(h.controller.getSnapshot().search).toBe('');
+    expect(h.controller.getSnapshot().open).toBe(true);
+    expect(h.controller.handleOpenChange(false, 'item-press')).toEqual({ cancel: true });
+
+    // 6. Pasting `IN:Tasks roadmap` converts to `tasks` scope pill and keeps `roadmap`.
+    h.controller.removeScopeChip();
+    h.controller.handleInputValueChange('IN:Tasks roadmap', 'input-change');
+    expect(h.controller.getSnapshot().scope).toBe('tasks');
+    expect(h.controller.getSnapshot().search).toBe('roadmap');
+
+    // 7. Auto-scoped `in:personal` strips cleanly when dismissing the scope chip.
+    h.controller.removeScopeChip();
+    h.controller.handleInputValueChange('in:personal permit', 'input-change');
+    expect(h.controller.getSnapshot().parsed.scopeSource).toBe('auto');
+    expect(h.controller.getSnapshot().parsed.effectiveScope).toBe('mail');
+    h.controller.removeScopeChip();
+    expect(h.controller.getSnapshot().search).toBe('permit');
+    expect(h.controller.getSnapshot().parsed.effectiveScope).toBeUndefined();
+  });
 });
