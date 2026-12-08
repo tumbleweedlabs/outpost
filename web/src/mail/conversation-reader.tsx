@@ -382,7 +382,7 @@ function ConversationMessage({
         </span>
         <span className="mail-row-meta">
           {message.is_pinned && <Pin size={13} className="mail-pin-icon" aria-label="Pinned" />}
-          {message.is_flagged && <Star size={13} className="mail-flag-icon" aria-label="Flagged" />}
+          {message.is_flagged && <Star size={13} className="mail-flag-icon" aria-label="Starred" />}
           {message.has_attachments && <Paperclip size={13} aria-label="Has attachment" />}
           <time dateTime={when} title={formatFullDate(when)}>
             {formatShortDate(when)}

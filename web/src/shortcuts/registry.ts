@@ -218,7 +218,7 @@ export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'mail.previous', label: 'Previous message', scope: 'Email', description: 'Open the previous message in the list', binding: 'k' },
   { id: 'mail.archive', label: 'Archive', scope: 'Email', description: 'Archive the open or checked messages', binding: 'e' },
   { id: 'mail.trash', label: 'Move to Trash', scope: 'Email', description: 'Move the open or checked messages to Trash', binding: '#' },
-  { id: 'mail.flag', label: 'Flag', scope: 'Email', description: 'Flag or unflag the open or checked messages', binding: 's' },
+  { id: 'mail.flag', label: 'Star', scope: 'Email', description: 'Star or unstar the open or checked messages', binding: 's' },
   { id: 'mail.toggleRead', label: 'Mark read or unread', scope: 'Email', description: 'Mark the open or checked messages read, or unread when they are all read', binding: 'u' },
   { id: 'mail.select', label: 'Select message', scope: 'Email', description: 'Check or uncheck the open message', binding: 'x' },
   { id: 'mail.move', label: 'Move to folder', scope: 'Email', description: 'Choose a folder to move the open or checked messages to', binding: 'v' },

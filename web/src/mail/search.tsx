@@ -98,7 +98,7 @@ export function useMailSearch(userID: string, query: string) {
 export type MailSearchState = ReturnType<typeof useMailSearch>;
 
 /**
- * The Filter button: Unread, Flagged and Has attachment, plus Include Trash
+ * The Filter button: Unread, Starred and Has attachment, plus Include Trash
  * and Spam while a search is running.
  */
 export function MailFilterButton({ value, onChange }: { value: string; onChange: (value: string) => void }) {
@@ -303,7 +303,7 @@ export function MailSearchResults({
             const meta = (
               <span className="mail-row-meta">
                 {hit.is_pinned && <Pin size={13} strokeWidth={1.75} className="mail-pin-icon" aria-label="Pinned" />}
-                {hit.is_flagged && <Star size={13} strokeWidth={1.75} className="mail-flag-icon" aria-label="Flagged" />}
+                {hit.is_flagged && <Star size={13} strokeWidth={1.75} className="mail-flag-icon" aria-label="Starred" />}
                 {hit.has_attachments && <Paperclip size={13} strokeWidth={1.75} aria-label="Has attachment" />}
                 <time dateTime={hit.received_at}>{formatShortDate(hit.received_at)}</time>
               </span>

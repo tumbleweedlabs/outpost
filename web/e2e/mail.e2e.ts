@@ -54,7 +54,7 @@ test('renders Email screen in Right Split with synced Inbox, links to /settings/
   await page.goto('/mail');
   const sidebar = page.getByTestId('mail-sidebar');
   await expect(sidebar.getByRole('button', { name: /All Inboxes/ })).toBeVisible();
-  await expect(sidebar.getByRole('button', { name: 'Flagged', exact: true })).toBeVisible();
+  await expect(sidebar.getByRole('button', { name: 'Starred', exact: true })).toBeVisible();
   await expect(sidebar.getByRole('button', { name: /Personal/ })).toBeVisible();
   await expect(sidebar.getByRole('button', { name: /Inbox/ }).last()).toBeVisible();
 
@@ -244,10 +244,10 @@ test('aligns Email into one 44px Pillar bar, replaces it in place when selecting
   await expect(tip('Sync now')).toBeVisible();
   await expect(tip('Sync now').locator('kbd')).toHaveCount(0);
   await page.keyboard.press('Tab');
-  const flagBtn = readingPane.getByRole('button', { name: 'Flag', exact: true });
-  await flagBtn.focus();
-  await expect(tip('Flag')).toBeVisible();
-  await expect(tip('Flag').locator('kbd')).toHaveText('S');
+  const starBtn = readingPane.getByRole('button', { name: 'Star', exact: true });
+  await starBtn.focus();
+  await expect(tip('Star')).toBeVisible();
+  await expect(tip('Star').locator('kbd')).toHaveText('S');
 
   // Bottom-of-sidebar Mail settings link opens /settings/mail and browser Back returns to the same view.
   await footerLink.click();
