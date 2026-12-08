@@ -21,7 +21,8 @@ test('Mail gets the width: the rail shows icons with tooltips and a badge, and p
   await expect(reading.getByRole('heading', { name: 'Friday cabin plan', exact: true })).toBeVisible();
 
   await expect(rail).toHaveAttribute('data-expanded', 'false');
-  expect((await reading.boundingBox())!.width).toBeGreaterThanOrEqual(800);
+  // Default Inset & Cards surface frames multi-pane Mail with an 8px inset margin + 1px border (791px at 1440px).
+  expect((await reading.boundingBox())!.width).toBeGreaterThanOrEqual(790);
   await expect(rail.locator('.mail-rail-slot')).toBeVisible();
 
   // Pillars appear in Mail, Calendar, Contacts, Tasks, Drive, Notes order; Notes uses the notebook-and-pen icon; no ? button on the rail.
