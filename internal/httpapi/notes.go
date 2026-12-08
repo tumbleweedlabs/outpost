@@ -25,13 +25,13 @@ type noteFoldersOutput struct {
 }
 
 type listNotesInput struct {
-	Tag      string `query:"tag" maxLength:"256" doc:"Match an inline or YAML tag and its descendants. Case-insensitive."`
-	ParentID string `query:"parent_id" doc:"Optional Workspace Notes folder or descendant ID."`
-	Preview  bool   `query:"preview" doc:"Include a bounded Markdown prefix for each available note."`
-	Direct   bool   `query:"direct" doc:"List only notes directly in the selected folder."`
-	Sort     string `query:"sort" default:"modified" enum:"modified,name,created" doc:"Pins always come first. Created sorts by the time Outpost first indexed the file."`
-	Cursor   string `query:"cursor" maxLength:"4096" doc:"Opaque pagination cursor."`
-	Limit    int    `query:"limit" default:"50" minimum:"1" maximum:"200"`
+	Tag      []string `query:"tag,explode" maxItems:"20" required:"false" doc:"Repeatable tag filter with OR semantics; matches notes carrying any specified inline or YAML tag or a nested descendant. Case-insensitive."`
+	ParentID string   `query:"parent_id" doc:"Optional Workspace Notes folder or descendant ID."`
+	Preview  bool     `query:"preview" doc:"Include a bounded Markdown prefix for each available note."`
+	Direct   bool     `query:"direct" doc:"List only notes directly in the selected folder."`
+	Sort     string   `query:"sort" default:"modified" enum:"modified,name,created" doc:"Pins always come first. Created sorts by the time Outpost first indexed the file."`
+	Cursor   string   `query:"cursor" maxLength:"4096" doc:"Opaque pagination cursor."`
+	Limit    int      `query:"limit" default:"50" minimum:"1" maximum:"200"`
 }
 
 type listNotesOutput struct {
@@ -91,6 +91,7 @@ type noteRenameOutput struct {
 }
 
 type listNoteTagsInput struct {
+	Sort   string `query:"sort" default:"name" enum:"name,count" doc:"Tag ordering: name (alphabetical path) or count (most-used descending, tie-broken alphabetically by path)."`
 	Cursor string `query:"cursor" maxLength:"4096" doc:"Opaque pagination cursor."`
 	Limit  int    `query:"limit" default:"50" minimum:"1" maximum:"200"`
 }
@@ -122,7 +123,9 @@ func registerNotes(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		tags, err := svc.ListNoteTags(ctx, principal.WorkspaceID, input.Cursor, input.Limit)
+		tags, err := svc.ListNoteTags(ctx, principal.WorkspaceID, drive.NoteTagListOptions{
+			Sort: input.Sort, Cursor: input.Cursor, Limit: input.Limit,
+		})
 		if err != nil {
 			return nil, mapNoteError(ctx, deps, err)
 		}
@@ -165,7 +168,7 @@ func registerNotes(api huma.API, deps Dependencies) {
 			return nil, err
 		}
 		listing, err := svc.ListNotes(ctx, principal.WorkspaceID, drive.NoteListOptions{
-			ParentID: input.ParentID, Tag: input.Tag, Direct: input.Direct, Preview: input.Preview, Sort: input.Sort, Cursor: input.Cursor, Limit: input.Limit,
+			ParentID: input.ParentID, Tags: input.Tag, Direct: input.Direct, Preview: input.Preview, Sort: input.Sort, Cursor: input.Cursor, Limit: input.Limit,
 		})
 		if err != nil {
 			return nil, mapNoteError(ctx, deps, err)

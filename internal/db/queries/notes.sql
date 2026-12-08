@@ -34,10 +34,11 @@ WITH ranked_notes AS (
           WHERE folder.workspace_id = i.workspace_id
             AND i.rel_path >= folder.rel_path || '/' AND i.rel_path < folder.rel_path || '0'
       )
-      AND (CAST(sqlc.arg(tag_path) AS TEXT) = '' OR EXISTS (
+      AND (CAST(sqlc.arg(has_tag_filter) AS INTEGER) = 0 OR EXISTS (
           SELECT 1 FROM note_tag_paths AS tag
           JOIN indexed_note_metadata AS meta ON meta.workspace_id = tag.workspace_id AND meta.item_id = tag.item_id
-          WHERE tag.workspace_id = i.workspace_id AND tag.item_id = i.id AND tag.path = sqlc.arg(tag_path)
+          WHERE tag.workspace_id = i.workspace_id AND tag.item_id = i.id
+            AND tag.path IN (SELECT value FROM json_each(CAST(sqlc.arg(tag_paths_json) AS TEXT)))
       ))
       AND (
           CASE

@@ -469,6 +469,7 @@ describe('notesSearchAdapter', () => {
   it('detects active text/tag/folder search, preserves open note route, and leaves Recently deleted', () => {
     expect(notesSearchAdapter.extractQuery({ q: 'zebra', in: 'fld_1' })).toBe('zebra');
     expect(notesSearchAdapter.isResultsOpen({ tag: 'alpha' })).toBe(true);
+    expect(notesSearchAdapter.isResultsOpen({ tags: ['alpha', 'beta'] })).toBe(true);
     expect(notesSearchAdapter.isResultsOpen({ folder: 'fld_1' })).toBe(true);
     expect(notesSearchAdapter.isResultsOpen({ in: 'all' })).toBe(false);
 
@@ -483,7 +484,12 @@ describe('notesSearchAdapter', () => {
     expect(samePlan.navigation.params).toEqual({ noteId: 'itm_9' });
     expect(resolveSearch(samePlan.navigation, { in: 'deleted', tag: 'alpha' })).toEqual({
       in: undefined,
-      tag: 'alpha',
+      tags: ['alpha'],
+      q: 'zebra',
+    });
+    expect(resolveSearch(samePlan.navigation, { tags: ['alpha', 'beta'] })).toEqual({
+      in: undefined,
+      tags: ['alpha', 'beta'],
       q: 'zebra',
     });
 

@@ -38,6 +38,7 @@ import { NotesViewMenu, useNotesPreferences } from './preferences';
 import { discardIfBlank, noteToResume, rememberLastNote } from './resume';
 import { TagBrowser } from './tag-browser';
 import { isNoteSearchActive, NoteSearchResultList, type NoteSearchParams } from './search';
+import { toggleNoteSearchTag } from './search-query';
 import { NoteTemplateDialog } from './templates';
 import { useToday } from './today';
 import { useMediaQuery } from './use-media-query';
@@ -966,7 +967,13 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
         if (folderParent) setOpenFolders((previous) => ({ ...previous, [folderParent.id]: true }));
         showView(folder.id);
       }}
-      tags={root && <TagBrowser userID={userID} selected={search.tag} onSelect={(tag) => updateSearch({ ...search, tag })} />}
+      tags={root && (
+        <TagBrowser
+          userID={userID}
+          selected={search.tags ?? []}
+          onToggle={(tag) => updateSearch({ ...search, tags: toggleNoteSearchTag(search.tags, tag) })}
+        />
+      )}
       status={status} />
   );
 
