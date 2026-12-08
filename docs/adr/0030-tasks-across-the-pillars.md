@@ -17,7 +17,7 @@ Tasks live in their own Pillar ([ADR-0028](0028-tasks-storage-api-and-realtime.m
 - **Clicking a task opens the task dialog over the Calendar.** Its checkbox checks it off.
 - **Dragging a task to another day or time is a Snooze.** It changes the current due date, and the reminder moves with it. A repeating task's schedule stays as it was.
 - **An overdue task stays on the day it was due, in red.** It doesn't pile up on today, which is the Today view's job.
-- **A repeating task shows only its current due date.** The next occurrence appears on the Calendar when it comes back on the Board and in the Task List, as [ADR-0028](0028-tasks-storage-api-and-realtime.md) describes, and not before.
+- **A repeating task shows only its current due date.** The next occurrence appears on the Calendar when it comes back on the Board and in Workbench, as [ADR-0028](0028-tasks-storage-api-and-realtime.md) describes, and not before.
 
 ### The Calendar sidebar
 
@@ -37,7 +37,7 @@ Tasks live in their own Pillar ([ADR-0028](0028-tasks-storage-api-and-realtime.m
 ### Add to Tasks
 
 - **Emails, Calendar events, Notes, Drive files and Contacts get an "Add to Tasks" button with two choices:**
-  - **New task** opens the Task List's quick-add, filled in with the item's title and a chip linking to the item. The User can change the title or type a date or `#tag` before pressing Enter, and the task lands in Inbox like every quick-add. On a Contact, the quick-add is filled in with "Waiting on @Name" instead.
+  - **New task** opens Workbench on the Tasks panel with Inbox quick-add focused, filled in with the item's title and a chip linking to the item. The User can change the title or type a date or `#tag` before pressing Enter, and the task lands in Inbox like every quick-add. On a Contact, the quick-add is filled in with "Waiting on @Name" instead.
   - **Add to a task…** opens a small search of open and finished tasks, by title or `T-` number, leaving out archived ones. With nothing typed it lists Today's tasks and the tasks opened most recently. Picking a task adds the item as one of its links and shows a "Linked to T-12 · Undo" toast. On a Contact it adds the Contact as a link, and the User can make them a Waiting On from inside the task.
 - **In Mail the button sits in the conversation toolbar** and links to the one message it was used on. Opening that link shows the conversation, scrolled to that message.
 
