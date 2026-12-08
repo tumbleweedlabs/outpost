@@ -42,6 +42,7 @@ import {
 } from 'react';
 import { preferencesQuery, useCapabilities } from '../api/queries';
 import { HighlightedTextView } from '../components/ui/highlighted-text';
+import { useMailAccounts } from '../mail/accounts-query';
 import { settingsControls, settingsSearchText, settingsSection, settingsSections } from '../settings/sections';
 import { shellNavigationProps } from './chrome';
 import { CREATE_PILLAR_LABELS, matchCreateActions } from './create-actions';
@@ -63,6 +64,7 @@ import {
 } from './search-controller';
 import {
   SEARCH_PILLAR_LABELS,
+  SEARCH_PILLAR_SCOPE_TOKENS,
   activePillarForPath,
   isSearchPillar,
   matchPromotedAppEntries,
@@ -73,7 +75,7 @@ import {
   type SearchGroup,
   type SearchPillar,
 } from './search-entries';
-import { formatOperatorChipLabel, hasCanonicalOperator } from './search-operators';
+import { formatOperatorChipLabel, hasCanonicalOperator, type SearchMailAccount } from './search-operators';
 import { ShellShortcutActions, ShellToday } from './shortcut-actions';
 import { useShellState } from './state';
 import { createActionIcons, useCreateActions } from './use-create-actions';
@@ -150,6 +152,11 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     [capabilities],
   );
   const canSearch = searchablePillars.length > 0;
+  const { data: mailAccountsData } = useMailAccounts(user.id, searchablePillars.includes('mail'));
+  const mailAccounts = useMemo<readonly SearchMailAccount[]>(
+    () => (mailAccountsData ?? []).map((acct) => ({ id: acct.id, name: acct.name, email: acct.email })),
+    [mailAccountsData],
+  );
 
   const inputRef = useRef<HTMLInputElement>(null);
   const fieldRef = useRef<HTMLDivElement>(null);
@@ -197,8 +204,9 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     routeParams: routeNoteID ? { noteId: routeNoteID } : undefined,
     capabilitiesLoaded: capabilities !== undefined,
     searchablePillars,
+    mailAccounts,
     isPhoneViewport,
-  }), [activePillar, capabilities, locationSearch, routeNoteID, searchablePillars]);
+  }), [activePillar, capabilities, locationSearch, mailAccounts, routeNoteID, searchablePillars]);
 
   const [controller] = useState(() => createSearchController(controllerEnv, controllerHost));
 
@@ -692,7 +700,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => controller.removeScopeChip()}
             >
-              In: {SEARCH_PILLAR_LABELS[effectiveScope]} <X size={12} aria-hidden="true" />
+              {SEARCH_PILLAR_SCOPE_TOKENS[effectiveScope]} <X size={12} aria-hidden="true" />
             </button>
           )}
           <Combobox.Input
@@ -708,7 +716,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
             spellCheck={false}
             maxLength={1024}
             aria-description={canSearch
-              ? `Use ${searchablePillars.map((name) => name + ':').join(', ')} to search one pillar, typed filters like from:, has:attachment, and type:pdf, create: to create items, or > for commands.`
+              ? `Use ${searchablePillars.map((name) => name + ':').join(', ')} or in:<app> to search one pillar, typed filters like from:, has:attachments, and type:pdf, create: to create items, or > for commands.`
               : 'Type create: to create items or > for commands.'}
             onKeyDown={(event) => {
               const outcome = controller.handleKeyDown({
