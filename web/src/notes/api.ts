@@ -63,16 +63,24 @@ export function useNoteFolders(userID: string, enabled = true) {
   return { ...query, data: query.data?.items };
 }
 
-export function useNoteTags(userID: string, enabled: boolean) {
+export type NoteTagsSort = 'name' | 'count';
+
+export function useNoteTags(
+  userID: string,
+  enabled: boolean,
+  options?: { sort?: NoteTagsSort; limit?: number },
+) {
+  const sort = options?.sort ?? 'name';
+  const limit = options?.limit;
   return useInfiniteQuery<NoteTagList, Error, InfiniteData<NoteTagList>, QueryKey, string | undefined>({
-    queryKey: ['notes', userID, 'tags'],
+    queryKey: ['notes', userID, 'tags', sort, limit ?? null],
     enabled,
     initialPageParam: undefined,
     retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
     refetchInterval: (query) => (isIndexing(query.state.error) ? 1000 : false),
     getNextPageParam: (page) => page.next_cursor ?? undefined,
     queryFn: async ({ signal, pageParam }) => requireData(await apiClient.GET('/api/v1/notes/tags', {
-      signal, params: { query: { cursor: pageParam } },
+      signal, params: { query: { sort, cursor: pageParam, ...(limit !== undefined ? { limit } : {}) } },
     })),
   });
 }

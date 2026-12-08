@@ -32104,8 +32104,8 @@ export interface operations {
     listNotes: {
         parameters: {
             query?: {
-                /** @description Match an inline or YAML tag and its descendants. Case-insensitive. */
-                tag?: string;
+                /** @description Repeatable tag filter with OR semantics; matches notes carrying any specified inline or YAML tag or a nested descendant. Case-insensitive. */
+                tag?: string[] | null;
                 /** @description Optional Workspace Notes folder or descendant ID. */
                 parent_id?: string;
                 /** @description Include a bounded Markdown prefix for each available note. */
@@ -32435,8 +32435,8 @@ export interface operations {
             query?: {
                 /** @description Prefix/accent-insensitive terms, quoted phrases, exclusions, folder: or tag: filters, or a standalone property equality such as status = draft. */
                 q?: string;
-                /** @description Match a tag and its descendants. Case-insensitive. */
-                tag?: string;
+                /** @description Repeatable tag filter with OR semantics; matches notes carrying any specified tag or a nested descendant. Case-insensitive. */
+                tag?: string[] | null;
                 /** @description Optional Workspace-relative folder path prefix. */
                 folder?: string;
                 /** @description Optional Drive folder ID scoping search to its subtree. */
@@ -32504,6 +32504,8 @@ export interface operations {
     listNoteTags: {
         parameters: {
             query?: {
+                /** @description Tag ordering: name (alphabetical path) or count (most-used descending, tie-broken alphabetically by path). */
+                sort?: "name" | "count";
                 /** @description Opaque pagination cursor. */
                 cursor?: string;
                 limit?: number;
