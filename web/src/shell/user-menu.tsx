@@ -69,6 +69,7 @@ export function UserMenu({ user, path, shortcuts, signingOut, signOut }: HeaderS
       {user.is_admin && <MenuLinkItem className="menu-item" render={<Link to="/admin" />} data-testid="admin-nav"
         aria-current={inAdmin ? 'page' : undefined}>
         <Shield size={17} aria-hidden="true" /> Admin
+        <KeyChips binding={shortcutBinding('nav.admin', shortcuts)} />
       </MenuLinkItem>}
       {hasActivity && <MenuItem className="menu-item" onClick={() => {
         suppressFinalFocus.current = true;

@@ -29,6 +29,10 @@ export function availableActions(folderRole: string | undefined): ReadonlySet<Ma
 export interface MailContextMenuActions {
   canSend: boolean;
   canReply: boolean;
+  canAddToTasks: boolean;
+  canAddToCalendar: boolean;
+  canPrint: boolean;
+  canViewSource: boolean;
   allPinned: boolean;
   allFlagged: boolean;
   anyUnread: boolean;
@@ -38,11 +42,17 @@ export interface MailContextMenuActions {
   onReply: () => void;
   onReplyAll: () => void;
   onForward: () => void;
+  onArchive: () => void;
   onPin: () => void;
   onFlag: () => void;
   onToggleRead: () => void;
   onSnooze: () => void;
   onMove: () => void;
+  onAddToTasksNew: () => void;
+  onAddToTasksExisting: () => void;
+  onAddToCalendar: () => void;
+  onPrint: () => void;
+  onViewSource: () => void;
   onSpam: () => void;
   onTrash: () => void;
   onDelete: () => void;
@@ -50,9 +60,10 @@ export interface MailContextMenuActions {
 
 /**
  * Shared declarative action table for Mail message right-click menus.
- * Single-message actions (Reply, Reply all, Forward) appear only when one
- * message is targeted; triage actions work on one message or a batch and call
- * the same handlers as the toolbar and bulk bar.
+ * Single-message actions (Reply, Reply all, Forward, Add to Tasks, Add to
+ * calendar, Print, View source) appear only when one message is targeted;
+ * triage actions work on one message or a batch and call the same handlers as
+ * the toolbar and bulk bar.
  */
 export const mailMessageContextActions = defineContextMenuActions<MailContextMenuActions>([
   {
@@ -80,6 +91,14 @@ export const mailMessageContextActions = defineContextMenuActions<MailContextMen
     onSelect: ({ target }) => target.onForward(),
   },
   { kind: 'separator', id: 'sep-triage' },
+  {
+    id: 'archive',
+    label: 'Archive',
+    scope: 'batch',
+    visible: ({ target }) => target.allowed.has('archive'),
+    disabled: ({ target }) => target.pending,
+    onSelect: ({ target }) => target.onArchive(),
+  },
   {
     id: 'pin',
     label: ({ target }) => (target.allPinned ? 'Unpin' : 'Pin'),
@@ -119,6 +138,43 @@ export const mailMessageContextActions = defineContextMenuActions<MailContextMen
     disabled: ({ target }) => target.pending,
     onSelect: ({ target }) => target.onMove(),
   },
+  { kind: 'separator', id: 'sep-cross-pillar' },
+  {
+    id: 'add-to-tasks-new',
+    label: 'Add to Tasks: New task',
+    scope: 'single',
+    visible: ({ target }) => target.canAddToTasks,
+    onSelect: ({ target }) => target.onAddToTasksNew(),
+  },
+  {
+    id: 'add-to-tasks-existing',
+    label: 'Add to a task…',
+    scope: 'single',
+    visible: ({ target }) => target.canAddToTasks,
+    onSelect: ({ target }) => target.onAddToTasksExisting(),
+  },
+  {
+    id: 'add-to-calendar',
+    label: 'Add to calendar',
+    scope: 'single',
+    visible: ({ target }) => target.canAddToCalendar,
+    onSelect: ({ target }) => target.onAddToCalendar(),
+  },
+  { kind: 'separator', id: 'sep-utilities' },
+  {
+    id: 'print',
+    label: 'Print',
+    scope: 'single',
+    visible: ({ target }) => target.canPrint,
+    onSelect: ({ target }) => target.onPrint(),
+  },
+  {
+    id: 'view-source',
+    label: 'View source',
+    scope: 'single',
+    visible: ({ target }) => target.canViewSource,
+    onSelect: ({ target }) => target.onViewSource(),
+  },
   { kind: 'separator', id: 'sep-destructive' },
   {
     id: 'spam',
@@ -130,7 +186,7 @@ export const mailMessageContextActions = defineContextMenuActions<MailContextMen
   },
   {
     id: 'trash',
-    label: 'Delete',
+    label: 'Trash',
     scope: 'batch',
     tone: 'danger',
     visible: ({ target }) => target.allowed.has('trash'),

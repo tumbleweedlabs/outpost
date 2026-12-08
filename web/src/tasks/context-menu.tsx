@@ -13,6 +13,20 @@ export const TASK_PRIORITY_OPTIONS: readonly { value: Task['priority']; label: s
   { value: 'none', label: 'None' },
 ];
 
+function addDaysISO(isoDate: string, days: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  if (!y || !m || !d) return isoDate;
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+}
+
+function nextMondayISO(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  if (!y || !m || !d) return isoDate;
+  const dayOfWeek = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  const daysUntilMonday = dayOfWeek === 0 ? 1 : 8 - dayOfWeek;
+  return addDaysISO(isoDate, daysUntilMonday);
+}
+
 export function copyTaskText(text: string, successMessage: string): void {
   if (!navigator.clipboard?.writeText) {
     showToast({ message: 'Could not copy to clipboard', tone: 'error' });
@@ -30,6 +44,8 @@ export interface TaskActionMenuContentProps {
   /** All tasks targeted by the menu (length 1 for single item, 2+ for multi-selection). */
   targets: readonly Task[];
   columns: readonly TaskColumn[];
+  /** Local YYYY-MM-DD today date, used for Due date quick presets. */
+  today?: string;
   /** True when rendered inside the Task dialog's `⋯` menu (omits "Open"). */
   inDialog?: boolean;
   /** Optional portal container (pass the `<dialog>` element so submenus render in its top layer). */
@@ -38,6 +54,7 @@ export interface TaskActionMenuContentProps {
   onToggleDone: (task: Task, nextDone: boolean) => void;
   onMoveToColumn: (targets: readonly Task[], column: TaskColumn) => void;
   onSetPriority: (targets: readonly Task[], priority: Task['priority']) => void;
+  onSetDueDate?: (targets: readonly Task[], dueDate: string) => void;
   onMakeTask?: (task: Task) => void;
   onDelete?: (task: Task) => void;
   menuItems?: readonly TaskMenuItemSlot[];
@@ -52,12 +69,14 @@ export function TaskActionMenuContent({
   task,
   targets,
   columns,
+  today,
   inDialog = false,
   portalContainer,
   onOpen,
   onToggleDone,
   onMoveToColumn,
   onSetPriority,
+  onSetDueDate,
   onMakeTask,
   onDelete,
   menuItems,
@@ -154,6 +173,52 @@ export function TaskActionMenuContent({
             Snooze…
           </BaseMenu.Item>
         )
+      )}
+
+      {isActive && onSetDueDate && today && (
+        <BaseMenu.SubmenuRoot>
+          <BaseMenu.SubmenuTrigger className="menu-item tasks-submenu-trigger" disabled={overBulkLimit}>
+            <span>Due date</span>
+            <ChevronRight size={14} aria-hidden="true" />
+          </BaseMenu.SubmenuTrigger>
+          <BaseMenu.Portal container={portalTarget}>
+            <BaseMenu.Positioner side="right" align="start" sideOffset={4} className="menu-positioner">
+              <BaseMenu.Popup className="menu-popup" aria-label="Set due date">
+                {[
+                  { label: 'Today', value: today },
+                  { label: 'Tomorrow', value: addDaysISO(today, 1) },
+                  { label: 'Next week', value: nextMondayISO(today) },
+                ].map((opt) => {
+                  const isCurrent = !isMulti && task.due_date === opt.value;
+                  return (
+                    <BaseMenu.Item
+                      key={opt.label}
+                      className="menu-item"
+                      onClick={() => onSetDueDate(effectiveTargets, opt.value)}
+                    >
+                      <span className="menu-check" aria-hidden="true">
+                        {isCurrent && <Check size={13} />}
+                      </span>
+                      <span>{opt.label}</span>
+                    </BaseMenu.Item>
+                  );
+                })}
+                {(isMulti || Boolean(task.due_date)) && (
+                  <>
+                    <BaseMenu.Separator className="menu-separator" />
+                    <BaseMenu.Item
+                      className="menu-item"
+                      onClick={() => onSetDueDate(effectiveTargets, '')}
+                    >
+                      <span className="menu-check" aria-hidden="true" />
+                      <span>Clear due date</span>
+                    </BaseMenu.Item>
+                  </>
+                )}
+              </BaseMenu.Popup>
+            </BaseMenu.Positioner>
+          </BaseMenu.Portal>
+        </BaseMenu.SubmenuRoot>
       )}
 
       {isActive && (
@@ -276,6 +341,7 @@ export function TaskActionMenuContent({
 export interface TasksContextMenuProps {
   tasks: readonly Task[];
   columns: readonly TaskColumn[];
+  today: string;
   selectedTasks: readonly Task[];
   selection: ContextMenuSelection;
   disabled?: boolean;
@@ -283,6 +349,7 @@ export interface TasksContextMenuProps {
   onToggleDone: (task: Task, nextDone: boolean) => void;
   onMoveToColumn: (targets: readonly Task[], column: TaskColumn) => void;
   onSetPriority: (targets: readonly Task[], priority: Task['priority']) => void;
+  onSetDueDate: (targets: readonly Task[], dueDate: string) => void;
   onMakeTask: (task: Task) => void;
   onDelete: (task: Task) => void;
   menuItems?: readonly TaskMenuItemSlot[];
@@ -298,6 +365,7 @@ export interface TasksContextMenuProps {
 export function TasksContextMenu({
   tasks,
   columns,
+  today,
   selectedTasks,
   selection,
   disabled = false,
@@ -305,6 +373,7 @@ export function TasksContextMenu({
   onToggleDone,
   onMoveToColumn,
   onSetPriority,
+  onSetDueDate,
   onMakeTask,
   onDelete,
   menuItems,
@@ -373,10 +442,12 @@ export function TasksContextMenu({
             task={state.target}
             targets={targets}
             columns={columns}
+            today={today}
             onOpen={onOpen}
             onToggleDone={onToggleDone}
             onMoveToColumn={onMoveToColumn}
             onSetPriority={onSetPriority}
+            onSetDueDate={onSetDueDate}
             onMakeTask={onMakeTask}
             onDelete={onDelete}
             menuItems={menuItems}

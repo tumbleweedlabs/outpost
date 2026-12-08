@@ -93,11 +93,13 @@ test.describe('with Drive available', () => {
 
     let menu = await openUserMenu(page);
     await expect(userTip).toHaveCount(0);
-    await expect(menu.getByRole('menuitem')).toHaveText([/^\s*User Settings/, /^\s*Admin$/, /^\s*Activity & uploads$/, /^\s*Keyboard shortcuts/, /^\s*Sign out$/]);
+    await expect(menu.getByRole('menuitem')).toHaveText([/^\s*User Settings/, /^\s*Admin/, /^\s*Activity & uploads$/, /^\s*Keyboard shortcuts/, /^\s*Sign out$/]);
     await expect(menu.getByTestId('user-menu-account')).toContainText(admin.email);
     // Each item is one line, its shortcut beside its name.
     const settingsKeys = process.platform === 'darwin' ? ['⌥', '⇧', 'S'] : ['Alt', 'Shift', 'S'];
+    const adminKeys = process.platform === 'darwin' ? ['⌥', '⇧', 'A'] : ['Alt', 'Shift', 'A'];
     await expect(menu.getByRole('menuitem', { name: 'User Settings' }).locator('kbd')).toHaveText(settingsKeys);
+    await expect(menu.getByTestId('admin-nav').locator('kbd')).toHaveText(adminKeys);
     expect((await menu.getByRole('menuitem', { name: 'User Settings' }).boundingBox())!.height)
       .toBe((await menu.getByRole('menuitem', { name: 'Sign out' }).boundingBox())!.height);
     // It drops down from the avatar, inside the window.
@@ -112,6 +114,7 @@ test.describe('with Drive available', () => {
     await expect(avatar).not.toHaveCSS('box-shadow', 'none');
     menu = await openUserMenu(page);
     await expect(menu.getByTestId('admin-nav')).toHaveText(/Admin/);
+    await expect(menu.getByTestId('admin-nav').getByTestId('key-chips')).toBeVisible();
     await menu.getByTestId('admin-nav').click();
     await expect(page).toHaveURL(/\/admin/);
     await expect(avatar).not.toHaveCSS('box-shadow', 'none');

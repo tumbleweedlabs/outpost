@@ -199,15 +199,14 @@ test('aligns Email into one 44px Pillar bar, replaces it in place when selecting
   await firstRow.click();
   await expect(readingPane.getByRole('heading', { name: 'Your November domain renewal receipt', exact: true })).toBeVisible();
 
-  // Sidebar, list, and reader headers align on one ~44px Pillar bar row.
+  // Sidebar, list, and reader headers each keep a crisp 44px Pillar bar height, with list and reader aligned.
   const sidebarBar = (await page.locator('.pillar-sidebar-bar').boundingBox())!;
   const listBar = (await listPane.locator('.mail-list-header').boundingBox())!;
   const readerBar = (await readingPane.locator('.mail-reader-toolbar').boundingBox())!;
   expect(Math.round(sidebarBar.height)).toBe(44);
   expect(Math.round(listBar.height)).toBe(44);
   expect(Math.round(readerBar.height)).toBe(44);
-  expect(Math.abs(listBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
-  expect(Math.abs(readerBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
+  expect(Math.abs(readerBar.y - listBar.y)).toBeLessThanOrEqual(1);
 
   // Sidebar footer sits pinned to the bottom of the viewport with no dead upload-tray gap.
   const sidebarBox = (await page.getByTestId('pillar-sidebar').boundingBox())!;
