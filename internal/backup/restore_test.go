@@ -683,3 +683,181 @@ func TestRestoreOntoEmptyDataDirAndOlderSchema(t *testing.T) {
 		t.Fatalf("migrated schema version = %d, want %d", migratedVer, maxSchema)
 	}
 }
+
+func TestRestoreSyncsPrivateScratchpadFiles(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dataDir := t.TempDir()
+	fc := clock.NewFake(time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC))
+	masterKey := generateTestMasterKey(t, "k1")
+
+	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir, Clock: fc})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("db.Migrate: %v", err)
+	}
+	now := db.FormatTime(fc.Now().UTC())
+	if _, err := store.Writer().ExecContext(ctx, `
+		INSERT INTO users (id, email, username, display_name, status, storage_slug, created_at, updated_at)
+		VALUES ('usr_alice', 'alice@example.test', 'alice', 'Alice', 'active', 'alice', ?, ?)`, now, now); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	if _, err := store.Writer().ExecContext(ctx, `
+		INSERT INTO workspaces (id, user_id, created_at) VALUES ('wsp_alice', 'usr_alice', ?)`, now); err != nil {
+		t.Fatalf("insert workspace: %v", err)
+	}
+	if _, err := store.Writer().ExecContext(ctx, `
+		INSERT INTO note_scratchpads (workspace_id, content, revision, etag, updated_at)
+		VALUES ('wsp_alice', ?, 2, '"sp-2-deadbeef"', ?)`, "# Backed up scratchpad\n", now); err != nil {
+		t.Fatalf("insert scratchpad: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("store.Close: %v", err)
+	}
+
+	created, err := backup.Create(ctx, backup.CreateOptions{
+		DataDir: dataDir,
+		Kind:    backup.KindManual,
+		Clock:   fc,
+	})
+	if err != nil {
+		t.Fatalf("backup.Create: %v", err)
+	}
+
+	// Mutate on-disk Scratchpad files post-backup (overwrite Alice, add stale Bob file).
+	scratchDir := filepath.Join(dataDir, "scratchpads")
+	if err := os.MkdirAll(scratchDir, 0o700); err != nil {
+		t.Fatalf("mkdir scratchpads: %v", err)
+	}
+	alicePath := filepath.Join(scratchDir, "wsp_alice.md")
+	bobPath := filepath.Join(scratchDir, "wsp_bob_stale.md")
+	if err := os.WriteFile(alicePath, []byte("newer post-backup edit\n"), 0o600); err != nil {
+		t.Fatalf("write newer alice scratchpad: %v", err)
+	}
+	if err := os.WriteFile(bobPath, []byte("stale workspace scratchpad\n"), 0o600); err != nil {
+		t.Fatalf("write stale bob scratchpad: %v", err)
+	}
+
+	if _, err := backup.Restore(ctx, backup.RestoreOptions{
+		DataDir:     dataDir,
+		ArchivePath: created.Entry.Path,
+		MasterKey:   masterKey,
+		Clock:       fc,
+	}); err != nil {
+		t.Fatalf("backup.Restore: %v", err)
+	}
+
+	gotBytes, err := os.ReadFile(alicePath)
+	if err != nil {
+		t.Fatalf("read restored alice scratchpad: %v", err)
+	}
+	if string(gotBytes) != "# Backed up scratchpad\n" {
+		t.Fatalf("restored alice scratchpad = %q, want %q", string(gotBytes), "# Backed up scratchpad\n")
+	}
+	info, err := os.Stat(alicePath)
+	if err != nil {
+		t.Fatalf("stat restored alice scratchpad: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("restored scratchpad perm = %#o, want 0600", perm)
+	}
+	if _, err := os.Stat(bobPath); !os.IsNotExist(err) {
+		t.Fatalf("stale bob scratchpad was not removed on restore: err=%v", err)
+	}
+}
+
+func TestUndoInterruptedRestoreRestoresScratchpads(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dataDir := t.TempDir()
+	fc := clock.NewFake(time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC))
+	masterKey := generateTestMasterKey(t, "k1")
+
+	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir, Clock: fc})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("db.Migrate: %v", err)
+	}
+	now := db.FormatTime(fc.Now().UTC())
+	if _, err := store.Writer().ExecContext(ctx, `
+		INSERT INTO users (id, email, username, display_name, status, storage_slug, created_at, updated_at)
+		VALUES ('usr_alice', 'alice@example.test', 'alice', 'Alice', 'active', 'alice', ?, ?)`, now, now); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	if _, err := store.Writer().ExecContext(ctx, `
+		INSERT INTO workspaces (id, user_id, created_at) VALUES ('wsp_alice', 'usr_alice', ?)`, now); err != nil {
+		t.Fatalf("insert workspace: %v", err)
+	}
+	if _, err := store.Writer().ExecContext(ctx, `
+		INSERT INTO note_scratchpads (workspace_id, content, revision, etag, updated_at)
+		VALUES ('wsp_alice', ?, 1, '"sp-1-old00000"', ?)`, "older backup text\n", now); err != nil {
+		t.Fatalf("insert scratchpad: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("store.Close: %v", err)
+	}
+
+	created, err := backup.Create(ctx, backup.CreateOptions{
+		DataDir: dataDir,
+		Kind:    backup.KindManual,
+		Clock:   fc,
+	})
+	if err != nil {
+		t.Fatalf("backup.Create: %v", err)
+	}
+
+	// Simulate newer post-backup Scratchpad text on disk and in DB before restore.
+	scratchDir := filepath.Join(dataDir, "scratchpads")
+	if err := os.MkdirAll(scratchDir, 0o700); err != nil {
+		t.Fatalf("mkdir scratchpads: %v", err)
+	}
+	alicePath := filepath.Join(scratchDir, "wsp_alice.md")
+	if err := os.WriteFile(alicePath, []byte("newer pre-restore text\n"), 0o600); err != nil {
+		t.Fatalf("write newer alice scratchpad: %v", err)
+	}
+
+	// Interrupt restore right after step 7 replaced <dataDir>/scratchpads.
+	fc.Advance(time.Minute)
+	if err := backup.RestoreStoppingAt(ctx, backup.RestoreOptions{
+		DataDir:     dataDir,
+		ArchivePath: created.Entry.Path,
+		MasterKey:   masterKey,
+		Clock:       fc,
+	}, backup.CrashAfterScratchpadsSynced); err == nil {
+		t.Fatal("expected RestoreStoppingAt to return crash error")
+	}
+
+	// While interrupted, <dataDir>/scratchpads holds the backup's older copy.
+	midBytes, err := os.ReadFile(alicePath)
+	if err != nil {
+		t.Fatalf("read mid-restore alice scratchpad: %v", err)
+	}
+	if string(midBytes) != "older backup text\n" {
+		t.Fatalf("mid-restore scratchpad = %q, want %q", string(midBytes), "older backup text\n")
+	}
+
+	// Undoing the interrupted restore puts the pre-restore Scratchpad back without deleting the set-aside copy.
+	fc.Advance(time.Minute)
+	if _, err := backup.UndoInterruptedRestore(backup.UndoOptions{
+		DataDir: dataDir,
+		Clock:   fc,
+	}); err != nil {
+		t.Fatalf("UndoInterruptedRestore: %v", err)
+	}
+
+	restoredBytes, err := os.ReadFile(alicePath)
+	if err != nil {
+		t.Fatalf("read undone alice scratchpad: %v", err)
+	}
+	if string(restoredBytes) != "newer pre-restore text\n" {
+		t.Fatalf("undone alice scratchpad = %q, want %q", string(restoredBytes), "newer pre-restore text\n")
+	}
+	asideMatches, err := filepath.Glob(filepath.Join(dataDir, "scratchpads-interrupted-restore-*"))
+	if err != nil || len(asideMatches) != 1 {
+		t.Fatalf("expected 1 set-aside scratchpads directory, got %v (err=%v)", asideMatches, err)
+	}
+}

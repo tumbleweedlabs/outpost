@@ -921,6 +921,14 @@ type NotePin struct {
 	ItemID      string `json:"item_id"`
 }
 
+type NoteScratchpad struct {
+	WorkspaceID string `json:"workspace_id"`
+	Content     string `json:"content"`
+	Revision    int64  `json:"revision"`
+	Etag        string `json:"etag"`
+	UpdatedAt   string `json:"updated_at"`
+}
+
 type NoteSearchProperty struct {
 	FtsRowid   int64  `json:"fts_rowid"`
 	Name       string `json:"name"`

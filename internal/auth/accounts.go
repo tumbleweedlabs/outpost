@@ -333,6 +333,11 @@ func (s *Service) DeleteUser(ctx context.Context, p *authctx.Principal, userID, 
 	})
 	if err == nil {
 		s.crypto.ForgetUserDEK(userID)
+		if s.drive != nil {
+			if rmErr := s.drive.DeleteWorkspaceScratchpad(workspaceID); rmErr != nil && s.logger != nil {
+				s.logger.WarnContext(ctx, "failed to remove deleted Workspace Scratchpad file", "workspace_id", workspaceID, "error", rmErr)
+			}
+		}
 		s.disconnectWorkspace(workspaceID)
 	}
 	return err
