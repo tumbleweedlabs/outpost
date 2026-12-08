@@ -390,6 +390,7 @@ export function TasksPage({
         onToggleDone={(task, nextDone) => mutations.handleToggleDone(task, nextDone)}
         onMoveTasks={mutations.handleMoveTasks}
         onSetPriority={mutations.handleSetPriority}
+        onSetDueDate={mutations.handleSetDueDate}
         onMakeTask={mutations.handleMakeTask}
         onDropMoveTask={mutations.handleDropMoveTask}
         onMakeSubtask={mutations.handleMakeSubtask}
