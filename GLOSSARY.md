@@ -33,16 +33,20 @@ The vertical bar on the left edge of the Workspace used to switch between Pillar
 _Avoid_: Left bar, app bar, nav bar
 
 **Workspace Header**:
-The persistent top bar across all Pillars holding the unified search bar, Universal Create (`+ New`) menu, notification bell, and User menu.
+The persistent top bar across all Pillars holding the unified search bar, Universal Create (`+ New`) menu, Workbench toggle (desktop), notification bell, and User menu (including the Light / Dark / System switcher).
 _Avoid_: Top bar, header bar
 
 **App Drawer**:
-The collapsible sidebar on the left side of the active Pillar (toggled with `[`), holding that app's folders, calendars, tags, and views.
+The collapsible sidebar on the left side of the active Pillar (toggled with `Ctrl+[`), holding that app's folders, calendars, tags, and views.
 _Avoid_: Left sidebar, folder pane, pillar sidebar
 
 **Workbench**:
-The non-modal, resizable right-edge drawer toggled with `]` that floats over the active Pillar without shifting its layout, holding cross-Pillar day-to-day tools (mini calendar month view, grouped Tasks list, and Scratch Notes backed by a pinned Note). Desktop only; replaces the floating Task List.
+The non-modal, resizable right-edge drawer toggled with `Ctrl+]` that floats over the active Pillar without shifting its layout, holding cross-Pillar day-to-day tools: a mini calendar month view, a grouped Tasks list with account-synced filters, and the Scratchpad. Desktop only.
 _Avoid_: Companion panel, productivity pane, right rail, sidecar, task drawer
+
+**Scratchpad**:
+The quick-capture Markdown pad inside Workbench backed by a pinned `Notes/Scratchpad.md` note. Edits stay synced live with Notes in the same tab and across devices, and a one-click "Save as Note" action promotes the Scratchpad into a new Note before clearing it.
+_Avoid_: Scratch notes, sticky note, quick note
 
 **User Settings**:
 The single Workspace-wide screen for managing a User's preferences across all Pillars, separate from Admin settings.
@@ -92,7 +96,7 @@ An external calendar and/or contact provider configuration (Google, iCloud, Fast
 _Avoid_: External account, provider account, integration, DAV source
 
 **Pinned Message**:
-A Mail conversation, or a single message when conversations aren't grouped, that a User has pinned so it stays at the top of the Inbox and All Inboxes. Kept only in Outpost, never synced over IMAP, and separate from Flagged. Notes pinning is a different feature.
+A Mail conversation, or a single message when conversations aren't grouped, that a User has pinned so it stays at the top of the Inbox and All Inboxes. Kept only in Outpost, never synced over IMAP, and separate from Starred. Notes pinning is a different feature.
 _Avoid_: Starred, flagged, sticky
 
 **Sync Conflict**:
@@ -122,10 +126,6 @@ _Avoid_: Tile, note card, task wrapper
 **Subtask**:
 A Task nested one level beneath a parent Task, shown as a single checkbox line inside its parent Card and opening in the Task dialog with a breadcrumb back to its parent, with its own `T-` ID, Workspace links, and Waiting On dependencies.
 _Avoid_: Checklist item, child card, sub-item
-
-**Task List**:
-The small floating list in the bottom-right corner of every Pillar except Tasks, for quick-adding and checking off Tasks from anywhere in Outpost. Like the Mail composer, it can be minimized to a slim bar, expanded to a centred sheet, popped out into its own window, or hidden.
-_Avoid_: Quick tasks, task drawer, mini board
 
 **Tag**:
 A `#tag` label shared across a Workspace's Notes and Tasks and auto-completed everywhere to prevent near-duplicates. A Tag exists while any Note or Task uses it; there is no separate list to manage.
