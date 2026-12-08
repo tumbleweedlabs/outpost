@@ -93,9 +93,9 @@ type Service struct {
 	uploadLocks       map[string]*workspaceMutationLock
 	scratchpadLocksMu sync.Mutex
 	scratchpadLocks   map[string]*workspaceMutationLock
-	unavailable      sync.Map // Workspace ID -> failed scan
-	notesUnavailable sync.Map // Workspace ID -> Notes provisioning message
-	indexing         sync.Map // Workspace ID -> pending scan
+	unavailable       sync.Map // Workspace ID -> failed scan
+	notesUnavailable  sync.Map // Workspace ID -> Notes provisioning message
+	indexing          sync.Map // Workspace ID -> pending scan
 
 	localMissingGrace atomic.Int64 // Nanoseconds; zero means LocalMissingGrace.
 
@@ -189,24 +189,24 @@ func OpenWithOptions(ctx context.Context, opts Options) (*Service, error) {
 		clk = clock.RealClock{}
 	}
 	s := &Service{
-		defaultBackend: backend,
-		defaultS3:      defaultS3,
-		users:          users,
-		rootID:         rootID,
-		stageID:        stageID,
-		dataDir:        cfg.DataDir,
-		store:          opts.Store,
-		crypto:         opts.Crypto,
-		s3HTTPClient:   s3ClientHTTP,
-		clock:          clk,
-		sync:           opts.Sync,
-		logger:         opts.Logger,
+		defaultBackend:  backend,
+		defaultS3:       defaultS3,
+		users:           users,
+		rootID:          rootID,
+		stageID:         stageID,
+		dataDir:         cfg.DataDir,
+		store:           opts.Store,
+		crypto:          opts.Crypto,
+		s3HTTPClient:    s3ClientHTTP,
+		clock:           clk,
+		sync:            opts.Sync,
+		logger:          opts.Logger,
 		trashRetention:  time.Duration(cfg.DriveTrashRetentionDays) * 24 * time.Hour,
 		mutationLocks:   make(map[string]*workspaceMutationLock),
 		uploadLocks:     make(map[string]*workspaceMutationLock),
 		scratchpadLocks: make(map[string]*workspaceMutationLock),
 		monitors:        make(map[string]*workspaceMonitor),
-		newWatcher:     func() (*fsnotify.Watcher, error) { return fsnotify.NewBufferedWatcher(256) },
+		newWatcher:      func() (*fsnotify.Watcher, error) { return fsnotify.NewBufferedWatcher(256) },
 	}
 	s.SetNoteAutoUpdateLinks(opts.NoteAutoUpdateLinks)
 	s.searchEnabled = detectDriveSearchTables(ctx, opts.Store)

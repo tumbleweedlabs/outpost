@@ -16,7 +16,9 @@ import (
 const (
 	restoreIntentFilename = "restore_in_progress"
 
-	interruptedRestoreFilenamePrefix = "outpost-interrupted-restore-"
+	interruptedRestoreFilenamePrefix    = "outpost-interrupted-restore-"
+	preRestoreScratchpadsPrefix         = "scratchpads-pre-restore-"
+	interruptedRestoreScratchpadsPrefix = "scratchpads-interrupted-restore-"
 
 	restoreStagingPattern = ".outpost-restore-*"
 )
@@ -39,6 +41,12 @@ type RestoreIntent struct {
 	// SafetyCopyPath holds the database from before the restore. Empty when
 	// the data directory had no database.
 	SafetyCopyPath string `json:"safety_copy_path,omitempty"`
+	// ScratchpadsSafetyDir holds the <dataDir>/scratchpads directory from
+	// before the restore when one existed and step 7 moved it aside.
+	ScratchpadsSafetyDir string `json:"scratchpads_safety_dir,omitempty"`
+	// ScratchpadsReplaced is true once step 7 has moved or replaced
+	// <dataDir>/scratchpads, so UndoInterruptedRestore knows to revert it.
+	ScratchpadsReplaced bool `json:"scratchpads_replaced,omitempty"`
 }
 
 // RestoreIntentPath returns where Restore records an unfinished restore.
@@ -237,8 +245,14 @@ func UndoInterruptedRestore(opts UndoOptions) (UndoResult, error) {
 			return UndoResult{}, fmt.Errorf("backup: cannot undo the restore: safety copy %s: %w", intent.SafetyCopyPath, err)
 		}
 	}
+	if intent.ScratchpadsSafetyDir != "" {
+		if _, err := os.Lstat(intent.ScratchpadsSafetyDir); err != nil {
+			return UndoResult{}, fmt.Errorf("backup: cannot undo the restore: scratchpads safety copy %s: %w", intent.ScratchpadsSafetyDir, err)
+		}
+	}
 
-	aside, err := setAsideDatabase(dataDir, dbPath, clk.Now())
+	now := clk.Now()
+	aside, err := setAsideDatabase(dataDir, dbPath, now)
 	if err != nil {
 		return UndoResult{}, err
 	}
@@ -264,10 +278,41 @@ func UndoInterruptedRestore(opts UndoOptions) (UndoResult, error) {
 		syncDirBestEffort(dataDir)
 	}
 
+	if intent.ScratchpadsReplaced || intent.ScratchpadsSafetyDir != "" {
+		scratchDir := filepath.Join(dataDir, "scratchpads")
+		if _, err := setAsideScratchpadsDir(dataDir, scratchDir, now); err != nil {
+			return res, err
+		}
+		if intent.ScratchpadsSafetyDir != "" {
+			if err := os.Rename(intent.ScratchpadsSafetyDir, scratchDir); err != nil {
+				return res, fmt.Errorf("backup: move %s back to %s: %w", intent.ScratchpadsSafetyDir, scratchDir, err)
+			}
+		}
+		syncDirBestEffort(dataDir)
+	}
+
 	if err := clearRestoreIntent(dataDir); err != nil {
 		return res, err
 	}
 	return res, nil
+}
+
+// setAsideScratchpadsDir moves <dataDir>/scratchpads, when present, to a dated
+// scratchpads-interrupted-restore-<time> directory without deleting anything.
+func setAsideScratchpadsDir(dataDir, scratchDir string, now time.Time) (string, error) {
+	if _, err := os.Lstat(scratchDir); errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	} else if err != nil {
+		return "", fmt.Errorf("backup: stat %s: %w", scratchDir, err)
+	}
+	asideDir, err := allocateDatedDirPath(dataDir, interruptedRestoreScratchpadsPrefix, now)
+	if err != nil {
+		return "", err
+	}
+	if err := os.Rename(scratchDir, asideDir); err != nil {
+		return "", fmt.Errorf("backup: move %s to %s: %w", scratchDir, asideDir, err)
+	}
+	return asideDir, nil
 }
 
 // setAsideDatabase moves outpost.db and its sidecars, when present, to a
