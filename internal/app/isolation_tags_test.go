@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/tasks"
 )
 
@@ -13,7 +14,7 @@ func TestSharedTagsAndTaskTagsCrossWorkspaceIsolation(t *testing.T) {
 	f := newIsolationFixture(t)
 
 	// Alice has both a Note and a Task with private tags + a shared tag name.
-	createNoteHTTP(t, f, map[string]any{
+	aliceNote := createNoteHTTP(t, f, map[string]any{
 		"name":    "Alice Secret.md",
 		"content": "# Alice\n\n#alicesecret/note #common\n",
 	}, nil)
@@ -22,13 +23,21 @@ func TestSharedTagsAndTaskTagsCrossWorkspaceIsolation(t *testing.T) {
 		"tags":  []string{"alicesecret/task", "common"},
 	})
 
-	// Bob has his own private tag + same "common" tag name.
+	// Bob has his own Note and Task with private tags + same "common" tag name.
+	bobNote := createNoteHTTP(t, isolationFixture{ti: f.ti, aliceCookie: f.bobCookie}, map[string]any{
+		"name":    "Bob Secret.md",
+		"content": "# Bob\n\n#bobsecret/note #common\n",
+	}, nil)
 	bobTask := createTaskHTTP(t, f, f.bobCookie, map[string]any{
 		"title": "Bob private tagged task",
 		"tags":  []string{"bobsecret/task", "common"},
 	})
 
-	// Admin has her own private tag + same "common" tag name.
+	// Admin has her own Note and Task with private tags + same "common" tag name.
+	adminNote := createNoteHTTP(t, isolationFixture{ti: f.ti, aliceCookie: f.adminCookie}, map[string]any{
+		"name":    "Admin Secret.md",
+		"content": "# Admin\n\n#adminsecret/note #common\n",
+	}, nil)
 	adminTask := createTaskHTTP(t, f, f.adminCookie, map[string]any{
 		"title": "Admin private tagged task",
 		"tags":  []string{"adminsecret/task", "common"},
@@ -39,19 +48,29 @@ func TestSharedTagsAndTaskTagsCrossWorkspaceIsolation(t *testing.T) {
 		t.Fatalf("OAuth token exchange status %d", status)
 	}
 
+	// Capture an Alice sort=count Note tags cursor so we can verify cross-workspace rejection.
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, notesBasePath+"/tags?sort=count&limit=1", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	aliceNoteTagsPage := decodeIsolation[drive.NoteTagList](t, body)
+	if aliceNoteTagsPage.NextCursor == nil {
+		t.Fatalf("expected Alice sort=count next_cursor, got %+v", aliceNoteTagsPage)
+	}
+
 	callers := []struct {
-		name          string
-		cookie        *http.Cookie
-		headers       map[string]string
-		wantTaskID    string
-		wantOwnTag    string
-		wantCommonCnt int64
-		forbiddenTags []string
+		name           string
+		cookie         *http.Cookie
+		headers        map[string]string
+		wantTaskID     string
+		wantNoteID     string
+		wantOwnTag     string
+		wantOwnNoteTag string
+		wantCommonCnt  int64
+		forbiddenTags  []string
 	}{
-		{"Alice session", f.aliceCookie, nil, aliceTask.ID, "alicesecret/task", 2, []string{"bobsecret", "bobsecret/task", "adminsecret", "adminsecret/task"}},
-		{"Bob session", f.bobCookie, nil, bobTask.ID, "bobsecret/task", 1, []string{"alicesecret", "alicesecret/note", "alicesecret/task", "adminsecret", "adminsecret/task"}},
-		{"Bob Bearer", nil, bearer(tokens.Access), bobTask.ID, "bobsecret/task", 1, []string{"alicesecret", "alicesecret/note", "alicesecret/task", "adminsecret", "adminsecret/task"}},
-		{"Admin session", f.adminCookie, nil, adminTask.ID, "adminsecret/task", 1, []string{"alicesecret", "alicesecret/note", "alicesecret/task", "bobsecret", "bobsecret/task"}},
+		{"Alice session", f.aliceCookie, nil, aliceTask.ID, aliceNote.ID, "alicesecret/task", "alicesecret/note", 2, []string{"bobsecret", "bobsecret/note", "bobsecret/task", "adminsecret", "adminsecret/note", "adminsecret/task"}},
+		{"Bob session", f.bobCookie, nil, bobTask.ID, bobNote.ID, "bobsecret/task", "bobsecret/note", 2, []string{"alicesecret", "alicesecret/note", "alicesecret/task", "adminsecret", "adminsecret/note", "adminsecret/task"}},
+		{"Bob Bearer", nil, bearer(tokens.Access), bobTask.ID, bobNote.ID, "bobsecret/task", "bobsecret/note", 2, []string{"alicesecret", "alicesecret/note", "alicesecret/task", "adminsecret", "adminsecret/note", "adminsecret/task"}},
+		{"Admin session", f.adminCookie, nil, adminTask.ID, adminNote.ID, "adminsecret/task", "adminsecret/note", 2, []string{"alicesecret", "alicesecret/note", "alicesecret/task", "bobsecret", "bobsecret/note", "bobsecret/task"}},
 	}
 
 	for _, caller := range callers {
@@ -117,11 +136,53 @@ func TestSharedTagsAndTaskTagsCrossWorkspaceIsolation(t *testing.T) {
 			if len(unified.Tasks) != 1 || unified.Tasks[0].ID != caller.wantTaskID {
 				t.Fatalf("unified tag:common tasks for %s = %+v, want only %s", caller.name, unified.Tasks, caller.wantTaskID)
 			}
+
+			// 3b. GET /api/v1/notes/tags?sort=count only exposes caller's own Note tags and counts.
+			resp, body = doJSONReq(t, f.ti, http.MethodGet, notesBasePath+"/tags?sort=count", nil, caller.cookie, caller.headers)
+			assertAccountStatus(t, resp, body, http.StatusOK, "")
+			noteTags := decodeIsolation[drive.NoteTagList](t, body)
+			seenOwnNoteTag := false
+			for _, nt := range noteTags.Items {
+				if nt.Path == caller.wantOwnNoteTag {
+					seenOwnNoteTag = true
+				}
+				if nt.Path == "common" && nt.Count != 1 {
+					t.Fatalf("GET /api/v1/notes/tags?sort=count common count for %s = %d, want 1", caller.name, nt.Count)
+				}
+				for _, bad := range caller.forbiddenTags {
+					if nt.Path == bad {
+						t.Fatalf("GET /api/v1/notes/tags?sort=count leaked foreign tag %q to %s", bad, caller.name)
+					}
+				}
+			}
+			if !seenOwnNoteTag {
+				t.Fatalf("GET /api/v1/notes/tags?sort=count missing own tag %q for %s: %+v", caller.wantOwnNoteTag, caller.name, noteTags.Items)
+			}
+			if caller.wantNoteID != aliceNote.ID {
+				resp, body = doJSONReq(t, f.ti, http.MethodGet, notesBasePath+"/tags?sort=count&cursor="+url.QueryEscape(*aliceNoteTagsPage.NextCursor), nil, caller.cookie, caller.headers)
+				assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "")
+			}
+
+			// 3c. Repeatable tag params on GET /api/v1/notes/search and GET /api/v1/notes never leak foreign Notes.
+			multiTagQuery := url.Values{"tag": {"common", "alicesecret/note", "bobsecret/note", "adminsecret/note"}}.Encode()
+			resp, body = doJSONReq(t, f.ti, http.MethodGet, notesSearchPath+"?"+multiTagQuery, nil, caller.cookie, caller.headers)
+			assertAccountStatus(t, resp, body, http.StatusOK, "")
+			noteSearch := decodeIsolation[drive.NoteSearchResults](t, body)
+			if noteSearch.TotalCount != 1 || len(noteSearch.Items) != 1 || noteSearch.Items[0].ID != caller.wantNoteID {
+				t.Fatalf("GET /api/v1/notes/search?%s for %s = %+v, want only %s", multiTagQuery, caller.name, noteSearch, caller.wantNoteID)
+			}
+
+			resp, body = doJSONReq(t, f.ti, http.MethodGet, notesBasePath+"?"+multiTagQuery, nil, caller.cookie, caller.headers)
+			assertAccountStatus(t, resp, body, http.StatusOK, "")
+			noteList := decodeIsolation[drive.NoteList](t, body)
+			if len(noteList.Items) != 1 || noteList.Items[0].ID != caller.wantNoteID {
+				t.Fatalf("GET /api/v1/notes?%s for %s = %+v, want only %s", multiTagQuery, caller.name, noteList, caller.wantNoteID)
+			}
 		})
 	}
 
 	// 4. Bulk tag action with mixed/foreign task IDs returns 404 without mutating either task.
-	resp, body := doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/bulk", map[string]any{
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/bulk", map[string]any{
 		"action":   "tag",
 		"task_ids": []string{bobTask.ID, aliceTask.ID},
 		"add_tags": []string{"injected"},
