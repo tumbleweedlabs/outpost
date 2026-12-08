@@ -9,7 +9,7 @@ import { APIError, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { accountKinds } from '../settings/sync-accounts';
 import { useSyncConnections } from '../settings/sync-dav';
-import { registerCreateHandlers, useCreateRegistry, type CreateActionSeed } from '../shell/create-actions';
+import { registerCreateHandlers, useCreateRegistry, type CreateActionSeed, type LinkedEmailSeed } from '../shell/create-actions';
 import { PillarLayout, PillarViewSwitcher } from '../shell/pillar-frame';
 import { recordRecentItem } from '../shell/recent-items';
 import type { Pillar } from '../shell/pillars';
@@ -83,6 +83,7 @@ type EventTiming = {
   restoredDraft?: CalendarEventDraftSession;
   seedTitle?: string;
   seedDescription?: string;
+  seedLinkedEmail?: LinkedEmailSeed;
 };
 type EventForm = { selection: Event | 'new'; anchor?: HTMLElement | null; startAction?: EventStartAction; formID?: number } & EventTiming;
 
@@ -343,8 +344,14 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   });
   const linkedEvent = listedEvent ?? (search.event ? fetchedEvent.data : undefined);
   const linkMissing = !!search.event && fetchedEvent.error instanceof APIError && fetchedEvent.error.status === 404;
+  const [dismissedLinkedEvent, setDismissedLinkedEvent] = useState<string>();
+  useEffect(() => {
+    if (dismissedLinkedEvent && search.event !== dismissedLinkedEvent) {
+      setDismissedLinkedEvent(undefined);
+    }
+  }, [dismissedLinkedEvent, search.event]);
   const linkedForm = useMemo<EventForm | undefined>(() => linkedEvent ? { selection: linkedEvent, anchor: null } : undefined, [linkedEvent]);
-  const eventForm = search.event ? linkedForm : localEvent;
+  const eventForm = search.event && search.event !== dismissedLinkedEvent ? linkedForm : localEvent;
   const openEventItem = eventForm && eventForm.selection !== 'new' ? eventForm.selection : undefined;
   useEffect(() => {
     if (!openEventItem) return;
@@ -460,8 +467,9 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
 
   // Leaving a link keeps the period and any active search behind it.
   const closeLinkedEvent = useCallback(() => {
+    if (search.event) setDismissedLinkedEvent(search.event);
     onNavigate({ view: search.view, date: search.date, q: search.q });
-  }, [onNavigate, search.view, search.date, search.q]);
+  }, [onNavigate, search.event, search.view, search.date, search.q]);
 
   const openEvent = useCallback((selection: Event | 'new', timing?: EventTiming & ScheduleEventActionOptions) => {
     const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -869,11 +877,13 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       if (pending) return;
       const seedTitle = seed?.title?.trim();
       const seedDescription = seed?.description?.trim();
-      const hasSeed = Boolean(seedTitle || seedDescription);
+      const seedLinkedEmail = seed?.linkedEmail;
+      const hasSeed = Boolean(seedTitle || seedDescription || seedLinkedEmail);
       if (hasSeed && hasCalendarDraftForUser(useCalendarEventDraft.getState().session, userID)) {
         setConfirmReplaceDraftSeed({
           ...(seedTitle ? { title: seedTitle } : {}),
           ...(seedDescription ? { description: seedDescription } : {}),
+          ...(seedLinkedEmail ? { linkedEmail: seedLinkedEmail } : {}),
         });
         return;
       }
@@ -883,6 +893,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
           createTime: nextWholeHourRange(new Date(), clock.wallClock),
           ...(seedTitle ? { seedTitle } : {}),
           ...(seedDescription ? { seedDescription } : {}),
+          ...(seedLinkedEmail ? { seedLinkedEmail } : {}),
         });
       } else if (narrow) {
         if (!draft) newOnPhone();
@@ -1081,6 +1092,18 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   function eventSaved(saved: components['schemas']['CalendarEventDocument']) {
     const day = clock.project(saved.start).slice(0, 10);
     if (!days.includes(day)) savedDay.current = day;
+  }
+
+  function moveEventToCalendar(event: Event, calendarID: string) {
+    if (busy.current || !calendars.data?.some((calendar) => calendar.id === event.calendar_id && !calendar.read_only)) return;
+    void save(async () => {
+      const moved = await patchCalendarEvent(
+        event,
+        { calendar_id: calendarID },
+        event.recurring ? { scope: 'series' } : {},
+      );
+      if (!event.recurring) eventSaved(moved);
+    }, 'grid');
   }
 
   function changeGridTime({ event }: ScheduledEvent, timeChange: GridTimeChange) {
@@ -1552,10 +1575,12 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
               userID={userID}
               calendars={calendars.data ?? []}
               events={scheduled}
+              timezone={clock.zone}
               format={format}
               busy={pending}
               canCreate={canCreate}
               onEvent={openEvent}
+              onMove={moveEventToCalendar}
               onCreate={startDraft}
             >
               {view === 'agenda' ? <AgendaList {...schedule} loading={(showBirthdays && birthdays.isPending) || (showTasks && calendarTasks.isPending)} />
@@ -1614,6 +1639,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
               createTime: nextWholeHourRange(new Date(), clock.wallClock),
               ...(nextSeed.title ? { seedTitle: nextSeed.title } : {}),
               ...(nextSeed.description ? { seedDescription: nextSeed.description } : {}),
+              ...(nextSeed.linkedEmail ? { seedLinkedEmail: nextSeed.linkedEmail } : {}),
             });
           }}
           close={() => {
