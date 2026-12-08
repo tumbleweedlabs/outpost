@@ -59,6 +59,7 @@ Common targets:
 - `go test -race ./path/to/package` — targeted Go tests during iteration
 - `make ci-go` / `make ci-contract` — full race-enabled Go suite or contract + web + Playwright suite
 - `make check-config-docs` / `make generate-config-docs` — verify or regenerate [`docs/configuration.md`](configuration.md) from `internal/config`
+- `make check-bundle` — verify frontend bundle size budgets and import boundaries against `web/build` (run after `make build` / `make build-binary`)
 - `make check-vulns` — scan Go and production web dependencies for vulnerabilities
 - `make check-deploy` / `make check-packaging` — validate `deploy/` manifests, systemd units, release binary, and Docker smoke tests
 - `make check-new-tests BASE=origin/main` — stress newly added or changed Go tests (`-race -count=5 -shuffle=on`) and Playwright specs (`--repeat-each=3`), then rerun under CPU load (`scripts/under-load`)

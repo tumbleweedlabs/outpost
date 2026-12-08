@@ -696,7 +696,7 @@ Run these on at least one OAuth account and one app-password account.
       it shows as read in Thunderbird and on the phone within a few minutes.
 - [ ] Open the prepared HTML message. Pass: it shows with its layout, its
       web image stays blocked, and choosing **Load images** shows it.
-- [ ] Flag a message, archive one, move one to a folder with `V`, and delete
+- [ ] Star a message, archive one, move one to a folder with `V`, and move one to Trash
       one. Pass: each change shows in Thunderbird and on the phone, and in the
       provider's web app.
 - [ ] Do the same four actions in Thunderbird or on the phone. Pass: Outpost

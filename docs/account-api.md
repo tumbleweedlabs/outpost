@@ -52,6 +52,8 @@ Use `GET /api/v1/notes/{id}` to load the latest source bytes and ETag. Send that
 
 `POST /api/v1/notes` creates a new file. Set `drive_destination: true` to recover Markdown in a visible Drive folder already scoped to the current Workspace. Omitting `parent_id` with that flag selects the Drive root. Use `auto_number: true` for a collision-safe copy, or omit it to recreate a specific name and receive `409 already_exists` if it is occupied. An `Idempotency-Key` allows a retry of the same creation.
 
+Use `GET /api/v1/notes/scratchpad` and `PUT /api/v1/notes/scratchpad` (with `If-Match`) to read and save the Workspace's private on-disk Markdown Scratchpad (`<data.dir>/scratchpads/<workspace_id>.md`, mirrored in SQLite).
+
 ## Unified Workspace search
 
 `GET /api/v1/search` uses a web session or OAuth Bearer token with
