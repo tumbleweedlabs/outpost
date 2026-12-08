@@ -146,6 +146,8 @@ describe('calendar event action rules', () => {
       onOpen: vi.fn(),
       onEdit: vi.fn(),
       onDuplicate: vi.fn(),
+      onAddToTasksNew: vi.fn(),
+      onAddToTasksExisting: vi.fn(),
       onDelete: vi.fn(),
     };
     const makeTarget = (
@@ -167,6 +169,9 @@ describe('calendar event action rules', () => {
       'Edit',
       'Duplicate',
       '---',
+      'Add to Tasks: New task',
+      'Add to a task…',
+      '---',
       'Delete',
     ]);
 
@@ -179,6 +184,9 @@ describe('calendar event action rules', () => {
       'Edit',
       'Duplicate series',
       '---',
+      'Add to Tasks: New task',
+      'Add to a task…',
+      '---',
       'Delete',
     ]);
 
@@ -189,13 +197,21 @@ describe('calendar event action rules', () => {
     expect(readOnlyEntries.map((e) => (e.kind === 'separator' ? '---' : e.label))).toEqual([
       'Open',
       'Copy to Calendar',
+      '---',
+      'Add to Tasks: New task',
+      'Add to a task…',
     ]);
 
     const readOnlyNoWritable = resolveContextMenuEntries(calendarEventContextActions, {
       target: makeTarget({ calendar_id: 'cal-ro', recurring: false }, [readOnlyCal]),
       count: 1,
     });
-    expect(readOnlyNoWritable.map((e) => (e.kind === 'separator' ? '---' : e.label))).toEqual(['Open']);
+    expect(readOnlyNoWritable.map((e) => (e.kind === 'separator' ? '---' : e.label))).toEqual([
+      'Open',
+      '---',
+      'Add to Tasks: New task',
+      'Add to a task…',
+    ]);
   });
 
   it('resolves empty time slot context menu entries respecting writable-calendar guards', () => {

@@ -26,6 +26,16 @@ describe('calendar event draft store', () => {
       ...baseline,
       alarms: [{ key: 1, position: 0, minutes: '15' }],
     }, baseline, 'create')).toBe(true);
+    expect(isCalendarDraftDirty({
+      ...baseline,
+      linkedEmail: { message_id: 'msg_1', subject: 'Kickoff', sender: 'Ada' },
+    }, baseline, 'create')).toBe(true);
+    const linkedBaseline = {
+      ...baseline,
+      linkedEmail: { message_id: 'msg_1', subject: 'Kickoff', sender: 'Ada' },
+    };
+    expect(isCalendarDraftDirty(linkedBaseline, linkedBaseline, 'edit')).toBe(false);
+    expect(isCalendarDraftDirty({ ...linkedBaseline, linkedEmail: undefined }, linkedBaseline, 'edit')).toBe(true);
 
     const quickBefore = { day: '2027-03-14', start: 540, end: 600, allDay: false, summary: 'Standup', calendar_id: 'cal-1' };
     expect(isCalendarDraftDirty(baseline, baseline, 'quickEdit', { draft: quickBefore, before: quickBefore })).toBe(false);
