@@ -533,13 +533,28 @@ describe('SearchController', () => {
       'in:notes',
     ]);
 
-    // 2. Typing `in:contacts` and pressing Space converts directly to `contacts` scope pill and clears input.
+    // 2. Pressing Space with caret in the middle of `in:contacts` does not convert; at end of input it does.
     h.controller.handleInputValueChange('in:contacts', 'input-change');
     expect(h.controller.getSnapshot().scope).toBeUndefined();
+    const midSpaceOutcome = h.controller.handleKeyDown({
+      key: ' ',
+      shiftKey: false,
+      isComposing: false,
+      selectionStart: 5,
+      selectionEnd: 5,
+      highlightedEntry: null,
+      operatorEntries: [],
+      visibleEntries: [],
+    });
+    expect(midSpaceOutcome).toEqual({ preventDefault: false, stopPropagation: false, preventBaseUIHandler: false });
+    expect(h.controller.getSnapshot().scope).toBeUndefined();
+
     const spaceOutcome = h.controller.handleKeyDown({
       key: ' ',
       shiftKey: false,
       isComposing: false,
+      selectionStart: 'in:contacts'.length,
+      selectionEnd: 'in:contacts'.length,
       highlightedEntry: null,
       operatorEntries: [],
       visibleEntries: [],

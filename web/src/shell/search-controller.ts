@@ -72,6 +72,8 @@ export interface SearchKeyDownInput {
   key: string;
   shiftKey: boolean;
   isComposing: boolean;
+  selectionStart?: number | null;
+  selectionEnd?: number | null;
   highlightedEntry: SearchEntry | null;
   operatorEntries: readonly SearchEntry[];
   visibleEntries: readonly SearchEntry[];
@@ -468,7 +470,7 @@ export class SearchController {
   }
 
   handleKeyDown(input: SearchKeyDownInput): SearchKeyDownOutcome {
-    const { key, shiftKey, isComposing, highlightedEntry, operatorEntries, visibleEntries } = input;
+    const { key, shiftKey, isComposing, selectionStart, selectionEnd, highlightedEntry, operatorEntries, visibleEntries } = input;
     if (isComposing) {
       if (key === 'Enter' || key === 'Escape') {
         return { preventDefault: false, stopPropagation: false, preventBaseUIHandler: true };
@@ -476,7 +478,9 @@ export class SearchController {
       return NOOP_KEY_OUTCOME;
     }
 
-    if (key === ' ' && !this.core.scope) {
+    const caretAtEnd = (selectionStart === undefined || selectionStart === null)
+      || (selectionStart === selectionEnd && selectionEnd === this.core.search.length);
+    if (key === ' ' && !this.core.scope && caretAtEnd) {
       const appScope = matchLeadingAppScope(this.core.search, this.env.searchablePillars, false);
       if (appScope) {
         this.liveAutocomplete = false;

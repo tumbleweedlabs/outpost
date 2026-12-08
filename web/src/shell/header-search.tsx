@@ -723,6 +723,8 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
                 key: event.key,
                 shiftKey: event.shiftKey,
                 isComposing: event.nativeEvent.isComposing,
+                selectionStart: event.currentTarget.selectionStart,
+                selectionEnd: event.currentTarget.selectionEnd,
                 highlightedEntry: highlightedEntryRef.current,
                 operatorEntries,
                 visibleEntries: visible,
