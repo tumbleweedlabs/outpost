@@ -167,7 +167,9 @@ describe('Pillar search adapter registry & focus-first-result', () => {
 });
 
 describe('mailSearchAdapter', () => {
-  it('validates search params, extracts non-chip text, and detects filter-only results', () => {
+  it('validates search params, exposes full query text, and detects filter-only results', () => {
+    expect(mailSearchAdapter.label).toBe('Mail');
+    expect(mailSearchAdapter.formatError(new Error('boom'))).toBe('Could not search Mail.');
     expect(mailSearchAdapter.validateSearch({
       q: 'permit is:unread',
       message: 'msg_12345678-1234-1234-1234-1234567890ab',
@@ -183,26 +185,26 @@ describe('mailSearchAdapter', () => {
       view: undefined,
     });
 
-    expect(mailSearchAdapter.extractQuery({ q: 'permit is:unread' })).toBe('permit');
-    expect(mailSearchAdapter.extractQuery({ q: 'is:unread has:attachment' })).toBe('');
-    expect(mailSearchAdapter.extractQuery({ q: 'is:unread has:attachments' })).toBe('');
+    expect(mailSearchAdapter.extractQuery({ q: 'permit is:unread' })).toBe('permit is:unread');
+    expect(mailSearchAdapter.extractQuery({ q: 'is:unread has:attachment' })).toBe('is:unread has:attachment');
+    expect(mailSearchAdapter.extractQuery({ q: 'is:unread has:attachments' })).toBe('is:unread has:attachments');
     expect(mailSearchAdapter.isResultsOpen({ q: 'is:unread' })).toBe(true);
     expect(mailSearchAdapter.isResultsOpen({ q: '   ' })).toBe(false);
     expect(mailSearchAdapter.isResultsOpen({})).toBe(false);
   });
 
-  it('merges chip filters on same-Pillar navigation, drops in:anywhere on clear, and resets cross-Pillar', () => {
+  it('passes composed header queries directly on same-Pillar, cross-Pillar, and clear navigation', () => {
     const samePlan = mailSearchAdapter.buildResultsNavigation({
-      rawQuery: 'invoice has:attachment',
+      rawQuery: 'is:unread has:attachments invoice',
       samePillar: true,
       replace: true,
       currentSearch: { q: 'old is:unread', view: 'mailboxes' },
     });
-    expect(samePlan.inputValue).toBe('invoice');
-    expect(samePlan.expectedUrlQuery).toBe('invoice');
+    expect(samePlan.inputValue).toBe('is:unread has:attachments invoice');
+    expect(samePlan.expectedUrlQuery).toBe('is:unread has:attachments invoice');
     expect(samePlan.keepPhoneOpen).toBe(true);
     expect(resolveSearch(samePlan.navigation, { q: 'old is:unread', view: 'mailboxes' })).toEqual({
-      q: 'invoice is:unread has:attachments',
+      q: 'is:unread has:attachments invoice',
       message: undefined,
       view: 'mailboxes',
     });
@@ -214,11 +216,11 @@ describe('mailSearchAdapter', () => {
       currentSearch: { q: 'old is:unread in:anywhere' },
     });
     expect(resolveSearch(emptyRefine.navigation, { q: 'old is:unread in:anywhere' })).toEqual({
-      q: 'is:unread',
+      q: undefined,
       message: undefined,
       view: undefined,
     });
-    expect(emptyRefine.keepPhoneOpen).toBe(true);
+    expect(emptyRefine.keepPhoneOpen).toBe(false);
 
     const crossPlan = mailSearchAdapter.buildResultsNavigation({
       rawQuery: 'invoice',
@@ -232,7 +234,7 @@ describe('mailSearchAdapter', () => {
       currentSearch: { q: 'invoice is:flagged in:anywhere' },
     });
     expect(resolveSearch(clearNav, { q: 'invoice is:flagged in:anywhere', view: 'mailboxes' })).toEqual({
-      q: 'is:flagged',
+      q: undefined,
       message: undefined,
       view: 'mailboxes',
     });

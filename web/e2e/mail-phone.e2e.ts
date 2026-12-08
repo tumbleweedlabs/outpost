@@ -124,14 +124,15 @@ test('search opens in the Workspace Header and stays as it was after reading a r
   await expect(search).toHaveValue('note 03');
   await expect(hits).toHaveCount(1);
 
-  // Unread lives in Filter, and shows as a removable chip.
+  // Unread lives in Filter, and shows as a removable inline lowercase pill in the header search bar.
   await listPane.getByRole('button', { name: 'Filter', exact: true }).click();
   const filters = page.getByTestId('mail-filter');
   await filters.getByRole('checkbox', { name: 'Unread' }).check();
   await page.keyboard.press('Escape');
   await expect(search).toHaveValue('note 03');
-  await expect(listPane.getByRole('list', { name: 'Filters in use' }).getByRole('button')).toHaveText(['Unread']);
-  await listPane.getByRole('button', { name: 'Remove filter: Unread' }).click();
+  await expect(listPane.getByRole('list', { name: 'Filters in use' })).toHaveCount(0);
+  await expect(page.getByTestId('header-search-filter')).toHaveText(['is:unread']);
+  await page.getByRole('button', { name: 'Remove filter: is:unread' }).click();
   await expect(search).toHaveValue('note 03');
 
   // Close search clears the search and dismisses the phone search bar.
