@@ -108,8 +108,13 @@ export function deriveScratchpadNoteTitle(content: string): string {
 }
 
 function isReadOnlyError(error: unknown): boolean {
-  return error instanceof APIError && (error.code === 'storage_read_only' || error.status === 403);
+  return error instanceof APIError && error.code === 'storage_read_only';
 }
+
+// Track the last opened Scratchpad note ID per user so switching back to the
+// Scratchpad tab doesn't refetch every Notes and Drive list unless Scratchpad
+// was newly created or recreated with a different ID.
+const lastOpenedScratchpadByUser = new Map<string, string>();
 
 export interface WorkbenchScratchpadPanelProps {
   userID: string;
@@ -124,7 +129,6 @@ type OpenState =
 
 export function WorkbenchScratchpadPanel({ userID }: WorkbenchScratchpadPanelProps) {
   const queryClient = useQueryClient();
-  const { readOnly } = useDriveUploads();
   const [openState, setOpenState] = useState<OpenState>({ kind: 'loading' });
   const [attemptSeq, setAttemptSeq] = useState(0);
 
@@ -144,8 +148,11 @@ export function WorkbenchScratchpadPanel({ userID }: WorkbenchScratchpadPanelPro
         const doc = await openScratchpadRequest(controller.signal);
         if (cancelled) return;
         setOpenState({ kind: 'ready', doc });
-        void queryClient.invalidateQueries({ queryKey: ['notes', userID] });
-        void queryClient.invalidateQueries({ queryKey: ['drive', userID] });
+        if (lastOpenedScratchpadByUser.get(userID) !== doc.id) {
+          lastOpenedScratchpadByUser.set(userID, doc.id);
+          void queryClient.invalidateQueries({ queryKey: ['notes', userID] });
+          void queryClient.invalidateQueries({ queryKey: ['drive', userID] });
+        }
       } catch (error) {
         if (cancelled || controller.signal.aborted) return;
         if (isIndexing(error)) {
@@ -205,16 +212,14 @@ export function WorkbenchScratchpadPanel({ userID }: WorkbenchScratchpadPanelPro
       <div className="workbench-scratchpad-panel" data-testid="workbench-scratchpad">
         <div className="workbench-scratchpad-state">
           <p role="alert">{openState.message}</p>
-          {!readOnly && (
-            <button
-              type="button"
-              className="secondary-button"
-              data-testid="workbench-scratchpad-retry"
-              onClick={retryOpen}
-            >
-              Try again
-            </button>
-          )}
+          <button
+            type="button"
+            className="secondary-button"
+            data-testid="workbench-scratchpad-retry"
+            onClick={retryOpen}
+          >
+            Try again
+          </button>
         </div>
       </div>
     );
@@ -240,7 +245,8 @@ function WorkbenchScratchpadEditor({ userID, itemID, onReopen }: WorkbenchScratc
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { canWrite, readOnly } = useDriveUploads();
-  const session = useNoteSession(userID, itemID);
+  const writeLocked = readOnly || !canWrite;
+  const session = useNoteSession(userID, itemID, { readOnly: writeLocked });
   const editorOrigin = useId();
 
   const [promoting, setPromoting] = useState(false);
@@ -255,20 +261,20 @@ function WorkbenchScratchpadEditor({ userID, itemID, onReopen }: WorkbenchScratc
     };
   }, []);
 
-  useUnloadBlocker(() => !readOnly && (session.dirty() || session.pending()));
+  useUnloadBlocker(() => !writeLocked && (session.dirty() || session.pending()));
 
   const handleEditorChange = useCallback((nextContent: string) => {
-    if (readOnly) return;
+    if (writeLocked) return;
     setPromoteError('');
     session.onChange(nextContent, editorOrigin);
-  }, [editorOrigin, readOnly, session.onChange]);
+  }, [editorOrigin, session.onChange, writeLocked]);
 
   const handleEditorBlur = useCallback(() => {
-    if (readOnly) return;
+    if (writeLocked) return;
     if (session.dirty()) {
       void session.flushSave();
     }
-  }, [readOnly, session.dirty, session.flushSave]);
+  }, [session.dirty, session.flushSave, writeLocked]);
 
   const handleOpenInNotes = useCallback(() => {
     void navigate({
@@ -595,7 +601,7 @@ function WorkbenchScratchpadEditor({ userID, itemID, onReopen }: WorkbenchScratc
             liveContent={session.draftContent}
             liveOrigin={session.draftOrigin}
             editorOrigin={editorOrigin}
-            readOnly={readOnly || missing}
+            readOnly={writeLocked || missing}
             placeholder="Jot down quick notes…"
             ariaLabel="Scratchpad"
             className="workbench-scratchpad-editor-host"

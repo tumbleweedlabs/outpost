@@ -105,31 +105,18 @@ function localTimeZone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone;
 }
 
-export async function createNoteRequest(params: {
-  parentID?: string; name?: string; content?: string; templateID?: string; idempotencyKey?: string;
-  driveDestination?: boolean; autoNumber?: boolean;
-} = {}): Promise<NoteDocument> {
-  return requireData(await apiClient.POST('/api/v1/notes', {
-    params: {
-      header: params.idempotencyKey ? { 'Idempotency-Key': params.idempotencyKey } : undefined,
-    },
-    body: {
-      parent_id: params.parentID,
-      name: params.name,
-      content: params.content,
-      drive_destination: params.driveDestination,
-      auto_number: params.autoNumber,
-      template_id: params.templateID,
-      time_zone: params.templateID ? localTimeZone() : undefined,
-    },
-  }));
+export interface CreateNoteRequestParams {
+  parentID?: string;
+  name?: string;
+  content?: string;
+  templateID?: string;
+  idempotencyKey?: string;
+  driveDestination?: boolean;
+  autoNumber?: boolean;
 }
 
-export async function createNoteCreatedRequest(params: {
-  parentID?: string; name?: string; content?: string; templateID?: string; idempotencyKey?: string;
-  driveDestination?: boolean; autoNumber?: boolean;
-} = {}): Promise<NoteDocument> {
-  const result = await apiClient.POST('/api/v1/notes', {
+function postCreateNote(params: CreateNoteRequestParams) {
+  return apiClient.POST('/api/v1/notes', {
     params: {
       header: params.idempotencyKey ? { 'Idempotency-Key': params.idempotencyKey } : undefined,
     },
@@ -143,6 +130,14 @@ export async function createNoteCreatedRequest(params: {
       time_zone: params.templateID ? localTimeZone() : undefined,
     },
   });
+}
+
+export async function createNoteRequest(params: CreateNoteRequestParams = {}): Promise<NoteDocument> {
+  return requireData(await postCreateNote(params));
+}
+
+export async function createNoteCreatedRequest(params: CreateNoteRequestParams = {}): Promise<NoteDocument> {
+  const result = await postCreateNote(params);
   const data = requireData(result);
   if (result.response.status !== 201) {
     throw new APIError(result.response.status, 'unexpected_status', 'Could not create the new note.');

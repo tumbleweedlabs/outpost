@@ -73,16 +73,24 @@ export const sharedNoteSessionRegistry = createNoteSessionRegistry((userID, item
   }),
 );
 
-export function useNoteSession(userID: string, itemID: string) {
+export interface UseNoteSessionOptions {
+  readOnly?: boolean;
+}
+
+export function useNoteSession(userID: string, itemID: string, options: UseNoteSessionOptions = {}) {
   const queryClient = useQueryClient();
   const dispatcher = useWorkspaceEventDispatcher();
   const matchingDispatcher = dispatcher && dispatcher.userID === userID ? dispatcher : null;
+  const readOnly = Boolean(options.readOnly);
 
   const queryClientRef = useRef(queryClient);
   queryClientRef.current = queryClient;
 
   const dispatcherRef = useRef(matchingDispatcher);
   dispatcherRef.current = matchingDispatcher;
+
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
 
   const entry = sharedNoteSessionRegistry.getOrCreate(userID, itemID);
   const { session } = entry;
@@ -94,6 +102,7 @@ export function useNoteSession(userID: string, itemID: string) {
   useEffect(() => {
     const lease = sharedNoteSessionRegistry.retain(entry, {
       dispatcher: dispatcherRef.current,
+      readOnly: readOnlyRef.current,
       onListsChanged: () => {
         void queryClientRef.current.invalidateQueries({ queryKey: ['notes', userID] });
         void queryClientRef.current.invalidateQueries({ queryKey: ['drive', userID] });
@@ -102,13 +111,13 @@ export function useNoteSession(userID: string, itemID: string) {
     leaseRef.current = lease;
     return () => {
       if (leaseRef.current === lease) leaseRef.current = null;
-      lease.release({ flush: true });
+      lease.release({ flush: !readOnlyRef.current });
     };
   }, [entry, userID]);
 
   useEffect(() => {
-    leaseRef.current?.update({ dispatcher: matchingDispatcher });
-  }, [matchingDispatcher]);
+    leaseRef.current?.update({ dispatcher: matchingDispatcher, readOnly });
+  }, [matchingDispatcher, readOnly]);
 
   return {
     ...view,

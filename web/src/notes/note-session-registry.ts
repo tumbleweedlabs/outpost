@@ -17,6 +17,7 @@ import type { NoteSession } from './note-session';
 export interface NoteSessionConsumer {
   onListsChanged?: () => void;
   dispatcher?: WorkspaceEventDispatcher | null;
+  readOnly?: boolean;
 }
 
 export interface NoteSessionRegistryHooks {
@@ -94,6 +95,7 @@ function createRefreshBridge(): RefreshBridge {
 interface ConsumerRecord {
   onListsChanged?: () => void;
   dispatcher?: WorkspaceEventDispatcher | null;
+  readOnly: boolean;
 }
 
 interface InternalEntry extends SharedNoteSessionEntry {
@@ -104,20 +106,30 @@ interface InternalEntry extends SharedNoteSessionEntry {
   drainToken: number;
 }
 
+const MAX_STAGING_ENTRIES = 8;
+
 export function createNoteSessionRegistry(
   factory: (userID: string, itemID: string, hooks: NoteSessionRegistryHooks) => NoteSession,
 ): NoteSessionRegistry {
+  // Active (refCount > 0) and draining entries.
   const entries = new Map<string, InternalEntry>();
+  // Bounded staging cache for entries created during render before retain() commits,
+  // so aborted renders never leak unboundedly or show up in has().
+  const staging = new Map<string, InternalEntry>();
 
-  function syncDispatcher(entry: InternalEntry) {
+  function syncConsumers(entry: InternalEntry) {
     let nextDispatcher: WorkspaceEventDispatcher | null = null;
+    let anyReadOnly = false;
     for (const consumer of entry.consumers) {
-      if (consumer.dispatcher) {
+      if (!nextDispatcher && consumer.dispatcher) {
         nextDispatcher = consumer.dispatcher;
-        break;
+      }
+      if (consumer.readOnly) {
+        anyReadOnly = true;
       }
     }
     entry.refreshBridge.setDispatcher(nextDispatcher);
+    entry.session.setReadOnly(anyReadOnly);
   }
 
   function notifyListsChanged(entry: InternalEntry) {
@@ -142,8 +154,11 @@ export function createNoteSessionRegistry(
 
   function getOrCreate(userID: string, itemID: string): InternalEntry {
     const key = noteSessionKey(userID, itemID);
-    const existing = entries.get(key);
-    if (existing) return existing;
+    const active = entries.get(key);
+    if (active) return active;
+
+    const staged = staging.get(key);
+    if (staged) return staged;
 
     const refreshBridge = createRefreshBridge();
     const internal: InternalEntry = {
@@ -163,12 +178,19 @@ export function createNoteSessionRegistry(
     });
 
     Object.assign(internal, { session });
-    entries.set(key, internal);
+    staging.set(key, internal);
+    if (staging.size > MAX_STAGING_ENTRIES) {
+      const oldestKey = staging.keys().next().value;
+      if (oldestKey !== undefined) staging.delete(oldestKey);
+    }
     return internal;
   }
 
   function retain(entry: SharedNoteSessionEntry, consumer: NoteSessionConsumer = {}): NoteSessionLease {
     const internal = entry as InternalEntry;
+    if (staging.get(internal.key) === internal) {
+      staging.delete(internal.key);
+    }
     if (!entries.has(internal.key)) {
       entries.set(internal.key, internal);
     }
@@ -176,6 +198,7 @@ export function createNoteSessionRegistry(
     const record: ConsumerRecord = {
       onListsChanged: consumer.onListsChanged,
       dispatcher: consumer.dispatcher ?? null,
+      readOnly: Boolean(consumer.readOnly),
     };
     if (record.onListsChanged) {
       internal.lastOnListsChanged = record.onListsChanged;
@@ -184,7 +207,7 @@ export function createNoteSessionRegistry(
     internal.consumers.add(record);
     internal.refCount += 1;
     internal.drainToken += 1;
-    syncDispatcher(internal);
+    syncConsumers(internal);
     internal.session.start();
 
     let released = false;
@@ -199,18 +222,22 @@ export function createNoteSessionRegistry(
         }
         if ('dispatcher' in next) {
           record.dispatcher = next.dispatcher ?? null;
-          syncDispatcher(internal);
         }
+        if ('readOnly' in next) {
+          record.readOnly = Boolean(next.readOnly);
+        }
+        syncConsumers(internal);
       },
       release(options) {
         if (released) return;
         released = true;
 
+        const wasReadOnly = record.readOnly;
         internal.consumers.delete(record);
         internal.refCount = Math.max(0, internal.refCount - 1);
-        syncDispatcher(internal);
+        syncConsumers(internal);
 
-        const shouldFlush = options?.flush !== false;
+        const shouldFlush = options?.flush !== false && !wasReadOnly;
         const canFlush = shouldFlush && hasFlushableWork(internal.session);
 
         if (internal.refCount > 0) {
@@ -264,6 +291,7 @@ export function createNoteSessionRegistry(
       entry.session.dispose();
     }
     entries.clear();
+    staging.clear();
   }
 
   return {
