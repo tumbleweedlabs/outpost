@@ -2762,9 +2762,13 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(personalPill).toHaveAttribute('aria-pressed', 'false');
     await expect(page.getByRole('navigation', { name: 'Notes list' })).toBeVisible();
 
-    // Legacy singular ?tag= URL param remains backward-compatible.
-    await page.goto('/notes?tag=work');
-    await expect(results.getByRole('status')).toHaveText('2 results');
-    await expect(results.getByRole('button', { name: 'Remove tag #work', exact: true })).toBeVisible();
+    // Legacy singular ?tag= URL param remains backward-compatible and keeps a below-top-10 / unloaded tag visible and pressed.
+    await page.goto('/notes?tag=work/alpha');
+    await expect(results.getByRole('status')).toHaveText('1 result');
+    await expect(results.getByRole('button', { name: 'Remove tag #work/alpha', exact: true })).toBeVisible();
+    await tagBrowser.locator('summary').click();
+    const rarePill = pillGroup.getByRole('button', { name: '#work/alpha', exact: true });
+    await expect(rarePill).toBeVisible();
+    await expect(rarePill).toHaveAttribute('aria-pressed', 'true');
   });
 });
