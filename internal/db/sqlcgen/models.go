@@ -115,6 +115,19 @@ type CalendarEvent struct {
 	DavName             sql.NullString `json:"dav_name"`
 }
 
+type CalendarEventEmailLink struct {
+	EventID         string `json:"event_id"`
+	WorkspaceID     string `json:"workspace_id"`
+	MessageID       string `json:"message_id"`
+	MailAccountID   string `json:"mail_account_id"`
+	MessageIDHeader string `json:"message_id_header"`
+	Subject         string `json:"subject"`
+	Sender          string `json:"sender"`
+	SentAt          string `json:"sent_at"`
+	CreatedAt       string `json:"created_at"`
+	UpdatedAt       string `json:"updated_at"`
+}
+
 type CalendarEventInvitation struct {
 	EventID         string `json:"event_id"`
 	WorkspaceID     string `json:"workspace_id"`

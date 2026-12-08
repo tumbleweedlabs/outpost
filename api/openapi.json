@@ -1522,6 +1522,10 @@
           "id": {
             "type": "string"
           },
+          "linked_email": {
+            "$ref": "#/components/schemas/LinkedEmailResource",
+            "description": "Optional private Outpost-only link back to a source Mail message. Strictly local to Outpost and never exported or synced externally."
+          },
           "location": {
             "type": "string"
           },
@@ -2995,6 +2999,11 @@
           "icalendar": {
             "type": "string"
           },
+          "linked_email_id": {
+            "description": "Optional private Outpost-only Mail message ID (msg_...) to link to this event. Never serialized into iCalendar or shared externally.",
+            "maxLength": 64,
+            "type": "string"
+          },
           "location": {
             "type": "string"
           },
@@ -4451,6 +4460,14 @@
             "description": "Exclusive end date or local wall time. Empty clears the explicit end and duration.",
             "type": "string"
           },
+          "linked_email_id": {
+            "description": "Optional private Outpost-only Mail message ID (msg_...) to link to this event. Omit to keep the existing link; pass null or empty string to clear it. Never serialized into iCalendar or shared externally.",
+            "maxLength": 64,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "location": {
             "type": "string"
           },
@@ -5397,6 +5414,58 @@
         "required": [
           "updated",
           "skipped"
+        ],
+        "type": "object"
+      },
+      "LinkedEmailResource": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "description": "Resolved or stored Mail Account ID.",
+            "type": "string"
+          },
+          "folder_id": {
+            "description": "Resolved Mail Folder ID (live or in_trash emails).",
+            "type": "string"
+          },
+          "message_id": {
+            "description": "Current resolved Mail message ID (msg_...), or the last stored message ID when deleted.",
+            "type": "string"
+          },
+          "message_id_header": {
+            "description": "Normalized RFC Message-ID header without angle brackets, when present.",
+            "type": "string"
+          },
+          "sender": {
+            "description": "Email sender display name or address snapshot.",
+            "type": "string"
+          },
+          "sent_at": {
+            "description": "Email sent/received RFC3339 timestamp snapshot.",
+            "type": "string"
+          },
+          "status": {
+            "description": "Live resolution status of the linked email (live, in_trash, or deleted).",
+            "enum": [
+              "live",
+              "in_trash",
+              "deleted"
+            ],
+            "type": "string"
+          },
+          "subject": {
+            "description": "Current email subject, or the last-known subject snapshot when in Trash or deleted.",
+            "type": "string"
+          },
+          "thread_id": {
+            "description": "Resolved Mail conversation/thread ID for navigation (live or in_trash emails).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_id",
+          "status",
+          "subject"
         ],
         "type": "object"
       },

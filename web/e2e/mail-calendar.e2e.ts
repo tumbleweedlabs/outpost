@@ -52,10 +52,11 @@ function expectedNextWholeHour(instant: Date, timeZone: string): { start: string
   };
 }
 
-test('adds an email to Calendar from toolbar and conversation message header with subject + sender only, and hides for drafts', async ({
+test('adds an email to Calendar with a private Linked Email (not in Description/VEVENT), navigates back to Mail, and hides for drafts', async ({
   page,
   context,
   origin,
+  dataDir,
   fakeMail,
 }) => {
   await post(context, origin, '/auth/setup', admin);
@@ -132,10 +133,16 @@ test('adds an email to Calendar from toolbar and conversation message header wit
   await expect(dialog.getByLabel('Event time zone')).toHaveAttribute('aria-description', 'America/New_York');
 
   const descValue = await dialog.getByLabel('Description').inputValue();
-  expect(descValue).toBe('From: Bob Sato <bob@grove.example>');
+  expect(descValue).toBe('');
+  expect(descValue).not.toContain('Bob Sato');
   expect(descValue).not.toContain('CONFIDENTIAL');
   expect(descValue).not.toContain('/mail');
   expect(descValue).not.toContain('http');
+
+  const formLinkedEmail = dialog.getByTestId('calendar-form-linked-email');
+  await expect(formLinkedEmail).toBeVisible();
+  await expect(formLinkedEmail).toContainText('Re: Quarterly design review');
+  await expect(formLinkedEmail).toContainText('Bob Sato');
 
   const startValue = await dialog.getByLabel('Start', { exact: true }).inputValue();
   const endValue = await dialog.getByLabel('End', { exact: true }).inputValue();
@@ -148,7 +155,7 @@ test('adds an email to Calendar from toolbar and conversation message header wit
   // Attendees start empty so saving never sends accidental invitations.
   await expect(dialog.getByRole('combobox', { name: 'Add attendee' })).toHaveValue('');
 
-  // Save directly: no invitation prompt appears and the saved event holds subject + sender only.
+  // Save directly: no invitation prompt appears, Description stays empty, and Linked Email is saved privately.
   await dialog.getByRole('button', { name: 'Save event', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Email the attendees?' })).toHaveCount(0);
   await expect(dialog).toHaveCount(0);
@@ -171,17 +178,100 @@ test('adds an email to Calendar from toolbar and conversation message header wit
     description?: string;
     attendees?: string[] | null;
     timezone?: string;
+    icalendar: string;
+    linked_email?: {
+      message_id: string;
+      status: string;
+      subject: string;
+      sender?: string;
+    };
   };
   expect(detail.summary).toBe('Re: Quarterly design review');
-  expect(detail.description).toBe('From: Bob Sato <bob@grove.example>');
+  expect(detail.description ?? '').toBe('');
   expect(detail.attendees ?? []).toEqual([]);
   expect(detail.timezone).toBe('America/New_York');
+  expect(detail.linked_email?.status).toBe('live');
+  expect(detail.linked_email?.subject).toBe('Re: Quarterly design review');
+  expect(detail.linked_email?.sender).toBe('Bob Sato');
+  const linkedMessageID = detail.linked_email!.message_id;
+
+  // Exported VEVENT and stored iCalendar must have zero trace of the private Linked Email.
+  const exportRes = await context.request.get(`${origin}/api/v1/calendar/events/${created!.id}/export`);
+  await expect(exportRes).toBeOK();
+  const exportedICal = await exportRes.text();
+  for (const raw of [detail.icalendar, exportedICal]) {
+    expect(raw).not.toContain(linkedMessageID);
+    expect(raw).not.toContain('review-reply@grove.example');
+    expect(raw).not.toContain('bob@grove.example');
+    expect(raw).not.toContain('Bob Sato');
+  }
+
+  // Opening the saved event popover shows the clickable Linked Email chip and opens it directly in /mail.
+  await page.goto(`/calendar?event=${encodeURIComponent(created!.id)}`);
+  const popover = page.getByTestId('calendar-event-popover');
+  await expect(popover).toBeVisible();
+  const popoverLinkedEmail = popover.getByTestId('calendar-event-linked-email');
+  await expect(popoverLinkedEmail).toBeVisible();
+  const emailLink = popoverLinkedEmail.getByRole('link', { name: /Re: Quarterly design review/ });
+  await expect(emailLink).toBeVisible();
+  await expect(emailLink).toHaveAttribute('href', new RegExp(`/mail\\?.*message=${linkedMessageID}`));
+  await emailLink.click();
+  await expect(page).toHaveURL(/\/mail/);
+  await expect(readingPane.getByText('CONFIDENTIAL-BOB-BODY-99')).toBeVisible();
+
+  // Moving the linked email to Trash surfaces "In Trash" on the Calendar event chip; deleting it shows "Deleted".
+  const dbConn = new DatabaseSync(join(dataDir, 'outpost.db'));
+  try {
+    dbConn.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+    const trashFolder = dbConn
+      .prepare(`SELECT id FROM mail_folders WHERE role = 'trash' LIMIT 1`)
+      .get() as { id?: string } | undefined;
+    expect(trashFolder?.id).toBeTruthy();
+    dbConn.prepare(`UPDATE mail_messages SET folder_id = ? WHERE id = ?`).run(trashFolder!.id!, linkedMessageID);
+    dbConn.exec('COMMIT');
+  } finally {
+    dbConn.close();
+  }
+
+  await page.goto(`/calendar?event=${encodeURIComponent(created!.id)}`);
+  await expect(popover).toBeVisible();
+  await expect(popover.getByTestId('calendar-event-linked-email')).toContainText('In Trash');
+
+  const dbConn2 = new DatabaseSync(join(dataDir, 'outpost.db'));
+  try {
+    dbConn2.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+    dbConn2.prepare(`DELETE FROM mail_messages WHERE id = ?`).run(linkedMessageID);
+    dbConn2.exec('COMMIT');
+  } finally {
+    dbConn2.close();
+  }
+
+  await page.goto(`/calendar?event=${encodeURIComponent(created!.id)}`);
+  await expect(popover).toBeVisible();
+  await expect(popover.getByTestId('calendar-event-linked-email')).toContainText('Deleted');
+  await expect(popover.getByTestId('calendar-event-linked-email').getByRole('link')).toHaveCount(0);
+
+  // Removing the Linked Email chip in the editor clears the link cleanly on Save.
+  await popover.getByRole('button', { name: 'Edit event', exact: true }).click();
+  await popover.getByRole('button', { name: 'More options', exact: true }).click();
+  const editDialog = page.getByRole('dialog', { name: 'Edit event' });
+  await expect(editDialog).toBeVisible();
+  await expect(editDialog.getByTestId('calendar-form-linked-email')).toBeVisible();
+  await editDialog.getByRole('button', { name: 'Remove linked email', exact: true }).click();
+  await expect(editDialog.getByTestId('calendar-form-linked-email')).toHaveCount(0);
+  await editDialog.getByRole('button', { name: 'Save event', exact: true }).click();
+  await expect(editDialog).toHaveCount(0);
+
+  const afterClearRes = await context.request.get(`${origin}/api/v1/calendar/events/${created!.id}`);
+  await expect(afterClearRes).toBeOK();
+  const afterClear = (await afterClearRes.json()) as { linked_email?: unknown };
+  expect(afterClear.linked_email).toBeUndefined();
 
   // 2. Per-message header action inside ConversationMessageBody for an older message in the thread.
   await page.goto('/mail');
   await listPane.locator('.mail-message-row', { hasText: 'Quarterly design review' }).click();
   const aliceCard = readingPane.locator('.mail-conversation-message', { hasText: 'Alice Mercer' });
-  await aliceCard.locator('summary').click();
+  await expect(aliceCard).toBeVisible();
   const perMessageAddToCalendar = aliceCard.getByRole('button', { name: 'Add to calendar', exact: true });
   await expect(perMessageAddToCalendar).toBeVisible();
   await perMessageAddToCalendar.click();
@@ -189,7 +279,8 @@ test('adds an email to Calendar from toolbar and conversation message header wit
   await expect(page).toHaveURL(/\/calendar/);
   await expect(dialog).toBeVisible();
   await expect(dialog.getByLabel('Event title')).toHaveValue('Quarterly design review');
-  await expect(dialog.getByLabel('Description')).toHaveValue('From: Alice Mercer <alice@grove.example>');
+  await expect(dialog.getByLabel('Description')).toHaveValue('');
+  await expect(dialog.getByTestId('calendar-form-linked-email')).toContainText('Alice Mercer');
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(dialog).toHaveCount(0);
 
@@ -201,7 +292,8 @@ test('adds an email to Calendar from toolbar and conversation message header wit
   await expect(page).toHaveURL(/\/calendar/);
   await expect(dialog).toBeVisible();
   await expect(dialog.getByLabel('Event title')).toHaveValue('(No subject)');
-  await expect(dialog.getByLabel('Description')).toHaveValue('From: dana@grove.example');
+  await expect(dialog.getByLabel('Description')).toHaveValue('');
+  await expect(dialog.getByTestId('calendar-form-linked-email')).toContainText('dana@grove.example');
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(dialog).toHaveCount(0);
 
@@ -282,7 +374,8 @@ test('preserves dirty Calendar drafts, works from phone More menu, and reports w
   const eventOptions = page.getByRole('dialog', { name: 'Event options' });
   await expect(eventOptions).toBeVisible();
   await expect(eventOptions.getByLabel('Event title')).toHaveValue('Project kickoff');
-  await expect(eventOptions.getByLabel('Description')).toHaveValue('From: Cara Lin <cara@grove.example>');
+  await expect(eventOptions.getByLabel('Description')).toHaveValue('');
+  await expect(eventOptions.getByTestId('calendar-form-linked-email')).toContainText('Cara Lin');
   await eventOptions.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(eventOptions).toHaveCount(0);
 
@@ -300,7 +393,8 @@ test('preserves dirty Calendar drafts, works from phone More menu, and reports w
   await expect(page).toHaveURL(/\/calendar/);
   await expect(eventOptions).toBeVisible();
   await expect(eventOptions.getByLabel('Event title')).toHaveValue('Project kickoff');
-  await expect(eventOptions.getByLabel('Description')).toHaveValue('From: Cara Lin <cara@grove.example>');
+  await expect(eventOptions.getByLabel('Description')).toHaveValue('');
+  await expect(eventOptions.getByTestId('calendar-form-linked-email')).toContainText('Cara Lin');
   await eventOptions.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(eventOptions).toHaveCount(0);
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -326,7 +420,8 @@ test('preserves dirty Calendar drafts, works from phone More menu, and reports w
     const phoneEventDialog = phonePage.getByRole('dialog', { name: 'Event options' });
     await expect(phoneEventDialog).toBeVisible();
     await expect(phoneEventDialog.getByLabel('Event title')).toHaveValue('Project kickoff');
-    await expect(phoneEventDialog.getByLabel('Description')).toHaveValue('From: Cara Lin <cara@grove.example>');
+    await expect(phoneEventDialog.getByLabel('Description')).toHaveValue('');
+    await expect(phoneEventDialog.getByTestId('calendar-form-linked-email')).toContainText('Cara Lin');
     await phoneEventDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(phoneEventDialog).toHaveCount(0);
   } finally {
