@@ -9,6 +9,7 @@ import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
+import { ContextMenu, defineContextMenuActions } from '../components/ui/context-menu';
 import { IconButton } from '../components/ui/icon-button';
 import { showToast } from '../components/ui/toast';
 import { isIndexing } from '../drive/listing';
@@ -58,6 +59,33 @@ export function useDeletedNotes(userID: string, notesPath: string | undefined) {
     })),
   });
 }
+
+interface DeletedMenuTarget {
+  item: TrashItem;
+  name: string;
+  restore: () => void;
+  purge: () => void;
+  disabled: boolean;
+}
+
+const deletedMenuActions = defineContextMenuActions<DeletedMenuTarget>([
+  {
+    id: 'restore',
+    label: 'Restore',
+    scope: 'single',
+    disabled: ({ target }) => target.disabled,
+    onSelect: ({ target }) => target.restore(),
+  },
+  {
+    id: 'delete-permanently',
+    label: 'Delete permanently',
+    scope: 'single',
+    tone: 'danger',
+    separatorBefore: true,
+    disabled: ({ target }) => target.disabled,
+    onSelect: ({ target }) => target.purge(),
+  },
+]);
 
 export function RecentlyDeletedList({ userID, notesPath, canDelete, onRestored }: {
   userID: string;
@@ -133,32 +161,61 @@ export function RecentlyDeletedList({ userID, notesPath, canDelete, onRestored }
     <>
       <p className="notes-deleted-hint">Deleted notes stay here for {retention} days, then are removed for good.</p>
       {items.length === 0 ? <p className="notes-list-status">No recently deleted notes</p> : (
-        <ul className="notes-list notes-deleted-list" data-testid="notes-deleted-list">
-          {items.map((item) => {
+        <ContextMenu<DeletedMenuTarget>
+          triggerClassName="notes-list-context"
+          actions={deletedMenuActions}
+          markTarget
+          label={(state) => (state ? `Actions for ${state.target.name}` : 'Recently deleted actions')}
+          resolveTarget={(event) => {
+            if (!canDelete) return null;
+            const target = event.target;
+            const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+            const row = el?.closest<HTMLElement>('[data-trash-id]') ?? null;
+            const id = row?.dataset.trashId;
+            if (!row || !id) return null;
+            const item = items.find((entry) => entry.id === id);
+            if (!item) return null;
             const name = displayName(item);
-            const left = daysLeft(item.expires_at, now);
-            return (
-              <li key={item.id} className="notes-list-row notes-deleted-row" data-trash-id={item.id}>
-                <div className="notes-deleted-copy">
-                  <span className="notes-list-title" id={`deleted-${item.id}`}>
-                    {item.kind === 'folder' && <Folder size={14} aria-hidden="true" />}
-                    <bdi>{name}</bdi>
-                  </span>
-                  <span className="notes-list-meta">
-                    <span className="notes-list-time">{left === 0 ? 'Removed today' : left === 1 ? '1 day left' : `${left} days left`}</span>
-                    <span className="notes-deleted-from">from <bdi>{fromFolder(item.original_path)}</bdi></span>
-                  </span>
-                </div>
-                {canDelete && <div className="notes-deleted-actions">
-                  <IconButton icon={RotateCcw} label="Restore" aria-label={`Restore ${name}`}
-                    disabled={restore.isPending} onClick={() => restore.mutate(item)} />
-                  <IconButton icon={Trash2} label="Delete permanently" aria-label={`Delete ${name} permanently`} tone="danger"
-                    disabled={purge.isPending} onClick={() => { purge.reset(); setPurging(item); }} />
-                </div>}
-              </li>
-            );
-          })}
-        </ul>
+            return {
+              id,
+              element: row,
+              target: {
+                item,
+                name,
+                disabled: restore.isPending || purge.isPending,
+                restore: () => restore.mutate(item),
+                purge: () => { purge.reset(); setPurging(item); },
+              },
+            };
+          }}
+        >
+          <ul className="notes-list notes-deleted-list" data-testid="notes-deleted-list">
+            {items.map((item) => {
+              const name = displayName(item);
+              const left = daysLeft(item.expires_at, now);
+              return (
+                <li key={item.id} className="notes-list-row notes-deleted-row" data-trash-id={item.id}>
+                  <div className="notes-deleted-copy">
+                    <span className="notes-list-title" id={`deleted-${item.id}`}>
+                      {item.kind === 'folder' && <Folder size={14} aria-hidden="true" />}
+                      <bdi>{name}</bdi>
+                    </span>
+                    <span className="notes-list-meta">
+                      <span className="notes-list-time">{left === 0 ? 'Removed today' : left === 1 ? '1 day left' : `${left} days left`}</span>
+                      <span className="notes-deleted-from">from <bdi>{fromFolder(item.original_path)}</bdi></span>
+                    </span>
+                  </div>
+                  {canDelete && <div className="notes-deleted-actions">
+                    <IconButton icon={RotateCcw} label="Restore" aria-label={`Restore ${name}`}
+                      disabled={restore.isPending} onClick={() => restore.mutate(item)} />
+                    <IconButton icon={Trash2} label="Delete permanently" aria-label={`Delete ${name} permanently`} tone="danger"
+                      disabled={purge.isPending} onClick={() => { purge.reset(); setPurging(item); }} />
+                  </div>}
+                </li>
+              );
+            })}
+          </ul>
+        </ContextMenu>
       )}
       {query.hasNextPage && !loadingAll && <button type="button" className="secondary-button notes-list-more" disabled={query.isFetchingNextPage}
         onClick={() => void query.fetchNextPage()}>{query.isFetchingNextPage ? 'Loading…' : 'Load more'}</button>}

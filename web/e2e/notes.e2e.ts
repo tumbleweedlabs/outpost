@@ -202,7 +202,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await bravoMenu.focus();
     await page.keyboard.press('Enter');
     const menu = page.getByRole('menu', { name: 'Actions for Bravo' });
-    await expect(menu.getByRole('menuitem')).toHaveText(['Pin', 'Rename', 'Duplicate', 'Move…', 'Show in Drive', 'Delete']);
+    await expect(menu.getByRole('menuitem')).toHaveText(['Pin', 'Rename', 'Duplicate', 'Move…', 'Show in Drive', 'Add to Tasks: New task', 'Add to a task…', 'Delete']);
     // The menu names its note, and the note's row stays marked while it is open.
     await expect(menu.locator('.notes-menu-heading')).toHaveText('Bravo');
     // CSS locators: an open menu hides the rest of the page from role queries.
@@ -287,7 +287,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
 
     // Right-click on a row offers the same actions; Duplicate opens the copy.
     await charlieLink.click({ button: 'right' });
-    await expect(contextMenu.getByRole('menuitem')).toHaveText(['Pin', 'Rename', 'Duplicate', 'Move…', 'Show in Drive', 'Delete']);
+    await expect(contextMenu.getByRole('menuitem')).toHaveText(['Pin', 'Rename', 'Duplicate', 'Move…', 'Show in Drive', 'Add to Tasks: New task', 'Add to a task…', 'Delete']);
     await expect(contextMenu.locator('.notes-menu-heading')).toHaveText('Charlie');
     await expect.poll(() => outline('Charlie')).toBe('solid');
     await contextMenu.getByRole('menuitem', { name: 'Duplicate' }).click();
@@ -1541,7 +1541,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Roadmap.md');
     const noteURL = page.url();
 
-    // Sidebar, list, and editor pane headers align on one ~44px Pillar bar row below Workspace Header.
+    // Sidebar, list, and editor pane headers keep a crisp 44px Pillar bar height, with list and editor aligned.
     await expect(page.locator('.workspace-heading')).toHaveCount(0);
     const headerBox = (await page.locator('.workspace-header').boundingBox())!;
     const frameBox = (await page.getByTestId('pillar-frame').boundingBox())!;
@@ -1553,14 +1553,15 @@ test.describe('Notes and standalone Drive Markdown', () => {
     expect(Math.round(editorBar.height)).toBe(44);
     expect(sidebarBar.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height - 1);
     expect(Math.abs(sidebarBar.y - frameBox.y)).toBeLessThanOrEqual(1);
-    expect(Math.abs(listBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
-    expect(Math.abs(editorBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
+    expect(Math.abs(editorBar.y - listBar.y)).toBeLessThanOrEqual(1);
 
-    // Bottom spacing reaches the viewport bottom with no dead gap.
-    for (const testID of ['pillar-sidebar', 'notes-list-pane', 'note-editor-pane']) {
-      const box = (await page.getByTestId(testID).boundingBox())!;
-      expect(Math.abs(box.y + box.height - 900)).toBeLessThanOrEqual(2);
-    }
+    // Sidebar reaches the viewport bottom; inset list and editor panes align along the same bottom edge.
+    const sidebarBox = (await page.getByTestId('pillar-sidebar').boundingBox())!;
+    const listPaneBox = (await page.getByTestId('notes-list-pane').boundingBox())!;
+    const editorPaneBox = (await page.getByTestId('note-editor-pane').boundingBox())!;
+    expect(Math.abs(sidebarBox.y + sidebarBox.height - 900)).toBeLessThanOrEqual(2);
+    expect(Math.abs((listPaneBox.y + listPaneBox.height) - (editorPaneBox.y + editorPaneBox.height))).toBeLessThanOrEqual(2);
+    expect(listPaneBox.y + listPaneBox.height).toBeGreaterThanOrEqual(900 - 14);
 
     // Closing the sidebar keeps the toggle and Notes heading in the same 44px row.
     await page.getByTestId('sidebar-toggle').click();
@@ -1613,7 +1614,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(page.locator('.notes-empty-surface')).toBeVisible();
     const emptyBar = (await page.locator('.notes-empty-bar').boundingBox())!;
     expect(Math.round(emptyBar.height)).toBe(44);
-    expect(Math.abs(emptyBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
+    expect(Math.abs(emptyBar.y - listBar.y)).toBeLessThanOrEqual(1);
   });
 
   test('renders a transparent Raw gutter in light and dark themes, first-block previews, and compact desktop folder rows with coarse touch targets', async ({ page, browser, context, origin, dataDir }) => {
@@ -1802,11 +1803,9 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await page.keyboard.press('Shift+ArrowRight');
     await expect.poll(async () => Math.round((await box(listPane)).width)).toBe(432);
 
-    const sidebarBar = await box(page.locator('.pillar-sidebar-bar'));
     const listBar = await box(page.locator('.notes-list-header'));
     const editorBar = await box(page.locator('.notes-editor-header'));
-    expect(Math.abs(listBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
-    expect(Math.abs(editorBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
+    expect(Math.abs(editorBar.y - listBar.y)).toBeLessThanOrEqual(1);
 
     // Width persists across a full reload.
     await page.reload();
@@ -1968,7 +1967,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     // Right-clicking an unselected row selects only that row and offers single-note actions.
     await linkOf('Bravo').click({ button: 'right' });
     const bravoMenu = page.getByRole('menu', { name: 'Actions for Bravo' });
-    await expect(bravoMenu.getByRole('menuitem')).toHaveText(['Pin', 'Rename', 'Duplicate', 'Move…', 'Show in Drive', 'Delete']);
+    await expect(bravoMenu.getByRole('menuitem')).toHaveText(['Pin', 'Rename', 'Duplicate', 'Move…', 'Show in Drive', 'Add to Tasks: New task', 'Add to a task…', 'Delete']);
     await page.keyboard.press('Escape');
     await expect(bravoMenu).toBeHidden();
     await expect(rowOf('Bravo')).toHaveAttribute('data-selected', 'true');

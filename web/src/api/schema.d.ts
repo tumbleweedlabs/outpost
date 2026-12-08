@@ -3546,10 +3546,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
-        put?: never;
-        /** Open or create the pinned Scratchpad note */
-        post: operations["openScratchpadNote"];
+        /** Read the Workspace's private Scratchpad */
+        get: operations["getScratchpad"];
+        /** Conditionally save the Workspace's private Scratchpad */
+        put: operations["saveScratchpad"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -8591,8 +8592,6 @@ export interface components {
             notes_daily_template_id?: string;
             /** @enum {string} */
             notes_layout?: "compact" | "comfortable";
-            /** @description Drive item ID of the Workspace's Scratchpad note. An empty string clears the saved Scratchpad ID. */
-            notes_scratchpad_id?: string;
             /** @enum {string} */
             notes_sort?: "modified" | "name" | "created";
             /** @description Drive folder ID. An empty string clears the folder. */
@@ -8704,8 +8703,6 @@ export interface components {
             notes_daily_template_id?: string;
             /** @enum {string} */
             notes_layout: "compact" | "comfortable";
-            /** @description Drive item ID of the Workspace's Scratchpad note. */
-            notes_scratchpad_id?: string;
             /** @enum {string} */
             notes_sort: "modified" | "name" | "created";
             /** @description Drive folder holding Markdown templates. */
@@ -9359,6 +9356,10 @@ export interface components {
             /** @description Complete UTF-8 Markdown content to write verbatim. */
             content: string;
         };
+        SaveScratchpadInputBody: {
+            /** @description Complete UTF-8 Markdown Scratchpad content to write verbatim. */
+            content: string;
+        };
         SaveToDriveBody: {
             /** @description Drive folder to save into. Omit for the top of Drive. */
             folder_id?: string;
@@ -9385,6 +9386,17 @@ export interface components {
              * @enum {string}
              */
             status: "succeeded" | "failed";
+        };
+        ScratchpadDocument: {
+            /** @description Exact UTF-8 Markdown Scratchpad content. */
+            content: string;
+            /** @description Current strong ETag for optimistic concurrency. */
+            etag: string;
+            /**
+             * Format: date-time
+             * @description Last time the Scratchpad was modified (UTC RFC 3339).
+             */
+            updated_at?: string;
         };
         SearchHit: {
             /** @description Plain-text excerpt and code point highlights when the file body matches. */
@@ -32346,7 +32358,7 @@ export interface operations {
             };
         };
     };
-    openScratchpadNote: {
+    getScratchpad: {
         parameters: {
             query?: never;
             header?: never;
@@ -32363,7 +32375,72 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["NoteDocument"];
+                    "application/json": components["schemas"]["ScratchpadDocument"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    saveScratchpad: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Required strong ETag of the loaded Scratchpad version. */
+                "If-Match"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveScratchpadInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScratchpadDocument"];
                 };
             };
             /** @description Forbidden */
@@ -32375,17 +32452,8 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Conflict */
-            409: {
+            /** @description Precondition Failed */
+            412: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -32404,6 +32472,15 @@ export interface operations {
             };
             /** @description Unprocessable Entity */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -122,6 +122,10 @@ export function createDefaultPillarHandlers(): PillarEventHandlerRegistry {
       }
     },
     notes(eventName, payload, context) {
+      if (eventName === 'item.changed' && payload.resource_type === 'scratchpad') {
+        context.notifyNoteRefresh({ itemID: 'scratchpad', reconnect: false });
+        return;
+      }
       void context.queryClient.invalidateQueries({ queryKey: ['notes'] });
       // Note edits and folder changes are backed by Drive files and folders.
       context.queueDriveRefresh();

@@ -20,6 +20,15 @@
     border-block-end: 1px solid var(--border-hairline);
   }
 
+  .workbench-scratchpad-format-row {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    min-block-size: 2rem;
+    padding: 0.125rem 0.5rem;
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
   .workbench-scratchpad-status {
     min-inline-size: 0;
     overflow: hidden;

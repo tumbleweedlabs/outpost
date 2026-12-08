@@ -182,14 +182,14 @@ func TestTasksAndTwoLevelCalendarPreferencesHTTP(t *testing.T) {
 
 	// Invalid enum, clock time, and non-column float source values return 422.
 	for name, payload := range map[string]map[string]any{
-		"bad auto archive":      {"tasks_auto_archive": "10d"},
-		"bad timed reminder":    {"tasks_default_timed_reminder": "2h"},
-		"bad date reminder":     {"tasks_default_date_reminder": "week_before"},
-		"bad reminder time":     {"tasks_date_reminder_time": "25:00"},
-		"unpadded reminder":     {"tasks_date_reminder_time": "9:00"},
-		"bad float source":      {"tasks_float_source": "archive"},
-		"empty float source":    {"tasks_float_source": ""},
-		"bad tasks badge mode":  {"tasks_badge_mode": "number"},
+		"bad auto archive":     {"tasks_auto_archive": "10d"},
+		"bad timed reminder":   {"tasks_default_timed_reminder": "2h"},
+		"bad date reminder":    {"tasks_default_date_reminder": "week_before"},
+		"bad reminder time":    {"tasks_date_reminder_time": "25:00"},
+		"unpadded reminder":    {"tasks_date_reminder_time": "9:00"},
+		"bad float source":     {"tasks_float_source": "archive"},
+		"empty float source":   {"tasks_float_source": ""},
+		"bad tasks badge mode": {"tasks_badge_mode": "number"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			resp, body := doJSONReq(t, f.ti, http.MethodPatch, path, payload, f.aliceCookie, sameOriginHeaders(f.ti))
@@ -303,7 +303,7 @@ func TestTasksPreferencesWorkbenchIsolationAndHTTP(t *testing.T) {
 	resp, body := doJSONReq(t, f.ti, http.MethodGet, path, nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
 	initial := decodeIsolation[settings.Preferences](t, body)
-	if initial.WorkbenchTaskScope != "columns" || len(initial.WorkbenchTaskColumns) != 0 || len(initial.WorkbenchTaskTags) != 0 || initial.NotesScratchpadID != "" {
+	if initial.WorkbenchTaskScope != "columns" || len(initial.WorkbenchTaskColumns) != 0 || len(initial.WorkbenchTaskTags) != 0 {
 		t.Fatalf("unexpected Workbench defaults: %+v", initial)
 	}
 
