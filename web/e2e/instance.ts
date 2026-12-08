@@ -718,7 +718,7 @@ export function totp(secret: string, step: number) {
 export type SearchPillarName = 'mail' | 'drive' | 'notes' | 'calendar' | 'contacts';
 
 const searchPillarScopeTokens: Record<SearchPillarName, string> = {
-  mail: 'in:email',
+  mail: 'in:mail',
   drive: 'in:drive',
   notes: 'in:notes',
   calendar: 'in:calendar',
@@ -748,6 +748,12 @@ export async function searchIn(
   if (!(await input.isVisible())) {
     await trigger.click();
     await expect(input).toBeVisible();
+  }
+
+  const filterPills = page.getByTestId('header-search-filter');
+  if ((await filterPills.count()) > 0) {
+    await page.getByTestId('header-search-clear').click();
+    await expect(filterPills).toHaveCount(0);
   }
 
   const currentUrl = new URL(page.url());

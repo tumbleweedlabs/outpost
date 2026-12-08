@@ -2,11 +2,16 @@ import { describe, expect, it } from 'vitest';
 import type { SearchPillar } from './search-entries';
 import {
   applyOperatorSuggestion,
+  buildFilterPills,
+  extractOperatorTokens,
   formatOperatorChipLabel,
   getOperatorSuggestions,
   hasBarePositiveIntegerToken,
+  hasUnclosedQuote,
   lexSearchTokens,
   matchLeadingAppScope,
+  matchTrailingOperatorToken,
+  mergeFilterTokens,
   parseQueryOperators,
   removeOperatorToken,
   stripPillarExclusiveOperators,
@@ -283,7 +288,7 @@ describe('search-operators', () => {
       expect(typePartial.suggestions.map((s) => s.insertText)).toEqual(['type:pdf ', 'type:presentation ']);
     });
 
-    it('shows the 6 top-level app scopes first when unscoped in: is typed, with in:mail alias and app-scoped sub-filters', () => {
+    it('shows the 6 top-level app scopes first when unscoped in: is typed, with in:email alias and app-scoped sub-filters', () => {
       const unscoped = getOperatorSuggestions('in:', {
         searchablePillars: ALL_PILLARS,
         activePillar: 'mail',
@@ -294,7 +299,7 @@ describe('search-operators', () => {
         label: s.label,
         scopePillar: s.scopePillar,
       }))).toEqual([
-        { label: 'in:email', scopePillar: 'mail' },
+        { label: 'in:mail', scopePillar: 'mail' },
         { label: 'in:calendar', scopePillar: 'calendar' },
         { label: 'in:contacts', scopePillar: 'contacts' },
         { label: 'in:tasks', scopePillar: 'tasks' },
@@ -302,10 +307,10 @@ describe('search-operators', () => {
         { label: 'in:notes', scopePillar: 'notes' },
       ]);
 
-      // in:mail alias matches in:email.
-      const mailAlias = getOperatorSuggestions('in:mail', { searchablePillars: ALL_PILLARS });
-      expect(mailAlias.mode).toBe('value');
-      expect(mailAlias.suggestions[0]).toMatchObject({ label: 'in:email', scopePillar: 'mail' });
+      // in:email alias matches in:mail.
+      const emailAlias = getOperatorSuggestions('in:email', { searchablePillars: ALL_PILLARS });
+      expect(emailAlias.mode).toBe('value');
+      expect(emailAlias.suggestions[0]).toMatchObject({ label: 'in:mail', scopePillar: 'mail' });
 
       // Partial prefix `in:dr` shows `in:drive` before `in:drafts` without prematurely auto-scoping to mail.
       expect(parseQueryOperators('in:dr', ALL_PILLARS).autoScope).toBeUndefined();
@@ -528,20 +533,20 @@ describe('search-operators', () => {
       expect(stripPillarExclusiveOperators('from:samira folder:Work', 'mail')).toBe('folder:Work');
     });
 
-    it('formats filter chip labels with lowercase no-space in:/has: pills', () => {
+    it('formats every filter pill label as a unified lowercase no-space operator token', () => {
       const mailOps = parseQueryOperators(
         'from:samira -from:bob is:unread -is:unread is:flagged -is:flagged is:starred has:attachment -has:attachments in:inbox -in:sent in:anywhere in:personal -in:"Work Mail" before:2026-12-01',
         ALL_PILLARS,
         { mailAccounts: SAMPLE_ACCOUNTS, scope: 'mail' },
       ).operators;
       expect(mailOps.map((op) => formatOperatorChipLabel(op, 'mail'))).toEqual([
-        'From: samira',
-        'Not from: bob',
-        'Unread',
-        'Not unread',
-        'Starred',
-        'Not starred',
-        'Starred',
+        'from:samira',
+        '-from:bob',
+        'is:unread',
+        '-is:unread',
+        'is:flagged',
+        '-is:flagged',
+        'is:starred',
         'has:attachments',
         '-has:attachments',
         'in:inbox',
@@ -549,26 +554,26 @@ describe('search-operators', () => {
         'in:anywhere',
         'in:personal',
         '-in:"work mail"',
-        'Before: 2026-12-01',
+        'before:2026-12-01',
       ]);
 
       const driveOps = parseQueryOperators('type:pdf -type:image ext:txt folder:Reports is:starred include:hidden in:trash in:hidden', ALL_PILLARS).operators;
       expect(driveOps.map((op) => formatOperatorChipLabel(op, 'drive'))).toEqual([
-        'PDF',
-        'Not type: Images',
-        'Ext: .txt',
-        'Folder: Reports',
-        'Starred',
-        'Include hidden',
+        'type:pdf',
+        '-type:image',
+        'ext:txt',
+        'folder:reports',
+        'is:starred',
+        'include:hidden',
         'in:trash',
         'in:hidden',
       ]);
 
       const notesOps = parseQueryOperators('tag:field/wood -tag:archive folder:Journal', ALL_PILLARS).operators;
       expect(notesOps.map((op) => formatOperatorChipLabel(op, 'notes'))).toEqual([
-        '#field/wood',
-        'Not #archive',
-        'Folder: Journal',
+        'tag:field/wood',
+        '-tag:archive',
+        'folder:journal',
       ]);
 
       const taskOps = parseQueryOperators(
@@ -576,24 +581,60 @@ describe('search-operators', () => {
         ALL_PILLARS,
       ).operators;
       expect(taskOps.map((op) => formatOperatorChipLabel(op, 'tasks'))).toEqual([
-        'Column: In Progress',
-        'Not column: Done',
-        'Priority: High',
-        'Not priority: None',
-        'Due: Today',
-        'Due: Overdue',
-        'Due: This week',
-        'No due date',
-        'Due: 2026-12-20',
-        'Open',
-        'Not done',
-        'Blocked',
-        'Recurring',
+        'column:"in progress"',
+        '-column:done',
+        'priority:high',
+        '-priority:none',
+        'due:today',
+        'due:overdue',
+        'due:week',
+        'due:none',
+        'due:2026-12-20',
+        'is:open',
+        '-is:done',
+        'is:blocked',
+        'is:recurring',
         'in:archive',
         'in:trash',
-        'Before: 2026-12-10',
-        'After: today',
-        '#ops',
+        'before:2026-12-10',
+        'after:today',
+        'tag:ops',
+      ]);
+    });
+
+    it('extracts and matches trailing filter tokens without splitting inside unclosed quotes', () => {
+      expect(hasUnclosedQuote('in:"work')).toBe(true);
+      expect(hasUnclosedQuote('in:"work mail"')).toBe(false);
+      expect(hasUnclosedQuote('in:personal')).toBe(false);
+
+      expect(matchTrailingOperatorToken('in:"work', ALL_PILLARS, { mailAccounts: SAMPLE_ACCOUNTS })).toBeNull();
+      expect(matchTrailingOperatorToken('in:"Work Mail"', ALL_PILLARS, { mailAccounts: SAMPLE_ACCOUNTS })).toEqual({
+        token: 'in:"Work Mail"',
+        rest: '',
+      });
+      expect(matchTrailingOperatorToken('permit has:attachment', ALL_PILLARS)).toEqual({
+        token: 'has:attachments',
+        rest: 'permit ',
+      });
+      expect(matchTrailingOperatorToken('"from:samira"', ALL_PILLARS)).toBeNull();
+
+      expect(extractOperatorTokens('from:Samira has:attachment permit', ALL_PILLARS)).toEqual({
+        tokens: ['from:Samira', 'has:attachments'],
+        rest: 'permit',
+      });
+      expect(extractOperatorTokens('from:Samira is:un', ALL_PILLARS, { onlyFollowedByWhitespace: true })).toEqual({
+        tokens: ['from:Samira'],
+        rest: 'is:un',
+      });
+
+      const merged = mergeFilterTokens(['has:attachments'], ['has:attachment', 'in:"Work Mail"'], ALL_PILLARS, {
+        mailAccounts: SAMPLE_ACCOUNTS,
+        scope: 'mail',
+      });
+      expect(merged).toEqual(['has:attachments', 'in:"Work Mail"']);
+      expect(buildFilterPills(merged, ALL_PILLARS, { mailAccounts: SAMPLE_ACCOUNTS, scope: 'mail' }).map((p) => p.label)).toEqual([
+        'has:attachments',
+        'in:"work mail"',
       ]);
     });
   });

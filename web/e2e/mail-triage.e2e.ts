@@ -424,7 +424,7 @@ test('uses shared selection without checkboxes, fills full row width, and clears
   await row('Alder report').click();
   await row('Beech notes').click({ modifiers: ['ControlOrMeta'] });
   await expect(bulk).toContainText('2 selected');
-  await listPane.getByRole('button', { name: 'Remove filter: Unread' }).click();
+  await page.getByRole('button', { name: 'Remove filter: is:unread' }).click();
   await expect(bulk).toHaveCount(0);
 
   await row('Alder report').click();

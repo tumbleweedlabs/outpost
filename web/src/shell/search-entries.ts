@@ -13,7 +13,7 @@ export type SearchPillar = 'mail' | 'calendar' | 'contacts' | 'tasks' | 'drive' 
 export const SEARCH_PILLARS: readonly SearchPillar[] = ['mail', 'calendar', 'contacts', 'tasks', 'drive', 'notes'];
 
 export const SEARCH_PILLAR_LABELS: Record<SearchPillar, string> = {
-  mail: 'Email',
+  mail: 'Mail',
   calendar: 'Calendar',
   contacts: 'Contacts',
   tasks: 'Tasks',
@@ -22,7 +22,7 @@ export const SEARCH_PILLAR_LABELS: Record<SearchPillar, string> = {
 };
 
 export const SEARCH_PILLAR_SCOPE_TOKENS: Record<SearchPillar, string> = {
-  mail: 'in:email',
+  mail: 'in:mail',
   calendar: 'in:calendar',
   contacts: 'in:contacts',
   tasks: 'in:tasks',
