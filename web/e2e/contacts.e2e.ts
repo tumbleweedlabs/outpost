@@ -474,7 +474,7 @@ test('searches Contacts in place and opens a card from the Command Palette', asy
   await expect(search).toBeVisible();
   await page.keyboard.press('/');
   await expect(search).toBeFocused();
-  await expect(page.getByTestId('header-search-scope')).toContainText('In: Contacts');
+  await expect(page.getByTestId('header-search-scope')).toContainText('in:contacts');
   await search.fill('quar');
   await search.press('Enter');
   const contactsSearch = page.getByRole('search', { name: 'Search Contacts' });
@@ -1101,7 +1101,7 @@ test('tidies many Contacts from the selection bar and the keyboard', async ({ pa
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await page.keyboard.press('/');
   await expect(page.getByTestId('header-search-input')).toBeFocused();
-  await expect(page.getByTestId('header-search-scope')).toContainText('In: Contacts');
+  await expect(page.getByTestId('header-search-scope')).toContainText('in:contacts');
   await page.keyboard.press('Escape');
   await page.locator('body').click({ position: { x: 5, y: 5 } });
 

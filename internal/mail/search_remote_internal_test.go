@@ -72,6 +72,8 @@ func TestParseRemoteSearchTranslatesOperators(t *testing.T) {
 		{"-after:2026-01-10", imap.SearchCriteria{Before: day(2026, 1, 11)}},
 		{"-before:2026-01-10", imap.SearchCriteria{Since: day(2026, 1, 9)}},
 		{"maps has:attachment in:anywhere account:Work", imap.SearchCriteria{Text: []string{"maps"}}},
+		{"maps has:attachments in:Work", imap.SearchCriteria{Text: []string{"maps"}}},
+		{"maps -has:attachments -in:Work", imap.SearchCriteria{Text: []string{"maps"}}},
 		{"is:sideways", imap.SearchCriteria{Text: []string{"is", "sideways"}}},
 		{"café", imap.SearchCriteria{Text: []string{"café"}}},
 	} {
@@ -107,7 +109,7 @@ func TestParseRemoteSearchRejectsEmptyAndHugeQueries(t *testing.T) {
 	for i := range remoteSearchMaxTerms + 1 {
 		fmt.Fprintf(&withs, "with:p%d@example.test ", i)
 	}
-	for _, q := range []string{"", "!!!", "has:attachment", "account:Work in:anywhere", "-draft -from:bob", "-with:bob@example.test", strings.Repeat("word ", remoteSearchMaxTerms+1), hyphenated, withs.String()} {
+	for _, q := range []string{"", "!!!", "has:attachment", "has:attachments", "in:Work", "account:Work in:anywhere", "-draft -from:bob", "-with:bob@example.test", strings.Repeat("word ", remoteSearchMaxTerms+1), hyphenated, withs.String()} {
 		if _, err := parseRemoteSearch(q, time.UTC); !errors.Is(err, ErrInvalidSearch) {
 			t.Errorf("parseRemoteSearch(%q) err = %v, want ErrInvalidSearch", q, err)
 		}

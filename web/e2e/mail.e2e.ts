@@ -134,7 +134,7 @@ test('names the Email controls in the sidebar, list, message and composer, and o
   // / focuses Workspace Header search pre-scoped to Email, Escape closes it, Tab reaches the message, and Enter opens it.
   await page.keyboard.press('/');
   await expect(search).toBeFocused();
-  await expect(page.getByTestId('header-search-scope')).toContainText('In: Email');
+  await expect(page.getByTestId('header-search-scope')).toContainText('in:email');
   await search.press('Escape');
   await expect(page.getByTestId('header-search-dropdown')).toHaveCount(0);
   // The row comes after the sidebar, the folder list and the list toolbar.

@@ -5,6 +5,7 @@ import {
   parseQueryOperators,
   type OperatorSuggestion,
   type ParsedOperator,
+  type SearchMailAccount,
 } from './search-operators';
 
 export type SearchPillar = 'mail' | 'calendar' | 'contacts' | 'tasks' | 'drive' | 'notes';
@@ -18,6 +19,15 @@ export const SEARCH_PILLAR_LABELS: Record<SearchPillar, string> = {
   tasks: 'Tasks',
   drive: 'Drive',
   notes: 'Notes',
+};
+
+export const SEARCH_PILLAR_SCOPE_TOKENS: Record<SearchPillar, string> = {
+  mail: 'in:email',
+  calendar: 'in:calendar',
+  contacts: 'in:contacts',
+  tasks: 'in:tasks',
+  drive: 'in:drive',
+  notes: 'in:notes',
 };
 
 export interface SearchEntry {
@@ -91,6 +101,7 @@ export function parseSearchQuery(
   raw: string,
   searchablePillars: readonly SearchPillar[],
   scope?: SearchPillar,
+  mailAccounts?: readonly SearchMailAccount[],
 ): ParsedSearchQuery {
   const term = raw.trimStart();
   const commandsOnly = term.startsWith('>');
@@ -127,7 +138,10 @@ export function parseSearchQuery(
     ? candidate
     : undefined;
   const q = term.slice(typedPillar ? typedPillar.length + 1 : 0).trim();
-  const { operators, allowedPillars, autoScope } = parseQueryOperators(q, searchablePillars);
+  const { operators, allowedPillars, autoScope } = parseQueryOperators(q, searchablePillars, {
+    mailAccounts,
+    scope: typedPillar ?? scope,
+  });
   const effectiveScope = typedPillar ?? scope ?? autoScope;
   const scopeSource: SearchScopeSource | undefined = typedPillar
     ? 'typed'

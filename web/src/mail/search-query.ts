@@ -46,11 +46,15 @@ export function validateMailSearch({ q, message, view, sort }: Record<string, un
 export const popoverFilters = [
   { operator: 'is:unread', label: 'Unread' },
   { operator: 'is:flagged', label: 'Starred' },
-  { operator: 'has:attachment', label: 'Has attachment' },
+  { operator: 'has:attachments', label: 'Has attachment' },
 ] as const;
 export const anywhereFilter = { operator: 'in:anywhere', label: 'Include Trash and Spam' } as const;
 
-const filterOperators = new Set<string>([...popoverFilters, anywhereFilter].map(({ operator }) => operator));
+const filterOperatorCanonical = new Map<string, string>([
+  ...popoverFilters.map(({ operator }) => [operator, operator] as const),
+  [anywhereFilter.operator, anywhereFilter.operator],
+  ['has:attachment', 'has:attachments'],
+]);
 
 /**
  * Splits the query into what the User typed and the filters in use. The
@@ -62,12 +66,12 @@ export function splitMailQuery(query: string): { text: string; filters: string[]
   let text = '';
   let last = 0;
   for (const match of query.matchAll(/"[^"]*"|\S+/g)) {
-    const token = match[0].toLowerCase();
-    if (!filterOperators.has(token)) continue;
+    const canonical = filterOperatorCanonical.get(match[0].toLowerCase());
+    if (!canonical) continue;
     const start = match.index > last && /\s/.test(query[match.index - 1] ?? '') ? match.index - 1 : match.index;
     text += query.slice(last, start);
     last = match.index + match[0].length;
-    if (!filters.includes(token)) filters.push(token);
+    if (!filters.includes(canonical)) filters.push(canonical);
   }
   text += query.slice(last);
   return { text: text.trimStart(), filters };
