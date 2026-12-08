@@ -170,4 +170,63 @@ describe('computeThreadBarLayout', () => {
       separatorBeforeOverflow: false,
     });
   });
+
+  it('keeps the full inbox toolbar with add_to_tasks, add_to_calendar, and pin monotonic without overflow', () => {
+    const fullInboxItems: ThreadBarMeasureItem[] = [
+      { id: 'primary', group: 'move', compactWidth: 32, labelledWidth: 86 },
+      { id: 'trash', group: 'move', compactWidth: 32, labelledWidth: 74 },
+      { id: 'move', group: 'move', compactWidth: 32, labelledWidth: 74 },
+      { id: 'snooze', group: 'mark', compactWidth: 32 },
+      { id: 'add_to_tasks', group: 'mark', compactWidth: 32 },
+      { id: 'add_to_calendar', group: 'mark', compactWidth: 32 },
+      { id: 'pin', group: 'mark', compactWidth: 32 },
+      { id: 'flag', group: 'mark', compactWidth: 32 },
+      { id: 'toggle_read', group: 'mark', compactWidth: 32 },
+      { id: 'spam', group: 'secondary', compactWidth: 32 },
+      { id: 'print', group: 'secondary', compactWidth: 32 },
+      { id: 'view_source', group: 'secondary', compactWidth: 32 },
+    ];
+
+    // All 12 labelled: 242 (move) + 17 (sep) + 212 (6 mark: 6*32 + 5*4) + 17 (sep) + 104 (secondary) = 592
+    expect(computeThreadBarLayout(fullInboxItems, metrics(592))).toEqual({
+      inlineCount: 12,
+      showLabels: true,
+      separatorBeforeOverflow: false,
+    });
+    expect(computeThreadBarLayout(fullInboxItems, metrics(591))).toEqual({
+      inlineCount: 12,
+      showLabels: false,
+      separatorBeforeOverflow: false,
+    });
+
+    // At 220px, both add_to_tasks and add_to_calendar (and lower-priority items) fold into overflow.
+    // Width for 5 inline (move[3] + sep + snooze + add_to_tasks) + gap + overflow: 104 + 17 + 68 + 4 + 32 = 225 > 220
+    // Width for 4 inline (move[3] + sep + snooze) + gap + overflow: 104 + 17 + 32 + 4 + 32 = 189 <= 220
+    expect(computeThreadBarLayout(fullInboxItems, metrics(220))).toEqual({
+      inlineCount: 4,
+      showLabels: false,
+      separatorBeforeOverflow: false,
+    });
+
+    let prevInline = -1;
+    let prevLabels = false;
+    for (let width = 0; width <= 700; width += 1) {
+      const m = metrics(width);
+      const result = computeThreadBarLayout(fullInboxItems, m);
+      expect(result.inlineCount).toBeGreaterThanOrEqual(prevInline);
+      if (prevLabels) expect(result.showLabels).toBe(true);
+      if (width >= m.overflowButtonWidth) {
+        const rendered = measureThreadBarWidth(
+          fullInboxItems,
+          result.inlineCount,
+          result.showLabels,
+          result.inlineCount < fullInboxItems.length,
+          m,
+        );
+        expect(rendered).toBeLessThanOrEqual(width);
+      }
+      prevInline = result.inlineCount;
+      prevLabels = result.showLabels;
+    }
+  });
 });

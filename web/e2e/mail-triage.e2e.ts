@@ -73,9 +73,15 @@ test('triages with the keyboard, shared selection and the bulk bar', async ({ pa
   await expect(openRow).toContainText('Alder report');
   await expect(readingPane.getByRole('heading', { name: 'Alder report' })).toBeVisible();
 
-  // S flags the open message, locally and on the server.
+  // S stars the open message, locally and on the server, switching the toolbar Star from outline to filled.
+  const starBtn = readingPane.getByRole('button', { name: 'Star', exact: true });
+  await expect(starBtn).toHaveAttribute('aria-pressed', 'false');
+  await expect(starBtn.locator('svg')).toHaveCSS('fill', 'none');
   await page.keyboard.press('s');
-  await expect(readingPane.getByRole('button', { name: 'Flag', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(starBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(starBtn.locator('svg')).not.toHaveCSS('fill', 'none');
+  await expect(item('Alder report').getByLabel('Starred')).toBeVisible();
+  await expect(item('Alder report').getByLabel('Starred')).not.toHaveCSS('fill', 'none');
   await expect.poll(async () => (await fakeMail.messageFlags(uids['Alder report']!)).flags).toContain('\\Flagged');
 
   // U marks it read.
@@ -249,13 +255,13 @@ test('triages rows in All Inboxes and in search results', async ({ page, context
   await expect(row('Beech notes')).toHaveCount(0);
   await expect(rows).toHaveCount(3);
 
-  // Search for a message and flag it straight from the search results context menu.
+  // Search for a message and star it straight from the search results context menu.
   await searchIn(page, 'mail', 'invoice');
   await expect(page.getByTestId('mail-search-results')).toBeVisible();
   await expect(row('Cedar invoice')).toBeVisible();
   await row('Cedar invoice').click({ button: 'right' });
   const menu = page.getByRole('menu').filter({ visible: true });
-  await menu.getByRole('menuitem', { name: 'Flag', exact: true }).click();
+  await menu.getByRole('menuitem', { name: 'Star', exact: true }).click();
   await expect.poll(async () => (await fakeMail.messageFlags(uids['Cedar invoice']!)).flags).toContain('\\Flagged');
 });
 
@@ -418,7 +424,7 @@ test('uses shared selection without checkboxes, fills full row width, and clears
   await row('Alder report').click();
   await row('Beech notes').click({ modifiers: ['ControlOrMeta'] });
   await expect(bulk).toContainText('2 selected');
-  await listPane.getByRole('button', { name: 'Remove filter: Unread' }).click();
+  await page.getByRole('button', { name: 'Remove filter: is:unread' }).click();
   await expect(bulk).toHaveCount(0);
 
   await row('Alder report').click();
@@ -530,33 +536,61 @@ test('right-click context menu handles single vs batch actions, folder guards, a
   await expect(item('Alder report')).not.toHaveAttribute('data-selected', 'true');
   await expect(readingPane.locator('.mail-message-subject')).toHaveText('Alder report');
 
-  for (const label of ['Reply', 'Reply all', 'Forward', 'Pin', 'Flag', 'Mark read', 'Snooze', 'Move', 'Spam', 'Delete']) {
+  for (const label of [
+    'Reply',
+    'Reply all',
+    'Forward',
+    'Archive',
+    'Pin',
+    'Star',
+    'Mark read',
+    'Snooze',
+    'Move',
+    'Add to Tasks: New task',
+    'Add to a task…',
+    'Add to calendar',
+    'Print',
+    'View source',
+    'Spam',
+    'Trash',
+  ]) {
     await expect(menu().getByRole('menuitem', { name: label, exact: true })).toBeVisible();
   }
 
-  // Flag acts on Beech notes only, and the reading pane stays on Alder report.
-  await menu().getByRole('menuitem', { name: 'Flag', exact: true }).click();
+  // View source from right-click opens the Original message source dialog for the right-clicked row.
+  await menu().getByRole('menuitem', { name: 'View source', exact: true }).click();
+  const sourceDialog = page.getByTestId('mail-source-dialog');
+  await expect(sourceDialog).toBeVisible();
+  await expect(sourceDialog).toContainText('Beech notes');
+  await sourceDialog.getByRole('button', { name: 'Close original message', exact: true }).click();
+  await expect(sourceDialog).toHaveCount(0);
+
+  // Star acts on Beech notes only, and the reading pane stays on Alder report.
+  await row('Beech notes').click({ button: 'right' });
+  await menu().getByRole('menuitem', { name: 'Star', exact: true }).click();
   await expect(readingPane.getByRole('heading', { name: 'Alder report', exact: true })).toBeVisible();
-  await expect(item('Beech notes').getByLabel('Flagged')).toBeVisible();
-  await expect(item('Alder report').getByLabel('Flagged')).toHaveCount(0);
+  await expect(item('Beech notes').getByLabel('Starred')).toBeVisible();
+  await expect(item('Alder report').getByLabel('Starred')).toHaveCount(0);
 
   // Single-item Reply opens the composer.
   await row('Beech notes').click({ button: 'right' });
-  await expect(menu().getByRole('menuitem', { name: 'Unflag', exact: true })).toBeVisible();
+  await expect(menu().getByRole('menuitem', { name: 'Unstar', exact: true })).toBeVisible();
   await menu().getByRole('menuitem', { name: 'Reply', exact: true }).click();
   await expect(page.getByTestId('compose-body')).toBeVisible();
   await page.getByTestId('compose-sheet').getByRole('button', { name: 'Discard draft' }).click();
   await expect(page.getByTestId('compose-body')).toHaveCount(0);
 
-  // Right-clicking an already-selected multi-selection keeps selection and hides single-only Reply/Reply all/Forward.
+  // Right-clicking an already-selected multi-selection keeps selection and hides single-only actions.
   await row('Alder report').click();
   await row('Beech notes').click({ modifiers: ['ControlOrMeta'] });
   await expect(page.getByTestId('mail-bulk-bar')).toContainText('2 selected');
   await row('Beech notes').click({ button: 'right' });
   await expect(menu()).toBeVisible();
-  for (const singleOnly of ['Reply', 'Reply all', 'Forward']) {
+  for (const singleOnly of ['Reply', 'Reply all', 'Forward', 'Add to Tasks: New task', 'Add to a task…', 'Add to calendar', 'Print', 'View source']) {
     await expect(menu().getByRole('menuitem', { name: singleOnly, exact: true })).toHaveCount(0);
   }
+  await expect(menu().getByRole('menuitem', { name: 'Archive', exact: true })).toBeVisible();
+  await expect(menu().getByRole('menuitem', { name: 'Trash', exact: true })).toBeVisible();
   await menu().getByRole('menuitem', { name: 'Mark read', exact: true }).click();
   await expect(row('Alder report')).toHaveAttribute('data-unread', 'false');
   await expect(row('Beech notes')).toHaveAttribute('data-unread', 'false');
@@ -577,9 +611,9 @@ test('right-click context menu handles single vs batch actions, folder guards, a
   await movePicker.getByRole('option', { name: 'Projects' }).click();
   await expect(row('Dogwood estimate')).toHaveCount(0);
 
-  // Delete moves to Trash; in Trash, Delete forever replaces Delete and Snooze is hidden.
+  // Trash moves to Trash; in Trash, Delete forever replaces Trash and Snooze is hidden.
   await row('Elm schedule').click({ button: 'right' });
-  await menu().getByRole('menuitem', { name: 'Delete', exact: true }).click();
+  await menu().getByRole('menuitem', { name: 'Trash', exact: true }).click();
   await expect(row('Elm schedule')).toHaveCount(0);
 
   const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
@@ -610,7 +644,7 @@ test('right-click context menu handles single vs batch actions, folder guards, a
   await expect(menu()).toHaveCount(0);
 });
 
-test('marking spam marks the mail read locally and on the server, and Undo restores previous read state', async ({
+test('moving to Spam or Trash marks read and clears flags locally and on the server, and Undo restores both', async ({
   page,
   context,
   origin,
@@ -624,6 +658,7 @@ test('marking spam marks the mail read locally and on the server, and Undo resto
     to: [fakeMail.username],
     subject: 'Prize canoe offer',
     body: 'Claim your prize.',
+    flags: ['\\Flagged'],
     headers: { 'Message-ID': '<spam-unread@prizes.example>' },
     date: hoursAgo(1),
   });
@@ -641,6 +676,7 @@ test('marking spam marks the mail read locally and on the server, and Undo resto
     to: [fakeMail.username],
     subject: 'Legit update',
     body: 'Staying in inbox.',
+    flags: ['\\Flagged'],
     headers: { 'Message-ID': '<legit@grove.example>' },
     date: hoursAgo(3),
   });
@@ -667,15 +703,17 @@ test('marking spam marks the mail read locally and on the server, and Undo resto
   const readingPane = page.getByTestId('mail-reading-pane');
   const rows = listPane.locator('.mail-message-row');
   const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
+  const item = (subject: string) => listPane.locator('.mail-row-item', { hasText: subject });
   const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
   const actions = readingPane.getByRole('toolbar', { name: 'Message actions' });
 
   await expect(rows).toHaveCount(3);
   await expect(row('Prize canoe offer')).toHaveAttribute('data-unread', 'true');
+  await expect(item('Prize canoe offer').getByLabel('Starred')).toBeVisible();
   await expect(row('Old coupon digest')).toHaveAttribute('data-unread', 'false');
   await expect(accountNav.getByRole('button', { name: /^Inbox\b/ })).toHaveAccessibleName(/^Inbox\s*2$/);
 
-  // Mark the unread message as spam: moves to Spam, marked read locally and on the server.
+  // Mark the unread flagged message as spam: moves to Spam, marks read, and clears flag locally and on the server.
   await row('Prize canoe offer').click();
   await actions.getByRole('button', { name: 'Spam', exact: true }).click();
   await expect(row('Prize canoe offer')).toHaveCount(0);
@@ -697,12 +735,16 @@ test('marking spam marks the mail read locally and on the server, and Undo resto
     spamUID = await settledUID(spamFolder.id, 'Prize canoe offer');
     return spamUID;
   }).toBeGreaterThan(0);
-  await expect.poll(async () => (await fakeMail.messageFlags(spamUID, { mailbox: 'Junk' })).flags).toContain('\\Seen');
+  await expect.poll(async () => {
+    const { flags } = await fakeMail.messageFlags(spamUID, { mailbox: 'Junk' });
+    return flags.includes('\\Seen') && !flags.includes('\\Flagged');
+  }).toBe(true);
 
-  // Undo restores it to Inbox as unread locally and clears \Seen on the server.
+  // Undo restores it to Inbox as unread AND flagged locally and on the server.
   await toast.getByRole('button', { name: 'Undo' }).click();
   await expect(rows).toHaveCount(3);
   await expect(row('Prize canoe offer')).toHaveAttribute('data-unread', 'true');
+  await expect(item('Prize canoe offer').getByLabel('Starred')).toBeVisible();
   await expect(accountNav.getByRole('button', { name: /^Inbox\b/ })).toHaveAccessibleName(/^Inbox\s*2$/);
 
   const inboxFolder = await folderByRole('inbox');
@@ -711,9 +753,12 @@ test('marking spam marks the mail read locally and on the server, and Undo resto
     restoredUID = await settledUID(inboxFolder.id, 'Prize canoe offer');
     return restoredUID;
   }).toBeGreaterThan(0);
-  await expect.poll(async () => (await fakeMail.messageFlags(restoredUID, { mailbox: 'INBOX' })).flags).not.toContain('\\Seen');
+  await expect.poll(async () => {
+    const { flags } = await fakeMail.messageFlags(restoredUID, { mailbox: 'INBOX' });
+    return !flags.includes('\\Seen') && flags.includes('\\Flagged');
+  }).toBe(true);
 
-  // Marking an already-read message as spam and undoing keeps it read.
+  // Marking an already-read unflagged message as spam and undoing keeps it read and unflagged.
   const initialReadUID = await settledUID(inboxFolder.id, 'Old coupon digest');
   expect(initialReadUID).toBeGreaterThan(0);
   await row('Old coupon digest').click();
@@ -724,19 +769,59 @@ test('marking spam marks the mail read locally and on the server, and Undo resto
   await readToast.getByRole('button', { name: 'Undo' }).click();
   await expect(rows).toHaveCount(3);
   await expect(row('Old coupon digest')).toHaveAttribute('data-unread', 'false');
+  await expect(item('Old coupon digest').getByLabel('Starred')).toHaveCount(0);
   let readUID = 0;
   await expect.poll(async () => {
     readUID = await settledUID(inboxFolder.id, 'Old coupon digest');
     return readUID;
   }).toBeGreaterThan(initialReadUID);
-  await expect.poll(async () => (await fakeMail.messageFlags(readUID, { mailbox: 'INBOX' })).flags).toContain('\\Seen');
+  await expect.poll(async () => {
+    const { flags } = await fakeMail.messageFlags(readUID, { mailbox: 'INBOX' });
+    return flags.includes('\\Seen') && !flags.includes('\\Flagged');
+  }).toBe(true);
 
-  // Opening Spam after marking an unread message as spam shows it as read in the list.
+  // Moving an unread flagged message to Trash marks it read and clears flag locally and on the server, and Undo restores both.
+  await row('Legit update').click();
+  await actions.getByRole('button', { name: 'Trash', exact: true }).click();
+  await expect(row('Legit update')).toHaveCount(0);
+  await expect(accountNav.getByRole('button', { name: /^Trash\b/ })).toHaveAccessibleName(/^Trash$/);
+  const trashToast = page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: 'Moved 1 message to Trash' });
+  await expect(trashToast).toBeVisible();
+  await trashToast.hover();
+
+  const trashFolder = await folderByRole('trash');
+  expect(trashFolder.total_count).toBe(1);
+  expect(trashFolder.unread_count).toBe(0);
+  let trashUID = 0;
+  await expect.poll(async () => {
+    trashUID = await settledUID(trashFolder.id, 'Legit update');
+    return trashUID;
+  }).toBeGreaterThan(0);
+  await expect.poll(async () => {
+    const { flags } = await fakeMail.messageFlags(trashUID, { mailbox: 'Trash' });
+    return flags.includes('\\Seen') && !flags.includes('\\Flagged');
+  }).toBe(true);
+
+  await trashToast.getByRole('button', { name: 'Undo' }).click();
+  await expect(rows).toHaveCount(3);
+  await expect(row('Legit update')).toHaveAttribute('data-unread', 'true');
+  await expect(item('Legit update').getByLabel('Starred')).toBeVisible();
+
+  // Opening Spam and Trash after moving unread flagged messages shows them read and unflagged in the list.
   await row('Prize canoe offer').click();
   await actions.getByRole('button', { name: 'Spam', exact: true }).click();
   await expect(row('Prize canoe offer')).toHaveCount(0);
+  await row('Legit update').click();
+  await actions.getByRole('button', { name: 'Trash', exact: true }).click();
+  await expect(row('Legit update')).toHaveCount(0);
+
   await accountNav.getByRole('button', { name: /^(Junk|Spam)\b/ }).click();
   await expect(row('Prize canoe offer')).toHaveAttribute('data-unread', 'false');
+  await expect(item('Prize canoe offer').getByLabel('Starred')).toHaveCount(0);
+
+  await accountNav.getByRole('button', { name: /^Trash\b/ }).click();
+  await expect(row('Legit update')).toHaveAttribute('data-unread', 'false');
+  await expect(item('Legit update').getByLabel('Starred')).toHaveCount(0);
 });
 
 test('pins and unpins via toolbar, bulk bar and right-click menu, sorts pinned first in Inbox and All Inboxes, and unpins on move', async ({
@@ -998,4 +1083,212 @@ test('still fires new-mail desktop notifications when pinned mail fills the firs
       page.evaluate(() => (window as unknown as { mailPinNotificationTest: { title: string; body: string }[] }).mailPinNotificationTest),
     )
     .toEqual([{ title: 'Samira Chen', body: 'Fresh arrival past pins' }]);
+});
+
+test('groups Inbox by collapsible Pinned and date headers, keeps collapsed rows safe from selection and keyboard triage, and mixes pins inline under sort=newest', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, {
+    mail_mark_read_delay: 'manual',
+    mail_conversation_grouping: false,
+    calendar_timezone: 'UTC',
+    calendar_week_start: 'sunday',
+  });
+
+  // Anchor dates to UTC calendar days so the test never flakes near midnight.
+  const now = new Date();
+  const utcMidnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const olderDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 2, 15, 12, 0, 0));
+  const olderMonthLabel = new Intl.DateTimeFormat('en-US', {
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(olderDate);
+  const olderMonthKey = `month:${olderDate.getUTCFullYear()}-${String(olderDate.getUTCMonth() + 1).padStart(2, '0')}`;
+
+  const seeded = [
+    { subject: 'Today alpha', date: new Date(utcMidnight + 2 * 60_000).toISOString() },
+    { subject: 'Today beta', date: new Date(utcMidnight + 1 * 60_000).toISOString() },
+    { subject: 'Yesterday gamma', date: new Date(utcMidnight - 10 * 3_600_000).toISOString() },
+    { subject: 'Yesterday delta', date: new Date(utcMidnight - 12 * 3_600_000).toISOString() },
+    { subject: 'Older archive-pin', date: olderDate.toISOString() },
+  ];
+  for (const [index, msg] of seeded.entries()) {
+    await fakeMail.deliverMessage({
+      from: 'Rowan Park <rowan@grove.example>',
+      to: [fakeMail.username],
+      subject: msg.subject,
+      body: `Body for ${msg.subject}.`,
+      headers: { 'Message-ID': `<group-${index}@grove.example>` },
+      date: msg.date,
+    });
+  }
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  const readingPane = page.getByTestId('mail-reading-pane');
+  const rows = listPane.locator('.mail-message-row');
+  const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
+  const item = (subject: string) => listPane.locator('.mail-row-item', { hasText: subject });
+  const openRow = listPane.locator('.mail-message-row[aria-current="true"]');
+  const bulkBar = page.getByTestId('mail-bulk-bar');
+  const headerLabels = () => listPane.locator('.mail-group-label').allTextContents();
+
+  // 1. Chronological date headers appear with no Pinned section and no loaded-only counts.
+  await expect(rows).toHaveCount(5);
+  expect(await headerLabels()).toEqual(['Today', 'Yesterday', olderMonthLabel]);
+  await expect(listPane.getByTestId('mail-group-toggle-pinned')).toHaveCount(0);
+  await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveAttribute('aria-expanded', 'true');
+  await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveText('Today');
+  await expect(listPane.getByTestId('mail-group-toggle-yesterday')).toHaveText('Yesterday');
+
+  // 2. Pinning the older-month message creates a top Pinned section and drops the now-empty older-month header.
+  await row('Older archive-pin').click();
+  await readingPane.getByRole('toolbar', { name: 'Message actions' }).getByRole('button', { name: 'Pin', exact: true }).click();
+  await expect(listPane.getByTestId('mail-group-toggle-pinned')).toBeVisible();
+  await expect(listPane.getByTestId('mail-group-toggle-pinned')).toHaveAttribute('aria-expanded', 'true');
+  await expect.poll(headerLabels).toEqual(['Pinned', 'Today', 'Yesterday']);
+  await expect(listPane.getByTestId(`mail-group-toggle-${olderMonthKey}`)).toHaveCount(0);
+
+  // Pinning an open message while Pinned is collapsed expands Pinned so the reader stays open;
+  // unpinning it while Today is collapsed expands Today so the reader stays open too.
+  await listPane.getByTestId('mail-group-toggle-pinned').click();
+  await expect(listPane.getByTestId('mail-group-toggle-pinned')).toHaveAttribute('aria-expanded', 'false');
+  await row('Today alpha').click();
+  await expect(readingPane.getByRole('heading', { name: 'Today alpha', exact: true })).toBeVisible();
+  await readingPane.getByRole('toolbar', { name: 'Message actions' }).getByRole('button', { name: 'Pin', exact: true }).click();
+  await expect(listPane.getByTestId('mail-group-toggle-pinned')).toHaveAttribute('aria-expanded', 'true');
+  await expect(row('Today alpha')).toHaveAttribute('data-pinned', 'true');
+  await expect(readingPane.getByRole('heading', { name: 'Today alpha', exact: true })).toBeVisible();
+
+  await listPane.getByTestId('mail-group-toggle-today').click();
+  await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveAttribute('aria-expanded', 'false');
+  await readingPane.getByRole('toolbar', { name: 'Message actions' }).getByRole('button', { name: 'Pin', exact: true }).click();
+  await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveAttribute('aria-expanded', 'true');
+  await expect(row('Today alpha')).not.toHaveAttribute('data-pinned', 'true');
+  await expect(readingPane.getByRole('heading', { name: 'Today alpha', exact: true })).toBeVisible();
+
+  // 3. Under sort=newest, Pinned header disappears and the pinned row stays inline in its chronological date section.
+  await page.goto('/mail?sort=newest');
+  await expect(rows).toHaveCount(5);
+  await expect.poll(headerLabels).toEqual(['Today', 'Yesterday', olderMonthLabel]);
+  await expect(listPane.getByTestId('mail-group-toggle-pinned')).toHaveCount(0);
+  await expect(row('Older archive-pin')).toHaveAttribute('data-pinned', 'true');
+  await expect(rows.last()).toContainText('Older archive-pin');
+
+  // Return to default sort for collapse, selection, and keyboard-safety checks.
+  await page.goto('/mail');
+  await expect(rows).toHaveCount(5);
+  await expect.poll(headerLabels).toEqual(['Pinned', 'Today', 'Yesterday']);
+
+  // 4. Selecting a row in Today and collapsing Today deselects it so re-expanding never resurrects selection.
+  await row('Today alpha').click();
+  await row('Today beta').click({ modifiers: ['ControlOrMeta'] });
+  await expect(bulkBar).toContainText('2 selected');
+  const todayToggle = listPane.getByTestId('mail-group-toggle-today');
+  await todayToggle.click();
+  await expect(todayToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(rows).toHaveCount(3);
+  await expect(row('Today alpha')).toHaveCount(0);
+  await expect(row('Today beta')).toHaveCount(0);
+  await expect(bulkBar).toHaveCount(0);
+
+  // Re-expanding Today leaves its rows unselected.
+  await todayToggle.click();
+  await expect(todayToggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(rows).toHaveCount(5);
+  await expect(item('Today alpha')).not.toHaveAttribute('data-selected', 'true');
+  await expect(item('Today beta')).not.toHaveAttribute('data-selected', 'true');
+
+  // 5. With Today collapsed, j/k and ArrowDown/ArrowUp skip collapsed rows cleanly.
+  await todayToggle.click();
+  await expect(rows).toHaveCount(3);
+  await row('Older archive-pin').click();
+  await expect(openRow).toContainText('Older archive-pin');
+  await page.keyboard.press('j');
+  await expect(openRow).toContainText('Yesterday gamma');
+  await page.keyboard.press('k');
+  await expect(openRow).toContainText('Older archive-pin');
+
+  await row('Older archive-pin').focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(openRow).toContainText('Yesterday gamma');
+  await page.keyboard.press('ArrowUp');
+  await expect(openRow).toContainText('Older archive-pin');
+
+  // 6. Shift+Click across the collapsed Today section selects only visible rows (Pinned + Yesterday gamma = 2, not 4).
+  await row('Older archive-pin').click();
+  await row('Yesterday gamma').click({ modifiers: ['Shift'] });
+  await expect(bulkBar).toContainText('2 selected');
+  await expect(item('Older archive-pin')).toHaveAttribute('data-selected', 'true');
+  await expect(item('Yesterday gamma')).toHaveAttribute('data-selected', 'true');
+  await bulkBar.getByRole('button', { name: 'Clear selection' }).click();
+
+  // 7. Archiving the pinned row (leaveRows) advances to Yesterday gamma, never opening hidden Today rows.
+  await row('Older archive-pin').click();
+  await page.keyboard.press('e');
+  await expect(row('Older archive-pin')).toHaveCount(0);
+  await expect(openRow).toContainText('Yesterday gamma');
+
+  // 8. Ctrl/Cmd+A -> Trash acts ONLY on the 2 visible Yesterday rows; collapsed Today rows survive untouched.
+  await page.keyboard.press('ControlOrMeta+a');
+  await expect(bulkBar).toContainText('2 selected');
+  await bulkBar.getByRole('button', { name: 'Trash', exact: true }).click();
+  await expect(rows).toHaveCount(0);
+
+  // Collapsing the only remaining section (Today is still collapsed) keeps its toggle and MailListEnd reachable
+  // instead of showing the empty-folder fallback.
+  await expect(todayToggle).toBeVisible();
+  await expect(todayToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(listPane.locator('.mail-list-empty')).toHaveCount(0);
+  await expect(listPane.locator('.mail-list-end')).toBeAttached();
+
+  // Switching views resets collapse state on selectionScopeKey change, and returning
+  // to Inbox keeps sections expanded (never restoring stale collapsed keys).
+  const unifiedNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Unified views' });
+  const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+  await unifiedNav.getByRole('button', { name: 'All Mail', exact: true }).click();
+  await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveAttribute('aria-expanded', 'true');
+  await expect(row('Today alpha')).toBeVisible();
+  await expect(row('Today beta')).toBeVisible();
+  await accountNav.getByRole('button', { name: /^Inbox\b/ }).click();
+  await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveAttribute('aria-expanded', 'true');
+  await expect(row('Today alpha')).toBeVisible();
+  await expect(row('Today beta')).toBeVisible();
+
+  // 9. Search results omit date headers and unread dots, and use bold theme-aware unread styling.
+  await searchIn(page, 'mail', 'Today');
+  const searchResults = page.getByTestId('mail-search-results');
+  await expect(searchResults).toBeVisible();
+  await expect(searchResults.locator('.mail-group-toggle')).toHaveCount(0);
+  await expect(searchResults.locator('.mail-unread-dot')).toHaveCount(0);
+  const searchRow = searchResults.locator('.mail-message-row', { hasText: 'Today alpha' });
+  await expect(searchRow).toHaveAttribute('data-unread', 'true');
+  const searchUnread = await searchRow.evaluate((el) => {
+    const probe = document.createElement('span');
+    probe.style.color = 'var(--accent-text)';
+    el.appendChild(probe);
+    const accentText = getComputedStyle(probe).color;
+    probe.remove();
+    const sender = getComputedStyle(el.querySelector('.mail-row-sender')!);
+    const subject = getComputedStyle(el.querySelector('.mail-row-subject')!);
+    return {
+      accentText,
+      senderWeight: sender.fontWeight,
+      senderColor: sender.color,
+      subjectWeight: subject.fontWeight,
+      subjectColor: subject.color,
+      subjectIndent: subject.paddingInlineStart,
+    };
+  });
+  expect(Number(searchUnread.senderWeight)).toBeGreaterThanOrEqual(650);
+  expect(Number(searchUnread.subjectWeight)).toBeGreaterThanOrEqual(650);
+  expect(searchUnread.senderColor).toBe(searchUnread.accentText);
+  expect(searchUnread.subjectColor).toBe(searchUnread.accentText);
+  expect(searchUnread.subjectIndent).toBe('0px');
 });

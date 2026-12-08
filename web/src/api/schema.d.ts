@@ -2213,6 +2213,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mail/drafts/discard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Discard one or more local Outpost drafts and/or synced remote drafts, or empty all drafts
+         * @description Atomically discards Outpost-owned drafts (drf_..., cancelling queued draft sync and queueing remote IMAP cleanup) and unowned synced remote drafts (msg_... in a Drafts folder, expunging directly even when they have attachments). If any requested draft_id or message_id is missing, belongs to another Workspace, or (for message_id) is not an unowned message in a Drafts folder, the entire request fails with 404 and discards nothing. Pass all=true (optionally with account_id) to discard every draft in scope.
+         */
+        post: operations["discardMailDrafts"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mail/drafts/view": {
         parameters: {
             query?: never;
@@ -2381,8 +2401,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Permanently delete every message in a Trash or Spam folder
-         * @description Snapshots the messages currently in a Trash or Spam folder, removes them locally, and permanently deletes that snapshot on the mail server in the background so mail arriving later stays. Empty Spam deletes permanently and never moves mail to Trash. For POP3 accounts, follows delete_on_empty_trash for both Trash and Spam and keeps downloaded message IDs so deleted mail never downloads again. Folders without the trash or spam role answer 422 folder_cannot_empty; folders with messages still moving in answer 409 mail_message_moving.
+         * Permanently delete every message or draft in a Drafts, Trash or Spam folder
+         * @description Snapshots the messages currently in a Drafts, Trash or Spam folder, removes them locally, and permanently deletes that snapshot on the mail server in the background so mail arriving later stays. Empty Drafts discards both local Outpost drafts on that account and unowned remote synced drafts while leaving unsent Outbox copies untouched. Empty Spam deletes permanently and never moves mail to Trash. For POP3 accounts, follows delete_on_empty_trash for both Trash and Spam and keeps downloaded message IDs so deleted mail never downloads again. Folders without the drafts, trash or spam role answer 422 folder_cannot_empty; folders with messages still moving in answer 409 mail_message_moving.
          */
         post: operations["emptyMailFolder"];
         delete?: never;
@@ -3512,6 +3532,24 @@ export interface paths {
         /** Suggest property names in the authenticated Workspace Notes tree */
         get: operations["suggestNoteProperties"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notes/scratchpad": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the Workspace's private Scratchpad */
+        get: operations["getScratchpad"];
+        /** Conditionally save the Workspace's private Scratchpad */
+        put: operations["saveScratchpad"];
         post?: never;
         delete?: never;
         options?: never;
@@ -5706,6 +5744,8 @@ export interface components {
             following_task_count?: number;
             icalendar: string;
             id: string;
+            /** @description Optional private Outpost-only link back to a source Mail message. Strictly local to Outpost and never exported or synced externally. */
+            linked_email?: components["schemas"]["LinkedEmailResource"];
             location?: string;
             occurrence_details?: components["schemas"]["Details"];
             /** @description Organizer email address, empty when the event names none. */
@@ -6210,6 +6250,8 @@ export interface components {
             /** @description Exclusive end date or local wall time. Empty clears the explicit end and duration. */
             end?: string;
             icalendar?: string;
+            /** @description Optional private Outpost-only Mail message ID (msg_...) to link to this event. Never serialized into iCalendar or shared externally. */
+            linked_email_id?: string;
             location?: string;
             /** @description Replace the recurrence schedule, including additional dates and exceptions. Omit to keep the existing pattern. */
             recurrence?: components["schemas"]["RecurrenceRule"];
@@ -6493,6 +6535,27 @@ export interface components {
             wall_end?: string;
             wall_start: string;
         };
+        DiscardMailDraftsBody: {
+            /** @description Optional Mail Account (mac_...) scoping all=true. */
+            account_id?: string;
+            /** @description Discard every draft in the Workspace, or every draft for account_id when set. */
+            all?: boolean;
+            /** @description Outpost drafts to discard (drf_...). */
+            draft_ids?: string[] | null;
+            /** @description Synced remote draft messages in a Drafts folder to discard (msg_...). */
+            message_ids?: string[] | null;
+        };
+        DiscardMailDraftsResult: {
+            /**
+             * Format: int64
+             * @description Total number of drafts discarded.
+             */
+            deleted_count: number;
+            /** @description Outpost drafts (drf_...) discarded. */
+            draft_ids: string[] | null;
+            /** @description Synced remote draft messages (msg_...) discarded. */
+            message_ids: string[] | null;
+        };
         DisconnectCounts: {
             /**
              * Format: int64
@@ -6668,6 +6731,8 @@ export interface components {
             description?: string;
             /** @description Exclusive end date or local wall time. Empty clears the explicit end and duration. */
             end?: string;
+            /** @description Optional private Outpost-only Mail message ID (msg_...) to link to this event. Omit to keep the existing link; pass null or empty string to clear it. Never serialized into iCalendar or shared externally. */
+            linked_email_id?: string | null;
             location?: string;
             /** @description Replace the recurrence schedule, including additional dates and exceptions. Omit to keep the existing pattern. */
             recurrence?: components["schemas"]["RecurrenceRule"];
@@ -6682,9 +6747,13 @@ export interface components {
         EmptyMailFolderResult: {
             /**
              * Format: int64
-             * @description How many messages were removed from the folder.
+             * @description How many messages or drafts were removed from the folder.
              */
             deleted_count: number;
+            /** @description Outpost drafts (drf_...) discarded when emptying a Drafts folder. */
+            discarded_draft_ids?: string[] | null;
+            /** @description Synced remote draft messages (msg_...) discarded when emptying a Drafts folder. */
+            discarded_message_ids?: string[] | null;
             /** @description The folder with its updated counts. */
             folder: components["schemas"]["MailFolderResource"];
         };
@@ -6996,6 +7065,29 @@ export interface components {
              * @description Link occurrences updated, including uses of a shared Markdown definition.
              */
             updated: number;
+        };
+        LinkedEmailResource: {
+            /** @description Resolved or stored Mail Account ID. */
+            account_id?: string;
+            /** @description Resolved Mail Folder ID (live or in_trash emails). */
+            folder_id?: string;
+            /** @description Current resolved Mail message ID (msg_...), or the last stored message ID when deleted. */
+            message_id: string;
+            /** @description Normalized RFC Message-ID header without angle brackets, when present. */
+            message_id_header?: string;
+            /** @description Email sender display name or address snapshot. */
+            sender?: string;
+            /** @description Email sent/received RFC3339 timestamp snapshot. */
+            sent_at?: string;
+            /**
+             * @description Live resolution status of the linked email (live, in_trash, or deleted).
+             * @enum {string}
+             */
+            status: "live" | "in_trash" | "deleted";
+            /** @description Current email subject, or the last-known subject snapshot when in Trash or deleted. */
+            subject: string;
+            /** @description Resolved Mail conversation/thread ID for navigation (live or in_trash emails). */
+            thread_id?: string;
         };
         LinkedTasksResult: {
             /** @description Active (non-archived, non-trashed) Tasks linked to the target item in the authenticated Workspace. */
@@ -8021,6 +8113,8 @@ export interface components {
             from_folder_id: string;
             /** @description The stored message (msg_...) that moved. It keeps this ID in its new folder. */
             message_id: string;
+            /** @description The message was flagged before the move. */
+            was_flagged?: boolean;
             /** @description The message was unread before the move. */
             was_unread: boolean;
         };
@@ -8544,11 +8638,21 @@ export interface components {
             /** @enum {string} */
             tasks_default_timed_reminder?: "none" | "at_time" | "5m" | "15m" | "30m" | "60m" | "1d";
             tasks_desktop_notifications?: boolean;
+            /** @description Legacy (replaced by workbench_task_*); kept for backward compatibility. */
             tasks_float_shown?: boolean;
-            /** @description List shown in the floating Task List: today, upcoming, inbox, or a Column ID (col_...) in this Workspace. */
+            /** @description Legacy (replaced by workbench_task_*); kept for backward compatibility. */
             tasks_float_source?: string;
             /** @enum {string} */
             theme?: "graphite" | "cobalt" | "crimson" | "stone" | "evergreen" | "tokyo-night" | "catppuccin" | "nordic" | "starship" | "retro-82" | "lumon" | "jade-horse" | "hackerman" | "ethereal";
+            /** @description Whole-list replacement of selected Task Column IDs for Workbench columns scope; omit to leave unchanged, pass an empty array to show all active non-Done Columns. */
+            workbench_task_columns?: string[];
+            /**
+             * @description Task list scope shown in Workbench: columns, today, or upcoming.
+             * @enum {string}
+             */
+            workbench_task_scope?: "columns" | "today" | "upcoming";
+            /** @description Whole-list replacement of Workbench task tag filters (normalized lowercase, leading # stripped, max 20); omit to leave unchanged, pass an empty array to clear. */
+            workbench_task_tags?: string[];
         };
         Preferences: {
             /** @description Enable the local read-only Birthdays Calendar in Settings. */
@@ -8661,13 +8765,22 @@ export interface components {
             tasks_default_timed_reminder: "none" | "at_time" | "5m" | "15m" | "30m" | "60m" | "1d";
             /** @description Allow desktop Task reminders while an Outpost tab is open and browser permission is granted. */
             tasks_desktop_notifications: boolean;
-            /** @description Show the floating Task List across other Pillars. */
+            /** @description Legacy (replaced by workbench_task_*); kept for backward compatibility. */
             tasks_float_shown: boolean;
-            /** @description List shown in the floating Task List: today, upcoming, inbox, or a Column ID (col_...) in this Workspace. */
+            /** @description Legacy (replaced by workbench_task_*); kept for backward compatibility. */
             tasks_float_source: string;
             theme: string;
             /** Format: date-time */
             updated_at?: string;
+            /** @description Selected Task Column IDs for Workbench columns scope. Empty shows all active non-Done Columns. */
+            workbench_task_columns: string[];
+            /**
+             * @description Task list scope shown in Workbench: columns, today, or upcoming.
+             * @enum {string}
+             */
+            workbench_task_scope: "columns" | "today" | "upcoming";
+            /** @description Normalized lowercase task tag filters (without leading #) for Workbench, max 20. */
+            workbench_task_tags: string[];
         };
         PreviewDetails: {
             /** @description Basic audio tags and embedded cover art when available. */
@@ -9272,6 +9385,10 @@ export interface components {
             /** @description Complete UTF-8 Markdown content to write verbatim. */
             content: string;
         };
+        SaveScratchpadInputBody: {
+            /** @description Complete UTF-8 Markdown Scratchpad content to write verbatim. */
+            content: string;
+        };
         SaveToDriveBody: {
             /** @description Drive folder to save into. Omit for the top of Drive. */
             folder_id?: string;
@@ -9298,6 +9415,17 @@ export interface components {
              * @enum {string}
              */
             status: "succeeded" | "failed";
+        };
+        ScratchpadDocument: {
+            /** @description Exact UTF-8 Markdown Scratchpad content. */
+            content: string;
+            /** @description Current strong ETag for optimistic concurrency. */
+            etag: string;
+            /**
+             * Format: date-time
+             * @description Last time the Scratchpad was modified (UTC RFC 3339).
+             */
+            updated_at?: string;
         };
         SearchHit: {
             /** @description Plain-text excerpt and code point highlights when the file body matches. */
@@ -24322,6 +24450,121 @@ export interface operations {
             };
         };
     };
+    discardMailDrafts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiscardMailDraftsBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiscardMailDraftsResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     listMailDraftsView: {
         parameters: {
             query?: {
@@ -25763,7 +26006,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Mail folder identifier (mfl_...). Must hold the trash or spam role. */
+                /** @description Mail folder identifier (mfl_...). Must hold the drafts, trash or spam role. */
                 id: string;
             };
             cookie?: never;
@@ -31903,8 +32146,8 @@ export interface operations {
     listNotes: {
         parameters: {
             query?: {
-                /** @description Match an inline or YAML tag and its descendants. Case-insensitive. */
-                tag?: string;
+                /** @description Repeatable tag filter with OR semantics; matches notes carrying any specified inline or YAML tag or a nested descendant. Case-insensitive. */
+                tag?: string[] | null;
                 /** @description Optional Workspace Notes folder or descendant ID. */
                 parent_id?: string;
                 /** @description Include a bounded Markdown prefix for each available note. */
@@ -32144,13 +32387,163 @@ export interface operations {
             };
         };
     };
+    getScratchpad: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScratchpadDocument"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    saveScratchpad: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Required strong ETag of the loaded Scratchpad version. */
+                "If-Match"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveScratchpadInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScratchpadDocument"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     searchNotes: {
         parameters: {
             query?: {
                 /** @description Prefix/accent-insensitive terms, quoted phrases, exclusions, folder: or tag: filters, or a standalone property equality such as status = draft. */
                 q?: string;
-                /** @description Match a tag and its descendants. Case-insensitive. */
-                tag?: string;
+                /** @description Repeatable tag filter with OR semantics; matches notes carrying any specified tag or a nested descendant. Case-insensitive. */
+                tag?: string[] | null;
                 /** @description Optional Workspace-relative folder path prefix. */
                 folder?: string;
                 /** @description Optional Drive folder ID scoping search to its subtree. */
@@ -32218,6 +32611,8 @@ export interface operations {
     listNoteTags: {
         parameters: {
             query?: {
+                /** @description Tag ordering: name (alphabetical path) or count (most-used descending, tie-broken alphabetically by path). */
+                sort?: "name" | "count";
                 /** @description Opaque pagination cursor. */
                 cursor?: string;
                 limit?: number;

@@ -1,4 +1,4 @@
-import { admin, connectLocalBridgeMailAccount, expect, post, searchIn, setPreferences, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, post, raceKitMessage, searchIn, setPreferences, test } from './instance';
 
 test('searches Email from the / field with filters and from the Command Palette', async ({ page, context, origin, fakeMail }) => {
   await post(context, origin, '/auth/setup', admin);
@@ -31,11 +31,12 @@ test('searches Email from the / field with filters and from the Command Palette'
   const readingPane = page.getByTestId('mail-reading-pane');
   await expect(listPane.getByRole('button', { name: /Quarterly permit renewal/ })).toBeVisible();
 
-  // / focuses Workspace Header search pre-scoped to Email, and Enter opens full Email results.
+  // / focuses Workspace Header search pre-scoped to Mail, and Enter opens full Mail results.
   await page.keyboard.press('/');
   const search = page.getByTestId('header-search-input');
+  const headerPills = page.getByTestId('header-search-filter');
   await expect(search).toBeFocused();
-  await expect(page.getByTestId('header-search-scope')).toContainText('In: Email');
+  await expect(page.getByTestId('header-search-scope')).toContainText('in:mail');
 
   // Subject and body both match; Trash stays out by default.
   await search.fill('permit');
@@ -47,52 +48,60 @@ test('searches Email from the / field with filters and from the Command Palette'
   await expect(results.getByRole('button', { name: /Old permit draft/ })).toHaveCount(0);
   await expect(results.getByRole('button', { name: /Quarterly permit renewal/ }).locator('mark').first()).toHaveText(/permit/i);
 
-  // Filters add and remove operators in the query, shown as chips rather
-  // than as text in the box.
+  // Filters add and remove operators in the query, shown as inline lowercase
+  // pills inside the header search bar with no duplicate strip below.
   const filterButton = listPane.getByRole('button', { name: 'Filter', exact: true });
   const chips = page.getByTestId('mail-filter');
   await filterButton.click();
   await chips.getByRole('checkbox', { name: 'Include Trash and Spam' }).check();
   await expect(search).toHaveValue('permit');
   await expect(page).toHaveURL((url) => url.searchParams.get('q') === 'permit in:anywhere');
-  await expect(listPane.getByRole('list', { name: 'Filters in use' }).getByRole('button')).toHaveText(['Include Trash and Spam']);
+  await expect(listPane.getByRole('list', { name: 'Filters in use' })).toHaveCount(0);
+  await expect(headerPills).toHaveText(['in:anywhere']);
   await expect(results.getByRole('status')).toHaveText('3 matching messages');
   await expect(results.getByRole('button', { name: /Old permit draft/ })).toBeVisible();
   await chips.getByRole('checkbox', { name: 'Include Trash and Spam' }).uncheck();
-  await chips.getByRole('checkbox', { name: 'Flagged' }).check();
+  await chips.getByRole('checkbox', { name: 'Starred' }).check();
   await expect(search).toHaveValue('permit');
-  await expect(listPane.getByRole('list', { name: 'Filters in use' }).getByRole('button')).toHaveText(['Flagged']);
+  await expect(headerPills).toHaveText(['is:flagged']);
   await expect(results.getByRole('status')).toHaveText('1 matching message');
   await expect(results.getByRole('button', { name: /Workshop lunch/ })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(chips).toBeHidden();
 
-  // Operators typed by hand work too, and a result opens in the reading pane.
-  await listPane.getByRole('button', { name: 'Remove filter: Flagged' }).click();
+  // Operators typed by hand convert to inline pills on Space, and a result opens in the reading pane.
+  await page.getByRole('button', { name: 'Remove filter: is:flagged' }).click();
   await search.fill('from:samira hazelnut');
+  await expect(headerPills).toHaveText(['from:samira']);
+  await expect(search).toHaveValue('hazelnut');
   await expect(results.getByRole('status')).toHaveText('1 matching message');
   await results.getByRole('button', { name: /Quarterly permit renewal/ }).click();
   await expect(readingPane.getByRole('heading', { name: 'Quarterly permit renewal', exact: true })).toBeVisible();
 
-  // A filter typed by hand becomes a chip. An unread result stays open
+  // A filter typed by hand becomes an inline pill on Space. An unread result stays open
   // after reading it takes it out of is:unread.
-  await search.fill('is:unread');
+  await page.getByRole('button', { name: 'Remove filter: from:samira' }).click();
+  await search.fill('');
+  await search.pressSequentially('is:unread');
+  await search.press('Space');
   await expect(search).toHaveValue('');
-  await expect(listPane.getByRole('list', { name: 'Filters in use' }).getByRole('button')).toHaveText(['Unread']);
+  await expect(headerPills).toHaveText(['is:unread']);
+  await search.press('Enter');
   await results.getByRole('button', { name: /Workshop lunch/ }).click();
   await expect(readingPane.getByRole('heading', { name: 'Workshop lunch', exact: true })).toBeVisible();
   await readingPane.getByRole('button', { name: 'Mark read', exact: true }).click();
   await expect(listPane.getByRole('status')).toHaveText('No messages here match these filters.');
   await expect(readingPane.getByRole('heading', { name: 'Workshop lunch', exact: true })).toBeVisible();
-  await listPane.getByRole('button', { name: 'Remove filter: Unread' }).click();
+  await page.getByRole('button', { name: 'Remove filter: is:unread' }).click();
 
   // Filters leave quoted phrases alone.
   await searchIn(page, 'mail', '"is:flagged permit"');
   await filterButton.click();
-  await chips.getByRole('checkbox', { name: 'Flagged' }).check();
+  await chips.getByRole('checkbox', { name: 'Starred' }).check();
   await expect(search).toHaveValue('"is:flagged permit"');
+  await expect(headerPills).toHaveText(['is:flagged']);
   await expect(page).toHaveURL((url) => url.searchParams.get('q') === '"is:flagged permit" is:flagged');
-  await chips.getByRole('checkbox', { name: 'Flagged' }).uncheck();
+  await chips.getByRole('checkbox', { name: 'Starred' }).uncheck();
   await expect(search).toHaveValue('"is:flagged permit"');
   await page.keyboard.press('Escape');
   await expect(chips).toBeHidden();
@@ -101,26 +110,26 @@ test('searches Email from the / field with filters and from the Command Palette'
   await expect(results).toHaveCount(0);
   await expect(listPane.getByRole('button', { name: /Workshop lunch/ })).toBeVisible();
 
-  // Workspace Header search shows an Email group, and mail: limits it to Email.
+  // Workspace Header search shows a Mail group, and mail: limits it to Mail.
   await page.keyboard.press('ControlOrMeta+k');
   const dropdown = page.getByTestId('header-search-dropdown');
   const command = page.getByTestId('header-search-input');
-  const email = dropdown.getByRole('group', { name: 'Email', exact: true });
+  const mailGroup = dropdown.getByRole('group', { name: 'Mail', exact: true });
   await command.fill('hazelnut');
-  await expect(email.getByRole('option', { name: /Quarterly permit renewal/ })).toBeVisible();
+  await expect(mailGroup.getByRole('option', { name: /Quarterly permit renewal/ })).toBeVisible();
   await command.fill('mail:permit');
-  await expect(email.getByRole('option', { name: /Workshop lunch/ })).toBeVisible();
+  await expect(mailGroup.getByRole('option', { name: /Workshop lunch/ })).toBeVisible();
   await expect(dropdown.getByRole('group', { name: /^(Notes|Drive|Contacts|Calendar)$/ })).toHaveCount(0);
-  await email.getByRole('option', { name: /Workshop lunch/ }).click();
+  await mailGroup.getByRole('option', { name: /Workshop lunch/ }).click();
   await expect(page).toHaveURL((url) => url.pathname === '/mail' && url.searchParams.get('q') === 'permit');
   await expect(readingPane.getByRole('heading', { name: 'Workshop lunch', exact: true })).toBeVisible();
   await expect(search).toHaveValue('permit');
 
-  // See all in Email carries the query to the Email search.
+  // See all in Mail carries the query to Mail search.
   await search.fill('');
   await page.keyboard.press('ControlOrMeta+k');
   await command.fill('mail:hazelnut');
-  await email.getByRole('option', { name: 'See all in Email' }).click();
+  await mailGroup.getByRole('option', { name: 'See all in Mail' }).click();
   await expect(search).toHaveValue('hazelnut');
   await expect(results.getByRole('status')).toHaveText('1 matching message');
 });
@@ -224,7 +233,6 @@ test('keeps search and filters in one row above the list, with Trash and Spam on
   for (const control of [filter, layout, sync]) {
     expect(Math.abs(await middle(control) - row)).toBeLessThanOrEqual(2);
   }
-  const headerBox = (await header.boundingBox())!;
   // The name lines up with the senders below it.
   const sender = listPane.locator('.mail-row-sender').first();
   expect(Math.abs((await heading.boundingBox())!.x - (await sender.boundingBox())!.x)).toBeLessThanOrEqual(2);
@@ -234,29 +242,30 @@ test('keeps search and filters in one row above the list, with Trash and Spam on
   await layout.hover();
   await expect(page.locator('.ui-tooltip')).toHaveText('Reading layout');
 
-  // Outside a search, Filter offers Unread, Flagged and Has attachment, but no Trash and Spam.
+  // Outside a search, Filter offers Unread, Starred and Has attachment, but no Trash and Spam.
   await filter.click();
   const filters = page.getByTestId('mail-filter');
   await expect(filters.getByRole('checkbox')).toHaveCount(3);
   await expect(filters.getByRole('checkbox', { name: 'Unread' })).toBeVisible();
-  await expect(filters.getByRole('checkbox', { name: 'Flagged' })).toBeVisible();
+  await expect(filters.getByRole('checkbox', { name: 'Starred' })).toBeVisible();
   await expect(filters.getByRole('checkbox', { name: 'Has attachment' })).toBeVisible();
   await expect(filters.getByRole('checkbox', { name: 'Include Trash and Spam' })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(filters).toBeHidden();
 
-  // Unread from Filter shows only as a removable chip under the header, the
-  // Filter button shows it is on, and the result count stays in view. The
-  // list stays the Inbox: its name and count stay, rows leave out their
-  // folder, and today's mail keeps its time.
+  // Unread from Filter shows as a removable inline lowercase pill in the header
+  // search bar (with no duplicate strip below), the Filter button shows it is on,
+  // and the result count stays in view. The list stays the Inbox: its name and
+  // count stay, rows leave out their folder, and today's mail keeps its time.
   await expect(filter).not.toHaveAttribute('data-active');
   await filter.click();
   await filters.getByRole('checkbox', { name: 'Unread' }).check();
   await page.keyboard.press('Escape');
   await expect(search).toHaveValue('');
   await expect(filter).toHaveAttribute('data-active');
-  const inUse = listPane.getByRole('list', { name: 'Filters in use' });
-  await expect(inUse.getByRole('button')).toHaveText(['Unread']);
+  const headerPills = page.getByTestId('header-search-filter');
+  await expect(listPane.getByRole('list', { name: 'Filters in use' })).toHaveCount(0);
+  await expect(headerPills).toHaveText(['is:unread']);
   const results = page.getByTestId('mail-search-results');
   await expect(results.getByRole('status')).toHaveText('1 matching message');
   await expect(heading).toBeVisible();
@@ -264,11 +273,10 @@ test('keeps search and filters in one row above the list, with Trash and Spam on
   await expect(results.locator('.mail-search-folder')).toHaveCount(0);
   await expect(results.locator('.mail-message-row time').first()).toHaveText(/\d:\d\d/);
   await expect(results.getByRole('status')).toBeInViewport();
-  expect((await inUse.boundingBox())!.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height - 1);
   await expect(results.getByRole('button', { name: /Your November invoice/ })).toBeVisible();
-  await inUse.getByRole('button', { name: 'Remove filter: Unread' }).click();
+  await page.getByRole('button', { name: 'Remove filter: is:unread' }).click();
   await expect(search).toHaveValue('');
-  await expect(inUse).toHaveCount(0);
+  await expect(headerPills).toHaveCount(0);
   await expect(filter).not.toHaveAttribute('data-active');
   await expect(results).toHaveCount(0);
 
@@ -277,16 +285,16 @@ test('keeps search and filters in one row above the list, with Trash and Spam on
   await expect(results.getByRole('status')).toHaveText('2 matching messages');
   await expect(page.getByRole('button', { name: 'Clear search' })).toHaveCount(1);
 
-  // While searching, Trash and Spam are a choice, and a set filter shows as a chip.
+  // While searching, Trash and Spam are a choice, and a set filter shows as an inline header pill.
   await filter.click();
   await filters.getByRole('checkbox', { name: 'Include Trash and Spam' }).check();
   await expect(results.getByRole('status')).toHaveText('3 matching messages');
   await page.keyboard.press('Escape');
-  await expect(inUse.getByRole('button')).toHaveText(['Include Trash and Spam']);
+  await expect(headerPills).toHaveText(['in:anywhere']);
   await expect(search).toHaveValue('invoice');
-  await inUse.getByRole('button', { name: 'Remove filter: Include Trash and Spam' }).click();
+  await page.getByRole('button', { name: 'Remove filter: in:anywhere' }).click();
   await expect(search).toHaveValue('invoice');
-  await expect(inUse).toHaveCount(0);
+  await expect(headerPills).toHaveCount(0);
   await expect(results.getByRole('status')).toHaveText('2 matching messages');
 
   // Each hit's folder lines up with the subject above it.
@@ -299,17 +307,97 @@ test('keeps search and filters in one row above the list, with Trash and Spam on
   await expect(search).toHaveValue('');
   await expect(results).toHaveCount(0);
 
-  // Ctrl+K from Mail focuses the persistent header search unscoped with Email hits pinned first.
+  // Ctrl+K from Mail focuses the persistent header search unscoped with Mail hits pinned first.
   await page.keyboard.press('ControlOrMeta+k');
   const dropdown = page.getByTestId('header-search-dropdown');
   const command = page.getByTestId('header-search-input');
   await expect(command).toBeFocused();
   await expect(command).toHaveAttribute('placeholder', 'Search or type > for commands');
   await command.fill('october');
-  await expect(dropdown.getByRole('group', { name: 'Email', exact: true }).getByRole('option', { name: /Your October invoice/ })).toBeVisible();
+  await expect(dropdown.getByRole('group', { name: 'Mail', exact: true }).getByRole('option', { name: /Your October invoice/ })).toBeVisible();
   await command.press('Escape');
   await expect(command).toHaveValue('');
   await expect(command).toBeFocused();
   await command.press('Escape');
   await expect(dropdown).toHaveCount(0);
+});
+
+test('supports has:attachments and in:<accountname> autocomplete, filtering, and inline lowercase pills', async ({ page, context, origin, fakeMail }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await fakeMail.addAccount('work@example.test', 'work-pw', ['INBOX', 'Sent', 'Drafts']);
+  await fakeMail.deliverMessage({
+    from: 'Samira Chen <samira@studio.example>',
+    subject: 'Personal plain dispatch',
+    body: 'Dispatch without files.',
+  });
+  await fakeMail.deliverMessage({
+    username: 'work@example.test',
+    subject: 'Work attached packet',
+    body: '',
+    raw: raceKitMessage(
+      [{ name: 'packet.txt', type: 'text/plain', data: Buffer.from('Attached packet details.') }],
+      'ops@company.example',
+    ).replace('Subject: Race kit', 'Subject: Work attached packet'),
+  });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Work Mail',
+    email: 'work@example.test',
+    username: 'work@example.test',
+    password: 'work-pw',
+  });
+
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  await expect(listPane.getByRole('button', { name: /Personal plain dispatch/ })).toBeVisible();
+  await expect(listPane.getByRole('button', { name: /Work attached packet/ })).toBeVisible();
+
+  const search = page.getByTestId('header-search-input');
+  const dropdown = page.getByTestId('header-search-dropdown');
+  const results = page.getByTestId('mail-search-results');
+  const headerPills = page.getByTestId('header-search-filter');
+
+  // 1. Autocomplete and run `has:attachments` -> converts directly to inline lowercase `has:attachments` pill and matches attached mail.
+  await page.keyboard.press('/');
+  await expect(page.getByTestId('header-search-scope')).toHaveText('in:mail');
+  await search.fill('has:');
+  const filtersGroup = dropdown.getByRole('group', { name: 'Filters', exact: true });
+  await expect(filtersGroup.locator('[data-operator="has:attachments"]')).toBeVisible();
+  await filtersGroup.locator('[data-operator="has:attachments"]').click();
+  await expect(search).toHaveValue('');
+  await expect(headerPills).toHaveText(['has:attachments']);
+  await search.press('Enter');
+  await expect(results.getByRole('button', { name: /Work attached packet/ })).toBeVisible();
+  await expect(results.getByRole('button', { name: /Personal plain dispatch/ })).toHaveCount(0);
+  await expect(headerPills).toHaveText(['has:attachments']);
+  await expect(listPane.getByRole('list', { name: 'Filters in use' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Remove filter: has:attachments' }).click();
+  await expect(results).toHaveCount(0);
+
+  // 2. Autocomplete `in:personal`, swap via Backspace, and type `in:"work mail"` + Space -> filters per account with inline pills.
+  await page.keyboard.press('/');
+  await search.fill('in:per');
+  await expect(filtersGroup.locator('[data-operator="in:personal"]')).toBeVisible();
+  await filtersGroup.locator('[data-operator="in:personal"]').click();
+  await expect(search).toHaveValue('');
+  await expect(headerPills).toHaveText(['in:personal']);
+  await search.press('Enter');
+  await expect(results.getByRole('button', { name: /Personal plain dispatch/ })).toBeVisible();
+  await expect(results.getByRole('button', { name: /Work attached packet/ })).toHaveCount(0);
+  await expect(headerPills).toHaveText(['in:personal']);
+
+  // One-press Backspace removes `in:personal` while keeping focus, then typing `in:"work mail"` + Space converts cleanly to inline pill.
+  await search.focus();
+  await search.press('Backspace');
+  await expect(headerPills).toHaveCount(0);
+  await expect(results).toHaveCount(0);
+
+  await search.pressSequentially('in:"work mail"');
+  await search.press('Space');
+  await expect(headerPills).toHaveText(['in:"work mail"']);
+  await search.press('Enter');
+  await expect(results.getByRole('button', { name: /Work attached packet/ })).toBeVisible();
+  await expect(results.getByRole('button', { name: /Personal plain dispatch/ })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Remove filter: in:"work mail"' }).click();
+  await expect(results).toHaveCount(0);
 });

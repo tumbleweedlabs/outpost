@@ -40,7 +40,8 @@ export function NoteSearchResultList({ userID, params, folder, noteID, onChange,
   onSort: (sort: NoteSearchSort) => void;
   onClear: () => void;
 }) {
-  const { q, tag, folder: scopedFolder, sort = 'relevance' } = params;
+  const { q, tags, folder: scopedFolder, sort = 'relevance' } = params;
+  const activeTags = useMemo(() => tags ?? [], [tags]);
   const [settledQ, setSettledQ] = useState(q);
   useEffect(() => registerSearchFocusFirstResult('notes', () => focusSearchHit(null, 1)), []);
   useEffect(() => {
@@ -54,14 +55,20 @@ export function NoteSearchResultList({ userID, params, folder, noteID, onChange,
   }, [q, settledQ]);
 
   const query = useInfiniteQuery<NoteSearchResults, Error, InfiniteData<NoteSearchResults>, QueryKey, string | undefined>({
-    queryKey: ['notes', userID, 'search', settledQ, tag, scopedFolder, sort],
+    queryKey: ['notes', userID, 'search', settledQ, activeTags, scopedFolder, sort],
     initialPageParam: undefined,
     // Keep the last results on screen while the next keystroke's results load.
     placeholderData: keepPreviousData,
     retry: (count, error) => !isIndexing(error) && count < 1,
     refetchInterval: (query) => isIndexing(query.state.error) ? 1000 : false,
     getNextPageParam: (page) => page.next_cursor ?? undefined,
-    queryFn: ({ signal, pageParam }) => searchNotesRequest({ q: settledQ, tag, folder_id: scopedFolder, sort, cursor: pageParam }, signal),
+    queryFn: ({ signal, pageParam }) => searchNotesRequest({
+      q: settledQ,
+      tag: activeTags.length > 0 ? activeTags : undefined,
+      folder_id: scopedFolder,
+      sort,
+      cursor: pageParam,
+    }, signal),
   });
   const items = query.data?.pages.flatMap((page) => page.items ?? []) ?? [];
   const count = query.data?.pages[0]?.total_count ?? 0;
@@ -85,7 +92,7 @@ export function NoteSearchResultList({ userID, params, folder, noteID, onChange,
         }
       }}>
       <h2 id="notes-search-heading" className="sr-only">Notes search results</h2>
-      {(folder || scoped || tag || typedOperators.length > 0) && (
+      {(folder || scoped || activeTags.length > 0 || typedOperators.length > 0) && (
         <div className="drive-search-chips notes-search-scope" role="group" aria-label="Notes search filters" data-testid="notes-search-chips">
           {(folder || scoped) && (
             <div className="notes-scope-switch" role="group" aria-label="Search in">
@@ -99,10 +106,27 @@ export function NoteSearchResultList({ userID, params, folder, noteID, onChange,
                 }}>This folder</button>
             </div>
           )}
-          {tag && (
-            <button type="button" className="drive-chip" aria-label={`Remove tag #${tag}`}
-              onClick={() => onChange({ ...params, tag: undefined })}>
+          {activeTags.map((tag) => (
+            <button
+              key={tag}
+              type="button"
+              className="drive-chip notes-search-tag-chip"
+              aria-label={`Remove tag #${tag}`}
+              onClick={() => {
+                const nextTags = activeTags.filter((item) => item !== tag);
+                onChange({ ...params, tags: nextTags.length > 0 ? nextTags : undefined });
+              }}
+            >
               <bdi>#{tag}</bdi><X aria-hidden="true" size={13} />
+            </button>
+          ))}
+          {activeTags.length > 0 && (
+            <button
+              type="button"
+              className="notes-search-clear-tags"
+              onClick={() => onChange({ ...params, tags: undefined })}
+            >
+              Clear tags
             </button>
           )}
           {typedOperators.map((op) => {

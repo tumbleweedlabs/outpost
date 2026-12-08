@@ -56,6 +56,46 @@ export interface ParsedQueryOperators {
   autoScope: SearchPillar | undefined;
 }
 
+export interface SearchMailAccount {
+  id: string;
+  name: string;
+  email: string;
+}
+
+export interface AppScopeSpec {
+  pillar: SearchPillar;
+  /** Canonical lowercase value after `in:`, e.g. `email`, `calendar`. */
+  value: string;
+  /** Additional lowercase aliases that match this app scope (e.g. `mail` for `email`). */
+  aliases?: readonly string[];
+  description: string;
+}
+
+export const APP_SCOPE_SPECS: readonly AppScopeSpec[] = [
+  { pillar: 'mail', value: 'mail', aliases: ['email'], description: 'Search in Mail' },
+  { pillar: 'calendar', value: 'calendar', description: 'Search in Calendar' },
+  { pillar: 'contacts', value: 'contacts', description: 'Search in Contacts' },
+  { pillar: 'tasks', value: 'tasks', description: 'Search in Tasks' },
+  { pillar: 'drive', value: 'drive', description: 'Search in Drive' },
+  { pillar: 'notes', value: 'notes', description: 'Search in Notes' },
+];
+
+export interface SearchFilterPill {
+  id: string;
+  /** Raw token preserved in the composed query sent to backends and URLs. */
+  token: string;
+  /** Unified lowercase no-space label rendered in the pill (e.g. `from:samira`, `has:attachments`). */
+  label: string;
+  operator: ParsedOperator;
+}
+
+export interface ParseOperatorOptions {
+  mailAccounts?: readonly SearchMailAccount[];
+  scope?: SearchPillar;
+  /** When true (e.g. committed Mail-only `?q=` chips), treat any non-role `in:<val>` as a Mail account filter. */
+  acceptAnyMailInAccount?: boolean;
+}
+
 export interface OperatorSuggestion {
   id: string;
   /** Text displayed as the primary label, e.g. `is:unread` or `from:`. */
@@ -70,6 +110,8 @@ export interface OperatorSuggestion {
   /** True when `insertText` is a complete operator (e.g. `is:unread `) rather than a prefix awaiting a value (`from:`). */
   complete: boolean;
   pillar: SearchPillar;
+  /** When set, selecting this suggestion converts the token into a Pillar scope pill rather than keeping it as query text. */
+  scopePillar?: SearchPillar;
 }
 
 export interface OperatorSuggestionsResult {
@@ -117,15 +159,86 @@ const MAIL_ROLE_ALIASES: Record<string, string> = {
   snoozed: 'snoozed',
 };
 
-const MAIL_ROLE_LABELS: Record<string, string> = {
-  inbox: 'Inbox',
-  drafts: 'Drafts',
-  sent: 'Sent',
-  archive: 'Archive',
-  trash: 'Trash',
-  spam: 'Spam',
-  snoozed: 'Snoozed',
-};
+function resolveAppScopeValue(lower: string): SearchPillar | undefined {
+  for (const app of APP_SCOPE_SPECS) {
+    if (app.value === lower || app.aliases?.includes(lower)) {
+      return app.pillar;
+    }
+  }
+  return undefined;
+}
+
+function matchesAppScopePrefix(lowerPartial: string, searchablePillars?: readonly SearchPillar[]): boolean {
+  for (const app of APP_SCOPE_SPECS) {
+    if (searchablePillars && !searchablePillars.includes(app.pillar)) continue;
+    if (app.value.startsWith(lowerPartial) || app.aliases?.some((alias) => alias.startsWith(lowerPartial))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Matches a leading top-level app scope token such as `in:contacts` or `in:mail`
+ * (case-insensitive) when enabled in `searchablePillars`.
+ */
+export function matchLeadingAppScope(
+  raw: string,
+  searchablePillars: readonly SearchPillar[],
+  requireTrailingSpace: boolean,
+): { pillar: SearchPillar; rest: string } | null {
+  const pattern = requireTrailingSpace
+    ? /^\s*in:([a-z]+)\s+([\s\S]*)$/i
+    : /^\s*in:([a-z]+)$/i;
+  const match = raw.match(pattern);
+  if (!match) return null;
+  const pillar = resolveAppScopeValue(match[1]!.toLowerCase());
+  if (!pillar || !searchablePillars.includes(pillar)) return null;
+  return { pillar, rest: match[2] ?? '' };
+}
+
+function asciiLower(value: string): string {
+  return value.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
+}
+
+function matchesMailAccount(value: string, mailAccounts?: readonly SearchMailAccount[]): boolean {
+  if (!mailAccounts || mailAccounts.length === 0) return false;
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  const folded = asciiLower(trimmed);
+  return mailAccounts.some((acct) =>
+    acct.id === trimmed
+    || asciiLower(acct.email.trim()) === folded
+    || asciiLower(acct.name.trim()) === folded,
+  );
+}
+
+function formatMailAccountInToken(
+  account: SearchMailAccount,
+  allAccounts: readonly SearchMailAccount[],
+  avoidAppScopes: boolean,
+): { rawValue: string; tokenValue: string } {
+  const trimmedName = account.name.trim();
+  const lowerName = trimmedName.toLowerCase();
+  const duplicateName = lowerName !== ''
+    && allAccounts.filter((item) => item.name.trim().toLowerCase() === lowerName).length > 1;
+  const collidesWithRole = lowerName in MAIL_ROLE_ALIASES
+    || lowerName === 'anywhere'
+    || lowerName === 'all'
+    || lowerName === 'hidden';
+  const collidesWithApp = avoidAppScopes && resolveAppScopeValue(lowerName) !== undefined;
+  const usableName = lowerName !== '' && !lowerName.includes('"') && !duplicateName && !collidesWithRole && !collidesWithApp;
+  // SQLite COLLATE NOCASE only folds ASCII A-Z, so preserve original casing
+  // when an account name contains non-ASCII letters (e.g. "Ärbeit").
+  const formattedName = /^[\x00-\x7f]*$/.test(trimmedName) ? lowerName : trimmedName;
+  const trimmedEmail = account.email.trim();
+  const formattedEmail = /^[\x00-\x7f]*$/.test(trimmedEmail) ? trimmedEmail.toLowerCase() : trimmedEmail;
+  const rawValue = usableName
+    ? formattedName
+    : (formattedEmail !== '' && !formattedEmail.includes('"') ? formattedEmail : account.id);
+  const tokenValue = /\s/.test(rawValue) ? `"${rawValue}"` : rawValue;
+  return { rawValue, tokenValue };
+}
 
 export const DRIVE_TYPE_ALIASES: Record<string, string> = {
   folder: 'folder',
@@ -217,7 +330,7 @@ export const OPERATOR_SPECS: readonly OperatorKeySpec[] = [
     pillars: ['mail'],
     negatablePillars: ['mail'],
     values: [
-      { value: 'attachment', description: 'Messages with attachments', pillars: ['mail'], negatablePillars: ['mail'] },
+      { value: 'attachments', description: 'Messages with attachments', pillars: ['mail'], negatablePillars: ['mail'] },
     ],
   },
   {
@@ -228,7 +341,7 @@ export const OPERATOR_SPECS: readonly OperatorKeySpec[] = [
     values: [
       { value: 'unread', description: 'Unread messages', pillars: ['mail'], negatablePillars: ['mail'] },
       { value: 'read', description: 'Read messages', pillars: ['mail'], negatablePillars: ['mail'] },
-      { value: 'flagged', description: 'Flagged messages', pillars: ['mail'], negatablePillars: ['mail'] },
+      { value: 'flagged', description: 'Starred messages', pillars: ['mail'], negatablePillars: ['mail'] },
       { value: 'starred', description: 'Starred Drive items', pillars: ['drive'], negatablePillars: [] },
       { value: 'hidden', description: 'Hidden dotfiles only', pillars: ['drive'], negatablePillars: [] },
       { value: 'trash', description: 'Items in Drive Trash', pillars: ['drive'], negatablePillars: [] },
@@ -361,7 +474,7 @@ const SPEC_BY_KEY = new Map<string, OperatorKeySpec>(
 );
 
 const PILLAR_LABELS: Record<SearchPillar, string> = {
-  mail: 'Email',
+  mail: 'Mail',
   calendar: 'Calendar',
   contacts: 'Contacts',
   tasks: 'Tasks',
@@ -378,9 +491,9 @@ const STARTERS_BY_PILLAR: Partial<Record<SearchPillar, readonly {
   mail: [
     { label: 'from:', insertText: 'from:', description: 'Sender name or address', complete: false },
     { label: 'to:', insertText: 'to:', description: 'Recipient name or address', complete: false },
-    { label: 'has:attachment', insertText: 'has:attachment ', description: 'Messages with attachments', complete: true },
+    { label: 'has:attachments', insertText: 'has:attachments ', description: 'Messages with attachments', complete: true },
     { label: 'is:unread', insertText: 'is:unread ', description: 'Unread messages', complete: true },
-    { label: 'is:flagged', insertText: 'is:flagged ', description: 'Flagged messages', complete: true },
+    { label: 'is:flagged', insertText: 'is:flagged ', description: 'Starred messages', complete: true },
     { label: 'in:anywhere', insertText: 'in:anywhere ', description: 'Include Trash and Spam', complete: true },
     { label: 'before:', insertText: 'before:', description: 'Before date (YYYY-MM-DD)', complete: false },
     { label: 'after:', insertText: 'after:', description: 'On or after date (YYYY-MM-DD)', complete: false },
@@ -527,7 +640,7 @@ function normalizeFolderPath(raw: string): string {
     .join('/');
 }
 
-function classifyOperator(lex: SearchLexeme): ParsedOperator | null {
+function classifyOperator(lex: SearchLexeme, options?: ParseOperatorOptions): ParsedOperator | null {
   if (lex.quoted) return null;
   const split = splitOperatorToken(lex.text);
   if (!split) return null;
@@ -569,7 +682,7 @@ function classifyOperator(lex: SearchLexeme): ParsedOperator | null {
       return null;
     case 'has':
       if (lower === 'attachment' || lower === 'attachments') {
-        return make('attachment', ['mail']);
+        return make('attachments', ['mail']);
       }
       return null;
     case 'is':
@@ -601,6 +714,12 @@ function classifyOperator(lex: SearchLexeme): ParsedOperator | null {
       }
       if (lower in MAIL_ROLE_ALIASES) {
         return make(MAIL_ROLE_ALIASES[lower]!, ['mail']);
+      }
+      if (!options?.scope && !negated && resolveAppScopeValue(lower) !== undefined) {
+        return null;
+      }
+      if (matchesMailAccount(trimmed, options?.mailAccounts) || options?.acceptAnyMailInAccount) {
+        return make(lower, ['mail']);
       }
       return null;
     case 'column':
@@ -648,7 +767,11 @@ function classifyOperator(lex: SearchLexeme): ParsedOperator | null {
   }
 }
 
-function classifyIncompleteKeyPillars(lex: SearchLexeme): readonly SearchPillar[] | null {
+function classifyIncompleteKeyPillars(
+  lex: SearchLexeme,
+  searchablePillars?: readonly SearchPillar[],
+  options?: ParseOperatorOptions,
+): readonly SearchPillar[] | null {
   if (lex.quoted) return null;
   const colon = lex.text.indexOf(':');
   if (colon <= 0) return null;
@@ -658,6 +781,13 @@ function classifyIncompleteKeyPillars(lex: SearchLexeme): readonly SearchPillar[
   if (!spec) return null;
   const keyPillars = lex.negated ? spec.negatablePillars : spec.pillars;
   if (keyPillars.length === 0) return null;
+  if (key === 'in' && !lex.negated && !options?.scope) {
+    // Unscoped `in:` covers all top-level apps (`in:mail`, `in:calendar`, ...),
+    // so never auto-scope to a single pillar while the user is typing an app scope.
+    if (rest === '' || matchesAppScopePrefix(rest.toLowerCase(), searchablePillars)) {
+      return null;
+    }
+  }
   // Only apply incomplete-key scoping when the operator has no value yet or
   // is a partial prefix of a known value / date for that single-pillar key.
   if (rest === '') {
@@ -712,6 +842,7 @@ export function hasBarePositiveIntegerToken(raw: string): boolean {
 export function parseQueryOperators(
   raw: string,
   searchablePillars?: readonly SearchPillar[],
+  options?: ParseOperatorOptions,
 ): ParsedQueryOperators {
   const tokens = lexSearchTokens(raw);
   const operators: ParsedOperator[] = [];
@@ -737,13 +868,13 @@ export function parseQueryOperators(
   };
 
   for (const lex of tokens) {
-    const op = classifyOperator(lex);
+    const op = classifyOperator(lex, options);
     if (op) {
       operators.push(op);
       narrow(op.pillars);
       continue;
     }
-    const incomplete = classifyIncompleteKeyPillars(lex);
+    const incomplete = classifyIncompleteKeyPillars(lex, searchablePillars, options);
     if (incomplete) {
       narrow(incomplete);
     }
@@ -774,9 +905,10 @@ export function getOperatorSuggestions(
     searchablePillars: readonly SearchPillar[];
     scope?: SearchPillar;
     activePillar?: SearchPillar;
+    mailAccounts?: readonly SearchMailAccount[];
   },
 ): OperatorSuggestionsResult {
-  const { searchablePillars, scope, activePillar } = options;
+  const { searchablePillars, scope, activePillar, mailAccounts } = options;
   const enabledSet = new Set(searchablePillars);
 
   const pillarAllowed = (pillars: readonly SearchPillar[]) => {
@@ -828,7 +960,8 @@ export function getOperatorSuggestions(
   if (colon > 0) {
     const key = last.text.slice(0, colon).toLowerCase();
     const rawVal = last.text.slice(colon + 1);
-    if (rawVal.includes('"')) {
+    const leadingQuoteOnly = key === 'in' && rawVal.startsWith('"') && !rawVal.slice(1).includes('"');
+    if (rawVal.includes('"') && !leadingQuoteOnly) {
       return { mode: 'none', suggestions: [] };
     }
     const spec = SPEC_BY_KEY.get(key);
@@ -836,11 +969,111 @@ export function getOperatorSuggestions(
       return { mode: 'none', suggestions: [] };
     }
 
-    const lowerVal = rawVal.toLowerCase();
+    const unquotedVal = leadingQuoteOnly ? rawVal.slice(1) : rawVal;
+    const lowerVal = unquotedVal.toLowerCase();
     // If the typed token is ALREADY a valid complete operator for the backend,
     // do not show autocomplete so Enter immediately submits the search.
-    if (lowerVal !== '' && classifyOperator(last) !== null) {
+    if (lowerVal !== '' && !leadingQuoteOnly && classifyOperator(last, { mailAccounts, scope }) !== null) {
       return { mode: 'none', suggestions: [] };
+    }
+
+    if (key === 'in') {
+      const suggestions: OperatorSuggestion[] = [];
+      const emittedTokens = new Set<string>();
+
+      // When unscoped (and not negated), show the 6 top-level apps FIRST.
+      if (!scope && !last.negated && !leadingQuoteOnly) {
+        for (const app of APP_SCOPE_SPECS) {
+          if (!enabledSet.has(app.pillar)) continue;
+          const matches = lowerVal === ''
+            || app.value.startsWith(lowerVal)
+            || Boolean(app.aliases?.some((alias) => alias.startsWith(lowerVal)));
+          if (!matches) continue;
+          const token = `in:${app.value}`;
+          emittedTokens.add(token);
+          suggestions.push({
+            id: `op-scope-${app.pillar}`,
+            label: token,
+            description: `${PILLAR_LABELS[app.pillar]} · ${app.description}`,
+            insertText: `${token} `,
+            replaceStart: last.start,
+            replaceEnd: last.end,
+            complete: true,
+            pillar: app.pillar,
+            scopePillar: app.pillar,
+          });
+        }
+      }
+
+      // App-specific `in:` sub-filters (folder roles, archive, trash, anywhere, hidden).
+      if (!leadingQuoteOnly) {
+        const subCandidates = spec.values.filter((v) => {
+          const supported = last.negated ? v.negatablePillars : v.pillars;
+          if (!pillarAllowed(supported)) return false;
+          return lowerVal === '' || v.value.startsWith(lowerVal);
+        });
+        const orderedSub = sortByPreferredPillar(
+          subCandidates,
+          (v) => (last.negated ? v.negatablePillars : v.pillars),
+          scope ?? activePillar,
+        );
+        for (const v of orderedSub) {
+          const supported = (last.negated ? v.negatablePillars : v.pillars).filter((p) => enabledSet.has(p));
+          const primary = pickPrimaryPillar(supported, scope, activePillar);
+          const token = `${prefixSign}in:${v.value}`;
+          if (emittedTokens.has(token)) continue;
+          emittedTokens.add(token);
+          suggestions.push({
+            id: `op-val-${token}`,
+            label: token,
+            description: `${PILLAR_LABELS[primary]} · ${v.description}`,
+            insertText: `${token} `,
+            replaceStart: last.start,
+            replaceEnd: last.end,
+            complete: true,
+            pillar: primary,
+          });
+        }
+      }
+
+      // Connected Mail Accounts (`in:<accountname>` / `-in:<accountname>`).
+      if (mailAccounts && mailAccounts.length > 0 && pillarAllowed(['mail'])) {
+        const avoidAppScopes = !scope && !last.negated;
+        for (const account of mailAccounts) {
+          const { rawValue, tokenValue } = formatMailAccountInToken(account, mailAccounts, avoidAppScopes);
+          const rawLower = rawValue.toLowerCase();
+          const nameLower = account.name.trim().toLowerCase();
+          const emailLower = account.email.trim().toLowerCase();
+          const matches = lowerVal === ''
+            || rawLower.startsWith(lowerVal)
+            || (nameLower !== '' && nameLower.startsWith(lowerVal))
+            || (emailLower !== '' && emailLower.startsWith(lowerVal));
+          if (!matches) continue;
+          const token = `${prefixSign}in:${tokenValue}`;
+          if (emittedTokens.has(token)) continue;
+          emittedTokens.add(token);
+          const trimmedName = account.name.trim();
+          const trimmedEmail = account.email.trim();
+          const accountLabel = trimmedName && trimmedEmail && trimmedName.toLowerCase() !== trimmedEmail.toLowerCase()
+            ? `${trimmedName} (${trimmedEmail})`
+            : (trimmedName || trimmedEmail || account.id);
+          suggestions.push({
+            id: `op-val-${token}`,
+            label: token,
+            description: `Mail · ${last.negated ? 'Exclude ' : ''}${accountLabel}`,
+            insertText: `${token} `,
+            replaceStart: last.start,
+            replaceEnd: last.end,
+            complete: true,
+            pillar: 'mail',
+          });
+        }
+      }
+
+      if (suggestions.length === 0) {
+        return { mode: 'none', suggestions: [] };
+      }
+      return { mode: 'value', suggestions };
     }
 
     const candidates = spec.values.filter((v) => {
@@ -883,6 +1116,9 @@ export function getOperatorSuggestions(
   }
 
   const matchingKeys = OPERATOR_SPECS.filter((spec) => {
+    if (spec.key === 'in' && !scope && !last.negated && searchablePillars.length > 0) {
+      return spec.key.startsWith(partial);
+    }
     const supported = last.negated ? spec.negatablePillars : spec.pillars;
     if (!pillarAllowed(supported)) return false;
     return spec.key.startsWith(partial);
@@ -901,8 +1137,10 @@ export function getOperatorSuggestions(
   const suggestions: OperatorSuggestion[] = [];
   for (const spec of orderedKeys) {
     const supported = (last.negated ? spec.negatablePillars : spec.pillars).filter((p) => enabledSet.has(p));
-    const primary = pickPrimaryPillar(supported, scope, activePillar);
-    // For single-value operators like `has:`, offer `has:attachment` directly.
+    const primary = supported.length > 0
+      ? pickPrimaryPillar(supported, scope, activePillar)
+      : pickPrimaryPillar(searchablePillars, scope, activePillar);
+    // For single-value operators like `has:`, offer `has:attachments` directly.
     if (spec.values && spec.values.length === 1) {
       const only = spec.values[0]!;
       const valSupported = (last.negated ? only.negatablePillars : only.pillars).filter((p) => enabledSet.has(p));
@@ -922,10 +1160,13 @@ export function getOperatorSuggestions(
       }
     }
     const token = `${prefixSign}${spec.key}:`;
+    const keyDescription = spec.key === 'in' && !scope && !last.negated
+      ? 'Search in an app or folder'
+      : `${PILLAR_LABELS[primary]} · ${spec.description}`;
     suggestions.push({
       id: `op-key-${token}`,
       label: spec.placeholder ? `${token}${spec.placeholder}` : token,
-      description: `${PILLAR_LABELS[primary]} · ${spec.description}`,
+      description: keyDescription,
       insertText: token,
       replaceStart: last.start,
       replaceEnd: last.end,
@@ -1022,22 +1263,174 @@ export function toggleOperatorToken(raw: string, canonicalToken: string, pillar:
   return trimmed ? `${trimmed} ${canonicalToken}` : canonicalToken;
 }
 
+export function hasUnclosedQuote(text: string): boolean {
+  let quotes = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '"') quotes++;
+  }
+  return quotes % 2 === 1;
+}
+
+export function filterPillDedupeKey(op: Pick<ParsedOperator, 'negated' | 'key' | 'canonicalValue'>): string {
+  return `${op.negated ? '-' : ''}${op.key}:${op.canonicalValue.toLowerCase()}`;
+}
+
+export function canonicalizeFilterToken(op: ParsedOperator): string {
+  if (op.key === 'has') {
+    return op.negated ? '-has:attachments' : 'has:attachments';
+  }
+  return op.raw;
+}
+
+export function mergeFilterTokens(
+  existing: readonly string[],
+  incoming: readonly string[],
+  searchablePillars?: readonly SearchPillar[],
+  options?: ParseOperatorOptions,
+): string[] {
+  const next = [...existing];
+  const seen = new Set<string>();
+  for (const token of existing) {
+    const parsed = parseQueryOperators(token, searchablePillars, options).operators[0];
+    if (parsed) seen.add(filterPillDedupeKey(parsed));
+  }
+  for (const token of incoming) {
+    const parsed = parseQueryOperators(token, searchablePillars, options).operators[0];
+    if (!parsed) continue;
+    const key = filterPillDedupeKey(parsed);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    next.push(canonicalizeFilterToken(parsed));
+  }
+  return next;
+}
+
+export function buildFilterPills(
+  tokens: readonly string[],
+  searchablePillars?: readonly SearchPillar[],
+  options?: ParseOperatorOptions,
+): SearchFilterPill[] {
+  const pills: SearchFilterPill[] = [];
+  const seen = new Set<string>();
+  tokens.forEach((rawToken, index) => {
+    const parsed = parseQueryOperators(rawToken, searchablePillars, options).operators[0];
+    if (!parsed) return;
+    const key = filterPillDedupeKey(parsed);
+    if (seen.has(key)) return;
+    seen.add(key);
+    pills.push({
+      id: `${key}-${index}`,
+      token: canonicalizeFilterToken(parsed),
+      label: formatOperatorChipLabel(parsed),
+      operator: parsed,
+    });
+  });
+  return pills;
+}
+
+/**
+ * Extracts recognized operator tokens from `raw` into filter tokens + remaining text.
+ * When `onlyFollowedByWhitespace` is true, only balanced tokens immediately followed
+ * by whitespace are extracted (used on live typing/paste so Space-to-pill never cuts
+ * off an operator mid-word).
+ */
+export function extractOperatorTokens(
+  raw: string,
+  searchablePillars?: readonly SearchPillar[],
+  options?: ParseOperatorOptions & { onlyFollowedByWhitespace?: boolean },
+): { tokens: string[]; rest: string } {
+  const lexemes = lexSearchTokens(raw);
+  const extracted: { start: number; end: number; token: string }[] = [];
+  for (const lex of lexemes) {
+    if (hasUnclosedQuote(lex.raw)) continue;
+    if (options?.onlyFollowedByWhitespace) {
+      const followedBySpace = lex.end < raw.length && /\s/.test(raw[lex.end]!);
+      if (!followedBySpace) continue;
+    }
+    const op = classifyOperator(lex, options);
+    if (!op) continue;
+    if (searchablePillars && !op.pillars.some((p) => searchablePillars.includes(p))) {
+      continue;
+    }
+    extracted.push({
+      start: lex.start,
+      end: lex.end,
+      token: canonicalizeFilterToken(op),
+    });
+  }
+  if (extracted.length === 0) {
+    return { tokens: [], rest: raw };
+  }
+  const hadTrailingSpace = /\s$/.test(raw);
+  let rest = raw;
+  for (let i = extracted.length - 1; i >= 0; i--) {
+    rest = removeOperatorToken(rest, extracted[i]!);
+  }
+  if (options?.onlyFollowedByWhitespace && hadTrailingSpace && rest !== '' && !/\s$/.test(rest)) {
+    rest += ' ';
+  }
+  return {
+    tokens: extracted.map((item) => item.token),
+    rest,
+  };
+}
+
+/**
+ * Matches a trailing recognized operator right at the end of `raw` (used when
+ * pressing Space with the caret at the end of the input).
+ */
+export function matchTrailingOperatorToken(
+  raw: string,
+  searchablePillars?: readonly SearchPillar[],
+  options?: ParseOperatorOptions,
+): { token: string; rest: string } | null {
+  if (raw === '' || /\s$/.test(raw)) return null;
+  const lexemes = lexSearchTokens(raw);
+  const last = lexemes.at(-1);
+  if (!last || last.end !== raw.length || hasUnclosedQuote(last.raw)) return null;
+  const op = classifyOperator(last, options);
+  if (!op) return null;
+  if (searchablePillars && !op.pillars.some((p) => searchablePillars.includes(p))) {
+    return null;
+  }
+  let rest = removeOperatorToken(raw, last);
+  if (rest !== '') {
+    rest += ' ';
+  }
+  return { token: canonicalizeFilterToken(op), rest };
+}
+
+export function filterOutPillarExclusiveTokens(
+  tokens: readonly string[],
+  pillar: SearchPillar,
+  options?: ParseOperatorOptions,
+): string[] {
+  return tokens.filter((token) => {
+    const op = parseQueryOperators(token, undefined, options).operators[0];
+    return !op || op.exclusivePillar !== pillar;
+  });
+}
+
 /**
  * Removes operators (and incomplete exclusive keys) that exclusively scope to
- * `pillar`, used when the User dismisses an auto-scoped `In: <Pillar>` chip.
+ * `pillar`, used when the User dismisses an auto-scoped `in:<pillar>` chip.
  */
-export function stripPillarExclusiveOperators(raw: string, pillar: SearchPillar): string {
+export function stripPillarExclusiveOperators(
+  raw: string,
+  pillar: SearchPillar,
+  options?: ParseOperatorOptions,
+): string {
   const tokens = lexSearchTokens(raw);
   const toRemove: { start: number; end: number }[] = [];
   for (const lex of tokens) {
-    const op = classifyOperator(lex);
+    const op = classifyOperator(lex, options);
     if (op) {
       if (op.exclusivePillar === pillar) {
         toRemove.push({ start: op.start, end: op.end });
       }
       continue;
     }
-    const incomplete = classifyIncompleteKeyPillars(lex);
+    const incomplete = classifyIncompleteKeyPillars(lex, undefined, options);
     if (incomplete && incomplete.length === 1 && incomplete[0] === pillar) {
       toRemove.push({ start: lex.start, end: lex.end });
     }
@@ -1049,77 +1442,10 @@ export function stripPillarExclusiveOperators(raw: string, pillar: SearchPillar)
   return next;
 }
 
-/** Formats a parsed operator as a concise human-readable filter chip label. */
-export function formatOperatorChipLabel(op: ParsedOperator, pillar: SearchPillar): string {
-  const neg = op.negated;
-  switch (op.key) {
-    case 'from':
-      return neg ? `Not from: ${op.value}` : `From: ${op.value}`;
-    case 'to':
-      return neg ? `Not to: ${op.value}` : `To: ${op.value}`;
-    case 'with':
-      return neg ? `Not with: ${op.value}` : `With: ${op.value}`;
-    case 'account':
-      return neg ? `Not account: ${op.value}` : `Account: ${op.value}`;
-    case 'folder':
-      return neg ? `Not folder: ${op.value}` : `Folder: ${op.value}`;
-    case 'before':
-      return neg ? `Not before: ${op.value}` : `Before: ${op.value}`;
-    case 'after':
-      return neg ? `Not after: ${op.value}` : `After: ${op.value}`;
-    case 'has':
-      return neg ? 'No attachment' : 'Has attachment';
-    case 'is':
-      if (op.canonicalValue === 'unread') return neg ? 'Not unread' : 'Unread';
-      if (op.canonicalValue === 'read') return neg ? 'Not read' : 'Read';
-      if (op.canonicalValue === 'flagged') return neg ? 'Not flagged' : 'Flagged';
-      if (op.canonicalValue === 'starred') {
-        if (pillar === 'mail') return neg ? 'Not flagged' : 'Flagged';
-        return 'Starred';
-      }
-      if (op.canonicalValue === 'hidden') return 'Hidden only';
-      if (op.canonicalValue === 'trash') return 'In Trash';
-      if (op.canonicalValue === 'open') return neg ? 'Not open' : 'Open';
-      if (op.canonicalValue === 'done') return neg ? 'Not done' : 'Done';
-      if (op.canonicalValue === 'blocked') return neg ? 'Not blocked' : 'Blocked';
-      if (op.canonicalValue === 'recurring') return neg ? 'Not recurring' : 'Recurring';
-      return op.raw;
-    case 'column':
-      return neg ? `Not column: ${op.value}` : `Column: ${op.value}`;
-    case 'priority': {
-      const label = op.canonicalValue.charAt(0).toUpperCase() + op.canonicalValue.slice(1);
-      return neg ? `Not priority: ${label}` : `Priority: ${label}`;
-    }
-    case 'due': {
-      if (op.canonicalValue === 'today') return neg ? 'Not due: Today' : 'Due: Today';
-      if (op.canonicalValue === 'tomorrow') return neg ? 'Not due: Tomorrow' : 'Due: Tomorrow';
-      if (op.canonicalValue === 'overdue') return neg ? 'Not due: Overdue' : 'Due: Overdue';
-      if (op.canonicalValue === 'week') return neg ? 'Not due: This week' : 'Due: This week';
-      if (op.canonicalValue === 'none') return neg ? 'Has due date' : 'No due date';
-      return neg ? `Not due: ${op.value}` : `Due: ${op.value}`;
-    }
-    case 'in':
-      if (op.canonicalValue === 'anywhere') return 'Include Trash and Spam';
-      if (op.canonicalValue === 'hidden') return 'Include hidden';
-      if (op.canonicalValue === 'trash' && pillar === 'drive') return 'In Trash';
-      if (op.canonicalValue in MAIL_ROLE_LABELS) {
-        const role = MAIL_ROLE_LABELS[op.canonicalValue]!;
-        return neg ? `Not in: ${role}` : `In: ${role}`;
-      }
-      return op.raw;
-    case 'include':
-      if (op.canonicalValue === 'hidden') return 'Include hidden';
-      if (op.canonicalValue === 'trash') return 'In Trash';
-      return op.raw;
-    case 'type': {
-      const label = DRIVE_TYPE_LABELS[op.canonicalValue] ?? op.value;
-      return neg ? `Not type: ${label}` : label;
-    }
-    case 'ext':
-      return neg ? `Not ext: .${op.canonicalValue}` : `Ext: .${op.canonicalValue}`;
-    case 'tag':
-      return neg ? `Not #${op.canonicalValue}` : `#${op.canonicalValue}`;
-    default:
-      return op.raw;
-  }
+/** Formats any parsed operator as a unified lowercase no-space pill label (preserving non-ASCII casing). */
+export function formatOperatorChipLabel(op: ParsedOperator, _pillar?: SearchPillar): string {
+  const prefix = op.negated ? '-' : '';
+  const value = /^[\x00-\x7f]*$/.test(op.value) ? op.canonicalValue.toLowerCase() : op.value;
+  const formatted = /\s/.test(value) ? `"${value}"` : value;
+  return `${prefix}${op.key}:${formatted}`;
 }

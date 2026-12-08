@@ -24,6 +24,7 @@ import { useShellState } from '../shell/state';
 import { useFixedKeys } from '../shortcuts/fixed-keys';
 import { configuredShortcuts } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
+import { useAddToTasksController } from '../tasks/add-to-tasks';
 import {
   createNoteRequest, getNoteRequest, toMarkdownFilename, useNoteFolderStatus, useNotesList,
   type ListedNote, type NoteDocument, type NoteFolder,
@@ -36,8 +37,10 @@ import { NoteRows, type FolderNavigation, type NotesView } from './navigation';
 import { NoteEditorPane, type NoteEditorHandle } from './note-editor-pane';
 import { NotesViewMenu, useNotesPreferences } from './preferences';
 import { discardIfBlank, noteToResume, rememberLastNote } from './resume';
+import { NotesScratchpadPane } from './scratchpad-pane';
 import { TagBrowser } from './tag-browser';
 import { isNoteSearchActive, NoteSearchResultList, type NoteSearchParams } from './search';
+import { toggleNoteSearchTag } from './search-query';
 import { NoteTemplateDialog } from './templates';
 import { useToday } from './today';
 import { useMediaQuery } from './use-media-query';
@@ -59,19 +62,24 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const router = useRouter();
   const queryClient = useQueryClient();
   const { canWrite, canDelete, readOnly } = useDriveUploads();
+  const noteTasks = useAddToTasksController(userID, null);
   const narrow = useMediaQuery(narrowQuery);
   const phone = useMediaQuery(phoneQuery);
   const foldersScreen = phone && search.view === 'folders' && !noteID;
+  const scratchpadView = search.view === 'scratchpad' && !noteID && search.in !== 'deleted';
   // A note whose title gets focus once it opens: a new note, or one picked to rename.
   const [focusTitleID, setFocusTitleID] = useState<string | null>(null);
   const [rowFocus, setRowFocus] = useState<string>();
   const [moving, setMoving] = useState<readonly MovableNote[]>();
+  const [movingFolder, setMovingFolder] = useState<MovableFolder>();
+  const [renamingFolder, setRenamingFolder] = useState<NoteFolder>();
   const editor = useRef<NoteEditorHandle>(null);
   const deleting = useRef(false);
   const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
   const [pickerOpen, setPickerOpen] = useState(false);
+  const popoverSuppressFinalFocusRef = useRef(false);
   const [templateParent, setTemplateParent] = useState<string>();
-  const [newFolderOpen, setNewFolderOpen] = useState(false);
+  const [newFolderDialog, setNewFolderDialog] = useState<{ parent: NoteFolder; title: string }>();
   const [newFolderSeed, setNewFolderSeed] = useState('');
   const dragged = useRef<
     | { kind: 'notes'; items: readonly ListedNote[] }
@@ -176,6 +184,12 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     if (!searching && listNav.current) listNav.current.scrollTop = listScroll.current;
   }, [searching]);
 
+  function closePickerForAction(suppressFinalFocus: boolean) {
+    if (!pickerOpen) return;
+    popoverSuppressFinalFocusRef.current = suppressFinalFocus;
+    setPickerOpen(false);
+  }
+
   function showView(next: string | undefined) {
     setPickerOpen(false);
     // A folder picked on the phone's folders screen opens its list, and Back
@@ -217,13 +231,22 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     if (noteID !== shownNote.current) fromList.current = !shownNote.current && Boolean(noteID);
     shownNote.current = noteID;
   }, [noteID]);
+  function openScratchpad() {
+    setPickerOpen(false);
+    if (foldersScreen) fromFolders.current = true;
+    void navigate({
+      to: '/notes',
+      search: { in: search.in === 'deleted' ? undefined : search.in, view: 'scratchpad' },
+    });
+  }
+
   function backToList() {
     if (fromList.current) router.history.back();
-    else void navigate({ to: '/notes', search });
+    else void navigate({ to: '/notes', search: { ...search, view: undefined } });
   }
   // On a phone the page itself scrolls. The list keeps its place while a note
   // or the folders are on screen, and those open at the top.
-  const phoneScreen = !phone ? undefined : noteID ? 'note' : foldersScreen ? 'folders' : 'list';
+  const phoneScreen = !phone ? undefined : noteID || scratchpadView ? 'note' : foldersScreen ? 'folders' : 'list';
   const listScrollY = useRef(0);
   const shownScreen = useRef(phoneScreen);
   useEffect(() => {
@@ -259,7 +282,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   // an explicit title (via `create:note <title>`) are kept even if empty.
   const fresh = useRef<{ id: string; name: string; seen: boolean }[]>([]);
   const createNote = useMutation({
-    mutationFn: ({ parentID, title }: { parentID: string; title?: string }) => {
+    mutationFn: ({ parentID, title }: { parentID: string; title?: string; inFolderID?: string }) => {
       const trimmed = title?.trim();
       return createNoteRequest({
         parentID,
@@ -277,7 +300,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
       void navigate({
         to: '/notes/$noteId',
         params: { noteId: created.id },
-        search: { in: search.in === 'deleted' ? undefined : search.in },
+        search: { in: variables.inFolderID ?? (search.in === 'deleted' ? undefined : search.in) },
       });
     },
     onError: (reason) => {
@@ -308,7 +331,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     newFolder: (seed?: CreateActionSeed) => {
       if (canWrite && folderTargetParent && !indexing) {
         setNewFolderSeed(seed?.title?.trim() ?? '');
-        setNewFolderOpen(true);
+        setNewFolderDialog({ parent: folderTargetParent, title: 'New folder' });
       }
     },
     today: () => {
@@ -361,14 +384,16 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     }
   }, [pendingCreate, foldersQuery.isSuccess]);
 
+  const dialogOpen = Boolean(moving) || Boolean(movingFolder) || Boolean(renamingFolder) || Boolean(templateParent) || Boolean(newFolderDialog);
+
   useShortcuts((action) => {
     if (action === 'notes.new' && canWrite && createParent && !createNote.isPending) {
       createNote.mutate({ parentID: createParent.id });
     }
-  }, Boolean(moving) || Boolean(templateParent) || newFolderOpen, noteShortcuts);
+  }, dialogOpen, noteShortcuts);
 
   useFixedKeys('Notes', (event, { opener }) => {
-    if (!root || deletedView || searching || foldersScreen || moving || templateParent || newFolderOpen) return false;
+    if (!root || deletedView || searching || foldersScreen || dialogOpen) return false;
     const container = listNav.current;
     if (!container) return false;
 
@@ -426,7 +451,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     }
 
     return false;
-  }, Boolean(root) && !deletedView && !searching && !foldersScreen && !moving && !templateParent && !newFolderOpen);
+  }, Boolean(root) && !deletedView && !searching && !foldersScreen && !dialogOpen);
 
   const pin = useMutation({
     mutationFn: async (note: Pick<ListedNote, 'id' | 'pinned'>) => {
@@ -777,6 +802,8 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
         }
       } : undefined,
       showInDrive: () => void navigate({ to: '/drive', search: { folder: note.parent_id || undefined, select: note.id } }),
+      addToNewTask: fromList ? () => noteTasks.startNewTask({ kind: 'note', id: note.id, title: note.title }) : undefined,
+      addToExistingTask: fromList ? () => noteTasks.openExistingPicker({ kind: 'note', id: note.id, title: note.title }) : undefined,
       remove: canDelete ? () => void removeNote(note, fromList) : undefined,
     };
   }
@@ -841,6 +868,11 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     });
   }, [selectedID, ancestorKey, ancestors]);
 
+  async function renameFolder(folder: NoteFolder, name: string) {
+    requireData(await apiClient.PATCH('/api/v1/drive/items/{id}', { params: { path: { id: folder.id } }, body: { name } }));
+    await refresh();
+  }
+
   const folderNav: FolderNavigation = {
     userID, selectedID: selectedFolder?.id, ancestors, open: openFolders, counts,
     canDrag: canDelete,
@@ -874,11 +906,36 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
       if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
       if (dropTargetID === folder.id) setDropTargetID(undefined);
     },
-    rename: canDelete ? async (folder, name) => {
-      requireData(await apiClient.PATCH('/api/v1/drive/items/{id}', { params: { path: { id: folder.id } }, body: { name } }));
-      await refresh();
+    newNote: canWrite ? (folder) => {
+      closePickerForAction(true);
+      if (!createNote.isPending && !indexing) {
+        createNote.mutate({ parentID: folder.id, inFolderID: folder.id });
+      }
     } : undefined,
-    remove: canDelete ? (folder) => void removeFolder(folder) : undefined,
+    newSubfolder: canWrite ? (folder) => {
+      closePickerForAction(true);
+      if (!indexing) {
+        setNewFolderSeed('');
+        setNewFolderDialog({ parent: folder, title: 'New subfolder' });
+      }
+    } : undefined,
+    rename: canDelete ? renameFolder : undefined,
+    openRenameDialog: canDelete && narrow && !phone ? (folder) => {
+      closePickerForAction(true);
+      setRenamingFolder(folder);
+    } : undefined,
+    move: canDelete ? (folder) => {
+      closePickerForAction(true);
+      setMovingFolder(folder);
+    } : undefined,
+    showInDrive: (folder) => {
+      closePickerForAction(true);
+      void navigate({ to: '/drive', search: { folder: folder.id } });
+    },
+    remove: canDelete ? (folder) => {
+      closePickerForAction(false);
+      void removeFolder(folder);
+    } : undefined,
     drop: (event, folder, targetAncestors) => {
       const payload = dragged.current;
       if (!payload || !canDropDraggedOn(folder, targetAncestors)) {
@@ -913,9 +970,11 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
 
   // The phone's folders screen is a list of places to go, so none shows as chosen.
   const folderPane = (
-    <NotesFolderPane folders={folders} nav={foldersScreen ? { ...folderNav, selectedID: undefined } : folderNav}
-      allSelected={view.kind === 'all' && !deletedView && !foldersScreen} totalCount={totalCount}
+    <NotesFolderPane folders={folders} nav={foldersScreen || scratchpadView ? { ...folderNav, selectedID: undefined } : folderNav}
+      allSelected={view.kind === 'all' && !deletedView && !scratchpadView && !foldersScreen} totalCount={totalCount}
       onAll={() => showView('all')}
+      scratchpadSelected={scratchpadView && !foldersScreen}
+      onScratchpad={openScratchpad}
       deletedSelected={deletedView && !foldersScreen} onDeleted={root ? () => showView('deleted') : undefined}
       today={(canWrite || readOnly) && root ? () => { setPickerOpen(false); today.mutate(); } : undefined}
       todayPending={today.isPending || indexing}
@@ -925,7 +984,13 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
         if (folderParent) setOpenFolders((previous) => ({ ...previous, [folderParent.id]: true }));
         showView(folder.id);
       }}
-      tags={root && <TagBrowser userID={userID} selected={search.tag} onSelect={(tag) => updateSearch({ ...search, tag })} />}
+      tags={root && (
+        <TagBrowser
+          userID={userID}
+          selected={search.tags ?? []}
+          onToggle={(tag) => updateSearch({ ...search, tags: toggleNoteSearchTag(search.tags, tag) })}
+        />
+      )}
       status={status} />
   );
 
@@ -945,8 +1010,33 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
           </button>
           <h2 id="notes-list-heading" className="notes-list-heading"><bdi>{title}</bdi></h2>
         </> : narrow ? (
-          <Popover label="Note folders" side="bottom" align="start" open={pickerOpen} onOpenChange={setPickerOpen}
-            className="notes-folder-picker" testID="notes-folder-picker" trigger={
+          <Popover
+            label="Note folders"
+            side="bottom"
+            align="start"
+            open={pickerOpen}
+            onOpenChange={(next, reason, event) => {
+              if (!next && reason === 'outside-press') {
+                const target = event?.target;
+                const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+                if (el?.closest('.menu-popup, [role="menu"]')) return;
+              }
+              if (next) popoverSuppressFinalFocusRef.current = false;
+              setPickerOpen(next);
+            }}
+            finalFocus={() => {
+              if (popoverSuppressFinalFocusRef.current) {
+                popoverSuppressFinalFocusRef.current = false;
+                return false;
+              }
+              if (document.querySelector('dialog[open], [role="dialog"], [role="alertdialog"]')) {
+                return false;
+              }
+              return true;
+            }}
+            className="notes-folder-picker"
+            testID="notes-folder-picker"
+            trigger={
               <button type="button" className="notes-list-picker" aria-label={`Folders: ${title || 'Notes'}`}>
                 <span id="notes-list-heading"><bdi>{title}</bdi></span><ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" />
               </button>
@@ -1071,7 +1161,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
         defaultSize="20rem"
         separatorLabel="Resize notes list"
         dataAttributes={{
-          'data-note-open': noteID ? true : undefined,
+          'data-note-open': noteID || scratchpadView ? true : undefined,
           'data-phone-screen': phoneScreen,
         }}
         primary={
@@ -1091,6 +1181,11 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
               back={phone ? { label: deletedView ? 'Recently deleted' : searching ? 'Search' : title || 'Notes', onBack: backToList } : undefined}
               autoFocusTitle={focusTitleID === noteID} onTitleFocused={() => setFocusTitleID(null)} handleRef={editor}
               menu={(doc) => menuFor(doc, listed(doc.id)?.pinned ?? false, false)} />
+          ) : scratchpadView ? (
+            <NotesScratchpadPane
+              userID={userID}
+              back={phone ? { label: title || 'Notes', onBack: backToList } : undefined}
+            />
           ) : (
             <section className="work-surface notes-empty-surface" aria-label="Notes">
               <PillarBar className="notes-empty-bar" aria-hidden="true" />
@@ -1110,21 +1205,30 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
           )
         }
       />
-      {newFolderOpen && folderTargetParent && (
+      {newFolderDialog && (
         <NotesNewFolderDialog
-          parent={folderTargetParent}
+          parent={newFolderDialog.parent}
+          title={newFolderDialog.title}
           initialName={newFolderSeed}
           close={() => {
-            setNewFolderOpen(false);
+            setNewFolderDialog(undefined);
             setNewFolderSeed('');
           }}
           onCreated={(created) => {
-            setNewFolderOpen(false);
+            const parentID = newFolderDialog.parent.id;
+            setNewFolderDialog(undefined);
             setNewFolderSeed('');
             void refresh();
-            setOpenFolders((previous) => ({ ...previous, [folderTargetParent.id]: true }));
+            setOpenFolders((previous) => ({ ...previous, [parentID]: true }));
             showView(created.id);
           }}
+        />
+      )}
+      {renamingFolder && (
+        <NotesRenameFolderDialog
+          folder={renamingFolder}
+          rename={renameFolder}
+          close={() => setRenamingFolder(undefined)}
         />
       )}
       {templateParent && prefs.templatesFolderID && <NoteTemplateDialog userID={userID} folderID={prefs.templatesFolderID}
@@ -1143,13 +1247,23 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
           await moveNotesWithUndo({ notes: moving, destination, destinationName, after: refresh });
           selection.clear();
         }} />}
+      {movingFolder && <NoteMoveDialog userID={userID} folder={movingFolder} close={() => setMovingFolder(undefined)}
+        move={async (destination, destinationName) => {
+          const holdsOpenNote = Boolean(noteID) && openedNote?.id === noteID && Boolean(openedNote?.path.startsWith(movingFolder.path + '/'));
+          if (holdsOpenNote && editor.current && !(await editor.current.flush())) {
+            throw new Error('Finish saving the note before moving its folder.');
+          }
+          await moveFolderWithUndo({ folder: movingFolder, destination, destinationName, after: refresh });
+          if (destination) setOpenFolders((previous) => ({ ...previous, [destination]: true }));
+        }} />}
       <Outlet />
     </PillarLayout>
   );
 }
 
-function NotesNewFolderDialog({ parent, initialName = '', close, onCreated }: {
+function NotesNewFolderDialog({ parent, title = 'New folder', initialName = '', close, onCreated }: {
   parent: NoteFolder;
+  title?: string;
   initialName?: string;
   close: () => void;
   onCreated: (folder: NoteFolder) => void;
@@ -1173,9 +1287,10 @@ function NotesNewFolderDialog({ parent, initialName = '', close, onCreated }: {
   }
 
   return (
-    <Dialog title="New folder" testID="notes-new-folder-dialog" variant="account"
+    <Dialog title={title} testID="notes-new-folder-dialog" variant="account"
       initialFocus={inputRef} close={() => { if (!create.isPending) close(); }}>
       <form className="account-form" onSubmit={submit}>
+        <p className="notes-move-what">In <bdi>{parent.name}</bdi></p>
         <div className="account-field">
           <label htmlFor={fieldID}>Name</label>
           <input
@@ -1200,6 +1315,67 @@ function NotesNewFolderDialog({ parent, initialName = '', close, onCreated }: {
         <div className="account-actions">
           <button type="button" className="secondary-button" disabled={create.isPending} onClick={close}>Cancel</button>
           <button type="submit" className="primary-button" disabled={create.isPending}>Create folder</button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+function NotesRenameFolderDialog({ folder, rename, close }: {
+  folder: NoteFolder;
+  rename: (folder: NoteFolder, name: string) => Promise<void>;
+  close: () => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const fieldID = useId();
+  const [name, setName] = useState(folder.name);
+  const save = useMutation({
+    mutationFn: async (value: string) => rename(folder, value),
+    onSuccess: () => close(),
+  });
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const trimmed = name.trim();
+    if (!trimmed || save.isPending) return;
+    if (trimmed === folder.name) {
+      close();
+      return;
+    }
+    save.mutate(trimmed);
+  }
+
+  return (
+    <Dialog title="Rename folder" testID="notes-rename-folder-dialog" variant="account"
+      initialFocus={inputRef} close={() => { if (!save.isPending) close(); }}>
+      <form className="account-form" onSubmit={submit}>
+        <div className="account-field">
+          <label htmlFor={fieldID}>Name</label>
+          <input
+            id={fieldID}
+            ref={inputRef}
+            required
+            maxLength={255}
+            autoComplete="off"
+            value={name}
+            disabled={save.isPending}
+            onFocus={(event) => event.currentTarget.select()}
+            onChange={(event) => {
+              setName(event.currentTarget.value);
+              if (save.isError) save.reset();
+            }}
+          />
+        </div>
+        {save.isError && (
+          <p role="alert">
+            {save.error instanceof APIError ? save.error.message : 'Could not rename the folder.'}
+          </p>
+        )}
+        <div className="account-actions">
+          <button type="button" className="secondary-button" disabled={save.isPending} onClick={close}>Cancel</button>
+          <button type="submit" className="primary-button" disabled={save.isPending || !name.trim()}>
+            {save.isPending ? 'Renaming…' : 'Rename'}
+          </button>
         </div>
       </form>
     </Dialog>

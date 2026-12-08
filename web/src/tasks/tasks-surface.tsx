@@ -130,6 +130,7 @@ export function TasksSurface({
   onToggleDone,
   onMoveTasks,
   onSetPriority,
+  onSetDueDate,
   onMakeTask,
   onDropMoveTask,
   onMakeSubtask,
@@ -202,6 +203,7 @@ export function TasksSurface({
   onToggleDone: (task: Task, nextDone: boolean) => void;
   onMoveTasks: (targets: readonly Task[], column: TaskColumn) => void;
   onSetPriority: (targets: readonly Task[], priority: Task['priority']) => void;
+  onSetDueDate: (targets: readonly Task[], dueDate: string) => void;
   onMakeTask: (subtask: Task) => void;
   onDropMoveTask: (
     task: Task,
@@ -240,6 +242,7 @@ export function TasksSurface({
         <TasksContextMenu
           tasks={tasks}
           columns={columns}
+          today={today}
           selectedTasks={selection.selectedItems}
           selection={selection}
           disabled={isPhone || dialogOpen}
@@ -247,6 +250,7 @@ export function TasksSurface({
           onToggleDone={onToggleDone}
           onMoveToColumn={onMoveTasks}
           onSetPriority={onSetPriority}
+          onSetDueDate={onSetDueDate}
           onMakeTask={onMakeTask}
           onDelete={onDeleteTask}
           menuItems={menuItems}

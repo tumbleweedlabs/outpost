@@ -1522,6 +1522,10 @@
           "id": {
             "type": "string"
           },
+          "linked_email": {
+            "$ref": "#/components/schemas/LinkedEmailResource",
+            "description": "Optional private Outpost-only link back to a source Mail message. Strictly local to Outpost and never exported or synced externally."
+          },
           "location": {
             "type": "string"
           },
@@ -2995,6 +2999,11 @@
           "icalendar": {
             "type": "string"
           },
+          "linked_email_id": {
+            "description": "Optional private Outpost-only Mail message ID (msg_...) to link to this event. Never serialized into iCalendar or shared externally.",
+            "maxLength": 64,
+            "type": "string"
+          },
           "location": {
             "type": "string"
           },
@@ -3873,6 +3882,79 @@
         ],
         "type": "object"
       },
+      "DiscardMailDraftsBody": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "description": "Optional Mail Account (mac_...) scoping all=true.",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "all": {
+            "description": "Discard every draft in the Workspace, or every draft for account_id when set.",
+            "type": "boolean"
+          },
+          "draft_ids": {
+            "description": "Outpost drafts to discard (drf_...).",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 500,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "message_ids": {
+            "description": "Synced remote draft messages in a Drafts folder to discard (msg_...).",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 500,
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "DiscardMailDraftsResult": {
+        "additionalProperties": false,
+        "properties": {
+          "deleted_count": {
+            "description": "Total number of drafts discarded.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "draft_ids": {
+            "description": "Outpost drafts (drf_...) discarded.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "message_ids": {
+            "description": "Synced remote draft messages (msg_...) discarded.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "draft_ids",
+          "message_ids",
+          "deleted_count"
+        ],
+        "type": "object"
+      },
       "DisconnectCounts": {
         "additionalProperties": false,
         "properties": {
@@ -4378,6 +4460,14 @@
             "description": "Exclusive end date or local wall time. Empty clears the explicit end and duration.",
             "type": "string"
           },
+          "linked_email_id": {
+            "description": "Optional private Outpost-only Mail message ID (msg_...) to link to this event. Omit to keep the existing link; pass null or empty string to clear it. Never serialized into iCalendar or shared externally.",
+            "maxLength": 64,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "location": {
             "type": "string"
           },
@@ -4408,9 +4498,29 @@
         "additionalProperties": false,
         "properties": {
           "deleted_count": {
-            "description": "How many messages were removed from the folder.",
+            "description": "How many messages or drafts were removed from the folder.",
             "format": "int64",
             "type": "integer"
+          },
+          "discarded_draft_ids": {
+            "description": "Outpost drafts (drf_...) discarded when emptying a Drafts folder.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "discarded_message_ids": {
+            "description": "Synced remote draft messages (msg_...) discarded when emptying a Drafts folder.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "folder": {
             "$ref": "#/components/schemas/MailFolderResource",
@@ -5304,6 +5414,58 @@
         "required": [
           "updated",
           "skipped"
+        ],
+        "type": "object"
+      },
+      "LinkedEmailResource": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "description": "Resolved or stored Mail Account ID.",
+            "type": "string"
+          },
+          "folder_id": {
+            "description": "Resolved Mail Folder ID (live or in_trash emails).",
+            "type": "string"
+          },
+          "message_id": {
+            "description": "Current resolved Mail message ID (msg_...), or the last stored message ID when deleted.",
+            "type": "string"
+          },
+          "message_id_header": {
+            "description": "Normalized RFC Message-ID header without angle brackets, when present.",
+            "type": "string"
+          },
+          "sender": {
+            "description": "Email sender display name or address snapshot.",
+            "type": "string"
+          },
+          "sent_at": {
+            "description": "Email sent/received RFC3339 timestamp snapshot.",
+            "type": "string"
+          },
+          "status": {
+            "description": "Live resolution status of the linked email (live, in_trash, or deleted).",
+            "enum": [
+              "live",
+              "in_trash",
+              "deleted"
+            ],
+            "type": "string"
+          },
+          "subject": {
+            "description": "Current email subject, or the last-known subject snapshot when in Trash or deleted.",
+            "type": "string"
+          },
+          "thread_id": {
+            "description": "Resolved Mail conversation/thread ID for navigation (live or in_trash emails).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_id",
+          "status",
+          "subject"
         ],
         "type": "object"
       },
@@ -8526,6 +8688,10 @@
             "description": "The stored message (msg_...) that moved. It keeps this ID in its new folder.",
             "type": "string"
           },
+          "was_flagged": {
+            "description": "The message was flagged before the move.",
+            "type": "boolean"
+          },
           "was_unread": {
             "description": "The message was unread before the move.",
             "type": "boolean"
@@ -10329,10 +10495,11 @@
             "type": "boolean"
           },
           "tasks_float_shown": {
+            "description": "Legacy (replaced by workbench_task_*); kept for backward compatibility.",
             "type": "boolean"
           },
           "tasks_float_source": {
-            "description": "List shown in the floating Task List: today, upcoming, inbox, or a Column ID (col_...) in this Workspace.",
+            "description": "Legacy (replaced by workbench_task_*); kept for backward compatibility.",
             "maxLength": 64,
             "type": "string"
           },
@@ -10354,6 +10521,31 @@
               "ethereal"
             ],
             "type": "string"
+          },
+          "workbench_task_columns": {
+            "description": "Whole-list replacement of selected Task Column IDs for Workbench columns scope; omit to leave unchanged, pass an empty array to show all active non-Done Columns.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "workbench_task_scope": {
+            "description": "Task list scope shown in Workbench: columns, today, or upcoming.",
+            "enum": [
+              "columns",
+              "today",
+              "upcoming"
+            ],
+            "type": "string"
+          },
+          "workbench_task_tags": {
+            "description": "Whole-list replacement of Workbench task tag filters (normalized lowercase, leading # stripped, max 20); omit to leave unchanged, pass an empty array to clear.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "type": "array"
           }
         },
         "type": "object"
@@ -10596,11 +10788,11 @@
             "type": "boolean"
           },
           "tasks_float_shown": {
-            "description": "Show the floating Task List across other Pillars.",
+            "description": "Legacy (replaced by workbench_task_*); kept for backward compatibility.",
             "type": "boolean"
           },
           "tasks_float_source": {
-            "description": "List shown in the floating Task List: today, upcoming, inbox, or a Column ID (col_...) in this Workspace.",
+            "description": "Legacy (replaced by workbench_task_*); kept for backward compatibility.",
             "type": "string"
           },
           "theme": {
@@ -10609,6 +10801,29 @@
           "updated_at": {
             "format": "date-time",
             "type": "string"
+          },
+          "workbench_task_columns": {
+            "description": "Selected Task Column IDs for Workbench columns scope. Empty shows all active non-Done Columns.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "workbench_task_scope": {
+            "description": "Task list scope shown in Workbench: columns, today, or upcoming.",
+            "enum": [
+              "columns",
+              "today",
+              "upcoming"
+            ],
+            "type": "string"
+          },
+          "workbench_task_tags": {
+            "description": "Normalized lowercase task tag filters (without leading #) for Workbench, max 20.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -10646,6 +10861,9 @@
           "tasks_float_source",
           "tasks_desktop_notifications",
           "tasks_badge_mode",
+          "workbench_task_scope",
+          "workbench_task_columns",
+          "workbench_task_tags",
           "show_hidden_files",
           "shortcuts",
           "etag"
@@ -12298,6 +12516,19 @@
         ],
         "type": "object"
       },
+      "SaveScratchpadInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "description": "Complete UTF-8 Markdown Scratchpad content to write verbatim.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "type": "object"
+      },
       "SaveToDriveBody": {
         "additionalProperties": false,
         "properties": {
@@ -12355,6 +12586,29 @@
           "status",
           "started_at",
           "finished_at"
+        ],
+        "type": "object"
+      },
+      "ScratchpadDocument": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "description": "Exact UTF-8 Markdown Scratchpad content.",
+            "type": "string"
+          },
+          "etag": {
+            "description": "Current strong ETag for optimistic concurrency.",
+            "type": "string"
+          },
+          "updated_at": {
+            "description": "Last time the Scratchpad was modified (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "content",
+          "etag"
         ],
         "type": "object"
       },
@@ -36417,6 +36671,153 @@
         ]
       }
     },
+    "/api/v1/mail/drafts/discard": {
+      "post": {
+        "description": "Atomically discards Outpost-owned drafts (drf_..., cancelling queued draft sync and queueing remote IMAP cleanup) and unowned synced remote drafts (msg_... in a Drafts folder, expunging directly even when they have attachments). If any requested draft_id or message_id is missing, belongs to another Workspace, or (for message_id) is not an unowned message in a Drafts folder, the entire request fails with 404 and discards nothing. Pass all=true (optionally with account_id) to discard every draft in scope.",
+        "operationId": "discardMailDrafts",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiscardMailDraftsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscardMailDraftsResult"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Discard one or more local Outpost drafts and/or synced remote drafts, or empty all drafts",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
     "/api/v1/mail/drafts/view": {
       "get": {
         "operationId": "listMailDraftsView",
@@ -38448,16 +38849,16 @@
     },
     "/api/v1/mail/folders/{id}/empty": {
       "post": {
-        "description": "Snapshots the messages currently in a Trash or Spam folder, removes them locally, and permanently deletes that snapshot on the mail server in the background so mail arriving later stays. Empty Spam deletes permanently and never moves mail to Trash. For POP3 accounts, follows delete_on_empty_trash for both Trash and Spam and keeps downloaded message IDs so deleted mail never downloads again. Folders without the trash or spam role answer 422 folder_cannot_empty; folders with messages still moving in answer 409 mail_message_moving.",
+        "description": "Snapshots the messages currently in a Drafts, Trash or Spam folder, removes them locally, and permanently deletes that snapshot on the mail server in the background so mail arriving later stays. Empty Drafts discards both local Outpost drafts on that account and unowned remote synced drafts while leaving unsent Outbox copies untouched. Empty Spam deletes permanently and never moves mail to Trash. For POP3 accounts, follows delete_on_empty_trash for both Trash and Spam and keeps downloaded message IDs so deleted mail never downloads again. Folders without the drafts, trash or spam role answer 422 folder_cannot_empty; folders with messages still moving in answer 409 mail_message_moving.",
         "operationId": "emptyMailFolder",
         "parameters": [
           {
-            "description": "Mail folder identifier (mfl_...). Must hold the trash or spam role.",
+            "description": "Mail folder identifier (mfl_...). Must hold the drafts, trash or spam role.",
             "in": "path",
             "name": "id",
             "required": true,
             "schema": {
-              "description": "Mail folder identifier (mfl_...). Must hold the trash or spam role.",
+              "description": "Mail folder identifier (mfl_...). Must hold the drafts, trash or spam role.",
               "type": "string"
             }
           }
@@ -38589,7 +38990,7 @@
             "oauthBearer": []
           }
         ],
-        "summary": "Permanently delete every message in a Trash or Spam folder",
+        "summary": "Permanently delete every message or draft in a Drafts, Trash or Spam folder",
         "tags": [
           "Mail"
         ]
@@ -47226,14 +47627,20 @@
         "operationId": "listNotes",
         "parameters": [
           {
-            "description": "Match an inline or YAML tag and its descendants. Case-insensitive.",
-            "explode": false,
+            "description": "Repeatable tag filter with OR semantics; matches notes carrying any specified inline or YAML tag or a nested descendant. Case-insensitive.",
+            "explode": true,
             "in": "query",
             "name": "tag",
             "schema": {
-              "description": "Match an inline or YAML tag and its descendants. Case-insensitive.",
-              "maxLength": 256,
-              "type": "string"
+              "description": "Repeatable tag filter with OR semantics; matches notes carrying any specified inline or YAML tag or a nested descendant. Case-insensitive.",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 20,
+              "type": [
+                "array",
+                "null"
+              ]
             }
           },
           {
@@ -47634,6 +48041,217 @@
         ]
       }
     },
+    "/api/v1/notes/scratchpad": {
+      "get": {
+        "operationId": "getScratchpad",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScratchpadDocument"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Read the Workspace's private Scratchpad",
+        "tags": [
+          "Notes"
+        ]
+      },
+      "put": {
+        "operationId": "saveScratchpad",
+        "parameters": [
+          {
+            "description": "Required strong ETag of the loaded Scratchpad version.",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "description": "Required strong ETag of the loaded Scratchpad version.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveScratchpadInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScratchpadDocument"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Conditionally save the Workspace's private Scratchpad",
+        "tags": [
+          "Notes"
+        ]
+      }
+    },
     "/api/v1/notes/search": {
       "get": {
         "description": "Searches Note titles, filenames, headings, tags, aliases, paths, top-level property names and scalar values, and available Markdown text. Only visible, active Notes in the Workspace Notes tree are eligible.",
@@ -47651,14 +48269,20 @@
             }
           },
           {
-            "description": "Match a tag and its descendants. Case-insensitive.",
-            "explode": false,
+            "description": "Repeatable tag filter with OR semantics; matches notes carrying any specified tag or a nested descendant. Case-insensitive.",
+            "explode": true,
             "in": "query",
             "name": "tag",
             "schema": {
-              "description": "Match a tag and its descendants. Case-insensitive.",
-              "maxLength": 256,
-              "type": "string"
+              "description": "Repeatable tag filter with OR semantics; matches notes carrying any specified tag or a nested descendant. Case-insensitive.",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 20,
+              "type": [
+                "array",
+                "null"
+              ]
             }
           },
           {
@@ -47800,6 +48424,21 @@
       "get": {
         "operationId": "listNoteTags",
         "parameters": [
+          {
+            "description": "Tag ordering: name (alphabetical path) or count (most-used descending, tie-broken alphabetically by path).",
+            "explode": false,
+            "in": "query",
+            "name": "sort",
+            "schema": {
+              "default": "name",
+              "description": "Tag ordering: name (alphabetical path) or count (most-used descending, tie-broken alphabetically by path).",
+              "enum": [
+                "name",
+                "count"
+              ],
+              "type": "string"
+            }
+          },
           {
             "description": "Opaque pagination cursor.",
             "explode": false,

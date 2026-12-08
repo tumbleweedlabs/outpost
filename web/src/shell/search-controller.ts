@@ -1,10 +1,10 @@
 /*
  * Plain-TypeScript headless controller for Unified Workspace Header search.
  *
- * Owns combobox open/phone/input/scope/debounce state, synchronous Cmd/Ctrl+K
- * and `/` focus signaling, scope chip toggling/removal, inline operator
- * completion, live refinement, item-press keep-open transitions, two-step
- * Escape, and URL↔input loop-breaking.
+ * Owns combobox open/phone/input/scope/filter-pill/debounce state, synchronous
+ * Cmd/Ctrl+K and `/` focus signaling, inline multi-pill conversion on Space or
+ * dropdown pick, one-press Backspace pill removal, live refinement, item-press
+ * keep-open transitions, two-step Escape, and URL↔input loop-breaking.
  *
  * Base UI remains the sole owner of active highlight state; callers pass the
  * currently highlighted entry into `handleKeyDown` rather than mirroring it
@@ -21,12 +21,20 @@ import {
 } from './search-entries';
 import {
   applyOperatorSuggestion,
+  buildFilterPills,
+  extractOperatorTokens,
+  filterOutPillarExclusiveTokens,
   getOperatorSuggestions,
+  matchLeadingAppScope,
+  matchTrailingOperatorToken,
+  mergeFilterTokens,
   removeOperatorToken,
   stripPillarExclusiveOperators,
   toggleOperatorToken,
   type OperatorSuggestion,
   type ParsedOperator,
+  type SearchFilterPill,
+  type SearchMailAccount,
 } from './search-operators';
 
 export const SEARCH_DEBOUNCE_MS = 180;
@@ -37,6 +45,7 @@ export interface SearchControllerEnvironment {
   routeParams?: { noteId?: string };
   capabilitiesLoaded: boolean;
   searchablePillars: readonly SearchPillar[];
+  mailAccounts?: readonly SearchMailAccount[];
   isPhoneViewport: () => boolean;
 }
 
@@ -69,6 +78,8 @@ export interface SearchKeyDownInput {
   key: string;
   shiftKey: boolean;
   isComposing: boolean;
+  selectionStart?: number | null;
+  selectionEnd?: number | null;
   highlightedEntry: SearchEntry | null;
   operatorEntries: readonly SearchEntry[];
   visibleEntries: readonly SearchEntry[];
@@ -88,6 +99,8 @@ export interface SearchControllerState {
   open: boolean;
   phoneOpen: boolean;
   search: string;
+  filters: readonly string[];
+  filterPills: readonly SearchFilterPill[];
   scope: SearchPillar | undefined;
   settledQuery: string;
   pillarUrlQuery: string;
@@ -114,8 +127,15 @@ function defaultScheduleDebounce(callback: () => void, delayMs: number): () => v
   return () => clearTimeout(timer);
 }
 
+function composeSearchQuery(filters: readonly string[], search: string): string {
+  if (filters.length === 0) return search;
+  const trimmed = search.trim();
+  return trimmed ? `${filters.join(' ')} ${trimmed}` : filters.join(' ');
+}
+
 function computeOperatorSuggestions(
   search: string,
+  filters: readonly string[],
   parsed: ParsedSearchQuery,
   env: SearchControllerEnvironment,
 ): { mode: 'none' | 'starter' | 'key' | 'value'; suggestions: OperatorSuggestion[] } {
@@ -123,13 +143,17 @@ function computeOperatorSuggestions(
   if (parsed.commandsOnly || parsed.createMode || !canSearch) {
     return { mode: 'none', suggestions: [] };
   }
-  const leadingSpaces = search.length - parsed.term.length;
-  const prefixOffset = parsed.typedPillar ? leadingSpaces + parsed.typedPillar.length + 1 : 0;
+  if (search.trim() === '' && filters.length > 0) {
+    return { mode: 'none', suggestions: [] };
+  }
+  const leadingSpaces = filters.length === 0 ? search.length - parsed.term.length : 0;
+  const prefixOffset = filters.length === 0 && parsed.typedPillar ? leadingSpaces + parsed.typedPillar.length + 1 : 0;
   const slice = prefixOffset > 0 ? search.slice(prefixOffset) : search;
   const raw = getOperatorSuggestions(slice, {
     searchablePillars: env.searchablePillars,
     scope: parsed.effectiveScope,
     activePillar: env.activePillar,
+    mailAccounts: env.mailAccounts,
   });
   if (prefixOffset === 0 || raw.suggestions.length === 0) return raw;
   return {
@@ -146,6 +170,7 @@ interface CoreState {
   open: boolean;
   phoneOpen: boolean;
   search: string;
+  filters: string[];
   scope: SearchPillar | undefined;
   settledQuery: string;
 }
@@ -172,10 +197,12 @@ export class SearchController {
     this.pillarUrlQuery = pillarUrlQuery;
     this.pillarResultsOpen = pillarResultsOpen;
     this.lastSynced = { pillar: initialEnv.activePillar, query: pillarUrlQuery };
+    const hydrated = this.splitUrlQuery(pillarUrlQuery, initialEnv.activePillar, initialEnv);
     this.core = {
       open: false,
       phoneOpen: Boolean(initialEnv.activePillar && pillarUrlQuery && initialEnv.isPhoneViewport()),
-      search: pillarUrlQuery,
+      search: hydrated.text,
+      filters: hydrated.filters,
       scope: initialEnv.activePillar && pillarUrlQuery ? initialEnv.activePillar : undefined,
       settledQuery: '',
     };
@@ -217,15 +244,23 @@ export class SearchController {
     this.pillarUrlQuery = pillarUrlQuery;
     this.pillarResultsOpen = pillarResultsOpen;
 
+    const newlyHydratedCapabilities = !prevEnv.capabilitiesLoaded
+      && nextEnv.capabilitiesLoaded
+      && Boolean(nextEnv.activePillar && pillarUrlQuery !== '')
+      && !this.core.open
+      && this.selfDrivenUrl === null;
+
     let coreChanged = false;
-    if (prev.pillar !== nextEnv.activePillar || prev.query !== pillarUrlQuery) {
+    if (prev.pillar !== nextEnv.activePillar || prev.query !== pillarUrlQuery || newlyHydratedCapabilities) {
       this.lastSynced = { pillar: nextEnv.activePillar, query: pillarUrlQuery };
       if (prev.pillar !== nextEnv.activePillar) {
         this.selfDrivenUrl = null;
         this.liveAutocomplete = false;
         if (nextEnv.activePillar && pillarUrlQuery !== '') {
+          const hydrated = this.splitUrlQuery(pillarUrlQuery, nextEnv.activePillar, nextEnv);
           coreChanged = this.patchCore({
-            search: pillarUrlQuery,
+            search: hydrated.text,
+            filters: hydrated.filters,
             scope: nextEnv.activePillar,
             open: false,
             phoneOpen: nextEnv.isPhoneViewport() ? true : this.core.phoneOpen,
@@ -233,6 +268,7 @@ export class SearchController {
         } else {
           coreChanged = this.patchCore({
             search: '',
+            filters: [],
             scope: undefined,
             open: false,
             phoneOpen: false,
@@ -243,8 +279,10 @@ export class SearchController {
       } else {
         this.selfDrivenUrl = null;
         if (pillarUrlQuery !== '') {
+          const hydrated = this.splitUrlQuery(pillarUrlQuery, nextEnv.activePillar, nextEnv);
           coreChanged = this.patchCore({
-            search: pillarUrlQuery,
+            search: hydrated.text,
+            filters: hydrated.filters,
             scope: nextEnv.activePillar,
             open: false,
             phoneOpen: nextEnv.isPhoneViewport() ? true : this.core.phoneOpen,
@@ -252,6 +290,7 @@ export class SearchController {
         } else if (!this.core.open && !pillarResultsOpen) {
           coreChanged = this.patchCore({
             search: '',
+            filters: [],
             scope: undefined,
             phoneOpen: false,
           });
@@ -263,6 +302,7 @@ export class SearchController {
       prevEnv.activePillar !== nextEnv.activePillar
       || prevEnv.capabilitiesLoaded !== nextEnv.capabilitiesLoaded
       || !sameStringList(prevEnv.searchablePillars, nextEnv.searchablePillars)
+      || !sameMailAccounts(prevEnv.mailAccounts, nextEnv.mailAccounts)
       || prevEnv.routeParams?.noteId !== nextEnv.routeParams?.noteId
       || this.snapshot.pillarUrlQuery !== pillarUrlQuery
       || this.snapshot.pillarResultsOpen !== pillarResultsOpen;
@@ -290,6 +330,7 @@ export class SearchController {
     this.liveAutocomplete = false;
     this.patchCore({
       scope: requested,
+      ...(requested === undefined ? { filters: [] } : {}),
       open: nextOpen,
       phoneOpen: isPhone ? true : this.core.phoneOpen,
     });
@@ -299,15 +340,45 @@ export class SearchController {
 
   handleInputValueChange(next: string, reason: string): void {
     if (reason !== 'input-change') return;
-    const nextParsed = parseSearchQuery(next, this.env.searchablePillars, this.core.scope);
-    const canSearch = this.env.searchablePillars.length > 0;
-    const nextSuggestions = nextParsed.commandsOnly || nextParsed.createMode || !canSearch
-      ? { mode: 'none' as const, suggestions: [] as OperatorSuggestion[] }
-      : getOperatorSuggestions(nextParsed.q, {
-        searchablePillars: this.env.searchablePillars,
-        scope: nextParsed.effectiveScope,
-        activePillar: this.env.activePillar,
+
+    let nextScope = this.core.scope;
+    let nextFilters = this.core.filters;
+    let nextText = next;
+
+    // 1. Leading `in:<app> ` (when unscoped and no pills yet) converts to scope pill.
+    if (!nextScope && nextFilters.length === 0) {
+      const appScope = matchLeadingAppScope(nextText, this.env.searchablePillars, true);
+      if (appScope) {
+        nextScope = appScope.pillar;
+        nextText = appScope.rest;
+      }
+    }
+
+    // 2. Recognized operator tokens followed by whitespace convert to inline pills
+    //    (skipped in `>` command mode and `create:` mode).
+    const trimmedStart = nextText.trimStart();
+    const inSpecialMode = nextFilters.length === 0
+      && (trimmedStart.startsWith('>') || /^create:/i.test(trimmedStart));
+    if (!inSpecialMode && /\s/.test(nextText)) {
+      const extracted = extractOperatorTokens(nextText, this.env.searchablePillars, {
+        mailAccounts: this.env.mailAccounts,
+        scope: nextScope ?? this.snapshot.parsed.effectiveScope,
+        onlyFollowedByWhitespace: true,
       });
+      if (extracted.tokens.length > 0) {
+        nextFilters = mergeFilterTokens(nextFilters, extracted.tokens, this.env.searchablePillars, {
+          mailAccounts: this.env.mailAccounts,
+          scope: nextScope ?? this.snapshot.parsed.effectiveScope,
+        });
+        nextText = extracted.rest;
+      }
+    }
+
+    const pillsChanged = nextScope !== this.core.scope || !sameStringList(nextFilters, this.core.filters);
+    const fullQuery = composeSearchQuery(nextFilters, nextText);
+    const nextParsed = parseSearchQuery(fullQuery, this.env.searchablePillars, nextScope, this.env.mailAccounts);
+    const nextSuggestions = computeOperatorSuggestions(nextText, nextFilters, nextParsed, this.env);
+
     const canLiveRefine = Boolean(
       this.env.activePillar
       && this.pillarResultsOpen
@@ -318,17 +389,33 @@ export class SearchController {
     if (canLiveRefine && (!this.core.open || this.liveAutocomplete) && this.env.activePillar) {
       if (nextSuggestions.mode === 'value') {
         this.liveAutocomplete = true;
-        this.patchCore({ search: next, open: true });
+        this.patchCore({ scope: nextScope, filters: nextFilters, search: nextText, open: true });
         this.commit();
         return;
       }
       this.liveAutocomplete = false;
-      this.navigateToPillarResults(this.env.activePillar, nextParsed.q, { replace: true });
+      this.navigateToPillarResults(this.env.activePillar, nextParsed.q, {
+        replace: true,
+        preserveInput: { filters: nextFilters, search: nextText, scope: nextScope ?? this.env.activePillar },
+      });
+      if (pillsChanged) {
+        this.host.focusInput({ cursorAtEnd: true, cursorPos: nextText.length });
+      }
       return;
     }
+
     this.liveAutocomplete = false;
-    this.patchCore({ search: next, open: true });
+    this.patchCore({
+      scope: nextScope,
+      filters: nextFilters,
+      search: nextText,
+      settledQuery: pillsChanged && nextParsed.q ? nextParsed.q : this.core.settledQuery,
+      open: true,
+    });
     this.commit();
+    if (pillsChanged) {
+      this.host.focusInput({ cursorAtEnd: true, cursorPos: nextText.length });
+    }
   }
 
   handleOpenChange(nextOpen: boolean, reason: string): SearchOpenChangeOutcome {
@@ -346,8 +433,8 @@ export class SearchController {
         this.commit();
         return { cancel: false };
       }
-      if (this.core.search !== '' || (this.env.activePillar && this.pillarResultsOpen)) {
-        this.patchCore({ search: '' });
+      if (this.core.search !== '' || this.core.filters.length > 0 || (this.env.activePillar && this.pillarResultsOpen)) {
+        this.patchCore({ search: '', filters: [] });
         this.commit();
         if (this.env.activePillar && this.pillarResultsOpen) {
           this.clearActivePillarSearch();
@@ -371,26 +458,66 @@ export class SearchController {
   handleSelect(entry: SearchEntry | null): void {
     if (!entry || entry.disabled) return;
     if (entry.kind === 'operator' && entry.operatorSuggestion) {
-      const nextText = applyOperatorSuggestion(this.core.search, entry.operatorSuggestion);
-      const nextParsed = parseSearchQuery(nextText, this.env.searchablePillars, this.core.scope);
-      if (
-        this.liveAutocomplete
-        && entry.operatorSuggestion.complete
-        && this.env.activePillar
-        && this.pillarResultsOpen
-        && nextParsed.effectiveScope === this.env.activePillar
-      ) {
+      if (entry.operatorSuggestion.scopePillar) {
+        const nextText = removeOperatorToken(this.core.search, {
+          start: entry.operatorSuggestion.replaceStart,
+          end: entry.operatorSuggestion.replaceEnd,
+        });
         this.liveAutocomplete = false;
-        this.navigateToPillarResults(this.env.activePillar, nextParsed.q, { replace: true });
-        this.host.focusInput({ cursorAtEnd: true, defer: true });
+        this.keepOpenOnItemPress = true;
+        const fullQuery = composeSearchQuery(this.core.filters, nextText);
+        this.patchCore({
+          scope: entry.operatorSuggestion.scopePillar,
+          search: nextText,
+          settledQuery: fullQuery.trim(),
+          open: true,
+        });
+        this.commit();
+        this.host.focusInput({ cursorAtEnd: true, cursorPos: nextText.length, defer: true });
         return;
       }
+      if (entry.operatorSuggestion.complete) {
+        const rawToken = entry.operatorSuggestion.insertText.trim();
+        const nextText = removeOperatorToken(this.core.search, {
+          start: entry.operatorSuggestion.replaceStart,
+          end: entry.operatorSuggestion.replaceEnd,
+        });
+        const nextFilters = mergeFilterTokens(this.core.filters, [rawToken], this.env.searchablePillars, {
+          mailAccounts: this.env.mailAccounts,
+          scope: this.core.scope ?? this.snapshot.parsed.effectiveScope,
+          acceptAnyMailInAccount: (this.core.scope ?? this.snapshot.parsed.effectiveScope) === 'mail',
+        });
+        const fullQuery = composeSearchQuery(nextFilters, nextText);
+        const nextParsed = parseSearchQuery(fullQuery, this.env.searchablePillars, this.core.scope, this.env.mailAccounts);
+        if (
+          this.liveAutocomplete
+          && this.env.activePillar
+          && this.pillarResultsOpen
+          && nextParsed.effectiveScope === this.env.activePillar
+        ) {
+          this.liveAutocomplete = false;
+          this.navigateToPillarResults(this.env.activePillar, nextParsed.q, {
+            replace: true,
+            preserveInput: { filters: nextFilters, search: nextText, scope: this.core.scope ?? this.env.activePillar },
+          });
+          this.host.focusInput({ cursorAtEnd: true, cursorPos: nextText.length, defer: true });
+          return;
+        }
+        this.keepOpenOnItemPress = true;
+        this.patchCore({
+          filters: nextFilters,
+          search: nextText,
+          settledQuery: nextParsed.q || this.core.settledQuery,
+          open: true,
+        });
+        this.commit();
+        this.host.focusInput({ cursorAtEnd: true, cursorPos: nextText.length, defer: true });
+        return;
+      }
+      const nextText = applyOperatorSuggestion(this.core.search, entry.operatorSuggestion);
       this.keepOpenOnItemPress = true;
       this.patchCore({
         search: nextText,
-        settledQuery: entry.operatorSuggestion.complete && nextParsed.q
-          ? nextParsed.q
-          : this.core.settledQuery,
         open: true,
       });
       this.commit();
@@ -400,11 +527,13 @@ export class SearchController {
 
     this.liveAutocomplete = false;
     if (entry.kind === 'recent' && entry.recentQuery) {
+      const hydrated = this.splitUrlQuery(entry.recentQuery, entry.recentScope, this.env);
       this.keepOpenOnItemPress = true;
       this.patchCore({
         scope: entry.recentScope,
-        search: entry.recentQuery,
-        settledQuery: entry.recentQuery,
+        filters: hydrated.filters,
+        search: hydrated.text,
+        settledQuery: composeSearchQuery(hydrated.filters, hydrated.text).trim(),
         open: true,
       });
       this.commit();
@@ -421,6 +550,7 @@ export class SearchController {
     }
     this.patchCore({
       search: '',
+      filters: [],
       scope: undefined,
       open: false,
       phoneOpen: false,
@@ -431,12 +561,63 @@ export class SearchController {
   }
 
   handleKeyDown(input: SearchKeyDownInput): SearchKeyDownOutcome {
-    const { key, shiftKey, isComposing, highlightedEntry, operatorEntries, visibleEntries } = input;
+    const { key, shiftKey, isComposing, selectionStart, selectionEnd, highlightedEntry, operatorEntries, visibleEntries } = input;
     if (isComposing) {
       if (key === 'Enter' || key === 'Escape') {
         return { preventDefault: false, stopPropagation: false, preventBaseUIHandler: true };
       }
       return NOOP_KEY_OUTCOME;
+    }
+
+    const caretAtEnd = (selectionStart === undefined || selectionStart === null)
+      || (selectionStart === selectionEnd && selectionEnd === this.core.search.length);
+    if (key === ' ' && caretAtEnd) {
+      if (!this.core.scope && this.core.filters.length === 0) {
+        const appScope = matchLeadingAppScope(this.core.search, this.env.searchablePillars, false);
+        if (appScope) {
+          this.liveAutocomplete = false;
+          this.patchCore({
+            scope: appScope.pillar,
+            search: '',
+            open: true,
+          });
+          this.commit();
+          this.host.focusInput({ cursorAtEnd: true, cursorPos: 0 });
+          return { preventDefault: true, stopPropagation: false, preventBaseUIHandler: true };
+        }
+      }
+      if (!this.snapshot.parsed.commandsOnly && !this.snapshot.parsed.createMode) {
+        const trailing = matchTrailingOperatorToken(this.core.search, this.env.searchablePillars, {
+          mailAccounts: this.env.mailAccounts,
+          scope: this.snapshot.parsed.effectiveScope,
+        });
+        if (trailing) {
+          const nextFilters = mergeFilterTokens(this.core.filters, [trailing.token], this.env.searchablePillars, {
+            mailAccounts: this.env.mailAccounts,
+            scope: this.snapshot.parsed.effectiveScope,
+          });
+          const fullQuery = composeSearchQuery(nextFilters, trailing.rest);
+          const nextParsed = parseSearchQuery(fullQuery, this.env.searchablePillars, this.core.scope, this.env.mailAccounts);
+          if (this.snapshot.inLiveRefinement && this.env.activePillar && nextParsed.effectiveScope === this.env.activePillar) {
+            this.liveAutocomplete = false;
+            this.navigateToPillarResults(this.env.activePillar, nextParsed.q, {
+              replace: true,
+              preserveInput: { filters: nextFilters, search: trailing.rest, scope: this.core.scope ?? this.env.activePillar },
+            });
+          } else {
+            this.liveAutocomplete = false;
+            this.patchCore({
+              filters: nextFilters,
+              search: trailing.rest,
+              settledQuery: nextParsed.q || this.core.settledQuery,
+              open: true,
+            });
+            this.commit();
+          }
+          this.host.focusInput({ cursorAtEnd: true, cursorPos: trailing.rest.length });
+          return { preventDefault: true, stopPropagation: false, preventBaseUIHandler: true };
+        }
+      }
     }
 
     if (key === 'Tab' && !shiftKey && this.core.open && operatorEntries.length > 0) {
@@ -449,10 +630,32 @@ export class SearchController {
       }
     }
 
-    if (key === 'Enter' && this.core.open && !highlightedEntry && this.core.search.trim() !== '' && visibleEntries.length > 0) {
+    if (key === 'Enter' && this.core.open && !highlightedEntry && (this.core.search.trim() !== '' || this.core.filters.length > 0) && visibleEntries.length > 0) {
       const firstEnabled = visibleEntries.find((item) => !item.disabled);
       if (firstEnabled) {
         this.handleSelect(firstEnabled);
+        return { preventDefault: true, stopPropagation: false, preventBaseUIHandler: true };
+      }
+    }
+
+    if (key === 'Enter' && !this.core.open && this.env.activePillar && this.pillarResultsOpen && this.core.search.trim() !== '') {
+      const extracted = extractOperatorTokens(this.core.search, this.env.searchablePillars, {
+        mailAccounts: this.env.mailAccounts,
+        scope: this.env.activePillar,
+        acceptAnyMailInAccount: this.env.activePillar === 'mail',
+      });
+      if (extracted.tokens.length > 0) {
+        const nextFilters = mergeFilterTokens(this.core.filters, extracted.tokens, this.env.searchablePillars, {
+          mailAccounts: this.env.mailAccounts,
+          scope: this.env.activePillar,
+          acceptAnyMailInAccount: this.env.activePillar === 'mail',
+        });
+        const fullQuery = composeSearchQuery(nextFilters, extracted.rest);
+        this.navigateToPillarResults(this.env.activePillar, fullQuery, {
+          replace: true,
+          preserveInput: { filters: nextFilters, search: extracted.rest, scope: this.core.scope ?? this.env.activePillar },
+        });
+        this.host.focusInput({ cursorAtEnd: true, cursorPos: extracted.rest.length });
         return { preventDefault: true, stopPropagation: false, preventBaseUIHandler: true };
       }
     }
@@ -462,13 +665,13 @@ export class SearchController {
         this.liveAutocomplete = false;
         this.patchCore({ open: false });
         this.commit();
-      } else if (this.core.search !== '') {
+      } else if (this.core.search !== '' || this.core.filters.length > 0) {
         if (this.env.activePillar && this.pillarResultsOpen) {
-          this.patchCore({ search: '' });
+          this.patchCore({ search: '', filters: [] });
           this.commit();
           this.clearActivePillarSearch();
         } else {
-          this.patchCore({ search: '', open: true });
+          this.patchCore({ search: '', filters: [], open: true });
           this.commit();
         }
       } else {
@@ -477,10 +680,18 @@ export class SearchController {
       return { preventDefault: true, stopPropagation: true, preventBaseUIHandler: true };
     }
 
-    if (key === 'Backspace' && this.core.scope && this.core.search === '') {
-      this.patchCore({ scope: undefined });
-      this.commit();
-      return NOOP_KEY_OUTCOME;
+    const caretAtStart = this.core.search === ''
+      || (selectionStart === 0 && selectionEnd === 0);
+    if (key === 'Backspace' && caretAtStart) {
+      if (this.core.filters.length > 0) {
+        this.removeFilterAtIndex(this.core.filters.length - 1);
+        return { preventDefault: true, stopPropagation: false, preventBaseUIHandler: true };
+      }
+      if (this.core.scope && this.core.search === '') {
+        this.patchCore({ scope: undefined });
+        this.commit();
+        return NOOP_KEY_OUTCOME;
+      }
     }
 
     if (key === 'ArrowDown' && !this.core.open && this.env.activePillar && this.pillarResultsOpen) {
@@ -502,7 +713,7 @@ export class SearchController {
   }
 
   closePhoneSearch(): void {
-    this.patchCore({ search: '' });
+    this.patchCore({ search: '', filters: [] });
     if (this.env.activePillar && this.pillarResultsOpen) {
       this.clearActivePillarSearch();
     }
@@ -517,11 +728,11 @@ export class SearchController {
 
   clearInput(): void {
     if (this.env.activePillar && this.pillarResultsOpen) {
-      this.patchCore({ search: '' });
+      this.patchCore({ search: '', filters: [] });
       this.commit();
       this.clearActivePillarSearch();
     } else {
-      this.patchCore({ search: '', open: true });
+      this.patchCore({ search: '', filters: [], open: true });
       this.commit();
     }
     this.host.focusInput();
@@ -529,10 +740,14 @@ export class SearchController {
 
   removeScopeChip(): void {
     const { effectiveScope, scopeSource } = this.snapshot.parsed;
+    const opts = { mailAccounts: this.env.mailAccounts, acceptAnyMailInAccount: effectiveScope === 'mail' };
     const nextSearch = scopeSource === 'auto' && effectiveScope
-      ? stripPillarExclusiveOperators(this.core.search, effectiveScope)
+      ? stripPillarExclusiveOperators(this.core.search, effectiveScope, opts)
       : this.core.search;
-    this.patchCore({ search: nextSearch, scope: undefined, open: true });
+    const nextFilters = scopeSource === 'auto' && effectiveScope
+      ? filterOutPillarExclusiveTokens(this.core.filters, effectiveScope, opts)
+      : this.core.filters;
+    this.patchCore({ search: nextSearch, filters: nextFilters, scope: undefined, open: true });
     this.commit();
     this.host.focusInput();
   }
@@ -541,8 +756,10 @@ export class SearchController {
     const { effectiveScope, scopeSource, typedPillar, q } = this.snapshot.parsed;
     const active = effectiveScope === pillar;
     if (active && scopeSource === 'auto') {
+      const opts = { mailAccounts: this.env.mailAccounts, acceptAnyMailInAccount: pillar === 'mail' };
       this.patchCore({
-        search: stripPillarExclusiveOperators(this.core.search, pillar),
+        search: stripPillarExclusiveOperators(this.core.search, pillar, opts),
+        filters: filterOutPillarExclusiveTokens(this.core.filters, pillar, opts),
         scope: undefined,
         open: true,
       });
@@ -557,34 +774,89 @@ export class SearchController {
     this.host.focusInput();
   }
 
+  removeFilterPill(pillId: string): void {
+    const index = this.snapshot.filterPills.findIndex((pill) => pill.id === pillId);
+    if (index < 0) return;
+    this.removeFilterAtIndex(index);
+  }
+
+  private removeFilterAtIndex(index: number): void {
+    if (index < 0 || index >= this.core.filters.length) return;
+    const nextFilters = this.core.filters.filter((_, i) => i !== index);
+    const trimmedSearch = this.core.search.trim();
+    const fullQuery = composeSearchQuery(nextFilters, trimmedSearch);
+    if (this.env.activePillar && this.pillarResultsOpen && !this.core.open) {
+      if (fullQuery.trim() === '') {
+        this.patchCore({ filters: [], search: '' });
+        this.commit();
+        this.clearActivePillarSearch();
+      } else {
+        this.navigateToPillarResults(this.env.activePillar, fullQuery, {
+          replace: true,
+          preserveInput: { filters: nextFilters, search: trimmedSearch, scope: this.core.scope ?? this.env.activePillar },
+        });
+      }
+      this.host.focusInput({ cursorAtEnd: true, cursorPos: trimmedSearch.length });
+      return;
+    }
+    this.patchCore({
+      filters: nextFilters,
+      search: trimmedSearch,
+      settledQuery: fullQuery.trim(),
+      open: true,
+    });
+    this.commit();
+    this.host.focusInput({ cursorAtEnd: true, cursorPos: trimmedSearch.length });
+  }
+
   toggleOperatorChip(canonicalToken: string, pillar: SearchPillar): void {
     const nextQ = toggleOperatorToken(this.snapshot.parsed.q, canonicalToken, pillar);
-    this.applyQueryUpdate(nextQ);
+    this.applyQueryUpdate(nextQ, pillar);
   }
 
   removeOperatorChip(target: Pick<ParsedOperator, 'start' | 'end'>): void {
     const nextQ = removeOperatorToken(this.snapshot.parsed.q, target);
-    this.applyQueryUpdate(nextQ);
+    this.applyQueryUpdate(nextQ, this.snapshot.parsed.effectiveScope);
   }
 
-  private applyQueryUpdate(nextQ: string): void {
+  private applyQueryUpdate(nextQ: string, scope: SearchPillar | undefined): void {
     const { typedPillar, term } = this.snapshot.parsed;
-    const leadingSpaces = this.core.search.length - term.length;
-    const prefix = typedPillar ? this.core.search.slice(0, leadingSpaces + typedPillar.length + 1) : '';
-    const nextSearch = prefix ? (nextQ ? `${prefix} ${nextQ}` : prefix) : nextQ;
+    if (typedPillar && this.core.filters.length === 0) {
+      const leadingSpaces = this.core.search.length - term.length;
+      const prefix = this.core.search.slice(0, leadingSpaces + typedPillar.length + 1);
+      const nextSearch = nextQ ? `${prefix} ${nextQ}` : prefix;
+      this.patchCore({
+        search: nextSearch,
+        settledQuery: nextQ,
+        open: true,
+      });
+      this.commit();
+      this.host.focusInput({ cursorAtEnd: true, cursorPos: nextSearch.length });
+      return;
+    }
+    const hydrated = this.splitUrlQuery(nextQ, scope, this.env);
     this.patchCore({
-      search: nextSearch,
-      settledQuery: nextQ,
+      filters: hydrated.filters,
+      search: hydrated.text,
+      settledQuery: composeSearchQuery(hydrated.filters, hydrated.text).trim(),
       open: true,
     });
     this.commit();
-    this.host.focusInput({ cursorAtEnd: true, cursorPos: nextSearch.length });
+    this.host.focusInput({ cursorAtEnd: true, cursorPos: hydrated.text.length });
   }
 
   navigateToPillarResults(
     targetPillar: SearchPillar,
     rawQuery: string,
-    { replace = false, recordRecent = false }: { replace?: boolean; recordRecent?: boolean } = {},
+    {
+      replace = false,
+      recordRecent = false,
+      preserveInput,
+    }: {
+      replace?: boolean;
+      recordRecent?: boolean;
+      preserveInput?: { filters: string[]; search: string; scope?: SearchPillar };
+    } = {},
   ): void {
     const trimmed = rawQuery.trim();
     if (recordRecent && trimmed) {
@@ -599,9 +871,13 @@ export class SearchController {
       routeParams: this.env.routeParams,
     });
     this.selfDrivenUrl = plan.expectedUrlQuery;
+    const nextInput = preserveInput
+      ? { filters: preserveInput.filters, text: preserveInput.search }
+      : this.splitUrlQuery(plan.inputValue, targetPillar, this.env);
     this.patchCore({
-      search: plan.inputValue,
-      scope: targetPillar,
+      search: nextInput.text,
+      filters: nextInput.filters,
+      scope: preserveInput?.scope ?? targetPillar,
       open: false,
       phoneOpen: this.env.isPhoneViewport() && plan.keepPhoneOpen ? true : this.core.phoneOpen,
     });
@@ -630,6 +906,30 @@ export class SearchController {
     this.host.blurInput();
   }
 
+  private effectiveSearchablePillars(
+    env: SearchControllerEnvironment,
+    pillar?: SearchPillar,
+  ): readonly SearchPillar[] {
+    if (!env.capabilitiesLoaded && pillar && !env.searchablePillars.includes(pillar)) {
+      return [...env.searchablePillars, pillar];
+    }
+    return env.searchablePillars;
+  }
+
+  private splitUrlQuery(
+    raw: string,
+    pillar: SearchPillar | undefined,
+    env: SearchControllerEnvironment,
+  ): { filters: string[]; text: string } {
+    if (!raw.trim()) return { filters: [], text: '' };
+    const extracted = extractOperatorTokens(raw, this.effectiveSearchablePillars(env, pillar), {
+      mailAccounts: env.mailAccounts,
+      scope: pillar,
+      acceptAnyMailInAccount: pillar === 'mail',
+    });
+    return { filters: extracted.tokens, text: extracted.rest };
+  }
+
   private readPillarUrl(env: SearchControllerEnvironment): { pillarUrlQuery: string; pillarResultsOpen: boolean } {
     if (!env.activePillar) {
       return { pillarUrlQuery: '', pillarResultsOpen: false };
@@ -655,6 +955,10 @@ export class SearchController {
       this.core.search = patch.search;
       changed = true;
     }
+    if (patch.filters !== undefined && !sameStringList(patch.filters, this.core.filters)) {
+      this.core.filters = [...patch.filters];
+      changed = true;
+    }
     if ('scope' in patch && patch.scope !== this.core.scope) {
       this.core.scope = patch.scope;
       changed = true;
@@ -667,10 +971,21 @@ export class SearchController {
   }
 
   private buildSnapshot(): SearchControllerState {
-    const parsed = parseSearchQuery(this.core.search, this.env.searchablePillars, this.core.scope);
-    const operatorSuggestions = computeOperatorSuggestions(this.core.search, parsed, this.env);
-    const bareOperatorOnly = !parsed.createMode && parsed.q !== '' && /^-?[a-z]+:$/i.test(parsed.q);
+    const fullQuery = composeSearchQuery(this.core.filters, this.core.search);
+    const effectivePillars = this.effectiveSearchablePillars(this.env, this.core.scope ?? this.env.activePillar);
+    const parsed = parseSearchQuery(fullQuery, effectivePillars, this.core.scope, this.env.mailAccounts);
+    const filterPills = buildFilterPills(this.core.filters, effectivePillars, {
+      mailAccounts: this.env.mailAccounts,
+      scope: parsed.effectiveScope,
+      acceptAnyMailInAccount: parsed.effectiveScope === 'mail',
+    });
+    const operatorSuggestions = computeOperatorSuggestions(this.core.search, this.core.filters, parsed, this.env);
+    const bareOperatorOnly = !parsed.createMode
+      && this.core.filters.length === 0
+      && parsed.q !== ''
+      && /^-?[a-z]+:$/i.test(parsed.q);
     const incompleteValueOnly = !parsed.createMode
+      && this.core.filters.length === 0
       && parsed.q !== ''
       && operatorSuggestions.mode === 'value'
       && parsed.operators.length === 0
@@ -712,6 +1027,8 @@ export class SearchController {
       open: this.core.open,
       phoneOpen: this.core.phoneOpen,
       search: this.core.search,
+      filters: this.core.filters,
+      filterPills,
       scope: this.core.scope,
       settledQuery: this.core.settledQuery,
       pillarUrlQuery: this.pillarUrlQuery,
@@ -782,6 +1099,20 @@ function sameStringList(a: readonly string[], b: readonly string[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
     if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function sameMailAccounts(
+  a: readonly SearchMailAccount[] | undefined,
+  b: readonly SearchMailAccount[] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i]!.id !== b[i]!.id || a[i]!.name !== b[i]!.name || a[i]!.email !== b[i]!.email) {
+      return false;
+    }
   }
   return true;
 }

@@ -30,20 +30,20 @@ test.describe('with Drive available', () => {
     expect(search.x + search.width).toBeLessThan(userMenu.x);
     expect(Math.abs(search.x + search.width / 2 - pageWidth / 2)).toBeLessThanOrEqual(1);
     expect(pageWidth - (userMenu.x + userMenu.width)).toBeLessThanOrEqual(16);
-    // + New, Task List toggle, and notifications have their places, in that order, before the User menu,
+    // + New, Workbench toggle, and notifications have their places, in that order, before the User menu,
     // with breathing room between them and a circular Notification Bell matching the avatar.
     expect(await header.locator('.workspace-header-actions > [data-testid]')
       .evaluateAll((slots) => slots.map((slot) => slot.getAttribute('data-testid'))))
-      .toEqual(['header-new-slot', 'header-tasks-slot', 'header-notifications-slot', 'profile-menu']);
+      .toEqual(['header-new-slot', 'header-workbench-slot', 'header-notifications-slot', 'profile-menu']);
     const newSlot = (await header.getByTestId('header-new-slot').boundingBox())!;
-    const tasksSlot = (await header.getByTestId('header-tasks-slot').boundingBox())!;
+    const workbenchSlot = (await header.getByTestId('header-workbench-slot').boundingBox())!;
     const bell = header.getByTestId('notification-bell');
     const bellBox = (await bell.boundingBox())!;
     const bellCircle = bell.locator('.header-notifications-circle');
     const bellCircleBox = (await bellCircle.boundingBox())!;
     const avatarBox = (await header.getByTestId('profile-menu').locator('.user-avatar').boundingBox())!;
-    expect(tasksSlot.x - (newSlot.x + newSlot.width)).toBeGreaterThanOrEqual(8);
-    expect(bellBox.x - (tasksSlot.x + tasksSlot.width)).toBeGreaterThanOrEqual(8);
+    expect(workbenchSlot.x - (newSlot.x + newSlot.width)).toBeGreaterThanOrEqual(8);
+    expect(bellBox.x - (workbenchSlot.x + workbenchSlot.width)).toBeGreaterThanOrEqual(8);
     expect(userMenu.x - (bellBox.x + bellBox.width)).toBeGreaterThanOrEqual(8);
     expect(bellBox.width).toBe(bellBox.height);
     expect(bellBox.width).toBe(userMenu.width);
@@ -62,6 +62,7 @@ test.describe('with Drive available', () => {
     // A long page scrolls under the header; the header and the rail stay put.
     await page.goto('/settings/shortcuts');
     await expect(page.getByRole('heading', { level: 1, name: 'Keyboard shortcuts' })).toBeVisible();
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight)).toBeGreaterThan(200);
     await page.mouse.move(720, 500);
     await page.mouse.wheel(0, 600);
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(200);
@@ -92,11 +93,13 @@ test.describe('with Drive available', () => {
 
     let menu = await openUserMenu(page);
     await expect(userTip).toHaveCount(0);
-    await expect(menu.getByRole('menuitem')).toHaveText([/^\s*User Settings/, /^\s*Admin$/, /^\s*Activity & uploads$/, /^\s*Keyboard shortcuts/, /^\s*Sign out$/]);
+    await expect(menu.getByRole('menuitem')).toHaveText([/^\s*User Settings/, /^\s*Admin/, /^\s*Activity & uploads$/, /^\s*Keyboard shortcuts/, /^\s*Sign out$/]);
     await expect(menu.getByTestId('user-menu-account')).toContainText(admin.email);
     // Each item is one line, its shortcut beside its name.
     const settingsKeys = process.platform === 'darwin' ? ['⌥', '⇧', 'S'] : ['Alt', 'Shift', 'S'];
+    const adminKeys = process.platform === 'darwin' ? ['⌥', '⇧', 'A'] : ['Alt', 'Shift', 'A'];
     await expect(menu.getByRole('menuitem', { name: 'User Settings' }).locator('kbd')).toHaveText(settingsKeys);
+    await expect(menu.getByTestId('admin-nav').locator('kbd')).toHaveText(adminKeys);
     expect((await menu.getByRole('menuitem', { name: 'User Settings' }).boundingBox())!.height)
       .toBe((await menu.getByRole('menuitem', { name: 'Sign out' }).boundingBox())!.height);
     // It drops down from the avatar, inside the window.
@@ -111,6 +114,7 @@ test.describe('with Drive available', () => {
     await expect(avatar).not.toHaveCSS('box-shadow', 'none');
     menu = await openUserMenu(page);
     await expect(menu.getByTestId('admin-nav')).toHaveText(/Admin/);
+    await expect(menu.getByTestId('admin-nav').getByTestId('key-chips')).toBeVisible();
     await menu.getByTestId('admin-nav').click();
     await expect(page).toHaveURL(/\/admin/);
     await expect(avatar).not.toHaveCSS('box-shadow', 'none');
@@ -169,7 +173,7 @@ test('on a phone the header fits the screen above the page, with the Pillars alo
     expect(bar.y + bar.height, path).toBeLessThanOrEqual(844);
     await expect(tabBar.getByRole('link'), path).toHaveCount(6);
     await expect(page.getByTestId('rail-toggle'), path).toBeHidden();
-    await expect(page.getByTestId('task-list-toggle'), path).toBeHidden();
+    await expect(page.getByTestId('workbench-toggle'), path).toBeHidden();
   }
 
   // The menu opens inside the screen.
@@ -177,7 +181,146 @@ test('on a phone the header fits the screen above the page, with the Pillars alo
   const popup = (await menu.boundingBox())!;
   expect(popup.x).toBeGreaterThanOrEqual(0);
   expect(popup.x + popup.width).toBeLessThanOrEqual(390);
+  const appearanceGroup = menu.getByRole('group', { name: 'Appearance' });
+  await expect(appearanceGroup).toBeVisible();
+  const groupBox = (await appearanceGroup.boundingBox())!;
+  expect(groupBox.x).toBeGreaterThanOrEqual(popup.x);
+  expect(groupBox.x + groupBox.width).toBeLessThanOrEqual(popup.x + popup.width + 1);
   await expect(menu.getByRole('menuitem', { name: 'Sign out' })).toBeVisible();
+});
+
+test('User menu switches Light, Dark, and System appearance with keyboard nav, pre-load fallback, reload persistence, and cross-tab sync', async ({ page, context, origin }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+  const seedResp = await context.request.patch(origin + '/api/v1/me/preferences', {
+    headers: { Origin: origin },
+    data: { theme: 'nordic', mode: 'system', surface: 'flat' },
+  });
+  expect(seedResp.ok()).toBe(true);
+
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.goto('/calendar');
+  const html = page.locator('html');
+  await expect(html).toHaveAttribute('data-theme', 'nordic');
+  await expect(html).toHaveAttribute('data-surface', 'flat');
+  await expect(html).toHaveAttribute('data-mode', 'light');
+
+  const waitPrefPatch = () =>
+    page.waitForResponse((response) =>
+      response.url().endsWith('/api/v1/me/preferences')
+      && response.request().method() === 'PATCH'
+      && response.ok(),
+    );
+
+  // Switcher renders Light, Dark, System with Sun, Moon, Monitor icons and stays open on selection.
+  const menu = await openUserMenu(page);
+  const group = menu.getByRole('group', { name: 'Appearance' });
+  await expect(group).toBeVisible();
+  const lightOption = group.getByRole('menuitemradio', { name: 'Light', exact: true });
+  const darkOption = group.getByRole('menuitemradio', { name: 'Dark', exact: true });
+  const systemOption = group.getByRole('menuitemradio', { name: 'System', exact: true });
+  await expect(group.getByRole('menuitemradio')).toHaveText(['Light', 'Dark', 'System']);
+  await expect(lightOption.locator('svg')).toHaveClass(/lucide-sun\b/);
+  await expect(darkOption.locator('svg')).toHaveClass(/lucide-moon\b/);
+  await expect(systemOption.locator('svg')).toHaveClass(/lucide-monitor\b/);
+  await expect(systemOption).toHaveAttribute('aria-checked', 'true');
+
+  const patchDark = waitPrefPatch();
+  await darkOption.click();
+  await expect(menu).toBeVisible();
+  await expect(darkOption).toHaveAttribute('aria-checked', 'true');
+  await expect(html).toHaveAttribute('data-mode', 'dark');
+  await expect(html).toHaveAttribute('data-theme', 'nordic');
+  await expect(html).toHaveAttribute('data-surface', 'flat');
+  await patchDark;
+
+  // Keyboard navigation steps through the radio items and activates with Enter, then Escape closes.
+  await darkOption.focus();
+  await page.keyboard.press('ArrowUp');
+  await expect(lightOption).toBeFocused();
+  const patchLight = waitPrefPatch();
+  await page.keyboard.press('Enter');
+  await expect(menu).toBeVisible();
+  await expect(lightOption).toHaveAttribute('aria-checked', 'true');
+  await expect(html).toHaveAttribute('data-mode', 'light');
+  await patchLight;
+
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await expect(systemOption).toBeFocused();
+  const patchSystem = waitPrefPatch();
+  await page.keyboard.press('Space');
+  await expect(systemOption).toHaveAttribute('aria-checked', 'true');
+  await patchSystem;
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect(html).toHaveAttribute('data-mode', 'dark');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect(html).toHaveAttribute('data-mode', 'light');
+
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'User menu', exact: true })).toBeFocused();
+
+  // Cross-tab sync: switching mode in tab 1 updates tab 2 and survives reload.
+  const tab2 = await context.newPage();
+  try {
+    await tab2.setViewportSize({ width: 1440, height: 900 });
+    await tab2.emulateMedia({ colorScheme: 'light' });
+    await tab2.goto('/contacts');
+    await expect(tab2.locator('html')).toHaveAttribute('data-mode', 'light');
+
+    const menu1 = await openUserMenu(page);
+    const patchTabDark = waitPrefPatch();
+    await menu1.getByRole('menuitemradio', { name: 'Dark', exact: true }).click();
+    await patchTabDark;
+
+    await expect(tab2.locator('html')).toHaveAttribute('data-mode', 'dark');
+    const menu2 = await openUserMenu(tab2);
+    await expect(menu2.getByRole('menuitemradio', { name: 'Dark', exact: true })).toHaveAttribute('aria-checked', 'true');
+  } finally {
+    await tab2.close();
+  }
+
+  await page.reload();
+  await expect(html).toHaveAttribute('data-mode', 'dark');
+  await expect(html).toHaveAttribute('data-theme', 'nordic');
+  await expect(html).toHaveAttribute('data-surface', 'flat');
+
+  // Pre-load fallback: User menu works cleanly even before GET /api/v1/me/preferences finishes.
+  let releaseGet!: () => void;
+  const getBlocked = new Promise<void>((resolve) => { releaseGet = resolve; });
+  let sawBlockedGet!: () => void;
+  const waitedForGet = new Promise<void>((resolve) => { sawBlockedGet = resolve; });
+  let blockedOnce = false;
+  await page.route('**/api/v1/me/preferences', async (route) => {
+    if (route.request().method() === 'GET' && !blockedOnce) {
+      blockedOnce = true;
+      sawBlockedGet();
+      await getBlocked;
+    }
+    await route.continue().catch(() => undefined);
+  });
+
+  try {
+    await page.goto('/calendar');
+    await waitedForGet;
+
+    const preLoadMenu = await openUserMenu(page);
+    await expect(preLoadMenu.getByRole('menuitemradio', { name: 'Dark', exact: true })).toHaveAttribute('aria-checked', 'true');
+    const patchPreLoad = waitPrefPatch();
+    await preLoadMenu.getByRole('menuitemradio', { name: 'Light', exact: true }).click();
+    await expect(html).toHaveAttribute('data-mode', 'light');
+    await expect(preLoadMenu.getByRole('menuitemradio', { name: 'Light', exact: true })).toHaveAttribute('aria-checked', 'true');
+    await patchPreLoad;
+  } finally {
+    releaseGet();
+    await page.unroute('**/api/v1/me/preferences');
+  }
+
+  await page.reload();
+  await expect(html).toHaveAttribute('data-mode', 'light');
+  await expect(html).toHaveAttribute('data-theme', 'nordic');
+  await expect(html).toHaveAttribute('data-surface', 'flat');
 });
 
 test('every Pillar has the same rail pin, and the sidebar toggle names itself on hover and on focus', async ({ page, context, origin }) => {
@@ -223,10 +366,11 @@ test('every Pillar has the same rail pin, and the sidebar toggle names itself on
   await expect(rail).toHaveAttribute('data-expanded', 'false');
 
   // The sidebar toggle says what it does, with its shortcut: on hover...
+  const sidebarKeys = process.platform === 'darwin' ? ['⌃', '['] : ['Ctrl', '['];
   const sidebarToggle = page.getByTestId('sidebar-toggle');
   await sidebarToggle.hover();
   await expect(tip('Hide sidebar')).toBeVisible();
-  await expect(tip('Hide sidebar').locator('kbd')).toHaveText('[');
+  await expect(tip('Hide sidebar').locator('kbd')).toHaveText(sidebarKeys);
   await sidebarToggle.click();
   await expect(page.getByTestId('pillar-sidebar')).toBeHidden();
   await page.mouse.move(720, 600);
@@ -238,5 +382,5 @@ test('every Pillar has the same rail pin, and the sidebar toggle names itself on
   await sidebarToggle.focus();
   await expect(sidebarToggle).toBeFocused();
   await expect(tip('Show sidebar')).toBeVisible();
-  await expect(tip('Show sidebar').locator('kbd')).toHaveText('[');
+  await expect(tip('Show sidebar').locator('kbd')).toHaveText(sidebarKeys);
 });

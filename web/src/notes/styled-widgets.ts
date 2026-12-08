@@ -159,6 +159,21 @@ export class CalloutLabel extends WidgetType {
   }
 }
 
+/**
+ * Marker box widths in `em` units so hanging indents match both Notes
+ * (`0.96875rem`) and Standalone/Workbench (`0.84375rem`) editors identically.
+ * TaskWidget horizontal footprint: 0.1em start + 1.05em box + 0.45em end = 1.6em.
+ */
+export const BULLET_MARKER_WIDTH_EM = 1.5;
+export const TASK_MARKER_WIDTH_EM = 1.6;
+export const LIST_INDENT_STEP_EM = 0.75;
+
+/** Width in `em` for an ordered list marker (`1.`, `10.`, `100.`, `1)`). */
+export function orderedMarkerWidthEm(marker: string): number {
+  const digits = Math.max(1, marker.replace(/\D/g, '').length);
+  return Number((0.85 + 0.65 * digits).toFixed(3));
+}
+
 /** A list marker in Styled mode: a bullet glyph, or the item's number. */
 export class ListMarkWidget extends WidgetType {
   constructor(readonly text: string) {

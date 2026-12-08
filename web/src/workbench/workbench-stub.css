@@ -1,0 +1,68 @@
+@reference "../styles.css";
+
+@layer components.workbench {
+  .workbench-toggle {
+    @apply relative grid size-9 shrink-0 place-items-center rounded-full;
+    min-inline-size: var(--control-size);
+    min-block-size: var(--control-size);
+    color: var(--text-secondary);
+  }
+
+  .workbench-toggle-circle {
+    @apply relative grid size-7 shrink-0 place-items-center rounded-full;
+    background: var(--badge-bg);
+    color: var(--badge-text);
+  }
+
+  .workbench-toggle:hover .workbench-toggle-circle,
+  .workbench-toggle:active .workbench-toggle-circle {
+    background: var(--bg-active);
+    color: var(--text-primary);
+  }
+
+  .workbench-toggle[aria-expanded="true"] .workbench-toggle-circle {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+
+  .workbench-toggle-count {
+    position: absolute;
+    inset-block-start: -0.2rem;
+    inset-inline-end: -0.25rem;
+    min-inline-size: 1rem;
+    block-size: 1rem;
+    padding-inline: 0.25rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 999px;
+    background: var(--accent);
+    color: var(--accent-fg);
+    box-shadow: 0 0 0 1.5px var(--bg-rail);
+    font-size: 0.625rem;
+    font-weight: 700;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+  }
+
+  @media (width < 768px) {
+    .workbench-toggle,
+    .workspace-header-slot:has(.workbench-toggle) {
+      display: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .workbench-toggle-circle {
+      border: 1px solid CanvasText;
+    }
+
+    .workbench-toggle-count {
+      background: Highlight;
+      color: HighlightText;
+      box-shadow: none;
+      border: 1px solid Canvas;
+    }
+  }
+}

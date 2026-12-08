@@ -1,6 +1,6 @@
 import { skipToken, useInfiniteQuery } from '@tanstack/react-query';
 import { useLocation, useNavigate } from '@tanstack/react-router';
-import { ListFilter, Paperclip, Pin, Star, X } from 'lucide-react';
+import { ListFilter, Paperclip, Pin, Star } from 'lucide-react';
 import { useEffect, useMemo, useState, type CSSProperties, type LiHTMLAttributes } from 'react';
 import type { MailAccount } from './api';
 import type { MailSelection } from './unified-nav';
@@ -8,10 +8,7 @@ import { HighlightedTextView } from '../components/ui/highlighted-text';
 import { IconButton } from '../components/ui/icon-button';
 import { Popover } from '../components/ui/popover';
 import {
-  formatOperatorChipLabel,
   hasCanonicalOperator,
-  parseQueryOperators,
-  removeOperatorToken,
   toggleOperatorToken,
 } from '../shell/search-operators';
 import { MailRemoteSearch } from './remote-search';
@@ -98,7 +95,7 @@ export function useMailSearch(userID: string, query: string) {
 export type MailSearchState = ReturnType<typeof useMailSearch>;
 
 /**
- * The Filter button: Unread, Flagged and Has attachment, plus Include Trash
+ * The Filter button: Unread, Starred and Has attachment, plus Include Trash
  * and Spam while a search is running.
  */
 export function MailFilterButton({ value, onChange }: { value: string; onChange: (value: string) => void }) {
@@ -137,51 +134,6 @@ export function MailFilterButton({ value, onChange }: { value: string; onChange:
         ))}
       </fieldset>
     </Popover>
-  );
-}
-
-/**
- * The filters that are set (both popover toggle filters and typed operators
- * like `from:`, `to:`, `before:`, `after:`, `in:`, `folder:`, `account:`, and
- * negated operators), each one removable and synced with `?q=`. Nothing shows
- * when none is active.
- */
-export function MailActiveFilters({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-  const { operators } = useMemo(() => parseQueryOperators(value, ['mail']), [value]);
-  const items = useMemo(() => {
-    const seen = new Set<string>();
-    const result: { key: string; label: string; remove: () => void }[] = [];
-    for (const op of operators) {
-      const label = formatOperatorChipLabel(op, 'mail');
-      const dedupeKey = `${op.negated ? '-' : ''}${op.key}:${op.canonicalValue.toLowerCase()}`;
-      if (seen.has(dedupeKey)) continue;
-      seen.add(dedupeKey);
-      result.push({
-        key: `${dedupeKey}-${op.start}`,
-        label,
-        remove: () => onChange(removeOperatorToken(value, op)),
-      });
-    }
-    return result;
-  }, [onChange, operators, value]);
-
-  if (items.length === 0) return null;
-  return (
-    <ul className="mail-active-filters" aria-label="Filters in use">
-      {items.map((item) => (
-        <li key={item.key}>
-          <button
-            type="button"
-            className="mail-filter-chip"
-            aria-label={`Remove filter: ${item.label}`}
-            onClick={item.remove}
-          >
-            <span>{item.label}</span>
-            <X size={12} strokeWidth={1.75} aria-hidden="true" />
-          </button>
-        </li>
-      ))}
-    </ul>
   );
 }
 
@@ -241,7 +193,7 @@ export function MailSearchResults({
   };
 
   const quickChipStrip = (
-    <div className="mail-search-chips" role="group" aria-label="Email search filters" data-testid="mail-search-chips">
+    <div className="mail-search-chips" role="group" aria-label="Mail search filters" data-testid="mail-search-chips">
       {quickFilters.map(({ operator, label }) => {
         const active = hasCanonicalOperator(routeQ, operator, 'mail');
         return (
@@ -263,7 +215,7 @@ export function MailSearchResults({
     return (
       <div className="mail-message-list-scroll" data-testid="mail-search-results">
         {quickChipStrip}
-        <div className="mail-list-empty" role="status"><p>Searching Email…</p></div>
+        <div className="mail-list-empty" role="status"><p>Searching Mail…</p></div>
       </div>
     );
   }
@@ -273,7 +225,7 @@ export function MailSearchResults({
     return (
       <div className="mail-message-list-scroll" data-testid="mail-search-results">
         {quickChipStrip}
-        <div className="mail-list-empty" role="alert"><p>Could not search Email.</p></div>
+        <div className="mail-list-empty" role="alert"><p>Could not search Mail.</p></div>
       </div>
     );
   }
@@ -303,7 +255,7 @@ export function MailSearchResults({
             const meta = (
               <span className="mail-row-meta">
                 {hit.is_pinned && <Pin size={13} strokeWidth={1.75} className="mail-pin-icon" aria-label="Pinned" />}
-                {hit.is_flagged && <Star size={13} strokeWidth={1.75} className="mail-flag-icon" aria-label="Flagged" />}
+                {hit.is_flagged && <Star size={13} strokeWidth={1.75} className="mail-flag-icon" aria-label="Starred" />}
                 {hit.has_attachments && <Paperclip size={13} strokeWidth={1.75} aria-label="Has attachment" />}
                 <time dateTime={hit.received_at}>{formatShortDate(hit.received_at)}</time>
               </span>
@@ -351,7 +303,6 @@ export function MailSearchResults({
                   {density === 'comfortable' ? (
                     <>
                       <span className="mail-row-lead">
-                        <span className="mail-unread-dot" aria-hidden="true" />
                         <MailSenderAvatar sender={hit.from} photo={senderPhoto} />
                       </span>
                       <span className="mail-row-body">
@@ -370,7 +321,6 @@ export function MailSearchResults({
                     <>
                       <span className="mail-row-top">
                         <span className="mail-row-sender">
-                          <span className="mail-unread-dot" aria-hidden="true" />
                           <bdi>{senderLabel(hit)}</bdi>
                         </span>
                         {meta}

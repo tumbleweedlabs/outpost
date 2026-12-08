@@ -717,12 +717,12 @@ export function totp(secret: string, step: number) {
 
 export type SearchPillarName = 'mail' | 'drive' | 'notes' | 'calendar' | 'contacts';
 
-const searchPillarLabels: Record<SearchPillarName, string> = {
-  mail: 'Email',
-  drive: 'Drive',
-  notes: 'Notes',
-  calendar: 'Calendar',
-  contacts: 'Contacts',
+const searchPillarScopeTokens: Record<SearchPillarName, string> = {
+  mail: 'in:mail',
+  drive: 'in:drive',
+  notes: 'in:notes',
+  calendar: 'in:calendar',
+  contacts: 'in:contacts',
 };
 
 /**
@@ -742,12 +742,18 @@ export async function searchIn(
   const input = page.getByTestId('header-search-input');
   const trigger = page.getByTestId('header-search-trigger');
   const scopeChip = page.getByTestId('header-search-scope');
-  const expectedScope = `In: ${searchPillarLabels[pillar]}`;
+  const expectedScope = searchPillarScopeTokens[pillar];
 
   await expect(page.getByTestId('header-search')).toBeVisible();
   if (!(await input.isVisible())) {
     await trigger.click();
     await expect(input).toBeVisible();
+  }
+
+  const filterPills = page.getByTestId('header-search-filter');
+  if ((await filterPills.count()) > 0) {
+    await page.getByTestId('header-search-clear').click();
+    await expect(filterPills).toHaveCount(0);
   }
 
   const currentUrl = new URL(page.url());

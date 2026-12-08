@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { APIError } from '../../api/result';
 import type { MailIdentity } from '../identities';
-import { deleteDraft, fieldsFromDraft, getDraft, isBlank, keptFiles, saveDraft, type ComposeFields, type DraftRef, type MailDraft } from './drafts';
+import { deleteDraft, deleteDraftKeepalive, fieldsFromDraft, getDraft, isBlank, keptFiles, saveDraft, type ComposeFields, type DraftRef, type MailDraft } from './drafts';
 
 // How often the draft saves by itself while it is being changed.
 export const autosaveDelayMs = 2000;
@@ -32,11 +32,60 @@ interface DraftKeeper {
   // Set once the User discards, so a save already waiting in the queue or on
   // the autosave timer never stores the draft again.
   discarded: boolean;
+  // Ref-counted hold while an external discard request (bulk discard / Empty
+  // Drafts) is in flight, suppressing timed autosaves and 404 conflict banners
+  // without discarding the keeper if the request fails.
+  discardPending: number;
   // Notifies whichever sheet instance is currently mounted for this session.
   onState?: (next: SaveState) => void;
 }
 
 const keepers = new Map<number, DraftKeeper>();
+
+// markDraftKeeperDiscarded marks an open compose session's draft as discarded
+// externally (for example via bulk discard or Empty Drafts) so any queued or
+// timed autosave becomes a no-op and never 404s or resurrects the draft.
+export function markDraftKeeperDiscarded(sessionKey: number) {
+  const keeper = keepers.get(sessionKey);
+  if (!keeper) return;
+  keeper.discarded = true;
+  keeper.ref = null;
+}
+
+// holdDraftKeeperDiscard pauses autosave and suppresses 404 conflict states on
+// an open compose session while a discard request targeting it is in flight.
+// Calling the returned release function resumes normal saving if the request
+// fails (when `discarded` was not set).
+export function holdDraftKeeperDiscard(sessionKey: number): () => void {
+  const keeper = keepers.get(sessionKey);
+  if (!keeper) return () => undefined;
+  keeper.discardPending += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    keeper.discardPending = Math.max(0, keeper.discardPending - 1);
+  };
+}
+
+// Test helper for asserting keeper hold/discard state without exposing the map.
+export function getDraftKeeperFlagsForTest(sessionKey: number): { discarded: boolean; discardPending: number } | null {
+  const keeper = keepers.get(sessionKey);
+  return keeper ? { discarded: keeper.discarded, discardPending: keeper.discardPending } : null;
+}
+
+// Test helper to register a keeper for a session key outside a React render.
+export function registerDraftKeeperForTest(sessionKey: number, ref: DraftRef | null) {
+  keepers.set(sessionKey, {
+    ref,
+    savedFields: '',
+    openedWith: '',
+    queue: Promise.resolve(),
+    state: { kind: 'idle' },
+    discarded: false,
+    discardPending: 0,
+  });
+}
 
 // useDraft keeps one stored draft in step with the sheet. Saves run one at a
 // time, a save with nothing new is skipped, and an untouched message is never
@@ -49,9 +98,17 @@ const keepers = new Map<number, DraftKeeper>();
 // which copy to keep.
 // signature is the From identity's signature while the message carries it:
 // left untouched, it does not count as something typed.
-export function useDraft(sessionKey: number, initial: DraftRef | undefined, initialFields: ComposeFields, signature?: MailIdentity) {
+export function useDraft(
+  sessionKey: number,
+  initial: DraftRef | undefined,
+  initialFields: ComposeFields,
+  signature?: MailIdentity,
+  onRefChange?: (ref: DraftRef | null) => void,
+) {
   const signatureRef = useRef(signature);
   signatureRef.current = signature;
+  const onRefChangeRef = useRef(onRefChange);
+  onRefChangeRef.current = onRefChange;
   const [keeper] = useState(() => {
     const existing = keepers.get(sessionKey);
     if (existing) return existing;
@@ -63,12 +120,16 @@ export function useDraft(sessionKey: number, initial: DraftRef | undefined, init
       queue: Promise.resolve(),
       state: { kind: 'idle' },
       discarded: false,
+      discardPending: 0,
     };
     // Only the newest message needs its keeper; older ones are closed.
     keepers.clear();
     keepers.set(sessionKey, created);
     return created;
   });
+  useEffect(() => {
+    onRefChangeRef.current?.(keeper.ref);
+  }, [keeper]);
   const [state, setShownState] = useState<SaveState>(keeper.state);
   useEffect(() => {
     keeper.onState = setShownState;
@@ -84,7 +145,7 @@ export function useDraft(sessionKey: number, initial: DraftRef | undefined, init
 
   const save = useCallback((fields: ComposeFields, force = false): Promise<DraftRef | null> => {
     const run = async () => {
-      if (keeper.discarded) return null;
+      if (keeper.discarded || keeper.discardPending > 0) return null;
       const snapshot = JSON.stringify(fields);
       if (keeper.ref && snapshot === keeper.savedFields) return keeper.ref;
       const untouched = isBlank(fields, signatureRef.current) || snapshot === keeper.openedWith;
@@ -92,11 +153,14 @@ export function useDraft(sessionKey: number, initial: DraftRef | undefined, init
       setState({ kind: 'saving' });
       try {
         const draft = await saveDraft(keeper.ref, fields);
+        if (keeper.discarded || keeper.discardPending > 0) return null;
         keeper.ref = { id: draft.id, etag: draft.etag };
         keeper.savedFields = snapshot;
+        onRefChangeRef.current?.(keeper.ref);
         setState({ kind: 'saved' });
         return keeper.ref;
       } catch (error) {
+        if (keeper.discarded || keeper.discardPending > 0) return null;
         if (keeper.ref && isConflict(error)) {
           setState({ kind: 'conflict', gone: error.status === 404 });
           throw new Error(error.status === 404
@@ -113,9 +177,9 @@ export function useDraft(sessionKey: number, initial: DraftRef | undefined, init
   }, [keeper, setState]);
 
   // autosave is the timed save. It never runs while a conflict waits for the
-  // User.
+  // User or while an external discard request for this draft is in flight.
   const autosave = useCallback((fields: ComposeFields) => {
-    if (keeper.state.kind === 'conflict') return;
+    if (keeper.state.kind === 'conflict' || keeper.discarded || keeper.discardPending > 0) return;
     void save(fields).catch(() => undefined);
   }, [keeper, save]);
 
@@ -129,6 +193,30 @@ export function useDraft(sessionKey: number, initial: DraftRef | undefined, init
       throw error;
     }
     keeper.ref = null;
+    onRefChangeRef.current?.(null);
+  }, [keeper]);
+
+  // Marks this draft discarded externally without issuing another DELETE.
+  const markDiscarded = useCallback(() => {
+    keeper.discarded = true;
+    keeper.ref = null;
+    onRefChangeRef.current?.(null);
+  }, [keeper]);
+
+  // Used during pop-out window teardown (pagehide), where async awaits cannot
+  // finish. Marks discarded so visibilitychange/autosave never re-save.
+  const discardKeepalive = useCallback(() => {
+    if (keeper.discarded || !keeper.ref) return;
+    keeper.discarded = true;
+    deleteDraftKeepalive(keeper.ref);
+    keeper.ref = null;
+    onRefChangeRef.current?.(null);
+  }, [keeper]);
+
+  // Re-enables saving if the user typed new content while a blank-draft discard
+  // was in flight and the sheet stayed open.
+  const resume = useCallback(() => {
+    keeper.discarded = false;
   }, [keeper]);
 
   // keepMine saves the sheet's copy over the newer one, after the User chose
@@ -178,8 +266,8 @@ export function useDraft(sessionKey: number, initial: DraftRef | undefined, init
   }, [keeper]);
 
   return useMemo(
-    () => ({ save, autosave, discard, keepMine, loadTheirs, currentRef, hasStoredOrSaving, isUnsaved, state }),
-    [save, autosave, discard, keepMine, loadTheirs, currentRef, hasStoredOrSaving, isUnsaved, state],
+    () => ({ save, autosave, discard, markDiscarded, discardKeepalive, resume, keepMine, loadTheirs, currentRef, hasStoredOrSaving, isUnsaved, state }),
+    [save, autosave, discard, markDiscarded, discardKeepalive, resume, keepMine, loadTheirs, currentRef, hasStoredOrSaving, isUnsaved, state],
   );
 }
 

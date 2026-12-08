@@ -122,7 +122,6 @@ const LazyRegister = lazyPage(() => import('../account/auth'), 'Register');
 const LazyReset = lazyPage(() => import('../account/auth'), 'Reset');
 
 const LazyComposeWindow = lazyPage(() => import('../mail/compose/compose-window'), 'ComposeWindow');
-const LazyTaskFloatWindow = lazyPage(() => import('../tasks/task-float'), 'TaskFloatWindow');
 
 const LazyPublicSharePage = lazyPage(() => import('../shares/public'), 'PublicSharePage');
 const LazyPublicShareUnavailable = lazyPage(() => import('../shares/public'), 'PublicShareUnavailable');
@@ -227,7 +226,7 @@ const mail = createRoute({
   component: withPreload(function MailRoute() {
     const navigate = mail.useNavigate();
     const router = useRouter();
-    const { q, message, view } = mail.useSearch();
+    const { q, message, view, sort } = mail.useSearch();
     const onMessageOpened = useCallback(() => {
       void navigate({ search: (current) => ({ ...current, message: undefined }), replace: true, resetScroll: false });
     }, [navigate]);
@@ -236,7 +235,7 @@ const mail = createRoute({
       else void navigate({ search: (current) => ({ ...current, view: next }), replace: how === 'replace', resetScroll: false });
     }, [navigate, router]);
     return <LazyMailPage userID={mail.useRouteContext().user.id} query={q ?? ''} openMessageID={message}
-      phoneScreen={view} onPhoneScreen={onPhoneScreen}
+      phoneScreen={view} sort={sort} onPhoneScreen={onPhoneScreen}
       onQueryChange={(query) => {
         void navigate({ search: (current) => ({ ...current, q: query || undefined }), replace: true, resetScroll: false });
       }}
@@ -798,17 +797,6 @@ const composeWindow = createRoute({
   }, LazyComposeWindow),
 });
 
-// The floating Task List popped out into its own browser window.
-const tasksFloatWindow = createRoute({
-  getParentRoute: () => root,
-  path: '/tasks/float',
-  beforeLoad: requireUser,
-  pendingComponent: OpeningPending,
-  component: withPreload(function TasksFloatWindowRoute() {
-    return <LazyTaskFloatWindow userID={tasksFloatWindow.useRouteContext().user.id} />;
-  }, LazyTaskFloatWindow),
-});
-
 const registration = createRoute({
   getParentRoute: () => root,
   path: '/register',
@@ -883,7 +871,7 @@ const routeTree = root.addChildren([
     uiKit.addChildren([uiKitSection]),
     admin.addChildren([adminIndex, adminUsers, adminUser, ...adminRedirectRoutes, adminSystem, adminJobs, adminLogs, adminAudit, adminBackups, adminGeneral, adminSignIn, adminConnectedAccounts, adminStorage, adminEmail]),
   ]),
-  composeWindow, tasksFloatWindow, login, setup, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,
+  composeWindow, login, setup, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,
 ]);
 
 export const router = createRouter({

@@ -8,11 +8,9 @@ import { HighlightedTextView, splitHighlightedSegments } from '../components/ui/
 import { IconButton } from '../components/ui/icon-button';
 import { Menu, MenuTrigger } from '../components/ui/menu';
 import {
-  formatOperatorChipLabel,
   hasCanonicalOperator,
   parseQueryOperators,
   removeCanonicalOperator,
-  removeOperatorToken,
   toggleOperatorToken,
 } from '../shell/search-operators';
 import { DriveEntryContextMenu, DriveRowMenu, type DriveEntrySelection } from './entries';
@@ -326,9 +324,9 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
     });
   };
 
-  // Extra removable chips for typed Drive operators not covered by the quick
-  // toggle chips (e.g. `ext:txt`, `folder:Reports`, `is:hidden`, `-type:image`,
-  // or additional types like `type:audio` / `type:video`).
+  // Extra removable chip only for Filter-menu `params.type` values (like Audio
+  // or Video) that aren't in the quick toggle bar and aren't stored in `?q=`.
+  // Typed operators in `?q=` live inline as removable pills in the header bar.
   const extraActiveChips = useMemo(() => {
     const items: { key: string; label: string; remove: () => void }[] = [];
     if (params.type && !quickTypeValues.has(params.type)) {
@@ -339,31 +337,8 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
         remove: () => updateDriveSearch((current) => ({ ...current, type: undefined })),
       });
     }
-    const { operators } = parseQueryOperators(rawQ, ['drive']);
-    const seen = new Set<string>();
-    for (const op of operators) {
-      const coveredByQuick = !op.negated && (
-        (op.key === 'type' && quickTypeValues.has(op.canonicalValue))
-        || (op.key === 'is' && op.canonicalValue === 'starred')
-        || ((op.key === 'include' || op.key === 'in') && op.canonicalValue === 'hidden')
-        || ((op.key === 'in' || op.key === 'is' || op.key === 'include') && op.canonicalValue === 'trash' && canDelete && !inTrash)
-      );
-      if (coveredByQuick) continue;
-      const dedupeKey = `${op.negated ? '-' : ''}${op.key}:${op.canonicalValue.toLowerCase()}`;
-      if (seen.has(dedupeKey)) continue;
-      seen.add(dedupeKey);
-      const label = formatOperatorChipLabel(op, 'drive');
-      items.push({
-        key: `${dedupeKey}-${op.start}`,
-        label,
-        remove: () => updateDriveSearch((current) => ({
-          ...current,
-          q: removeOperatorToken(current.q ?? '', op).trim() || undefined,
-        })),
-      });
-    }
     return items;
-  }, [canDelete, inTrash, params.type, rawQ]);
+  }, [params.type]);
 
   const indexing = isIndexing(query.error);
   const unavailable = query.error instanceof APIError && query.error.code === 'storage_unavailable';

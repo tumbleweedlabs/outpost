@@ -33,6 +33,8 @@ export interface CalendarEventMenuTarget {
   onOpen: () => void;
   onEdit: () => void;
   onDuplicate: () => void;
+  onAddToTasksNew: () => void;
+  onAddToTasksExisting: () => void;
   onDelete: () => void;
 }
 
@@ -209,6 +211,21 @@ export const calendarEventContextActions: readonly ContextMenuEntry<CalendarEven
       visible: ({ target }) => target.rules.hasWritableCalendar,
       disabled: ({ target }) => target.busy || !target.rules.canDuplicate,
       onSelect: ({ target }) => target.onDuplicate(),
+    },
+    {
+      id: 'add-to-tasks-new',
+      label: 'Add to Tasks: New task',
+      scope: 'single',
+      separatorBefore: true,
+      disabled: ({ target }) => target.busy,
+      onSelect: ({ target }) => target.onAddToTasksNew(),
+    },
+    {
+      id: 'add-to-tasks-existing',
+      label: 'Add to a task…',
+      scope: 'single',
+      disabled: ({ target }) => target.busy,
+      onSelect: ({ target }) => target.onAddToTasksExisting(),
     },
     {
       id: 'delete',

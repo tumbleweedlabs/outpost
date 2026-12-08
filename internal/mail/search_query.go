@@ -130,8 +130,10 @@ func withPredicate(wsToken string, addresses []string) searchPredicate {
 }
 
 // parseMailSearch reads words, "quoted phrases", -exclusions and operators.
-// An operator with a value it does not understand is searched as text, so a
-// typo still finds something rather than failing.
+// Most operators with a value they do not understand are searched as text, so a
+// typo still finds something rather than failing; account:, folder: and
+// non-role in: values match Mail Accounts or folders directly and yield no rows
+// when none matches.
 func parseMailSearch(raw string, loc *time.Location) mailSearchQuery {
 	var q mailSearchQuery
 	for _, lex := range fts.Lex(raw) {
@@ -166,6 +168,19 @@ func (q *mailSearchQuery) addWhere(p searchPredicate, negated bool) {
 		p.draftSQL = "NOT " + draft
 	}
 	q.where = append(q.where, p)
+}
+
+func (q *mailSearchQuery) addAccount(value string, negated bool) {
+	trimmed := strings.TrimSpace(value)
+	p := searchPredicate{
+		sql:  "(a.id = ? OR a.email = ? COLLATE NOCASE OR a.name = ? COLLATE NOCASE)",
+		args: []any{trimmed, trimmed, trimmed},
+	}
+	if negated {
+		q.addWhere(p, true)
+	} else {
+		q.accounts = append(q.accounts, p)
+	}
 }
 
 func (q *mailSearchQuery) applyOperator(key, value string, quoted, negated bool, loc *time.Location) bool {
@@ -204,15 +219,7 @@ func (q *mailSearchQuery) applyOperator(key, value string, quoted, negated bool,
 			return false
 		}
 	case "account":
-		p := searchPredicate{
-			sql:  "(a.id = ? OR a.email = ? COLLATE NOCASE OR a.name = ? COLLATE NOCASE)",
-			args: []any{value, value, value},
-		}
-		if negated {
-			q.addWhere(p, true)
-		} else {
-			q.accounts = append(q.accounts, p)
-		}
+		q.addAccount(value, negated)
 	case "folder":
 		p := searchPredicate{
 			sql:      "(f.id = ? OR f.display_name = ? COLLATE NOCASE OR f.imap_name = ? COLLATE NOCASE)",
@@ -232,16 +239,19 @@ func (q *mailSearchQuery) applyOperator(key, value string, quoted, negated bool,
 			q.anywhere = true
 			return true
 		}
-		role, ok := mailRoleAliases[lower]
-		if !ok {
-			return false
+		if !negated && (lower == "mail" || lower == "email") {
+			return true
 		}
-		p := searchPredicate{sql: "(f.role = ?)", draftSQL: "('drafts' = ?)", args: []any{role}}
-		if negated {
-			q.addWhere(p, true)
-		} else {
-			q.folders = append(q.folders, p)
+		if role, ok := mailRoleAliases[lower]; ok {
+			p := searchPredicate{sql: "(f.role = ?)", draftSQL: "('drafts' = ?)", args: []any{role}}
+			if negated {
+				q.addWhere(p, true)
+			} else {
+				q.folders = append(q.folders, p)
+			}
+			return true
 		}
+		q.addAccount(value, negated)
 	case "before", "after":
 		day, ok := parseSearchDate(value, loc)
 		if !ok {

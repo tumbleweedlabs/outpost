@@ -4,7 +4,7 @@ export type ShortcutActionId =
   | 'shell.create'
   | 'shell.toggleSidebar'
   | 'shell.toggleRail'
-  | 'shell.toggleTaskList'
+  | 'shell.toggleWorkbench'
   | 'shell.focusFilter'
   | 'shell.cheatSheet'
   | 'shell.undo'
@@ -36,6 +36,7 @@ export type ShortcutActionId =
   | 'contacts.new'
   | 'contacts.edit'
   | 'nav.settings'
+  | 'nav.admin'
   | 'notes.new'
   | 'drive.hiddenFiles'
   | 'drive.details'
@@ -175,11 +176,11 @@ export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'shell.cheatSheet', label: 'Keyboard shortcuts', scope: 'Global', description: 'Open the shortcut guide', binding: '?' },
   { id: 'shell.undo', label: 'Undo', scope: 'Global', description: 'Undo the action in the latest notice', binding: 'z' },
   { id: 'shell.create', label: 'New item', scope: 'Shell', description: 'Create a new item in the current app', binding: 'c' },
-  { id: 'shell.toggleSidebar', label: 'Toggle sidebar', scope: 'Shell', description: 'Show or hide the app sidebar', binding: '[' },
+  { id: 'shell.toggleSidebar', label: 'Toggle App Drawer', scope: 'Shell', description: 'Show or hide the app sidebar', binding: 'ctrl+[' },
   { id: 'shell.toggleRail', label: 'Toggle navigation rail', scope: 'Shell', description: 'Show or hide navigation labels', binding: '\\' },
-  { id: 'shell.toggleTaskList', label: 'Toggle Task List', scope: 'Shell', description: 'Show or hide the floating Task List', binding: ']' },
+  { id: 'shell.toggleWorkbench', label: 'Toggle Workbench', scope: 'Shell', description: 'Show or hide the Workbench drawer', binding: 'ctrl+]' },
   { id: 'shell.focusFilter', label: 'Focus filter', scope: 'Shell', description: 'Focus Workspace search scoped to the current app', binding: '/' },
-  { id: 'nav.email', label: 'Go to Mail', scope: 'Navigation', description: 'Open Mail', binding: 'alt+shift+e' },
+  { id: 'nav.email', label: 'Go to Mail', scope: 'Navigation', description: 'Open Mail', binding: 'alt+shift+m' },
   { id: 'nav.drive', label: 'Go to Drive', scope: 'Navigation', description: 'Open Drive', binding: 'alt+shift+d' },
   { id: 'nav.notes', label: 'Go to Notes', scope: 'Navigation', description: 'Open Notes', binding: 'alt+shift+n' },
   { id: 'nav.calendar', label: 'Go to Calendar', scope: 'Navigation', description: 'Open Calendar', binding: 'alt+shift+c' },
@@ -207,6 +208,7 @@ export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'contacts.new', label: 'New contact', scope: 'Contacts', description: 'Open the new contact form', binding: 'n' },
   { id: 'contacts.edit', label: 'Edit contact', scope: 'Contacts', description: 'Edit the open contact', binding: 'e' },
   { id: 'nav.settings', label: 'Go to User Settings', scope: 'Navigation', description: 'Open User Settings', binding: 'alt+shift+s' },
+  { id: 'nav.admin', label: 'Go to Admin', scope: 'Navigation', description: 'Open Admin', binding: 'alt+shift+a' },
   { id: 'notes.new', label: 'New note', scope: 'Notes', description: 'Create a note in the selected folder', binding: 'n' },
   { id: 'drive.hiddenFiles', label: 'Toggle hidden files', scope: 'Drive', description: 'Show or hide dotfiles in Drive', binding: 'mod+.' },
   { id: 'drive.details', label: 'Toggle Details', scope: 'Drive', description: 'Show or hide the Drive item inspector', binding: 'i' },
@@ -218,7 +220,7 @@ export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'mail.previous', label: 'Previous message', scope: 'Email', description: 'Open the previous message in the list', binding: 'k' },
   { id: 'mail.archive', label: 'Archive', scope: 'Email', description: 'Archive the open or checked messages', binding: 'e' },
   { id: 'mail.trash', label: 'Move to Trash', scope: 'Email', description: 'Move the open or checked messages to Trash', binding: '#' },
-  { id: 'mail.flag', label: 'Flag', scope: 'Email', description: 'Flag or unflag the open or checked messages', binding: 's' },
+  { id: 'mail.flag', label: 'Star', scope: 'Email', description: 'Star or unstar the open or checked messages', binding: 's' },
   { id: 'mail.toggleRead', label: 'Mark read or unread', scope: 'Email', description: 'Mark the open or checked messages read, or unread when they are all read', binding: 'u' },
   { id: 'mail.select', label: 'Select message', scope: 'Email', description: 'Check or uncheck the open message', binding: 'x' },
   { id: 'mail.move', label: 'Move to folder', scope: 'Email', description: 'Choose a folder to move the open or checked messages to', binding: 'v' },
@@ -250,7 +252,7 @@ export function parseBinding(binding: string): string[] | null {
   return normalized;
 }
 
-function equivalentStroke(a: string, b: string): boolean {
+export function equivalentStroke(a: string, b: string): boolean {
   const expand = (stroke: string) => stroke.startsWith('mod+')
     ? [stroke.replace('mod+', 'ctrl+'), stroke.replace('mod+', 'meta+')]
     : [stroke];
@@ -286,13 +288,56 @@ function conflictingShortcut<Id extends string>(
   );
 }
 
+/**
+ * Legacy shortcut action IDs mapped to their current canonical IDs so saved
+ * user overrides survive action renames without breaking muscle memory.
+ */
+export const SHORTCUT_ID_ALIASES: Readonly<Record<string, ShortcutActionId>> = {
+  'shell.toggleTaskList': 'shell.toggleWorkbench',
+};
+
+/**
+ * Resolves legacy shortcut IDs in a saved overrides map to their canonical IDs.
+ * Explicit overrides on the canonical ID always take precedence over aliases.
+ */
+export function normalizeShortcutOverrides(
+  overrides?: Record<string, string>,
+): Record<string, string> | undefined {
+  if (!overrides) return undefined;
+  let normalized: Record<string, string> | undefined;
+  for (const [legacyID, canonicalID] of Object.entries(SHORTCUT_ID_ALIASES)) {
+    const legacyBinding = overrides[legacyID];
+    if (legacyBinding && !overrides[canonicalID]) {
+      normalized ??= { ...overrides };
+      normalized[canonicalID] = legacyBinding;
+    }
+  }
+  return normalized ?? overrides;
+}
+
+/**
+ * Removes any legacy alias keys that map to `canonicalID` from a mutable
+ * overrides record before saving updated shortcut preferences.
+ */
+export function deleteLegacyShortcutAliases(
+  bindings: Record<string, string>,
+  canonicalID: ShortcutActionId,
+): void {
+  for (const [legacyID, targetID] of Object.entries(SHORTCUT_ID_ALIASES)) {
+    if (targetID === canonicalID) {
+      delete bindings[legacyID];
+    }
+  }
+}
+
 export function configuredShortcuts<Id extends string = ShortcutActionId>(
   overrides?: Record<string, string>,
   base: readonly ShortcutDefinition<Id>[] = shortcuts as readonly ShortcutDefinition<Id>[],
 ): readonly ShortcutDefinition<Id>[] {
-  if (!overrides) return base;
+  const effectiveOverrides = normalizeShortcutOverrides(overrides);
+  if (!effectiveOverrides) return base;
   let definitions = base.map((definition) => {
-    const binding = parseBinding(overrides[definition.id] ?? '');
+    const binding = parseBinding(effectiveOverrides[definition.id] ?? '');
     if (binding && !binding.some(isReserved)) {
       const normalized = binding.join(' ');
       return {
@@ -438,13 +483,22 @@ function stroke(event: KeyPress, key: string): string {
   ].filter(Boolean).join('+');
 }
 
+const physicalBracketKeys: Record<string, string> = {
+  BracketLeft: '[',
+  BracketRight: ']',
+};
+
 /**
  * The strokes one key press can stand for, in the order the matcher tries
- * them. The first is the character the key typed (`event.key`). While Alt is
- * held, that character is often not the one printed on the key: macOS Option
- * turns E into a dead key and Shift+Option+D into Î. So a second stroke names
- * the physical key (`event.code`, read through the keyboard layout), and
- * `alt+shift+d` matches whatever Option made of it.
+ * them. The first is the character the key typed (`event.key`).
+ *
+ * - While Ctrl is held on physical `BracketLeft` / `BracketRight` (without
+ *   Shift or AltGr), a second stroke names the US bracket symbol (`[` / `]`)
+ *   so `ctrl+[` and `ctrl+]` work on European layouts (German/French/Nordic).
+ * - While Alt is held, that character is often not the one printed on the key:
+ *   macOS Option turns E into a dead key and Shift+Option+D into Î. So a second
+ *   stroke names the physical key (`event.code`, read through the keyboard
+ *   layout), and `alt+shift+d` matches whatever Option made of it.
  *
  * AltGr gets no second stroke. It is how European keyboards type @, € and [,
  * and Windows reports it as Ctrl+Alt, so its character is the one that counts.
@@ -452,9 +506,15 @@ function stroke(event: KeyPress, key: string): string {
 export function keyboardStrokes(event: KeyPress, layout?: KeyboardLayout): string[] {
   const key = event.key === ' ' ? 'space' : event.key.toLowerCase();
   const typed = stroke(event, key);
+  if (event.getModifierState?.('AltGraph')) return [typed];
+  const bracket = event.ctrlKey && !event.shiftKey ? physicalBracketKeys[event.code] : undefined;
+  if (bracket) {
+    const physical = stroke(event, bracket);
+    return physical === typed ? [typed] : [typed, physical];
+  }
   // A named key (Enter, ArrowLeft) is the same key whatever Alt does to letters.
   const character = [...key].length === 1 || key === 'dead' || key === 'unidentified';
-  if (!event.altKey || !character || event.getModifierState?.('AltGraph')) return [typed];
+  if (!event.altKey || !character) return [typed];
   const printed = physicalKey(event.code, layout);
   // Shift with a symbol key types a different symbol, which the layout does not tell us.
   if (!printed || (event.shiftKey && printableSymbol.test(printed))) return [typed];

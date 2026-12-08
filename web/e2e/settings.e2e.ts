@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Page } from '@playwright/test';
-import { admin, connectLocalBridgeMailAccount, expect, post, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, openUserMenu, post, test } from './instance';
 
 const sections = (page: Page) => page.getByRole('navigation', { name: 'User Settings sections' });
 
@@ -67,6 +67,7 @@ test.describe('Settings at desktop size', () => {
     await searchInput.fill('caldav');
     await dropdown.getByRole('option', { name: /Use on other devices/ }).click();
     await expect(page).toHaveURL(origin + '/settings/calendar-contacts#dav-address');
+    await expect(page.locator('#dav-address')).toBeVisible();
 
     await page.keyboard.press('Control+k');
     await searchInput.fill('week starts');
@@ -185,6 +186,94 @@ test.describe('Settings at desktop size', () => {
     await expect(paletteGroup.getByRole('radio', { name: 'Retro 82', exact: true })).toBeChecked();
     await expect(modeGroup.getByRole('radio', { name: 'System', exact: true })).toBeChecked();
     await expect.poll(readColors).toEqual(systemDark);
+  });
+
+  test('User menu appearance switcher stays in sync with Appearance Settings without 412 races', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/setup', admin);
+    await page.goto('/settings/profile');
+    const html = page.locator('html');
+    const modeGroup = page.getByRole('group', { name: 'Color mode' });
+    const paletteGroup = page.getByRole('group', { name: 'Palette' });
+    await expect(modeGroup.getByRole('radio', { name: 'System', exact: true })).toBeChecked();
+
+    const waitPrefPatch = () =>
+      page.waitForResponse((response) =>
+        response.url().endsWith('/api/v1/me/preferences')
+        && response.request().method() === 'PATCH',
+      );
+
+    // Switching mode in the User menu updates Appearance Settings immediately.
+    let menu = await openUserMenu(page);
+    let patchResp = waitPrefPatch();
+    await menu.getByRole('menuitemradio', { name: 'Dark', exact: true }).click();
+    expect((await patchResp).status()).toBe(200);
+    await expect(html).toHaveAttribute('data-mode', 'dark');
+    await expect(modeGroup.getByRole('radio', { name: 'Dark', exact: true })).toBeChecked();
+
+    await page.keyboard.press('Escape');
+    await expect(menu).toHaveCount(0);
+
+    // Switching mode in Appearance Settings reflects in the User menu.
+    patchResp = waitPrefPatch();
+    await modeGroup.getByRole('radio', { name: 'Light', exact: true }).click();
+    expect((await patchResp).status()).toBe(200);
+    menu = await openUserMenu(page);
+    await expect(menu.getByRole('menuitemradio', { name: 'Light', exact: true })).toHaveAttribute('aria-checked', 'true');
+    await page.keyboard.press('Escape');
+
+    // Overlapping palette change in Settings + mode change in User menu serialize cleanly with zero 412 responses.
+    let releaseFirstPatch!: () => void;
+    const firstPatchGate = new Promise<void>((resolve) => { releaseFirstPatch = resolve; });
+    let sawFirstPatch!: () => void;
+    const firstPatchStarted = new Promise<void>((resolve) => { sawFirstPatch = resolve; });
+    const patchStatuses: number[] = [];
+    let heldFirst = false;
+
+    const onResponse = (response: import('@playwright/test').Response) => {
+      if (response.url().endsWith('/api/v1/me/preferences') && response.request().method() === 'PATCH') {
+        patchStatuses.push(response.status());
+      }
+    };
+    page.on('response', onResponse);
+    await page.route('**/api/v1/me/preferences', async (route) => {
+      if (route.request().method() === 'PATCH' && !heldFirst) {
+        heldFirst = true;
+        sawFirstPatch();
+        await firstPatchGate;
+      }
+      await route.continue();
+    });
+
+    try {
+      await paletteGroup.getByRole('radio', { name: 'Cobalt', exact: true }).click();
+      await firstPatchStarted;
+
+      // While PATCH #1 is in flight, open User menu and switch to Dark.
+      menu = await openUserMenu(page);
+      await menu.getByRole('menuitemradio', { name: 'Dark', exact: true }).click();
+      await expect(html).toHaveAttribute('data-theme', 'cobalt');
+      await expect(html).toHaveAttribute('data-mode', 'dark');
+      await expect(modeGroup.getByRole('radio', { name: 'Dark', exact: true })).toBeChecked();
+
+      releaseFirstPatch();
+      await expect.poll(() => patchStatuses.length).toBe(2);
+      expect(patchStatuses).toEqual([200, 200]);
+    } finally {
+      releaseFirstPatch();
+      page.off('response', onResponse);
+      await page.unroute('**/api/v1/me/preferences');
+    }
+
+    await expect(page.getByTestId('appearance-settings').getByRole('alert')).toHaveCount(0);
+    await expect(page.getByTestId('toast')).toHaveCount(0);
+
+    await page.reload();
+    await expect(html).toHaveAttribute('data-theme', 'cobalt');
+    await expect(html).toHaveAttribute('data-mode', 'dark');
+    await expect(paletteGroup.getByRole('radio', { name: 'Cobalt', exact: true })).toBeChecked();
+    await expect(modeGroup.getByRole('radio', { name: 'Dark', exact: true })).toBeChecked();
+    menu = await openUserMenu(page);
+    await expect(menu.getByRole('menuitemradio', { name: 'Dark', exact: true })).toHaveAttribute('aria-checked', 'true');
   });
 
   test('Mail default email handler registers mailto:, shows status and undo guidance, and handles blocked and unsupported browsers', async ({ page, context, origin }) => {
@@ -490,9 +579,8 @@ test.describe('Settings at desktop size', () => {
     ]);
   });
 
-  test('Tasks settings configures auto-archive, default reminders, and Task List source with persistence, Ctrl+K, and sidebar link', async ({ page, context, origin }) => {
+  test('Tasks settings configures auto-archive and default reminders with persistence, Ctrl+K, and sidebar link', async ({ page, context, origin }) => {
     await post(context, origin, '/auth/setup', admin);
-    const reviewColumn = await post<{ id: string; etag: string; name: string }>(context, origin, '/tasks/columns', { name: 'Review' });
 
     // Tasks sidebar "Tasks settings" link lands directly on /settings/tasks.
     await page.goto('/tasks');
@@ -505,8 +593,9 @@ test.describe('Settings at desktop size', () => {
     const timedReminder = page.getByTestId('tasks-default-timed-reminder-select');
     const dateReminder = page.getByTestId('tasks-default-date-reminder-select');
     const dateReminderTime = page.getByTestId('tasks-date-reminder-time-input');
-    const floatShown = page.getByRole('switch', { name: 'Show the Task List', exact: true });
-    const floatSource = page.getByTestId('tasks-float-source-select');
+
+    // Obsolete floating Task List controls are retired.
+    await expect(page.getByTestId('tasks-settings-float')).toHaveCount(0);
 
     // Defaults match Spec #575 Story 83.
     await expect(autoArchive).toHaveValue('2w');
@@ -524,17 +613,6 @@ test.describe('Settings at desktop size', () => {
     await expect(dateReminder).toHaveValue('none');
     await expect(dateReminder.locator('option')).toHaveText(['No reminder', 'On the day', 'The day before']);
     await expect(dateReminderTime).toHaveValue('09:00');
-    await expect(floatShown).toBeChecked();
-    await expect(floatSource).toHaveValue('today');
-    await expect(floatSource.locator('option')).toHaveText([
-      'Today',
-      'Upcoming',
-      'Inbox',
-      'To Do',
-      'In Progress',
-      'Done',
-      'Review',
-    ]);
 
     const waitPrefPatch = () => page.waitForResponse((response) =>
       response.url().endsWith('/api/v1/me/preferences') && response.request().method() === 'PATCH' && response.ok(),
@@ -559,38 +637,11 @@ test.describe('Settings at desktop size', () => {
     await dateReminderTime.blur();
     await patch;
 
-    patch = waitPrefPatch();
-    await floatShown.uncheck();
-    await patch;
-
-    patch = waitPrefPatch();
-    await floatSource.selectOption(reviewColumn.id);
-    await patch;
-
     await page.reload();
     await expect(autoArchive).toHaveValue('1m');
     await expect(timedReminder).toHaveValue('15m');
     await expect(dateReminder).toHaveValue('day_before');
     await expect(dateReminderTime).toHaveValue('08:30');
-    await expect(floatShown).not.toBeChecked();
-    await expect(floatSource).toHaveValue(reviewColumn.id);
-
-    // Deleting the saved custom column falls back cleanly to Today on reload.
-    const delResp = await context.request.delete(`${origin}/api/v1/tasks/columns/${reviewColumn.id}`, {
-      headers: { Origin: origin, 'If-Match': reviewColumn.etag },
-    });
-    expect(delResp.ok()).toBe(true);
-    await page.reload();
-    await expect(floatSource).toBeEnabled();
-    await expect(floatSource).toHaveValue('today');
-    await expect(floatSource.locator('option')).toHaveText(['Today', 'Upcoming', 'Inbox', 'To Do', 'In Progress', 'Done']);
-
-    // Selecting Inbox saves the built-in "inbox" source cleanly.
-    patch = waitPrefPatch();
-    await floatSource.selectOption('inbox');
-    await patch;
-    const prefsAfterInbox = await (await page.request.get('/api/v1/me/preferences')).json() as { tasks_float_source: string };
-    expect(prefsAfterInbox.tasks_float_source).toBe('inbox');
 
     // Ctrl+K locates Auto-archive finished tasks and focuses the select.
     await page.goto('/settings/profile');
@@ -601,6 +652,82 @@ test.describe('Settings at desktop size', () => {
     await dropdown.getByRole('option', { name: /Auto-archive finished tasks/ }).click();
     await expect(page).toHaveURL(origin + '/settings/tasks#tasks-auto-archive');
     await expect(autoArchive).toBeFocused();
+  });
+
+  test('Surface styles visibly differentiate Inset & Cards, Inset & Flat, and Flat Architectural on multi-pane Pillars', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/setup', admin);
+
+    const setSurface = async (surface: 'inset' | 'hybrid' | 'flat') => {
+      const res = await context.request.patch(origin + '/api/v1/me/preferences', {
+        headers: { Origin: origin },
+        data: { surface },
+      });
+      expect(res.ok()).toBe(true);
+    };
+
+    const readContactsSurfaceMetrics = async () =>
+      page.evaluate(() => {
+        const ws = document.querySelector<HTMLElement>('.contacts-surface')!;
+        const primary = document.querySelector<HTMLElement>('.contacts-panes > .split-pane-primary')!;
+        const secondary = document.querySelector<HTMLElement>('.contacts-panes > .split-pane-secondary')!;
+        const wsStyle = getComputedStyle(ws);
+        const primaryStyle = getComputedStyle(primary);
+        const primaryBox = primary.getBoundingClientRect();
+        const secondaryBox = secondary.getBoundingClientRect();
+        return {
+          surface: document.documentElement.dataset.surface,
+          wsMarginTop: parseFloat(wsStyle.marginTop),
+          wsRadius: parseFloat(wsStyle.borderTopLeftRadius),
+          wsShadow: wsStyle.boxShadow,
+          primaryRadius: parseFloat(primaryStyle.borderTopLeftRadius),
+          primaryShadow: primaryStyle.boxShadow,
+          paneGap: Math.round(secondaryBox.left - primaryBox.right),
+          overflowY: document.documentElement.scrollHeight - window.innerHeight,
+        };
+      });
+
+    // 1. Inset & Cards (default): inset margin + separate rounded elevated pane cards with chrome gutter.
+    await setSurface('inset');
+    await page.goto('/contacts');
+    await expect(page.getByRole('region', { name: 'Contact list' })).toBeVisible();
+    const inset = await readContactsSurfaceMetrics();
+    expect(inset.surface).toBe('inset');
+    expect(inset.wsMarginTop).toBeGreaterThanOrEqual(10);
+    expect(inset.primaryRadius).toBeGreaterThanOrEqual(8);
+    expect(inset.primaryShadow).not.toBe('none');
+    expect(inset.paneGap).toBeGreaterThan(2);
+    expect(inset.overflowY).toBeLessThanOrEqual(1);
+
+    // 2. Inset & Flat: one inset rounded sheet with 1px internal hairline divider (no card shadows on inner panels).
+    await setSurface('hybrid');
+    await page.reload();
+    await expect(page.getByRole('region', { name: 'Contact list' })).toBeVisible();
+    const hybrid = await readContactsSurfaceMetrics();
+    expect(hybrid.surface).toBe('hybrid');
+    expect(hybrid.wsMarginTop).toBeGreaterThanOrEqual(10);
+    expect(hybrid.wsRadius).toBeGreaterThanOrEqual(8);
+    expect(hybrid.wsShadow).not.toBe('none');
+    expect(hybrid.primaryRadius).toBe(0);
+    expect(hybrid.primaryShadow).toBe('none');
+    expect(hybrid.paneGap).toBeLessThanOrEqual(2);
+    expect(hybrid.overflowY).toBeLessThanOrEqual(1);
+
+    // 3. Flat Architectural: flush edge-to-edge (0 margin, 0 radius, no shadow, aligned flush with sidebar bar).
+    await setSurface('flat');
+    await page.reload();
+    await expect(page.getByRole('region', { name: 'Contact list' })).toBeVisible();
+    const flat = await readContactsSurfaceMetrics();
+    expect(flat.surface).toBe('flat');
+    expect(flat.wsMarginTop).toBe(0);
+    expect(flat.wsRadius).toBe(0);
+    expect(flat.wsShadow).toBe('none');
+    expect(flat.primaryRadius).toBe(0);
+    expect(flat.primaryShadow).toBe('none');
+    expect(flat.paneGap).toBeLessThanOrEqual(2);
+    expect(flat.overflowY).toBeLessThanOrEqual(1);
+    const sidebarBar = (await page.locator('.pillar-sidebar-bar').boundingBox())!;
+    const listBar = (await page.locator('.contacts-list-bar').boundingBox())!;
+    expect(Math.abs(listBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
   });
 });
 

@@ -14,7 +14,13 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/notemeta"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+)
+
+const (
+	maxWorkbenchTaskColumns = 100
+	maxWorkbenchTaskTags    = 20
 )
 
 type NotesAttachmentDestination struct {
@@ -59,10 +65,13 @@ type Preferences struct {
 	TasksDefaultTimedReminder    string                     `json:"tasks_default_timed_reminder" enum:"none,at_time,5m,15m,30m,60m,1d" doc:"Default reminder for new tasks with a due time."`
 	TasksDefaultDateReminder     string                     `json:"tasks_default_date_reminder" enum:"none,on_day,day_before" doc:"Default reminder for new date-only tasks."`
 	TasksDateReminderTime        string                     `json:"tasks_date_reminder_time" pattern:"^([01][0-9]|2[0-3]):[0-5][0-9]$" doc:"Floating local clock time (HH:MM) for date-only task reminders."`
-	TasksFloatShown              bool                       `json:"tasks_float_shown" doc:"Show the floating Task List across other Pillars."`
-	TasksFloatSource             string                     `json:"tasks_float_source" doc:"List shown in the floating Task List: today, upcoming, inbox, or a Column ID (col_...) in this Workspace."`
+	TasksFloatShown              bool                       `json:"tasks_float_shown" doc:"Legacy (replaced by workbench_task_*); kept for backward compatibility."`
+	TasksFloatSource             string                     `json:"tasks_float_source" doc:"Legacy (replaced by workbench_task_*); kept for backward compatibility."`
 	TasksDesktopNotifications    bool                       `json:"tasks_desktop_notifications" doc:"Allow desktop Task reminders while an Outpost tab is open and browser permission is granted."`
 	TasksBadgeMode               string                     `json:"tasks_badge_mode" enum:"count,dot,off" doc:"Tasks rail due-today badge style."`
+	WorkbenchTaskScope           string                     `json:"workbench_task_scope" enum:"columns,today,upcoming" doc:"Task list scope shown in Workbench: columns, today, or upcoming."`
+	WorkbenchTaskColumns         []string                   `json:"workbench_task_columns" nullable:"false" doc:"Selected Task Column IDs for Workbench columns scope. Empty shows all active non-Done Columns."`
+	WorkbenchTaskTags            []string                   `json:"workbench_task_tags" nullable:"false" doc:"Normalized lowercase task tag filters (without leading #) for Workbench, max 20."`
 	ShowHiddenFiles              bool                       `json:"show_hidden_files"`
 	Shortcuts                    map[string]string          `json:"shortcuts"`
 	ETag                         string                     `json:"etag"`
@@ -106,10 +115,13 @@ type PreferencePatch struct {
 	TasksDefaultTimedReminder    *string                     `json:"tasks_default_timed_reminder,omitempty" enum:"none,at_time,5m,15m,30m,60m,1d"`
 	TasksDefaultDateReminder     *string                     `json:"tasks_default_date_reminder,omitempty" enum:"none,on_day,day_before"`
 	TasksDateReminderTime        *string                     `json:"tasks_date_reminder_time,omitempty" pattern:"^([01][0-9]|2[0-3]):[0-5][0-9]$" maxLength:"5"`
-	TasksFloatShown              *bool                       `json:"tasks_float_shown,omitempty"`
-	TasksFloatSource             *string                     `json:"tasks_float_source,omitempty" maxLength:"64" doc:"List shown in the floating Task List: today, upcoming, inbox, or a Column ID (col_...) in this Workspace."`
+	TasksFloatShown              *bool                       `json:"tasks_float_shown,omitempty" doc:"Legacy (replaced by workbench_task_*); kept for backward compatibility."`
+	TasksFloatSource             *string                     `json:"tasks_float_source,omitempty" maxLength:"64" doc:"Legacy (replaced by workbench_task_*); kept for backward compatibility."`
 	TasksDesktopNotifications    *bool                       `json:"tasks_desktop_notifications,omitempty"`
 	TasksBadgeMode               *string                     `json:"tasks_badge_mode,omitempty" enum:"count,dot,off"`
+	WorkbenchTaskScope           *string                     `json:"workbench_task_scope,omitempty" enum:"columns,today,upcoming" doc:"Task list scope shown in Workbench: columns, today, or upcoming."`
+	WorkbenchTaskColumns         []string                    `json:"workbench_task_columns,omitempty" nullable:"false" maxItems:"100" doc:"Whole-list replacement of selected Task Column IDs for Workbench columns scope; omit to leave unchanged, pass an empty array to show all active non-Done Columns."`
+	WorkbenchTaskTags            []string                    `json:"workbench_task_tags,omitempty" nullable:"false" maxItems:"20" doc:"Whole-list replacement of Workbench task tag filters (normalized lowercase, leading # stripped, max 20); omit to leave unchanged, pass an empty array to clear."`
 	ShowHiddenFiles              *bool                       `json:"show_hidden_files,omitempty"`
 }
 
@@ -146,6 +158,9 @@ func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string
 		TasksFloatShown:            true,
 		TasksFloatSource:           "today",
 		TasksBadgeMode:             "count",
+		WorkbenchTaskScope:         "columns",
+		WorkbenchTaskColumns:       []string{},
+		WorkbenchTaskTags:          []string{},
 		Shortcuts:                  map[string]string{}, ETag: preferenceETag(0),
 	}
 	row, err := q.GetPreferences(ctx, workspaceID)
@@ -158,10 +173,18 @@ func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string
 	if err := json.Unmarshal([]byte(row.Document), &prefs); err != nil {
 		return prefs, 0, err
 	}
+	if prefs.WorkbenchTaskColumns == nil {
+		prefs.WorkbenchTaskColumns = []string{}
+	}
+	if prefs.WorkbenchTaskTags == nil {
+		prefs.WorkbenchTaskTags = []string{}
+	}
 	var legacy struct {
-		CalendarBirthdaysHidden  *bool `json:"calendar_birthdays_hidden"`
-		CalendarBirthdaysVisible *bool `json:"calendar_birthdays_visible"`
-		CalendarBirthdaysEnabled *bool `json:"calendar_birthdays_enabled"`
+		CalendarBirthdaysHidden  *bool   `json:"calendar_birthdays_hidden"`
+		CalendarBirthdaysVisible *bool   `json:"calendar_birthdays_visible"`
+		CalendarBirthdaysEnabled *bool   `json:"calendar_birthdays_enabled"`
+		WorkbenchTaskScope       *string `json:"workbench_task_scope"`
+		TasksFloatSource         *string `json:"tasks_float_source"`
 	}
 	if err := json.Unmarshal([]byte(row.Document), &legacy); err != nil {
 		return prefs, 0, err
@@ -170,6 +193,16 @@ func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string
 		prefs.CalendarBirthdaysVisible = false
 		if legacy.CalendarBirthdaysEnabled == nil {
 			prefs.CalendarBirthdaysEnabled = true
+		}
+	}
+	if legacy.WorkbenchTaskScope == nil || *legacy.WorkbenchTaskScope == "" {
+		// Legacy Preferences always serialized tasks_float_source:"today" by default,
+		// so only an explicit non-default "upcoming" carries over; everything else
+		// starts in the new "columns" default.
+		if legacy.TasksFloatSource != nil && *legacy.TasksFloatSource == "upcoming" {
+			prefs.WorkbenchTaskScope = "upcoming"
+		} else {
+			prefs.WorkbenchTaskScope = "columns"
 		}
 	}
 	if strings.HasPrefix(prefs.TasksFloatSource, string(id.PrefixTaskColumn)+"_") {
@@ -181,6 +214,25 @@ func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string
 		} else if err != nil {
 			return prefs, 0, err
 		}
+	}
+	if len(prefs.WorkbenchTaskColumns) > 0 {
+		valid, err := workspaceTaskColumnSet(ctx, q, workspaceID)
+		if err != nil {
+			return prefs, 0, err
+		}
+		seen := make(map[string]struct{}, len(prefs.WorkbenchTaskColumns))
+		pruned := make([]string, 0, len(prefs.WorkbenchTaskColumns))
+		for _, colID := range prefs.WorkbenchTaskColumns {
+			if _, ok := valid[colID]; !ok {
+				continue
+			}
+			if _, dup := seen[colID]; dup {
+				continue
+			}
+			seen[colID] = struct{}{}
+			pruned = append(pruned, colID)
+		}
+		prefs.WorkbenchTaskColumns = pruned
 	}
 	prefs.ETag = preferenceETag(row.Revision)
 	updatedAt, err := parseTimestamp(row.UpdatedAt)
@@ -468,6 +520,50 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 				return fmt.Errorf("%w: invalid Tasks badge mode", ErrValidation)
 			}
 		}
+		if patch.WorkbenchTaskScope != nil {
+			switch *patch.WorkbenchTaskScope {
+			case "columns", "today", "upcoming":
+				prefs.WorkbenchTaskScope = *patch.WorkbenchTaskScope
+			default:
+				return fmt.Errorf("%w: invalid Workbench task scope", ErrValidation)
+			}
+		}
+		if patch.WorkbenchTaskColumns != nil {
+			if len(patch.WorkbenchTaskColumns) > maxWorkbenchTaskColumns {
+				return fmt.Errorf("%w: at most %d Workbench task columns", ErrValidation, maxWorkbenchTaskColumns)
+			}
+			if len(patch.WorkbenchTaskColumns) == 0 {
+				prefs.WorkbenchTaskColumns = []string{}
+			} else {
+				valid, err := workspaceTaskColumnSet(ctx, q, p.WorkspaceID)
+				if err != nil {
+					return err
+				}
+				seen := make(map[string]struct{}, len(patch.WorkbenchTaskColumns))
+				normalized := make([]string, 0, len(patch.WorkbenchTaskColumns))
+				for _, colID := range patch.WorkbenchTaskColumns {
+					if !strings.HasPrefix(colID, string(id.PrefixTaskColumn)+"_") {
+						return fmt.Errorf("%w: invalid Workbench task column ID", ErrValidation)
+					}
+					if _, ok := valid[colID]; !ok {
+						return ErrNotFound
+					}
+					if _, dup := seen[colID]; dup {
+						continue
+					}
+					seen[colID] = struct{}{}
+					normalized = append(normalized, colID)
+				}
+				prefs.WorkbenchTaskColumns = normalized
+			}
+		}
+		if patch.WorkbenchTaskTags != nil {
+			tags, err := normalizeWorkbenchTaskTags(patch.WorkbenchTaskTags)
+			if err != nil {
+				return err
+			}
+			prefs.WorkbenchTaskTags = tags
+		}
 		if patch.ShowHiddenFiles != nil {
 			prefs.ShowHiddenFiles = *patch.ShowHiddenFiles
 		}
@@ -496,6 +592,41 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 		s.onWorkspaceChange(change)
 	}
 	return prefs, err
+}
+
+func normalizeWorkbenchTaskTags(raw []string) ([]string, error) {
+	if len(raw) > maxWorkbenchTaskTags {
+		return nil, fmt.Errorf("%w: at most %d Workbench task tags", ErrValidation, maxWorkbenchTaskTags)
+	}
+	if len(raw) == 0 {
+		return []string{}, nil
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		normTag := notemeta.NormalizeTag(item)
+		if normTag == "" {
+			return nil, fmt.Errorf("%w: invalid Workbench task tag %q", ErrValidation, item)
+		}
+		if _, dup := seen[normTag]; dup {
+			continue
+		}
+		seen[normTag] = struct{}{}
+		out = append(out, normTag)
+	}
+	return out, nil
+}
+
+func workspaceTaskColumnSet(ctx context.Context, q *sqlcgen.Queries, workspaceID string) (map[string]struct{}, error) {
+	cols, err := q.ListTaskColumns(ctx, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	valid := make(map[string]struct{}, len(cols))
+	for _, col := range cols {
+		valid[col.ID] = struct{}{}
+	}
+	return valid, nil
 }
 
 func isValidClockTime(raw string) bool {

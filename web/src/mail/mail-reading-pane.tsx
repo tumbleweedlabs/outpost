@@ -1,9 +1,10 @@
 import { ListPlus, Mail, Plus } from 'lucide-react';
-import type { MutableRefObject } from 'react';
+import { useEffect, type MutableRefObject } from 'react';
 import { MenuItem } from '../components/ui/menu';
 import { PillarBar, PillarBarLead } from '../shell/pillar-frame';
 import { AddToTasksMenu, type AddToTasksTarget, type useAddToTasksController } from '../tasks/add-to-tasks';
 import { LinkedTasksList } from '../tasks/linked-tasks';
+import { useAddMailToCalendar } from './add-to-calendar';
 import { MailAttachments } from './attachments';
 import { MailBackButton } from './back-button';
 import { InlineReply, MessageReplyButtons, ReplyShortcuts, type ReplySource } from './compose/reply';
@@ -29,6 +30,8 @@ interface MailReadingPaneProps {
   view: MailViewData;
   reading: MailReadingController;
   triage: MailTriageController;
+  pendingPrintRowID?: string | null;
+  onPrintHandled?: () => void;
 }
 
 export function MailReadingPane({
@@ -43,6 +46,8 @@ export function MailReadingPane({
   view,
   reading,
   triage,
+  pendingPrintRowID,
+  onPrintHandled,
 }: MailReadingPaneProps) {
   const { accountsByID, showMultipleAccounts, backTo, markReadDelay } = view;
   const {
@@ -57,9 +62,20 @@ export function MailReadingPane({
     updateReadPending,
   } = reading;
   const { selectedRow, readerActions, mailActionPending } = triage;
+  const addMailToCalendar = useAddMailToCalendar();
   const activeAccount = activeMessage ? accountsByID.get(activeMessage.account_id) : undefined;
   const phoneBar = (messages: readonly ReplySource[]) =>
     phone && selectedSummary ? { userID, threadID: selectedSummary.id, messages } : undefined;
+  const printPendingForSelection = Boolean(pendingPrintRowID && selectedSummary?.id === pendingPrintRowID);
+
+  useEffect(() => {
+    if (!printPendingForSelection || readingConversation || activeMessageQuery.isPending || !activeMessage) return;
+    const frame = requestAnimationFrame(() => {
+      onPrintHandled?.();
+      printReader();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [printPendingForSelection, readingConversation, activeMessageQuery.isPending, activeMessage, onPrintHandled]);
 
   function renderAddToTasksPhoneItems(target: AddToTasksTarget) {
     return (
@@ -108,6 +124,8 @@ export function MailReadingPane({
                   title: reader.targetMessage.subject || '(No subject)',
                 }
               : null;
+            const calendarTarget =
+              reader.targetMessage && !reader.targetMessage.is_draft ? reader.targetMessage : null;
             return (
               <MailThreadBar
                 phone={phoneBar(reader.messages)}
@@ -133,6 +151,7 @@ export function MailReadingPane({
                   ) : undefined
                 }
                 addToTasksPhoneItems={taskTarget ? renderAddToTasksPhoneItems(taskTarget) : undefined}
+                onAddToCalendar={calendarTarget ? () => addMailToCalendar(calendarTarget) : undefined}
                 onViewSource={reader.onViewSource}
                 onPrint={reader.onPrint}
               />
@@ -140,6 +159,9 @@ export function MailReadingPane({
           }}
           toggleReadRef={conversationToggleReadRef}
           onBack={() => reading.closeReader()}
+          onOpenSource={reading.openSource}
+          printWhenReady={printPendingForSelection}
+          onPrintHandled={onPrintHandled}
         />
       ) : selectedSummary ? (
         <article className="mail-reader">
@@ -188,7 +210,14 @@ export function MailReadingPane({
                     })
                   : undefined
               }
-              onViewSource={activeMessage ? () => reading.setSourceOpen(true) : undefined}
+              onAddToCalendar={
+                activeMessage && !activeMessage.is_draft ? () => addMailToCalendar(activeMessage) : undefined
+              }
+              onViewSource={
+                activeMessage
+                  ? () => reading.openSource({ messageID: activeMessage.id, subject: activeMessage.subject })
+                  : undefined
+              }
               onPrint={activeMessage ? printReader : undefined}
             />
             <ReplyShortcuts

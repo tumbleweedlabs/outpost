@@ -54,7 +54,7 @@ test('renders Email screen in Right Split with synced Inbox, links to /settings/
   await page.goto('/mail');
   const sidebar = page.getByTestId('mail-sidebar');
   await expect(sidebar.getByRole('button', { name: /All Inboxes/ })).toBeVisible();
-  await expect(sidebar.getByRole('button', { name: 'Flagged', exact: true })).toBeVisible();
+  await expect(sidebar.getByRole('button', { name: 'Starred', exact: true })).toBeVisible();
   await expect(sidebar.getByRole('button', { name: /Personal/ })).toBeVisible();
   await expect(sidebar.getByRole('button', { name: /Inbox/ }).last()).toBeVisible();
 
@@ -131,10 +131,10 @@ test('names the Email controls in the sidebar, list, message and composer, and o
   const search = page.getByTestId('header-search-input');
   await expect(search).toBeVisible();
 
-  // / focuses Workspace Header search pre-scoped to Email, Escape closes it, Tab reaches the message, and Enter opens it.
+  // / focuses Workspace Header search pre-scoped to Mail, Escape closes it, Tab reaches the message, and Enter opens it.
   await page.keyboard.press('/');
   await expect(search).toBeFocused();
-  await expect(page.getByTestId('header-search-scope')).toContainText('In: Email');
+  await expect(page.getByTestId('header-search-scope')).toContainText('in:mail');
   await search.press('Escape');
   await expect(page.getByTestId('header-search-dropdown')).toHaveCount(0);
   // The row comes after the sidebar, the folder list and the list toolbar.
@@ -199,15 +199,14 @@ test('aligns Email into one 44px Pillar bar, replaces it in place when selecting
   await firstRow.click();
   await expect(readingPane.getByRole('heading', { name: 'Your November domain renewal receipt', exact: true })).toBeVisible();
 
-  // Sidebar, list, and reader headers align on one ~44px Pillar bar row.
+  // Sidebar, list, and reader headers each keep a crisp 44px Pillar bar height, with list and reader aligned.
   const sidebarBar = (await page.locator('.pillar-sidebar-bar').boundingBox())!;
   const listBar = (await listPane.locator('.mail-list-header').boundingBox())!;
   const readerBar = (await readingPane.locator('.mail-reader-toolbar').boundingBox())!;
   expect(Math.round(sidebarBar.height)).toBe(44);
   expect(Math.round(listBar.height)).toBe(44);
   expect(Math.round(readerBar.height)).toBe(44);
-  expect(Math.abs(listBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
-  expect(Math.abs(readerBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
+  expect(Math.abs(readerBar.y - listBar.y)).toBeLessThanOrEqual(1);
 
   // Sidebar footer sits pinned to the bottom of the viewport with no dead upload-tray gap.
   const sidebarBox = (await page.getByTestId('pillar-sidebar').boundingBox())!;
@@ -244,10 +243,10 @@ test('aligns Email into one 44px Pillar bar, replaces it in place when selecting
   await expect(tip('Sync now')).toBeVisible();
   await expect(tip('Sync now').locator('kbd')).toHaveCount(0);
   await page.keyboard.press('Tab');
-  const flagBtn = readingPane.getByRole('button', { name: 'Flag', exact: true });
-  await flagBtn.focus();
-  await expect(tip('Flag')).toBeVisible();
-  await expect(tip('Flag').locator('kbd')).toHaveText('S');
+  const starBtn = readingPane.getByRole('button', { name: 'Star', exact: true });
+  await starBtn.focus();
+  await expect(tip('Star')).toBeVisible();
+  await expect(tip('Star').locator('kbd')).toHaveText('S');
 
   // Bottom-of-sidebar Mail settings link opens /settings/mail and browser Back returns to the same view.
   await footerLink.click();

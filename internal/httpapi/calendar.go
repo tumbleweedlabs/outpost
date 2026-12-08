@@ -2,7 +2,9 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -52,8 +54,9 @@ type CalendarEventDocument struct {
 	RecurrenceSummary  string                 `json:"recurrence_summary,omitempty"`
 	SyncState          string                 `json:"sync_state,omitempty" enum:"pending,failed" doc:"On a synced Calendar: the latest local change is waiting to upload, or its last upload failed and will be retried."`
 	SyncDetail         string                 `json:"sync_detail,omitempty" doc:"Why the last upload failed."`
-	Participation      string                 `json:"participation,omitempty" enum:"accepted,tentative,declined,needs_action" doc:"On a synced Calendar whose account is invited: that account's response to the invitation."`
-	FollowingTaskCount int64                  `json:"following_task_count,omitempty" doc:"Number of active Tasks following this event."`
+	Participation      string                      `json:"participation,omitempty" enum:"accepted,tentative,declined,needs_action" doc:"On a synced Calendar whose account is invited: that account's response to the invitation."`
+	FollowingTaskCount int64                       `json:"following_task_count,omitempty" doc:"Number of active Tasks following this event."`
+	LinkedEmail        *agenda.LinkedEmailResource `json:"linked_email,omitempty" doc:"Optional private Outpost-only link back to a source Mail message. Strictly local to Outpost and never exported or synced externally."`
 	agenda.Details
 }
 
@@ -301,12 +304,45 @@ func registerCalendars(api huma.API, deps Dependencies) {
 	})
 }
 
+// OptionalLinkedEmailID distinguishes an omitted linked_email_id field on PATCH
+// from an explicit null or empty string (which clears the private link) or a
+// non-empty Mail message ID (msg_...).
+type OptionalLinkedEmailID struct {
+	Set   bool
+	Value string
+}
+
+func (o *OptionalLinkedEmailID) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	if string(data) == "null" {
+		o.Value = ""
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(data, &s); err != nil {
+		return err
+	}
+	o.Value = strings.TrimSpace(s)
+	return nil
+}
+
+func (OptionalLinkedEmailID) Schema(_ huma.Registry) *huma.Schema {
+	maxLen := 64
+	return &huma.Schema{
+		Type:        huma.TypeString,
+		Nullable:    true,
+		MaxLength:   &maxLen,
+		Description: "Optional private Outpost-only Mail message ID (msg_...) to link to this event. Omit to keep the existing link; pass null or empty string to clear it. Never serialized into iCalendar or shared externally.",
+	}
+}
+
 type createCalendarEventInput struct {
 	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key, retained for 24 hours."`
 	CalendarInvitationQuery
 	Body struct {
-		CalendarID string `json:"calendar_id"`
-		ICalendar  string `json:"icalendar,omitempty"`
+		CalendarID    string `json:"calendar_id"`
+		ICalendar     string `json:"icalendar,omitempty"`
+		LinkedEmailID string `json:"linked_email_id,omitempty" maxLength:"64" doc:"Optional private Outpost-only Mail message ID (msg_...) to link to this event. Never serialized into iCalendar or shared externally."`
 		agenda.Fields
 	}
 }
@@ -347,11 +383,13 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 			return nil, err
 		}
 		origin := agenda.OriginUser(p.UserID, in.CalendarInvitationQuery.toOptions())
-		row, err := svc.CreateEventTx(ctx, q, origin, p.WorkspaceID, in.Body.CalendarID, in.Body.ICalendar, in.Body.Fields)
+		detail, err := svc.CreateEventWithLinkTx(ctx, q, origin, p.WorkspaceID, in.Body.CalendarID, in.Body.ICalendar, in.Body.Fields, in.Body.LinkedEmailID)
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
-		return eventJSON(row), nil
+		out := eventJSON(detail.Row)
+		out.Body.LinkedEmail = detail.LinkedEmail
+		return out, nil
 	})
 	huma.Register(api, calendarOperation("getCalendarEvent", http.MethodGet, eventsPath+"/{id}", "Read an event and its canonical iCalendar"), func(ctx context.Context, in *CalendarPath) (*calendarEventOutput, error) {
 		svc, p, err := calendarService(ctx, deps)
@@ -367,6 +405,7 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 		out.Body.SyncDetail = detail.SyncDetail
 		out.Body.Participation = detail.Participation
 		out.Body.FollowingTaskCount = detail.FollowingTaskCount
+		out.Body.LinkedEmail = detail.LinkedEmail
 		return out, nil
 	})
 	huma.Register(api, calendarOperation("editCalendarEvent", http.MethodPatch, eventsPath+"/{id}", "Edit an event at the selected recurrence scope"), func(ctx context.Context, in *struct {
@@ -374,7 +413,8 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 		CalendarInvitationQuery
 		Body struct {
 			agenda.Fields
-			CalendarID *string `json:"calendar_id,omitempty" doc:"Move the event to this local Calendar."`
+			CalendarID    *string               `json:"calendar_id,omitempty" doc:"Move the event to this local Calendar."`
+			LinkedEmailID OptionalLinkedEmailID `json:"linked_email_id,omitempty"`
 		}
 	}) (*calendarEventOutput, error) {
 		svc, p, err := calendarService(ctx, deps)
@@ -382,14 +422,19 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 			return nil, err
 		}
 		origin := agenda.OriginUser(p.UserID, in.CalendarInvitationQuery.toOptions())
-		result, err := svc.EditEvent(ctx, p, origin, in.ID, in.IfMatch, agenda.EventScope{
+		detail, err := svc.EditEventWithLink(ctx, p, origin, in.ID, in.IfMatch, agenda.EventScope{
 			Scope:        in.Scope,
 			RecurrenceID: in.RecurrenceID,
-		}, in.Body.Fields, in.Body.CalendarID)
+		}, in.Body.Fields, in.Body.CalendarID, agenda.LinkedEmailPatch{
+			Set:       in.Body.LinkedEmailID.Set,
+			MessageID: in.Body.LinkedEmailID.Value,
+		})
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
-		return eventJSON(result), nil
+		out := eventJSON(detail.Row)
+		out.Body.LinkedEmail = detail.LinkedEmail
+		return out, nil
 	})
 	remove := calendarOperation("deleteCalendarEvent", http.MethodDelete, eventsPath+"/{id}", "Delete an event at the selected recurrence scope")
 	remove.DefaultStatus = http.StatusNoContent

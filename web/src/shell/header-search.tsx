@@ -42,6 +42,7 @@ import {
 } from 'react';
 import { preferencesQuery, useCapabilities } from '../api/queries';
 import { HighlightedTextView } from '../components/ui/highlighted-text';
+import { useMailAccounts } from '../mail/accounts-query';
 import { settingsControls, settingsSearchText, settingsSection, settingsSections } from '../settings/sections';
 import { shellNavigationProps } from './chrome';
 import { CREATE_PILLAR_LABELS, matchCreateActions } from './create-actions';
@@ -63,15 +64,18 @@ import {
 } from './search-controller';
 import {
   SEARCH_PILLAR_LABELS,
+  SEARCH_PILLAR_SCOPE_TOKENS,
   activePillarForPath,
   isSearchPillar,
+  matchPromotedAppEntries,
   orderPillarGroups,
+  shouldPromoteTasksGroup,
   shouldQueryPillar,
   type SearchEntry,
   type SearchGroup,
   type SearchPillar,
 } from './search-entries';
-import { formatOperatorChipLabel, hasCanonicalOperator } from './search-operators';
+import { hasCanonicalOperator, type SearchMailAccount } from './search-operators';
 import { ShellShortcutActions, ShellToday } from './shortcut-actions';
 import { useShellState } from './state';
 import { createActionIcons, useCreateActions } from './use-create-actions';
@@ -91,7 +95,14 @@ const TASK_FILTER_CHIPS = [
   { operator: 'in:trash', label: 'Trash' },
 ] as const;
 
-const QUICK_TASK_OPERATORS = new Set<string>(TASK_FILTER_CHIPS.map((chip) => chip.operator));
+const PILLAR_APP_PREFIXES: Record<string, readonly string[]> = {
+  '/mail': ['mail', 'email'],
+  '/calendar': ['calendar'],
+  '/contacts': ['contacts'],
+  '/tasks': ['tasks'],
+  '/drive': ['drive'],
+  '/notes': ['notes'],
+};
 
 function isPhoneViewport(): boolean {
   return typeof window !== 'undefined' && window.matchMedia('(width < 768px)').matches;
@@ -139,6 +150,11 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     [capabilities],
   );
   const canSearch = searchablePillars.length > 0;
+  const { data: mailAccountsData } = useMailAccounts(user.id, searchablePillars.includes('mail'));
+  const mailAccounts = useMemo<readonly SearchMailAccount[]>(
+    () => (mailAccountsData ?? []).map((acct) => ({ id: acct.id, name: acct.name, email: acct.email })),
+    [mailAccountsData],
+  );
 
   const inputRef = useRef<HTMLInputElement>(null);
   const fieldRef = useRef<HTMLDivElement>(null);
@@ -186,8 +202,9 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     routeParams: routeNoteID ? { noteId: routeNoteID } : undefined,
     capabilitiesLoaded: capabilities !== undefined,
     searchablePillars,
+    mailAccounts,
     isPhoneViewport,
-  }), [activePillar, capabilities, locationSearch, routeNoteID, searchablePillars]);
+  }), [activePillar, capabilities, locationSearch, mailAccounts, routeNoteID, searchablePillars]);
 
   const [controller] = useState(() => createSearchController(controllerEnv, controllerHost));
 
@@ -220,7 +237,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     return () => media.removeEventListener('change', onChange);
   }, [controller, state.phoneOpen]);
 
-  const { open, phoneOpen, search, parsed, operatorSuggestions, bareOperatorOnly, seeAllPillar, inLiveRefinement, searching, ready, placeholder } = state;
+  const { open, phoneOpen, search, filterPills, parsed, operatorSuggestions, bareOperatorOnly, seeAllPillar, inLiveRefinement, searching, ready, placeholder } = state;
   const { term, commandsOnly, createMode, typedPillar, effectiveScope, scopeSource, q } = parsed;
   const lowerQ = q.toLowerCase();
 
@@ -313,6 +330,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
       label: title,
       icon,
       kind: 'navigation',
+      appPrefixes: PILLAR_APP_PREFIXES[targetPath] ?? [title.toLowerCase()],
       run: () => runAction(action),
     }));
     items.push({
@@ -320,6 +338,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
       label: 'User Settings',
       icon: Settings,
       kind: 'navigation',
+      appPrefixes: ['user settings', 'settings'],
       run: () => runAction('nav.settings'),
     });
     for (const section of settingsSections) {
@@ -352,6 +371,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
         label: 'Admin',
         icon: Shield,
         kind: 'navigation',
+        appPrefixes: ['admin'],
         run: () => { void navigate({ to: '/admin' }); },
       });
     }
@@ -372,9 +392,10 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     if (currentPillar) {
       items.push({
         id: 'sidebar',
-        label: sidebarOpen ? 'Hide sidebar' : 'Show sidebar',
+        label: sidebarOpen ? 'Hide App Drawer' : 'Show App Drawer',
         icon: PanelLeft,
         kind: 'command',
+        keywords: 'sidebar',
         run: () => runAction('shell.toggleSidebar'),
       });
     }
@@ -464,14 +485,6 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     (group) => group.pillar === 'tasks' && group.entries.some((entry) => entry.pinned),
   );
 
-  const removableTaskOperators = effectiveScope === 'tasks'
-    ? parsed.operators.filter((op) => {
-      if (!op.pillars.includes('tasks')) return false;
-      const canonical = `${op.key}:${op.canonicalValue}`;
-      return op.negated || !QUICK_TASK_OPERATORS.has(canonical);
-    })
-    : [];
-
   const matchesQuery = (entry: SearchEntry) =>
     (!entry.searchOnly || lowerQ !== '')
     && (entry.label.toLowerCase().includes(lowerQ) || !!entry.keywords?.includes(lowerQ));
@@ -523,9 +536,9 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
   // - `create:` mode (position 0): active-Pillar-first Universal Create list
   // - Active colon value completion (`is:`, `has:`, `type:p`): Filters first
   // - Scoped empty (`In: Email` / `In: Drive` / `In: Notes`): discoverable Filters starters
-  // - Typed query: Scoped / Active Pillar first (with "See all in [Pillar]" at
-  //   index 0 for default Enter), other matching Pillars below, partial-key
-  //   Filters, Go to / Settings, Commands
+  // - Typed query: Spotlight top-level Apps (strict prefix match when unscoped),
+  //   Scoped / Active Pillar (or Tasks for `T-<digits>`), other matching Pillars,
+  //   partial-key Filters, Go to / Settings, Commands
   const groups: SearchGroup[] = [];
   if (commandsOnly) {
     const matchedCommands = commandEntries.filter(matchesQuery);
@@ -561,10 +574,14 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
       groups.push({ id: 'commands', title: 'Commands', entries: commandEntries });
     }
   } else {
+    const promotedApps = matchPromotedAppEntries(parsed, navigationEntries);
+    if (promotedApps.length) {
+      groups.push({ id: 'apps', title: 'Apps', entries: promotedApps });
+    }
     if (operatorEntries.length && (operatorSuggestions.mode === 'value' || operatorSuggestions.mode === 'starter')) {
       groups.push({ id: 'operators', title: 'Filters', entries: operatorEntries });
     }
-    const primaryPillar = hasPinnedTaskHit
+    const primaryPillar = shouldPromoteTasksGroup(parsed, hasPinnedTaskHit)
       ? 'tasks'
       : (seeAllPillar ?? effectiveScope ?? activePillar);
     for (const group of orderPillarGroups(rawPillarGroups, primaryPillar)) {
@@ -574,7 +591,12 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
       groups.push({ id: 'operators', title: 'Filters', entries: operatorEntries });
     }
     if (!typedPillar && !effectiveScope) {
-      const matchedNav = navigationEntries.filter(matchesQuery);
+      const promotedIds = promotedApps.length
+        ? new Set(promotedApps.map((entry) => entry.id))
+        : undefined;
+      const matchedNav = navigationEntries.filter(
+        (entry) => !promotedIds?.has(entry.id) && matchesQuery(entry),
+      );
       if (matchedNav.length) {
         groups.push({ id: 'navigation', title: 'Go to', entries: matchedNav });
       }
@@ -658,49 +680,69 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
       >
         <Combobox.InputGroup ref={fieldRef} className="header-search-field">
           <Search size={15} strokeWidth={1.75} className="header-search-icon" aria-hidden="true" />
-          {effectiveScope && !typedPillar && !commandsOnly && !createMode && (
-            <button
-              type="button"
-              className="header-search-scope"
-              data-testid="header-search-scope"
-              data-scope-source={scopeSource}
-              aria-label={`Searching ${SEARCH_PILLAR_LABELS[effectiveScope]} only. Search everything instead`}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => controller.removeScopeChip()}
-            >
-              In: {SEARCH_PILLAR_LABELS[effectiveScope]} <X size={12} aria-hidden="true" />
-            </button>
-          )}
-          <Combobox.Input
-            ref={inputRef}
-            type="text"
-            className="header-search-input"
-            data-testid="header-search-input"
-            aria-label="Search"
-            placeholder={placeholder}
-            autoComplete="off"
-            autoCorrect="off"
-            autoCapitalize="none"
-            spellCheck={false}
-            maxLength={1024}
-            aria-description={canSearch
-              ? `Use ${searchablePillars.map((name) => name + ':').join(', ')} to search one pillar, typed filters like from:, has:attachment, and type:pdf, create: to create items, or > for commands.`
-              : 'Type create: to create items or > for commands.'}
-            onKeyDown={(event) => {
-              const outcome = controller.handleKeyDown({
-                key: event.key,
-                shiftKey: event.shiftKey,
-                isComposing: event.nativeEvent.isComposing,
-                highlightedEntry: highlightedEntryRef.current,
-                operatorEntries,
-                visibleEntries: visible,
-              });
-              if (outcome.preventDefault) event.preventDefault();
-              if (outcome.stopPropagation) event.stopPropagation();
-              if (outcome.preventBaseUIHandler) event.preventBaseUIHandler();
-            }}
-          />
-          {search !== '' && (
+          <div className="header-search-tokens">
+            {effectiveScope && !typedPillar && !commandsOnly && !createMode && (
+              <button
+                type="button"
+                className="header-search-scope"
+                data-testid="header-search-scope"
+                data-scope-source={scopeSource}
+                aria-label={`Searching ${SEARCH_PILLAR_LABELS[effectiveScope]} only. Search everything instead`}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => controller.removeScopeChip()}
+              >
+                <bdi>{SEARCH_PILLAR_SCOPE_TOKENS[effectiveScope]}</bdi>
+                <X size={12} aria-hidden="true" />
+              </button>
+            )}
+            {!commandsOnly && !createMode && filterPills.map((pill) => (
+              <button
+                key={pill.id}
+                type="button"
+                className="header-search-filter-pill"
+                data-testid="header-search-filter"
+                data-filter={pill.label}
+                aria-label={`Remove filter: ${pill.label}`}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => controller.removeFilterPill(pill.id)}
+              >
+                <bdi>{pill.label}</bdi>
+                <X size={12} aria-hidden="true" />
+              </button>
+            ))}
+            <Combobox.Input
+              ref={inputRef}
+              type="text"
+              className="header-search-input"
+              data-testid="header-search-input"
+              aria-label="Search"
+              placeholder={placeholder}
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              maxLength={1024}
+              aria-description={canSearch
+                ? `Use ${searchablePillars.map((name) => name + ':').join(', ')} or in:<app> to search one pillar, typed filters like from:, has:attachments, and type:pdf, create: to create items, or > for commands.`
+                : 'Type create: to create items or > for commands.'}
+              onKeyDown={(event) => {
+                const outcome = controller.handleKeyDown({
+                  key: event.key,
+                  shiftKey: event.shiftKey,
+                  isComposing: event.nativeEvent.isComposing,
+                  selectionStart: event.currentTarget.selectionStart,
+                  selectionEnd: event.currentTarget.selectionEnd,
+                  highlightedEntry: highlightedEntryRef.current,
+                  operatorEntries,
+                  visibleEntries: visible,
+                });
+                if (outcome.preventDefault) event.preventDefault();
+                if (outcome.stopPropagation) event.stopPropagation();
+                if (outcome.preventBaseUIHandler) event.preventBaseUIHandler();
+              }}
+            />
+          </div>
+          {(search !== '' || filterPills.length > 0) && (
             <button
               type="button"
               className="header-search-clear"
@@ -775,23 +817,6 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
                         onClick={() => controller.toggleOperatorChip(chip.operator, 'tasks')}
                       >
                         {chip.label}
-                      </button>
-                    );
-                  })}
-                  {removableTaskOperators.map((op) => {
-                    const label = formatOperatorChipLabel(op, 'tasks');
-                    return (
-                      <button
-                        key={`${op.key}-${op.canonicalValue}-${op.start}`}
-                        type="button"
-                        className="header-search-scope-chip header-search-filter-chip-removable"
-                        aria-pressed="true"
-                        aria-label={`Remove filter: ${label}`}
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={() => controller.removeOperatorChip(op)}
-                      >
-                        <bdi>{label}</bdi>
-                        <X size={12} aria-hidden="true" />
                       </button>
                     );
                   })}

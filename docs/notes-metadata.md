@@ -4,8 +4,8 @@ Notes Properties edits go through the same CodeMirror buffer and conditional sav
 
 | Route | Behavior |
 | --- | --- |
-| `GET /api/v1/notes/tags` | Pages through normalized tag paths and distinct Note counts in the authenticated Workspace. A note tagged `garden/herbs` contributes once to `garden`, even if it also has `garden/trees`. |
-| `GET /api/v1/notes?tag=garden` | Matches the selected path and its descendants. Use the same tag, folder, and sort on subsequent cursor pages. |
+| `GET /api/v1/notes/tags` | Pages through normalized tag paths and distinct Note counts in the authenticated Workspace. Supports `sort=name` (default alphabetical path) and `sort=count` (most-used descending, tie-broken alphabetically by path with a composite `(count, path)` cursor). A note tagged `garden/herbs` contributes once to `garden`, even if it also has `garden/trees`. |
+| `GET /api/v1/notes?tag=garden` | Accepts repeatable `tag` parameters (up to 20) with OR semantics, matching each specified path and its descendants. Use the same tag set, folder, and sort on subsequent cursor pages. |
 | `GET /api/v1/notes/{id}/metadata` | Returns indexed title, headings with one-based source line numbers, explicit tags, and aliases for an eligible Note. The title uses YAML `title` or falls back to the filename stem. The editor title still controls the filename. |
 
 ## Reuse in Links (#73) and Notes Search (#83)
@@ -21,9 +21,9 @@ Notes Properties edits go through the same CodeMirror buffer and conditional sav
 `GET /api/v1/notes/search` searches titles, filenames, headings, tags, aliases,
 paths, top-level property names and scalar values, and Markdown text.
 Use `q` for prefix- and accent-insensitive terms,
-quoted phrases, and `-exclusions`. Use `tag` for a tag and its descendants
+quoted phrases, and `-exclusions`. Use repeatable `tag` query parameters (up to 20, OR semantics) to match any selected tag or its descendants,
 or `folder_id` for a Drive folder subtree. The query also accepts
-`tag:garden -tag:garden/trees folder:"Field Notes"`. The same filters and
+`tag:garden -tag:garden/trees folder:"Field Notes"` (typed `tag:` operators inside `q` use AND semantics). The same filters and
 sort apply when following `next_cursor`.
 
 Use a standalone expression such as `status = draft` to match a property

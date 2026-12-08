@@ -5,10 +5,10 @@ import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, 
 import { ContextMenu, ContextMenuActionList, resolveContextMenuEntries } from '../components/ui/context-menu';
 import { MenuItem, MenuLinkItem, MenuSeparator } from '../components/ui/menu';
 import { Popover } from '../components/ui/popover';
-import { AddToTasksMenu, type AddToTasksQuickAddExtra } from '../tasks/add-to-tasks';
-import { buildBirthdayFollowQuickAddExtra } from '../tasks/follow';
+import { AddToTasksMenu, useAddToTasksController, type AddToTasksQuickAddExtra } from '../tasks/add-to-tasks';
+import { buildBirthdayFollowQuickAddExtra, buildEventFollowQuickAddExtra } from '../tasks/follow';
 import { LinkedTasksList } from '../tasks/linked-tasks';
-import { openTaskDialog } from '../tasks/task-float-store';
+import { openTaskDialog } from '../workbench/workbench-store';
 import { calendarColor } from './color';
 import {
   addDays, compactTimeRange, eventCardTime, eventRange, eventDayLabel, eventTimeLabel, formatDate, formatMinutes, isScheduledEvent, isScheduledTask, layoutDayStrips, layoutTimedEvents, wallMinutes,
@@ -19,6 +19,7 @@ import { getCalendarEvent } from './event-mutation';
 import type { GridCreateTime, GridTimeChange } from './event-timing';
 import { wallTime } from './quick-time';
 import { timeSlotAtPointer, useMonthTaskDrag, useTimeGridDrag } from './time-grid-drag';
+import { viewerWall } from './time-zones';
 
 /** A new event on the grid: minutes after midnight on its day, and its calendar's colour. */
 export type GridDraft = { day: string; start: number; end: number; allDay: boolean; summary: string; color?: string };
@@ -547,16 +548,20 @@ function EventContextMenuContent({
   item,
   anchor,
   calendars,
+  timezone,
   busy,
   onEvent,
+  onMove,
   opensForm,
 }: {
   userID: string;
   item: ScheduledEvent;
   anchor: HTMLElement;
   calendars: CalendarResource[];
+  timezone: string;
   busy: boolean;
   onEvent: ScheduleProps['onEvent'];
+  onMove: (event: CalendarEvent, calendarID: string) => void;
   opensForm: (run: () => void) => void;
 }) {
   const joinHostID = useId();
@@ -572,12 +577,31 @@ function EventContextMenuContent({
     pending: busy,
     linkSources,
   });
+  const startWall = viewerWall(item.event.start, timezone);
+  const tasksController = useAddToTasksController(
+    userID,
+    {
+      kind: 'event',
+      id: item.event.id,
+      title: item.event.summary || 'Untitled event',
+    },
+    {
+      extraQuickAdd: () =>
+        buildEventFollowQuickAddExtra({
+          eventID: item.event.id,
+          dueDate: startWall ? startWall.slice(0, 10) : undefined,
+          dueTime: startWall && startWall.length >= 16 ? startWall.slice(11, 16) : undefined,
+        }),
+    },
+  );
   const target = {
     rules,
     busy,
     onOpen: () => opensForm(() => onEvent(item.event, { anchor })),
     onEdit: () => opensForm(() => onEvent(item.event, { edit: true, anchor })),
     onDuplicate: () => opensForm(() => onEvent(item.event, { duplicate: true, anchor })),
+    onAddToTasksNew: () => opensForm(() => tasksController.startNewTask()),
+    onAddToTasksExisting: () => opensForm(() => tasksController.openExistingPicker()),
     onDelete: () => opensForm(() => onEvent(item.event, { remove: true, anchor })),
   };
   const resolved = resolveContextMenuEntries(calendarEventContextActions, { target, count: 1 });
@@ -599,10 +623,44 @@ function EventContextMenuContent({
       )}
     </MenuLinkItem>
   ) : null;
+  const exportItem = (
+    <MenuLinkItem
+      key="export-event"
+      className="menu-item"
+      href={`/api/v1/calendar/events/${item.event.id}/export`}
+      download
+    >
+      {rules.exportLabel}
+    </MenuLinkItem>
+  );
+  const moveSection = rules.canMove && rules.moveTargets.length > 0 ? (
+    <>
+      <MenuSeparator key="sep-move" className="menu-separator" />
+      {rules.moveTargets.map((dest) => (
+        <MenuItem
+          key={`move-${dest.id}`}
+          className="menu-item"
+          disabled={busy}
+          onClick={() => onMove(details.data ?? item.event, dest.id)}
+        >
+          <span className="calendar-swatch" style={calendarColor(dest.color)} aria-hidden="true" />
+          Move to {dest.name}{rules.recurring && ' (series)'}
+        </MenuItem>
+      ))}
+    </>
+  ) : null;
 
-  const separatorIndex = resolved.findIndex((entry) => entry.kind === 'separator');
-  const beforeJoin = separatorIndex === -1 ? resolved : resolved.slice(0, separatorIndex);
-  const afterJoin = separatorIndex === -1 ? [] : resolved.slice(separatorIndex);
+  const firstSep = resolved.findIndex((entry) => entry.kind === 'separator');
+  const deleteIndex = resolved.findIndex((entry) => entry.kind === 'item' && entry.id === 'delete');
+  const deleteSep = deleteIndex > 0 && resolved[deleteIndex - 1]?.kind === 'separator' ? deleteIndex - 1 : deleteIndex;
+
+  const primaryEntries = firstSep === -1 ? resolved : resolved.slice(0, firstSep);
+  const middleEntries = firstSep === -1
+    ? []
+    : deleteSep === -1
+      ? resolved.slice(firstSep)
+      : resolved.slice(firstSep, deleteSep);
+  const trailingEntries = deleteSep === -1 ? [] : resolved.slice(deleteSep);
 
   const renderEntry = (entry: (typeof resolved)[number]) =>
     entry.kind === 'separator' ? (
@@ -621,9 +679,12 @@ function EventContextMenuContent({
 
   return (
     <>
-      {beforeJoin.map(renderEntry)}
+      {primaryEntries.map(renderEntry)}
       {joinItem}
-      {afterJoin.map(renderEntry)}
+      {middleEntries.map(renderEntry)}
+      {exportItem}
+      {moveSection}
+      {trailingEntries.map(renderEntry)}
     </>
   );
 }
@@ -636,20 +697,24 @@ export function CalendarScheduleContextMenu({
   userID,
   calendars,
   events,
+  timezone,
   format,
   busy,
   canCreate,
   onEvent,
+  onMove,
   onCreate,
   children,
 }: {
   userID: string;
   calendars: CalendarResource[];
   events: ScheduleItem[];
+  timezone: string;
   format: TimeFormat;
   busy: boolean;
   canCreate: boolean;
   onEvent: ScheduleProps['onEvent'];
+  onMove: (event: CalendarEvent, calendarID: string) => void;
   onCreate: (timing: GridCreateTime, anchor?: HTMLElement | null) => void;
   children: ReactNode;
 }) {
@@ -752,8 +817,10 @@ export function CalendarScheduleContextMenu({
               item={state.target.item}
               anchor={state.element}
               calendars={calendars}
+              timezone={timezone}
               busy={busy}
               onEvent={onEvent}
+              onMove={onMove}
               opensForm={opensForm}
             />
           );

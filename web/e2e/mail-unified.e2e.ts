@@ -45,7 +45,7 @@ test('opens on All Inboxes with two accounts, marks each row with its account, a
   });
 
   // With two accounts, Mail opens on All Inboxes, newest first, each row
-  // marked with a 3px account tag at the edge and an unread dot only while unread.
+  // marked with a 3px account tag at the edge and bold theme-aware unread text (no dot).
   await page.goto('/mail');
   const sidebar = page.getByTestId('mail-sidebar');
   const unified = sidebar.getByRole('navigation', { name: 'Unified views' });
@@ -64,20 +64,76 @@ test('opens on All Inboxes with two accounts, marks each row with its account, a
   await expect(personalRow.locator('.mail-account-dot')).toHaveCount(0);
   await expect(listPane.locator('.mail-message-row').first()).toContainText('Quarterly numbers');
 
-  // Unread dot shows on unread mail and disappears once the message is read;
-  // the account tag stays.
+  // Unread rows use bold theme-aware text (--accent-text) with no unread dot and
+  // no 0.875rem subject/snippet indent; once read, weight and color return to normal
+  // while the account tag stays.
+  await expect(listPane.locator('.mail-unread-dot')).toHaveCount(0);
   await expect(workRow).toHaveAttribute('data-unread', 'true');
-  await expect(workRow.locator('.mail-unread-dot')).toBeVisible();
+  const unreadStyles = await workRow.evaluate((el) => {
+    const probe = document.createElement('span');
+    probe.style.color = 'var(--accent-text)';
+    el.appendChild(probe);
+    const accentText = getComputedStyle(probe).color;
+    probe.style.color = 'var(--text-muted)';
+    const textMuted = getComputedStyle(probe).color;
+    probe.remove();
+    const sender = getComputedStyle(el.querySelector('.mail-row-sender')!);
+    const subject = getComputedStyle(el.querySelector('.mail-row-subject')!);
+    const snippet = getComputedStyle(el.querySelector('.mail-row-snippet')!);
+    return {
+      accentText,
+      textMuted,
+      senderWeight: sender.fontWeight,
+      senderColor: sender.color,
+      subjectWeight: subject.fontWeight,
+      subjectColor: subject.color,
+      subjectIndent: subject.paddingInlineStart,
+      snippetColor: snippet.color,
+      snippetIndent: snippet.paddingInlineStart,
+    };
+  });
+  expect(Number(unreadStyles.senderWeight)).toBeGreaterThanOrEqual(650);
+  expect(Number(unreadStyles.subjectWeight)).toBeGreaterThanOrEqual(650);
+  expect(unreadStyles.senderColor).toBe(unreadStyles.accentText);
+  expect(unreadStyles.subjectColor).toBe(unreadStyles.accentText);
+  expect(unreadStyles.snippetColor).toBe(unreadStyles.textMuted);
+  expect(unreadStyles.subjectIndent).toBe('0px');
+  expect(unreadStyles.snippetIndent).toBe('0px');
+
   await workRow.click();
   await expect(workRow).toHaveAttribute('data-unread', 'false');
-  await expect(workRow.locator('.mail-unread-dot')).not.toBeVisible();
+  await expect(workRow.locator('.mail-unread-dot')).toHaveCount(0);
+  const readStyles = await workRow.evaluate((el) => {
+    const probe = document.createElement('span');
+    probe.style.color = 'var(--text-primary)';
+    el.appendChild(probe);
+    const textPrimary = getComputedStyle(probe).color;
+    probe.remove();
+    const sender = getComputedStyle(el.querySelector('.mail-row-sender')!);
+    const subject = getComputedStyle(el.querySelector('.mail-row-subject')!);
+    return {
+      textPrimary,
+      senderWeight: sender.fontWeight,
+      senderColor: sender.color,
+      subjectWeight: subject.fontWeight,
+      subjectColor: subject.color,
+    };
+  });
+  expect(Number(readStyles.senderWeight)).toBeLessThan(600);
+  expect(Number(readStyles.subjectWeight)).toBeLessThan(600);
+  expect(readStyles.senderColor).toBe(readStyles.textPrimary);
+  expect(readStyles.subjectColor).toBe(readStyles.textPrimary);
   await expect(workTag).toBeVisible();
 
-  // Flagged (mixed view) shows the account tag for each row.
-  await unified.getByRole('button', { name: 'Flagged', exact: true }).click();
-  await expect(listPane.getByRole('heading', { name: 'Flagged', level: 2 })).toBeVisible();
-  await expect(listPane.getByRole('button', { name: /Quarterly numbers/ }).locator('.mail-account-tag[title="Work"]')).toBeVisible();
-  await expect(listPane.getByRole('button', { name: /Cabin weekend plan/ }).locator('.mail-account-tag[title="Personal"]')).toBeVisible();
+  // Starred (mixed view) shows the account tag and filled Star icon for each row.
+  await unified.getByRole('button', { name: 'Starred', exact: true }).click();
+  await expect(listPane.getByRole('heading', { name: 'Starred', level: 2 })).toBeVisible();
+  const quarterlyRow = listPane.getByRole('button', { name: /Quarterly numbers/ });
+  const cabinRow = listPane.getByRole('button', { name: /Cabin weekend plan/ });
+  await expect(quarterlyRow.locator('.mail-account-tag[title="Work"]')).toBeVisible();
+  await expect(cabinRow.locator('.mail-account-tag[title="Personal"]')).toBeVisible();
+  await expect(quarterlyRow.getByLabel('Starred')).toBeVisible();
+  await expect(quarterlyRow.getByLabel('Starred')).not.toHaveCSS('fill', 'none');
 
   // Sent lists what both accounts sent, without the mixed-view account tag.
   await unified.getByRole('button', { name: 'Sent', exact: true }).click();
@@ -87,12 +143,14 @@ test('opens on All Inboxes with two accounts, marks each row with its account, a
   await expect(listPane.getByRole('button', { name: /Quarterly numbers/ })).toHaveCount(0);
   await expect(listPane.locator('.mail-account-tag')).toHaveCount(0);
 
-  // Single-account folder views never show the account tag.
+  // Single-account folder views never show the account tag or unread dot.
   const accountsNav = sidebar.getByRole('navigation', { name: 'Mail Accounts' });
   await accountsNav.locator('.mail-account-group').filter({ hasText: 'Work' }).getByRole('button', { name: /^Inbox/ }).click();
-  await expect(listPane.getByRole('button', { name: /Quarterly numbers/ })).toBeVisible();
+  const singleWorkRow = listPane.getByRole('button', { name: /Quarterly numbers/ });
+  await expect(singleWorkRow).toBeVisible();
   await expect(listPane.locator('.mail-account-tag')).toHaveCount(0);
-  await expect(listPane.getByRole('button', { name: /Quarterly numbers/ }).locator('.mail-unread-dot')).not.toBeVisible();
+  await expect(singleWorkRow).toHaveAttribute('data-unread', 'false');
+  await expect(singleWorkRow.locator('.mail-unread-dot')).toHaveCount(0);
 
   // Settings → Mail, reached inside the app: take Work out of All Inboxes.
   await unified.getByRole('button', { name: /^All Inboxes/ }).click();

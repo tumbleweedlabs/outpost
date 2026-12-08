@@ -8,9 +8,10 @@ export type MailAccount = components['schemas']['MailAccountResource'];
 export const mailAccountsPath = '/api/v1/mail/accounts' as const;
 export const mailAccountsKey = (userID: string) => ['mail', userID, 'accounts'];
 
-export function useMailAccounts(userID: string) {
+export function useMailAccounts(userID: string, enabled = true) {
   return useQuery({
     queryKey: mailAccountsKey(userID),
+    enabled,
     queryFn: async ({ signal }) => {
       let after: string | undefined;
       const items: MailAccount[] = [];

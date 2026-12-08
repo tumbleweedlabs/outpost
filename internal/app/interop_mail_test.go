@@ -310,9 +310,10 @@ func TestInteropMailSyncIdleAndTriage(t *testing.T) {
 	}
 }
 
-// TestInteropMailSpamMarksRead verifies against real Dovecot that marking an
-// unread message as spam moves it to Junk with \Seen set, keeps Junk's unread
-// count at 0, and that Undo puts it back in INBOX without \Seen.
+// TestInteropMailSpamMarksRead verifies against real Dovecot that moving
+// unread, flagged messages to Spam or Trash sets \Seen and clears \Flagged on
+// Dovecot, keeps Junk/Trash unread counts at 0, and that Undo puts them back in
+// INBOX with \Flagged restored and \Seen cleared.
 func TestInteropMailSpamMarksRead(t *testing.T) {
 	t.Parallel()
 
@@ -321,7 +322,10 @@ func TestInteropMailSpamMarksRead(t *testing.T) {
 
 	d.AppendMessage(t, interopAliceEmail, "INBOX",
 		mailinterop.SeedMessage("Promo <promo@spam.example>", interopAliceEmail, "Free sailboat", "Claim your prize today.", localCopyRecent, ""),
-		localCopyRecent)
+		localCopyRecent, imap.FlagFlagged)
+	d.AppendMessage(t, interopAliceEmail, "INBOX",
+		mailinterop.SeedMessage("Billing <billing@shop.example>", interopAliceEmail, "Old receipt", "Receipt archive.", localCopyRecent, ""),
+		localCopyRecent, imap.FlagFlagged)
 
 	f := newIsolationFixture(t, testutil.WithProviderNetwork(stack.ProviderNetwork(true)))
 	stream := openMailSSE(t, f, f.aliceCookie)
@@ -331,11 +335,15 @@ func TestInteropMailSpamMarksRead(t *testing.T) {
 	folders := listMailFoldersHTTP(t, f, f.aliceCookie, acct.ID)
 	inbox := subjectsInFolder(t, f, f.aliceCookie, folders["INBOX"].ID)
 	spamMsg, ok := inbox["Free sailboat"]
-	if !ok || spamMsg.IsRead {
-		t.Fatalf("initial INBOX Free sailboat = %+v (ok=%v), want unread", spamMsg, ok)
+	if !ok || spamMsg.IsRead || !spamMsg.IsFlagged {
+		t.Fatalf("initial INBOX Free sailboat = %+v (ok=%v), want unread and flagged", spamMsg, ok)
+	}
+	trashMsg, ok := inbox["Old receipt"]
+	if !ok || trashMsg.IsRead || !trashMsg.IsFlagged {
+		t.Fatalf("initial INBOX Old receipt = %+v (ok=%v), want unread and flagged", trashMsg, ok)
 	}
 
-	// Mark spam: moves to Junk and marks read locally and on Dovecot.
+	// Mark spam: moves to Junk, marks read, and clears \Flagged locally and on Dovecot.
 	resp, raw := doJSONReq(t, f.ti, http.MethodPost, mailActionsPath, map[string]any{
 		"action":      "spam",
 		"message_ids": []string{spamMsg.ID},
@@ -346,8 +354,8 @@ func TestInteropMailSpamMarksRead(t *testing.T) {
 	if err := json.Unmarshal(raw, &spamRes); err != nil {
 		t.Fatal(err)
 	}
-	if len(spamRes.Moved) != 1 || !spamRes.Moved[0].WasUnread || spamRes.Moved[0].FromFolderID != folders["INBOX"].ID {
-		t.Fatalf("spam moved = %+v, want WasUnread=true from INBOX", spamRes.Moved)
+	if len(spamRes.Moved) != 1 || !spamRes.Moved[0].WasUnread || !spamRes.Moved[0].WasFlagged || spamRes.Moved[0].FromFolderID != folders["INBOX"].ID {
+		t.Fatalf("spam moved = %+v, want WasUnread=true WasFlagged=true from INBOX", spamRes.Moved)
 	}
 	stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
 
@@ -355,11 +363,35 @@ func TestInteropMailSpamMarksRead(t *testing.T) {
 	if !ok {
 		t.Fatal("Free sailboat missing in Dovecot Junk after spam action")
 	}
-	if !slices.Contains(storedJunk.Flags, imap.FlagSeen) {
-		t.Fatalf("Dovecot Junk flags = %v, want \\Seen", storedJunk.Flags)
+	if !slices.Contains(storedJunk.Flags, imap.FlagSeen) || slices.Contains(storedJunk.Flags, imap.FlagFlagged) {
+		t.Fatalf("Dovecot Junk flags = %v, want \\Seen without \\Flagged", storedJunk.Flags)
+	}
+
+	// Trash: moves to Trash, marks read, and clears \Flagged locally and on Dovecot.
+	resp, raw = doJSONReq(t, f.ti, http.MethodPost, mailActionsPath, map[string]any{
+		"action":      "trash",
+		"message_ids": []string{trashMsg.ID},
+		"folder_id":   folders["INBOX"].ID,
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	var trashRes mail.MailMessageActionResult
+	if err := json.Unmarshal(raw, &trashRes); err != nil {
+		t.Fatal(err)
+	}
+	if len(trashRes.Moved) != 1 || !trashRes.Moved[0].WasUnread || !trashRes.Moved[0].WasFlagged || trashRes.Moved[0].FromFolderID != folders["INBOX"].ID {
+		t.Fatalf("trash moved = %+v, want WasUnread=true WasFlagged=true from INBOX", trashRes.Moved)
+	}
+	stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+
+	storedTrash, ok := dovecotMessageBySubject(t, d, interopAliceEmail, "Trash", "Old receipt")
+	if !ok {
+		t.Fatal("Old receipt missing in Dovecot Trash after trash action")
+	}
+	if !slices.Contains(storedTrash.Flags, imap.FlagSeen) || slices.Contains(storedTrash.Flags, imap.FlagFlagged) {
+		t.Fatalf("Dovecot Trash flags = %v, want \\Seen without \\Flagged", storedTrash.Flags)
 	}
 	if got := dovecotSubjects(t, d, interopAliceEmail, "INBOX"); len(got) != 0 {
-		t.Fatalf("Dovecot INBOX after spam = %v, want empty", got)
+		t.Fatalf("Dovecot INBOX after spam+trash = %v, want empty", got)
 	}
 
 	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
@@ -367,31 +399,44 @@ func TestInteropMailSpamMarksRead(t *testing.T) {
 	if folders["Junk"].TotalCount != 1 || folders["Junk"].UnreadCount != 0 {
 		t.Fatalf("Junk counts after sync = %d/%d, want 1/0", folders["Junk"].TotalCount, folders["Junk"].UnreadCount)
 	}
+	if folders["Trash"].TotalCount != 1 || folders["Trash"].UnreadCount != 0 {
+		t.Fatalf("Trash counts after sync = %d/%d, want 1/0", folders["Trash"].TotalCount, folders["Trash"].UnreadCount)
+	}
 	junkMsgs := subjectsInFolder(t, f, f.aliceCookie, folders["Junk"].ID)
-	if !junkMsgs["Free sailboat"].IsRead || junkMsgs["Free sailboat"].ID != spamMsg.ID {
-		t.Fatalf("Junk message after sync = %+v, want read under %s", junkMsgs["Free sailboat"], spamMsg.ID)
+	if !junkMsgs["Free sailboat"].IsRead || junkMsgs["Free sailboat"].IsFlagged || junkMsgs["Free sailboat"].ID != spamMsg.ID {
+		t.Fatalf("Junk message after sync = %+v, want read+unflagged under %s", junkMsgs["Free sailboat"], spamMsg.ID)
+	}
+	trashMsgs := subjectsInFolder(t, f, f.aliceCookie, folders["Trash"].ID)
+	if !trashMsgs["Old receipt"].IsRead || trashMsgs["Old receipt"].IsFlagged || trashMsgs["Old receipt"].ID != trashMsg.ID {
+		t.Fatalf("Trash message after sync = %+v, want read+unflagged under %s", trashMsgs["Old receipt"], trashMsg.ID)
 	}
 
-	// Undo: move back to INBOX and restore unread state on Dovecot.
+	// Undo both: move back to INBOX and restore unread + flagged on Dovecot.
 	actOnMailHTTP(t, f, f.aliceCookie, map[string]any{
 		"action":                "move",
-		"message_ids":           []string{spamMsg.ID},
+		"message_ids":           []string{spamMsg.ID, trashMsg.ID},
 		"destination_folder_id": folders["INBOX"].ID,
 	})
 	actOnMailHTTP(t, f, f.aliceCookie, map[string]any{
 		"action":      "mark_unread",
-		"message_ids": []string{spamMsg.ID},
+		"message_ids": []string{spamMsg.ID, trashMsg.ID},
 	})
-	moveDone, flagDone := false, false
-	for !moveDone || !flagDone {
+	actOnMailHTTP(t, f, f.aliceCookie, map[string]any{
+		"action":      "flag",
+		"message_ids": []string{spamMsg.ID, trashMsg.ID},
+	})
+	// Moving from two source folders (Junk and Trash) enqueues two move jobs,
+	// plus two store_flags jobs (mark_unread and flag).
+	moveDone, flagDone := 0, 0
+	for moveDone < 2 || flagDone < 2 {
 		select {
 		case <-t.Context().Done():
-			t.Fatalf("context ended waiting for undo move=%v store_flags=%v: %v", moveDone, flagDone, t.Context().Err())
+			t.Fatalf("context ended waiting for undo moves=%d store_flags=%d: %v", moveDone, flagDone, t.Context().Err())
 		case err := <-stream.errCh:
 			t.Fatalf("SSE stream error: %v", err)
 		case frame, ok := <-stream.events:
 			if !ok {
-				t.Fatalf("SSE stream closed waiting for undo move=%v store_flags=%v", moveDone, flagDone)
+				t.Fatalf("SSE stream closed waiting for undo moves=%d store_flags=%d", moveDone, flagDone)
 			}
 			if frame.Event != sse.EventJobUpdated {
 				continue
@@ -402,25 +447,27 @@ func TestInteropMailSpamMarksRead(t *testing.T) {
 			}
 			switch {
 			case ev.Kind == mail.KindMoveMessages && ev.Status == "succeeded":
-				moveDone = true
+				moveDone++
 			case ev.Kind == mail.KindStoreFlags && ev.Status == "succeeded":
-				flagDone = true
+				flagDone++
 			case ev.Status == "failed" || ev.Status == "cancelled":
 				t.Fatalf("undo job %s (%s) ended with %q: %v", ev.JobID, ev.Kind, ev.Status, ev.LastError)
 			}
 		}
 	}
 
-	storedInbox, ok := dovecotMessageBySubject(t, d, interopAliceEmail, "INBOX", "Free sailboat")
-	if !ok {
-		t.Fatal("Free sailboat missing in Dovecot INBOX after undo")
-	}
-	if slices.Contains(storedInbox.Flags, imap.FlagSeen) {
-		t.Fatalf("Dovecot INBOX flags after undo = %v, want no \\Seen", storedInbox.Flags)
+	for _, subject := range []string{"Free sailboat", "Old receipt"} {
+		storedInbox, ok := dovecotMessageBySubject(t, d, interopAliceEmail, "INBOX", subject)
+		if !ok {
+			t.Fatalf("%q missing in Dovecot INBOX after undo", subject)
+		}
+		if slices.Contains(storedInbox.Flags, imap.FlagSeen) || !slices.Contains(storedInbox.Flags, imap.FlagFlagged) {
+			t.Fatalf("Dovecot INBOX %q flags after undo = %v, want \\Flagged without \\Seen", subject, storedInbox.Flags)
+		}
 	}
 	folders = listMailFoldersHTTP(t, f, f.aliceCookie, acct.ID)
-	if folders["INBOX"].TotalCount != 1 || folders["INBOX"].UnreadCount != 1 {
-		t.Fatalf("INBOX counts after undo = %d/%d, want 1/1", folders["INBOX"].TotalCount, folders["INBOX"].UnreadCount)
+	if folders["INBOX"].TotalCount != 2 || folders["INBOX"].UnreadCount != 2 {
+		t.Fatalf("INBOX counts after undo = %d/%d, want 2/2", folders["INBOX"].TotalCount, folders["INBOX"].UnreadCount)
 	}
 }
 
@@ -746,14 +793,54 @@ func TestInteropMailDraftsAndSend(t *testing.T) {
 		t.Fatalf("Dovecot Drafts after discard = %d, want 0", n)
 	}
 
-	// 4. A remote draft created on Dovecot by another client syncs into Drafts view.
+	// 4. A remote draft created on Dovecot by another client (plus one with an
+	// attachment) and a synced Outpost draft can all be bulk-discarded together.
 	d.AppendMessage(t, interopAliceEmail, "Drafts",
 		mailinterop.SeedMessage(interopAliceEmail, interopBobEmail, "Phone draft", "Started on phone.", localCopyRecent, ""),
 		localCopyRecent, imap.FlagDraft, imap.FlagSeen)
+	attDraftRaw := []byte("From: " + interopAliceEmail + "\r\nTo: " + interopBobEmail + "\r\nSubject: Phone draft with attachment\r\n" +
+		"Date: " + localCopyRecent.Format(time.RFC1123Z) + "\r\nMessage-ID: <interop-att-draft@example.test>\r\n" +
+		"MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=interopb\r\n\r\n" +
+		"--interopb\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHas file.\r\n" +
+		"--interopb\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"deck.pdf\"\r\n" +
+		"Content-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQ=\r\n--interopb--\r\n")
+	d.AppendMessage(t, interopAliceEmail, "Drafts", attDraftRaw, localCopyRecent, imap.FlagDraft, imap.FlagSeen)
 	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
-	item := assertDraftsView(t, f, f.aliceCookie, "message", "")
-	if item.Subject != "Phone draft" {
-		t.Fatalf("remote draft item = %+v, want Phone draft", item)
+
+	dr3 := createDraft(map[string]any{
+		"subject":   "Bulk discard local",
+		"body_html": "<p>Drop me too.</p>",
+	})
+	syncDrafts()
+
+	viewPage := draftsViewHTTP(t, f, f.aliceCookie)
+	if viewPage.TotalCount != 3 || len(viewPage.Items) != 3 {
+		t.Fatalf("Drafts view before bulk discard = %+v, want 3 items", viewPage)
+	}
+	var msgIDs []string
+	for _, it := range viewPage.Items {
+		if it.Kind == "message" {
+			msgIDs = append(msgIDs, it.ID)
+		}
+	}
+	if len(msgIDs) != 2 {
+		t.Fatalf("remote draft message IDs = %v, want 2", msgIDs)
+	}
+	resp, raw = doJSONReq(t, f.ti, http.MethodPost, mailDraftsPath+"/discard", map[string]any{
+		"draft_ids":   []string{dr3.ID},
+		"message_ids": msgIDs,
+	}, f.aliceCookie, headers())
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	discardRes := decodeIsolation[mail.DiscardMailDraftsResult](t, raw)
+	if discardRes.DeletedCount != 3 {
+		t.Fatalf("bulk discard result = %+v, want deleted=3", discardRes)
+	}
+	stream.waitJob(t, "", mail.KindCleanupDraft, "succeeded")
+	if got := dovecotSubjects(t, d, interopAliceEmail, "Drafts"); len(got) != 0 {
+		t.Fatalf("Dovecot Drafts after bulk discard = %v, want empty", got)
+	}
+	if page := draftsViewHTTP(t, f, f.aliceCookie); page.TotalCount != 0 {
+		t.Fatalf("Drafts view after bulk discard = %+v, want empty", page)
 	}
 }
 
@@ -1079,6 +1166,35 @@ func TestInteropMailEmptyTrashAndSpam(t *testing.T) {
 			folders["Trash"].TotalCount, folders["Junk"].TotalCount)
 	}
 
+	// Empty Drafts removes both a synced local Outpost draft and an unowned
+	// remote draft on Dovecot while leaving a draft arriving after the snapshot.
+	d.AppendMessage(t, interopAliceEmail, "Drafts",
+		mailinterop.SeedMessage(interopAliceEmail, interopBobEmail, "Remote draft to empty", "Remote body.", localCopyRecent, ""),
+		localCopyRecent, imap.FlagDraft, imap.FlagSeen)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, imapAcct.ID, "succeeded")
+	resp, raw := doJSONReq(t, f.ti, http.MethodPost, mailDraftsPath, map[string]any{
+		"account_id": imapAcct.ID,
+		"subject":    "Local draft to empty",
+		"body_html":  "<p>Local body.</p>",
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, raw, http.StatusCreated, "")
+	localDraft := decodeIsolation[mail.MailDraftResource](t, raw)
+	f.ti.Clock.Advance(mail.DraftSyncDebounce)
+	stream.waitJob(t, "", mail.KindSyncDraft, "succeeded")
+
+	d.AppendMessage(t, interopAliceEmail, "Drafts",
+		mailinterop.SeedMessage(interopAliceEmail, interopBobEmail, "Draft after snapshot", "Keep me.", localCopyRecent, ""),
+		localCopyRecent, imap.FlagDraft, imap.FlagSeen)
+
+	draftsRes := emptyFolder(folders["Drafts"].ID)
+	if draftsRes.DeletedCount != 2 || !slices.Equal(draftsRes.DiscardedDraftIDs, []string{localDraft.ID}) || len(draftsRes.DiscardedMessageIDs) != 1 {
+		t.Fatalf("Dovecot empty Drafts = %+v, want deleted=2 (1 local, 1 remote)", draftsRes)
+	}
+	stream.waitJob(t, "", mail.KindCleanupDraft, "succeeded")
+	if got := dovecotSubjects(t, d, interopAliceEmail, "Drafts"); !slices.Equal(got, []string{"Draft after snapshot"}) {
+		t.Fatalf("Dovecot Drafts after snapshot empty = %v, want [Draft after snapshot]", got)
+	}
+
 	// 2. Real Dovecot POP3S: Empty Trash and Empty Spam honor delete_on_empty_trash
 	// and never re-download deleted mail.
 	d.AppendMessage(t, interopBobEmail, "INBOX",
@@ -1100,7 +1216,7 @@ func TestInteropMailEmptyTrashAndSpam(t *testing.T) {
 	})
 	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, pop3Acct.ID, "succeeded")
 
-	resp, raw := doJSONReq(t, f.ti, http.MethodPost, mailFoldersManagePath,
+	resp, raw = doJSONReq(t, f.ti, http.MethodPost, mailFoldersManagePath,
 		map[string]any{"account_id": pop3Acct.ID, "name": "Spam"}, f.aliceCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, resp, raw, http.StatusCreated, "")
 	popSpam := decodeIsolation[mail.MailFolderResource](t, raw)

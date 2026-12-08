@@ -40,4 +40,18 @@ func TestMatchColumns(t *testing.T) {
 	if got := MatchColumns(ws, nil, nil); got != "ws_token : "+ws {
 		t.Fatalf("MatchColumns with no terms = %q", got)
 	}
+	altGot := MatchColumns(ws,
+		[]ColumnTerm{
+			{
+				Columns:      "{task_ref title}",
+				Term:         Term{Tokens: []string{"T", "1"}},
+				Alternatives: []Term{{Tokens: []string{"T", "01"}, Phrase: true}},
+			},
+		},
+		nil,
+	)
+	altWant := `ws_token : ` + ws + ` AND ({task_ref title} : ("T" + "1"*) OR {task_ref title} : ("T" + "01"))`
+	if altGot != altWant {
+		t.Fatalf("MatchColumns with alternatives =\n%s\nwant\n%s", altGot, altWant)
+	}
 }

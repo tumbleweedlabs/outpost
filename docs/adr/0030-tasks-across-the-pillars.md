@@ -17,7 +17,7 @@ Tasks live in their own Pillar ([ADR-0028](0028-tasks-storage-api-and-realtime.m
 - **Clicking a task opens the task dialog over the Calendar.** Its checkbox checks it off.
 - **Dragging a task to another day or time is a Snooze.** It changes the current due date, and the reminder moves with it. A repeating task's schedule stays as it was.
 - **An overdue task stays on the day it was due, in red.** It doesn't pile up on today, which is the Today view's job.
-- **A repeating task shows only its current due date.** The next occurrence appears on the Calendar when it comes back on the Board and in the Task List, as [ADR-0028](0028-tasks-storage-api-and-realtime.md) describes, and not before.
+- **A repeating task shows only its current due date.** The next occurrence appears on the Calendar when it comes back on the Board and in Workbench, as [ADR-0028](0028-tasks-storage-api-and-realtime.md) describes, and not before.
 
 ### The Calendar sidebar
 
@@ -37,7 +37,7 @@ Tasks live in their own Pillar ([ADR-0028](0028-tasks-storage-api-and-realtime.m
 ### Add to Tasks
 
 - **Emails, Calendar events, Notes, Drive files and Contacts get an "Add to Tasks" button with two choices:**
-  - **New task** opens the Task List's quick-add, filled in with the item's title and a chip linking to the item. The User can change the title or type a date or `#tag` before pressing Enter, and the task lands in Inbox like every quick-add. On a Contact, the quick-add is filled in with "Waiting on @Name" instead.
+  - **New task** opens Workbench on the Tasks panel with Inbox quick-add focused, filled in with the item's title and a chip linking to the item. The User can change the title or type a date or `#tag` before pressing Enter, and the task lands in Inbox like every quick-add. On a Contact, the quick-add is filled in with "Waiting on @Name" instead.
   - **Add to a task…** opens a small search of open and finished tasks, by title or `T-` number, leaving out archived ones. With nothing typed it lists Today's tasks and the tasks opened most recently. Picking a task adds the item as one of its links and shows a "Linked to T-12 · Undo" toast. On a Contact it adds the Contact as a link, and the User can make them a Waiting On from inside the task.
 - **In Mail the button sits in the conversation toolbar** and links to the one message it was used on. Opening that link shows the conversation, scrolled to that message.
 
@@ -72,6 +72,7 @@ Tasks live in their own Pillar ([ADR-0028](0028-tasks-storage-api-and-realtime.m
   - **Opening a link tries the stored `msg_` ID first.** If that copy is gone, the server looks for the same Message-ID anywhere in the Workspace (preferring the same Mail Account and non-Trash folders first), updates the link to the copy it finds and opens it.
   - **Found only in Trash-role folders**, the link shows "In Trash". **Found nowhere**, it shows "Deleted · Re: Invoice from Dana, 3 Dec". It comes back to life if the email reappears, for example when a removed Mail Account is added again.
   - **The tasks linked to an email are looked up by Workspace and Message-ID,** so they show on every copy of it, in every folder.
+  - **Calendar events created via Mail's "Add to calendar" reuse this same private link pattern** (`calendar_event_email_links`), storing the link strictly in Outpost's local SQLite database and never serializing it into iCalendar `VEVENT` payloads, `.ics` exports, CalDAV/Google sync, or outgoing invite emails.
   - **An email with no Message-ID** is linked by its `msg_` ID alone.
 - **An event link does the same with the event's UID,** the permanent identifier every calendar event carries, so an event moved to another calendar in another app keeps its links.
 - **Notes, Drive files, Contacts and Tasks need no fallback.** Their IDs stay the same when they are renamed or moved.

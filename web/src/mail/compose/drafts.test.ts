@@ -1,6 +1,132 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MailIdentity } from '../identities';
-import { isUntouchedNewCompose, type ComposeFields } from './drafts';
+import { isBlank, isDiscardableNewDraft, type ComposeFields } from './drafts';
+import { withoutSignatureHTML } from './signature';
+
+const VOID_TAGS = new Set(['BR', 'HR', 'IMG']);
+
+class FakeNode {
+  static readonly TEXT_NODE = 3;
+  static readonly ELEMENT_NODE = 1;
+  nodeType: number;
+  parentNode: FakeElement | null = null;
+  childNodes: FakeNode[] = [];
+  textContent: string | null = null;
+
+  constructor(nodeType: number, textContent: string | null = null) {
+    this.nodeType = nodeType;
+    this.textContent = textContent;
+  }
+
+  remove() {
+    if (!this.parentNode) return;
+    const index = this.parentNode.childNodes.indexOf(this);
+    if (index >= 0) this.parentNode.childNodes.splice(index, 1);
+    this.parentNode = null;
+  }
+}
+
+class FakeElement extends FakeNode {
+  tagName: string;
+  attrs: Map<string, string>;
+
+  constructor(tagName: string, attrs: Map<string, string>) {
+    super(FakeNode.ELEMENT_NODE, null);
+    this.tagName = tagName.toUpperCase();
+    this.attrs = attrs;
+  }
+
+  get classList() {
+    const tokens = (this.attrs.get('class') ?? '').split(/\s+/u).filter(Boolean);
+    return {
+      contains: (name: string) => tokens.includes(name),
+    };
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attrs.get(name.toLowerCase()) ?? null;
+  }
+
+  hasAttribute(name: string): boolean {
+    return this.attrs.has(name.toLowerCase());
+  }
+
+  append(child: FakeNode) {
+    child.parentNode = this;
+    this.childNodes.push(child);
+  }
+
+  querySelector(selector: string): FakeElement | null {
+    const matchSignature = selector === 'div[data-signature]';
+    for (const child of this.childNodes) {
+      if (!(child instanceof FakeElement)) continue;
+      if (matchSignature && child.tagName === 'DIV' && child.hasAttribute('data-signature')) {
+        return child;
+      }
+      const nested = child.querySelector(selector);
+      if (nested) return nested;
+    }
+    return null;
+  }
+
+  private serialize(): string {
+    const tag = this.tagName.toLowerCase();
+    const attrText = Array.from(this.attrs.entries())
+      .map(([k, v]) => ` ${k}="${v}"`)
+      .join('');
+    if (VOID_TAGS.has(this.tagName)) return `<${tag}${attrText}>`;
+    return `<${tag}${attrText}>${this.innerHTML}</${tag}>`;
+  }
+
+  get innerHTML(): string {
+    return this.childNodes
+      .map((child) => (child instanceof FakeElement ? child.serialize() : (child.textContent ?? '')))
+      .join('');
+  }
+}
+
+function parseHTML(html: string): { body: FakeElement } {
+  const body = new FakeElement('body', new Map());
+  const stack: FakeElement[] = [body];
+  const tokenRe = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)([^>]*?)(\/?)>|([^<]+)/gu;
+  for (const match of html.matchAll(tokenRe)) {
+    const [, closing, tagName, rawAttrs, selfClosing, text] = match;
+    const parent = stack[stack.length - 1]!;
+    if (text !== undefined) {
+      parent.append(new FakeNode(FakeNode.TEXT_NODE, text));
+      continue;
+    }
+    const upper = tagName!.toUpperCase();
+    if (closing) {
+      for (let i = stack.length - 1; i > 0; i -= 1) {
+        if (stack[i]!.tagName === upper) {
+          stack.length = i;
+          break;
+        }
+      }
+      continue;
+    }
+    const attrs = new Map<string, string>();
+    const attrRe = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/gu;
+    for (const attrMatch of (rawAttrs ?? '').matchAll(attrRe)) {
+      const name = attrMatch[1]!.toLowerCase();
+      const value = attrMatch[2] ?? attrMatch[3] ?? attrMatch[4] ?? '';
+      attrs.set(name, value);
+    }
+    const el = new FakeElement(upper, attrs);
+    parent.append(el);
+    if (!selfClosing && !VOID_TAGS.has(upper)) {
+      stack.push(el);
+    }
+  }
+  return { body };
+}
+
+class FakeDOMParser {
+  parseFromString(html: string) {
+    return parseHTML(html);
+  }
+}
 
 function emptyFields(patch: Partial<ComposeFields> = {}): ComposeFields {
   return {
@@ -36,23 +162,101 @@ const signature: MailIdentity = {
   updated_at: '2026-01-01T00:00:00Z',
 };
 
-describe('isUntouchedNewCompose', () => {
+const imageSignature: MailIdentity = {
+  ...signature,
+  id: 'id-2',
+  signature_html: '<p><img src="https://example.test/logo.png" alt="Logo"><br>Alice</p>',
+  signature_text: 'Alice',
+};
+
+beforeEach(() => {
+  vi.stubGlobal('Node', FakeNode);
+  vi.stubGlobal('Element', FakeElement);
+  vi.stubGlobal('DOMParser', FakeDOMParser);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('isBlank and withoutSignatureHTML', () => {
+  it('treats an untouched HTML signature as blank', () => {
+    const fields = emptyFields({
+      bodyHTML: '<p></p><div data-signature=""><p>Best,<br>Alice</p></div>',
+    });
+    expect(withoutSignatureHTML(fields.bodyHTML, signature)).toBe('<p></p>');
+    expect(isBlank(fields, signature)).toBe(true);
+  });
+
+  it('normalizes ProseMirror trailing breaks inside div[data-signature]', () => {
+    const fields = emptyFields({
+      bodyHTML:
+        '<p><br class="ProseMirror-trailingBreak"></p>' +
+        '<div data-signature=""><p>Best,<br>Alice<br class="ProseMirror-trailingBreak"></p><p><br class="ProseMirror-trailingBreak"></p></div>',
+    });
+    expect(isBlank(fields, signature)).toBe(true);
+
+    const formattedSig: MailIdentity = {
+      ...signature,
+      signature_html: '<p><strong>Best,</strong></p><p><a href="https://alice.test">Alice</a></p>',
+    };
+    const withInlineTrailingBreak = emptyFields({
+      bodyHTML:
+        '<p></p><div data-signature="">' +
+        '<p><strong>Best,<br class="ProseMirror-trailingBreak"></strong></p>' +
+        '<p><a href="https://alice.test">Alice</a><br class="ProseMirror-trailingBreak"></p>' +
+        '</div>',
+    });
+    expect(isBlank(withInlineTrailingBreak, formattedSig)).toBe(true);
+  });
+
+  it('still treats real added line breaks or text edits inside the signature as non-blank', () => {
+    const addedBreak = emptyFields({
+      bodyHTML: '<p></p><div data-signature=""><p>Best,<br><br>Alice</p></div>',
+    });
+    expect(isBlank(addedBreak, signature)).toBe(false);
+
+    const editedText = emptyFields({
+      bodyHTML: '<p></p><div data-signature=""><p>Best,<br>Alice!</p></div>',
+    });
+    expect(isBlank(editedText, signature)).toBe(false);
+  });
+
+  it('ignores images inside an untouched signature while preserving body images', () => {
+    const signatureImageOnly = emptyFields({
+      bodyHTML: '<p></p><div data-signature=""><p><img src="https://example.test/logo.png" alt="Logo"><br>Alice</p></div>',
+    });
+    expect(isBlank(signatureImageOnly, imageSignature)).toBe(true);
+
+    const bodyImageWithSignature = emptyFields({
+      bodyHTML:
+        '<p><img src="/api/v1/mail/drafts/drf_1/attachments/att_1"></p>' +
+        '<div data-signature=""><p><img src="https://example.test/logo.png" alt="Logo"><br>Alice</p></div>',
+    });
+    expect(isBlank(bodyImageWithSignature, imageSignature)).toBe(false);
+
+    const replacedSignatureImage = emptyFields({
+      bodyHTML: '<p></p><div data-signature=""><p><img src="https://example.test/other.png" alt="Logo"><br>Alice</p></div>',
+    });
+    expect(isBlank(replacedSignatureImage, imageSignature)).toBe(false);
+  });
+});
+
+describe('isDiscardableNewDraft', () => {
   it('returns true for a brand new empty compose session', () => {
-    expect(isUntouchedNewCompose({
+    expect(isDiscardableNewDraft({
       isReopenedDraft: false,
       isReplyOrForward: false,
-      hasSavedDraft: false,
       fields: emptyFields(),
       hasUncommittedRecipients: false,
       hasUploads: false,
     })).toBe(true);
   });
 
-  it('returns true when only the untouched default plain-text signature is present', () => {
-    expect(isUntouchedNewCompose({
+  it('returns true when only the untouched default plain-text or HTML signature is present', () => {
+    expect(isDiscardableNewDraft({
       isReopenedDraft: false,
       isReplyOrForward: false,
-      hasSavedDraft: false,
       fields: emptyFields({
         plainText: true,
         bodyText: '\n\n-- \nBest,\nAlice',
@@ -61,16 +265,37 @@ describe('isUntouchedNewCompose', () => {
       hasUncommittedRecipients: false,
       hasUploads: false,
     })).toBe(true);
-  });
 
-  it('returns false when the default plain-text signature has been edited', () => {
-    expect(isUntouchedNewCompose({
+    expect(isDiscardableNewDraft({
       isReopenedDraft: false,
       isReplyOrForward: false,
-      hasSavedDraft: false,
+      fields: emptyFields({
+        bodyHTML: '<p><br class="ProseMirror-trailingBreak"></p><div data-signature=""><p>Best,<br>Alice<br class="ProseMirror-trailingBreak"></p></div>',
+      }),
+      signature,
+      hasUncommittedRecipients: false,
+      hasUploads: false,
+    })).toBe(true);
+  });
+
+  it('returns false when the default signature has been edited', () => {
+    expect(isDiscardableNewDraft({
+      isReopenedDraft: false,
+      isReplyOrForward: false,
       fields: emptyFields({
         plainText: true,
         bodyText: 'Hi!\n\n-- \nBest,\nAlice',
+      }),
+      signature,
+      hasUncommittedRecipients: false,
+      hasUploads: false,
+    })).toBe(false);
+
+    expect(isDiscardableNewDraft({
+      isReopenedDraft: false,
+      isReplyOrForward: false,
+      fields: emptyFields({
+        bodyHTML: '<p></p><div data-signature=""><p>Cheers,<br>Alice</p></div>',
       }),
       signature,
       hasUncommittedRecipients: false,
@@ -82,35 +307,37 @@ describe('isUntouchedNewCompose', () => {
     const base = {
       isReopenedDraft: false,
       isReplyOrForward: false,
-      hasSavedDraft: false,
       hasUncommittedRecipients: false,
       hasUploads: false,
     };
-    expect(isUntouchedNewCompose({ ...base, fields: emptyFields({ subject: 'Hi' }) })).toBe(false);
-    expect(isUntouchedNewCompose({ ...base, fields: emptyFields({ bodyHTML: '<p>Hello</p>' }) })).toBe(false);
-    expect(isUntouchedNewCompose({ ...base, fields: emptyFields({ plainText: true, bodyText: 'Hello' }) })).toBe(false);
-    expect(isUntouchedNewCompose({ ...base, fields: emptyFields({ to: ['bob@example.test'] }) })).toBe(false);
-    expect(isUntouchedNewCompose({ ...base, fields: emptyFields({ cc: ['bob@example.test'] }) })).toBe(false);
-    expect(isUntouchedNewCompose({ ...base, fields: emptyFields({ bcc: ['bob@example.test'] }) })).toBe(false);
-    expect(isUntouchedNewCompose({
+    expect(isDiscardableNewDraft({ ...base, fields: emptyFields({ subject: 'Hi' }) })).toBe(false);
+    expect(isDiscardableNewDraft({ ...base, fields: emptyFields({ bodyHTML: '<p>Hello</p>' }) })).toBe(false);
+    expect(isDiscardableNewDraft({ ...base, fields: emptyFields({ plainText: true, bodyText: 'Hello' }) })).toBe(false);
+    expect(isDiscardableNewDraft({ ...base, fields: emptyFields({ to: ['bob@example.test'] }) })).toBe(false);
+    expect(isDiscardableNewDraft({ ...base, fields: emptyFields({ cc: ['bob@example.test'] }) })).toBe(false);
+    expect(isDiscardableNewDraft({ ...base, fields: emptyFields({ bcc: ['bob@example.test'] }) })).toBe(false);
+    expect(isDiscardableNewDraft({
       ...base,
       fields: emptyFields({
         attachments: [{ id: 'att-1', sourcePartID: '', filename: 'a.txt', contentType: 'text/plain', sizeBytes: 12 }],
       }),
     })).toBe(false);
-    expect(isUntouchedNewCompose({ ...base, fields: emptyFields({ bodyHTML: '<p><img src="/img.png"></p>' }) })).toBe(false);
-    expect(isUntouchedNewCompose({ ...base, fields: emptyFields(), hasUncommittedRecipients: true })).toBe(false);
-    expect(isUntouchedNewCompose({ ...base, fields: emptyFields(), hasUploads: true })).toBe(false);
+    expect(isDiscardableNewDraft({ ...base, fields: emptyFields({ bodyHTML: '<p><img src="/img.png"></p>' }) })).toBe(false);
+    expect(isDiscardableNewDraft({ ...base, fields: emptyFields({ quoteHTML: '<blockquote>Earlier</blockquote>' }) })).toBe(false);
+    expect(isDiscardableNewDraft({ ...base, fields: emptyFields(), hasUncommittedRecipients: true })).toBe(false);
+    expect(isDiscardableNewDraft({ ...base, fields: emptyFields(), hasUploads: true })).toBe(false);
   });
 
-  it('returns false for reopened drafts, replies, forwards, and already-saved drafts even when blank', () => {
+  it('returns false for reopened drafts and replies/forwards even when blank', () => {
     const base = {
-      fields: emptyFields(),
+      fields: emptyFields({
+        bodyHTML: '<p></p><div data-signature=""><p>Best,<br>Alice</p></div>',
+      }),
+      signature,
       hasUncommittedRecipients: false,
       hasUploads: false,
     };
-    expect(isUntouchedNewCompose({ ...base, isReopenedDraft: true, isReplyOrForward: false, hasSavedDraft: false })).toBe(false);
-    expect(isUntouchedNewCompose({ ...base, isReopenedDraft: false, isReplyOrForward: true, hasSavedDraft: false })).toBe(false);
-    expect(isUntouchedNewCompose({ ...base, isReopenedDraft: false, isReplyOrForward: false, hasSavedDraft: true })).toBe(false);
+    expect(isDiscardableNewDraft({ ...base, isReopenedDraft: true, isReplyOrForward: false })).toBe(false);
+    expect(isDiscardableNewDraft({ ...base, isReopenedDraft: false, isReplyOrForward: true })).toBe(false);
   });
 });

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -204,6 +205,15 @@ func TestTasksAndTwoLevelCalendarPreferenceDefaults(t *testing.T) {
 	if prefs.TasksBadgeMode != "count" {
 		t.Errorf("TasksBadgeMode = %q, want count", prefs.TasksBadgeMode)
 	}
+	if prefs.WorkbenchTaskScope != "columns" {
+		t.Errorf("WorkbenchTaskScope = %q, want columns", prefs.WorkbenchTaskScope)
+	}
+	if prefs.WorkbenchTaskColumns == nil || len(prefs.WorkbenchTaskColumns) != 0 {
+		t.Errorf("WorkbenchTaskColumns = %#v, want empty non-nil slice", prefs.WorkbenchTaskColumns)
+	}
+	if prefs.WorkbenchTaskTags == nil || len(prefs.WorkbenchTaskTags) != 0 {
+		t.Errorf("WorkbenchTaskTags = %#v, want empty non-nil slice", prefs.WorkbenchTaskTags)
+	}
 }
 
 func TestLegacyBirthdaysHiddenMigrationOnReadAndSave(t *testing.T) {
@@ -401,5 +411,211 @@ func TestTasksPreferencesValidationAndFloatSource(t *testing.T) {
 				t.Errorf("%s: err = %v, want ErrValidation", name, err)
 			}
 		})
+	}
+}
+
+func (e *prefTestEnv) insertNoteFixture(t *testing.T, workspaceID, relPath, name, kind string, registerFolder bool) string {
+	t.Helper()
+	ctx := t.Context()
+	itemID := id.MustNew(id.PrefixItem)
+	now := e.clock.Now().UTC().UnixNano()
+	if _, err := e.store.Writer().ExecContext(ctx, `
+		INSERT INTO drive_items (id, workspace_id, parent_id, rel_path, name, kind, size_bytes, modified_ns, classification, missing_since)
+		VALUES (?, ?, '', ?, ?, ?, 0, ?, 'visible', 0)`,
+		itemID, workspaceID, relPath, name, kind, now,
+	); err != nil {
+		t.Fatalf("insert drive_item %s: %v", relPath, err)
+	}
+	if registerFolder {
+		if _, err := e.store.Writer().ExecContext(ctx, `
+			INSERT INTO note_folders (workspace_id, item_id, position) VALUES (?, ?, 0)`,
+			workspaceID, itemID,
+		); err != nil {
+			t.Fatalf("insert note_folder %s: %v", relPath, err)
+		}
+	}
+	return itemID
+}
+
+func TestWorkbenchPreferencesValidationLegacyFallbackAndPruning(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	env := newPrefTestEnv(t)
+	alice := env.createWorkspace(t, "alice-wb")
+	bob := env.createWorkspace(t, "bob-wb")
+
+	colA := env.insertTaskColumn(t, alice.WorkspaceID, "Inbox", "inbox", "a")
+	colB := env.insertTaskColumn(t, alice.WorkspaceID, "To Do", "", "b")
+	colC := env.insertTaskColumn(t, alice.WorkspaceID, "In Progress", "", "c")
+	bobCol := env.insertTaskColumn(t, bob.WorkspaceID, "Bob Inbox", "inbox", "a")
+
+	strPtr := func(s string) *string { return &s }
+
+	// Valid Workbench scope, columns (deduplicated preserving order), and tags (normalized & deduplicated).
+	updated, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{
+		WorkbenchTaskScope:   strPtr("upcoming"),
+		WorkbenchTaskColumns: []string{colB, colA, colB},
+		WorkbenchTaskTags:    []string{"#Work", "Project/Alpha", "WORK", " #urgent "},
+	}, nil)
+	if err != nil {
+		t.Fatalf("UpdatePreferences valid workbench patch: %v", err)
+	}
+	if updated.WorkbenchTaskScope != "upcoming" {
+		t.Errorf("WorkbenchTaskScope = %q, want upcoming", updated.WorkbenchTaskScope)
+	}
+	if !slices.Equal(updated.WorkbenchTaskColumns, []string{colB, colA}) {
+		t.Errorf("WorkbenchTaskColumns = %v, want [%s %s]", updated.WorkbenchTaskColumns, colB, colA)
+	}
+	if !slices.Equal(updated.WorkbenchTaskTags, []string{"work", "project/alpha", "urgent"}) {
+		t.Errorf("WorkbenchTaskTags = %v, want [work project/alpha urgent]", updated.WorkbenchTaskTags)
+	}
+
+	// Omitting slice fields leaves them unchanged.
+	unchanged, err := env.svc.UpdatePreferences(ctx, alice, updated.ETag, PreferencePatch{
+		WorkbenchTaskScope: strPtr("columns"),
+	}, nil)
+	if err != nil {
+		t.Fatalf("UpdatePreferences scope only: %v", err)
+	}
+	if unchanged.WorkbenchTaskScope != "columns" ||
+		!slices.Equal(unchanged.WorkbenchTaskColumns, []string{colB, colA}) ||
+		!slices.Equal(unchanged.WorkbenchTaskTags, []string{"work", "project/alpha", "urgent"}) {
+		t.Fatalf("omitted workbench slices were altered: %+v", unchanged)
+	}
+
+	// Deleting a saved column prunes it on read without bumping ETag.
+	if _, err := env.store.Writer().ExecContext(ctx, `DELETE FROM task_columns WHERE workspace_id = ? AND id = ?`, alice.WorkspaceID, colB); err != nil {
+		t.Fatalf("delete colB: %v", err)
+	}
+	pruned, err := env.svc.Preferences(ctx, alice.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences after column delete: %v", err)
+	}
+	if !slices.Equal(pruned.WorkbenchTaskColumns, []string{colA}) {
+		t.Errorf("pruned WorkbenchTaskColumns = %v, want [%s]", pruned.WorkbenchTaskColumns, colA)
+	}
+	if pruned.ETag != unchanged.ETag {
+		t.Errorf("pruning read bumped ETag: got %q, want %q", pruned.ETag, unchanged.ETag)
+	}
+
+	// Deleting all remaining saved columns prunes to an empty non-nil slice.
+	if _, err := env.store.Writer().ExecContext(ctx, `DELETE FROM task_columns WHERE workspace_id = ? AND id = ?`, alice.WorkspaceID, colA); err != nil {
+		t.Fatalf("delete colA: %v", err)
+	}
+	allPruned, err := env.svc.Preferences(ctx, alice.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences after deleting all saved columns: %v", err)
+	}
+	if allPruned.WorkbenchTaskColumns == nil || len(allPruned.WorkbenchTaskColumns) != 0 {
+		t.Errorf("all-pruned WorkbenchTaskColumns = %#v, want empty non-nil slice", allPruned.WorkbenchTaskColumns)
+	}
+
+	// Passing empty slices clears both columns and tags.
+	cleared, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{
+		WorkbenchTaskColumns: []string{colC},
+		WorkbenchTaskTags:    []string{"alpha"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("set colC + alpha: %v", err)
+	}
+	if !slices.Equal(cleared.WorkbenchTaskColumns, []string{colC}) || !slices.Equal(cleared.WorkbenchTaskTags, []string{"alpha"}) {
+		t.Fatalf("unexpected pre-clear prefs: %+v", cleared)
+	}
+	cleared, err = env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{
+		WorkbenchTaskColumns: []string{},
+		WorkbenchTaskTags:    []string{},
+	}, nil)
+	if err != nil {
+		t.Fatalf("clear workbench slices: %v", err)
+	}
+	if cleared.WorkbenchTaskColumns == nil || len(cleared.WorkbenchTaskColumns) != 0 ||
+		cleared.WorkbenchTaskTags == nil || len(cleared.WorkbenchTaskTags) != 0 {
+		t.Fatalf("empty slices did not clear cleanly: %+v", cleared)
+	}
+
+	// Foreign and nonexistent column IDs return ErrNotFound.
+	for _, badCols := range [][]string{{bobCol}, {colC, bobCol}, {"col_nonexistent"}} {
+		if _, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{WorkbenchTaskColumns: badCols}, nil); !errors.Is(err, ErrNotFound) {
+			t.Errorf("WorkbenchTaskColumns=%v err = %v, want ErrNotFound", badCols, err)
+		}
+	}
+
+	// Validation errors return ErrValidation.
+	tooManyTags := make([]string, maxWorkbenchTaskTags+1)
+	for i := range tooManyTags {
+		tooManyTags[i] = "tag_" + string(rune('a'+(i%26))) + string(rune('0'+(i/26)))
+	}
+	invalidPatches := map[string]PreferencePatch{
+		"bad scope":            {WorkbenchTaskScope: strPtr("inbox")},
+		"empty scope":          {WorkbenchTaskScope: strPtr("")},
+		"non-col column id":    {WorkbenchTaskColumns: []string{"today"}},
+		"empty column id":      {WorkbenchTaskColumns: []string{""}},
+		"task id as column":    {WorkbenchTaskColumns: []string{id.MustNew(id.PrefixTask)}},
+		"too many tags":        {WorkbenchTaskTags: tooManyTags},
+		"empty tag":            {WorkbenchTaskTags: []string{""}},
+		"hash only tag":        {WorkbenchTaskTags: []string{"#"}},
+		"numeric only tag":     {WorkbenchTaskTags: []string{"12345"}},
+		"whitespace in tag":    {WorkbenchTaskTags: []string{"bad tag"}},
+		"empty nested segment": {WorkbenchTaskTags: []string{"work//alpha"}},
+	}
+	for name, patch := range invalidPatches {
+		t.Run(name, func(t *testing.T) {
+			if _, err := env.svc.UpdatePreferences(ctx, alice, "", patch, nil); !errors.Is(err, ErrValidation) {
+				t.Errorf("%s: err = %v, want ErrValidation", name, err)
+			}
+		})
+	}
+
+	// Legacy tasks_float_source fallback when workbench_task_scope is unset.
+	// Legacy Preferences always serialized tasks_float_source:"today" by default, so
+	// only an explicit non-default "upcoming" carries over while "today" lands on "columns".
+	legacyCases := []struct {
+		slug      string
+		doc       string
+		wantScope string
+	}{
+		{"legacy-today-default", `{"tasks_float_source":"today"}`, "columns"},
+		{"legacy-upcoming", `{"tasks_float_source":"upcoming"}`, "upcoming"},
+		{"legacy-inbox", `{"tasks_float_source":"inbox"}`, "columns"},
+		{"legacy-col", `{"tasks_float_source":"col_0123456789"}`, "columns"},
+		{"legacy-none", `{"theme":"nordic"}`, "columns"},
+		{"explicit-columns", `{"tasks_float_source":"upcoming","workbench_task_scope":"columns"}`, "columns"},
+		{"explicit-today", `{"tasks_float_source":"today","workbench_task_scope":"today"}`, "today"},
+		{"explicit-upcoming", `{"tasks_float_source":"today","workbench_task_scope":"upcoming"}`, "upcoming"},
+	}
+	for _, tc := range legacyCases {
+		t.Run(tc.slug, func(t *testing.T) {
+			ws := env.createWorkspace(t, tc.slug)
+			env.saveRawPreferences(t, ws.WorkspaceID, tc.doc, 4)
+			got, err := env.svc.Preferences(ctx, ws.WorkspaceID)
+			if err != nil {
+				t.Fatalf("Preferences(%s): %v", tc.slug, err)
+			}
+			if got.WorkbenchTaskScope != tc.wantScope {
+				t.Errorf("%s: WorkbenchTaskScope = %q, want %q", tc.slug, got.WorkbenchTaskScope, tc.wantScope)
+			}
+			if got.ETag != preferenceETag(4) {
+				t.Errorf("%s: ETag = %q, want %q", tc.slug, got.ETag, preferenceETag(4))
+			}
+			if got.WorkbenchTaskColumns == nil || got.WorkbenchTaskTags == nil {
+				t.Errorf("%s: nil slice on legacy read: cols=%#v tags=%#v", tc.slug, got.WorkbenchTaskColumns, got.WorkbenchTaskTags)
+			}
+		})
+	}
+}
+
+func TestLegacyNotesScratchpadIDIgnoredGracefully(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	env := newPrefTestEnv(t)
+	alice := env.createWorkspace(t, "alice-legacy-sp")
+
+	env.saveRawPreferences(t, alice.WorkspaceID, `{"theme":"cobalt","notes_scratchpad_id":"itm_legacy_123"}`, 2)
+	got, err := env.svc.Preferences(ctx, alice.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences with legacy notes_scratchpad_id: %v", err)
+	}
+	if got.Theme != "cobalt" || got.ETag != preferenceETag(2) {
+		t.Fatalf("unexpected Preferences = %+v", got)
 	}
 }
