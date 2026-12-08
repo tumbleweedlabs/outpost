@@ -1,5 +1,56 @@
 # Changelog
 
+## v1.0.0-rc.6
+
+The sixth release candidate for v1.0.0. It introduces the right-edge
+**Workbench** drawer (Mini Calendar, grouped Tasks list, and private on-disk
+**Scratchpad**), upgrades Universal Search to an inline multi-pill lowercase
+bar with Spotlight app launching, adds private Outpost-only **Linked Email**
+links on Calendar events (#636), cuts frontend entry JS by ~75% through
+code-splitting and module decomposition (#608), and fixes FTS5 join plans,
+autocomplete latency, OAuth refresh locking, and realtime/SSE races (#630,
+#634). See the [v1.0.0-rc.6 release verification](docs/releases/v1.0.0-rc.6.md)
+for the upgrade steps.
+
+- **Workbench & private Scratchpad:** non-modal, resizable right-edge drawer
+  (`Ctrl+]`, desktop only) replacing the old bottom-right floating Task List;
+  Mini Calendar with ISO week numbers, single filled today circle, and Today
+  button; grouped Tasks list with account-synced Column/Today/Upcoming/`#tag`
+  filters, drag-and-drop, and per-section quick-add; private on-disk Scratchpad
+  (`<data.dir>/scratchpads/<workspace_id>.md`, mirrored in SQLite for
+  backup/restore, hidden from Drive/Pinned notes) also available as a top-level
+  **Scratchpad** entry in the Notes App Drawer with the full Notes rich-text
+  toolbar and one-click **Save as Note**.
+- **Universal Search, shortcuts & shell:** inline multi-pill lowercase search
+  bar (`in:mail`, `in:calendar`, `in:contacts`, `in:tasks`, `in:drive`,
+  `in:notes` + Space-to-pill for all active filters and right-to-left
+  Backspace) with duplicate below-header active-filter strips removed; Mail
+  `has:attachments` and `in:<accountname>` backend support; partial `T-` task
+  number search and Spotlight-style `Cmd/Ctrl+K` app launcher; `Alt+Shift+M`
+  (Mail), `Alt+Shift+A` (Admin), and `Ctrl+[` / `Ctrl+]` working everywhere
+  including inside inputs and dropdowns; Light / Dark / System switcher in the
+  User menu; and restored Surface style distinction (`Inset & Cards`, `Inset &
+  Flat`, `Flat Architectural`) across multi-pane views.
+- **Mail, Calendar & Notes polish:** private Outpost-only **Linked Email** on
+  Calendar events from Mail's **Add to calendar** (`Message-ID` fallback, never
+  serialized to `.ics`/CalDAV/Google/invites) and Start → End auto-shifting in
+  the event editor; Mail Star iconography and **Starred**/**Trash** naming,
+  collapsible Pinned/date inbox headers, bold unread text, Drafts bulk/folder
+  discard, signature-only draft cleanup, and Trash/Spam clear-flags + mark-read
+  with Undo; Notes multi-select OR tag pills (`sort=count`), expanded folder
+  context menus, theme-aware cursor color, and hanging-indent list editing; and
+  right-click context-menu parity across every app.
+- **Frontend efficiency, search & sync reliability:** lazy-loaded all 44 page
+  modules with intent preloading and stale-chunk reload recovery (cutting entry
+  JS from ~622 KB to ~153 KiB gzipped), added automated `make check-bundle`
+  budgets/import boundaries, and decomposed large frontend and Go modules
+  (#608); locked FTS5-first `CROSS JOIN` query plans across all six apps, made
+  Mail Compose and Calendar attendee autocomplete instant without flicker,
+  serialized concurrent Sync Connection OAuth refreshes, coalesced Drive SSE
+  refreshes while preserving pagination, and resolved Mail/Drive race
+  conditions (#630, #634, #661); updated README and operational docs.
+- Built with Go 1.27.4.
+
 ## v1.0.0-rc.5
 
 The fifth release candidate for v1.0.0. It introduces **Tasks** as Outpost's
