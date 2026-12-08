@@ -84,7 +84,7 @@ test.describe('Unified Workspace Header search on desktop', () => {
     // `>` command mode lists matching commands only.
     await searchInput.fill('>app drawer');
     await expect(dropdown.getByRole('group', { name: 'Commands', exact: true }).getByRole('option', { name: 'Hide App Drawer' })).toBeVisible();
-    await expect(dropdown.getByRole('group', { name: /^(Drive|Notes|Contacts|Calendar|Email|Tasks)$/ })).toHaveCount(0);
+    await expect(dropdown.getByRole('group', { name: /^(Drive|Notes|Contacts|Calendar|Mail|Tasks)$/ })).toHaveCount(0);
 
     // Clicking a result from another Pillar navigates there and browser Back returns to Drive.
     await searchInput.fill('beacon');
@@ -241,13 +241,13 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(scopeChip).toHaveCount(0);
     await expect(searchInput).not.toBeFocused();
 
-    // `/` pre-scopes cleanly across Notes, Calendar, Contacts, Tasks, and Email too, with no local search inputs.
+    // `/` pre-scopes cleanly across Notes, Calendar, Contacts, Tasks, and Mail too, with no local search inputs.
     for (const [path, label] of [
       ['/notes', 'in:notes'],
       ['/calendar', 'in:calendar'],
       ['/contacts', 'in:contacts'],
       ['/tasks', 'in:tasks'],
-      ['/mail', 'in:email'],
+      ['/mail', 'in:mail'],
     ] as const) {
       await page.goto(path);
       await expect(page.locator('#workspace-main h1').first()).toBeVisible();
@@ -287,6 +287,7 @@ test.describe('Unified Workspace Header search on desktop', () => {
     const searchInput = page.getByTestId('header-search-input');
     const dropdown = page.getByTestId('header-search-dropdown');
     const scopeChip = page.getByTestId('header-search-scope');
+    const headerPills = page.getByTestId('header-search-filter');
 
     // 1. Inline operator autocomplete + Mail auto-scoping while starting on Drive.
     await page.keyboard.press('ControlOrMeta+k');
@@ -296,126 +297,145 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(filtersGroup.getByRole('option', { name: /is:unread/ })).toBeVisible();
     await filtersGroup.getByRole('option', { name: /is:unread/ }).click();
 
-    await expect(searchInput).toHaveValue('is:unread ');
+    await expect(searchInput).toHaveValue('');
+    await expect(headerPills).toHaveText(['is:unread']);
     await expect(searchInput).toBeFocused();
     await expect(dropdown).toBeVisible();
-    // Auto-scoped to Email with zero noisy groups from other Pillars.
-    await expect(scopeChip).toContainText('in:email');
+    // Auto-scoped to Mail with zero noisy groups from other Pillars.
+    await expect(scopeChip).toContainText('in:mail');
     await expect(dropdown.getByTestId('header-search-scope-mail')).toHaveAttribute('aria-pressed', 'true');
-    await expect(dropdown.getByRole('group', { name: 'Email', exact: true }).getByRole('option', { name: /Beacon invoice from Samira/ })).toBeVisible();
+    await expect(dropdown.getByRole('group', { name: 'Mail', exact: true }).getByRole('option', { name: /Beacon invoice from Samira/ })).toBeVisible();
     await expect(dropdown.getByRole('group', { name: /^(Drive|Notes|Contacts|Calendar)$/ })).toHaveCount(0);
     await expect(dropdown.getByTestId('header-search-see-all-mail')).toBeVisible();
 
-    // Dismissing an auto-scoped chip removes the exclusive operator and restores unscoped search.
+    // Dismissing an auto-scoped chip removes the exclusive operator pill and restores unscoped search.
     await scopeChip.click();
     await expect(scopeChip).toHaveCount(0);
+    await expect(headerPills).toHaveCount(0);
     await expect(searchInput).toHaveValue('');
 
-    // Typing from:samira auto-scopes to Email and opens full Email results on Enter.
+    // Typing from:samira auto-scopes to Mail and opens full Mail results on Enter.
     await searchInput.fill('from:samira');
-    await expect(scopeChip).toContainText('in:email');
+    await expect(scopeChip).toContainText('in:mail');
     await expect(dropdown.getByTestId('header-search-see-all-mail')).toBeVisible();
     await expect(dropdown.getByRole('group', { name: /^(Drive|Notes|Contacts|Calendar)$/ })).toHaveCount(0);
     await searchInput.press('Enter');
     await expect(dropdown).toHaveCount(0);
 
-    // 2. Email full results: active operator chip + clickable quick filter chips synced bidirectionally.
+    // 2. Mail full results: inline header filter pills + clickable quick filter chips synced bidirectionally.
     const listPane = page.getByTestId('mail-list-pane');
     const mailResults = page.getByTestId('mail-search-results');
     const mailQuickChips = page.getByTestId('mail-search-chips');
-    const mailActiveFilters = listPane.getByRole('list', { name: 'Filters in use' });
 
     await expect(page).toHaveURL((url) => url.pathname === '/mail' && url.searchParams.get('q') === 'from:samira');
     await expect(mailResults.getByRole('button', { name: /Beacon invoice from Samira/ })).toBeVisible();
     await expect(mailResults.getByRole('button', { name: /Beacon schedule from Devon/ })).toHaveCount(0);
-    await expect(mailActiveFilters.getByRole('button', { name: 'Remove filter: From: samira' })).toBeVisible();
+    await expect(listPane.getByRole('list', { name: 'Filters in use' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Remove filter: from:samira' })).toBeVisible();
 
-    // Clicking a quick filter chip updates URL ?q=, chip pressed state, active filters, and results.
+    // Clicking a quick filter chip updates URL ?q=, chip pressed state, inline header pills, and results.
     const unreadChip = mailQuickChips.getByRole('button', { name: 'Unread', exact: true });
     await expect(unreadChip).toHaveAttribute('aria-pressed', 'false');
     await unreadChip.click();
     await expect(unreadChip).toHaveAttribute('aria-pressed', 'true');
     await expect(page).toHaveURL((url) => url.searchParams.get('q') === 'from:samira is:unread');
-    await expect(mailActiveFilters.getByRole('button', { name: 'Remove filter: Unread' })).toBeVisible();
+    await expect(headerPills).toHaveText(['from:samira', 'is:unread']);
     await unreadChip.click();
     await expect(unreadChip).toHaveAttribute('aria-pressed', 'false');
+    await expect(headerPills).toHaveText(['from:samira']);
 
-    // Editing the operator in the Workspace Header bar live-updates the chip and results.
-    await searchInput.fill('from:devon');
-    await expect(mailActiveFilters.getByRole('button', { name: 'Remove filter: From: devon' })).toBeVisible();
+    // Removing the old pill keeps focus in the header search bar; typing `from:devon` + Space live-updates the pill and results.
+    await page.getByRole('button', { name: 'Remove filter: from:samira' }).click();
+    await expect(mailResults).toHaveCount(0);
+    await searchInput.pressSequentially('from:devon');
+    await searchInput.press('Space');
+    await expect(headerPills).toHaveText(['from:devon']);
+    await searchInput.press('Enter');
     await expect(mailResults.getByRole('button', { name: /Beacon schedule from Devon/ })).toBeVisible();
     await expect(mailResults.getByRole('button', { name: /Beacon invoice from Samira/ })).toHaveCount(0);
 
-    // Clicking the removable chip updates the header bar back to empty and exits search.
-    await mailActiveFilters.getByRole('button', { name: 'Remove filter: From: devon' }).click();
+    // Clicking the removable header pill clears the search back to empty and exits search.
+    await page.getByRole('button', { name: 'Remove filter: from:devon' }).click();
     await expect(mailResults).toHaveCount(0);
+    await expect(headerPills).toHaveCount(0);
     await expect(searchInput).toHaveValue('');
 
-    // 3. Drive operator autocomplete (`type:p` -> `type:pdf`) + auto-scoping from Email + bidirectional Drive chips.
+    // 3. Drive operator autocomplete (`type:p` -> `type:pdf`) + auto-scoping from Mail + bidirectional Drive chips.
     await page.keyboard.press('ControlOrMeta+k');
     await searchInput.fill('beacon type:p');
     await expect(filtersGroup.getByRole('option', { name: /type:pdf/ })).toBeVisible();
     await searchInput.press('Tab');
-    await expect(searchInput).toHaveValue('beacon type:pdf ');
+    await expect(headerPills).toHaveText(['type:pdf']);
+    await expect(searchInput).toHaveValue('beacon');
     await expect(scopeChip).toContainText('in:drive');
     await expect(dropdown.getByRole('group', { name: 'Drive', exact: true }).getByRole('option', { name: /Beacon Report\.pdf/ })).toBeVisible();
-    await expect(dropdown.getByRole('group', { name: /^(Email|Notes|Contacts|Calendar)$/ })).toHaveCount(0);
+    await expect(dropdown.getByRole('group', { name: /^(Mail|Notes|Contacts|Calendar)$/ })).toHaveCount(0);
 
     await searchInput.press('Enter');
     await expect(dropdown).toHaveCount(0);
-    await expect(page).toHaveURL((url) => url.pathname === '/drive' && url.searchParams.get('q') === 'beacon type:pdf');
+    await expect(page).toHaveURL((url) => url.pathname === '/drive' && url.searchParams.get('q') === 'type:pdf beacon');
 
     const driveTable = page.getByRole('table', { name: 'Drive search results' });
     const driveChips = page.getByTestId('drive-search-chips');
     const pdfChip = driveChips.getByRole('button', { name: 'PDF', exact: true });
     await expect(pdfChip).toHaveAttribute('aria-pressed', 'true');
+    await expect(headerPills).toHaveText(['type:pdf']);
     await expect(driveTable.getByRole('rowheader', { name: 'Beacon Report.pdf' })).toBeVisible();
     await expect(driveTable.getByRole('rowheader', { name: 'Beacon Spec.txt' })).toHaveCount(0);
 
-    // Clicking active PDF chip removes `type:pdf` from header search and widens results.
+    // Clicking active PDF chip removes `type:pdf` pill from header search and widens results.
     await pdfChip.click();
     await expect(pdfChip).toHaveAttribute('aria-pressed', 'false');
+    await expect(headerPills).toHaveCount(0);
     await expect(searchInput).toHaveValue('beacon');
     await expect(driveTable.getByRole('rowheader', { name: 'Beacon Report.pdf' })).toBeVisible();
     await expect(driveTable.getByRole('rowheader', { name: 'Beacon Spec.txt' })).toBeVisible();
 
-    // Clicking PDF chip again adds `type:pdf` back into the Workspace Header search input.
+    // Clicking PDF chip again adds `type:pdf` back as an inline header pill.
     await pdfChip.click();
     await expect(pdfChip).toHaveAttribute('aria-pressed', 'true');
-    await expect(searchInput).toHaveValue('beacon type:pdf');
+    await expect(headerPills).toHaveText(['type:pdf']);
+    await expect(searchInput).toHaveValue('beacon');
     await expect(driveTable.getByRole('rowheader', { name: 'Beacon Spec.txt' })).toHaveCount(0);
 
-    // Typing `beacon ext:txt` in the header bar clears PDF chip and exposes removable `Ext: .txt` chip.
-    await searchInput.fill('beacon ext:txt');
+    // Removing `type:pdf` and typing `ext:txt` + Space shows inline `ext:txt` pill in the header (no duplicate in Drive strip).
+    await page.getByRole('button', { name: 'Remove filter: type:pdf' }).click();
     await expect(pdfChip).toHaveAttribute('aria-pressed', 'false');
-    const extChip = driveChips.getByRole('button', { name: 'Remove filter: Ext: .txt' });
-    await expect(extChip).toBeVisible();
+    await searchInput.fill('beacon ext:txt');
+    await searchInput.press('Space');
+    const extPill = page.getByRole('button', { name: 'Remove filter: ext:txt' });
+    await expect(extPill).toBeVisible();
+    await expect(driveChips.getByRole('button', { name: /Remove filter:/ })).toHaveCount(0);
     await expect(driveTable.getByRole('rowheader', { name: 'Beacon Spec.txt' })).toBeVisible();
     await expect(driveTable.getByRole('rowheader', { name: 'Beacon Report.pdf' })).toHaveCount(0);
 
-    await extChip.click();
+    await extPill.click();
+    await expect(headerPills).toHaveCount(0);
     await expect(searchInput).toHaveValue('beacon');
     await expect(driveTable.getByRole('rowheader', { name: 'Beacon Report.pdf' })).toBeVisible();
 
-    // 4. Shared `tag:` operator narrows to Notes + Tasks (skipping Email/Drive/Contacts/Calendar) + removable chip in Notes.
+    // 4. Shared `tag:` operator narrows to Notes + Tasks (skipping Mail/Drive/Contacts/Calendar) + lowercase `tag:alpha` pill.
     await page.keyboard.press('ControlOrMeta+k');
     await searchInput.fill('tag:alpha');
     await expect(scopeChip).toHaveCount(0);
     await expect(dropdown.getByRole('group', { name: 'Notes', exact: true }).getByRole('option', { name: /Beacon Tag Note/ })).toBeVisible();
-    await expect(dropdown.getByRole('group', { name: /^(Email|Drive|Contacts|Calendar)$/ })).toHaveCount(0);
+    await expect(dropdown.getByRole('group', { name: /^(Mail|Drive|Contacts|Calendar)$/ })).toHaveCount(0);
     await dropdown.getByTestId('header-search-see-all-notes').click();
     await expect(page).toHaveURL((url) => url.pathname === '/notes' && url.searchParams.get('q') === 'tag:alpha');
-    const notesTagChip = page.getByTestId('notes-search-chips').getByRole('button', { name: 'Remove filter: #alpha' });
+    const notesTagChip = page.getByTestId('notes-search-chips').getByRole('button', { name: 'Remove filter: tag:alpha' });
     await expect(notesTagChip).toBeVisible();
     await notesTagChip.click();
     await expect(searchInput).toHaveValue('');
 
-    // Pressing Escape on an empty input while an Email filter chip remains active unfocuses cleanly instead of looping.
+    // Two-step Escape on filter-only Mail search clears the inline pill first, then blurs cleanly without looping.
     await page.goto('/mail?q=has%3Aattachment');
     await expect(page.getByTestId('mail-search-chips')).toBeVisible();
+    await expect(headerPills).toHaveText(['has:attachments']);
     await searchInput.focus();
     await expect(searchInput).toBeFocused();
     await expect(searchInput).toHaveValue('');
+    await searchInput.press('Escape');
+    await expect(headerPills).toHaveCount(0);
     await searchInput.press('Escape');
     await expect(searchInput).not.toBeFocused();
   });
@@ -448,7 +468,7 @@ test.describe('Unified Workspace Header search on desktop', () => {
     const dropdown = page.getByTestId('header-search-dropdown');
     await page.keyboard.press('ControlOrMeta+k');
     await searchInput.fill('Searchable Draft Alpha');
-    await dropdown.getByRole('group', { name: 'Email', exact: true }).getByRole('option', { name: /Searchable Draft Alpha/ }).click();
+    await dropdown.getByRole('group', { name: 'Mail', exact: true }).getByRole('option', { name: /Searchable Draft Alpha/ }).click();
     await expect(page).toHaveURL(/\/mail/);
     await expect(compose).toBeVisible();
     await expect(compose.getByLabel('Subject')).toHaveValue('Searchable Draft Alpha');
@@ -623,7 +643,8 @@ test.describe('Unified Workspace Header search on desktop', () => {
     const filtersGroup = dropdown.getByRole('group', { name: 'Filters', exact: true });
     await expect(filtersGroup.getByRole('option', { name: /priority:high/ })).toBeVisible();
     await searchInput.press('Tab');
-    await expect(searchInput).toHaveValue('priority:high ');
+    await expect(page.getByTestId('header-search-filter')).toHaveText(['priority:high']);
+    await expect(searchInput).toHaveValue('');
     await expect(scopeChip).toContainText('in:tasks');
 
     const taskChips = dropdown.getByTestId('header-search-task-chips');
@@ -641,10 +662,12 @@ test.describe('Unified Workspace Header search on desktop', () => {
     const dueTodayChip = taskChips.getByTestId('header-search-task-chip-due-today');
     await dueTodayChip.click();
     await expect(dueTodayChip).toHaveAttribute('aria-pressed', 'true');
-    await expect(searchInput).toHaveValue('due:today');
+    await expect(page.getByTestId('header-search-filter')).toHaveText(['due:today']);
+    await expect(searchInput).toHaveValue('');
     await expect(tasksGroup.getByRole('option', { name: /Plan winter retreat/ })).toBeVisible();
     await dueTodayChip.click();
     await expect(dueTodayChip).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.getByTestId('header-search-filter')).toHaveCount(0);
 
     const doneChip = taskChips.getByTestId('header-search-task-chip-is-done');
     await doneChip.click();
@@ -658,14 +681,17 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(trashOption).toContainText('Trash');
     await trashChip.click();
 
-    // Typed column: operator renders a removable filter chip that syncs back to the header input.
-    await searchInput.fill('column:"In Progress"');
-    const colChip = taskChips.getByRole('button', { name: 'Remove filter: Column: In Progress' });
-    await expect(colChip).toBeVisible();
+    // Typed column: operator + Space renders an inline lowercase pill in the header (no duplicate in taskChips).
+    await searchInput.pressSequentially('column:"In Progress"');
+    await searchInput.press('Space');
+    const colPill = page.getByRole('button', { name: 'Remove filter: column:"in progress"' });
+    await expect(colPill).toBeVisible();
+    await expect(taskChips.getByRole('button', { name: /Remove filter:/ })).toHaveCount(0);
     await expect(tasksGroup.getByRole('option', { name: /^Plan winter retreat/ })).toBeVisible();
     await expect(tasksGroup.getByRole('option', { name: /^Order snowshoes/ })).toBeVisible();
     await expect(tasksGroup.getByRole('option', { name: /Buy 1 lantern/ })).toHaveCount(0);
-    await colChip.click();
+    await colPill.click();
+    await expect(page.getByTestId('header-search-filter')).toHaveCount(0);
     await expect(searchInput).toHaveValue('');
   });
 
@@ -765,8 +791,9 @@ test.describe('Unified Workspace Header search on desktop', () => {
     const searchInput = page.getByTestId('header-search-input');
     const dropdown = page.getByTestId('header-search-dropdown');
     const scopeChip = page.getByTestId('header-search-scope');
+    const headerPills = page.getByTestId('header-search-filter');
 
-    // 1. Unscoped `in:` lists the 6 top-level apps first.
+    // 1. Unscoped `in:` lists the 6 top-level apps first (`in:mail` is canonical).
     await page.keyboard.press('ControlOrMeta+k');
     await expect(dropdown).toBeVisible();
     await searchInput.fill('in:');
@@ -776,7 +803,7 @@ test.describe('Unified Workspace Header search on desktop', () => {
         els.slice(0, 6).map((el) => el.getAttribute('data-operator')),
       ),
     ).toEqual([
-      'in:email',
+      'in:mail',
       'in:calendar',
       'in:contacts',
       'in:tasks',
@@ -793,7 +820,7 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(dropdown.getByTestId('header-search-scope-contacts')).toHaveAttribute('aria-pressed', 'true');
     await searchInput.fill('Beacon');
     await expect(dropdown.getByRole('group', { name: 'Contacts', exact: true }).getByRole('option', { name: /Beacon Coordinator/ })).toBeVisible();
-    await expect(dropdown.getByRole('group', { name: /^(Drive|Notes|Calendar|Email|Tasks)$/ })).toHaveCount(0);
+    await expect(dropdown.getByRole('group', { name: /^(Drive|Notes|Calendar|Mail|Tasks)$/ })).toHaveCount(0);
 
     // 3. Picking `in:calendar` from the dropdown converts to the same lowercase pill `in:calendar`.
     await scopeChip.click();
@@ -802,11 +829,12 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(scopeChip).toHaveText('in:calendar');
     await expect(searchInput).toHaveValue('');
 
-    // 4. `in:mail` + Space converts to `in:email`, and typing `in:` inside Email shows Mail folders + connected accounts.
+    // 4. `in:email` alias + Space converts to `in:mail`, and typing `in:` inside Mail shows folders + connected accounts.
     await scopeChip.click();
-    await searchInput.pressSequentially('in:mail');
+    await searchInput.pressSequentially('in:email');
     await searchInput.press('Space');
-    await expect(scopeChip).toHaveText('in:email');
+    await expect(scopeChip).toHaveText('in:mail');
+    await expect(searchInput).toHaveAttribute('placeholder', 'Search Mail…');
     await expect(searchInput).toHaveValue('');
     await searchInput.fill('in:');
     await expect(filtersGroup.locator('[data-operator="in:inbox"]')).toBeVisible();
@@ -814,7 +842,38 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(filtersGroup.locator('[data-operator=\'in:"work mail"\']')).toBeVisible();
     await expect(filtersGroup.locator('[data-operator="in:calendar"]')).toHaveCount(0);
 
-    // 5. Inside `in:drive`, typing `in:` shows Drive sub-filters (`in:trash`, `in:hidden`).
+    // 5. Multiple recognized filters convert to inline lowercase pills on Space, wrap vertically when crowded,
+    //    and remove one by one on single Backspace presses.
+    const singleLineHeight = (await page.getByTestId('workspace-header').boundingBox())!.height;
+    await searchInput.fill('');
+    for (const token of ['in:personal', 'has:attachments', 'is:unread', 'from:samira@studio.example', 'before:2026-12-31']) {
+      await searchInput.pressSequentially(token);
+      await searchInput.press('Space');
+    }
+    await expect(headerPills).toHaveText([
+      'in:personal',
+      'has:attachments',
+      'is:unread',
+      'from:samira@studio.example',
+      'before:2026-12-31',
+    ]);
+    await expect(searchInput).toHaveValue('');
+    const wrappedHeight = (await page.getByTestId('workspace-header').boundingBox())!.height;
+    expect(wrappedHeight).toBeGreaterThan(singleLineHeight);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+
+    // One-press Backspace pops pills from right to left and finally pops `in:mail`.
+    await searchInput.press('Backspace');
+    await expect(headerPills).toHaveText(['in:personal', 'has:attachments', 'is:unread', 'from:samira@studio.example']);
+    for (let i = 0; i < 4; i++) {
+      await searchInput.press('Backspace');
+    }
+    await expect(headerPills).toHaveCount(0);
+    await expect(scopeChip).toHaveText('in:mail');
+    await searchInput.press('Backspace');
+    await expect(scopeChip).toHaveCount(0);
+
+    // 6. Inside `in:drive`, typing `in:` shows Drive sub-filters (`in:trash`, `in:hidden`).
     await dropdown.getByTestId('header-search-scope-drive').click();
     await expect(scopeChip).toHaveText('in:drive');
     await searchInput.fill('in:');
