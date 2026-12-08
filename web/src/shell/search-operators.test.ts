@@ -353,16 +353,32 @@ describe('search-operators', () => {
           .suggestions.map((s) => s.label),
       ).toEqual(['in:trash', 'in:hidden']);
 
-      // Account whose name collides with a Mail folder role falls back to its email address.
-      const roleCollision: SearchMailAccount[] = [
+      // Account whose name collides with a Mail folder role or Drive `hidden` falls back to its email address,
+      // and non-ASCII account names preserve original casing so SQLite COLLATE NOCASE matches them.
+      const specialAccounts: SearchMailAccount[] = [
         { id: 'mac_inbox', name: 'Inbox', email: 'inboxacct@example.test' },
+        { id: 'mac_hidden', name: 'Hidden', email: 'hiddenacct@example.test' },
+        { id: 'mac_unicode', name: 'Ärbeit', email: 'arbeit@example.test' },
       ];
-      const collisionSuggestions = getOperatorSuggestions('in:', {
+      const specialSuggestions = getOperatorSuggestions('in:', {
         searchablePillars: ALL_PILLARS,
         scope: 'mail',
-        mailAccounts: roleCollision,
+        mailAccounts: specialAccounts,
       });
-      expect(collisionSuggestions.suggestions.map((s) => s.label)).toContain('in:inboxacct@example.test');
+      expect(specialSuggestions.suggestions.map((s) => s.label)).toContain('in:inboxacct@example.test');
+      expect(specialSuggestions.suggestions.map((s) => s.label)).toContain('in:hiddenacct@example.test');
+      expect(specialSuggestions.suggestions.map((s) => s.label)).toContain('in:Ärbeit');
+
+      // Typing lowercase `in:ä` still suggests `in:Ärbeit` instead of falsely completing as a valid filter.
+      const unicodePartial = getOperatorSuggestions('in:ä', {
+        searchablePillars: ALL_PILLARS,
+        scope: 'mail',
+        mailAccounts: specialAccounts,
+      });
+      expect(unicodePartial.suggestions.map((s) => s.label)).toEqual(['in:Ärbeit']);
+      const unicodeParsed = parseQueryOperators('in:Ärbeit', ALL_PILLARS, { mailAccounts: specialAccounts });
+      expect(unicodeParsed.autoScope).toBe('mail');
+      expect(formatOperatorChipLabel(unicodeParsed.operators[0]!, 'mail')).toBe('in:Ärbeit');
     });
 
     it('matches leading app scope tokens case-insensitively when enabled', () => {

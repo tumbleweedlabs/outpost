@@ -188,15 +188,19 @@ export function matchLeadingAppScope(
   return { pillar, rest: match[2] ?? '' };
 }
 
+function asciiLower(value: string): string {
+  return value.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
+}
+
 function matchesMailAccount(value: string, mailAccounts?: readonly SearchMailAccount[]): boolean {
   if (!mailAccounts || mailAccounts.length === 0) return false;
   const trimmed = value.trim();
   if (!trimmed) return false;
-  const lower = trimmed.toLowerCase();
+  const folded = asciiLower(trimmed);
   return mailAccounts.some((acct) =>
     acct.id === trimmed
-    || acct.email.trim().toLowerCase() === lower
-    || acct.name.trim().toLowerCase() === lower,
+    || asciiLower(acct.email.trim()) === folded
+    || asciiLower(acct.name.trim()) === folded,
   );
 }
 
@@ -205,16 +209,24 @@ function formatMailAccountInToken(
   allAccounts: readonly SearchMailAccount[],
   avoidAppScopes: boolean,
 ): { rawValue: string; tokenValue: string } {
-  const lowerName = account.name.trim().toLowerCase();
+  const trimmedName = account.name.trim();
+  const lowerName = trimmedName.toLowerCase();
   const duplicateName = lowerName !== ''
     && allAccounts.filter((item) => item.name.trim().toLowerCase() === lowerName).length > 1;
-  const collidesWithRole = lowerName in MAIL_ROLE_ALIASES || lowerName === 'anywhere' || lowerName === 'all';
+  const collidesWithRole = lowerName in MAIL_ROLE_ALIASES
+    || lowerName === 'anywhere'
+    || lowerName === 'all'
+    || lowerName === 'hidden';
   const collidesWithApp = avoidAppScopes && resolveAppScopeValue(lowerName) !== undefined;
   const usableName = lowerName !== '' && !lowerName.includes('"') && !duplicateName && !collidesWithRole && !collidesWithApp;
-  const lowerEmail = account.email.trim().toLowerCase();
+  // SQLite COLLATE NOCASE only folds ASCII A-Z, so preserve original casing
+  // when an account name contains non-ASCII letters (e.g. "Ärbeit").
+  const formattedName = /^[\x00-\x7f]*$/.test(trimmedName) ? lowerName : trimmedName;
+  const trimmedEmail = account.email.trim();
+  const formattedEmail = /^[\x00-\x7f]*$/.test(trimmedEmail) ? trimmedEmail.toLowerCase() : trimmedEmail;
   const rawValue = usableName
-    ? lowerName
-    : (lowerEmail !== '' && !lowerEmail.includes('"') ? lowerEmail : account.id);
+    ? formattedName
+    : (formattedEmail !== '' && !formattedEmail.includes('"') ? formattedEmail : account.id);
   const tokenValue = /\s/.test(rawValue) ? `"${rawValue}"` : rawValue;
   return { rawValue, tokenValue };
 }
@@ -1020,10 +1032,11 @@ export function getOperatorSuggestions(
         const avoidAppScopes = !scope && !last.negated;
         for (const account of mailAccounts) {
           const { rawValue, tokenValue } = formatMailAccountInToken(account, mailAccounts, avoidAppScopes);
+          const rawLower = rawValue.toLowerCase();
           const nameLower = account.name.trim().toLowerCase();
           const emailLower = account.email.trim().toLowerCase();
           const matches = lowerVal === ''
-            || rawValue.startsWith(lowerVal)
+            || rawLower.startsWith(lowerVal)
             || (nameLower !== '' && nameLower.startsWith(lowerVal))
             || (emailLower !== '' && emailLower.startsWith(lowerVal));
           if (!matches) continue;
@@ -1319,7 +1332,7 @@ export function formatOperatorChipLabel(op: ParsedOperator, _pillar: SearchPilla
       return neg ? `Not due: ${op.value}` : `Due: ${op.value}`;
     }
     case 'in': {
-      const value = op.canonicalValue.toLowerCase();
+      const value = /^[\x00-\x7f]*$/.test(op.value) ? op.canonicalValue.toLowerCase() : op.value;
       const formatted = /\s/.test(value) ? `"${value}"` : value;
       return neg ? `-in:${formatted}` : `in:${formatted}`;
     }

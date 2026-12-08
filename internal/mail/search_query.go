@@ -130,8 +130,10 @@ func withPredicate(wsToken string, addresses []string) searchPredicate {
 }
 
 // parseMailSearch reads words, "quoted phrases", -exclusions and operators.
-// An operator with a value it does not understand is searched as text, so a
-// typo still finds something rather than failing.
+// Most operators with a value they do not understand are searched as text, so a
+// typo still finds something rather than failing; account:, folder: and
+// non-role in: values match Mail Accounts or folders directly and yield no rows
+// when none matches.
 func parseMailSearch(raw string, loc *time.Location) mailSearchQuery {
 	var q mailSearchQuery
 	for _, lex := range fts.Lex(raw) {

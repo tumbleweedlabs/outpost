@@ -771,10 +771,11 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(dropdown).toBeVisible();
     await searchInput.fill('in:');
     const filtersGroup = dropdown.getByRole('group', { name: 'Filters', exact: true });
-    const operatorAttrs = await filtersGroup.getByRole('option').evaluateAll((els) =>
-      els.slice(0, 6).map((el) => el.getAttribute('data-operator')),
-    );
-    expect(operatorAttrs).toEqual([
+    await expect.poll(async () =>
+      filtersGroup.getByRole('option').evaluateAll((els) =>
+        els.slice(0, 6).map((el) => el.getAttribute('data-operator')),
+      ),
+    ).toEqual([
       'in:email',
       'in:calendar',
       'in:contacts',
