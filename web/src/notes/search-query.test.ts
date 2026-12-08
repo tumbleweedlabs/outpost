@@ -22,6 +22,12 @@ describe('validateNoteSearch', () => {
     });
   });
 
+  it('matches Go Unicode case folding for special characters', () => {
+    expect(validateNoteSearch({ tag: 'Straße' })).toEqual({ tags: ['strasse'] });
+    expect(validateNoteSearch({ tags: ['Straße', 'strasse'] })).toEqual({ tags: ['strasse'] });
+    expect(validateNoteSearch({ tag: 'λόγος' })).toEqual({ tags: ['λόγοσ'] });
+  });
+
   it('caps tags at MAX_NOTE_SEARCH_TAGS', () => {
     const raw = Array.from({ length: MAX_NOTE_SEARCH_TAGS + 5 }, (_, i) => `tag${i}`);
     const parsed = validateNoteSearch({ tags: raw });

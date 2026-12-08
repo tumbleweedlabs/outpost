@@ -1,3 +1,4 @@
+import { caseFold } from 'unicode-case-folding';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
@@ -18,10 +19,10 @@ const utf8Encoder = new TextEncoder();
 
 /**
  * Mirrors Go `notemeta.NormalizeTag`: strips leading `#`, validates segments
- * and max 256 UTF-8 bytes, rejects all-digit tags, and returns NFC lowercase.
- * Kept local so this module stays an allowed shell leaf.
+ * and max 256 UTF-8 bytes, rejects all-digit tags, and applies full Unicode
+ * case folding + NFC normalization.
  */
-function normalizeNoteSearchTag(raw: string): string | null {
+export function normalizeNoteSearchTag(raw: string): string | null {
   let value = raw.trim();
   if (value.startsWith('#')) value = value.slice(1);
   if (!value) return null;
@@ -31,7 +32,7 @@ function normalizeNoteSearchTag(raw: string): string | null {
     if (!seg || !TAG_SEGMENT_RE.test(seg)) return null;
   }
   if (!TAG_NON_DIGIT_RE.test(value)) return null;
-  return value.normalize('NFC').toLowerCase();
+  return caseFold(value).normalize('NFC');
 }
 
 export interface NoteSearchParams {
