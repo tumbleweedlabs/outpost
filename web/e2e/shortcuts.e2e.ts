@@ -76,6 +76,7 @@ test.describe('keyboard shortcuts', () => {
     const goToNotes = keysButton(page, 'Go to', 'Go to Notes');
     await expect(goToNotes).toHaveAccessibleName(/, now Alt Shift N$/);
     await expect(keysButton(page, 'Go to', 'Go to User Settings')).toHaveAccessibleName(/, now Alt Shift S$/);
+    await expect(keysButton(page, 'Go to', 'Go to Admin')).toHaveAccessibleName(/, now Alt Shift A$/);
 
     // The filter narrows the list.
     await settings.getByRole('searchbox', { name: 'Filter shortcuts' }).fill('details');
@@ -563,7 +564,7 @@ test.describe('contextual ? shortcuts card', () => {
     await expect(card).toHaveCount(0);
     await expect(dropdown).toBeVisible();
     await expect(searchInput).toBeFocused();
-    await expect(page.getByTestId('header-search-scope')).toContainText('In: Calendar');
+    await expect(page.getByTestId('header-search-scope')).toContainText('in:calendar');
   });
 
   test.describe('in Drive', () => {
@@ -788,5 +789,42 @@ test.describe('contextual ? shortcuts card', () => {
 
     await card.getByRole('button', { name: 'Close keyboard shortcuts' }).click();
     await expect(card).toHaveCount(0);
+  });
+
+  test('Alt+Shift+A opens Admin for Admin users (including from text inputs) and stays hidden/inactive for regular users', async ({ page, context, browser, origin }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await post(context, origin, '/auth/setup', admin);
+    await post(context, origin, '/admin/users', {
+      email: 'regular-shortcut@outpost.test',
+      display_name: 'Regular User',
+      password: 'regular-password-123',
+    });
+
+    await page.goto('/calendar');
+    await expect(page.getByRole('heading', { level: 1, name: 'Calendar', exact: true })).toBeVisible();
+
+    // Even when focused inside a text input (header search), Alt+Shift+A navigates to /admin.
+    const searchInput = page.getByTestId('header-search-input');
+    await searchInput.click();
+    await expect(searchInput).toBeFocused();
+    await page.keyboard.press('Alt+Shift+KeyA');
+    await expect(page).toHaveURL(/\/admin/);
+
+    // Non-admin users do not see Go to Admin in Settings -> Shortcuts and Alt+Shift+A does not navigate.
+    const userContext = await browser.newContext({ baseURL: origin, serviceWorkers: 'block', viewport: { width: 1440, height: 900 } });
+    try {
+      await post(userContext, origin, '/auth/login', { identifier: 'regular-shortcut@outpost.test', password: 'regular-password-123' });
+      const userPage = await userContext.newPage();
+      await userPage.goto('/settings/shortcuts');
+      await expect(userPage.getByTestId('shortcut-settings')).toBeVisible();
+      await expect(userPage.getByTestId('shortcut-nav.settings')).toBeVisible();
+      await expect(userPage.getByTestId('shortcut-nav.admin')).toHaveCount(0);
+      await userPage.goto('/calendar');
+      await expect(userPage.getByRole('heading', { level: 1, name: 'Calendar', exact: true })).toBeVisible();
+      await userPage.keyboard.press('Alt+Shift+KeyA');
+      await expect(userPage).toHaveURL(/\/calendar/);
+    } finally {
+      await userContext.close();
+    }
   });
 });

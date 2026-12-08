@@ -6,13 +6,19 @@ import {
   getOperatorSuggestions,
   hasBarePositiveIntegerToken,
   lexSearchTokens,
+  matchLeadingAppScope,
   parseQueryOperators,
   removeOperatorToken,
   stripPillarExclusiveOperators,
   toggleOperatorToken,
+  type SearchMailAccount,
 } from './search-operators';
 
 const ALL_PILLARS: SearchPillar[] = ['mail', 'calendar', 'contacts', 'tasks', 'drive', 'notes'];
+const SAMPLE_ACCOUNTS: SearchMailAccount[] = [
+  { id: 'mac_personal', name: 'Personal', email: 'alice@example.test' },
+  { id: 'mac_work', name: 'Work Mail', email: 'alice@work.example' },
+];
 
 describe('search-operators', () => {
   describe('lexSearchTokens', () => {
@@ -43,13 +49,14 @@ describe('search-operators', () => {
   describe('parseQueryOperators', () => {
     it('parses Mail operators and auto-scopes to mail', () => {
       const parsed = parseQueryOperators(
-        'from:samira to:devon has:attachment is:unread is:flagged account:Personal before:2026-12-01 after:2026/01/15 in:sent permit',
+        'from:samira to:devon has:attachment has:attachments is:unread is:flagged account:Personal before:2026-12-01 after:2026/01/15 in:sent permit',
         ALL_PILLARS,
       );
       expect(parsed.operators.map((op) => `${op.key}:${op.canonicalValue}`)).toEqual([
         'from:samira',
         'to:devon',
-        'has:attachment',
+        'has:attachments',
+        'has:attachments',
         'is:unread',
         'is:flagged',
         'account:Personal',
@@ -59,6 +66,31 @@ describe('search-operators', () => {
       ]);
       expect(parsed.autoScope).toBe('mail');
       expect(parsed.allowedPillars).toEqual(['mail']);
+    });
+
+    it('parses in:<accountname> for connected Mail accounts including quoted names and negation', () => {
+      const parsed = parseQueryOperators('in:personal -in:"work mail" permit', ALL_PILLARS, {
+        mailAccounts: SAMPLE_ACCOUNTS,
+      });
+      expect(parsed.operators.map((op) => `${op.negated ? '-' : ''}${op.key}:${op.canonicalValue}`)).toEqual([
+        'in:personal',
+        '-in:work mail',
+      ]);
+      expect(parsed.autoScope).toBe('mail');
+      expect(parsed.allowedPillars).toEqual(['mail']);
+
+      // Unscoped top-level app scopes do not auto-scope to mail even if an account shares their name.
+      const collidingAccounts: SearchMailAccount[] = [
+        ...SAMPLE_ACCOUNTS,
+        { id: 'mac_notes', name: 'Notes', email: 'notes@example.test' },
+      ];
+      expect(parseQueryOperators('in:notes', ALL_PILLARS, { mailAccounts: collidingAccounts }).operators).toEqual([]);
+      // Inside mail scope, the colliding account name matches as a Mail account filter.
+      const scopedNotes = parseQueryOperators('in:notes', ALL_PILLARS, {
+        mailAccounts: collidingAccounts,
+        scope: 'mail',
+      });
+      expect(scopedNotes.operators.map((op) => `${op.key}:${op.canonicalValue}`)).toEqual(['in:notes']);
     });
 
     it('parses Drive operators and auto-scopes to drive', () => {
@@ -244,19 +276,129 @@ describe('search-operators', () => {
 
       const hasEmpty = getOperatorSuggestions('has:', { searchablePillars: ALL_PILLARS });
       expect(hasEmpty.mode).toBe('value');
-      expect(hasEmpty.suggestions.map((s) => s.insertText)).toEqual(['has:attachment ']);
+      expect(hasEmpty.suggestions.map((s) => s.insertText)).toEqual(['has:attachments ']);
 
       const typePartial = getOperatorSuggestions('type:p', { searchablePillars: ALL_PILLARS });
       expect(typePartial.mode).toBe('value');
       expect(typePartial.suggestions.map((s) => s.insertText)).toEqual(['type:pdf ', 'type:presentation ']);
     });
 
+    it('shows the 6 top-level app scopes first when unscoped in: is typed, with in:mail alias and app-scoped sub-filters', () => {
+      const unscoped = getOperatorSuggestions('in:', {
+        searchablePillars: ALL_PILLARS,
+        activePillar: 'mail',
+        mailAccounts: SAMPLE_ACCOUNTS,
+      });
+      expect(unscoped.mode).toBe('value');
+      expect(unscoped.suggestions.slice(0, 6).map((s) => ({
+        label: s.label,
+        scopePillar: s.scopePillar,
+      }))).toEqual([
+        { label: 'in:email', scopePillar: 'mail' },
+        { label: 'in:calendar', scopePillar: 'calendar' },
+        { label: 'in:contacts', scopePillar: 'contacts' },
+        { label: 'in:tasks', scopePillar: 'tasks' },
+        { label: 'in:drive', scopePillar: 'drive' },
+        { label: 'in:notes', scopePillar: 'notes' },
+      ]);
+
+      // in:mail alias matches in:email.
+      const mailAlias = getOperatorSuggestions('in:mail', { searchablePillars: ALL_PILLARS });
+      expect(mailAlias.mode).toBe('value');
+      expect(mailAlias.suggestions[0]).toMatchObject({ label: 'in:email', scopePillar: 'mail' });
+
+      // Partial prefix `in:dr` shows `in:drive` before `in:drafts` without prematurely auto-scoping to mail.
+      expect(parseQueryOperators('in:dr', ALL_PILLARS).autoScope).toBeUndefined();
+      const driveOrDrafts = getOperatorSuggestions('in:dr', { searchablePillars: ALL_PILLARS });
+      expect(driveOrDrafts.suggestions.map((s) => s.label)).toEqual(['in:drive', 'in:drafts']);
+
+      // Scoped inside Email (`scope: 'mail'`), `in:` shows Mail folders + connected accounts, not top-level apps.
+      const mailScoped = getOperatorSuggestions('in:', {
+        searchablePillars: ALL_PILLARS,
+        scope: 'mail',
+        mailAccounts: SAMPLE_ACCOUNTS,
+      });
+      expect(mailScoped.mode).toBe('value');
+      expect(mailScoped.suggestions.some((s) => s.scopePillar !== undefined)).toBe(false);
+      expect(mailScoped.suggestions.map((s) => s.label)).toEqual([
+        'in:inbox',
+        'in:sent',
+        'in:drafts',
+        'in:archive',
+        'in:trash',
+        'in:spam',
+        'in:snoozed',
+        'in:anywhere',
+        'in:personal',
+        'in:"work mail"',
+      ]);
+
+      // Negated `-in:` in Email excludes `anywhere` and offers negated accounts.
+      const mailNeg = getOperatorSuggestions('-in:', {
+        searchablePillars: ALL_PILLARS,
+        scope: 'mail',
+        mailAccounts: SAMPLE_ACCOUNTS,
+      });
+      expect(mailNeg.suggestions.map((s) => s.label)).toContain('-in:personal');
+      expect(mailNeg.suggestions.map((s) => s.label)).toContain('-in:"work mail"');
+      expect(mailNeg.suggestions.some((s) => s.label.includes('anywhere'))).toBe(false);
+
+      // Scoped inside Tasks and Drive: only their own `in:` sub-filters.
+      expect(
+        getOperatorSuggestions('in:', { searchablePillars: ALL_PILLARS, scope: 'tasks', mailAccounts: SAMPLE_ACCOUNTS })
+          .suggestions.map((s) => s.label),
+      ).toEqual(['in:archive', 'in:trash']);
+      expect(
+        getOperatorSuggestions('in:', { searchablePillars: ALL_PILLARS, scope: 'drive', mailAccounts: SAMPLE_ACCOUNTS })
+          .suggestions.map((s) => s.label),
+      ).toEqual(['in:trash', 'in:hidden']);
+
+      // Account whose name collides with a Mail folder role or Drive `hidden` falls back to its email address,
+      // and non-ASCII account names preserve original casing so SQLite COLLATE NOCASE matches them.
+      const specialAccounts: SearchMailAccount[] = [
+        { id: 'mac_inbox', name: 'Inbox', email: 'inboxacct@example.test' },
+        { id: 'mac_hidden', name: 'Hidden', email: 'hiddenacct@example.test' },
+        { id: 'mac_unicode', name: 'Ärbeit', email: 'arbeit@example.test' },
+      ];
+      const specialSuggestions = getOperatorSuggestions('in:', {
+        searchablePillars: ALL_PILLARS,
+        scope: 'mail',
+        mailAccounts: specialAccounts,
+      });
+      expect(specialSuggestions.suggestions.map((s) => s.label)).toContain('in:inboxacct@example.test');
+      expect(specialSuggestions.suggestions.map((s) => s.label)).toContain('in:hiddenacct@example.test');
+      expect(specialSuggestions.suggestions.map((s) => s.label)).toContain('in:Ärbeit');
+
+      // Typing lowercase `in:ä` still suggests `in:Ärbeit` instead of falsely completing as a valid filter.
+      const unicodePartial = getOperatorSuggestions('in:ä', {
+        searchablePillars: ALL_PILLARS,
+        scope: 'mail',
+        mailAccounts: specialAccounts,
+      });
+      expect(unicodePartial.suggestions.map((s) => s.label)).toEqual(['in:Ärbeit']);
+      const unicodeParsed = parseQueryOperators('in:Ärbeit', ALL_PILLARS, { mailAccounts: specialAccounts });
+      expect(unicodeParsed.autoScope).toBe('mail');
+      expect(formatOperatorChipLabel(unicodeParsed.operators[0]!, 'mail')).toBe('in:Ärbeit');
+    });
+
+    it('matches leading app scope tokens case-insensitively when enabled', () => {
+      expect(matchLeadingAppScope('in:contacts', ALL_PILLARS, false)).toEqual({ pillar: 'contacts', rest: '' });
+      expect(matchLeadingAppScope('IN:Mail', ALL_PILLARS, false)).toEqual({ pillar: 'mail', rest: '' });
+      expect(matchLeadingAppScope('in:email ', ALL_PILLARS, true)).toEqual({ pillar: 'mail', rest: '' });
+      expect(matchLeadingAppScope('in:calendar standup', ALL_PILLARS, true)).toEqual({ pillar: 'calendar', rest: 'standup' });
+      expect(matchLeadingAppScope('in:contacts', ALL_PILLARS, true)).toBeNull();
+      expect(matchLeadingAppScope('in:email', ['drive', 'notes'], false)).toBeNull();
+      expect(matchLeadingAppScope('in:inbox ', ALL_PILLARS, true)).toBeNull();
+    });
+
     it('does not hijack completed operators so Enter opens full results', () => {
       expect(getOperatorSuggestions('is:unread', { searchablePillars: ALL_PILLARS }).suggestions).toEqual([]);
       expect(getOperatorSuggestions('has:attachment', { searchablePillars: ALL_PILLARS }).suggestions).toEqual([]);
+      expect(getOperatorSuggestions('has:attachments', { searchablePillars: ALL_PILLARS }).suggestions).toEqual([]);
       expect(getOperatorSuggestions('type:pdf', { searchablePillars: ALL_PILLARS }).suggestions).toEqual([]);
       expect(getOperatorSuggestions('from:samira', { searchablePillars: ALL_PILLARS }).suggestions).toEqual([]);
       expect(getOperatorSuggestions('in:trash', { searchablePillars: ALL_PILLARS }).suggestions).toEqual([]);
+      expect(getOperatorSuggestions('in:personal', { searchablePillars: ALL_PILLARS, mailAccounts: SAMPLE_ACCOUNTS }).suggestions).toEqual([]);
       expect(getOperatorSuggestions('beacon', { searchablePillars: ALL_PILLARS }).suggestions).toEqual([]);
     });
 
@@ -325,7 +467,7 @@ describe('search-operators', () => {
       const mailStarters = getOperatorSuggestions('', { searchablePillars: ALL_PILLARS, scope: 'mail' });
       expect(mailStarters.mode).toBe('starter');
       expect(mailStarters.suggestions.some((s) => s.insertText === 'from:')).toBe(true);
-      expect(mailStarters.suggestions.some((s) => s.insertText === 'has:attachment ')).toBe(true);
+      expect(mailStarters.suggestions.some((s) => s.insertText === 'has:attachments ')).toBe(true);
       expect(mailStarters.suggestions.some((s) => s.insertText === 'is:unread ')).toBe(true);
 
       const driveStarters = getOperatorSuggestions('', { searchablePillars: ALL_PILLARS, scope: 'drive' });
@@ -386,8 +528,12 @@ describe('search-operators', () => {
       expect(stripPillarExclusiveOperators('from:samira folder:Work', 'mail')).toBe('folder:Work');
     });
 
-    it('formats human-readable chip labels for Mail, Drive, and Notes operators', () => {
-      const mailOps = parseQueryOperators('from:samira -from:bob is:unread -is:unread is:flagged -is:flagged is:starred has:attachment in:sent before:2026-12-01', ALL_PILLARS).operators;
+    it('formats filter chip labels with lowercase no-space in:/has: pills', () => {
+      const mailOps = parseQueryOperators(
+        'from:samira -from:bob is:unread -is:unread is:flagged -is:flagged is:starred has:attachment -has:attachments in:inbox -in:sent in:anywhere in:personal -in:"Work Mail" before:2026-12-01',
+        ALL_PILLARS,
+        { mailAccounts: SAMPLE_ACCOUNTS, scope: 'mail' },
+      ).operators;
       expect(mailOps.map((op) => formatOperatorChipLabel(op, 'mail'))).toEqual([
         'From: samira',
         'Not from: bob',
@@ -396,12 +542,17 @@ describe('search-operators', () => {
         'Starred',
         'Not starred',
         'Starred',
-        'Has attachment',
-        'In: Sent',
+        'has:attachments',
+        '-has:attachments',
+        'in:inbox',
+        '-in:sent',
+        'in:anywhere',
+        'in:personal',
+        '-in:"work mail"',
         'Before: 2026-12-01',
       ]);
 
-      const driveOps = parseQueryOperators('type:pdf -type:image ext:txt folder:Reports is:starred include:hidden', ALL_PILLARS).operators;
+      const driveOps = parseQueryOperators('type:pdf -type:image ext:txt folder:Reports is:starred include:hidden in:trash in:hidden', ALL_PILLARS).operators;
       expect(driveOps.map((op) => formatOperatorChipLabel(op, 'drive'))).toEqual([
         'PDF',
         'Not type: Images',
@@ -409,6 +560,8 @@ describe('search-operators', () => {
         'Folder: Reports',
         'Starred',
         'Include hidden',
+        'in:trash',
+        'in:hidden',
       ]);
 
       const notesOps = parseQueryOperators('tag:field/wood -tag:archive folder:Journal', ALL_PILLARS).operators;
@@ -436,8 +589,8 @@ describe('search-operators', () => {
         'Not done',
         'Blocked',
         'Recurring',
-        'In: Archive',
-        'In: Trash',
+        'in:archive',
+        'in:trash',
         'Before: 2026-12-10',
         'After: today',
         '#ops',

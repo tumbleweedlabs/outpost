@@ -1,4 +1,4 @@
-import { admin, connectLocalBridgeMailAccount, expect, post, searchIn, setPreferences, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, post, raceKitMessage, searchIn, setPreferences, test } from './instance';
 
 test('searches Email from the / field with filters and from the Command Palette', async ({ page, context, origin, fakeMail }) => {
   await post(context, origin, '/auth/setup', admin);
@@ -35,7 +35,7 @@ test('searches Email from the / field with filters and from the Command Palette'
   await page.keyboard.press('/');
   const search = page.getByTestId('header-search-input');
   await expect(search).toBeFocused();
-  await expect(page.getByTestId('header-search-scope')).toContainText('In: Email');
+  await expect(page.getByTestId('header-search-scope')).toContainText('in:email');
 
   // Subject and body both match; Trash stays out by default.
   await search.fill('permit');
@@ -55,7 +55,7 @@ test('searches Email from the / field with filters and from the Command Palette'
   await chips.getByRole('checkbox', { name: 'Include Trash and Spam' }).check();
   await expect(search).toHaveValue('permit');
   await expect(page).toHaveURL((url) => url.searchParams.get('q') === 'permit in:anywhere');
-  await expect(listPane.getByRole('list', { name: 'Filters in use' }).getByRole('button')).toHaveText(['Include Trash and Spam']);
+  await expect(listPane.getByRole('list', { name: 'Filters in use' }).getByRole('button')).toHaveText(['in:anywhere']);
   await expect(results.getByRole('status')).toHaveText('3 matching messages');
   await expect(results.getByRole('button', { name: /Old permit draft/ })).toBeVisible();
   await chips.getByRole('checkbox', { name: 'Include Trash and Spam' }).uncheck();
@@ -282,9 +282,9 @@ test('keeps search and filters in one row above the list, with Trash and Spam on
   await filters.getByRole('checkbox', { name: 'Include Trash and Spam' }).check();
   await expect(results.getByRole('status')).toHaveText('3 matching messages');
   await page.keyboard.press('Escape');
-  await expect(inUse.getByRole('button')).toHaveText(['Include Trash and Spam']);
+  await expect(inUse.getByRole('button')).toHaveText(['in:anywhere']);
   await expect(search).toHaveValue('invoice');
-  await inUse.getByRole('button', { name: 'Remove filter: Include Trash and Spam' }).click();
+  await inUse.getByRole('button', { name: 'Remove filter: in:anywhere' }).click();
   await expect(search).toHaveValue('invoice');
   await expect(inUse).toHaveCount(0);
   await expect(results.getByRole('status')).toHaveText('2 matching messages');
@@ -312,4 +312,73 @@ test('keeps search and filters in one row above the list, with Trash and Spam on
   await expect(command).toBeFocused();
   await command.press('Escape');
   await expect(dropdown).toHaveCount(0);
+});
+
+test('supports has:attachments and in:<accountname> autocomplete, filtering, and lowercase filter pills', async ({ page, context, origin, fakeMail }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await fakeMail.addAccount('work@example.test', 'work-pw', ['INBOX', 'Sent', 'Drafts']);
+  await fakeMail.deliverMessage({
+    from: 'Samira Chen <samira@studio.example>',
+    subject: 'Personal plain dispatch',
+    body: 'Dispatch without files.',
+  });
+  await fakeMail.deliverMessage({
+    username: 'work@example.test',
+    subject: 'Work attached packet',
+    body: '',
+    raw: raceKitMessage(
+      [{ name: 'packet.txt', type: 'text/plain', data: Buffer.from('Attached packet details.') }],
+      'ops@company.example',
+    ).replace('Subject: Race kit', 'Subject: Work attached packet'),
+  });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Work Mail',
+    email: 'work@example.test',
+    username: 'work@example.test',
+    password: 'work-pw',
+  });
+
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  await expect(listPane.getByRole('button', { name: /Personal plain dispatch/ })).toBeVisible();
+  await expect(listPane.getByRole('button', { name: /Work attached packet/ })).toBeVisible();
+
+  const search = page.getByTestId('header-search-input');
+  const dropdown = page.getByTestId('header-search-dropdown');
+  const results = page.getByTestId('mail-search-results');
+  const inUse = listPane.getByRole('list', { name: 'Filters in use' });
+
+  // 1. Autocomplete and run `has:attachments` -> matches attached mail and renders lowercase `has:attachments` chip.
+  await page.keyboard.press('/');
+  await expect(page.getByTestId('header-search-scope')).toHaveText('in:email');
+  await search.fill('has:');
+  const filtersGroup = dropdown.getByRole('group', { name: 'Filters', exact: true });
+  await expect(filtersGroup.locator('[data-operator="has:attachments"]')).toBeVisible();
+  await filtersGroup.locator('[data-operator="has:attachments"]').click();
+  await expect(search).toHaveValue('has:attachments ');
+  await search.press('Enter');
+  await expect(results.getByRole('button', { name: /Work attached packet/ })).toBeVisible();
+  await expect(results.getByRole('button', { name: /Personal plain dispatch/ })).toHaveCount(0);
+  await expect(inUse.getByRole('button')).toHaveText(['has:attachments']);
+  await inUse.getByRole('button', { name: 'Remove filter: has:attachments' }).click();
+  await expect(results).toHaveCount(0);
+
+  // 2. Autocomplete and run `in:personal` and `in:"work mail"` -> filters per account with lowercase pills.
+  await page.keyboard.press('/');
+  await search.fill('in:per');
+  await expect(filtersGroup.locator('[data-operator="in:personal"]')).toBeVisible();
+  await filtersGroup.locator('[data-operator="in:personal"]').click();
+  await expect(search).toHaveValue('in:personal ');
+  await search.press('Enter');
+  await expect(results.getByRole('button', { name: /Personal plain dispatch/ })).toBeVisible();
+  await expect(results.getByRole('button', { name: /Work attached packet/ })).toHaveCount(0);
+  await expect(inUse.getByRole('button')).toHaveText(['in:personal']);
+
+  await search.fill('in:"work mail"');
+  await expect(results.getByRole('button', { name: /Work attached packet/ })).toBeVisible();
+  await expect(results.getByRole('button', { name: /Personal plain dispatch/ })).toHaveCount(0);
+  await expect(inUse.getByRole('button')).toHaveText(['in:"work mail"']);
+  await inUse.getByRole('button', { name: 'Remove filter: in:"work mail"' }).click();
+  await expect(results).toHaveCount(0);
 });

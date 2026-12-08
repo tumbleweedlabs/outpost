@@ -9,6 +9,11 @@
   flex-direction: column;
   overflow: hidden;
 }
+@media (width >= 768px) {
+  :root[data-surface="inset"] .contacts-surface:has(> .split-pane) {
+    overflow: visible;
+  }
+}
 .contacts-panes {
   flex: 1;
   min-height: 0;
@@ -660,6 +665,21 @@
   display: grid;
   margin: 0;
   border-block-start: 1px solid var(--border-hairline);
+}
+:root[data-surface="inset"] .contact-fields {
+  padding-inline: 1rem;
+  border: 1px solid var(--border-hairline);
+  border-radius: 0.75rem;
+  background: var(--bg-subtle);
+}
+:root[data-surface="inset"] .contact-fields > .contact-field:last-child {
+  border-block-end: 0;
+}
+:root[data-surface="inset"] .contact-notes {
+  padding: 0.875rem 1rem;
+  border: 1px solid var(--border-hairline);
+  border-radius: 0.75rem;
+  background: var(--bg-subtle);
 }
 .contact-field {
   padding-block: .625rem;

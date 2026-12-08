@@ -305,9 +305,38 @@ describe('Pillar navigation shortcuts', () => {
     expect(matcher.press('alt+shift+c', 3)).toEqual({ action: 'nav.calendar' });
     expect(matcher.press('alt+shift+k', 4)).toEqual({ action: 'nav.contacts' });
     expect(matcher.press('alt+shift+s', 5)).toEqual({ action: 'nav.settings' });
-    expect(matcher.press('g', 6)).toBeNull();
-    expect(matcher.press('e', 7)).toBeNull();
+    expect(matcher.press('alt+shift+a', 6)).toEqual({ action: 'nav.admin' });
+    expect(matcher.press('g', 7)).toBeNull();
+    expect(matcher.press('e', 8)).toBeNull();
     expect(validateBindings({})).toEqual({});
+  });
+
+  it('allows nav.admin inside text inputs and select dropdowns when registered for Admin users', () => {
+    const fired: ShortcutActionId[] = [];
+    const coordinator = createShortcutCoordinator();
+    const unregister = coordinator.register({
+      order: 1,
+      definitions: shortcuts,
+      activePillar: 'Email',
+      onAction: (action) => fired.push(action),
+    });
+
+    expect(coordinator.dispatch('alt+shift+a', 10, 'text')).toBe(true);
+    expect(coordinator.dispatch('alt+shift+a', 20, 'select')).toBe(true);
+    expect(fired).toEqual(['nav.admin', 'nav.admin']);
+    unregister();
+
+    // Non-admin users filter nav.admin out of active shortcuts so Alt+Shift+A does nothing.
+    const nonAdminFired: ShortcutActionId[] = [];
+    const unregisterNonAdmin = coordinator.register({
+      order: 1,
+      definitions: shortcuts.filter(({ id }) => id !== 'nav.admin'),
+      activePillar: 'Email',
+      onAction: (action) => nonAdminFired.push(action),
+    });
+    expect(coordinator.dispatch('alt+shift+a', 30, 'none')).toBe(false);
+    expect(nonAdminFired).toEqual([]);
+    unregisterNonAdmin();
   });
 
   it('matches the physical key when macOS Option+Shift types an accented character', () => {
@@ -315,6 +344,7 @@ describe('Pillar navigation shortcuts', () => {
     const typed = [
       ['Â', 'KeyM', 'nav.email'], ['Î', 'KeyD', 'nav.drive'], ['˜', 'KeyN', 'nav.notes'],
       ['Ç', 'KeyC', 'nav.calendar'], ['\uf8ff', 'KeyK', 'nav.contacts'], ['Í', 'KeyS', 'nav.settings'],
+      ['Å', 'KeyA', 'nav.admin'],
     ] as const;
     const matcher = createShortcutMatcher(shortcuts);
     for (const [key, code, action] of typed) {

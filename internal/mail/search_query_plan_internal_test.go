@@ -73,6 +73,7 @@ func TestMailSearchFTSQueryPlans(t *testing.T) {
 		{name: "plain_text", raw: "quarterly invoice"},
 		{name: "plain_text_with_cursor", raw: "quarterly invoice", after: cursor},
 		{name: "text_with_folder_and_account", raw: "invoice in:inbox account:work@example.test"},
+		{name: "text_with_in_account_and_has_attachments", raw: "invoice in:work has:attachments"},
 		{name: "text_in_drafts", raw: "proposal in:drafts"},
 		{name: "text_with_flags_and_dates", raw: "budget is:unread has:attachment after:2026-01-01 before:2026-12-31"},
 		{name: "text_with_sender_and_recipient", raw: "from:alice to:bob roadmap"},

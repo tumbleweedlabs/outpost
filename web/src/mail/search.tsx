@@ -147,7 +147,10 @@ export function MailFilterButton({ value, onChange }: { value: string; onChange:
  * when none is active.
  */
 export function MailActiveFilters({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-  const { operators } = useMemo(() => parseQueryOperators(value, ['mail']), [value]);
+  const { operators } = useMemo(
+    () => parseQueryOperators(value, ['mail'], { scope: 'mail', acceptAnyMailInAccount: true }),
+    [value],
+  );
   const items = useMemo(() => {
     const seen = new Set<string>();
     const result: { key: string; label: string; remove: () => void }[] = [];
