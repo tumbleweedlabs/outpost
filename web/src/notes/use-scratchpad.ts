@@ -245,6 +245,29 @@ export function useScratchpadSession(userID: string) {
 
 export type ScratchpadSessionHandle = ReturnType<typeof useScratchpadSession>;
 
+interface SharedPromoteState {
+  promoting: boolean;
+  pending: { name: string | undefined; content: string; key: string } | null;
+  listeners: Set<() => void>;
+}
+
+const sharedPromoteByUser = new Map<string, SharedPromoteState>();
+
+function getSharedPromoteState(userID: string): SharedPromoteState {
+  let state = sharedPromoteByUser.get(userID);
+  if (!state) {
+    state = { promoting: false, pending: null, listeners: new Set() };
+    sharedPromoteByUser.set(userID, state);
+  }
+  return state;
+}
+
+function setSharedPromoting(state: SharedPromoteState, next: boolean) {
+  if (state.promoting === next) return;
+  state.promoting = next;
+  for (const listener of state.listeners) listener();
+}
+
 export function useSaveScratchpadAsNote(
   userID: string,
   session: ScratchpadSessionHandle,
@@ -253,10 +276,22 @@ export function useSaveScratchpadAsNote(
   const { canWrite, readOnly } = options;
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const [promoting, setPromoting] = useState(false);
+  const promoteState = getSharedPromoteState(userID);
+  const promoting = useSyncExternalStore(
+    useCallback(
+      (onStoreChange) => {
+        promoteState.listeners.add(onStoreChange);
+        return () => {
+          promoteState.listeners.delete(onStoreChange);
+        };
+      },
+      [promoteState],
+    ),
+    () => promoteState.promoting,
+    () => promoteState.promoting,
+  );
   const [promoteError, setPromoteError] = useState('');
   const mountedRef = useRef(true);
-  const pendingPromoteRef = useRef<{ name: string | undefined; content: string; key: string } | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -274,7 +309,7 @@ export function useSaveScratchpadAsNote(
       readOnly ||
       !canWrite ||
       !session.doc ||
-      promoting ||
+      promoteState.promoting ||
       session.offline ||
       session.problem
     ) {
@@ -283,7 +318,7 @@ export function useSaveScratchpadAsNote(
     const initialDraft = session.draft();
     if (!initialDraft.trim()) return;
 
-    setPromoting(true);
+    setSharedPromoting(promoteState, true);
     setPromoteError('');
 
     // Hold a short-lived lease across the async promote + clear sequence so
@@ -309,14 +344,14 @@ export function useSaveScratchpadAsNote(
       const name = derivedTitle ? toMarkdownFilename(derivedTitle) : undefined;
       let idempotencyKey: string;
       if (
-        pendingPromoteRef.current &&
-        pendingPromoteRef.current.name === name &&
-        pendingPromoteRef.current.content === content
+        promoteState.pending &&
+        promoteState.pending.name === name &&
+        promoteState.pending.content === content
       ) {
-        idempotencyKey = pendingPromoteRef.current.key;
+        idempotencyKey = promoteState.pending.key;
       } else {
         idempotencyKey = newIdempotencyKey();
-        pendingPromoteRef.current = { name, content, key: idempotencyKey };
+        promoteState.pending = { name, content, key: idempotencyKey };
       }
 
       const created = await createNoteCreatedRequest({
@@ -326,7 +361,7 @@ export function useSaveScratchpadAsNote(
         idempotencyKey,
       });
 
-      pendingPromoteRef.current = null;
+      promoteState.pending = null;
       void queryClient.invalidateQueries({ queryKey: ['notes', userID] });
       void queryClient.invalidateQueries({ queryKey: ['drive', userID] });
 
@@ -360,11 +395,9 @@ export function useSaveScratchpadAsNote(
       }
     } finally {
       opLease.release({ flush: true });
-      if (mountedRef.current) {
-        setPromoting(false);
-      }
+      setSharedPromoting(promoteState, false);
     }
-  }, [canWrite, navigate, promoting, queryClient, readOnly, session, userID]);
+  }, [canWrite, navigate, promoteState, queryClient, readOnly, session, userID]);
 
   return {
     promoting,

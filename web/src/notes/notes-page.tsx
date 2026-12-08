@@ -802,8 +802,8 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
         }
       } : undefined,
       showInDrive: () => void navigate({ to: '/drive', search: { folder: note.parent_id || undefined, select: note.id } }),
-      addToNewTask: () => noteTasks.startNewTask({ kind: 'note', id: note.id, title: note.title }),
-      addToExistingTask: () => noteTasks.openExistingPicker({ kind: 'note', id: note.id, title: note.title }),
+      addToNewTask: fromList ? () => noteTasks.startNewTask({ kind: 'note', id: note.id, title: note.title }) : undefined,
+      addToExistingTask: fromList ? () => noteTasks.openExistingPicker({ kind: 'note', id: note.id, title: note.title }) : undefined,
       remove: canDelete ? () => void removeNote(note, fromList) : undefined,
     };
   }

@@ -3,6 +3,8 @@ package app_test
 import (
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/tumbleweedlabs/outpost/internal/drive"
@@ -221,4 +223,26 @@ func TestNotesScratchpadWorkspaceIsolation(t *testing.T) {
 		"content": "oauth read-only write",
 	}, nil, putHeaders)
 	assertAccountStatus(t, resp, body, http.StatusForbidden, "insufficient_scope")
+
+	// Deleting a User removes their private on-disk Scratchpad file while
+	// leaving other Users' Scratchpad files untouched.
+	aliceFile := filepath.Join(f.ti.DataDir, "scratchpads", f.alice.WorkspaceID+".md")
+	bobFile := filepath.Join(f.ti.DataDir, "scratchpads", f.bob.WorkspaceID+".md")
+	if _, err := os.Stat(aliceFile); err != nil {
+		t.Fatalf("expected Alice Scratchpad file at %s before delete: %v", aliceFile, err)
+	}
+	if _, err := os.Stat(bobFile); err != nil {
+		t.Fatalf("expected Bob Scratchpad file at %s before delete: %v", bobFile, err)
+	}
+
+	stepUpAccount(t, f.ti, f.adminCookie, isolationPassword)
+	resp, body = doJSONReq(t, f.ti, http.MethodDelete, adminUserPath+"/"+f.alice.ID, nil, f.adminCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusNoContent, "")
+
+	if _, err := os.Stat(aliceFile); !os.IsNotExist(err) {
+		t.Fatalf("Alice Scratchpad file still exists after user deletion: err=%v", err)
+	}
+	if _, err := os.Stat(bobFile); err != nil {
+		t.Fatalf("deleting Alice removed Bob's Scratchpad file: %v", err)
+	}
 }

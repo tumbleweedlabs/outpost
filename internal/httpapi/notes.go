@@ -331,8 +331,8 @@ func registerNotes(api huma.API, deps Dependencies) {
 }
 
 type scratchpadOutput struct {
-	CacheControl string                   `header:"Cache-Control"`
-	ETag         string                   `header:"ETag"`
+	CacheControl string `header:"Cache-Control"`
+	ETag         string `header:"ETag"`
 	Body         drive.ScratchpadDocument
 }
 

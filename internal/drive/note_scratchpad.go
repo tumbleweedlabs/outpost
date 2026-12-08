@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
@@ -225,16 +226,32 @@ func (s *Service) GetScratchpad(ctx context.Context, workspaceID string) (Scratc
 		if state.updatedAt != nil {
 			ts = *state.updatedAt
 		}
+		var syncedChange wsync.Change
 		if dbErr := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-			return q.UpsertNoteScratchpad(ctx, sqlcgen.UpsertNoteScratchpadParams{
+			if err := q.UpsertNoteScratchpad(ctx, sqlcgen.UpsertNoteScratchpadParams{
 				WorkspaceID: workspaceID,
 				Content:     state.content,
 				Revision:    state.revision,
 				Etag:        state.etag,
 				UpdatedAt:   db.FormatTime(ts),
+			}); err != nil {
+				return err
+			}
+			var changeErr error
+			syncedChange, changeErr = wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
+				WorkspaceID:  workspaceID,
+				Pillar:       "notes",
+				ResourceType: scratchpadResourceType,
+				ResourceID:   scratchpadResourceID,
+				Op:           wsync.OpUpsert,
+				ETag:         state.etag,
 			})
+			return changeErr
 		}); dbErr != nil {
 			return ScratchpadDocument{}, dbErr
+		}
+		if s.sync != nil && syncedChange.Seq != 0 {
+			s.sync.NotifyChange(syncedChange)
 		}
 	}
 
@@ -300,11 +317,10 @@ func (s *Service) SaveScratchpad(
 	now := s.clock.Now().UTC()
 	fileName := workspaceID + ".md"
 
-	if err := writeScratchpadFileAtomic(s.scratchpadDir(), fileName, content); err != nil {
-		return ScratchpadDocument{}, err
-	}
-
-	var change wsync.Change
+	var (
+		change      wsync.Change
+		wroteToDisk bool
+	)
 	if err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		if authorize != nil {
 			if err := authorize(ctx, q); err != nil {
@@ -329,13 +345,34 @@ func (s *Service) SaveScratchpad(
 			Op:           wsync.OpUpsert,
 			ETag:         nextETag,
 		})
-		return changeErr
+		if changeErr != nil {
+			return changeErr
+		}
+		if err := writeScratchpadFileAtomic(s.scratchpadDir(), fileName, content); err != nil {
+			return err
+		}
+		wroteToDisk = true
+		return nil
 	}); err != nil {
-		// Roll back the on-disk file so disk and SQLite never diverge.
-		if state.hasDiskFile {
-			_ = writeScratchpadFileAtomic(s.scratchpadDir(), fileName, state.diskBytes)
-		} else {
-			_ = removeScratchpadFile(s.scratchpadDir(), fileName)
+		// Roll back the on-disk file only when it was written and the DB commit failed.
+		if wroteToDisk {
+			var rollbackErr error
+			if state.hasDiskFile {
+				rollbackErr = writeScratchpadFileAtomic(s.scratchpadDir(), fileName, state.diskBytes)
+			} else {
+				rollbackErr = removeScratchpadFile(s.scratchpadDir(), fileName)
+			}
+			if rollbackErr != nil {
+				logger := s.logger
+				if logger == nil {
+					logger = slog.Default()
+				}
+				logger.WarnContext(ctx, "scratchpad: failed to roll back disk file after db commit error",
+					"workspace_id", workspaceID,
+					"commit_error", err,
+					"rollback_error", rollbackErr,
+				)
+			}
 		}
 		return ScratchpadDocument{}, err
 	}
