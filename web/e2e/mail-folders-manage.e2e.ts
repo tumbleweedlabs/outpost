@@ -747,12 +747,16 @@ test('drags mail onto Starred, Spam, Trash, and folders across accounts with mix
   await dragOnto(page, row('Personal report'), personalProjects, { expectedDrop: 'invalid', drop: true });
   const mixedToast = page.getByTestId('toast').filter({ hasText: 'Can’t move to Projects' });
   await expect(mixedToast).toContainText('These messages are from different accounts. Projects only takes mail from Personal.');
+  await mixedToast.locator('.toast-close').click();
+  await expect(mixedToast).toHaveCount(0);
   await expect(rows).toHaveCount(7);
 
   // 3. Dragging an unselected single message from another account onto Personal's Projects is also refused.
   await dragOnto(page, row('Work spam'), personalProjects, { expectedDrop: 'invalid', drop: true });
   const crossToast = page.getByTestId('toast').filter({ hasText: 'Mail can’t move between accounts.' });
   await expect(crossToast).toContainText('Projects only takes mail from Personal.');
+  await crossToast.locator('.toast-close').click();
+  await expect(crossToast).toHaveCount(0);
   await expect(rows).toHaveCount(7);
 
   // 4. Dragging an unselected row from Personal onto Personal's Projects moves only that row,
