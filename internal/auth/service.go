@@ -66,6 +66,7 @@ type WorkspaceStorageLifecycle interface {
 	ProvisionNewTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, slug string) error
 	RequireIdleS3StorageTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) error
 	DeleteWorkspaceSearchIndexTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) error
+	DeleteWorkspaceScratchpad(workspaceID string) error
 }
 
 // OperationalSettingsLocker serializes operational settings read-modify-write

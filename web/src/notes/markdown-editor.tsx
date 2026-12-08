@@ -408,6 +408,7 @@ export interface StandaloneMarkdownStateConfig {
   ariaLabel?: string;
   onDocChange?: (nextDoc: string) => void;
   onBlur?: () => void;
+  onFormatStateChange?: (next: FormatState) => void;
 }
 
 export function createStandaloneMarkdownState({
@@ -420,6 +421,7 @@ export function createStandaloneMarkdownState({
   ariaLabel = 'Description',
   onDocChange,
   onBlur,
+  onFormatStateChange,
 }: StandaloneMarkdownStateConfig): EditorState {
   const lineSeparator = detectLineSeparator(doc);
   const scopeExtension = scope ? standaloneWikilinkScope.of(scope) : [];
@@ -469,11 +471,14 @@ export function createStandaloneMarkdownState({
     readOnlyCompartment ? readOnlyCompartment.of(readOnlyExtension) : readOnlyExtension,
   ];
   if (placeholder) extensions.push(cmPlaceholder(placeholder));
-  if (onDocChange) {
+  if (onDocChange || onFormatStateChange) {
     extensions.push(
       EditorView.updateListener.of((update) => {
-        if (update.docChanged && !update.transactions.every((tr) => tr.annotation(externalSync))) {
+        if (onDocChange && update.docChanged && !update.transactions.every((tr) => tr.annotation(externalSync))) {
           onDocChange(serializeEditorDoc(update.state));
+        }
+        if (onFormatStateChange && (update.docChanged || update.selectionSet || update.focusChanged)) {
+          onFormatStateChange(readFormatState(update.state));
         }
       }),
     );
@@ -589,6 +594,10 @@ export interface StandaloneMarkdownEditorProps {
   onOpenNote?: (noteID: string, line?: number) => void;
   onBlur?: () => void;
   editorViewRef?: React.MutableRefObject<EditorView | null>;
+  /** Optional portal target for the shared Notes FormatBar (Aa, B, I, Checklist, Link). */
+  formatSlot?: HTMLElement | null;
+  /** Renders the shared Notes FormatBar inline above the editor when no formatSlot is supplied. */
+  showFormatBar?: boolean;
   className?: string;
   testID?: string;
 }
@@ -618,11 +627,17 @@ function StandaloneMarkdownEditor({
   onOpenNote,
   onBlur,
   editorViewRef,
+  formatSlot,
+  showFormatBar = false,
   className,
   testID = 'standalone-markdown-editor',
 }: StandaloneMarkdownEditorProps) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const [formatState, setFormatState] = useState<FormatState>(emptyFormatState);
+  const trackFormatBar = formatSlot !== undefined || showFormatBar;
+  const trackFormatBarRef = useRef(trackFormatBar);
+  trackFormatBarRef.current = trackFormatBar;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const scopeCompartment = useRef(new Compartment());
@@ -729,6 +744,10 @@ function StandaloneMarkdownEditor({
     ariaLabel,
     onDocChange: (nextDoc) => onChangeRef.current(nextDoc),
     onBlur: () => onBlurRef.current?.(),
+    onFormatStateChange: (next) => {
+      if (!trackFormatBarRef.current) return;
+      setFormatState((current) => (sameFormatState(current, next) ? current : next));
+    },
   }), [ariaLabel, placeholder]);
 
   useLayoutEffect(() => {
@@ -739,6 +758,10 @@ function StandaloneMarkdownEditor({
     const view = new EditorView({ state, parent: host });
     viewRef.current = view;
     if (editorViewRef) editorViewRef.current = view;
+    if (trackFormatBarRef.current) {
+      const next = readFormatState(view.state);
+      setFormatState((current) => (sameFormatState(current, next) ? current : next));
+    }
     return () => {
       view.destroy();
       viewRef.current = null;
@@ -800,13 +823,22 @@ function StandaloneMarkdownEditor({
     });
   }, [readOnly]);
 
+  const formatBar = formatSlot
+    ? createPortal(<FormatBar viewRef={viewRef} active={formatState} disabled={readOnly} />, formatSlot)
+    : showFormatBar
+      ? <FormatBar viewRef={viewRef} active={formatState} disabled={readOnly} />
+      : null;
+
   return (
-    <div
-      ref={hostRef}
-      className={className ? `notes-editor-host notes-editor-standalone ${className}` : 'notes-editor-host notes-editor-standalone'}
-      data-testid={testID}
-      data-mode="styled"
-    />
+    <>
+      {formatBar}
+      <div
+        ref={hostRef}
+        className={className ? `notes-editor-host notes-editor-standalone ${className}` : 'notes-editor-host notes-editor-standalone'}
+        data-testid={testID}
+        data-mode="styled"
+      />
+    </>
   );
 }
 

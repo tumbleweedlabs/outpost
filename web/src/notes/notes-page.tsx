@@ -24,6 +24,7 @@ import { useShellState } from '../shell/state';
 import { useFixedKeys } from '../shortcuts/fixed-keys';
 import { configuredShortcuts } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
+import { useAddToTasksController } from '../tasks/add-to-tasks';
 import {
   createNoteRequest, getNoteRequest, toMarkdownFilename, useNoteFolderStatus, useNotesList,
   type ListedNote, type NoteDocument, type NoteFolder,
@@ -36,6 +37,7 @@ import { NoteRows, type FolderNavigation, type NotesView } from './navigation';
 import { NoteEditorPane, type NoteEditorHandle } from './note-editor-pane';
 import { NotesViewMenu, useNotesPreferences } from './preferences';
 import { discardIfBlank, noteToResume, rememberLastNote } from './resume';
+import { NotesScratchpadPane } from './scratchpad-pane';
 import { TagBrowser } from './tag-browser';
 import { isNoteSearchActive, NoteSearchResultList, type NoteSearchParams } from './search';
 import { toggleNoteSearchTag } from './search-query';
@@ -60,9 +62,11 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const router = useRouter();
   const queryClient = useQueryClient();
   const { canWrite, canDelete, readOnly } = useDriveUploads();
+  const noteTasks = useAddToTasksController(userID, null);
   const narrow = useMediaQuery(narrowQuery);
   const phone = useMediaQuery(phoneQuery);
   const foldersScreen = phone && search.view === 'folders' && !noteID;
+  const scratchpadView = search.view === 'scratchpad' && !noteID && search.in !== 'deleted';
   // A note whose title gets focus once it opens: a new note, or one picked to rename.
   const [focusTitleID, setFocusTitleID] = useState<string | null>(null);
   const [rowFocus, setRowFocus] = useState<string>();
@@ -227,13 +231,22 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     if (noteID !== shownNote.current) fromList.current = !shownNote.current && Boolean(noteID);
     shownNote.current = noteID;
   }, [noteID]);
+  function openScratchpad() {
+    setPickerOpen(false);
+    if (foldersScreen) fromFolders.current = true;
+    void navigate({
+      to: '/notes',
+      search: { in: search.in === 'deleted' ? undefined : search.in, view: 'scratchpad' },
+    });
+  }
+
   function backToList() {
     if (fromList.current) router.history.back();
-    else void navigate({ to: '/notes', search });
+    else void navigate({ to: '/notes', search: { ...search, view: undefined } });
   }
   // On a phone the page itself scrolls. The list keeps its place while a note
   // or the folders are on screen, and those open at the top.
-  const phoneScreen = !phone ? undefined : noteID ? 'note' : foldersScreen ? 'folders' : 'list';
+  const phoneScreen = !phone ? undefined : noteID || scratchpadView ? 'note' : foldersScreen ? 'folders' : 'list';
   const listScrollY = useRef(0);
   const shownScreen = useRef(phoneScreen);
   useEffect(() => {
@@ -789,6 +802,8 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
         }
       } : undefined,
       showInDrive: () => void navigate({ to: '/drive', search: { folder: note.parent_id || undefined, select: note.id } }),
+      addToNewTask: fromList ? () => noteTasks.startNewTask({ kind: 'note', id: note.id, title: note.title }) : undefined,
+      addToExistingTask: fromList ? () => noteTasks.openExistingPicker({ kind: 'note', id: note.id, title: note.title }) : undefined,
       remove: canDelete ? () => void removeNote(note, fromList) : undefined,
     };
   }
@@ -955,9 +970,11 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
 
   // The phone's folders screen is a list of places to go, so none shows as chosen.
   const folderPane = (
-    <NotesFolderPane folders={folders} nav={foldersScreen ? { ...folderNav, selectedID: undefined } : folderNav}
-      allSelected={view.kind === 'all' && !deletedView && !foldersScreen} totalCount={totalCount}
+    <NotesFolderPane folders={folders} nav={foldersScreen || scratchpadView ? { ...folderNav, selectedID: undefined } : folderNav}
+      allSelected={view.kind === 'all' && !deletedView && !scratchpadView && !foldersScreen} totalCount={totalCount}
       onAll={() => showView('all')}
+      scratchpadSelected={scratchpadView && !foldersScreen}
+      onScratchpad={openScratchpad}
       deletedSelected={deletedView && !foldersScreen} onDeleted={root ? () => showView('deleted') : undefined}
       today={(canWrite || readOnly) && root ? () => { setPickerOpen(false); today.mutate(); } : undefined}
       todayPending={today.isPending || indexing}
@@ -1144,7 +1161,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
         defaultSize="20rem"
         separatorLabel="Resize notes list"
         dataAttributes={{
-          'data-note-open': noteID ? true : undefined,
+          'data-note-open': noteID || scratchpadView ? true : undefined,
           'data-phone-screen': phoneScreen,
         }}
         primary={
@@ -1164,6 +1181,11 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
               back={phone ? { label: deletedView ? 'Recently deleted' : searching ? 'Search' : title || 'Notes', onBack: backToList } : undefined}
               autoFocusTitle={focusTitleID === noteID} onTitleFocused={() => setFocusTitleID(null)} handleRef={editor}
               menu={(doc) => menuFor(doc, listed(doc.id)?.pinned ?? false, false)} />
+          ) : scratchpadView ? (
+            <NotesScratchpadPane
+              userID={userID}
+              back={phone ? { label: title || 'Notes', onBack: backToList } : undefined}
+            />
           ) : (
             <section className="work-surface notes-empty-surface" aria-label="Notes">
               <PillarBar className="notes-empty-bar" aria-hidden="true" />
