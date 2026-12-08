@@ -239,6 +239,9 @@ func (q *mailSearchQuery) applyOperator(key, value string, quoted, negated bool,
 			q.anywhere = true
 			return true
 		}
+		if !negated && (lower == "mail" || lower == "email") {
+			return true
+		}
 		if role, ok := mailRoleAliases[lower]; ok {
 			p := searchPredicate{sql: "(f.role = ?)", draftSQL: "('drafts' = ?)", args: []any{role}}
 			if negated {

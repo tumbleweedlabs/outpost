@@ -17,7 +17,7 @@ import type { MailListSectionKind } from './mail-list-groups';
 import type { ListRow } from './mail-list-rows';
 import { MailDensityMenu, MailLayoutPicker, type useMailDensity, type useMailLayout } from './reading-layout';
 import { useRowGestures } from './row-gestures';
-import { MailActiveFilters, MailFilterButton, MailSearchResults } from './search';
+import { MailFilterButton, MailSearchResults } from './search';
 import { MailSenderAvatar, resolveSenderPhoto, useMailSenderPhotos } from './sender-avatar';
 import { SnoozedUntil } from './snooze/snoozed-until';
 import { availableActions, mailMessageContextActions, type MailContextMenuActions } from './triage';
@@ -239,7 +239,6 @@ export function MailListPane({
           onClick={handleSyncAll}
         />
       </PillarBar>
-      <MailActiveFilters value={filter} onChange={onFilterChange} />
 
       {canEmptySelectedFolder && selectedFolder && (
         <div className="mail-empty-folder-bar" data-testid="mail-empty-folder-bar">

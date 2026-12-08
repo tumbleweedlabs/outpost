@@ -782,7 +782,7 @@ function classifyIncompleteKeyPillars(
   const keyPillars = lex.negated ? spec.negatablePillars : spec.pillars;
   if (keyPillars.length === 0) return null;
   if (key === 'in' && !lex.negated && !options?.scope) {
-    // Unscoped `in:` covers all top-level apps (`in:email`, `in:calendar`, ...),
+    // Unscoped `in:` covers all top-level apps (`in:mail`, `in:calendar`, ...),
     // so never auto-scope to a single pillar while the user is typing an app scope.
     if (rest === '' || matchesAppScopePrefix(rest.toLowerCase(), searchablePillars)) {
       return null;

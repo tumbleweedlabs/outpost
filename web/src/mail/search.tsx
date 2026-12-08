@@ -137,14 +137,6 @@ export function MailFilterButton({ value, onChange }: { value: string; onChange:
   );
 }
 
-/**
- * Active Mail search filters now live inline as removable lowercase pills in the
- * Workspace Header search bar, so the message list renders no duplicate strip.
- */
-export function MailActiveFilters(_props: { value: string; onChange: (value: string) => void }) {
-  return null;
-}
-
 function senderLabel(hit: MailSearchHit): string {
   return hit.from?.name?.trim() || hit.from?.address?.trim() || 'Unknown sender';
 }
