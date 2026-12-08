@@ -418,6 +418,78 @@
     border-block-end: 1px solid var(--border-hairline);
   }
 
+  /* Collapsible Pinned and chronological date section headers in the message list. */
+  .mail-message-list > li.mail-group-header-item {
+    display: block;
+    inline-size: 100%;
+    background: var(--bg-subtle);
+  }
+
+  .mail-message-list > li.mail-group-header-item[data-section-kind="pinned"] {
+    background: var(--accent-soft);
+    border-block-end-color: var(--selection-border);
+  }
+
+  .mail-message-list > li.mail-row-item[data-section-kind="pinned"]:not([data-selected="true"]):not([data-menu-target]):not(:hover) {
+    background: color-mix(in oklch, var(--accent) 3.5%, transparent);
+  }
+
+  .mail-message-list > li[data-section-kind="pinned"] + li.mail-group-header-item[data-section-kind="date"] {
+    border-block-start: 1px solid var(--border-strong);
+  }
+
+  .mail-group-heading {
+    margin: 0;
+    font: inherit;
+  }
+
+  .mail-group-toggle {
+    @apply flex w-full min-w-0 items-center gap-1.5 px-3.5 py-1.5 text-start text-xs font-semibold;
+    min-block-size: 2rem;
+    background: transparent;
+    color: var(--text-secondary);
+    user-select: none;
+  }
+
+  .mail-group-toggle:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .mail-group-toggle:focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: -2px;
+  }
+
+  .mail-group-header-item[data-section-kind="pinned"] .mail-group-toggle {
+    color: var(--accent-text);
+  }
+
+  .mail-group-chevron {
+    @apply shrink-0;
+    color: var(--text-muted);
+  }
+
+  .mail-group-header-item[data-section-kind="pinned"] .mail-group-chevron,
+  .mail-group-pin-icon {
+    @apply shrink-0;
+    color: currentColor;
+  }
+
+  .mail-group-pin-icon {
+    fill: currentColor;
+  }
+
+  .mail-group-label {
+    @apply min-w-0 truncate;
+  }
+
+  @media (pointer: coarse) {
+    .mail-group-toggle {
+      min-block-size: var(--control-size);
+    }
+  }
+
   .mail-row-item[data-dragging="true"] {
     opacity: 0.5;
   }
@@ -457,7 +529,7 @@
   .mail-message-row[data-unread="true"] .mail-row-sender,
   .mail-message-row[data-unread="true"] .mail-row-subject {
     font-weight: 650;
-    color: var(--text-primary);
+    color: var(--accent-text);
   }
 
   .mail-row-senders {
@@ -471,15 +543,10 @@
     font-weight: 500;
   }
 
+  /* Kept for conversation-reader.tsx unread message indicators. */
   .mail-unread-dot {
     @apply size-2 shrink-0 rounded-full;
     background: transparent;
-    visibility: hidden;
-  }
-
-  .mail-message-row[data-unread="true"] .mail-unread-dot {
-    background: var(--accent);
-    visibility: visible;
   }
 
   .mail-row-meta {
@@ -498,13 +565,11 @@
 
   .mail-row-subject {
     @apply truncate text-sm;
-    padding-inline-start: 0.875rem;
     color: var(--text-primary);
   }
 
   .mail-row-snippet {
     @apply truncate text-xs;
-    padding-inline-start: 0.875rem;
     color: var(--text-muted);
   }
 
@@ -524,12 +589,6 @@
 
   .mail-row-body {
     @apply grid min-w-0 gap-1;
-  }
-
-  .mail-row-body .mail-row-subject,
-  .mail-row-body .mail-row-snippet,
-  .mail-row-body .mail-search-folder {
-    padding-inline-start: 0;
   }
 
   .mail-row-avatar {
@@ -568,7 +627,29 @@
   }
 
   @media (forced-colors: active) {
-    .mail-message-row[data-unread="true"] .mail-unread-dot {
+    .mail-message-row[data-unread="true"] .mail-row-sender,
+    .mail-message-row[data-unread="true"] .mail-row-subject {
+      color: LinkText;
+    }
+
+    .mail-message-list > li.mail-row-item[data-selected="true"] {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
+
+    .mail-message-list > li.mail-group-header-item {
+      border-block: 1px solid CanvasText;
+    }
+
+    .mail-group-toggle {
+      color: CanvasText;
+    }
+
+    .mail-group-header-item[data-section-kind="pinned"] .mail-group-toggle {
+      color: LinkText;
+    }
+
+    .mail-conversation-message[data-unread="true"] .mail-unread-dot {
       background: Highlight;
       border: 1px solid Highlight;
     }
