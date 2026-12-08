@@ -33,13 +33,15 @@ type EventSummary struct {
 }
 
 // EventDetail is a full event read including canonical iCalendar, sync upload
-// state, invitation participation status, and active following-task count.
+// state, invitation participation status, active following-task count, and any
+// private Outpost-only linked email.
 type EventDetail struct {
 	Row                sqlcgen.CalendarEvent
 	SyncState          string
 	SyncDetail         string
 	Participation      string
 	FollowingTaskCount int64
+	LinkedEmail        *LinkedEmailResource
 }
 
 // EventScope identifies the recurrence scope of an event edit or delete.
@@ -121,7 +123,8 @@ func (s *Service) GetEvent(ctx context.Context, workspaceID, eventID string) (Ev
 				return err
 			}
 		}
-		return nil
+		out.LinkedEmail, err = resolveEventEmailLinkTx(ctx, q, workspaceID, row.ID)
+		return err
 	})
 	return out, MapError(err)
 }
@@ -129,33 +132,68 @@ func (s *Service) GetEvent(ctx context.Context, workspaceID, eventID string) (Ev
 // CreateEventTx builds and inserts a new Calendar event inside the caller's
 // write transaction (such as the transactional creation middleware).
 func (s *Service) CreateEventTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, workspaceID, calendarID, rawICal string, fields Fields) (sqlcgen.CalendarEvent, error) {
+	detail, err := s.CreateEventWithLinkTx(ctx, q, origin, workspaceID, calendarID, rawICal, fields, "")
+	return detail.Row, err
+}
+
+// CreateEventWithLinkTx builds and inserts a new Calendar event and optionally
+// attaches a private Outpost-only Linked Email inside the caller's write
+// transaction. The linked email is never written into the event's iCalendar.
+func (s *Service) CreateEventWithLinkTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, workspaceID, calendarID, rawICal string, fields Fields, linkedEmailID string) (EventDetail, error) {
 	if err := origin.Validate(); err != nil {
-		return sqlcgen.CalendarEvent{}, err
+		return EventDetail{}, err
 	}
 	if !origin.AllowsReadOnlyCalendar() {
 		if err := RequireWritableCalendarTx(ctx, q, workspaceID, calendarID); err != nil {
-			return sqlcgen.CalendarEvent{}, MapError(err)
+			return EventDetail{}, MapError(err)
 		}
 	}
 	entityID, err := id.New(id.PrefixEvent)
 	if err != nil {
-		return sqlcgen.CalendarEvent{}, MapError(err)
+		return EventDetail{}, MapError(err)
 	}
 	payload, err := Create(rawICal, entityID, fields, s.clock.Now())
 	if err != nil {
-		return sqlcgen.CalendarEvent{}, FieldsError(err)
+		return EventDetail{}, FieldsError(err)
 	}
 	row, err := s.InsertEventTx(ctx, q, origin, workspaceID, calendarID, entityID, "", payload)
-	return row, MapError(err)
+	if err != nil {
+		return EventDetail{}, MapError(err)
+	}
+	var linked *LinkedEmailResource
+	if trimmed := strings.TrimSpace(linkedEmailID); trimmed != "" {
+		if err := applyEventEmailLinkTx(ctx, q, s.clock.Now(), workspaceID, row.ID, LinkedEmailPatch{
+			Set:       true,
+			MessageID: trimmed,
+		}); err != nil {
+			return EventDetail{}, MapError(err)
+		}
+		linked, err = resolveEventEmailLinkTx(ctx, q, workspaceID, row.ID)
+		if err != nil {
+			return EventDetail{}, MapError(err)
+		}
+	}
+	return EventDetail{Row: row, LinkedEmail: linked}, nil
 }
 
 // EditEvent edits an event at the selected recurrence scope with ETag matching
 // and optional move to destinationCalendarID.
 func (s *Service) EditEvent(ctx context.Context, p *authctx.Principal, origin Origin, eventID, ifMatch string, scope EventScope, fields Fields, destinationCalendarID *string) (sqlcgen.CalendarEvent, error) {
+	detail, err := s.EditEventWithLink(ctx, p, origin, eventID, ifMatch, scope, fields, destinationCalendarID, LinkedEmailPatch{})
+	return detail.Row, err
+}
+
+// EditEventWithLink edits an event at the selected recurrence scope with ETag
+// matching, optional Calendar move, and optional private Linked Email update.
+// A linked-email-only update bumps the local event version/ETag (for optimistic
+// concurrency and SSE sync) without modifying iCalendar or pushing to external
+// providers. For recurring events, changing or clearing the linked email
+// requires scope="series".
+func (s *Service) EditEventWithLink(ctx context.Context, p *authctx.Principal, origin Origin, eventID, ifMatch string, scope EventScope, fields Fields, destinationCalendarID *string, linkedEmail LinkedEmailPatch) (EventDetail, error) {
 	if err := origin.Validate(); err != nil {
-		return sqlcgen.CalendarEvent{}, err
+		return EventDetail{}, err
 	}
-	var result sqlcgen.CalendarEvent
+	var out EventDetail
 	err := s.writeTx(ctx, p, func(ctx context.Context, q *sqlcgen.Queries, workspace string) error {
 		row, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: workspace, ID: eventID})
 		if err != nil {
@@ -169,10 +207,51 @@ func (s *Service) EditEvent(ctx context.Context, p *authctx.Principal, origin Or
 		if err := CheckETag(ifMatch, CollectionETag(row.ID, row.Version)); err != nil {
 			return err
 		}
-		result, err = s.changeEventTx(ctx, q, origin, row, scope, &fields, destinationCalendarID, EventFollowActionKeep)
+		if row.Recurring && scope.Scope == "" {
+			return FieldsError(ErrRecurring)
+		}
+		if linkedEmail.Set && (scope.Scope == "occurrence" || scope.Scope == "following") {
+			return httpx.NewProblem(422, "invalid_recurrence_scope", "Choose the entire series to change or remove the linked email.")
+		}
+		var result sqlcgen.CalendarEvent
+		localLinkOnly := linkedEmail.Set && fields.empty() && destinationCalendarID == nil
+		if localLinkOnly {
+			if scope.RecurrenceID != "" {
+				return httpx.NewProblem(422, "invalid_recurrence_scope", "Supply an occurrence identity for this or following occurrences only.")
+			}
+			if err := applyEventEmailLinkTx(ctx, q, s.clock.Now(), workspace, row.ID, linkedEmail); err != nil {
+				return err
+			}
+			result, err = q.TouchCalendarEventVersion(ctx, sqlcgen.TouchCalendarEventVersionParams{
+				WorkspaceID: workspace,
+				ID:          row.ID,
+			})
+			if err != nil {
+				return err
+			}
+			if err := s.RecordEventUpsertTx(ctx, q, result); err != nil {
+				return err
+			}
+		} else {
+			result, err = s.changeEventTx(ctx, q, origin, row, scope, &fields, destinationCalendarID, EventFollowActionKeep)
+			if err != nil {
+				return err
+			}
+			if linkedEmail.Set {
+				if err := applyEventEmailLinkTx(ctx, q, s.clock.Now(), workspace, result.ID, linkedEmail); err != nil {
+					return err
+				}
+			} else if scope.Scope == "following" && result.ID != row.ID {
+				if err := copyEventEmailLinkTx(ctx, q, s.clock.Now(), workspace, row.ID, result.ID); err != nil {
+					return err
+				}
+			}
+		}
+		out.Row = result
+		out.LinkedEmail, err = resolveEventEmailLinkTx(ctx, q, workspace, result.ID)
 		return err
 	})
-	return result, err
+	return out, err
 }
 
 // DeleteEvent deletes an event (or one/following occurrences of a recurring
@@ -296,7 +375,8 @@ func (s *Service) RespondToEvent(ctx context.Context, p *authctx.Principal, orig
 			return err
 		}
 		out.Participation = Participation(result.Ical, address)
-		return nil
+		out.LinkedEmail, err = resolveEventEmailLinkTx(ctx, q, workspace, result.ID)
+		return err
 	})
 	return out, err
 }

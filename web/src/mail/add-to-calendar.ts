@@ -4,30 +4,49 @@ import { useCreateRegistry, type CreateActionSeed } from '../shell/create-action
 import type { MailAddress } from './api';
 
 export interface MailCalendarSeedSource {
+  id?: string | null;
   subject?: string | null;
   from?: MailAddress | null;
+  sent_at?: string | null;
+  received_at?: string | null;
 }
 
 /**
- * Formats only the sender line for Calendar event descriptions.
- * Keeps email body excerpts and internal Outpost URLs out of events that may
- * sync to external CalDAV/Google calendars or be shared with future invitees.
+ * Formats the display sender for the private Outpost-only Linked Email preview.
+ * Keeps email body excerpts, snippets, and internal Outpost URLs out of synced
+ * Calendar event descriptions.
  */
-export function formatMailCalendarDescription(from?: MailAddress | null): string | undefined {
+export function formatMailCalendarSender(from?: MailAddress | null): string | undefined {
   const name = from?.name?.trim();
+  if (name) return name;
   const address = from?.address?.trim();
-  if (name && address && name.toLowerCase() !== address.toLowerCase()) {
-    return `From: ${name} <${address}>`;
-  }
-  const single = address || name;
-  return single ? `From: ${single}` : undefined;
+  return address || undefined;
 }
 
-/** Builds a privacy-scoped `calendar.newEvent` seed from an email's subject and sender only. */
+/**
+ * Builds a privacy-scoped `calendar.newEvent` seed from an email:
+ * - pre-fills the event title with the email subject (falling back to `(No subject)`)
+ * - attaches the source message privately via `linkedEmail` (Outpost-only DB link)
+ * - intentionally leaves `description` empty so private email metadata is never
+ *   leaked into synced CalDAV/Google calendars or external attendee invitations.
+ */
 export function buildMailCalendarSeed(message: MailCalendarSeedSource): CreateActionSeed {
   const title = message.subject?.trim() || '(No subject)';
-  const description = formatMailCalendarDescription(message.from);
-  return description ? { title, description } : { title };
+  const messageID = message.id?.trim();
+  if (!messageID) {
+    return { title };
+  }
+  const sender = formatMailCalendarSender(message.from);
+  const sentAt = (message.sent_at || message.received_at)?.trim() || undefined;
+  return {
+    title,
+    linkedEmail: {
+      message_id: messageID,
+      subject: title,
+      ...(sender ? { sender } : {}),
+      ...(sentAt ? { sent_at: sentAt } : {}),
+    },
+  };
 }
 
 /** Queues a pre-filled `calendar.newEvent` action and navigates to `/calendar`. */

@@ -1,52 +1,64 @@
 import { describe, expect, it } from 'vitest';
-import { buildMailCalendarSeed, formatMailCalendarDescription } from './add-to-calendar';
+import { buildMailCalendarSeed, formatMailCalendarSender } from './add-to-calendar';
 
 describe('Mail Add to calendar seed', () => {
-  it('formats sender name and address, deduplicating identical name/address and omitting missing senders', () => {
-    expect(formatMailCalendarDescription({ name: 'Alice Mercer', address: 'alice@example.test' })).toBe(
-      'From: Alice Mercer <alice@example.test>',
+  it('formats sender display name with address fallback and omits empty senders', () => {
+    expect(formatMailCalendarSender({ name: 'Alice Mercer', address: 'alice@example.test' })).toBe(
+      'Alice Mercer',
     );
-    expect(formatMailCalendarDescription({ name: '  Alice Mercer  ', address: ' alice@example.test ' })).toBe(
-      'From: Alice Mercer <alice@example.test>',
+    expect(formatMailCalendarSender({ name: '  Alice Mercer  ', address: ' alice@example.test ' })).toBe(
+      'Alice Mercer',
     );
-    expect(formatMailCalendarDescription({ name: '', address: 'alice@example.test' })).toBe(
-      'From: alice@example.test',
+    expect(formatMailCalendarSender({ name: '', address: 'alice@example.test' })).toBe(
+      'alice@example.test',
     );
-    expect(formatMailCalendarDescription({ name: 'Alice@Example.Test', address: 'alice@example.test' })).toBe(
-      'From: alice@example.test',
-    );
-    expect(formatMailCalendarDescription({ name: 'Alice Mercer', address: '' })).toBe('From: Alice Mercer');
-    expect(formatMailCalendarDescription(null)).toBeUndefined();
-    expect(formatMailCalendarDescription(undefined)).toBeUndefined();
-    expect(formatMailCalendarDescription({ name: '   ', address: '   ' })).toBeUndefined();
+    expect(formatMailCalendarSender({ name: 'Alice Mercer', address: '' })).toBe('Alice Mercer');
+    expect(formatMailCalendarSender(null)).toBeUndefined();
+    expect(formatMailCalendarSender(undefined)).toBeUndefined();
+    expect(formatMailCalendarSender({ name: '   ', address: '   ' })).toBeUndefined();
   });
 
-  it('trims subject, falls back to (No subject), and carries strictly subject + sender only', () => {
+  it('carries private linkedEmail metadata and never leaks sender, snippet, or body into description', () => {
     expect(
       buildMailCalendarSeed({
+        id: 'msg_01abc',
         subject: '  Quarterly design review  ',
         from: { name: 'Rowan Park', address: 'rowan@grove.example' },
+        sent_at: '2027-03-14T08:00:00Z',
       }),
     ).toEqual({
       title: 'Quarterly design review',
-      description: 'From: Rowan Park <rowan@grove.example>',
+      linkedEmail: {
+        message_id: 'msg_01abc',
+        subject: 'Quarterly design review',
+        sender: 'Rowan Park',
+        sent_at: '2027-03-14T08:00:00Z',
+      },
     });
 
     expect(
       buildMailCalendarSeed({
+        id: 'msg_02def',
         subject: '   ',
         from: { name: '', address: 'rowan@grove.example' },
+        received_at: '2027-03-14T09:00:00Z',
       }),
     ).toEqual({
       title: '(No subject)',
-      description: 'From: rowan@grove.example',
+      linkedEmail: {
+        message_id: 'msg_02def',
+        subject: '(No subject)',
+        sender: 'rowan@grove.example',
+        sent_at: '2027-03-14T09:00:00Z',
+      },
     });
 
     expect(buildMailCalendarSeed({ subject: undefined, from: null })).toEqual({
       title: '(No subject)',
     });
 
-    // Even if a full message object with body/snippet/id is passed, only subject + sender are emitted.
+    // Even if a full message object with body/snippet is passed, description stays empty
+    // and body/snippet/URLs are never carried into the Calendar seed.
     const fullMessage = {
       id: 'msg_secret_123',
       subject: 'Budget sign-off',
@@ -57,11 +69,15 @@ describe('Mail Add to calendar seed', () => {
     const seed = buildMailCalendarSeed(fullMessage);
     expect(seed).toEqual({
       title: 'Budget sign-off',
-      description: 'From: Dana <dana@grove.example>',
+      linkedEmail: {
+        message_id: 'msg_secret_123',
+        subject: 'Budget sign-off',
+        sender: 'Dana',
+      },
     });
+    expect(seed.description).toBeUndefined();
     expect(JSON.stringify(seed)).not.toContain('Private snippet');
     expect(JSON.stringify(seed)).not.toContain('Confidential body');
-    expect(JSON.stringify(seed)).not.toContain('msg_secret_123');
     expect(JSON.stringify(seed)).not.toContain('http');
   });
 });

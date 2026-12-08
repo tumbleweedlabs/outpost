@@ -183,7 +183,12 @@ export function MailListPane({
       },
       onAddToCalendar: () => {
         skipContextFinalFocusRef.current = true;
-        addMailToCalendar({ subject: row.subject, from: row.primarySender });
+        addMailToCalendar({
+          id: row.messageID,
+          subject: row.subject,
+          from: row.primarySender,
+          received_at: row.receivedAt,
+        });
       },
       onPrint: () => {
         onPrintRow(row);

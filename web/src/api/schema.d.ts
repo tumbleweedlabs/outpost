@@ -5744,6 +5744,8 @@ export interface components {
             following_task_count?: number;
             icalendar: string;
             id: string;
+            /** @description Optional private Outpost-only link back to a source Mail message. Strictly local to Outpost and never exported or synced externally. */
+            linked_email?: components["schemas"]["LinkedEmailResource"];
             location?: string;
             occurrence_details?: components["schemas"]["Details"];
             /** @description Organizer email address, empty when the event names none. */
@@ -6248,6 +6250,8 @@ export interface components {
             /** @description Exclusive end date or local wall time. Empty clears the explicit end and duration. */
             end?: string;
             icalendar?: string;
+            /** @description Optional private Outpost-only Mail message ID (msg_...) to link to this event. Never serialized into iCalendar or shared externally. */
+            linked_email_id?: string;
             location?: string;
             /** @description Replace the recurrence schedule, including additional dates and exceptions. Omit to keep the existing pattern. */
             recurrence?: components["schemas"]["RecurrenceRule"];
@@ -6727,6 +6731,8 @@ export interface components {
             description?: string;
             /** @description Exclusive end date or local wall time. Empty clears the explicit end and duration. */
             end?: string;
+            /** @description Optional private Outpost-only Mail message ID (msg_...) to link to this event. Omit to keep the existing link; pass null or empty string to clear it. Never serialized into iCalendar or shared externally. */
+            linked_email_id?: string | null;
             location?: string;
             /** @description Replace the recurrence schedule, including additional dates and exceptions. Omit to keep the existing pattern. */
             recurrence?: components["schemas"]["RecurrenceRule"];
@@ -7059,6 +7065,29 @@ export interface components {
              * @description Link occurrences updated, including uses of a shared Markdown definition.
              */
             updated: number;
+        };
+        LinkedEmailResource: {
+            /** @description Resolved or stored Mail Account ID. */
+            account_id?: string;
+            /** @description Resolved Mail Folder ID (live or in_trash emails). */
+            folder_id?: string;
+            /** @description Current resolved Mail message ID (msg_...), or the last stored message ID when deleted. */
+            message_id: string;
+            /** @description Normalized RFC Message-ID header without angle brackets, when present. */
+            message_id_header?: string;
+            /** @description Email sender display name or address snapshot. */
+            sender?: string;
+            /** @description Email sent/received RFC3339 timestamp snapshot. */
+            sent_at?: string;
+            /**
+             * @description Live resolution status of the linked email (live, in_trash, or deleted).
+             * @enum {string}
+             */
+            status: "live" | "in_trash" | "deleted";
+            /** @description Current email subject, or the last-known subject snapshot when in Trash or deleted. */
+            subject: string;
+            /** @description Resolved Mail conversation/thread ID for navigation (live or in_trash emails). */
+            thread_id?: string;
         };
         LinkedTasksResult: {
             /** @description Active (non-archived, non-trashed) Tasks linked to the target item in the authenticated Workspace. */

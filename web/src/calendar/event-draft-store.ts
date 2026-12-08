@@ -19,7 +19,20 @@ import type { CreateDraft } from './quick-create';
 import type { RecurrenceRule } from './recurrence-editor';
 
 export type CalendarEventDocument = components['schemas']['CalendarEventDocument'];
-export type CalendarEventEditSource = Pick<CalendarEvent, 'start' | 'summary' | 'calendar_id'> & components['schemas']['Details'];
+export type CalendarEventLinkedEmail = components['schemas']['LinkedEmailResource'];
+export type CalendarEventEditSource = Pick<CalendarEvent, 'start' | 'summary' | 'calendar_id'> &
+  components['schemas']['Details'] & {
+    linked_email?: CalendarEventLinkedEmail;
+  };
+
+/** Private Outpost-only Linked Email carried in an event create/edit draft. */
+export type CalendarEventLinkedEmailDraft = {
+  message_id: string;
+  subject: string;
+  sender?: string;
+  sent_at?: string;
+  status?: CalendarEventLinkedEmail['status'];
+};
 
 /** What the grid's quick create carries into the full editor. */
 export type CalendarCreateDetails = { summary: string; calendar_id: string; allDay: boolean };
@@ -41,6 +54,7 @@ export type CalendarEventDraftFields = {
   attendeeText: string;
   recurrence?: RecurrenceRule;
   alarms: AlarmDraft[];
+  linkedEmail?: CalendarEventLinkedEmailDraft;
 };
 
 export interface CalendarQuickEditState {
@@ -81,8 +95,10 @@ export function createCalendarDraftFields(
   timezone: string,
   event?: CalendarEventEditSource,
   alarmSource = event,
+  linkedEmailSource?: CalendarEventLinkedEmail,
 ): CalendarEventDraftFields {
   const allDay = event?.start.length === 10;
+  const linked = linkedEmailSource ?? event?.linked_email ?? alarmSource?.linked_email;
   return {
     summary: event?.summary ?? '',
     calendar_id: event?.calendar_id ?? calendarID,
@@ -101,6 +117,15 @@ export function createCalendarDraftFields(
       position: alarm.position,
       minutes: String(alarm.minutes_before),
     })),
+    ...(linked ? {
+      linkedEmail: {
+        message_id: linked.message_id,
+        subject: linked.subject,
+        ...(linked.sender ? { sender: linked.sender } : {}),
+        ...(linked.sent_at ? { sent_at: linked.sent_at } : {}),
+        status: linked.status,
+      },
+    } : {}),
   };
 }
 
@@ -147,7 +172,8 @@ export function isCalendarDraftDirty(
     fields.attendeeText.trim() !== baseline.attendeeText.trim() ||
     fields.attendees.join('\n') !== baseline.attendees.join('\n') ||
     JSON.stringify(fields.recurrence ?? null) !== JSON.stringify(baseline.recurrence ?? null) ||
-    JSON.stringify(fields.alarms) !== JSON.stringify(baseline.alarms)
+    JSON.stringify(fields.alarms) !== JSON.stringify(baseline.alarms) ||
+    (fields.linkedEmail?.message_id ?? '') !== (baseline.linkedEmail?.message_id ?? '')
   );
 }
 
