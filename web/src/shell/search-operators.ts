@@ -72,13 +72,22 @@ export interface AppScopeSpec {
 }
 
 export const APP_SCOPE_SPECS: readonly AppScopeSpec[] = [
-  { pillar: 'mail', value: 'email', aliases: ['mail'], description: 'Search in Email' },
+  { pillar: 'mail', value: 'mail', aliases: ['email'], description: 'Search in Mail' },
   { pillar: 'calendar', value: 'calendar', description: 'Search in Calendar' },
   { pillar: 'contacts', value: 'contacts', description: 'Search in Contacts' },
   { pillar: 'tasks', value: 'tasks', description: 'Search in Tasks' },
   { pillar: 'drive', value: 'drive', description: 'Search in Drive' },
   { pillar: 'notes', value: 'notes', description: 'Search in Notes' },
 ];
+
+export interface SearchFilterPill {
+  id: string;
+  /** Raw token preserved in the composed query sent to backends and URLs. */
+  token: string;
+  /** Unified lowercase no-space label rendered in the pill (e.g. `from:samira`, `has:attachments`). */
+  label: string;
+  operator: ParsedOperator;
+}
 
 export interface ParseOperatorOptions {
   mailAccounts?: readonly SearchMailAccount[];
@@ -465,7 +474,7 @@ const SPEC_BY_KEY = new Map<string, OperatorKeySpec>(
 );
 
 const PILLAR_LABELS: Record<SearchPillar, string> = {
-  mail: 'Email',
+  mail: 'Mail',
   calendar: 'Calendar',
   contacts: 'Contacts',
   tasks: 'Tasks',
@@ -1051,7 +1060,7 @@ export function getOperatorSuggestions(
           suggestions.push({
             id: `op-val-${token}`,
             label: token,
-            description: `Email · ${last.negated ? 'Exclude ' : ''}${accountLabel}`,
+            description: `Mail · ${last.negated ? 'Exclude ' : ''}${accountLabel}`,
             insertText: `${token} `,
             replaceStart: last.start,
             replaceEnd: last.end,
@@ -1254,6 +1263,154 @@ export function toggleOperatorToken(raw: string, canonicalToken: string, pillar:
   return trimmed ? `${trimmed} ${canonicalToken}` : canonicalToken;
 }
 
+export function hasUnclosedQuote(text: string): boolean {
+  let quotes = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '"') quotes++;
+  }
+  return quotes % 2 === 1;
+}
+
+export function filterPillDedupeKey(op: Pick<ParsedOperator, 'negated' | 'key' | 'canonicalValue'>): string {
+  return `${op.negated ? '-' : ''}${op.key}:${op.canonicalValue.toLowerCase()}`;
+}
+
+export function canonicalizeFilterToken(op: ParsedOperator): string {
+  if (op.key === 'has') {
+    return op.negated ? '-has:attachments' : 'has:attachments';
+  }
+  return op.raw;
+}
+
+export function mergeFilterTokens(
+  existing: readonly string[],
+  incoming: readonly string[],
+  searchablePillars?: readonly SearchPillar[],
+  options?: ParseOperatorOptions,
+): string[] {
+  const next = [...existing];
+  const seen = new Set<string>();
+  for (const token of existing) {
+    const parsed = parseQueryOperators(token, searchablePillars, options).operators[0];
+    if (parsed) seen.add(filterPillDedupeKey(parsed));
+  }
+  for (const token of incoming) {
+    const parsed = parseQueryOperators(token, searchablePillars, options).operators[0];
+    if (!parsed) continue;
+    const key = filterPillDedupeKey(parsed);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    next.push(canonicalizeFilterToken(parsed));
+  }
+  return next;
+}
+
+export function buildFilterPills(
+  tokens: readonly string[],
+  searchablePillars?: readonly SearchPillar[],
+  options?: ParseOperatorOptions,
+): SearchFilterPill[] {
+  const pills: SearchFilterPill[] = [];
+  const seen = new Set<string>();
+  tokens.forEach((rawToken, index) => {
+    const parsed = parseQueryOperators(rawToken, searchablePillars, options).operators[0];
+    if (!parsed) return;
+    const key = filterPillDedupeKey(parsed);
+    if (seen.has(key)) return;
+    seen.add(key);
+    pills.push({
+      id: `${key}-${index}`,
+      token: canonicalizeFilterToken(parsed),
+      label: formatOperatorChipLabel(parsed),
+      operator: parsed,
+    });
+  });
+  return pills;
+}
+
+/**
+ * Extracts recognized operator tokens from `raw` into filter tokens + remaining text.
+ * When `onlyFollowedByWhitespace` is true, only balanced tokens immediately followed
+ * by whitespace are extracted (used on live typing/paste so Space-to-pill never cuts
+ * off an operator mid-word).
+ */
+export function extractOperatorTokens(
+  raw: string,
+  searchablePillars?: readonly SearchPillar[],
+  options?: ParseOperatorOptions & { onlyFollowedByWhitespace?: boolean },
+): { tokens: string[]; rest: string } {
+  const lexemes = lexSearchTokens(raw);
+  const extracted: { start: number; end: number; token: string }[] = [];
+  for (const lex of lexemes) {
+    if (hasUnclosedQuote(lex.raw)) continue;
+    if (options?.onlyFollowedByWhitespace) {
+      const followedBySpace = lex.end < raw.length && /\s/.test(raw[lex.end]!);
+      if (!followedBySpace) continue;
+    }
+    const op = classifyOperator(lex, options);
+    if (!op) continue;
+    if (searchablePillars && !op.pillars.some((p) => searchablePillars.includes(p))) {
+      continue;
+    }
+    extracted.push({
+      start: lex.start,
+      end: lex.end,
+      token: canonicalizeFilterToken(op),
+    });
+  }
+  if (extracted.length === 0) {
+    return { tokens: [], rest: raw };
+  }
+  const hadTrailingSpace = /\s$/.test(raw);
+  let rest = raw;
+  for (let i = extracted.length - 1; i >= 0; i--) {
+    rest = removeOperatorToken(rest, extracted[i]!);
+  }
+  if (options?.onlyFollowedByWhitespace && hadTrailingSpace && rest !== '' && !/\s$/.test(rest)) {
+    rest += ' ';
+  }
+  return {
+    tokens: extracted.map((item) => item.token),
+    rest,
+  };
+}
+
+/**
+ * Matches a trailing recognized operator right at the end of `raw` (used when
+ * pressing Space with the caret at the end of the input).
+ */
+export function matchTrailingOperatorToken(
+  raw: string,
+  searchablePillars?: readonly SearchPillar[],
+  options?: ParseOperatorOptions,
+): { token: string; rest: string } | null {
+  if (raw === '' || /\s$/.test(raw)) return null;
+  const lexemes = lexSearchTokens(raw);
+  const last = lexemes.at(-1);
+  if (!last || last.end !== raw.length || hasUnclosedQuote(last.raw)) return null;
+  const op = classifyOperator(last, options);
+  if (!op) return null;
+  if (searchablePillars && !op.pillars.some((p) => searchablePillars.includes(p))) {
+    return null;
+  }
+  let rest = removeOperatorToken(raw, last);
+  if (rest !== '') {
+    rest += ' ';
+  }
+  return { token: canonicalizeFilterToken(op), rest };
+}
+
+export function filterOutPillarExclusiveTokens(
+  tokens: readonly string[],
+  pillar: SearchPillar,
+  options?: ParseOperatorOptions,
+): string[] {
+  return tokens.filter((token) => {
+    const op = parseQueryOperators(token, undefined, options).operators[0];
+    return !op || op.exclusivePillar !== pillar;
+  });
+}
+
 /**
  * Removes operators (and incomplete exclusive keys) that exclusively scope to
  * `pillar`, used when the User dismisses an auto-scoped `in:<pillar>` chip.
@@ -1285,70 +1442,10 @@ export function stripPillarExclusiveOperators(
   return next;
 }
 
-/** Formats a parsed operator as a concise filter chip label. */
-export function formatOperatorChipLabel(op: ParsedOperator, _pillar: SearchPillar): string {
-  const neg = op.negated;
-  switch (op.key) {
-    case 'from':
-      return neg ? `Not from: ${op.value}` : `From: ${op.value}`;
-    case 'to':
-      return neg ? `Not to: ${op.value}` : `To: ${op.value}`;
-    case 'with':
-      return neg ? `Not with: ${op.value}` : `With: ${op.value}`;
-    case 'account':
-      return neg ? `Not account: ${op.value}` : `Account: ${op.value}`;
-    case 'folder':
-      return neg ? `Not folder: ${op.value}` : `Folder: ${op.value}`;
-    case 'before':
-      return neg ? `Not before: ${op.value}` : `Before: ${op.value}`;
-    case 'after':
-      return neg ? `Not after: ${op.value}` : `After: ${op.value}`;
-    case 'has':
-      return neg ? '-has:attachments' : 'has:attachments';
-    case 'is':
-      if (op.canonicalValue === 'unread') return neg ? 'Not unread' : 'Unread';
-      if (op.canonicalValue === 'read') return neg ? 'Not read' : 'Read';
-      if (op.canonicalValue === 'flagged') return neg ? 'Not starred' : 'Starred';
-      if (op.canonicalValue === 'starred') return neg ? 'Not starred' : 'Starred';
-      if (op.canonicalValue === 'hidden') return 'Hidden only';
-      if (op.canonicalValue === 'trash') return 'In Trash';
-      if (op.canonicalValue === 'open') return neg ? 'Not open' : 'Open';
-      if (op.canonicalValue === 'done') return neg ? 'Not done' : 'Done';
-      if (op.canonicalValue === 'blocked') return neg ? 'Not blocked' : 'Blocked';
-      if (op.canonicalValue === 'recurring') return neg ? 'Not recurring' : 'Recurring';
-      return op.raw;
-    case 'column':
-      return neg ? `Not column: ${op.value}` : `Column: ${op.value}`;
-    case 'priority': {
-      const label = op.canonicalValue.charAt(0).toUpperCase() + op.canonicalValue.slice(1);
-      return neg ? `Not priority: ${label}` : `Priority: ${label}`;
-    }
-    case 'due': {
-      if (op.canonicalValue === 'today') return neg ? 'Not due: Today' : 'Due: Today';
-      if (op.canonicalValue === 'tomorrow') return neg ? 'Not due: Tomorrow' : 'Due: Tomorrow';
-      if (op.canonicalValue === 'overdue') return neg ? 'Not due: Overdue' : 'Due: Overdue';
-      if (op.canonicalValue === 'week') return neg ? 'Not due: This week' : 'Due: This week';
-      if (op.canonicalValue === 'none') return neg ? 'Has due date' : 'No due date';
-      return neg ? `Not due: ${op.value}` : `Due: ${op.value}`;
-    }
-    case 'in': {
-      const value = /^[\x00-\x7f]*$/.test(op.value) ? op.canonicalValue.toLowerCase() : op.value;
-      const formatted = /\s/.test(value) ? `"${value}"` : value;
-      return neg ? `-in:${formatted}` : `in:${formatted}`;
-    }
-    case 'include':
-      if (op.canonicalValue === 'hidden') return 'Include hidden';
-      if (op.canonicalValue === 'trash') return 'In Trash';
-      return op.raw;
-    case 'type': {
-      const label = DRIVE_TYPE_LABELS[op.canonicalValue] ?? op.value;
-      return neg ? `Not type: ${label}` : label;
-    }
-    case 'ext':
-      return neg ? `Not ext: .${op.canonicalValue}` : `Ext: .${op.canonicalValue}`;
-    case 'tag':
-      return neg ? `Not #${op.canonicalValue}` : `#${op.canonicalValue}`;
-    default:
-      return op.raw;
-  }
+/** Formats any parsed operator as a unified lowercase no-space pill label (preserving non-ASCII casing). */
+export function formatOperatorChipLabel(op: ParsedOperator, _pillar?: SearchPillar): string {
+  const prefix = op.negated ? '-' : '';
+  const value = /^[\x00-\x7f]*$/.test(op.value) ? op.canonicalValue.toLowerCase() : op.value;
+  const formatted = /\s/.test(value) ? `"${value}"` : value;
+  return `${prefix}${op.key}:${formatted}`;
 }

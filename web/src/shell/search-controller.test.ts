@@ -91,6 +91,18 @@ describe('SearchController', () => {
       phone: true,
     });
     expect(phone.controller.getSnapshot().phoneOpen).toBe(true);
+
+    // Cold load before capabilities arrive still hydrates active-Pillar filter pills immediately.
+    const coldMail = createHarness({
+      env: {
+        activePillar: 'mail',
+        locationSearch: { q: 'has:attachment' },
+        capabilitiesLoaded: false,
+        searchablePillars: ['tasks'],
+      },
+    });
+    expect(coldMail.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual(['has:attachments']);
+    expect(coldMail.controller.getSnapshot().search).toBe('');
   });
 
   it('handles synchronous Cmd/Ctrl+K and / focus signaling cleanly without stale refinement', () => {
@@ -201,7 +213,7 @@ describe('SearchController', () => {
       run: () => {},
     };
 
-    // Selecting operator via Tab applies completion, sets settledQuery immediately, and keeps dropdown open.
+    // Selecting a complete operator via Tab turns it into an inline pill, settles immediately, and keeps dropdown open.
     const tabOutcome = h.controller.handleKeyDown({
       key: 'Tab',
       shiftKey: false,
@@ -211,7 +223,8 @@ describe('SearchController', () => {
       visibleEntries: [operatorEntry],
     });
     expect(tabOutcome).toEqual({ preventDefault: true, stopPropagation: false, preventBaseUIHandler: true });
-    expect(h.controller.getSnapshot().search).toBe('is:unread ');
+    expect(h.controller.getSnapshot().search).toBe('');
+    expect(h.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual(['is:unread']);
     expect(h.controller.getSnapshot().settledQuery).toBe('is:unread');
     expect(h.controller.getSnapshot().open).toBe(true);
 
@@ -259,7 +272,7 @@ describe('SearchController', () => {
     expect(h.controller.getSnapshot().open).toBe(false);
     expect(h.controller.getSnapshot().search).toBe('beacon type:p');
 
-    // Re-opening live autocomplete and completing `type:pdf` navigates and closes dropdown.
+    // Re-opening live autocomplete and completing `type:pdf` turns it into a pill, navigates, and closes dropdown.
     h.controller.handleInputValueChange('beacon type:p', 'input-change');
     expect(h.controller.getSnapshot().open).toBe(true);
     h.controller.handleSelect({
@@ -272,11 +285,13 @@ describe('SearchController', () => {
       run: () => {},
     });
     expect(h.controller.getSnapshot().open).toBe(false);
-    expect(h.controller.getSnapshot().search).toBe('beacon type:pdf');
+    expect(h.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual(['type:pdf']);
+    expect(h.controller.getSnapshot().search).toBe('beacon');
+    expect(h.controller.getSnapshot().parsed.q).toBe('type:pdf beacon');
     expect(h.navigations).toHaveLength(2);
   });
 
-  it('enforces two-step Escape and exits cleanly on empty filter-only Mail searches', () => {
+  it('enforces two-step Escape including clearing filter-only Mail searches', () => {
     // 1. Outside full results: 1st Escape clears & keeps open, 2nd closes & blurs.
     const h = createHarness({ env: { activePillar: undefined, locationSearch: {} } });
     h.controller.handleFocusRequest({ scope: null, open: true });
@@ -316,18 +331,27 @@ describe('SearchController', () => {
     expect(drive.controller.getSnapshot().scope).toBeUndefined();
     expect(drive.blurCalls).toHaveLength(1);
 
-    // 3. Filter-only Mail search (`q=has:attachment`): input is empty, Escape blurs immediately.
+    // 3. Filter-only Mail search (`q=has:attachment`): hydrates as inline pill; 1st Escape clears filter & URL, 2nd blurs.
     const mailFilterOnly = createHarness({
       env: { activePillar: 'mail', locationSearch: { q: 'has:attachment' } },
     });
     expect(mailFilterOnly.controller.getSnapshot().search).toBe('');
+    expect(mailFilterOnly.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual(['has:attachments']);
     expect(mailFilterOnly.controller.getSnapshot().pillarResultsOpen).toBe(true);
     mailFilterOnly.controller.handleKeyDown({
       key: 'Escape', shiftKey: false, isComposing: false,
       highlightedEntry: null, operatorEntries: [], visibleEntries: [],
     });
+    expect(mailFilterOnly.controller.getSnapshot().filterPills).toEqual([]);
+    expect(mailFilterOnly.navigations).toHaveLength(1);
+    expect(mailFilterOnly.blurCalls).toHaveLength(0);
+
+    mailFilterOnly.controller.handleKeyDown({
+      key: 'Escape', shiftKey: false, isComposing: false,
+      highlightedEntry: null, operatorEntries: [], visibleEntries: [],
+    });
+    expect(mailFilterOnly.controller.getSnapshot().scope).toBeUndefined();
     expect(mailFilterOnly.blurCalls).toHaveLength(1);
-    expect(mailFilterOnly.navigations).toHaveLength(0);
   });
 
   it('breaks URL↔input loops for self-driven navigation while honoring external URL changes', () => {
@@ -340,9 +364,11 @@ describe('SearchController', () => {
     h.syncEnv({ locationSearch: { q: 'beacon' } });
     expect(h.controller.getSnapshot().open).toBe(true);
 
-    // External URL update (e.g. clicking a Drive filter chip) syncs input and closes dropdown.
+    // External URL update (e.g. clicking a Drive filter chip) syncs filter pills + text and closes dropdown.
     h.syncEnv({ locationSearch: { q: 'beacon type:pdf' } });
-    expect(h.controller.getSnapshot().search).toBe('beacon type:pdf');
+    expect(h.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual(['type:pdf']);
+    expect(h.controller.getSnapshot().search).toBe('beacon');
+    expect(h.controller.getSnapshot().parsed.q).toBe('type:pdf beacon');
     expect(h.controller.getSnapshot().scope).toBe('drive');
     expect(h.controller.getSnapshot().open).toBe(false);
 
@@ -436,21 +462,25 @@ describe('SearchController', () => {
     expect(h.controller.getSnapshot().placeholder).toBe('Search Tasks…');
     expect(h.controller.getSnapshot().operatorSuggestions.mode).toBe('starter');
 
-    // Clicking a Task operator filter chip toggles it on and settles immediately.
+    // Clicking a Task operator filter chip toggles an inline pill on and settles immediately.
     h.controller.toggleOperatorChip('due:today', 'tasks');
-    expect(h.controller.getSnapshot().search).toBe('due:today');
+    expect(h.controller.getSnapshot().search).toBe('');
+    expect(h.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual(['due:today']);
     expect(h.controller.getSnapshot().settledQuery).toBe('due:today');
     expect(h.controller.getSnapshot().ready).toBe(true);
     expect(h.controller.getSnapshot().seeAllPillar).toBeUndefined();
 
-    // Toggling another chip appends it; toggling due:today off removes it cleanly.
+    // Toggling another chip appends an inline pill; toggling due:today off removes it cleanly.
     h.controller.toggleOperatorChip('priority:high', 'tasks');
-    expect(h.controller.getSnapshot().search).toBe('due:today priority:high');
+    expect(h.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual(['due:today', 'priority:high']);
+    expect(h.controller.getSnapshot().parsed.q).toBe('due:today priority:high');
     h.controller.toggleOperatorChip('due:today', 'tasks');
-    expect(h.controller.getSnapshot().search).toBe('priority:high');
+    expect(h.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual(['priority:high']);
+    expect(h.controller.getSnapshot().parsed.q).toBe('priority:high');
 
-    // Typed tasks: prefix is preserved when toggling/removing chips.
+    // Typed tasks: prefix is preserved when toggling/removing chips after Cmd/Ctrl+K clears filters.
     h.controller.handleFocusRequest({ scope: null, open: true });
+    expect(h.controller.getSnapshot().filterPills).toEqual([]);
     h.controller.handleInputValueChange('tasks:boiler column:"In Progress"', 'input-change');
     expect(h.controller.getSnapshot().parsed.typedPillar).toBe('tasks');
     h.controller.toggleOperatorChip('is:open', 'tasks');
@@ -511,7 +541,7 @@ describe('SearchController', () => {
     expect(h.hasPendingDebounce()).toBe(false);
   });
 
-  it('converts leading in:<app> tokens to scope pills on Space, trailing space input, or dropdown pick, and autocompletes in:<accountname>', () => {
+  it('converts in:<app> and recognized filters into inline lowercase pills on Space or dropdown pick, and removes them with Backspace', () => {
     const mailAccounts = [
       { id: 'mac_personal', name: 'Personal', email: 'alice@example.test' },
       { id: 'mac_work', name: 'Work Mail', email: 'alice@work.example' },
@@ -520,12 +550,12 @@ describe('SearchController', () => {
       env: { activePillar: 'drive', locationSearch: {}, mailAccounts },
     });
 
-    // 1. Unscoped `in:` lists the 6 top-level apps first.
+    // 1. Unscoped `in:` lists the 6 top-level apps first (`in:mail` is canonical).
     h.controller.handleFocusRequest({ scope: null, open: true });
     h.controller.handleInputValueChange('in:', 'input-change');
     expect(h.controller.getSnapshot().operatorSuggestions.mode).toBe('value');
     expect(h.controller.getSnapshot().operatorSuggestions.suggestions.slice(0, 6).map((s) => s.label)).toEqual([
-      'in:email',
+      'in:mail',
       'in:calendar',
       'in:contacts',
       'in:tasks',
@@ -564,10 +594,11 @@ describe('SearchController', () => {
     expect(h.controller.getSnapshot().search).toBe('');
     expect(h.controller.getSnapshot().open).toBe(true);
 
-    // 3. Typing `in:mail ` (alias + space via input-change) converts to `mail` scope pill.
+    // 3. Typing `in:email ` (alias + space via input-change) converts to `mail` scope pill with Search Mail… placeholder.
     h.controller.removeScopeChip();
-    h.controller.handleInputValueChange('in:mail ', 'input-change');
+    h.controller.handleInputValueChange('in:email ', 'input-change');
     expect(h.controller.getSnapshot().scope).toBe('mail');
+    expect(h.controller.getSnapshot().placeholder).toBe('Search Mail…');
     expect(h.controller.getSnapshot().search).toBe('');
 
     // 4. Inside `mail` scope, typing `in:` shows Mail sub-filters and connected accounts (not top-level apps).
@@ -578,8 +609,73 @@ describe('SearchController', () => {
     expect(mailInLabels).toContain('in:"work mail"');
     expect(mailInLabels).not.toContain('in:calendar');
 
-    // 5. Picking a top-level app scope from dropdown removes the partial token and sets the scope pill.
-    h.controller.removeScopeChip();
+    // 5. Pressing Space on recognized filter tokens turns them into lowercase inline pills,
+    //    never splitting inside unclosed quotes, and one-press Backspace pops pills one by one.
+    h.controller.handleInputValueChange('in:"Work', 'input-change');
+    const insideQuoteSpace = h.controller.handleKeyDown({
+      key: ' ',
+      shiftKey: false,
+      isComposing: false,
+      selectionStart: 'in:"Work'.length,
+      selectionEnd: 'in:"Work'.length,
+      highlightedEntry: null,
+      operatorEntries: [],
+      visibleEntries: [],
+    });
+    expect(insideQuoteSpace).toEqual({ preventDefault: false, stopPropagation: false, preventBaseUIHandler: false });
+    expect(h.controller.getSnapshot().filterPills).toEqual([]);
+
+    h.controller.handleInputValueChange('in:"Work Mail"', 'input-change');
+    const workPillSpace = h.controller.handleKeyDown({
+      key: ' ',
+      shiftKey: false,
+      isComposing: false,
+      selectionStart: 'in:"Work Mail"'.length,
+      selectionEnd: 'in:"Work Mail"'.length,
+      highlightedEntry: null,
+      operatorEntries: [],
+      visibleEntries: [],
+    });
+    expect(workPillSpace).toEqual({ preventDefault: true, stopPropagation: false, preventBaseUIHandler: true });
+    expect(h.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual(['in:"work mail"']);
+    expect(h.controller.getSnapshot().search).toBe('');
+
+    h.controller.handleInputValueChange('has:attachment', 'input-change');
+    h.controller.handleKeyDown({
+      key: ' ',
+      shiftKey: false,
+      isComposing: false,
+      selectionStart: 'has:attachment'.length,
+      selectionEnd: 'has:attachment'.length,
+      highlightedEntry: null,
+      operatorEntries: [],
+      visibleEntries: [],
+    });
+    expect(h.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual(['in:"work mail"', 'has:attachments']);
+    expect(h.controller.getSnapshot().parsed.q).toBe('in:"Work Mail" has:attachments');
+
+    // One-press Backspace removes `has:attachments`, then `in:"work mail"`, then `in:mail`.
+    h.controller.handleKeyDown({
+      key: 'Backspace', shiftKey: false, isComposing: false,
+      selectionStart: 0, selectionEnd: 0,
+      highlightedEntry: null, operatorEntries: [], visibleEntries: [],
+    });
+    expect(h.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual(['in:"work mail"']);
+    h.controller.handleKeyDown({
+      key: 'Backspace', shiftKey: false, isComposing: false,
+      selectionStart: 0, selectionEnd: 0,
+      highlightedEntry: null, operatorEntries: [], visibleEntries: [],
+    });
+    expect(h.controller.getSnapshot().filterPills).toEqual([]);
+    expect(h.controller.getSnapshot().scope).toBe('mail');
+    h.controller.handleKeyDown({
+      key: 'Backspace', shiftKey: false, isComposing: false,
+      selectionStart: 0, selectionEnd: 0,
+      highlightedEntry: null, operatorEntries: [], visibleEntries: [],
+    });
+    expect(h.controller.getSnapshot().scope).toBeUndefined();
+
+    // 6. Picking a top-level app scope from dropdown removes the partial token and sets the scope pill.
     h.controller.handleInputValueChange('in:cal', 'input-change');
     const calSuggestion = h.controller.getSnapshot().operatorSuggestions.suggestions[0]!;
     expect(calSuggestion).toMatchObject({ label: 'in:calendar', scopePillar: 'calendar' });
@@ -597,18 +693,22 @@ describe('SearchController', () => {
     expect(h.controller.getSnapshot().open).toBe(true);
     expect(h.controller.handleOpenChange(false, 'item-press')).toEqual({ cancel: true });
 
-    // 6. Pasting `IN:Tasks roadmap` converts to `tasks` scope pill and keeps `roadmap`.
+    // 7. Pasting `IN:Tasks priority:high roadmap` converts scope + filter into pills and keeps `roadmap`.
     h.controller.removeScopeChip();
-    h.controller.handleInputValueChange('IN:Tasks roadmap', 'input-change');
+    h.controller.handleInputValueChange('IN:Tasks priority:high roadmap', 'input-change');
     expect(h.controller.getSnapshot().scope).toBe('tasks');
+    expect(h.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual(['priority:high']);
     expect(h.controller.getSnapshot().search).toBe('roadmap');
 
-    // 7. Auto-scoped `in:personal` strips cleanly when dismissing the scope chip.
+    // 8. Auto-scoped `in:personal` pill strips cleanly when dismissing the scope chip.
+    h.controller.clearInput();
     h.controller.removeScopeChip();
     h.controller.handleInputValueChange('in:personal permit', 'input-change');
+    expect(h.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual(['in:personal']);
     expect(h.controller.getSnapshot().parsed.scopeSource).toBe('auto');
     expect(h.controller.getSnapshot().parsed.effectiveScope).toBe('mail');
     h.controller.removeScopeChip();
+    expect(h.controller.getSnapshot().filterPills).toEqual([]);
     expect(h.controller.getSnapshot().search).toBe('permit');
     expect(h.controller.getSnapshot().parsed.effectiveScope).toBeUndefined();
   });

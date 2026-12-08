@@ -2,9 +2,7 @@ import { Mail } from 'lucide-react';
 import type { PillarSearchAdapter } from '../shell/search-adapter';
 import { openDraft as openMailDraft } from './compose/store';
 import {
-  joinMailQuery,
   searchMailRequest,
-  splitMailQuery,
   validateMailSearch,
   type MailSearchHit,
 } from './search-query';
@@ -24,36 +22,21 @@ export function createMailSearchAdapter(
 
   return {
     pillar: 'mail',
-    label: 'Email',
+    label: 'Mail',
     isEnabled: (capabilities) => Boolean(capabilities?.features.mail),
     validateSearch: validateMailSearch,
-    extractQuery: (searchParams) => {
-      const { q } = validateMailSearch(searchParams);
-      return q ? splitMailQuery(q).text : '';
-    },
+    extractQuery: (searchParams) => validateMailSearch(searchParams).q ?? '',
     isResultsOpen: (searchParams) => {
       const { q } = validateMailSearch(searchParams);
       return Boolean(q && q.trim() !== '');
     },
-    buildResultsNavigation: ({ rawQuery, samePillar, replace, currentSearch }) => {
-      const currentQ = validateMailSearch(currentSearch).q;
-      const existingFilters = samePillar && currentQ ? splitMailQuery(currentQ).filters : [];
-      const { text, filters: typedFilters } = splitMailQuery(rawQuery);
-      let finalQ: string | undefined;
-      if (text.trim() === '' && typedFilters.length === 0) {
-        const kept = existingFilters.filter((f) => f !== 'in:anywhere');
-        finalQ = joinMailQuery('', kept) || undefined;
-      } else {
-        const merged = [...existingFilters];
-        for (const f of typedFilters) {
-          if (!merged.includes(f)) merged.push(f);
-        }
-        finalQ = joinMailQuery(text, merged) || undefined;
-      }
+    buildResultsNavigation: ({ rawQuery, samePillar, replace }) => {
+      const trimmed = rawQuery.trim();
+      const finalQ = trimmed || undefined;
       return {
-        inputValue: text,
-        expectedUrlQuery: text,
-        keepPhoneOpen: Boolean(text.trim() || finalQ),
+        inputValue: trimmed,
+        expectedUrlQuery: trimmed,
+        keepPhoneOpen: Boolean(finalQ),
         navigation: {
           to: '/mail',
           search: (previous) => (samePillar
@@ -64,20 +47,14 @@ export function createMailSearchAdapter(
         },
       };
     },
-    buildClearNavigation: ({ currentSearch }) => {
-      const currentQ = validateMailSearch(currentSearch).q;
-      const existingFilters = currentQ ? splitMailQuery(currentQ).filters : [];
-      const kept = existingFilters.filter((f) => f !== 'in:anywhere');
-      const nextQ = joinMailQuery('', kept) || undefined;
-      return {
-        to: '/mail',
-        search: (previous) => ({ ...validateMailSearch(previous), q: nextQ }),
-        replace: true,
-        resetScroll: false,
-      };
-    },
+    buildClearNavigation: () => ({
+      to: '/mail',
+      search: (previous) => ({ ...validateMailSearch(previous), q: undefined }),
+      replace: true,
+      resetScroll: false,
+    }),
     search: ({ query, limit, timezone }, signal) => searchFn({ q: query, limit, timezone }, signal),
-    formatError: () => 'Could not search Email.',
+    formatError: () => 'Could not search Mail.',
     mapHits: (hits, { query, navigate }) => hits.map((hit) => ({
       id: 'mail-' + hit.id,
       label: hit.subject_highlight.text || '(No subject)',
