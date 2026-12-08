@@ -10,9 +10,33 @@ export async function searchNotesRequest(query: SearchQuery, signal: AbortSignal
   return requireData(await apiClient.GET('/api/v1/notes/search', { signal, params: { query } }));
 }
 
+export const MAX_NOTE_SEARCH_TAGS = 20;
+const MAX_TAG_BYTES = 256;
+const TAG_SEGMENT_RE = /^[\p{L}\p{M}\p{N}_-]+$/u;
+const TAG_NON_DIGIT_RE = /[^\p{N}/]/u;
+const utf8Encoder = new TextEncoder();
+
+/**
+ * Mirrors Go `notemeta.NormalizeTag`: strips leading `#`, validates segments
+ * and max 256 UTF-8 bytes, rejects all-digit tags, and returns NFC lowercase.
+ * Kept local so this module stays an allowed shell leaf.
+ */
+function normalizeNoteSearchTag(raw: string): string | null {
+  let value = raw.trim();
+  if (value.startsWith('#')) value = value.slice(1);
+  if (!value) return null;
+  if (utf8Encoder.encode(value).length > MAX_TAG_BYTES) return null;
+  const segments = value.split('/');
+  for (const seg of segments) {
+    if (!seg || !TAG_SEGMENT_RE.test(seg)) return null;
+  }
+  if (!TAG_NON_DIGIT_RE.test(value)) return null;
+  return value.normalize('NFC').toLowerCase();
+}
+
 export interface NoteSearchParams {
   q?: string;
-  tag?: string;
+  tags?: string[];
   folder?: string;
   sort?: NoteSearchSort;
   /** What the note list shows: `all`, or a folder ID. Not part of the search itself. */
@@ -24,7 +48,21 @@ export interface NoteSearchParams {
 export function validateNoteSearch(search: Record<string, unknown>): NoteSearchParams {
   const out: NoteSearchParams = {};
   if (typeof search.q === 'string' && search.q.trim()) out.q = search.q;
-  if (typeof search.tag === 'string' && search.tag.trim()) out.tag = search.tag;
+  const rawTags: unknown[] = [
+    ...(Array.isArray(search.tags) ? search.tags : typeof search.tags === 'string' ? [search.tags] : []),
+    // Keep legacy singular `tag` URL param backward-compatible.
+    ...(Array.isArray(search.tag) ? search.tag : typeof search.tag === 'string' ? [search.tag] : []),
+  ];
+  const tags: string[] = [];
+  for (const item of rawTags) {
+    if (typeof item !== 'string') continue;
+    const norm = normalizeNoteSearchTag(item);
+    if (norm && !tags.includes(norm)) {
+      tags.push(norm);
+      if (tags.length >= MAX_NOTE_SEARCH_TAGS) break;
+    }
+  }
+  if (tags.length > 0) out.tags = tags;
   if (typeof search.folder === 'string' && search.folder) out.folder = search.folder;
   if (search.sort === 'relevance' || search.sort === 'newest' || search.sort === 'oldest' || search.sort === 'name') {
     out.sort = search.sort;
@@ -34,6 +72,18 @@ export function validateNoteSearch(search: Record<string, unknown>): NoteSearchP
   return out;
 }
 
+export function toggleNoteSearchTag(current: readonly string[] | undefined, tag: string): string[] | undefined {
+  const norm = normalizeNoteSearchTag(tag);
+  if (!norm) return current && current.length > 0 ? [...current] : undefined;
+  const list = current ?? [];
+  if (list.includes(norm)) {
+    const next = list.filter((item) => item !== norm);
+    return next.length > 0 ? next : undefined;
+  }
+  if (list.length >= MAX_NOTE_SEARCH_TAGS) return [...list];
+  return [...list, norm];
+}
+
 export function isNoteSearchActive(params: NoteSearchParams): boolean {
-  return Boolean(params.q?.trim() || params.tag || params.folder);
+  return Boolean(params.q?.trim() || (params.tags && params.tags.length > 0) || params.folder);
 }

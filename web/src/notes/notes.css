@@ -1002,34 +1002,125 @@
     }
   }
 
-  .notes-tag-tree {
-    @apply grid gap-0.5;
+  .notes-tag-pills {
+    @apply flex flex-wrap items-center gap-1.5 px-1.5 pt-1.5 pb-1;
   }
 
-  .notes-tag-tree .notes-tag-tree {
-    padding-inline-start: 0.75rem;
+  .notes-tag-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    max-inline-size: 100%;
+    padding: 0.15rem 0.5rem;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    background: var(--badge-bg);
+    color: var(--badge-text);
+    font-size: 0.75rem;
+    font-weight: 500;
+    line-height: 1.35;
+    cursor: pointer;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
   }
 
-  .notes-tag-tree button,
+  .notes-tag-pill-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .notes-tag-pill-count {
+    font-size: 0.6875rem;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.72;
+    flex: none;
+  }
+
+  @media (hover: hover) {
+    .notes-tag-pill:hover:not(:disabled) {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+  }
+
+  .notes-tag-pill[aria-pressed="true"] {
+    background: var(--accent-soft);
+    border-color: var(--selection-border);
+    color: var(--accent-text);
+    font-weight: 600;
+  }
+
+  .notes-tag-pill[aria-pressed="true"] .notes-tag-pill-count {
+    color: var(--accent-text);
+    opacity: 0.85;
+  }
+
+  .notes-tag-pill:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .notes-tag-actions {
+    @apply flex flex-wrap items-center gap-2 px-1.5 pt-1;
+  }
+
+  .notes-tag-toggle,
+  .notes-search-clear-tags {
+    @apply rounded-md px-1.5 py-0.5 text-xs font-medium;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  @media (hover: hover) {
+    .notes-tag-toggle:hover:not(:disabled),
+    .notes-search-clear-tags:hover:not(:disabled) {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+  }
+
+  .notes-tag-toggle:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+
+  .notes-search-tag-chip {
+    background: var(--badge-bg);
+    border-color: transparent;
+    color: var(--badge-text);
+  }
+
+  @media (pointer: coarse) {
+    .notes-tag-pill {
+      min-block-size: 2rem;
+      padding-inline: 0.625rem;
+    }
+
+    .notes-tag-toggle,
+    .notes-search-clear-tags {
+      min-block-size: 2rem;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .notes-tag-pill {
+      border-color: ButtonBorder;
+    }
+
+    .notes-tag-pill[aria-pressed="true"] {
+      background: Highlight;
+      border-color: Highlight;
+      color: HighlightText;
+    }
+  }
+
   .notes-outline-list button {
     @apply flex w-full items-baseline justify-between gap-2 rounded-md px-2 py-1 text-start text-sm;
     overflow-wrap: anywhere;
   }
 
-  .notes-tag-tree button:hover,
-  .notes-tag-tree button[aria-pressed="true"],
   .notes-outline-list button:hover {
     background: var(--bg-subtle);
-  }
-
-  .notes-tag-tree button[aria-pressed="true"] {
-    color: var(--accent-text);
-    font-weight: 600;
-  }
-
-  .notes-tag-tree button > span {
-    font-variant-numeric: tabular-nums;
-    color: var(--text-secondary);
   }
 
   /* Search results take the list's place in the list pane. Each result is

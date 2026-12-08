@@ -227,17 +227,18 @@ WITH ranked_notes AS (
           WHERE folder.workspace_id = i.workspace_id
             AND i.rel_path >= folder.rel_path || '/' AND i.rel_path < folder.rel_path || '0'
       )
-      AND (CAST(?10 AS TEXT) = '' OR EXISTS (
+      AND (CAST(?10 AS INTEGER) = 0 OR EXISTS (
           SELECT 1 FROM note_tag_paths AS tag
           JOIN indexed_note_metadata AS meta ON meta.workspace_id = tag.workspace_id AND meta.item_id = tag.item_id
-          WHERE tag.workspace_id = i.workspace_id AND tag.item_id = i.id AND tag.path = ?10
+          WHERE tag.workspace_id = i.workspace_id AND tag.item_id = i.id
+            AND tag.path IN (SELECT value FROM json_each(CAST(?11 AS TEXT)))
       ))
       AND (
           CASE
-              WHEN CAST(?11 AS INTEGER) = 1 THEN i.parent_id = ?12
-              WHEN CAST(?13 AS TEXT) = '' THEN 1
-              ELSE i.rel_path >= CAST(?13 AS TEXT)
-                   AND i.rel_path < CAST(?14 AS TEXT)
+              WHEN CAST(?12 AS INTEGER) = 1 THEN i.parent_id = ?13
+              WHEN CAST(?14 AS TEXT) = '' THEN 1
+              ELSE i.rel_path >= CAST(?14 AS TEXT)
+                   AND i.rel_path < CAST(?15 AS TEXT)
           END
       )
 
@@ -269,7 +270,8 @@ type ListNotesInRegisteredFoldersParams struct {
 	AfterID           string `json:"after_id"`
 	PageSize          int64  `json:"page_size"`
 	SortBy            string `json:"sort_by"`
-	TagPath           string `json:"tag_path"`
+	HasTagFilter      int64  `json:"has_tag_filter"`
+	TagPathsJson      string `json:"tag_paths_json"`
 	Direct            int64  `json:"direct"`
 	ParentID          string `json:"parent_id"`
 	FilterPrefixStart string `json:"filter_prefix_start"`
@@ -294,7 +296,8 @@ func (q *Queries) ListNotesInRegisteredFolders(ctx context.Context, arg ListNote
 		arg.AfterID,
 		arg.PageSize,
 		arg.SortBy,
-		arg.TagPath,
+		arg.HasTagFilter,
+		arg.TagPathsJson,
 		arg.Direct,
 		arg.ParentID,
 		arg.FilterPrefixStart,

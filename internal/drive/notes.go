@@ -221,7 +221,7 @@ func (s *Service) ListNoteFolders(ctx context.Context, workspaceID string) (Note
 
 type NoteListOptions struct {
 	ParentID string
-	Tag      string
+	Tags     []string
 	Direct   bool
 	Preview  bool
 	Sort     string
@@ -240,23 +240,34 @@ func (s *Service) ListNotes(ctx context.Context, workspaceID string, opts NoteLi
 	if opts.Sort == "" {
 		opts.Sort = "modified"
 	}
-	tag, err := noteTagFilter(opts.Tag)
+	tags, err := noteTagFilters(opts.Tags)
 	if err != nil {
 		return NoteList{}, err
 	}
+	tagPathsJSON := "[]"
+	var hasTagFilter int64
+	if len(tags) > 0 {
+		raw, marshalErr := json.Marshal(tags)
+		if marshalErr != nil {
+			return NoteList{}, marshalErr
+		}
+		tagPathsJSON = string(raw)
+		hasTagFilter = 1
+	}
 	params := sqlcgen.ListNotesInRegisteredFoldersParams{
-		TagPath:     tag,
-		WorkspaceID: workspaceID,
-		ParentID:    opts.ParentID,
-		SortBy:      opts.Sort,
-		PageSize:    int64(limit + 1),
+		HasTagFilter: hasTagFilter,
+		TagPathsJson: tagPathsJSON,
+		WorkspaceID:  workspaceID,
+		ParentID:     opts.ParentID,
+		SortBy:       opts.Sort,
+		PageSize:     int64(limit + 1),
 	}
 	if opts.Direct {
 		params.Direct = 1
 	}
 	scope := workspaceID + ":" + opts.ParentID + ":" + opts.Sort + ":" + strconv.FormatBool(opts.Direct) + ":"
-	if tag != "" {
-		scope += "tag=" + tag + ":"
+	if len(tags) > 0 {
+		scope += "tags=" + strings.Join(tags, ",") + ":"
 	}
 	if opts.Cursor != "" {
 		cursor, err := pagination.DecodeCursor(opts.Cursor)
