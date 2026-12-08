@@ -1,8 +1,8 @@
-import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
 import { Keyboard, RotateCcw, Search } from 'lucide-react';
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { apiClient } from '../api/client';
-import { preferencesQuery } from '../api/queries';
+import { preferencesQuery, profileQuery } from '../api/queries';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { KeyChips, keyChipText } from '../components/ui/key-chips';
 import { showToast } from '../components/ui/toast';
@@ -50,8 +50,11 @@ type Recording = { id: ShortcutActionId; first?: string };
 export function ShortcutSettings({ userID }: { userID: string }) {
   const options = preferencesQuery(userID);
   const { data: prefs } = useSuspenseQuery(options);
+  const { data: profile } = useQuery(profileQuery);
   const queryClient = useQueryClient();
-  const configured = configuredShortcuts(prefs.shortcuts);
+  const isAdmin = Boolean(profile?.is_admin);
+  const visibleBase = isAdmin ? shortcuts : shortcuts.filter((entry) => entry.id !== 'nav.admin');
+  const configured = configuredShortcuts(prefs.shortcuts, visibleBase);
   const [filter, setFilter] = useState('');
   const [recording, setRecording] = useState<Recording>();
   const [errors, setErrors] = useState<Partial<Record<ShortcutActionId, string>>>({});
@@ -89,7 +92,7 @@ export function ShortcutSettings({ userID }: { userID: string }) {
     const next = binding ?? base;
     const current = Object.fromEntries(configured.map(({ id, binding: value }) => [id, value])) as Record<ShortcutActionId, string>;
     const problem = parseBinding(next)
-      ? validateBindings({ ...current, [entry.id]: next })[entry.id]
+      ? validateBindings({ ...current, [entry.id]: next }, visibleBase)[entry.id]
       : 'That key can’t be used for a shortcut.';
     if (problem) {
       setErrors((all) => ({ ...all, [entry.id]: (binding ? keyChipText(next) + ': ' : '') + problem }));

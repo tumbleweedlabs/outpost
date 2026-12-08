@@ -31,20 +31,20 @@ export function MailDialogs({
   listPaneRef,
   onClearSelectionAndReader,
 }: MailDialogsProps) {
-  const { grouping, folders, selection, zone } = view;
+  const { folders, selection, zone } = view;
   const searchActive = view.search.active;
-  const { activeMessage, sourceOpen } = reading;
+  const { sourceTarget, sourceOpen, closeSource } = reading;
   const { moveRows, snoozeRows, inSnoozed, confirmDelete } = triage;
 
   return (
     <>
-      {!grouping && (
+      {sourceTarget && (
         <MailSourceDialog
           userID={userID}
-          messageID={activeMessage?.id ?? null}
-          subject={activeMessage?.subject ?? ''}
+          messageID={sourceTarget.messageID}
+          subject={sourceTarget.subject}
           open={sourceOpen}
-          onClose={() => reading.setSourceOpen(false)}
+          onClose={closeSource}
         />
       )}
       {taskPickerDialog}

@@ -16,12 +16,22 @@ export function isoWeekNumber(date: string): number {
   return Math.ceil(((target.getTime() - yearStart) / 86_400_000 + 1) / 7);
 }
 
-export function MiniMonth({ date, today, weekStart, onDate, showWeekNumbers = false }: {
+/**
+ * Computes the browsing override that jumps the mini calendar straight back
+ * to `today`'s month: clears browsing when `date` is already in today's month,
+ * or pins browsing to `today` when `date` belongs to a different month.
+ */
+export function browsingForTodayMonth(date: string, today: string): { anchor: string; month: string } | undefined {
+  return date.slice(0, 7) === today.slice(0, 7) ? undefined : { anchor: date, month: today };
+}
+
+export function MiniMonth({ date, today, weekStart, onDate, showWeekNumbers = false, showTodayButton = false }: {
   date: string;
   today: string;
   weekStart: WeekStart;
   onDate: (date: string) => void;
   showWeekNumbers?: boolean;
+  showTodayButton?: boolean;
 }) {
   const headingId = useId();
   const [browsing, setBrowsing] = useState<{ anchor: string; month: string }>();
@@ -72,10 +82,24 @@ export function MiniMonth({ date, today, weekStart, onDate, showWeekNumbers = fa
     <div className="calendar-mini" data-week-numbers={showWeekNumbers || undefined}>
       <div className="calendar-mini-heading">
         <strong id={headingId} aria-live="polite">{title}</strong>
-        <IconButton icon={ChevronLeft} label="Previous month in date picker"
-          onClick={() => setBrowsing({ anchor: date, month: addMonths(first, -1) })} />
-        <IconButton icon={ChevronRight} label="Next month in date picker"
-          onClick={() => setBrowsing({ anchor: date, month: addMonths(first, 1) })} />
+        <div className="calendar-mini-nav">
+          <IconButton icon={ChevronLeft} label="Previous month in date picker"
+            onClick={() => setBrowsing({ anchor: date, month: addMonths(first, -1) })} />
+          {showTodayButton && (
+            <button
+              type="button"
+              className="calendar-mini-today"
+              onClick={() => {
+                setBrowsing(browsingForTodayMonth(date, today));
+                setFocused(today);
+              }}
+            >
+              Today
+            </button>
+          )}
+          <IconButton icon={ChevronRight} label="Next month in date picker"
+            onClick={() => setBrowsing({ anchor: date, month: addMonths(first, 1) })} />
+        </div>
       </div>
       <table ref={grid} role="grid" aria-labelledby={headingId}>
         <thead>

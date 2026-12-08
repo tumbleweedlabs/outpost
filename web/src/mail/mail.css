@@ -286,6 +286,12 @@
     overflow: clip;
   }
 
+  @media (width >= 768px) {
+    :root[data-surface="inset"] .mail-surface:has(> .split-pane) {
+      overflow: visible;
+    }
+  }
+
   /* The list and reading panes sit in MailReadingSplit (reading-split.css). */
   .mail-list-pane {
     @apply flex min-h-0 min-w-0 flex-col;

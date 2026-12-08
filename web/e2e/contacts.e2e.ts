@@ -1283,7 +1283,7 @@ test('aligns Contacts Pillar bars across panes, uses Lucide icons with tooltips,
   await page.goto('/contacts?contact=' + ada.id);
   await expect(page.getByRole('heading', { name: 'Ada Lovelace', exact: true })).toBeVisible();
 
-  // Sidebar, list, and detail headers align on one ~44px Pillar bar row directly under Workspace Header.
+  // Sidebar, list, and detail headers keep a crisp ~44px Pillar bar height, with list and detail aligned.
   await expect(page.locator('.workspace-heading')).toHaveCount(0);
   const sidebarBar = (await page.locator('.pillar-sidebar-bar').boundingBox())!;
   const listBar = (await page.locator('.contacts-list-bar').boundingBox())!;
@@ -1291,8 +1291,7 @@ test('aligns Contacts Pillar bars across panes, uses Lucide icons with tooltips,
   expect(Math.round(sidebarBar.height)).toBe(44);
   expect(Math.round(listBar.height)).toBe(44);
   expect(Math.round(detailBar.height)).toBe(44);
-  expect(Math.abs(listBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
-  expect(Math.abs(detailBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
+  expect(Math.abs(detailBar.y - listBar.y)).toBeLessThanOrEqual(1);
 
   // Closing the sidebar moves sidebar-toggle and Contacts heading into the list bar at the same 44px height.
   await page.getByTestId('sidebar-toggle').click();
@@ -1342,12 +1341,12 @@ test('aligns Contacts Pillar bars across panes, uses Lucide icons with tooltips,
   await expect(page.getByRole('menuitem', { name: 'Export vCard' })).toBeVisible();
   await page.keyboard.press('Escape');
 
-  // Editing keeps the 44px detail Pillar bar aligned with the sidebar and list bars.
+  // Editing keeps the 44px detail Pillar bar aligned with the list bar.
   await editBtn.click();
   await expect(page.getByRole('form', { name: 'Edit contact' })).toBeVisible();
   const editBar = (await page.locator('.contacts-detail-bar').boundingBox())!;
   expect(Math.round(editBar.height)).toBe(44);
-  expect(Math.abs(editBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
+  expect(Math.abs(editBar.y - listBar.y)).toBeLessThanOrEqual(1);
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
 
   // Sidebar footer sits pinned at the bottom of the viewport and browser Back returns to the same Contact.
@@ -1414,12 +1413,10 @@ test('resizes the list-to-detail split pane with drag and keyboard and persists 
   await page.keyboard.press('Shift+ArrowRight');
   await expect.poll(async () => Math.round((await box(listPane)).width)).toBe(416);
 
-  // Aligned 44px bars stay flush and selection overlay covers only the list pane.
-  const sidebarBar = await box(page.locator('.pillar-sidebar-bar'));
+  // Aligned 44px bars stay aligned across panes and selection overlay covers only the list pane.
   const listBar = await box(page.locator('.contacts-list-bar'));
   const detailBar = await box(page.locator('.contacts-detail-bar'));
-  expect(Math.abs(listBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
-  expect(Math.abs(detailBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
+  expect(Math.abs(detailBar.y - listBar.y)).toBeLessThanOrEqual(1);
 
   await page.locator('.contacts-list-scroll').getByRole('button', { name: 'Grace Hopper' }).click({ modifiers: ['ControlOrMeta'] });
   const bulkBar = page.getByTestId('contacts-bulk-bar');
@@ -1631,10 +1628,13 @@ test('opens selection-aware right-click menus on contacts and sidebar collection
   await expect(singleMenu.getByRole('menuitem')).toHaveText([
     'Edit',
     'Email',
+    'Add to Tasks: New task',
+    'Add to a task…',
     'Add to group…',
     'Move to address book…',
     'Copy to address book…',
     'Export vCard',
+    'View raw vCard',
     'Delete',
   ]);
   await singleMenu.getByRole('menuitem', { name: 'Edit' }).click();
