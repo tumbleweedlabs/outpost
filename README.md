@@ -42,16 +42,71 @@ Outpost is built on open standards, fitting naturally into the world you already
 
 ## Inside Outpost
 
-| [Mail](https://github.com/tumbleweedlabs/outpost/wiki/Mail) | [Calendar](https://github.com/tumbleweedlabs/outpost/wiki/Calendar) |
-| :--- | :--- |
-| ![Outpost Mail showing Comfortable rows, Contacts avatars, Pin, linked tasks, and attachments](docs/images/outpost-mail.png)<br><br>An email client, not a mail server — no SMTP hosting or DNS records required. Connect Gmail, Microsoft 365, Fastmail, iCloud, Proton Mail Bridge, or any IMAP/POP3/SMTP account, with pinning, snoozing, scheduled send, Contacts avatars, and linked tasks. | ![Outpost Calendar showing a multi-calendar Week view with Birthdays and Tasks overlays](docs/images/outpost-calendar.png)<br><br>A native CalDAV server that syncs directly with Apple Calendar, DAVx⁵, and Thunderbird, and syncs two-way with Google, iCloud, Fastmail, and other DAV servers. Includes Day, Week, Month, and Agenda views, Birthdays and Tasks overlays, and private Linked Emails. |
-| **[Contacts](https://github.com/tumbleweedlabs/outpost/wiki/Contacts)** | **[Tasks](https://github.com/tumbleweedlabs/outpost/wiki/Tasks)** |
-| ![Outpost Contacts showing Address Books, Contact Groups, and linked tasks](docs/images/outpost-contacts.png)<br><br>A native CardDAV server and two-way sync hub for Google, iCloud, Fastmail, and standard CardDAV servers. Organize Address Books and Contact Groups, merge duplicates, import or export vCards, and link contacts directly to tasks. | ![Outpost Tasks showing Kanban Board columns, subtasks, tags, Waiting On blockers, and links](docs/images/outpost-tasks.png)<br><br>A built-in Kanban board and list view with subtasks, due and start dates, recurrence, reminders, and Waiting On blockers. Link tasks across emails, events, contacts, files, and notes, and see due tasks right on your calendar. |
-| **[Drive](https://github.com/tumbleweedlabs/outpost/wiki/Drive)** | **[Notes](https://github.com/tumbleweedlabs/outpost/wiki/Notes)** |
-| ![Outpost Drive showing folder navigation, file list, and Details inspector](docs/images/outpost-drive.png)<br><br>Plain files and folders on your local disk (including existing folders synced with tools like Syncthing) or in an S3-compatible bucket (Backblaze B2, MinIO, AWS, iDrive e2, etc.), with native previews, full-text search, and read-only Share Links. | ![Outpost Notes showing folders, note list, and Styled Markdown editor](docs/images/outpost-workspace.png)<br><br>A native Markdown editor with Styled and Raw views that saves ordinary `.md` files right inside your Drive storage — compatible with Obsidian and any text editor. Includes wikilinks, `#tags` shared with Tasks, Daily Notes, YAML properties, and a private Scratchpad. |
+<table>
+  <thead>
+    <tr>
+      <th align="left" width="50%"><a href="https://github.com/tumbleweedlabs/outpost/wiki/Mail">Mail</a></th>
+      <th align="left" width="50%"><a href="https://github.com/tumbleweedlabs/outpost/wiki/Calendar">Calendar</a></th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td valign="top" width="50%">
+        <img src="docs/images/outpost-mail.png" alt="Outpost Mail showing Comfortable rows, Contacts avatars, Pin, linked tasks, and attachments" />
+        <p>An email client, not a mail server — no SMTP hosting or DNS records required. Connect Gmail, Microsoft 365, Fastmail, iCloud, Proton Mail Bridge, or any IMAP/POP3/SMTP account, with pinning, snoozing, scheduled send, Contacts avatars, and linked tasks.</p>
+      </td>
+      <td valign="top" width="50%">
+        <img src="docs/images/outpost-calendar.png" alt="Outpost Calendar showing a multi-calendar Week view with Birthdays and Tasks overlays" />
+        <p>A native CalDAV server that syncs directly with Apple Calendar, DAVx⁵, and Thunderbird, and syncs two-way with Google, iCloud, Fastmail, and other DAV servers. Includes Day, Week, Month, and Agenda views, Birthdays and Tasks overlays, and private Linked Emails.</p>
+      </td>
+    </tr>
+    <tr>
+      <th align="left" width="50%"><a href="https://github.com/tumbleweedlabs/outpost/wiki/Contacts">Contacts</a></th>
+      <th align="left" width="50%"><a href="https://github.com/tumbleweedlabs/outpost/wiki/Tasks">Tasks</a></th>
+    </tr>
+    <tr>
+      <td valign="top" width="50%">
+        <img src="docs/images/outpost-contacts.png" alt="Outpost Contacts showing Address Books, Contact Groups, and linked tasks" />
+        <p>A native CardDAV server and two-way sync hub for Google, iCloud, Fastmail, and standard CardDAV servers. Organize Address Books and Contact Groups, merge duplicates, import or export vCards, and link contacts directly to tasks.</p>
+      </td>
+      <td valign="top" width="50%">
+        <img src="docs/images/outpost-tasks.png" alt="Outpost Tasks showing Kanban Board columns, subtasks, tags, Waiting On blockers, and links" />
+        <p>A built-in Kanban board and list view with subtasks, due and start dates, recurrence, reminders, and Waiting On blockers. Link tasks across emails, events, contacts, files, and notes, and see due tasks right on your calendar.</p>
+      </td>
+    </tr>
+    <tr>
+      <th align="left" width="50%"><a href="https://github.com/tumbleweedlabs/outpost/wiki/Drive">Drive</a></th>
+      <th align="left" width="50%"><a href="https://github.com/tumbleweedlabs/outpost/wiki/Notes">Notes</a></th>
+    </tr>
+    <tr>
+      <td valign="top" width="50%">
+        <img src="docs/images/outpost-drive.png" alt="Outpost Drive showing folder navigation, file list, and Details inspector" />
+        <p>Plain files and folders on your local disk (including existing folders synced with tools like Syncthing) or in an S3-compatible bucket (Backblaze B2, MinIO, AWS, iDrive e2, etc.), with native previews, full-text search, and read-only Share Links.</p>
+      </td>
+      <td valign="top" width="50%">
+        <img src="docs/images/outpost-workspace.png" alt="Outpost Notes showing folders, note list, and Styled Markdown editor" />
+        <p>A native Markdown editor with Styled and Raw views that saves ordinary <code>.md</code> files right inside your Drive storage — compatible with Obsidian and any text editor. Includes wikilinks, <code>#tags</code> shared with Tasks, Daily Notes, YAML properties, and a private Scratchpad.</p>
+      </td>
+    </tr>
+    <tr>
+      <th align="left" colspan="2"><a href="https://github.com/tumbleweedlabs/outpost/wiki/Getting-Started#workbench">Workbench</a></th>
+    </tr>
+    <tr>
+      <td valign="top" colspan="2">
+        <img src="docs/images/outpost-workbench.png" alt="Outpost Workbench right-edge drawer floating over Mail with Mini Calendar, Tasks tab, and private Scratchpad" />
+        <p>Press <code>Ctrl+]</code> from any app on desktop to open a resizable right-edge drawer without shifting your workspace. Keeps a Mini Calendar, grouped Tasks list, and private on-disk Markdown Scratchpad (with one-click <strong>Save as Note</strong>) within reach wherever you are working.</p>
+      </td>
+    </tr>
+  </tbody>
+</table>
 
-- **[Workbench](https://github.com/tumbleweedlabs/outpost/wiki/Getting-Started#workbench) & private Scratchpad:** Press `Ctrl+]` from any app on desktop to open a resizable right-edge drawer with a Mini Calendar, grouped Tasks list, and a private on-disk Markdown Scratchpad (also pinned in Notes, with one-click **Save as Note**).
-- **Single-binary hosting, native SSO & MFA:** Ships as one Go binary or Docker container backed by SQLite, with built-in two-step verification (MFA), OIDC single sign-on (SSO), zero external tracking, and isolated Workspaces where Admins have no in-app UI, API, or log access to browse or read another User's content.
+## Under the hood
+
+- **Single binary & Docker image:** Ships as a static, pure-Go (`CGO_ENABLED=0`) binary with the React and TypeScript web app embedded, or as a multi-arch (`linux/amd64`, `linux/arm64`) non-root Docker image. No separate database server, Redis instance, or message broker required.
+- **SQLite + plain-file storage:** App state, durable background jobs, and unified cross-app full-text search (FTS5) run on one SQLite database in WAL mode. Drive files and Notes stay ordinary files and Markdown on local disk or an S3-compatible bucket, watched and reconciled automatically so tools like Obsidian and Syncthing work cleanly alongside Outpost.
+- **Open protocols & real-time sync:** Built-in CalDAV and CardDAV server with revocable per-device App Passwords, two-way sync with Google, iCloud, Fastmail, Microsoft 365, and standard IMAP/POP3/SMTP/DAV servers, live cross-tab updates over Server-Sent Events (SSE), and optional desktop notifications via Web Push.
+- **Security & privacy defaults:** Argon2id password hashing, TOTP two-step verification with recovery codes, optional OIDC single sign-on, revocable server-side sessions, OAuth 2.0 with PKCE, and envelope AEAD encryption rooted in a rotatable Instance Master Key for saved external credentials. All fonts, icons, and scripts are served by your Instance with zero external tracking, and remote email images stay blocked until you choose to load them.
+- **Operations & backups:** Built-in scheduled atomic SQLite snapshots (`VACUUM INTO`) with integrity checks, `outpost doctor` diagnostics, an in-app Admin panel for system monitoring, background jobs, and audit logs, an optional Prometheus `/metrics` listener, and isolated media preview helpers (`ffmpeg`, `libvips`, `poppler`) bundled in the Docker image.
 
 ## Documentation
 
