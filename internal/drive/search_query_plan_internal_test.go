@@ -100,7 +100,7 @@ func TestNotesSearchFTSQueryPlans(t *testing.T) {
 		},
 		{
 			name:              "property_exists_with_tag_and_folder",
-			opts:              NoteSearchOptions{Query: "status = draft", Tag: "work/q4", Folder: "Notes/Projects"},
+			opts:              NoteSearchOptions{Query: "status = draft", Tags: []string{"work/q4"}, Folder: "Notes/Projects"},
 			exactFolders:      []string{"Notes/Projects"},
 			propertiesEnabled: true,
 			sortBy:            "name",
@@ -116,9 +116,16 @@ func TestNotesSearchFTSQueryPlans(t *testing.T) {
 		},
 		{
 			name:              "tag_filter_only",
-			opts:              NoteSearchOptions{Tag: "inbox"},
+			opts:              NoteSearchOptions{Tags: []string{"inbox"}},
 			propertiesEnabled: true,
 			sortBy:            "newest",
+		},
+		{
+			name:              "multi_tag_or_with_typed_and",
+			opts:              NoteSearchOptions{Query: "tag:urgent -tag:archived", Tags: []string{"work", "personal"}},
+			propertiesEnabled: true,
+			sortBy:            "relevance",
+			after:             cursor,
 		},
 	}
 

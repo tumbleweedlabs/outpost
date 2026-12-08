@@ -2671,4 +2671,104 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(page).toHaveURL(/\/drive\?folder=/);
     await expect(page.getByRole('table', { name: 'Work list' })).toBeVisible();
   });
+
+  test('renders wrapped tag pills sorted by count with Show more/less, multi-select OR filtering, removable chips, Clear tags, and legacy tag URL', async ({
+    page,
+    context,
+    origin,
+    dataDir,
+  }) => {
+    const notes = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    await mkdir(notes, { recursive: true });
+    // Seed 5 notes producing 55 distinct tags so page 1 (50 items) has has_more=true:
+    // popular(3), personal(2), work(2), extra01..extra50(1), work/alpha(1), work/beta(1).
+    await writeFile(join(notes, 'Work Alpha.md'), '# Work Alpha\n\n#popular #work/alpha\n');
+    await writeFile(join(notes, 'Work Beta.md'), '# Work Beta\n\n#popular #work/beta\n');
+    await writeFile(join(notes, 'Personal One.md'), '# Personal One\n\n#popular #personal\n');
+    await writeFile(join(notes, 'Personal Two.md'), '# Personal Two\n\n#personal\n');
+    const extraTags = Array.from({ length: 50 }, (_, i) => `#extra${String(i + 1).padStart(2, '0')}`).join(' ');
+    await writeFile(join(notes, 'Extra Tags.md'), `# Extra Tags\n\n${extraTags}\n`);
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/notes');
+
+    const tagBrowser = page.locator('.notes-tag-browser');
+    await tagBrowser.locator('summary').click();
+
+    const pillGroup = tagBrowser.getByTestId('notes-tag-pills');
+    const pills = pillGroup.locator('.notes-tag-pill');
+    // Shows top 10 most-used tags first (count DESC, path ASC) as flat wrapped pills, not a nested tree.
+    await expect(pills).toHaveCount(10);
+    await expect(tagBrowser.locator('.notes-tag-tree')).toHaveCount(0);
+    await expect(pills.nth(0)).toHaveAccessibleName('#popular 3');
+    await expect(pills.nth(1)).toHaveAccessibleName('#personal 2');
+    await expect(pills.nth(2)).toHaveAccessibleName('#work 2');
+
+    // First "Show more" expands to page 1's 50 loaded tags while keeping "Show more" for page 2.
+    await expect(tagBrowser.getByRole('button', { name: 'Show more', exact: true })).toBeVisible();
+    await tagBrowser.getByRole('button', { name: 'Show more', exact: true }).click();
+    await expect(pills).toHaveCount(50);
+    await expect(tagBrowser.getByRole('button', { name: 'Show less', exact: true })).toBeVisible();
+    await expect(tagBrowser.getByRole('button', { name: 'Show more', exact: true })).toBeVisible();
+
+    // Second "Show more" fetches the next page (composite count+path cursor) revealing #work/alpha and #work/beta as flat pills.
+    await tagBrowser.getByRole('button', { name: 'Show more', exact: true }).click();
+    await expect(pills).toHaveCount(55);
+    await expect(pillGroup.getByRole('button', { name: '#work/alpha 1', exact: true })).toBeVisible();
+    await expect(pillGroup.getByRole('button', { name: '#work/beta 1', exact: true })).toBeVisible();
+    await expect(tagBrowser.getByRole('button', { name: 'Show more', exact: true })).toHaveCount(0);
+    await expect(tagBrowser.getByRole('button', { name: 'Show less', exact: true })).toBeVisible();
+
+    // "Show less" collapses back to the top 10 pills.
+    await tagBrowser.getByRole('button', { name: 'Show less', exact: true }).click();
+    await expect(pills).toHaveCount(10);
+    await expect(tagBrowser.getByRole('button', { name: 'Show more', exact: true })).toBeVisible();
+
+    // Plain click toggles #work (ancestor match returns Work Alpha and Work Beta).
+    const workPill = pillGroup.getByRole('button', { name: '#work 2', exact: true });
+    const personalPill = pillGroup.getByRole('button', { name: '#personal 2', exact: true });
+    await workPill.click();
+    await expect(workPill).toHaveAttribute('aria-pressed', 'true');
+
+    const results = page.getByRole('region', { name: 'Notes search results' });
+    await expect(results.getByRole('status')).toHaveText('2 results');
+    await expect(results.getByRole('link', { name: 'Work Alpha', exact: true })).toBeVisible();
+    await expect(results.getByRole('link', { name: 'Work Beta', exact: true })).toBeVisible();
+    await expect(results.getByRole('link', { name: 'Personal One', exact: true })).toHaveCount(0);
+
+    // Plain click on a second tag pill adds it with OR semantics (2 + 2 = 4 results).
+    await personalPill.click();
+    await expect(workPill).toHaveAttribute('aria-pressed', 'true');
+    await expect(personalPill).toHaveAttribute('aria-pressed', 'true');
+    await expect(results.getByRole('status')).toHaveText('4 results');
+    await expect(results.getByRole('link', { name: 'Personal One', exact: true })).toBeVisible();
+    await expect(results.getByRole('link', { name: 'Personal Two', exact: true })).toBeVisible();
+
+    // Active tag chips are shown and individually removable.
+    const chips = results.getByTestId('notes-search-chips');
+    await expect(chips.getByRole('button', { name: 'Remove tag #work', exact: true })).toBeVisible();
+    await expect(chips.getByRole('button', { name: 'Remove tag #personal', exact: true })).toBeVisible();
+    await chips.getByRole('button', { name: 'Remove tag #work', exact: true }).click();
+    await expect(workPill).toHaveAttribute('aria-pressed', 'false');
+    await expect(personalPill).toHaveAttribute('aria-pressed', 'true');
+    await expect(results.getByRole('status')).toHaveText('2 results');
+    await expect(results.getByRole('link', { name: 'Work Alpha', exact: true })).toHaveCount(0);
+
+    // Clear tags clears all active tag filters and returns to the normal note list.
+    await chips.getByRole('button', { name: 'Clear tags', exact: true }).click();
+    await expect(results).toHaveCount(0);
+    await expect(personalPill).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.getByRole('navigation', { name: 'Notes list' })).toBeVisible();
+
+    // Legacy singular ?tag= URL param remains backward-compatible and keeps a below-top-10 / unloaded tag visible and pressed.
+    await page.goto('/notes?tag=work/alpha');
+    await expect(results.getByRole('status')).toHaveText('1 result');
+    await expect(results.getByRole('button', { name: 'Remove tag #work/alpha', exact: true })).toBeVisible();
+    await tagBrowser.locator('summary').click();
+    const rarePill = pillGroup.getByRole('button', { name: '#work/alpha', exact: true });
+    await expect(rarePill).toBeVisible();
+    await expect(rarePill).toHaveAttribute('aria-pressed', 'true');
+  });
 });

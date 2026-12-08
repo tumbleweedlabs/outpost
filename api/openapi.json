@@ -47530,14 +47530,20 @@
         "operationId": "listNotes",
         "parameters": [
           {
-            "description": "Match an inline or YAML tag and its descendants. Case-insensitive.",
-            "explode": false,
+            "description": "Repeatable tag filter with OR semantics; matches notes carrying any specified inline or YAML tag or a nested descendant. Case-insensitive.",
+            "explode": true,
             "in": "query",
             "name": "tag",
             "schema": {
-              "description": "Match an inline or YAML tag and its descendants. Case-insensitive.",
-              "maxLength": 256,
-              "type": "string"
+              "description": "Repeatable tag filter with OR semantics; matches notes carrying any specified inline or YAML tag or a nested descendant. Case-insensitive.",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 20,
+              "type": [
+                "array",
+                "null"
+              ]
             }
           },
           {
@@ -48066,14 +48072,20 @@
             }
           },
           {
-            "description": "Match a tag and its descendants. Case-insensitive.",
-            "explode": false,
+            "description": "Repeatable tag filter with OR semantics; matches notes carrying any specified tag or a nested descendant. Case-insensitive.",
+            "explode": true,
             "in": "query",
             "name": "tag",
             "schema": {
-              "description": "Match a tag and its descendants. Case-insensitive.",
-              "maxLength": 256,
-              "type": "string"
+              "description": "Repeatable tag filter with OR semantics; matches notes carrying any specified tag or a nested descendant. Case-insensitive.",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 20,
+              "type": [
+                "array",
+                "null"
+              ]
             }
           },
           {
@@ -48215,6 +48227,21 @@
       "get": {
         "operationId": "listNoteTags",
         "parameters": [
+          {
+            "description": "Tag ordering: name (alphabetical path) or count (most-used descending, tie-broken alphabetically by path).",
+            "explode": false,
+            "in": "query",
+            "name": "sort",
+            "schema": {
+              "default": "name",
+              "description": "Tag ordering: name (alphabetical path) or count (most-used descending, tie-broken alphabetically by path).",
+              "enum": [
+                "name",
+                "count"
+              ],
+              "type": "string"
+            }
+          },
           {
             "description": "Opaque pagination cursor.",
             "explode": false,
