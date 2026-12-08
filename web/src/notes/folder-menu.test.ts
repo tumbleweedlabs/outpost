@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { resolveContextMenuEntries } from '../components/ui/context-menu';
 import { canTransferTo } from '../drive/transfer';
 import { folderMenuActions, type FolderMenuTarget } from './navigation';
+import { noteMenuActionTable, type NoteMenuActions } from './note-actions';
 
 describe('folderMenuActions', () => {
   const rootFolder = { id: 'fld-notes', name: 'Notes', path: 'Notes' };
@@ -93,5 +94,43 @@ describe('folder move destination eligibility via canTransferTo', () => {
 
   it('never allows moving the protected Notes root folder', () => {
     expect(canTransferTo([rootNotes], 'fld-other', [], 'move')).toBe(false);
+  });
+});
+
+describe('noteMenuActionTable', () => {
+  it('includes Add to Tasks actions for single notes and omits single-only items in batch selection', () => {
+    const actions: NoteMenuActions = {
+      pinned: false,
+      pin: vi.fn(),
+      rename: vi.fn(),
+      duplicate: vi.fn(),
+      move: vi.fn(),
+      showInDrive: vi.fn(),
+      addToNewTask: vi.fn(),
+      addToExistingTask: vi.fn(),
+      remove: vi.fn(),
+    };
+
+    const single = resolveContextMenuEntries(noteMenuActionTable, { target: actions, count: 1 });
+    expect(single.map((entry) => (entry.kind === 'separator' ? '---' : entry.label))).toEqual([
+      'Pin',
+      'Rename',
+      'Duplicate',
+      'Move…',
+      'Show in Drive',
+      '---',
+      'Add to Tasks: New task',
+      'Add to a task…',
+      '---',
+      'Delete',
+    ]);
+
+    const batch = resolveContextMenuEntries(noteMenuActionTable, { target: actions, count: 2 });
+    expect(batch.map((entry) => (entry.kind === 'separator' ? '---' : entry.label))).toEqual([
+      'Pin',
+      'Move…',
+      '---',
+      'Delete',
+    ]);
   });
 });

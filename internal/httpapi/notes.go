@@ -330,10 +330,38 @@ func registerNotes(api huma.API, deps Dependencies) {
 	})
 }
 
+type scratchpadOutput struct {
+	CacheControl string                   `header:"Cache-Control"`
+	ETag         string                   `header:"ETag"`
+	Body         drive.ScratchpadDocument
+}
+
+type saveScratchpadInput struct {
+	IfMatch string `header:"If-Match" required:"false" doc:"Required strong ETag of the loaded Scratchpad version."`
+	Body    struct {
+		Content string `json:"content" doc:"Complete UTF-8 Markdown Scratchpad content to write verbatim."`
+	}
+}
+
 func registerScratchpad(api huma.API, deps Dependencies) {
-	op := accountOperation("openScratchpadNote", http.MethodPost, notesBasePath+"/scratchpad", "Open or create the pinned Scratchpad note", "Notes")
-	op.Errors = append(op.Errors, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
-	huma.Register(api, op, func(ctx context.Context, _ *struct{}) (*noteDocumentOutput, error) {
+	getOp := accountOperation("getScratchpad", http.MethodGet, notesBasePath+"/scratchpad", "Read the Workspace's private Scratchpad", "Notes")
+	getOp.Errors = append(getOp.Errors, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
+	huma.Register(api, getOp, func(ctx context.Context, _ *struct{}) (*scratchpadOutput, error) {
+		svc, p, err := driveRequest(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		doc, err := svc.GetScratchpad(ctx, p.WorkspaceID)
+		if err != nil {
+			return nil, mapNoteError(ctx, deps, err)
+		}
+		return &scratchpadOutput{CacheControl: "private, no-store", ETag: doc.ETag, Body: doc}, nil
+	})
+
+	saveOp := accountOperation("saveScratchpad", http.MethodPut, notesBasePath+"/scratchpad", "Conditionally save the Workspace's private Scratchpad", "Notes")
+	saveOp.MaxBodyBytes = drive.MaxNoteBytes + (64 << 10)
+	saveOp.Errors = append(saveOp.Errors, http.StatusForbidden, http.StatusPreconditionFailed, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
+	huma.Register(api, saveOp, func(ctx context.Context, input *saveScratchpadInput) (*scratchpadOutput, error) {
 		svc, p, err := driveRequest(ctx, deps)
 		if err != nil {
 			return nil, err
@@ -342,15 +370,17 @@ func registerScratchpad(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		settingsSvc, err := availableSettings(deps)
-		if err != nil {
-			return nil, err
+		if input.IfMatch == "" {
+			prob := NewProblem(http.StatusPreconditionRequired, "if_match_required", "Send the current strong ETag in If-Match to save the Scratchpad.")
+			prob.RequestID = logging.RequestIDFromContext(ctx)
+			return nil, prob
 		}
-		prefs, err := settingsSvc.Preferences(ctx, p.WorkspaceID)
-		if err != nil {
-			return nil, mapSettingsError(ctx, deps.Logger, err)
+		if !strongUploadETag(input.IfMatch) {
+			prob := NewProblem(http.StatusUnprocessableEntity, "invalid_if_match", "Supply one strong ETag in If-Match.")
+			prob.RequestID = logging.RequestIDFromContext(ctx)
+			return nil, prob
 		}
-		doc, err := svc.OpenScratchpadNote(ctx, p.WorkspaceID, prefs.NotesScratchpadID,
+		doc, err := svc.SaveScratchpad(ctx, p.WorkspaceID, input.IfMatch, []byte(input.Body.Content),
 			func(ctx context.Context, q *sqlcgen.Queries) error {
 				if err := accounts.AuthorizeMutation(ctx, q, p, false, false); err != nil {
 					return mapAuthError(ctx, deps.Logger, err)
@@ -360,12 +390,7 @@ func registerScratchpad(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, mapNoteError(ctx, deps, err)
 		}
-		if doc.ID != prefs.NotesScratchpadID {
-			if err := settingsSvc.SetNotesScratchpadID(ctx, p, doc.ID); err != nil {
-				return nil, mapSettingsError(ctx, deps.Logger, err)
-			}
-		}
-		return &noteDocumentOutput{CacheControl: "private, no-store", ETag: doc.ETag, Body: doc}, nil
+		return &scratchpadOutput{CacheControl: "private, no-store", ETag: doc.ETag, Body: doc}, nil
 	})
 }
 

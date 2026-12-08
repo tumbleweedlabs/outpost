@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
@@ -277,8 +279,15 @@ func restore(ctx context.Context, opts RestoreOptions, crashAt string) (RestoreR
 		return RestoreResult{}, errRestoreCrashed
 	}
 
-	// Step 7: Record the post-restore reconcile marker, then clear the
-	// restore record: the restore is complete.
+	// Step 7: Sync private on-disk Scratchpad files from the restored database,
+	// record the post-restore reconcile marker, then clear the restore record.
+	if err := syncRestoredScratchpads(ctx, dataDir, dbPath); err != nil {
+		return RestoreResult{}, fmt.Errorf(
+			"backup: database restored to %s, but failed to sync restored Scratchpad files: %w; "+
+				"re-run 'outpost restore %s' after fixing directory permissions",
+			dbPath, err, absArchive,
+		)
+	}
 	marker := ReconcileMarker{
 		RestoredAt:     now,
 		ArchiveName:    filepath.Base(archivePath),
@@ -583,4 +592,134 @@ func recordRestoreCLIAudit(ctx context.Context, dbPath string, clk clock.Clock, 
 		return false, fmt.Errorf("insert cli restore audit log: %w", err)
 	}
 	return true, nil
+}
+
+func isSafeScratchpadID(workspaceID string) bool {
+	if len(workspaceID) == 0 || len(workspaceID) > 128 {
+		return false
+	}
+	for i := 0; i < len(workspaceID); i++ {
+		c := workspaceID[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// syncRestoredScratchpads reconciles <dataDir>/scratchpads/<workspace_id>.md
+// against the note_scratchpads rows in the restored database so on-disk
+// Scratchpad files match the restored point-in-time snapshot.
+func syncRestoredScratchpads(ctx context.Context, dataDir, dbPath string) error {
+	conn, err := sql.Open("sqlite", buildReadOnlySnapshotDSN(dbPath))
+	if err != nil {
+		return fmt.Errorf("open restored database: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+	conn.SetMaxOpenConns(1)
+
+	desired := make(map[string][]byte)
+	var tableExists int
+	err = conn.QueryRowContext(ctx,
+		"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'note_scratchpads'",
+	).Scan(&tableExists)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("check note_scratchpads table: %w", err)
+	}
+	if err == nil {
+		rows, qErr := conn.QueryContext(ctx, "SELECT workspace_id, content FROM note_scratchpads")
+		if qErr != nil {
+			return fmt.Errorf("query note_scratchpads: %w", qErr)
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var wsID, content string
+			if scanErr := rows.Scan(&wsID, &content); scanErr != nil {
+				return fmt.Errorf("scan note_scratchpads: %w", scanErr)
+			}
+			if !isSafeScratchpadID(wsID) {
+				continue
+			}
+			desired[wsID+".md"] = []byte(content)
+		}
+		if rowsErr := rows.Err(); rowsErr != nil {
+			return fmt.Errorf("iterate note_scratchpads: %w", rowsErr)
+		}
+	}
+
+	scratchDir := filepath.Join(dataDir, "scratchpads")
+	if len(desired) > 0 {
+		if err := os.MkdirAll(scratchDir, 0o700); err != nil {
+			return fmt.Errorf("create scratchpads directory: %w", err)
+		}
+		if err := os.Chmod(scratchDir, 0o700); err != nil {
+			return fmt.Errorf("chmod scratchpads directory: %w", err)
+		}
+	}
+
+	root, err := os.OpenRoot(scratchDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("open scratchpads directory: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	for fileName, content := range desired {
+		tmpName := ".scratchpad-restore-" + uuid.NewString() + ".tmp"
+		f, openErr := root.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if openErr != nil {
+			return fmt.Errorf("create temp scratchpad file %s: %w", fileName, openErr)
+		}
+		if chmodErr := f.Chmod(0o600); chmodErr != nil {
+			_ = f.Close()
+			_ = root.Remove(tmpName)
+			return fmt.Errorf("chmod temp scratchpad file %s: %w", fileName, chmodErr)
+		}
+		if len(content) > 0 {
+			if _, wErr := f.Write(content); wErr != nil {
+				_ = f.Close()
+				_ = root.Remove(tmpName)
+				return fmt.Errorf("write temp scratchpad file %s: %w", fileName, wErr)
+			}
+		}
+		if syncErr := f.Sync(); syncErr != nil {
+			_ = f.Close()
+			_ = root.Remove(tmpName)
+			return fmt.Errorf("sync temp scratchpad file %s: %w", fileName, syncErr)
+		}
+		if closeErr := f.Close(); closeErr != nil {
+			_ = root.Remove(tmpName)
+			return fmt.Errorf("close temp scratchpad file %s: %w", fileName, closeErr)
+		}
+		if renErr := root.Rename(tmpName, fileName); renErr != nil {
+			_ = root.Remove(tmpName)
+			return fmt.Errorf("place restored scratchpad file %s: %w", fileName, renErr)
+		}
+	}
+
+	entries, err := os.ReadDir(scratchDir)
+	if err != nil {
+		return fmt.Errorf("list scratchpads directory: %w", err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() {
+			continue
+		}
+		if strings.HasSuffix(name, ".md") {
+			if _, keep := desired[name]; keep {
+				continue
+			}
+			if rmErr := root.Remove(name); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+				return fmt.Errorf("remove stale scratchpad file %s: %w", name, rmErr)
+			}
+		} else if strings.HasPrefix(name, ".scratchpad-") && strings.HasSuffix(name, ".tmp") {
+			_ = root.Remove(name)
+		}
+	}
+	syncDirBestEffort(scratchDir)
+	return nil
 }

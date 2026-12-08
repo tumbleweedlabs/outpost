@@ -303,7 +303,7 @@ func TestTasksPreferencesWorkbenchIsolationAndHTTP(t *testing.T) {
 	resp, body := doJSONReq(t, f.ti, http.MethodGet, path, nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
 	initial := decodeIsolation[settings.Preferences](t, body)
-	if initial.WorkbenchTaskScope != "columns" || len(initial.WorkbenchTaskColumns) != 0 || len(initial.WorkbenchTaskTags) != 0 || initial.NotesScratchpadID != "" {
+	if initial.WorkbenchTaskScope != "columns" || len(initial.WorkbenchTaskColumns) != 0 || len(initial.WorkbenchTaskTags) != 0 {
 		t.Fatalf("unexpected Workbench defaults: %+v", initial)
 	}
 

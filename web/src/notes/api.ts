@@ -13,6 +13,7 @@ export type NoteSaveResult = components['schemas']['NoteSaveResult'];
 export type NoteRenameResult = components['schemas']['NoteRenameResult'];
 export type NoteList = components['schemas']['NoteList'];
 export type NoteTag = components['schemas']['NoteTag'];
+export type ScratchpadDocument = components['schemas']['ScratchpadDocument'];
 type NoteTagList = components['schemas']['NoteTagList'];
 
 export interface NoteConflictDetails {
@@ -153,8 +154,26 @@ export async function createNoteCreatedRequest(params: CreateNoteRequestParams =
   return data;
 }
 
-export async function openScratchpadRequest(signal?: AbortSignal): Promise<NoteDocument> {
-  return requireData(await apiClient.POST('/api/v1/notes/scratchpad', { signal }));
+export async function getScratchpadRequest(signal?: AbortSignal): Promise<ScratchpadDocument> {
+  return requireData(await apiClient.GET('/api/v1/notes/scratchpad', { signal }));
+}
+
+export async function saveScratchpadRequest(content: string, etag: string): Promise<ScratchpadDocument> {
+  const result = await apiClient.PUT('/api/v1/notes/scratchpad', {
+    params: {
+      header: { 'If-Match': etag },
+    },
+    body: { content },
+  });
+  if (result.response.status === 412) {
+    const problem = result.error as { detail?: string; etag?: string; current_etag?: string; updated_at?: string } | undefined;
+    throw new NoteConflictError({
+      detail: problem?.detail ?? 'Scratchpad changed in storage. Reload the latest version or copy your unsaved text.',
+      etag: problem?.current_etag ?? problem?.etag ?? result.response.headers.get('ETag') ?? undefined,
+      updatedAt: problem?.updated_at,
+    });
+  }
+  return requireData(result);
 }
 
 export async function openTodayRequest(): Promise<NoteDocument> {
