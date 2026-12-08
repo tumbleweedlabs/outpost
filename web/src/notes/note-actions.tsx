@@ -18,6 +18,8 @@ export interface NoteMenuActions {
   duplicate?: () => void;
   move?: () => void;
   showInDrive?: () => void;
+  addToNewTask?: () => void;
+  addToExistingTask?: () => void;
   remove?: () => void;
   /** Styled or Raw, offered in the menu where the toolbar has no room for them (a phone). */
   mode?: { value: 'styled' | 'raw'; set: (mode: 'styled' | 'raw') => void };
@@ -59,6 +61,21 @@ export const noteMenuActionTable = defineContextMenuActions<NoteMenuActions>([
     scope: 'single',
     visible: ({ target }) => Boolean(target.showInDrive),
     onSelect: ({ target }) => target.showInDrive?.(),
+  },
+  {
+    id: 'add-to-tasks-new',
+    label: 'Add to Tasks: New task',
+    scope: 'single',
+    separatorBefore: true,
+    visible: ({ target }) => Boolean(target.addToNewTask),
+    onSelect: ({ target }) => target.addToNewTask?.(),
+  },
+  {
+    id: 'add-to-tasks-existing',
+    label: 'Add to a task…',
+    scope: 'single',
+    visible: ({ target }) => Boolean(target.addToExistingTask),
+    onSelect: ({ target }) => target.addToExistingTask?.(),
   },
   {
     id: 'remove',

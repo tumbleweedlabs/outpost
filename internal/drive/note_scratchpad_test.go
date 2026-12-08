@@ -1,40 +1,54 @@
 package drive_test
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/drive"
-	"github.com/tumbleweedlabs/outpost/internal/settings"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 	"github.com/tumbleweedlabs/outpost/internal/testutil/fakes3"
 )
 
-func openScratchpadHTTP(t testing.TB, ti *testutil.TestInstance, cookie *http.Cookie) drive.NoteDocument {
+func getScratchpadHTTP(t testing.TB, ti *testutil.TestInstance, cookie *http.Cookie) drive.ScratchpadDocument {
 	t.Helper()
-	resp, body := apiclient.DoJSON(t, ti, http.MethodPost, notesBasePath+"/scratchpad", nil, cookie, apiclient.SameOriginHeaders(ti))
+	resp, body := apiclient.DoJSON(t, ti, http.MethodGet, notesBasePath+"/scratchpad", nil, cookie, nil)
 	apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
 	if resp.Header.Get("Cache-Control") != "private, no-store" {
 		t.Fatalf("unexpected Cache-Control: %q", resp.Header.Get("Cache-Control"))
 	}
-	doc := apiclient.Decode[drive.NoteDocument](t, body)
-	if doc.ID == "" || doc.ETag == "" || resp.Header.Get("ETag") != doc.ETag {
+	doc := apiclient.Decode[drive.ScratchpadDocument](t, body)
+	if doc.ETag == "" || resp.Header.Get("ETag") != doc.ETag {
 		t.Fatalf("invalid Scratchpad response: %+v (ETag header=%q)", doc, resp.Header.Get("ETag"))
 	}
 	return doc
 }
 
-func getPreferencesHTTP(t testing.TB, ti *testutil.TestInstance, cookie *http.Cookie) settings.Preferences {
+func saveScratchpadHTTP(t testing.TB, ti *testutil.TestInstance, cookie *http.Cookie, ifMatch, content string) drive.ScratchpadDocument {
 	t.Helper()
-	resp, body := apiclient.DoJSON(t, ti, http.MethodGet, "/api/v1/me/preferences", nil, cookie, nil)
+	headers := apiclient.SameOriginHeaders(ti)
+	headers["If-Match"] = ifMatch
+	resp, body := apiclient.DoJSON(t, ti, http.MethodPut, notesBasePath+"/scratchpad", map[string]string{
+		"content": content,
+	}, cookie, headers)
 	apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
-	return apiclient.Decode[settings.Preferences](t, body)
+	if resp.Header.Get("Cache-Control") != "private, no-store" {
+		t.Fatalf("unexpected Cache-Control: %q", resp.Header.Get("Cache-Control"))
+	}
+	doc := apiclient.Decode[drive.ScratchpadDocument](t, body)
+	if doc.ETag == "" || resp.Header.Get("ETag") != doc.ETag || doc.Content != content || doc.UpdatedAt == nil {
+		t.Fatalf("invalid saved Scratchpad response: %+v (ETag header=%q)", doc, resp.Header.Get("ETag"))
+	}
+	return doc
 }
 
 func listNotesHTTP(t testing.TB, ti *testutil.TestInstance, cookie *http.Cookie) drive.NoteList {
@@ -44,249 +58,291 @@ func listNotesHTTP(t testing.TB, ti *testutil.TestInstance, cookie *http.Cookie)
 	return apiclient.Decode[drive.NoteList](t, body)
 }
 
-func TestScratchpadCreatePinIdempotentRenameAndRecreate(t *testing.T) {
+func TestScratchpadPathSafety(t *testing.T) {
 	t.Parallel()
-	f := newDriveFixture(t)
-	folder := defaultNoteFolder(t, f.TI, f.AliceCookie)
-	other := createNoteHTTP(t, f, map[string]any{"name": "Alpha.md", "content": "# Alpha\n"}, nil)
-
-	// First call creates Notes/Scratchpad.md, pins it in note_pins, and stores notes_scratchpad_id.
-	first := openScratchpadHTTP(t, f.TI, f.AliceCookie)
-	if first.Name != "Scratchpad.md" || first.Path != "Notes/Scratchpad.md" || first.ParentID != folder.ID || !first.InNoteFolder {
-		t.Fatalf("unexpected first Scratchpad: %+v", first)
-	}
-	prefs := getPreferencesHTTP(t, f.TI, f.AliceCookie)
-	if prefs.NotesScratchpadID != first.ID {
-		t.Fatalf("notes_scratchpad_id = %q, want %q", prefs.NotesScratchpadID, first.ID)
-	}
-	notes := listNotesHTTP(t, f.TI, f.AliceCookie)
-	if len(notes.Items) < 2 || notes.Items[0].ID != first.ID || !notes.Items[0].Pinned {
-		t.Fatalf("expected Scratchpad to appear first as pinned in Notes list, got %+v", notes.Items)
-	}
-	if other.ID == first.ID {
-		t.Fatal("Scratchpad collided with unrelated note")
-	}
-
-	// Saving content and calling again returns the updated content with the same ID and no prefs ETag bump.
-	saveHeaders := apiclient.SameOriginHeaders(f.TI)
-	saveHeaders["If-Match"] = first.ETag
-	resp, body := apiclient.DoJSON(t, f.TI, http.MethodPut, notesBasePath+"/"+first.ID, map[string]string{
-		"content": "Quick thought\n",
-	}, f.AliceCookie, saveHeaders)
-	apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
-
-	again := openScratchpadHTTP(t, f.TI, f.AliceCookie)
-	if again.ID != first.ID || again.Content != "Quick thought\n" {
-		t.Fatalf("repeated Scratchpad open = %+v, want id=%s content=%q", again, first.ID, "Quick thought\n")
-	}
-	if afterAgain := getPreferencesHTTP(t, f.TI, f.AliceCookie); afterAgain.ETag != prefs.ETag {
-		t.Fatalf("idempotent Scratchpad open bumped preferences ETag: %q -> %q", prefs.ETag, afterAgain.ETag)
-	}
-
-	// Renaming inside Notes/ still resolves via notes_scratchpad_id without creating a duplicate file.
-	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPatch, notesBasePath+"/"+first.ID, map[string]string{
-		"name": "Quick Pad.md",
-	}, f.AliceCookie, apiclient.SameOriginHeaders(f.TI))
-	apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
-	renamed := openScratchpadHTTP(t, f.TI, f.AliceCookie)
-	if renamed.ID != first.ID || renamed.Name != "Quick Pad.md" || renamed.Content != "Quick thought\n" {
-		t.Fatalf("renamed Scratchpad did not resolve by notes_scratchpad_id: %+v", renamed)
-	}
-
-	// User unpinning the existing Scratchpad is respected while notes_scratchpad_id still resolves.
-	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPut, notesBasePath+"/"+first.ID+"/pin", map[string]bool{
-		"pinned": false,
-	}, f.AliceCookie, apiclient.SameOriginHeaders(f.TI))
-	apiclient.AssertStatus(t, resp, body, http.StatusNoContent, "")
-	_ = openScratchpadHTTP(t, f.TI, f.AliceCookie)
-	for _, item := range listNotesHTTP(t, f.TI, f.AliceCookie).Items {
-		if item.ID == first.ID && item.Pinned {
-			t.Fatalf("opening an already-resolved Scratchpad re-pinned it after user unpinned")
+	valid := []string{"wsp_0193a5b0-1234-7000-8000-000000000001", "ws_alice", "workspace-123"}
+	for _, id := range valid {
+		if !drive.IsSafeScratchpadWorkspaceID(id) {
+			t.Errorf("IsSafeScratchpadWorkspaceID(%q) = false, want true", id)
+		}
+		got, err := drive.ScratchpadPath("/var/lib/outpost", id)
+		if err != nil {
+			t.Errorf("ScratchpadPath(%q): %v", id, err)
+		}
+		want := filepath.Join("/var/lib/outpost", "scratchpads", id+".md")
+		if got != want {
+			t.Errorf("ScratchpadPath(%q) = %q, want %q", id, got, want)
 		}
 	}
 
-	// Trashing the Scratchpad causes the next call to recreate a fresh pinned Notes/Scratchpad.md.
-	trashDriveSelection(t, f, first.ID)
-	afterTrash := openScratchpadHTTP(t, f.TI, f.AliceCookie)
-	if afterTrash.ID == first.ID || afterTrash.Name != "Scratchpad.md" || afterTrash.Content != "" {
-		t.Fatalf("Scratchpad after trash = %+v, want fresh empty Scratchpad.md (old id=%s)", afterTrash, first.ID)
+	invalid := []string{
+		"",
+		".",
+		"..",
+		"../secret",
+		"a/b",
+		`a\b`,
+		"ws\x00evil",
+		"ws space",
+		"ws.md",
+		strings.Repeat("a", 129),
 	}
-	if p := getPreferencesHTTP(t, f.TI, f.AliceCookie); p.NotesScratchpadID != afterTrash.ID {
-		t.Fatalf("notes_scratchpad_id after trash = %q, want %q", p.NotesScratchpadID, afterTrash.ID)
+	for _, id := range invalid {
+		if drive.IsSafeScratchpadWorkspaceID(id) {
+			t.Errorf("IsSafeScratchpadWorkspaceID(%q) = true, want false", id)
+		}
+		if _, err := drive.ScratchpadPath("/var/lib/outpost", id); err == nil {
+			t.Errorf("ScratchpadPath(%q) succeeded, want error", id)
+		}
 	}
-	if list := listNotesHTTP(t, f.TI, f.AliceCookie); len(list.Items) == 0 || list.Items[0].ID != afterTrash.ID || !list.Items[0].Pinned {
-		t.Fatalf("recreated Scratchpad after trash is not pinned: %+v", list.Items)
-	}
-
-	// Permanently deleting the Scratchpad causes the next call to recreate it cleanly.
-	trashDriveSelection(t, f, afterTrash.ID)
-	resp, body = apiclient.DoJSON(t, f.TI, http.MethodDelete, driveTrashPath+"/"+afterTrash.ID, nil, f.AliceCookie, apiclient.SameOriginHeaders(f.TI))
-	apiclient.AssertStatus(t, resp, body, http.StatusNoContent, "")
-	afterPermDelete := openScratchpadHTTP(t, f.TI, f.AliceCookie)
-	if afterPermDelete.ID == afterTrash.ID || afterPermDelete.Name != "Scratchpad.md" {
-		t.Fatalf("Scratchpad after permanent delete = %+v, want fresh Scratchpad.md", afterPermDelete)
-	}
-	if p := getPreferencesHTTP(t, f.TI, f.AliceCookie); p.NotesScratchpadID != afterPermDelete.ID {
-		t.Fatalf("notes_scratchpad_id after permanent delete = %q, want %q", p.NotesScratchpadID, afterPermDelete.ID)
-	}
-	if list := listNotesHTTP(t, f.TI, f.AliceCookie); len(list.Items) == 0 || list.Items[0].ID != afterPermDelete.ID || !list.Items[0].Pinned {
-		t.Fatalf("recreated Scratchpad after permanent delete is not pinned: %+v", list.Items)
-	}
-
-	// Externally deleting Notes/Scratchpad.md on disk (before scan) still recreates cleanly.
-	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
-	if err := os.Remove(filepath.Join(root, "Notes", "Scratchpad.md")); err != nil {
-		t.Fatalf("remove Scratchpad.md externally: %v", err)
-	}
-	afterExternalDelete := openScratchpadHTTP(t, f.TI, f.AliceCookie)
-	if afterExternalDelete.ID == afterPermDelete.ID || afterExternalDelete.Name != "Scratchpad.md" {
-		t.Fatalf("Scratchpad after external delete = %+v, want fresh Scratchpad.md", afterExternalDelete)
-	}
-	if p := getPreferencesHTTP(t, f.TI, f.AliceCookie); p.NotesScratchpadID != afterExternalDelete.ID {
-		t.Fatalf("notes_scratchpad_id after external delete = %q, want %q", p.NotesScratchpadID, afterExternalDelete.ID)
-	}
-	if list := listNotesHTTP(t, f.TI, f.AliceCookie); len(list.Items) == 0 || list.Items[0].ID != afterExternalDelete.ID || !list.Items[0].Pinned {
-		t.Fatalf("recreated Scratchpad after external delete is not pinned: %+v", list.Items)
-	}
-
-	// Moving the Scratchpad outside registered Note Folders causes the next call to create a fresh Scratchpad in Notes/.
-	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPost, driveItemsPath+"/transfer", map[string]any{
-		"item_ids":  []string{afterExternalDelete.ID},
-		"operation": "move",
-	}, f.AliceCookie, apiclient.SameOriginHeaders(f.TI))
-	apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
-	afterMoveOut := openScratchpadHTTP(t, f.TI, f.AliceCookie)
-	if afterMoveOut.ID == afterExternalDelete.ID || afterMoveOut.Path != "Notes/Scratchpad.md" || !afterMoveOut.InNoteFolder {
-		t.Fatalf("Scratchpad after moving outside Notes = %+v, want fresh Notes/Scratchpad.md", afterMoveOut)
-	}
-	if p := getPreferencesHTTP(t, f.TI, f.AliceCookie); p.NotesScratchpadID != afterMoveOut.ID {
-		t.Fatalf("notes_scratchpad_id after moving outside Notes = %q, want %q", p.NotesScratchpadID, afterMoveOut.ID)
+	if _, err := drive.ScratchpadPath("", "ws_alice"); err == nil {
+		t.Error("ScratchpadPath with empty dataDir succeeded, want error")
 	}
 }
 
-func TestScratchpadConcurrentAndExternalAdoption(t *testing.T) {
+func TestScratchpadPrivateDiskStorageConcurrencySSEAndLifecycle(t *testing.T) {
 	t.Parallel()
 	f := newDriveFixture(t)
 
-	// Concurrent opens create exactly one Scratchpad.md and all callers get the same ID.
-	type openResult struct {
-		resp *http.Response
-		body []byte
-		err  error
+	scratchPath, err := drive.ScratchpadPath(f.TI.DataDir, f.Alice.WorkspaceID)
+	if err != nil {
+		t.Fatalf("ScratchpadPath: %v", err)
 	}
-	const parallel = 8
+
+	// Untouched GET returns empty content and deterministic strong ETag without creating a file.
+	initial := getScratchpadHTTP(t, f.TI, f.AliceCookie)
+	if initial.Content != "" || initial.UpdatedAt != nil {
+		t.Fatalf("unexpected initial Scratchpad: %+v", initial)
+	}
+	if _, err := os.Stat(scratchPath); !os.IsNotExist(err) {
+		t.Fatalf("GET on untouched Scratchpad created file on disk: err=%v", err)
+	}
+
+	// Missing and malformed If-Match are rejected.
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodPut, notesBasePath+"/scratchpad", map[string]string{
+		"content": "no if-match",
+	}, f.AliceCookie, apiclient.SameOriginHeaders(f.TI))
+	apiclient.AssertStatus(t, resp, body, http.StatusPreconditionRequired, "if_match_required")
+
+	badHeaders := apiclient.SameOriginHeaders(f.TI)
+	badHeaders["If-Match"] = "not-a-strong-etag"
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPut, notesBasePath+"/scratchpad", map[string]string{
+		"content": "bad if-match",
+	}, f.AliceCookie, badHeaders)
+	apiclient.AssertStatus(t, resp, body, http.StatusUnprocessableEntity, "invalid_if_match")
+
+	// Save writes private file under <data_dir>/scratchpads/<workspace_id>.md (0700 dir, 0600 file),
+	// never touches Drive Notes/ or note_pins, and publishes a sync/SSE change.
+	saved := saveScratchpadHTTP(t, f.TI, f.AliceCookie, initial.ETag, "# Quick note\n\n- [ ] Ship it\n")
+	if saved.ETag == initial.ETag {
+		t.Fatalf("expected ETag to change after save, stayed %q", saved.ETag)
+	}
+
+	dirInfo, err := os.Stat(filepath.Dir(scratchPath))
+	if err != nil {
+		t.Fatalf("stat scratchpads dir: %v", err)
+	}
+	if perm := dirInfo.Mode().Perm(); perm != 0o700 {
+		t.Fatalf("scratchpads dir perm = %#o, want 0700", perm)
+	}
+	fileInfo, err := os.Stat(scratchPath)
+	if err != nil {
+		t.Fatalf("stat scratchpad file: %v", err)
+	}
+	if perm := fileInfo.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("scratchpad file perm = %#o, want 0600", perm)
+	}
+	diskBytes, err := os.ReadFile(scratchPath)
+	if err != nil {
+		t.Fatalf("read scratchpad file: %v", err)
+	}
+	if string(diskBytes) != "# Quick note\n\n- [ ] Ship it\n" {
+		t.Fatalf("disk bytes = %q, want saved content", string(diskBytes))
+	}
+
+	// Never creates Notes/Scratchpad.md in Drive or pins anything in Notes.
+	aliceDriveNotes := filepath.Join(f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID), "Notes", "Scratchpad.md")
+	if _, err := os.Stat(aliceDriveNotes); !os.IsNotExist(err) {
+		t.Fatalf("Scratchpad unexpectedly appeared in Drive Notes/: err=%v", err)
+	}
+	if list := listNotesHTTP(t, f.TI, f.AliceCookie); len(list.Items) != 0 {
+		t.Fatalf("Scratchpad unexpectedly appeared in Notes listing: %+v", list.Items)
+	}
+	var pinCount int
+	if err := f.TI.DB.Reader().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM note_pins WHERE workspace_id = ?`, f.Alice.WorkspaceID).Scan(&pinCount); err != nil {
+		t.Fatalf("count note_pins: %v", err)
+	}
+	if pinCount != 0 {
+		t.Fatalf("expected 0 note_pins, got %d", pinCount)
+	}
+
+	// Verify workspace_changes recorded the realtime scratchpad change.
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodGet, "/api/v1/sync/changes?pillars=notes", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
+	var changes struct {
+		Items []struct {
+			Pillar       string `json:"pillar"`
+			ResourceType string `json:"resource_type"`
+			ResourceID   string `json:"resource_id"`
+			Op           string `json:"op"`
+			ETag         string `json:"etag"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(body, &changes); err != nil {
+		t.Fatalf("decode sync changes: %v", err)
+	}
+	foundChange := false
+	for _, ch := range changes.Items {
+		if ch.Pillar == "notes" && ch.ResourceType == "scratchpad" && ch.ResourceID == "scratchpad" && ch.Op == "upsert" && ch.ETag == saved.ETag {
+			foundChange = true
+			break
+		}
+	}
+	if !foundChange {
+		t.Fatalf("expected notes/scratchpad upsert change in workspace_changes, got %+v", changes.Items)
+	}
+
+	// Stale If-Match returns 412 version_conflict with current_etag and leaves file untouched.
+	staleHeaders := apiclient.SameOriginHeaders(f.TI)
+	staleHeaders["If-Match"] = initial.ETag
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPut, notesBasePath+"/scratchpad", map[string]string{
+		"content": "stale overwrite",
+	}, f.AliceCookie, staleHeaders)
+	apiclient.AssertStatus(t, resp, body, http.StatusPreconditionFailed, "version_conflict")
+	if resp.Header.Get("ETag") != saved.ETag {
+		t.Fatalf("412 ETag header = %q, want %q", resp.Header.Get("ETag"), saved.ETag)
+	}
+
+	// Oversized content returns 413 note_too_large.
+	tooBigHeaders := apiclient.SameOriginHeaders(f.TI)
+	tooBigHeaders["If-Match"] = saved.ETag
+	oversized := strings.Repeat("x", drive.MaxNoteBytes+1)
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPut, notesBasePath+"/scratchpad", map[string]string{
+		"content": oversized,
+	}, f.AliceCookie, tooBigHeaders)
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized status = %d, want 413 (body=%s)", resp.StatusCode, body)
+	}
+
+	// Concurrent writers against the same ETag: exactly one succeeds and the rest get 412.
+	const writers = 6
 	start := make(chan struct{})
-	results := make(chan openResult, parallel)
-	headers := apiclient.SameOriginHeaders(f.TI)
+	statuses := make(chan int, writers)
 	var wg sync.WaitGroup
-	for range parallel {
+	for i := range writers {
 		wg.Go(func() {
 			<-start
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, f.TI.URL+notesBasePath+"/scratchpad", nil)
+			payload, _ := json.Marshal(map[string]string{"content": "writer-" + string(rune('a'+i))})
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, f.TI.URL+notesBasePath+"/scratchpad", bytes.NewReader(payload))
 			if err != nil {
-				results <- openResult{err: err}
+				statuses <- 0
 				return
 			}
-			req.AddCookie(f.AliceCookie)
-			for k, v := range headers {
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("If-Match", saved.ETag)
+			for k, v := range apiclient.SameOriginHeaders(f.TI) {
 				req.Header.Set(k, v)
 			}
-			resp, err := f.TI.Client.Do(req)
+			req.AddCookie(f.AliceCookie)
+			r, err := f.TI.Client.Do(req)
 			if err != nil {
-				results <- openResult{err: err}
+				statuses <- 0
 				return
 			}
-			body, readErr := io.ReadAll(resp.Body)
-			_ = resp.Body.Close()
-			results <- openResult{resp: resp, body: body, err: readErr}
+			_, _ = io.Copy(io.Discard, r.Body)
+			_ = r.Body.Close()
+			statuses <- r.StatusCode
 		})
 	}
 	close(start)
 	wg.Wait()
-	close(results)
-
-	var gotID string
-	for res := range results {
-		if res.err != nil {
-			t.Fatalf("concurrent Scratchpad request failed: %v", res.err)
-		}
-		apiclient.AssertStatus(t, res.resp, res.body, http.StatusOK, "")
-		doc := apiclient.Decode[drive.NoteDocument](t, res.body)
-		if doc.ID == "" || doc.ETag == "" || res.resp.Header.Get("ETag") != doc.ETag {
-			t.Fatalf("invalid concurrent Scratchpad response: %+v", doc)
-		}
-		if gotID == "" {
-			gotID = doc.ID
-		}
-		if doc.ID != gotID || doc.Path != "Notes/Scratchpad.md" {
-			t.Errorf("unexpected concurrent Scratchpad response: %+v (want id=%s)", doc, gotID)
+	close(statuses)
+	okCount, conflictCount := 0, 0
+	for code := range statuses {
+		switch code {
+		case http.StatusOK:
+			okCount++
+		case http.StatusPreconditionFailed:
+			conflictCount++
+		default:
+			t.Fatalf("unexpected concurrent write status %d", code)
 		}
 	}
-	entries, err := os.ReadDir(filepath.Join(f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID), "Notes"))
-	if err != nil || len(entries) != 1 || entries[0].Name() != "Scratchpad.md" {
-		t.Fatalf("expected single Scratchpad.md in Notes, got %v (%v)", entries, err)
-	}
-	if p := getPreferencesHTTP(t, f.TI, f.AliceCookie); p.NotesScratchpadID != gotID {
-		t.Fatalf("notes_scratchpad_id = %q, want %q", p.NotesScratchpadID, gotID)
-	}
-	if list := listNotesHTTP(t, f.TI, f.AliceCookie); len(list.Items) != 1 || !list.Items[0].Pinned {
-		t.Fatalf("expected single pinned Scratchpad, got %+v", list.Items)
+	if okCount != 1 || conflictCount != writers-1 {
+		t.Fatalf("concurrent writers: ok=%d conflict=%d, want 1 and %d", okCount, conflictCount, writers-1)
 	}
 
-	// Pre-existing external Notes/Scratchpad.md (not yet scanned, no saved ID) is adopted, preserved, and pinned.
-	bobRoot := f.TI.WorkspaceStoragePath(t, f.Bob.WorkspaceID)
-	apiclient.WriteFixtureFile(t, filepath.Join(bobRoot, "Notes", "Scratchpad.md"), []byte("External scratch\r\n"))
-	adopted := openScratchpadHTTP(t, f.TI, f.BobCookie)
-	if adopted.Name != "Scratchpad.md" || adopted.Content != "External scratch\r\n" {
-		t.Fatalf("did not adopt external Scratchpad.md: %+v", adopted)
+	// Re-materialization: if the disk file is removed, GET restores it from the SQLite mirror.
+	latest := getScratchpadHTTP(t, f.TI, f.AliceCookie)
+	if err := os.Remove(scratchPath); err != nil {
+		t.Fatalf("remove scratchpad file: %v", err)
 	}
-	if p := getPreferencesHTTP(t, f.TI, f.BobCookie); p.NotesScratchpadID != adopted.ID {
-		t.Fatalf("Bob notes_scratchpad_id = %q, want %q", p.NotesScratchpadID, adopted.ID)
+	rematerialized := getScratchpadHTTP(t, f.TI, f.AliceCookie)
+	if rematerialized.Content != latest.Content || rematerialized.ETag != latest.ETag {
+		t.Fatalf("rematerialized = %+v, want %+v", rematerialized, latest)
 	}
-	if list := listNotesHTTP(t, f.TI, f.BobCookie); len(list.Items) != 1 || list.Items[0].ID != adopted.ID || !list.Items[0].Pinned {
-		t.Fatalf("adopted Scratchpad is not pinned: %+v", list.Items)
+	diskAfter, err := os.ReadFile(scratchPath)
+	if err != nil || string(diskAfter) != latest.Content {
+		t.Fatalf("rematerialized disk file = %q (%v), want %q", string(diskAfter), err, latest.Content)
+	}
+
+	// External disk edit is detected on next GET and bumps ETag.
+	if err := os.WriteFile(scratchPath, []byte("Edited directly on disk\n"), 0o600); err != nil {
+		t.Fatalf("external disk edit: %v", err)
+	}
+	afterExternal := getScratchpadHTTP(t, f.TI, f.AliceCookie)
+	if afterExternal.Content != "Edited directly on disk\n" || afterExternal.ETag == latest.ETag {
+		t.Fatalf("external disk edit not detected: %+v (prev etag=%q)", afterExternal, latest.ETag)
+	}
+
+	// Deleting the User removes both the SQLite row and the private .md file on disk.
+	stepUp(t, f.TI, f.AdminCookie)
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodDelete, "/api/v1/admin/users/"+f.Alice.ID, nil, f.AdminCookie, apiclient.SameOriginHeaders(f.TI))
+	apiclient.AssertStatus(t, resp, body, http.StatusNoContent, "")
+	if _, err := os.Stat(scratchPath); !os.IsNotExist(err) {
+		t.Fatalf("deleted user's scratchpad file still exists on disk: err=%v", err)
+	}
+	var dbRows int
+	if err := f.TI.DB.Reader().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM note_scratchpads WHERE workspace_id = ?`, f.Alice.WorkspaceID).Scan(&dbRows); err != nil {
+		t.Fatalf("count note_scratchpads after delete: %v", err)
+	}
+	if dbRows != 0 {
+		t.Fatalf("expected 0 note_scratchpads rows for deleted workspace, got %d", dbRows)
 	}
 }
 
-func TestS3ScratchpadReadOnlyOpensExistingAndRejectsMissing(t *testing.T) {
+func TestS3ReadOnlyWorkspaceScratchpadStillWorksLocally(t *testing.T) {
 	t.Parallel()
-	const bucket = "scratchpad-s3-bucket"
+	const bucket = "scratchpad-s3-readonly-bucket"
 	s3 := fakes3.New(t, fakes3.TestAccessKey, fakes3.TestSecretKey, fakes3.TestRegion, bucket)
-	s3.Put(bucket, "alice/Notes/Scratchpad.md", []byte("Existing S3 scratch\r\n"), time.Time{})
-	s3.Put(bucket, "bob/Notes/Keep.md", []byte("Keep folder present\n"), time.Time{})
+	s3.Put(bucket, "alice/Notes/Keep.md", []byte("Keep folder present\n"), time.Time{})
 
 	f := newDriveFixture(t, testutil.WithS3HTTPClient(s3.Client()), testutil.WithStartTime(time.Date(2026, 3, 7, 8, 30, 0, 0, time.UTC)))
-
-	// Attach Alice's S3 workspace as read-only while Scratchpad.md already exists in S3 (notes_scratchpad_id unset).
 	attachWorkspaceS3(t, f.TI, f.AdminCookie, f.Alice.ID, s3, bucket, "alice", true)
-	// Attach Bob's S3 workspace as read-only with NO Scratchpad.md in S3.
-	attachWorkspaceS3(t, f.TI, f.AdminCookie, f.Bob.ID, s3, bucket, "bob", true)
 
-	// Block all S3 writes to prove read-only Scratchpad open never writes to S3.
+	// Block all S3 writes to prove Scratchpad never touches S3.
 	s3.FailWrite(http.MethodPut, "*", http.StatusForbidden)
 
-	// Alice opens existing Scratchpad on read-only S3 even with notes_scratchpad_id unset.
-	aliceDoc := openScratchpadHTTP(t, f.TI, f.AliceCookie)
-	if aliceDoc.Name != "Scratchpad.md" || aliceDoc.Content != "Existing S3 scratch\r\n" {
-		t.Fatalf("read-only S3 did not open existing Scratchpad: %+v", aliceDoc)
+	initial := getScratchpadHTTP(t, f.TI, f.AliceCookie)
+	saved := saveScratchpadHTTP(t, f.TI, f.AliceCookie, initial.ETag, "Private local scratchpad on read-only S3\n")
+	if saved.Content != "Private local scratchpad on read-only S3\n" {
+		t.Fatalf("unexpected saved content: %+v", saved)
 	}
-	if p := getPreferencesHTTP(t, f.TI, f.AliceCookie); p.NotesScratchpadID != aliceDoc.ID {
-		t.Fatalf("Alice notes_scratchpad_id = %q, want %q", p.NotesScratchpadID, aliceDoc.ID)
+	reloaded := getScratchpadHTTP(t, f.TI, f.AliceCookie)
+	if reloaded.Content != saved.Content || reloaded.ETag != saved.ETag {
+		t.Fatalf("reloaded = %+v, want %+v", reloaded, saved)
 	}
-	if list := listNotesHTTP(t, f.TI, f.AliceCookie); len(list.Items) == 0 || list.Items[0].ID != aliceDoc.ID || !list.Items[0].Pinned {
-		t.Fatalf("read-only S3 Scratchpad was not pinned in DB: %+v", list.Items)
-	}
-
-	// Second call resolves directly by notes_scratchpad_id on read-only S3.
-	aliceAgain := openScratchpadHTTP(t, f.TI, f.AliceCookie)
-	if aliceAgain.ID != aliceDoc.ID || aliceAgain.Content != "Existing S3 scratch\r\n" {
-		t.Fatalf("second read-only S3 Scratchpad open = %+v, want id=%s", aliceAgain, aliceDoc.ID)
-	}
-
-	// Bob has no Scratchpad on his read-only S3 workspace -> 403 storage_read_only without writing to S3.
-	resp, body := apiclient.DoJSON(t, f.TI, http.MethodPost, notesBasePath+"/scratchpad", nil, f.BobCookie, apiclient.SameOriginHeaders(f.TI))
-	apiclient.AssertStatus(t, resp, body, http.StatusForbidden, "storage_read_only")
-	if _, found := s3.Object(bucket, "bob/Notes/Scratchpad.md"); found {
-		t.Fatal("Scratchpad wrote to a read-only S3 Storage Backend")
+	if _, found := s3.Object(bucket, "alice/Notes/Scratchpad.md"); found {
+		t.Fatal("Scratchpad unexpectedly wrote to S3")
 	}
 }
+
+func stepUp(t testing.TB, ti *testutil.TestInstance, cookie *http.Cookie) {
+	t.Helper()
+	resp, body := apiclient.DoJSON(t, ti, http.MethodPost, "/api/v1/auth/step-up", map[string]string{
+		"password": testPassword,
+	}, cookie, apiclient.SameOriginHeaders(ti))
+	apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
+}
+
+var _ = context.Background

@@ -949,7 +949,7 @@ test.describe('Workbench cross-pillar Task hosts on phones (< 768px)', () => {
   });
 });
 
-test('Workbench Scratchpad opens pinned Scratchpad.md on /tasks, flushes on close, and syncs same-tab and cross-tab with Notes without 412 conflicts', async ({
+test('Workbench Scratchpad uses private on-disk storage, exposes rich-text toolbar, flushes on close, and syncs same-tab and cross-tab with Notes -> Scratchpad without 412 conflicts', async ({
   page,
   context,
   origin,
@@ -964,64 +964,94 @@ test('Workbench Scratchpad opens pinned Scratchpad.md on /tasks, flushes on clos
     }
   });
 
-  // On desktop /tasks, opening Workbench opens Scratchpad directly (Tasks tab hidden).
+  // On desktop /tasks, opening Workbench opens Scratchpad directly (Tasks tab hidden)
+  // via GET /api/v1/notes/scratchpad without creating any Drive file in Notes/.
   await page.goto('/tasks');
   await expect(page.getByTestId('workbench-toggle')).toBeVisible();
 
   const openScratchpadResp = page.waitForResponse(
-    (r) => r.url().endsWith('/api/v1/notes/scratchpad') && r.request().method() === 'POST' && r.ok(),
+    (r) => r.url().endsWith('/api/v1/notes/scratchpad') && r.request().method() === 'GET' && r.ok(),
   );
   await page.getByTestId('workbench-toggle').click();
-  const scratchpadDoc = (await (await openScratchpadResp).json()) as { id: string; path: string };
+  await openScratchpadResp;
 
   await expect(page.getByTestId('workbench-tab-tasks')).toHaveCount(0);
   await expect(page.getByTestId('workbench-panel-scratchpad')).toBeVisible();
+  const wbPanel = page.getByTestId('workbench-scratchpad');
   const wbEditor = page.getByTestId('workbench-scratchpad-editor').locator('.cm-content');
   await expect(wbEditor).toBeVisible();
 
-  // Type and immediately close Workbench before the 450ms autosave debounce fires:
-  // unmount flushes pending edits cleanly.
+  // Full Notes rich-text formatting toolbar (Aa, Bold, Italic, Checklist, Link) is present and works.
+  const wbFormatBar = wbPanel.getByTestId('notes-format-bar');
+  await expect(wbFormatBar).toBeVisible();
+  await expect(wbFormatBar.getByRole('button', { name: 'Text style' })).toBeVisible();
+  await expect(wbFormatBar.getByRole('button', { name: 'Bold' })).toBeVisible();
+  await expect(wbFormatBar.getByRole('button', { name: 'Italic' })).toBeVisible();
+  await expect(wbFormatBar.getByRole('button', { name: 'Checklist' })).toBeVisible();
+  await expect(wbFormatBar.getByRole('button', { name: 'Link' })).toBeVisible();
+
+  // Type, apply Checklist formatting via toolbar, and immediately close Workbench before the
+  // 450ms autosave debounce fires: unmount flushes pending edits cleanly.
   let putsBeforeClose = 0;
   let closedClicked = false;
   page.on('request', (req) => {
-    if (req.url().includes(`/api/v1/notes/${scratchpadDoc.id}`) && req.method() === 'PUT' && !closedClicked) {
+    if (req.url().endsWith('/api/v1/notes/scratchpad') && req.method() === 'PUT' && !closedClicked) {
       putsBeforeClose += 1;
     }
   });
   await wbEditor.click();
   await page.keyboard.insertText('Flushed on close');
+  await wbFormatBar.getByRole('button', { name: 'Checklist' }).click();
   const closeFlushResp = page.waitForResponse(
-    (r) => r.url().includes(`/api/v1/notes/${scratchpadDoc.id}`) && r.request().method() === 'PUT' && r.ok(),
+    (r) => r.url().endsWith('/api/v1/notes/scratchpad') && r.request().method() === 'PUT' && r.ok(),
   );
   closedClicked = true;
   await page.getByTestId('workbench-close').click();
-  await closeFlushResp;
+  const flushedDoc = (await (await closeFlushResp).json()) as { content: string };
+  expect(flushedDoc.content).toBe('- [ ] Flushed on close');
   expect(putsBeforeClose).toBe(0);
   await expect(page.getByTestId('workbench-drawer')).toHaveCount(0);
 
-  // Navigate to Notes: Scratchpad.md appears under Pinned and contains the flushed text.
+  // Scratchpad does NOT appear in Notes listing or Drive Notes/.
+  const notesListRes = await context.request.get(`${origin}/api/v1/notes`);
+  await expect(notesListRes).toBeOK();
+  const notesList = (await notesListRes.json()) as { items: { title: string }[] };
+  expect(notesList.items).toEqual([]);
+
+  // Navigate to Notes: Scratchpad is a dedicated top-level item in the Notes App Drawer
+  // right under All notes and Today (above Folders).
   await page.getByTestId('nav-notes').click();
   await expect(page).toHaveURL(/\/notes/);
-  const pinnedRegion = page.getByTestId('notes-list-pane').getByRole('region', { name: 'Pinned' });
-  const scratchpadLink = pinnedRegion.getByRole('link', { name: /^Scratchpad/ });
-  await expect(scratchpadLink).toBeVisible();
-  await scratchpadLink.click();
+  const notesDrawerNav = page.getByRole('navigation', { name: 'Note Folders' });
+  const scratchpadNavBtn = notesDrawerNav.getByTestId('notes-nav-scratchpad');
+  await expect(scratchpadNavBtn).toBeVisible();
+  await expect(notesDrawerNav.locator('> ul.notes-tree > li .notes-folder-top')).toHaveText([
+    'All notes',
+    'Today',
+    'Scratchpad',
+  ]);
 
-  const notePane = page.getByTestId('note-editor-pane');
-  const notesEditor = notePane.getByTestId('markdown-editor').locator('.cm-content');
+  await scratchpadNavBtn.click();
+  await expect(page).toHaveURL(/\/notes\?.*view=scratchpad/);
+  await expect(scratchpadNavBtn).toHaveAttribute('aria-current', 'page');
+
+  const scratchpadPane = page.getByTestId('notes-scratchpad-pane');
+  await expect(scratchpadPane).toBeVisible();
+  await expect(scratchpadPane.getByTestId('notes-format-bar')).toBeVisible();
+  const notesEditor = scratchpadPane.getByTestId('notes-scratchpad-editor').locator('.cm-content');
   await expect(notesEditor).toContainText('Flushed on close');
 
-  // Open Workbench Scratchpad beside the open Notes Scratchpad.md (same tab, shared NoteSession).
+  // Open Workbench Scratchpad beside Notes -> Scratchpad (same tab, shared session).
   await page.getByTestId('workbench-toggle').click();
   await page.getByTestId('workbench-tab-scratchpad').click();
   await expect(wbEditor).toContainText('Flushed on close');
 
   // Same-tab sync: Workbench -> Notes (live while typing, single PUT, zero 412).
   const saveFromWb = page.waitForResponse(
-    (r) => r.url().includes(`/api/v1/notes/${scratchpadDoc.id}`) && r.request().method() === 'PUT' && r.ok(),
+    (r) => r.url().endsWith('/api/v1/notes/scratchpad') && r.request().method() === 'PUT' && r.ok(),
   );
   await wbEditor.click();
-  await page.keyboard.press('End');
+  await page.keyboard.press('ControlOrMeta+End');
   await page.keyboard.press('Enter');
   await page.keyboard.type('Edited in Workbench');
   await expect(notesEditor).toContainText('Edited in Workbench');
@@ -1029,7 +1059,7 @@ test('Workbench Scratchpad opens pinned Scratchpad.md on /tasks, flushes on clos
 
   // Same-tab sync: Notes -> Workbench (live while typing, single PUT, zero 412).
   const saveFromNotes = page.waitForResponse(
-    (r) => r.url().includes(`/api/v1/notes/${scratchpadDoc.id}`) && r.request().method() === 'PUT' && r.ok(),
+    (r) => r.url().endsWith('/api/v1/notes/scratchpad') && r.request().method() === 'PUT' && r.ok(),
   );
   await notesEditor.click();
   await page.keyboard.press('ControlOrMeta+End');
@@ -1040,16 +1070,16 @@ test('Workbench Scratchpad opens pinned Scratchpad.md on /tasks, flushes on clos
 
   expect(conflicts).toEqual([]);
 
-  // Cross-tab sync: second browser tab viewing Scratchpad.md syncs in both directions via SSE.
+  // Cross-tab sync: second browser tab viewing /notes?view=scratchpad syncs in both directions via SSE.
   const secondPage = await context.newPage();
   await secondPage.setViewportSize({ width: 1440, height: 900 });
-  await secondPage.goto(`${origin}/notes/${scratchpadDoc.id}`);
-  const secondNotesEditor = secondPage.getByTestId('note-editor-pane').getByTestId('markdown-editor').locator('.cm-content');
+  await secondPage.goto(`${origin}/notes?view=scratchpad`);
+  const secondNotesEditor = secondPage.getByTestId('notes-scratchpad-pane').getByTestId('notes-scratchpad-editor').locator('.cm-content');
   await expect(secondNotesEditor).toContainText('Edited in Notes');
 
-  // Tab 1 (Workbench) -> Tab 2 (Notes).
+  // Tab 1 (Workbench) -> Tab 2 (Notes -> Scratchpad).
   const saveCrossTab1 = page.waitForResponse(
-    (r) => r.url().includes(`/api/v1/notes/${scratchpadDoc.id}`) && r.request().method() === 'PUT' && r.ok(),
+    (r) => r.url().endsWith('/api/v1/notes/scratchpad') && r.request().method() === 'PUT' && r.ok(),
   );
   await wbEditor.click();
   await page.keyboard.press('ControlOrMeta+End');
@@ -1058,9 +1088,9 @@ test('Workbench Scratchpad opens pinned Scratchpad.md on /tasks, flushes on clos
   await saveCrossTab1;
   await expect(secondNotesEditor).toContainText('Cross-tab from Workbench');
 
-  // Tab 2 (Notes) -> Tab 1 (Workbench & Notes).
+  // Tab 2 (Notes -> Scratchpad) -> Tab 1 (Workbench & Notes -> Scratchpad).
   const saveCrossTab2 = secondPage.waitForResponse(
-    (r) => r.url().includes(`/api/v1/notes/${scratchpadDoc.id}`) && r.request().method() === 'PUT' && r.ok(),
+    (r) => r.url().endsWith('/api/v1/notes/scratchpad') && r.request().method() === 'PUT' && r.ok(),
   );
   await secondNotesEditor.click();
   await secondPage.keyboard.press('ControlOrMeta+End');
@@ -1072,6 +1102,13 @@ test('Workbench Scratchpad opens pinned Scratchpad.md on /tasks, flushes on clos
 
   expect(conflicts).toEqual([]);
   await secondPage.close();
+
+  // Clicking "Open Scratchpad in Notes" from another pillar deep-links straight to /notes?view=scratchpad.
+  await page.getByTestId('nav-contacts').click();
+  await expect(page).toHaveURL(/\/contacts/);
+  await page.getByTestId('workbench-scratchpad-open-notes').click();
+  await expect(page).toHaveURL(/\/notes\?.*view=scratchpad/);
+  await expect(page.getByTestId('notes-scratchpad-pane')).toBeVisible();
 });
 
 test('Workbench Scratchpad Save as Note flushes first, sends Idempotency-Key, preserves text on failure, clears only after 201 Created, and opens note from toast', async ({
@@ -1086,11 +1123,11 @@ test('Workbench Scratchpad Save as Note flushes first, sends Idempotency-Key, pr
   await expect(page.getByRole('button', { name: 'Today', exact: true })).toBeVisible();
 
   const openResp = page.waitForResponse(
-    (r) => r.url().endsWith('/api/v1/notes/scratchpad') && r.request().method() === 'POST' && r.ok(),
+    (r) => r.url().endsWith('/api/v1/notes/scratchpad') && r.request().method() === 'GET' && r.ok(),
   );
   await page.getByTestId('workbench-toggle').click();
   await page.getByTestId('workbench-tab-scratchpad').click();
-  const scratchpadDoc = (await (await openResp).json()) as { id: string };
+  await openResp;
 
   const wbEditor = page.getByTestId('workbench-scratchpad-editor').locator('.cm-content');
   const saveAsNoteBtn = page.getByTestId('workbench-scratchpad-save-as-note');
@@ -1103,7 +1140,7 @@ test('Workbench Scratchpad Save as Note flushes first, sends Idempotency-Key, pr
   const requestOrder: string[] = [];
   page.on('request', (req) => {
     const pathname = new URL(req.url()).pathname;
-    if (pathname === `/api/v1/notes/${scratchpadDoc.id}` && req.method() === 'PUT') {
+    if (pathname === '/api/v1/notes/scratchpad' && req.method() === 'PUT') {
       const body = req.postDataJSON() as { content?: string } | null;
       requestOrder.push(body?.content === '' ? 'put-clear' : 'put-flush');
     } else if (pathname === '/api/v1/notes' && req.method() === 'POST') {
@@ -1156,7 +1193,7 @@ test('Workbench Scratchpad Save as Note flushes first, sends Idempotency-Key, pr
     return true;
   });
   const clearPutPromise = page.waitForResponse(
-    (r) => r.url().includes(`/api/v1/notes/${scratchpadDoc.id}`) && r.request().method() === 'PUT' && r.ok(),
+    (r) => r.url().endsWith('/api/v1/notes/scratchpad') && r.request().method() === 'PUT' && r.ok(),
   );
 
   await saveAsNoteBtn.click();
@@ -1184,13 +1221,13 @@ test('Workbench Scratchpad Save as Note flushes first, sends Idempotency-Key, pr
   await expect(notePane.getByTestId('markdown-editor').locator('.cm-content')).toContainText('Keep pairing');
 
   // Verify Scratchpad is persisted empty on the server.
-  const scratchRes = await context.request.get(`${origin}/api/v1/notes/${scratchpadDoc.id}`);
+  const scratchRes = await context.request.get(`${origin}/api/v1/notes/scratchpad`);
   await expect(scratchRes).toBeOK();
   const scratchAfter = (await scratchRes.json()) as { content: string };
   expect(scratchAfter.content).toBe('');
 });
 
-test('Workbench Scratchpad handles read-only Workspaces gracefully when missing and when existing', async ({
+test('Scratchpad remains editable on read-only Drive Workspaces while Save as Note is disabled', async ({
   page,
   context,
   origin,
@@ -1198,7 +1235,6 @@ test('Workbench Scratchpad handles read-only Workspaces gracefully when missing 
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
-  // Case 1: Read-only Workspace where Scratchpad does not yet exist -> calm unavailable state.
   await page.route('**/api/v1/me/capabilities', async (route) => {
     const response = await route.fetch();
     const body = (await response.json()) as {
@@ -1210,42 +1246,28 @@ test('Workbench Scratchpad handles read-only Workspaces gracefully when missing 
     body.features.drive_write = false;
     await route.fulfill({ response, json: body });
   });
-  await page.route('**/api/v1/notes/scratchpad', async (route) => {
-    await route.fulfill({
-      status: 403,
-      contentType: 'application/problem+json',
-      body: JSON.stringify({
-        status: 403,
-        code: 'storage_read_only',
-        title: 'Forbidden',
-        detail: 'Drive storage for this Workspace is read-only',
-      }),
-    });
-  });
 
   await page.goto('/contacts');
   await expect(page.getByRole('heading', { level: 1, name: 'Contacts' })).toBeVisible();
   await page.getByTestId('workbench-toggle').click();
   await page.getByTestId('workbench-tab-scratchpad').click();
-  await expect(page.getByTestId('workbench-scratchpad-readonly-unavailable')).toContainText('read-only');
 
-  // Case 2: Existing Scratchpad opened in a read-only Workspace -> renders read-only with Save as Note disabled.
-  await page.unroute('**/api/v1/notes/scratchpad');
-  const createdScratchpad = (await post<{ id: string; etag: string }>(context, origin, '/notes/scratchpad', {}));
-  const putRes = await context.request.put(`${origin}/api/v1/notes/${createdScratchpad.id}`, {
-    headers: { Origin: origin, 'If-Match': createdScratchpad.etag },
-    data: { content: 'Existing read-only scratchpad text' },
-  });
-  await expect(putRes).toBeOK();
-
-  await page.reload();
-  await expect(page.getByRole('heading', { level: 1, name: 'Contacts' })).toBeVisible();
-  await page.getByTestId('workbench-toggle').click();
-  await page.getByTestId('workbench-tab-scratchpad').click();
-
-  await expect(page.getByTestId('workbench-scratchpad-readonly-banner')).toContainText('read-only');
   const wbEditor = page.getByTestId('workbench-scratchpad-editor').locator('.cm-content');
-  await expect(wbEditor).toContainText('Existing read-only scratchpad text');
-  await expect(wbEditor).toHaveAttribute('contenteditable', 'false');
+  await expect(wbEditor).toBeVisible();
+  await expect(wbEditor).toHaveAttribute('contenteditable', 'true');
+
+  const saveResp = page.waitForResponse(
+    (r) => r.url().endsWith('/api/v1/notes/scratchpad') && r.request().method() === 'PUT' && r.ok(),
+  );
+  await wbEditor.click();
+  await page.keyboard.insertText('Works on read-only Drive');
+  await saveResp;
   await expect(page.getByTestId('workbench-scratchpad-save-as-note')).toBeDisabled();
+
+  // Opening Scratchpad in Notes also stays editable with Save as Note disabled.
+  await page.getByTestId('workbench-scratchpad-open-notes').click();
+  await expect(page).toHaveURL(/\/notes\?.*view=scratchpad/);
+  const notesPane = page.getByTestId('notes-scratchpad-pane');
+  await expect(notesPane.getByTestId('notes-scratchpad-editor').locator('.cm-content')).toContainText('Works on read-only Drive');
+  await expect(notesPane.getByTestId('notes-scratchpad-save-as-note')).toBeDisabled();
 });

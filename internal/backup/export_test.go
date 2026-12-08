@@ -4,8 +4,9 @@ import "context"
 
 // Crash points for RestoreStoppingAt.
 const (
-	CrashAfterDatabaseMoved  = crashAfterDatabaseMoved
-	CrashAfterSnapshotPlaced = crashAfterSnapshotPlaced
+	CrashAfterDatabaseMoved     = crashAfterDatabaseMoved
+	CrashAfterSnapshotPlaced    = crashAfterSnapshotPlaced
+	CrashAfterScratchpadsSynced = crashAfterScratchpadsSynced
 )
 
 // RestoreStoppingAt runs Restore but stops at point as if the process died
