@@ -35,6 +35,12 @@ describe('validateNoteSearch', () => {
     expect(parsed.tags?.[0]).toBe('tag0');
     expect(parsed.tags?.[MAX_NOTE_SEARCH_TAGS - 1]).toBe(`tag${MAX_NOTE_SEARCH_TAGS - 1}`);
   });
+
+  it('preserves valid view params (folders, scratchpad) and drops unknown values', () => {
+    expect(validateNoteSearch({ view: 'scratchpad' })).toEqual({ view: 'scratchpad' });
+    expect(validateNoteSearch({ view: 'folders' })).toEqual({ view: 'folders' });
+    expect(validateNoteSearch({ view: 'unknown' })).toEqual({});
+  });
 });
 
 describe('toggleNoteSearchTag', () => {

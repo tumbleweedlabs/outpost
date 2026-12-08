@@ -977,4 +977,38 @@ describe('WorkspaceEventDispatcher — cross-Pillar invalidation, jobs, reconnec
     expect(previewMetaFetch).toHaveBeenCalledTimes(1);
     expect(versionCheckFetch).toHaveBeenCalledTimes(1);
   });
+
+  it('routes notes/scratchpad item.changed directly to the scratchpad session without invalidating Drive or Notes lists', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+
+    const notesListFetch = vi.fn(async () => ({ items: [] }));
+    const driveListFetch = vi.fn(async () => ({ items: [] }));
+    observeQuery(queryClient, ['notes', userID, 'list'], notesListFetch);
+    observeQuery(queryClient, ['drive', userID], driveListFetch);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const onScratchpadRefresh = vi.fn();
+    const onOtherNoteRefresh = vi.fn();
+    cleanups.push(dispatcher.subscribeNoteRefresh('scratchpad', onScratchpadRefresh));
+    cleanups.push(dispatcher.subscribeNoteRefresh('itm_other', onOtherNoteRefresh));
+
+    dispatcher.start();
+    const conn = transport.latest();
+    conn.open();
+    await vi.advanceTimersByTimeAsync(200);
+    notesListFetch.mockClear();
+    driveListFetch.mockClear();
+    onScratchpadRefresh.mockClear();
+    onOtherNoteRefresh.mockClear();
+
+    conn.emit('item.changed', { pillar: 'notes', resource_type: 'scratchpad', resource_id: 'scratchpad' });
+    await vi.advanceTimersByTimeAsync(200);
+
+    expect(onScratchpadRefresh).toHaveBeenCalledTimes(1);
+    expect(onScratchpadRefresh).toHaveBeenCalledWith(false);
+    expect(onOtherNoteRefresh).not.toHaveBeenCalled();
+    expect(notesListFetch).not.toHaveBeenCalled();
+    expect(driveListFetch).not.toHaveBeenCalled();
+  });
 });

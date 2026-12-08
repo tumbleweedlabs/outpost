@@ -214,9 +214,6 @@ func TestTasksAndTwoLevelCalendarPreferenceDefaults(t *testing.T) {
 	if prefs.WorkbenchTaskTags == nil || len(prefs.WorkbenchTaskTags) != 0 {
 		t.Errorf("WorkbenchTaskTags = %#v, want empty non-nil slice", prefs.WorkbenchTaskTags)
 	}
-	if prefs.NotesScratchpadID != "" {
-		t.Errorf("NotesScratchpadID = %q, want empty", prefs.NotesScratchpadID)
-	}
 }
 
 func TestLegacyBirthdaysHiddenMigrationOnReadAndSave(t *testing.T) {
@@ -607,75 +604,18 @@ func TestWorkbenchPreferencesValidationLegacyFallbackAndPruning(t *testing.T) {
 	}
 }
 
-func TestNotesScratchpadIDPreferenceValidationAndSet(t *testing.T) {
+func TestLegacyNotesScratchpadIDIgnoredGracefully(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	env := newPrefTestEnv(t)
-	alice := env.createWorkspace(t, "alice-sp")
-	bob := env.createWorkspace(t, "bob-sp")
+	alice := env.createWorkspace(t, "alice-legacy-sp")
 
-	aliceFolder := env.insertNoteFixture(t, alice.WorkspaceID, "Notes", "Notes", "folder", true)
-	aliceNote := env.insertNoteFixture(t, alice.WorkspaceID, "Notes/Scratchpad.md", "Scratchpad.md", "file", false)
-	aliceNonMD := env.insertNoteFixture(t, alice.WorkspaceID, "Notes/photo.png", "photo.png", "file", false)
-	aliceOutside := env.insertNoteFixture(t, alice.WorkspaceID, "Standalone.md", "Standalone.md", "file", false)
-
-	env.insertNoteFixture(t, bob.WorkspaceID, "Notes", "Notes", "folder", true)
-	bobNote := env.insertNoteFixture(t, bob.WorkspaceID, "Notes/Scratchpad.md", "Scratchpad.md", "file", false)
-
-	strPtr := func(s string) *string { return &s }
-
-	// Valid note in registered Note Folder succeeds.
-	saved, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{NotesScratchpadID: strPtr(aliceNote)}, nil)
+	env.saveRawPreferences(t, alice.WorkspaceID, `{"theme":"cobalt","notes_scratchpad_id":"itm_legacy_123"}`, 2)
+	got, err := env.svc.Preferences(ctx, alice.WorkspaceID)
 	if err != nil {
-		t.Fatalf("save valid notes_scratchpad_id: %v", err)
+		t.Fatalf("Preferences with legacy notes_scratchpad_id: %v", err)
 	}
-	if saved.NotesScratchpadID != aliceNote {
-		t.Fatalf("NotesScratchpadID = %q, want %q", saved.NotesScratchpadID, aliceNote)
-	}
-
-	// SetNotesScratchpadID is a no-op when already set to the same ID (does not bump ETag).
-	if err := env.svc.SetNotesScratchpadID(ctx, alice, aliceNote); err != nil {
-		t.Fatalf("SetNotesScratchpadID no-op: %v", err)
-	}
-	afterNoop, err := env.svc.Preferences(ctx, alice.WorkspaceID)
-	if err != nil {
-		t.Fatalf("Preferences after no-op: %v", err)
-	}
-	if afterNoop.ETag != saved.ETag {
-		t.Errorf("SetNotesScratchpadID no-op bumped ETag: got %q, want %q", afterNoop.ETag, saved.ETag)
-	}
-
-	// Clearing via empty string works.
-	cleared, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{NotesScratchpadID: strPtr("")}, nil)
-	if err != nil {
-		t.Fatalf("clear notes_scratchpad_id: %v", err)
-	}
-	if cleared.NotesScratchpadID != "" {
-		t.Fatalf("NotesScratchpadID after clear = %q, want empty", cleared.NotesScratchpadID)
-	}
-
-	// SetNotesScratchpadID sets it when changed.
-	if err := env.svc.SetNotesScratchpadID(ctx, alice, aliceNote); err != nil {
-		t.Fatalf("SetNotesScratchpadID set: %v", err)
-	}
-	afterSet, err := env.svc.Preferences(ctx, alice.WorkspaceID)
-	if err != nil {
-		t.Fatalf("Preferences after set: %v", err)
-	}
-	if afterSet.NotesScratchpadID != aliceNote || afterSet.ETag == cleared.ETag {
-		t.Fatalf("SetNotesScratchpadID did not persist: %+v", afterSet)
-	}
-
-	// Foreign note, folder, non-markdown file, outside-note-folder markdown, and nonexistent ID return ErrNotFound.
-	for name, badID := range map[string]string{
-		"foreign note":  bobNote,
-		"folder":        aliceFolder,
-		"non-markdown":  aliceNonMD,
-		"outside notes": aliceOutside,
-		"nonexistent":   "itm_nonexistent",
-	} {
-		if _, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{NotesScratchpadID: strPtr(badID)}, nil); !errors.Is(err, ErrNotFound) {
-			t.Errorf("%s (%q): err = %v, want ErrNotFound", name, badID, err)
-		}
+	if got.Theme != "cobalt" || got.ETag != preferenceETag(2) {
+		t.Fatalf("unexpected Preferences = %+v", got)
 	}
 }
