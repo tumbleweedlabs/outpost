@@ -351,7 +351,6 @@ export function MailSearchResults({
                   {density === 'comfortable' ? (
                     <>
                       <span className="mail-row-lead">
-                        <span className="mail-unread-dot" aria-hidden="true" />
                         <MailSenderAvatar sender={hit.from} photo={senderPhoto} />
                       </span>
                       <span className="mail-row-body">
@@ -370,7 +369,6 @@ export function MailSearchResults({
                     <>
                       <span className="mail-row-top">
                         <span className="mail-row-sender">
-                          <span className="mail-unread-dot" aria-hidden="true" />
                           <bdi>{senderLabel(hit)}</bdi>
                         </span>
                         {meta}

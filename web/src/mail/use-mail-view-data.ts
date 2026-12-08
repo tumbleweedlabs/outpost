@@ -13,6 +13,15 @@ import {
 } from './api';
 import { useDraftsView } from './drafts/drafts';
 import { folderLabel } from './folder-tree';
+import {
+  collapsedRowIDsFromSections,
+  groupMailListRows,
+  isPinnedFirstList,
+  shouldGroupMailList,
+  visibleRowsFromSections,
+  type MailListSort,
+  type MailWeekStart,
+} from './mail-list-groups';
 import { conversationRow, messageRow, type ListRow } from './mail-list-rows';
 import { useScheduledMessages } from './scheduled/scheduled';
 import { isFilterOnlyQuery, mailListScope, useMailSearch } from './search';
@@ -29,14 +38,17 @@ import {
   type MailSelection,
 } from './unified-nav';
 
+const EMPTY_KEY_SET: ReadonlySet<string> = new Set();
+
 interface UseMailViewDataOptions {
   userID: string;
   pickedSelection: MailSelection | null;
   filter: string;
   outboxOpen: boolean;
+  sort?: MailListSort;
 }
 
-export function useMailViewData({ userID, pickedSelection, filter, outboxOpen }: UseMailViewDataOptions) {
+export function useMailViewData({ userID, pickedSelection, filter, outboxOpen, sort }: UseMailViewDataOptions) {
   const queryClient = useQueryClient();
   const accountsQuery = useMailAccounts(userID);
   const foldersQuery = useMailFolders(userID);
@@ -65,6 +77,7 @@ export function useMailViewData({ userID, pickedSelection, filter, outboxOpen }:
       ? 'scheduled'
       : `${selection.kind}:${selection.id}`;
   const grouping = prefsQuery.data?.mail_conversation_grouping ?? true;
+  const effectiveSort: MailListSort = !grouping && sort === 'newest' ? 'newest' : 'default';
 
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -112,11 +125,11 @@ export function useMailViewData({ userID, pickedSelection, filter, outboxOpen }:
   const messageFilter = useMemo(
     () =>
       selection.kind === 'folder'
-        ? { folderID: selection.id }
+        ? { folderID: selection.id, sort: effectiveSort === 'newest' ? ('newest' as const) : undefined }
         : selection.kind === 'unified'
-          ? { view: selection.id }
+          ? { view: selection.id, sort: effectiveSort === 'newest' ? ('newest' as const) : undefined }
           : {},
-    [selection],
+    [selection, effectiveSort],
   );
 
   const targetInboxAccount = defaultInboxAccount(accounts, startupAccountID);
@@ -196,7 +209,6 @@ export function useMailViewData({ userID, pickedSelection, filter, outboxOpen }:
     () => search.hits.map((hit) => ({ ...messageRow(hit), folderRole: hit.folder_role || undefined })),
     [search.hits],
   );
-  const visibleRows = search.active ? searchRows : allRows;
 
   const headingLabel = useMemo(() => {
     if (selection.kind === 'scheduled') return 'Scheduled';
@@ -234,6 +246,9 @@ export function useMailViewData({ userID, pickedSelection, filter, outboxOpen }:
   const snoozedCount = useSnoozedCount(userID, folders, grouping);
   const scheduledCount = useScheduledMessages(userID).data?.pages[0]?.total_count ?? 0;
 
+  const zone = userTimeZone(prefsQuery.data?.calendar_timezone);
+  const weekStart: MailWeekStart = prefsQuery.data?.calendar_week_start === 'monday' ? 'monday' : 'sunday';
+
   const selectionScopeKey = mailSelectionScopeKey({
     validPickedSelection,
     selection,
@@ -241,7 +256,71 @@ export function useMailViewData({ userID, pickedSelection, filter, outboxOpen }:
     filtersOnList,
     filter,
     grouping,
+    sort: effectiveSort,
   });
+
+  const grouped = shouldGroupMailList({
+    searchActive: search.active,
+    outboxOpen,
+    selection,
+    selectedFolderRole,
+  });
+  const pinnedFirst = isPinnedFirstList({
+    selection,
+    selectedFolderRole,
+    sort: effectiveSort,
+  });
+  const sections = useMemo(
+    () => (grouped ? groupMailListRows(allRows, { pinnedFirst, zone, weekStart }) : []),
+    [grouped, allRows, pinnedFirst, zone, weekStart],
+  );
+  const [collapsedState, setCollapsedState] = useState<{
+    scopeKey: string;
+    keys: ReadonlySet<string>;
+  }>(() => ({ scopeKey: selectionScopeKey, keys: EMPTY_KEY_SET }));
+  const collapsedSectionKeys =
+    collapsedState.scopeKey === selectionScopeKey ? collapsedState.keys : EMPTY_KEY_SET;
+
+  useEffect(() => {
+    setCollapsedState((prev) =>
+      prev.scopeKey === selectionScopeKey && prev.keys.size === 0
+        ? prev
+        : { scopeKey: selectionScopeKey, keys: EMPTY_KEY_SET },
+    );
+  }, [selectionScopeKey]);
+
+  function toggleSection(sectionKey: string): { nowCollapsed: boolean; rowIDs: string[] } {
+    const current = collapsedState.scopeKey === selectionScopeKey ? collapsedState.keys : EMPTY_KEY_SET;
+    const nowCollapsed = !current.has(sectionKey);
+    const next = new Set(current);
+    if (nowCollapsed) next.add(sectionKey);
+    else next.delete(sectionKey);
+    setCollapsedState({ scopeKey: selectionScopeKey, keys: next });
+    const rowIDs = nowCollapsed
+      ? sections.find((s) => s.key === sectionKey)?.rows.map((r) => r.id) ?? []
+      : [];
+    return { nowCollapsed, rowIDs };
+  }
+
+  function expandSection(sectionKey: string) {
+    setCollapsedState((prev) => {
+      if (prev.scopeKey !== selectionScopeKey || !prev.keys.has(sectionKey)) return prev;
+      const next = new Set(prev.keys);
+      next.delete(sectionKey);
+      return { scopeKey: selectionScopeKey, keys: next };
+    });
+  }
+
+  const visibleRows = useMemo(
+    () => (search.active ? searchRows : grouped ? visibleRowsFromSections(sections, collapsedSectionKeys) : allRows),
+    [search.active, searchRows, grouped, sections, collapsedSectionKeys, allRows],
+  );
+  const collapsedRowIDs = useMemo(
+    () => (grouped ? collapsedRowIDsFromSections(sections, collapsedSectionKeys) : EMPTY_KEY_SET),
+    [grouped, sections, collapsedSectionKeys],
+  );
+  const hasLoadedRows = search.active ? searchRows.length > 0 : allRows.length > 0;
+
   const selectableRows = useMemo(
     () => visibleRows.filter((row) => !row.id.startsWith('drf_')),
     [visibleRows],
@@ -251,7 +330,6 @@ export function useMailViewData({ userID, pickedSelection, filter, outboxOpen }:
     [selectableRows],
   );
 
-  const zone = userTimeZone(prefsQuery.data?.calendar_timezone);
   const shortcuts = prefsQuery.data?.shortcuts;
   const showMultipleAccounts = accounts.length > 1;
   const allInboxesAccountCount = useMemo(
@@ -293,6 +371,13 @@ export function useMailViewData({ userID, pickedSelection, filter, outboxOpen }:
     filterOnly,
     filtersOnList,
     search,
+    grouped,
+    sections,
+    collapsedSectionKeys,
+    collapsedRowIDs,
+    hasLoadedRows,
+    toggleSection,
+    expandSection,
     visibleRows,
     headingLabel,
     listTitle,

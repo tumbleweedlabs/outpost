@@ -176,6 +176,7 @@ export function mailSelectionScopeKey({
   filtersOnList,
   filter,
   grouping,
+  sort,
 }: {
   validPickedSelection: MailSelection | null;
   selection: MailSelection;
@@ -183,17 +184,19 @@ export function mailSelectionScopeKey({
   filtersOnList: boolean;
   filter: string;
   grouping: boolean;
+  sort?: 'default' | 'newest';
 }): string {
   const selectionViewKey = validPickedSelection === null
     ? 'default'
     : validPickedSelection.kind === 'scheduled'
       ? 'scheduled'
       : `${validPickedSelection.kind}:${validPickedSelection.id}`;
+  const sortSuffix = sort === 'newest' ? ':newest' : '';
   return searchActive
     ? `search:${filtersOnList ? `${selectionViewKey}:` : ''}${filter.trim()}`
     : selection.kind === 'scheduled'
       ? 'scheduled'
-      : `${selectionViewKey}:${grouping}`;
+      : `${selectionViewKey}:${grouping}${sortSuffix}`;
 }
 
 /** Drag-and-drop wiring for Unified sidebar items (such as Flagged). */
