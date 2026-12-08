@@ -27,7 +27,7 @@ import { ScheduleMenu } from '../scheduled/schedule-menu';
 import { scheduledKey } from '../scheduled/scheduled';
 import { userTimeZone } from '../time-presets';
 import {
-  announceSent, openCompose, takeUndoRequest, useCompose,
+  announceSent, openCompose, subscribeDiscardedDrafts, takeUndoRequest, useCompose,
   type ComposeSeed, type ComposeSession, type ReplyKind, type ReplyOrigin,
 } from './store';
 import { composeSeedFromMailto, type ParsedMailto } from '../mailto';
@@ -100,6 +100,7 @@ export function ComposeSheet({
   const setSending = useCompose((s) => s.setSending);
   const dock = useCompose((s) => s.dock);
   const setCapture = useCompose((s) => s.setCapture);
+  const setActiveDraftID = useCompose((s) => s.setActiveDraftID);
   const setDraftStatus = useCompose((s) => s.setDraftStatus);
   const view = mode === 'docked' ? storedView : mode;
   const done = useCallback(() => (onDone ? onDone() : closeSession(session.key)), [onDone, closeSession, session.key]);
@@ -188,8 +189,26 @@ export function ComposeSheet({
   const activeSignature = signatureOf(chosenIdentity(identities, current), current.source !== null);
   const activeSignatureRef = useRef(activeSignature);
   activeSignatureRef.current = activeSignature;
-  const draft = useDraft(session.key, session.seed.draft, fields, activeSignature);
+  const handleDraftRefChange = useCallback(
+    (ref: DraftRef | null) => {
+      if (mode !== 'window') setActiveDraftID(session.key, ref?.id ?? null);
+    },
+    [mode, session.key, setActiveDraftID],
+  );
+  const draft = useDraft(session.key, session.seed.draft, fields, activeSignature, handleDraftRefChange);
   useAutosave(current, draft.autosave);
+  useEffect(() => {
+    if (mode !== 'window') return undefined;
+    return subscribeDiscardedDrafts(({ draftIDs, messageIDs }) => {
+      const openDraftID = draft.currentRef()?.id ?? session.seed.draft?.id ?? null;
+      const openMessageID = session.seed.sourceDraftMessageID ?? null;
+      const matchedDraft = openDraftID !== null && Boolean(draftIDs?.includes(openDraftID));
+      const matchedMessage = openMessageID !== null && Boolean(messageIDs?.includes(openMessageID));
+      if (!matchedDraft && !matchedMessage) return;
+      draft.markDiscarded();
+      done();
+    });
+  }, [done, draft, mode, session.seed.draft?.id, session.seed.sourceDraftMessageID]);
   useEffect(() => {
     if (mode === 'window') return;
     const hasDraft = !isBlank(current, activeSignature);

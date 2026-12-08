@@ -49,6 +49,7 @@ export function MailSidebar({
     foldersByAccount,
     allInboxesUnread,
     draftsCount,
+    draftsAccountCounts,
     snoozedCount,
     scheduledCount,
   } = view;
@@ -266,6 +267,7 @@ export function MailSidebar({
                           onRename: (folder) => onOpenFolderDialog({ kind: 'rename', folder }),
                           onDelete: (folder) => onOpenFolderDialog({ kind: 'delete', folder }),
                           onEmpty: (folder) => onOpenFolderDialog({ kind: 'empty', folder }),
+                          draftsCount: draftsAccountCounts[account.id] ?? 0,
                           dragging: triage.dragging,
                           dragFromFolderID: !searchActive && selection.kind === 'folder' ? selection.id : undefined,
                           evaluateDrop: (folder) => evaluateFolderDrop(triage.currentDragContext(), folder, folders, accountsByID),

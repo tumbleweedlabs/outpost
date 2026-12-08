@@ -228,7 +228,9 @@ export function useMailViewData({ userID, pickedSelection, filter, outboxOpen }:
   const draftsOpen = !search.active && (selectedFolderRole === 'drafts' || (selection.kind === 'unified' && selection.id === 'drafts'));
   const scheduledOpen = !search.active && selection.kind === 'scheduled';
   const listInteractive = !outboxOpen && !scheduledOpen && !draftsOpen;
-  const draftsCount = useDraftsView(userID).data?.pages[0]?.total_count ?? 0;
+  const draftsViewQuery = useDraftsView(userID);
+  const draftsCount = draftsViewQuery.data?.pages[0]?.total_count ?? 0;
+  const draftsAccountCounts = draftsViewQuery.data?.pages[0]?.account_counts ?? {};
   const snoozedCount = useSnoozedCount(userID, folders, grouping);
   const scheduledCount = useScheduledMessages(userID).data?.pages[0]?.total_count ?? 0;
 
@@ -304,6 +306,7 @@ export function useMailViewData({ userID, pickedSelection, filter, outboxOpen }:
     scheduledOpen,
     listInteractive,
     draftsCount,
+    draftsAccountCounts,
     snoozedCount,
     scheduledCount,
     selectionScopeKey,
