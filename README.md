@@ -89,12 +89,17 @@ Outpost is built on open standards, fitting naturally into the world you already
       </td>
     </tr>
     <tr>
-      <th align="left" colspan="2"><a href="https://github.com/tumbleweedlabs/outpost/wiki/Getting-Started#workbench">Workbench</a></th>
+      <th align="left" width="50%"><a href="https://github.com/tumbleweedlabs/outpost/wiki/Getting-Started#workbench">Workbench</a></th>
+      <th align="left" width="50%"><a href="https://github.com/tumbleweedlabs/outpost/wiki/User-Settings">Make it your own</a></th>
     </tr>
     <tr>
-      <td valign="top" colspan="2">
+      <td valign="top" width="50%">
         <img src="docs/images/outpost-workbench.png" alt="Outpost Workbench right-edge drawer floating over Mail with Mini Calendar, Tasks tab, and private Scratchpad" />
         <p>Press <code>Ctrl+]</code> from any app on desktop to open a resizable right-edge drawer without shifting your workspace. Keeps a Mini Calendar, grouped Tasks list, and private on-disk Markdown Scratchpad (with one-click <strong>Save as Note</strong>) within reach wherever you are working.</p>
+      </td>
+      <td valign="top" width="50%">
+        <img src="docs/images/outpost-themes.png" alt="Outpost Mail rendered in the Tokyo Night dark theme" />
+        <p>Ships with 14 built-in themes (shown here in <strong>Tokyo Night</strong>), native Light, Dark, and System modes, three Surface styles (<em>Inset &amp; Cards</em>, <em>Inset &amp; Flat</em>, and <em>Flat Architectural</em>), and customizable keyboard shortcuts. Every app and tool across Outpost is natively theme-aware, built on clean CSS tokens you can extend with your own palettes.</p>
       </td>
     </tr>
   </tbody>
