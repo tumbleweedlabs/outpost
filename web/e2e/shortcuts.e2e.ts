@@ -564,7 +564,7 @@ test.describe('contextual ? shortcuts card', () => {
     await expect(card).toHaveCount(0);
     await expect(dropdown).toBeVisible();
     await expect(searchInput).toBeFocused();
-    await expect(page.getByTestId('header-search-scope')).toContainText('In: Calendar');
+    await expect(page.getByTestId('header-search-scope')).toContainText('in:calendar');
   });
 
   test.describe('in Drive', () => {

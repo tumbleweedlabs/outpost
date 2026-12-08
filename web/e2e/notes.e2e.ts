@@ -888,7 +888,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(search).toBeVisible();
     await page.keyboard.press('/');
     await expect(search).toBeFocused();
-    await expect(page.getByTestId('header-search-scope')).toContainText('In: Notes');
+    await expect(page.getByTestId('header-search-scope')).toContainText('in:notes');
     await search.fill('needle');
     await search.press('Enter');
 
@@ -1012,7 +1012,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(drive.getByRole('option', { name: /Ridgeline\.txt/ })).toBeVisible();
     await drive.getByRole('option', { name: 'See all in Drive' }).click();
     await expect(input).toHaveValue('file contents');
-    await expect(page.getByTestId('header-search-scope')).toContainText('In: Drive');
+    await expect(page.getByTestId('header-search-scope')).toContainText('in:drive');
     await expect(page.getByRole('table', { name: 'Drive search results' }).getByRole('link', { name: 'Ridgeline.txt' })).toBeVisible();
 
     await page.keyboard.press('ControlOrMeta+k');
@@ -1067,7 +1067,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(dropdown.getByRole('group', { name: 'Drive', exact: true })).toHaveCount(0);
     await dropdown.getByRole('option', { name: 'See all in Notes' }).click();
     await expect(input).toHaveValue('observatory');
-    await expect(page.getByTestId('header-search-scope')).toContainText('In: Notes');
+    await expect(page.getByTestId('header-search-scope')).toContainText('in:notes');
     await expect(page.getByRole('region', { name: 'Notes search results' })
       .getByRole('link', { name: 'Public-facing log' })).toBeVisible();
 
@@ -1333,7 +1333,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await page.getByRole('heading', { name: 'Files', exact: true }).focus();
     await page.keyboard.press('/');
     await expect(page.getByTestId('header-search-input')).toBeFocused();
-    await expect(page.getByTestId('header-search-scope')).toContainText('In: Drive');
+    await expect(page.getByTestId('header-search-scope')).toContainText('in:drive');
   });
 
   test('follows an external Markdown move and recovers a disconnected draft', async ({ page, context, origin, dataDir }) => {
