@@ -653,6 +653,82 @@ test.describe('Settings at desktop size', () => {
     await expect(page).toHaveURL(origin + '/settings/tasks#tasks-auto-archive');
     await expect(autoArchive).toBeFocused();
   });
+
+  test('Surface styles visibly differentiate Inset & Cards, Inset & Flat, and Flat Architectural on multi-pane Pillars', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/setup', admin);
+
+    const setSurface = async (surface: 'inset' | 'hybrid' | 'flat') => {
+      const res = await context.request.patch(origin + '/api/v1/me/preferences', {
+        headers: { Origin: origin },
+        data: { surface },
+      });
+      expect(res.ok()).toBe(true);
+    };
+
+    const readContactsSurfaceMetrics = async () =>
+      page.evaluate(() => {
+        const ws = document.querySelector<HTMLElement>('.contacts-surface')!;
+        const primary = document.querySelector<HTMLElement>('.contacts-panes > .split-pane-primary')!;
+        const secondary = document.querySelector<HTMLElement>('.contacts-panes > .split-pane-secondary')!;
+        const wsStyle = getComputedStyle(ws);
+        const primaryStyle = getComputedStyle(primary);
+        const primaryBox = primary.getBoundingClientRect();
+        const secondaryBox = secondary.getBoundingClientRect();
+        return {
+          surface: document.documentElement.dataset.surface,
+          wsMarginTop: parseFloat(wsStyle.marginTop),
+          wsRadius: parseFloat(wsStyle.borderTopLeftRadius),
+          wsShadow: wsStyle.boxShadow,
+          primaryRadius: parseFloat(primaryStyle.borderTopLeftRadius),
+          primaryShadow: primaryStyle.boxShadow,
+          paneGap: Math.round(secondaryBox.left - primaryBox.right),
+          overflowY: document.documentElement.scrollHeight - window.innerHeight,
+        };
+      });
+
+    // 1. Inset & Cards (default): inset margin + separate rounded elevated pane cards with chrome gutter.
+    await setSurface('inset');
+    await page.goto('/contacts');
+    await expect(page.getByRole('region', { name: 'Contact list' })).toBeVisible();
+    const inset = await readContactsSurfaceMetrics();
+    expect(inset.surface).toBe('inset');
+    expect(inset.wsMarginTop).toBeGreaterThanOrEqual(10);
+    expect(inset.primaryRadius).toBeGreaterThanOrEqual(8);
+    expect(inset.primaryShadow).not.toBe('none');
+    expect(inset.paneGap).toBeGreaterThan(2);
+    expect(inset.overflowY).toBeLessThanOrEqual(1);
+
+    // 2. Inset & Flat: one inset rounded sheet with 1px internal hairline divider (no card shadows on inner panels).
+    await setSurface('hybrid');
+    await page.reload();
+    await expect(page.getByRole('region', { name: 'Contact list' })).toBeVisible();
+    const hybrid = await readContactsSurfaceMetrics();
+    expect(hybrid.surface).toBe('hybrid');
+    expect(hybrid.wsMarginTop).toBeGreaterThanOrEqual(10);
+    expect(hybrid.wsRadius).toBeGreaterThanOrEqual(8);
+    expect(hybrid.wsShadow).not.toBe('none');
+    expect(hybrid.primaryRadius).toBe(0);
+    expect(hybrid.primaryShadow).toBe('none');
+    expect(hybrid.paneGap).toBeLessThanOrEqual(2);
+    expect(hybrid.overflowY).toBeLessThanOrEqual(1);
+
+    // 3. Flat Architectural: flush edge-to-edge (0 margin, 0 radius, no shadow, aligned flush with sidebar bar).
+    await setSurface('flat');
+    await page.reload();
+    await expect(page.getByRole('region', { name: 'Contact list' })).toBeVisible();
+    const flat = await readContactsSurfaceMetrics();
+    expect(flat.surface).toBe('flat');
+    expect(flat.wsMarginTop).toBe(0);
+    expect(flat.wsRadius).toBe(0);
+    expect(flat.wsShadow).toBe('none');
+    expect(flat.primaryRadius).toBe(0);
+    expect(flat.primaryShadow).toBe('none');
+    expect(flat.paneGap).toBeLessThanOrEqual(2);
+    expect(flat.overflowY).toBeLessThanOrEqual(1);
+    const sidebarBar = (await page.locator('.pillar-sidebar-bar').boundingBox())!;
+    const listBar = (await page.locator('.contacts-list-bar').boundingBox())!;
+    expect(Math.abs(listBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
+  });
 });
 
 test.describe('Settings at phone size', () => {

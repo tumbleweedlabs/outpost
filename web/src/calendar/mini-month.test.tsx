@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { isoWeekNumber, MiniMonth } from './mini-month';
+import { browsingForTodayMonth, isoWeekNumber, MiniMonth } from './mini-month';
 
 const calendarDir = dirname(fileURLToPath(import.meta.url));
 
@@ -81,5 +81,40 @@ describe('MiniMonth', () => {
     const fields = readFileSync(resolve(calendarDir, '../tasks/dialog/fields.tsx'), 'utf8');
     expect(fields).toContain("import '../../calendar/mini-month.css';");
     expect(fields).not.toContain("calendar/calendar.css");
+  });
+
+  it('renders a Today button between previous and next month controls only when showTodayButton is enabled', () => {
+    const defaultHtml = renderToStaticMarkup(
+      <MiniMonth date="2026-12-07" today="2026-12-07" weekStart="sunday" onDate={() => {}} />,
+    );
+    expect(defaultHtml).not.toContain('calendar-mini-today');
+
+    const withTodayHtml = renderToStaticMarkup(
+      <MiniMonth date="2026-12-07" today="2026-12-07" weekStart="sunday" showWeekNumbers showTodayButton onDate={() => {}} />,
+    );
+    const prevIdx = withTodayHtml.indexOf('Previous month in date picker');
+    const todayIdx = withTodayHtml.indexOf('>Today</button>');
+    const nextIdx = withTodayHtml.indexOf('Next month in date picker');
+    expect(prevIdx).toBeGreaterThan(-1);
+    expect(todayIdx).toBeGreaterThan(prevIdx);
+    expect(nextIdx).toBeGreaterThan(todayIdx);
+  });
+
+  it('computes today-month reset state cleanly whether selected date is in today month or another month', () => {
+    expect(browsingForTodayMonth('2026-12-07', '2026-12-07')).toBeUndefined();
+    expect(browsingForTodayMonth('2026-12-20', '2026-12-07')).toBeUndefined();
+    expect(browsingForTodayMonth('2027-02-14', '2026-12-07')).toEqual({
+      anchor: '2027-02-14',
+      month: '2026-12-07',
+    });
+  });
+
+  it('uses one compact filled circle for today without a ::after dot or double selected box-shadow ring', () => {
+    const miniCss = readFileSync(resolve(calendarDir, 'mini-month.css'), 'utf8');
+    expect(miniCss).not.toContain('[aria-current="date"]::after');
+    expect(miniCss).not.toContain('button[aria-current="date"] {\n    box-shadow:');
+    expect(miniCss).toContain('.calendar-mini .calendar-date-button');
+    expect(miniCss).toContain('rounded-full');
+    expect(miniCss).toContain('button:not([aria-current="date"])');
   });
 });

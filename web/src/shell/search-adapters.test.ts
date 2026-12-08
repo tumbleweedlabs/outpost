@@ -185,6 +185,7 @@ describe('mailSearchAdapter', () => {
 
     expect(mailSearchAdapter.extractQuery({ q: 'permit is:unread' })).toBe('permit');
     expect(mailSearchAdapter.extractQuery({ q: 'is:unread has:attachment' })).toBe('');
+    expect(mailSearchAdapter.extractQuery({ q: 'is:unread has:attachments' })).toBe('');
     expect(mailSearchAdapter.isResultsOpen({ q: 'is:unread' })).toBe(true);
     expect(mailSearchAdapter.isResultsOpen({ q: '   ' })).toBe(false);
     expect(mailSearchAdapter.isResultsOpen({})).toBe(false);
@@ -201,7 +202,7 @@ describe('mailSearchAdapter', () => {
     expect(samePlan.expectedUrlQuery).toBe('invoice');
     expect(samePlan.keepPhoneOpen).toBe(true);
     expect(resolveSearch(samePlan.navigation, { q: 'old is:unread', view: 'mailboxes' })).toEqual({
-      q: 'invoice is:unread has:attachment',
+      q: 'invoice is:unread has:attachments',
       message: undefined,
       view: 'mailboxes',
     });

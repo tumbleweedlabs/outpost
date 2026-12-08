@@ -1,5 +1,5 @@
 import { Ellipsis, FolderInput, Library, Trash2, X } from 'lucide-react';
-import { useRef, type RefObject } from 'react';
+import { useRef, useState, type RefObject } from 'react';
 import { SelectionCount } from '../components/selection';
 import { ContextMenu, ContextMenuActionList, defineContextMenuActions } from '../components/ui/context-menu';
 import { IconButton, Tip } from '../components/ui/icon-button';
@@ -7,8 +7,10 @@ import { Menu, MenuItem, MenuLinkItem, MenuTrigger } from '../components/ui/menu
 import { formatRecipient } from '../mail/compose/recipient-suggestions';
 import { openCompose } from '../mail/compose/store';
 import { PillarBar, PillarBarLead } from '../shell/pillar-frame';
+import { useAddToTasksController } from '../tasks/add-to-tasks';
 import { contactCount } from './address-book-sidebar';
 import { selectionLabel } from './contact-bulk-dialog';
+import { RawVCardDialog } from './contact-card';
 import { AddToGroupMenu, GroupAssignment } from './contact-groups';
 import { ContactList, displayName, type ContactListHandle, type ContactSort } from './contact-list';
 import { ContactImport, type ContactImportHandle } from './contact-transfer';
@@ -29,10 +31,13 @@ interface ContactContextTarget {
   inEditMode: boolean;
   onEdit: () => void;
   onEmail: () => void;
+  onAddToTasksNew: () => void;
+  onAddToTasksExisting: () => void;
   onAddToGroup: () => void;
   onMove: () => void;
   onCopy: () => void;
   onExport: () => void;
+  onViewRawVCard: () => void;
   onMerge: () => void;
   onDelete: () => void;
 }
@@ -53,6 +58,21 @@ const contactContextActions = defineContextMenuActions<ContactContextTarget>([
     visible: ({ target }) => Boolean(target.row.email?.includes('@')),
     disabled: ({ target }) => target.busy,
     onSelect: ({ target }) => target.onEmail(),
+  },
+  {
+    id: 'add-to-tasks-new',
+    label: 'Add to Tasks: New task',
+    scope: 'single',
+    separatorBefore: true,
+    disabled: ({ target }) => target.busy,
+    onSelect: ({ target }) => target.onAddToTasksNew(),
+  },
+  {
+    id: 'add-to-tasks-existing',
+    label: 'Add to a task…',
+    scope: 'single',
+    disabled: ({ target }) => target.busy,
+    onSelect: ({ target }) => target.onAddToTasksExisting(),
   },
   {
     id: 'add-to-group',
@@ -84,6 +104,13 @@ const contactContextActions = defineContextMenuActions<ContactContextTarget>([
     scope: 'batch',
     disabled: ({ target }) => target.busy || target.exportPending,
     onSelect: ({ target }) => target.onExport(),
+  },
+  {
+    id: 'view-vcard',
+    label: 'View raw vCard',
+    scope: 'single',
+    disabled: ({ target }) => target.busy,
+    onSelect: ({ target }) => target.onViewRawVCard(),
   },
   {
     id: 'merge',
@@ -203,6 +230,8 @@ export function ContactsListPane({
   } = selectionState;
 
   const groupScope = { userID, bookID: activeBook };
+  const contactTasks = useAddToTasksController(userID, null);
+  const [rawVCardID, setRawVCardID] = useState<string | null>(null);
   const skipContextFinalFocusRef = useRef(false);
   const error = books.error || list.error || detail.error || (changed ? null : save.error);
   const bulkFailure = formatBulkFailure(bulk.error, bulk.variables?.action, bulk.variables?.contacts ?? selectedContacts);
@@ -245,6 +274,14 @@ export function ContactsListPane({
         skipContextFinalFocusRef.current = true;
         openCompose({ to: [formatRecipient({ name, address: row.email })] });
       },
+      onAddToTasksNew: () => {
+        skipContextFinalFocusRef.current = true;
+        contactTasks.startNewTask({ kind: 'contact', id: row.id, title: name });
+      },
+      onAddToTasksExisting: () => {
+        skipContextFinalFocusRef.current = true;
+        contactTasks.openExistingPicker({ kind: 'contact', id: row.id, title: name });
+      },
       onAddToGroup: () => {
         skipContextFinalFocusRef.current = true;
         onOpenGroupDialog(targets);
@@ -259,6 +296,10 @@ export function ContactsListPane({
       },
       onExport: () => {
         onExportSelected(targets.map(({ id }) => id));
+      },
+      onViewRawVCard: () => {
+        skipContextFinalFocusRef.current = true;
+        setRawVCardID(row.id);
       },
       onMerge: () => {
         skipContextFinalFocusRef.current = true;
@@ -460,6 +501,7 @@ export function ContactsListPane({
         </>}
         {!searchShowing && books.isSuccess && !activeBook && !contactID && <p>Create an Address Book to add Contacts.</p>}
       </div>
+      {rawVCardID && <RawVCardDialog userID={userID} contactID={rawVCardID} close={() => setRawVCardID(null)} />}
     </section>
   );
 }

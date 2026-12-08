@@ -22,11 +22,13 @@ import {
 import {
   applyOperatorSuggestion,
   getOperatorSuggestions,
+  matchLeadingAppScope,
   removeOperatorToken,
   stripPillarExclusiveOperators,
   toggleOperatorToken,
   type OperatorSuggestion,
   type ParsedOperator,
+  type SearchMailAccount,
 } from './search-operators';
 
 export const SEARCH_DEBOUNCE_MS = 180;
@@ -37,6 +39,7 @@ export interface SearchControllerEnvironment {
   routeParams?: { noteId?: string };
   capabilitiesLoaded: boolean;
   searchablePillars: readonly SearchPillar[];
+  mailAccounts?: readonly SearchMailAccount[];
   isPhoneViewport: () => boolean;
 }
 
@@ -69,6 +72,8 @@ export interface SearchKeyDownInput {
   key: string;
   shiftKey: boolean;
   isComposing: boolean;
+  selectionStart?: number | null;
+  selectionEnd?: number | null;
   highlightedEntry: SearchEntry | null;
   operatorEntries: readonly SearchEntry[];
   visibleEntries: readonly SearchEntry[];
@@ -130,6 +135,7 @@ function computeOperatorSuggestions(
     searchablePillars: env.searchablePillars,
     scope: parsed.effectiveScope,
     activePillar: env.activePillar,
+    mailAccounts: env.mailAccounts,
   });
   if (prefixOffset === 0 || raw.suggestions.length === 0) return raw;
   return {
@@ -263,6 +269,7 @@ export class SearchController {
       prevEnv.activePillar !== nextEnv.activePillar
       || prevEnv.capabilitiesLoaded !== nextEnv.capabilitiesLoaded
       || !sameStringList(prevEnv.searchablePillars, nextEnv.searchablePillars)
+      || !sameMailAccounts(prevEnv.mailAccounts, nextEnv.mailAccounts)
       || prevEnv.routeParams?.noteId !== nextEnv.routeParams?.noteId
       || this.snapshot.pillarUrlQuery !== pillarUrlQuery
       || this.snapshot.pillarResultsOpen !== pillarResultsOpen;
@@ -299,7 +306,21 @@ export class SearchController {
 
   handleInputValueChange(next: string, reason: string): void {
     if (reason !== 'input-change') return;
-    const nextParsed = parseSearchQuery(next, this.env.searchablePillars, this.core.scope);
+    if (!this.core.scope) {
+      const appScope = matchLeadingAppScope(next, this.env.searchablePillars, true);
+      if (appScope) {
+        this.liveAutocomplete = false;
+        this.patchCore({
+          scope: appScope.pillar,
+          search: appScope.rest,
+          open: true,
+        });
+        this.commit();
+        this.host.focusInput({ cursorAtEnd: true, cursorPos: appScope.rest.length });
+        return;
+      }
+    }
+    const nextParsed = parseSearchQuery(next, this.env.searchablePillars, this.core.scope, this.env.mailAccounts);
     const canSearch = this.env.searchablePillars.length > 0;
     const nextSuggestions = nextParsed.commandsOnly || nextParsed.createMode || !canSearch
       ? { mode: 'none' as const, suggestions: [] as OperatorSuggestion[] }
@@ -307,6 +328,7 @@ export class SearchController {
         searchablePillars: this.env.searchablePillars,
         scope: nextParsed.effectiveScope,
         activePillar: this.env.activePillar,
+        mailAccounts: this.env.mailAccounts,
       });
     const canLiveRefine = Boolean(
       this.env.activePillar
@@ -371,8 +393,25 @@ export class SearchController {
   handleSelect(entry: SearchEntry | null): void {
     if (!entry || entry.disabled) return;
     if (entry.kind === 'operator' && entry.operatorSuggestion) {
+      if (entry.operatorSuggestion.scopePillar) {
+        const nextText = removeOperatorToken(this.core.search, {
+          start: entry.operatorSuggestion.replaceStart,
+          end: entry.operatorSuggestion.replaceEnd,
+        });
+        this.liveAutocomplete = false;
+        this.keepOpenOnItemPress = true;
+        this.patchCore({
+          scope: entry.operatorSuggestion.scopePillar,
+          search: nextText,
+          settledQuery: nextText ? nextText : '',
+          open: true,
+        });
+        this.commit();
+        this.host.focusInput({ cursorAtEnd: true, cursorPos: nextText.length, defer: true });
+        return;
+      }
       const nextText = applyOperatorSuggestion(this.core.search, entry.operatorSuggestion);
-      const nextParsed = parseSearchQuery(nextText, this.env.searchablePillars, this.core.scope);
+      const nextParsed = parseSearchQuery(nextText, this.env.searchablePillars, this.core.scope, this.env.mailAccounts);
       if (
         this.liveAutocomplete
         && entry.operatorSuggestion.complete
@@ -431,12 +470,29 @@ export class SearchController {
   }
 
   handleKeyDown(input: SearchKeyDownInput): SearchKeyDownOutcome {
-    const { key, shiftKey, isComposing, highlightedEntry, operatorEntries, visibleEntries } = input;
+    const { key, shiftKey, isComposing, selectionStart, selectionEnd, highlightedEntry, operatorEntries, visibleEntries } = input;
     if (isComposing) {
       if (key === 'Enter' || key === 'Escape') {
         return { preventDefault: false, stopPropagation: false, preventBaseUIHandler: true };
       }
       return NOOP_KEY_OUTCOME;
+    }
+
+    const caretAtEnd = (selectionStart === undefined || selectionStart === null)
+      || (selectionStart === selectionEnd && selectionEnd === this.core.search.length);
+    if (key === ' ' && !this.core.scope && caretAtEnd) {
+      const appScope = matchLeadingAppScope(this.core.search, this.env.searchablePillars, false);
+      if (appScope) {
+        this.liveAutocomplete = false;
+        this.patchCore({
+          scope: appScope.pillar,
+          search: '',
+          open: true,
+        });
+        this.commit();
+        this.host.focusInput({ cursorAtEnd: true, cursorPos: 0 });
+        return { preventDefault: true, stopPropagation: false, preventBaseUIHandler: true };
+      }
     }
 
     if (key === 'Tab' && !shiftKey && this.core.open && operatorEntries.length > 0) {
@@ -530,7 +586,7 @@ export class SearchController {
   removeScopeChip(): void {
     const { effectiveScope, scopeSource } = this.snapshot.parsed;
     const nextSearch = scopeSource === 'auto' && effectiveScope
-      ? stripPillarExclusiveOperators(this.core.search, effectiveScope)
+      ? stripPillarExclusiveOperators(this.core.search, effectiveScope, { mailAccounts: this.env.mailAccounts })
       : this.core.search;
     this.patchCore({ search: nextSearch, scope: undefined, open: true });
     this.commit();
@@ -542,7 +598,7 @@ export class SearchController {
     const active = effectiveScope === pillar;
     if (active && scopeSource === 'auto') {
       this.patchCore({
-        search: stripPillarExclusiveOperators(this.core.search, pillar),
+        search: stripPillarExclusiveOperators(this.core.search, pillar, { mailAccounts: this.env.mailAccounts }),
         scope: undefined,
         open: true,
       });
@@ -667,7 +723,7 @@ export class SearchController {
   }
 
   private buildSnapshot(): SearchControllerState {
-    const parsed = parseSearchQuery(this.core.search, this.env.searchablePillars, this.core.scope);
+    const parsed = parseSearchQuery(this.core.search, this.env.searchablePillars, this.core.scope, this.env.mailAccounts);
     const operatorSuggestions = computeOperatorSuggestions(this.core.search, parsed, this.env);
     const bareOperatorOnly = !parsed.createMode && parsed.q !== '' && /^-?[a-z]+:$/i.test(parsed.q);
     const incompleteValueOnly = !parsed.createMode
@@ -782,6 +838,20 @@ function sameStringList(a: readonly string[], b: readonly string[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
     if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function sameMailAccounts(
+  a: readonly SearchMailAccount[] | undefined,
+  b: readonly SearchMailAccount[] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i]!.id !== b[i]!.id || a[i]!.name !== b[i]!.name || a[i]!.email !== b[i]!.email) {
+      return false;
+    }
   }
   return true;
 }

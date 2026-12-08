@@ -67,7 +67,10 @@ function WorkspaceChrome({ user }: { user: User }) {
   useSyncWebPushSubscription(user.id);
   const today = useToday(user.id);
   const { data: prefs } = useQuery(preferencesQuery(user.id));
-  const shortcuts = useMemo(() => configuredShortcuts(prefs?.shortcuts), [prefs?.shortcuts]);
+  const shortcuts = useMemo(() => {
+    const all = configuredShortcuts(prefs?.shortcuts);
+    return user.is_admin ? all : all.filter(({ id }) => id !== 'nav.admin');
+  }, [prefs?.shortcuts, user.is_admin]);
   const sidebarOpen = useShellState((s) => s.sidebarOpen);
   const shortcutCardOpen = useShellState((s) => s.shortcutCardOpen);
   const setShortcutCardOpen = useShellState((s) => s.setShortcutCardOpen);
@@ -123,8 +126,9 @@ function WorkspaceChrome({ user }: { user: User }) {
         }
         break;
       case 'nav.settings': void navigate({ to: '/settings' }); break;
+      case 'nav.admin': if (user.is_admin) void navigate({ to: '/admin' }); break;
     }
-  }, [currentPillar, focusHeaderSearch, navigate, path, setSidebarOpen, sidebarOpen, toggleRail, toggleShortcutCard]);
+  }, [currentPillar, focusHeaderSearch, navigate, path, setSidebarOpen, sidebarOpen, toggleRail, toggleShortcutCard, user.is_admin]);
   const shellShortcuts = useMemo(() => shortcuts.filter(({ scope }) => scope !== 'Drive' && scope !== 'Calendar'), [shortcuts]);
   // Calendar shares one matcher with the shell so chords like G D take
   // precedence over a single D when the prefix is active.
