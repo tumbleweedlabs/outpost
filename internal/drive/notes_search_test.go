@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -319,5 +320,225 @@ func testNotesSearchUpgrade(t *testing.T, next string) {
 	})
 	if got := getNoteHTTP(t, upgraded, cookie, doc.ID).Content; got != source {
 		t.Fatalf("backfill changed Markdown bytes: %q", got)
+	}
+}
+
+func TestNotesSearchAndListMultiTagORAndTypedTagAND(t *testing.T) {
+	t.Parallel()
+	f := newDriveFixture(t)
+
+	noteA := createNoteHTTP(t, f, map[string]any{
+		"name":    "Alpha.md",
+		"content": "# Alpha\n\n#work/alpha #urgent\n",
+	}, nil)
+	noteB := createNoteHTTP(t, f, map[string]any{
+		"name":    "Beta.md",
+		"content": "# Beta\n\n#personal #urgent\n",
+	}, nil)
+	noteC := createNoteHTTP(t, f, map[string]any{
+		"name":    "Gamma.md",
+		"content": "# Gamma\n\n#work/beta\n",
+	}, nil)
+	createNoteHTTP(t, f, map[string]any{
+		"name":    "Delta.md",
+		"content": "# Delta\n\n#archive\n",
+	}, nil)
+
+	hitIDs := func(res noteSearchResponse) []string {
+		ids := make([]string, len(res.Items))
+		for i, hit := range res.Items {
+			ids[i] = hit.ID
+		}
+		return ids
+	}
+
+	// Repeatable tag params use OR semantics and retain ancestor matching (#work matches #work/alpha and #work/beta).
+	orRes := searchNotesHTTP(t, f.TI, f.AliceCookie, nil, url.Values{
+		"tag":  {"work", "personal"},
+		"sort": {"name"},
+	})
+	if orRes.TotalCount != 3 || !slices.Equal(hitIDs(orRes), []string{noteA.ID, noteB.ID, noteC.ID}) {
+		t.Fatalf("search OR tags = %+v, want [%s %s %s]", orRes, noteA.ID, noteB.ID, noteC.ID)
+	}
+
+	// Combining sidebar OR tag params with typed tag: inside q applies (work OR personal) AND urgent.
+	comboRes := searchNotesHTTP(t, f.TI, f.AliceCookie, nil, url.Values{
+		"tag":  {"work", "personal"},
+		"q":    {"tag:urgent"},
+		"sort": {"name"},
+	})
+	if comboRes.TotalCount != 2 || !slices.Equal(hitIDs(comboRes), []string{noteA.ID, noteB.ID}) {
+		t.Fatalf("search OR tags + typed tag:urgent = %+v, want [%s %s]", comboRes, noteA.ID, noteB.ID)
+	}
+
+	// Typed tag:a tag:b inside q preserves AND semantics.
+	typedAnd := searchNotesHTTP(t, f.TI, f.AliceCookie, nil, url.Values{"q": {"tag:work tag:urgent"}})
+	if typedAnd.TotalCount != 1 || len(typedAnd.Items) != 1 || typedAnd.Items[0].ID != noteA.ID {
+		t.Fatalf("typed AND tag:work tag:urgent = %+v, want [%s]", typedAnd, noteA.ID)
+	}
+	typedDisjoint := searchNotesHTTP(t, f.TI, f.AliceCookie, nil, url.Values{"q": {"tag:work tag:personal"}})
+	if typedDisjoint.TotalCount != 0 || len(typedDisjoint.Items) != 0 {
+		t.Fatalf("typed AND disjoint tags = %+v, want 0 hits", typedDisjoint)
+	}
+
+	// Search pagination cursor fingerprint uses the canonical sorted multi-tag slice:
+	// reversed tag order reuses the cursor cleanly, while a different tag set returns 422.
+	page1 := searchNotesHTTP(t, f.TI, f.AliceCookie, nil, url.Values{
+		"tag":   {"personal", "work"},
+		"sort":  {"name"},
+		"limit": {"1"},
+	})
+	if page1.TotalCount != 3 || len(page1.Items) != 1 || page1.Items[0].ID != noteA.ID || page1.NextCursor == nil {
+		t.Fatalf("search OR page 1 = %+v", page1)
+	}
+	page2 := searchNotesHTTP(t, f.TI, f.AliceCookie, nil, url.Values{
+		"tag":    {"#WORK", "Personal", "work"},
+		"sort":   {"name"},
+		"limit":  {"1"},
+		"cursor": {*page1.NextCursor},
+	})
+	if page2.TotalCount != 3 || len(page2.Items) != 1 || page2.Items[0].ID != noteB.ID || page2.NextCursor == nil {
+		t.Fatalf("search OR page 2 (reordered/deduped tags) = %+v", page2)
+	}
+	page3 := searchNotesHTTP(t, f.TI, f.AliceCookie, nil, url.Values{
+		"tag":    {"work", "personal"},
+		"sort":   {"name"},
+		"limit":  {"1"},
+		"cursor": {*page2.NextCursor},
+	})
+	if page3.TotalCount != 3 || len(page3.Items) != 1 || page3.Items[0].ID != noteC.ID || page3.NextCursor != nil {
+		t.Fatalf("search OR page 3 = %+v", page3)
+	}
+	for _, mismatch := range []url.Values{
+		{"tag": {"work"}, "sort": {"name"}, "limit": {"1"}, "cursor": {*page1.NextCursor}},
+		{"tag": {"work", "archive"}, "sort": {"name"}, "limit": {"1"}, "cursor": {*page1.NextCursor}},
+	} {
+		resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, notesSearchPath+"?"+mismatch.Encode(), nil, f.AliceCookie, nil)
+		apiclient.AssertStatus(t, resp, body, http.StatusUnprocessableEntity, "")
+	}
+
+	// GET /api/v1/notes also supports repeatable tag query params with OR semantics and canonical cursor scope.
+	listNotes := func(query url.Values) drive.NoteList {
+		t.Helper()
+		resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, notesBasePath+"?"+query.Encode(), nil, f.AliceCookie, nil)
+		apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
+		return apiclient.Decode[drive.NoteList](t, body)
+	}
+	listOR := listNotes(url.Values{"tag": {"work/alpha", "personal"}, "sort": {"name"}})
+	if len(listOR.Items) != 2 || listOR.Items[0].ID != noteA.ID || listOR.Items[1].ID != noteB.ID {
+		t.Fatalf("listNotes OR tags = %+v, want [%s %s]", listOR, noteA.ID, noteB.ID)
+	}
+	listPage1 := listNotes(url.Values{"tag": {"personal", "work"}, "sort": {"name"}, "limit": {"2"}})
+	if len(listPage1.Items) != 2 || !listPage1.HasMore || listPage1.NextCursor == nil {
+		t.Fatalf("listNotes OR page 1 = %+v", listPage1)
+	}
+	listPage2 := listNotes(url.Values{"tag": {"work", "personal"}, "sort": {"name"}, "limit": {"2"}, "cursor": {*listPage1.NextCursor}})
+	if len(listPage2.Items) != 1 || listPage2.Items[0].ID != noteC.ID || listPage2.HasMore || listPage2.NextCursor != nil {
+		t.Fatalf("listNotes OR page 2 = %+v", listPage2)
+	}
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, notesBasePath+"?"+url.Values{
+		"tag": {"work"}, "sort": {"name"}, "limit": {"2"}, "cursor": {*listPage1.NextCursor},
+	}.Encode(), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, http.StatusUnprocessableEntity, "")
+
+	// Invalid tag value and exceeding maxItems (20) are rejected with 422 on both endpoints.
+	tooMany := make([]string, 21)
+	for i := range tooMany {
+		tooMany[i] = "tag" + strconv.Itoa(i)
+	}
+	for _, endpoint := range []string{notesSearchPath, notesBasePath} {
+		resp, body = apiclient.DoJSON(t, f.TI, http.MethodGet, endpoint+"?"+url.Values{"tag": {"work", "12345"}}.Encode(), nil, f.AliceCookie, nil)
+		apiclient.AssertStatus(t, resp, body, http.StatusUnprocessableEntity, "")
+		resp, body = apiclient.DoJSON(t, f.TI, http.MethodGet, endpoint+"?"+url.Values{"tag": tooMany}.Encode(), nil, f.AliceCookie, nil)
+		apiclient.AssertStatus(t, resp, body, http.StatusUnprocessableEntity, "")
+	}
+}
+
+func TestNoteTagsSortByCountCompositeCursor(t *testing.T) {
+	t.Parallel()
+	f := newDriveFixture(t)
+
+	// Create notes with overlapping tags to produce distinct counts AND tie-count groups:
+	// zeta: 3; alpha: 2, beta: 2, gamma: 2, work: 2; delta: 1, epsilon: 1, work/one: 1, work/two: 1.
+	createNoteHTTP(t, f, map[string]any{"name": "N1.md", "content": "#zeta #alpha #beta #gamma #work/one #delta"}, nil)
+	createNoteHTTP(t, f, map[string]any{"name": "N2.md", "content": "#zeta #alpha #beta #gamma #work/two #epsilon"}, nil)
+	createNoteHTTP(t, f, map[string]any{"name": "N3.md", "content": "#zeta"}, nil)
+	// Bob's workspace note must not affect Alice's counts or accept Alice's cursor.
+	createNoteHTTP(t, driveFixture{TI: f.TI, AliceCookie: f.BobCookie}, map[string]any{"name": "Bob.md", "content": "#zeta #bobonly"}, nil)
+
+	want := []drive.NoteTag{
+		{Path: "zeta", Count: 3},
+		{Path: "alpha", Count: 2},
+		{Path: "beta", Count: 2},
+		{Path: "gamma", Count: 2},
+		{Path: "work", Count: 2},
+		{Path: "delta", Count: 1},
+		{Path: "epsilon", Count: 1},
+		{Path: "work/one", Count: 1},
+		{Path: "work/two", Count: 1},
+	}
+
+	tagsPath := notesBasePath + "/tags"
+	fetchPage := func(cookie *http.Cookie, query url.Values) drive.NoteTagList {
+		t.Helper()
+		resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, tagsPath+"?"+query.Encode(), nil, cookie, nil)
+		apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
+		return apiclient.Decode[drive.NoteTagList](t, body)
+	}
+
+	full := fetchPage(f.AliceCookie, url.Values{"sort": {"count"}})
+	if !slices.Equal(full.Items, want) || full.HasMore || full.NextCursor != nil {
+		t.Fatalf("sort=count full list = %+v, want %+v", full, want)
+	}
+
+	// Paginate with limit=2 and limit=1 across identical-count groups (count=2 and count=1).
+	var firstCountCursor string
+	for _, pageSize := range []int{2, 1} {
+		var collected []drive.NoteTag
+		var cursor string
+		for {
+			q := url.Values{"sort": {"count"}, "limit": {strconv.Itoa(pageSize)}}
+			if cursor != "" {
+				q.Set("cursor", cursor)
+			}
+			page := fetchPage(f.AliceCookie, q)
+			collected = append(collected, page.Items...)
+			if pageSize == 2 && firstCountCursor == "" && page.NextCursor != nil {
+				firstCountCursor = *page.NextCursor
+			}
+			if !page.HasMore {
+				if page.NextCursor != nil {
+					t.Fatalf("limit=%d final page had non-nil next_cursor: %+v", pageSize, page)
+				}
+				break
+			}
+			if page.NextCursor == nil {
+				t.Fatalf("limit=%d has_more=true without next_cursor: %+v", pageSize, page)
+			}
+			cursor = *page.NextCursor
+		}
+		if !slices.Equal(collected, want) {
+			t.Fatalf("limit=%d paginated sort=count = %+v, want %+v", pageSize, collected, want)
+		}
+	}
+
+	// Cursor from sort=count must be rejected on sort=name (and vice versa),
+	// invalid sort must 422, and cross-workspace cursor must 422.
+	namePage := fetchPage(f.AliceCookie, url.Values{"sort": {"name"}, "limit": {"2"}})
+	if namePage.NextCursor == nil || firstCountCursor == "" {
+		t.Fatalf("expected cursors for both sort modes")
+	}
+	for _, tc := range []struct {
+		cookie *http.Cookie
+		query  url.Values
+	}{
+		{f.AliceCookie, url.Values{"sort": {"name"}, "cursor": {firstCountCursor}}},
+		{f.AliceCookie, url.Values{"cursor": {firstCountCursor}}},
+		{f.AliceCookie, url.Values{"sort": {"count"}, "cursor": {*namePage.NextCursor}}},
+		{f.AliceCookie, url.Values{"sort": {"bogus"}}},
+		{f.BobCookie, url.Values{"sort": {"count"}, "cursor": {firstCountCursor}}},
+	} {
+		resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, tagsPath+"?"+tc.query.Encode(), nil, tc.cookie, nil)
+		apiclient.AssertStatus(t, resp, body, http.StatusUnprocessableEntity, "")
 	}
 }
