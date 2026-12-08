@@ -16,6 +16,7 @@ import {
   useMemo,
   useSyncExternalStore,
 } from 'react';
+import { caseFold } from 'unicode-case-folding';
 import { apiClient } from '../api/client';
 import { preferencesQuery } from '../api/queries';
 import { requireData } from '../api/result';
@@ -164,7 +165,8 @@ export function toggleColumnFilter(
 }
 
 export function normalizeFilterTag(raw: string): string {
-  return raw.trim().replace(/^#+/, '').toLowerCase();
+  const stripped = raw.trim().replace(/^#+/, '');
+  return stripped ? caseFold(stripped).normalize('NFC') : '';
 }
 
 /**

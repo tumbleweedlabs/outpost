@@ -518,6 +518,10 @@ describe('workbench tasks filter & grouping', () => {
     expect(toggleTagFilter([], '#Work')).toEqual(['work']);
     expect(toggleTagFilter(['work'], 'WORK')).toEqual([]);
     expect(toggleTagFilter(['work'], 'Project/Alpha')).toEqual(['work', 'project/alpha']);
+    // Matches Go notemeta.NormalizeTag (full Unicode case folding + NFC).
+    expect(toggleTagFilter([], '#Straße')).toEqual(['strasse']);
+    expect(toggleTagFilter(['strasse'], 'Straße')).toEqual([]);
+    expect(toggleTagFilter(['caf\u00e9'], 'Cafe\u0301')).toEqual([]);
     expect(toggleTagFilter([], '   #  ')).toBeNull();
 
     const fullTags = Array.from({ length: MAX_WORKBENCH_TASK_TAGS }, (_, i) => `tag${i}`);

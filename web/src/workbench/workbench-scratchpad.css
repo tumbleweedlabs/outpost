@@ -1,6 +1,6 @@
 @reference "../styles.css";
 
-@layer components.shell {
+@layer components.workbench {
   .workbench-scratchpad-panel {
     display: flex;
     flex: 1 1 0;

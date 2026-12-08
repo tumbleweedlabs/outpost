@@ -8610,8 +8610,9 @@ export interface components {
             /** @enum {string} */
             tasks_default_timed_reminder?: "none" | "at_time" | "5m" | "15m" | "30m" | "60m" | "1d";
             tasks_desktop_notifications?: boolean;
+            /** @description Legacy (replaced by workbench_task_*); kept for backward compatibility. */
             tasks_float_shown?: boolean;
-            /** @description List shown in the floating Task List: today, upcoming, inbox, or a Column ID (col_...) in this Workspace. */
+            /** @description Legacy (replaced by workbench_task_*); kept for backward compatibility. */
             tasks_float_source?: string;
             /** @enum {string} */
             theme?: "graphite" | "cobalt" | "crimson" | "stone" | "evergreen" | "tokyo-night" | "catppuccin" | "nordic" | "starship" | "retro-82" | "lumon" | "jade-horse" | "hackerman" | "ethereal";
@@ -8738,9 +8739,9 @@ export interface components {
             tasks_default_timed_reminder: "none" | "at_time" | "5m" | "15m" | "30m" | "60m" | "1d";
             /** @description Allow desktop Task reminders while an Outpost tab is open and browser permission is granted. */
             tasks_desktop_notifications: boolean;
-            /** @description Show the floating Task List across other Pillars. */
+            /** @description Legacy (replaced by workbench_task_*); kept for backward compatibility. */
             tasks_float_shown: boolean;
-            /** @description List shown in the floating Task List: today, upcoming, inbox, or a Column ID (col_...) in this Workspace. */
+            /** @description Legacy (replaced by workbench_task_*); kept for backward compatibility. */
             tasks_float_source: string;
             theme: string;
             /** Format: date-time */
