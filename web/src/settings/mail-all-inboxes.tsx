@@ -31,7 +31,11 @@ export function MailAllInboxesSwitch({ userID, account }: { userID: string; acco
         );
         // Drop the cached All Inboxes lists, so Mail never shows the old list
         // while it loads the new one.
-        for (const queryKey of [mailMessagesKey(userID, { view: 'all_inboxes' }), mailConversationsKey(userID, { view: 'all_inboxes' })]) {
+        for (const queryKey of [
+          mailMessagesKey(userID, { view: 'all_inboxes' }),
+          mailMessagesKey(userID, { view: 'all_inboxes', sort: 'newest' }),
+          mailConversationsKey(userID, { view: 'all_inboxes' }),
+        ]) {
           client.removeQueries({ queryKey, exact: true });
         }
       } finally {

@@ -21,17 +21,25 @@ export type MailPhoneScreen = 'mailboxes' | 'message';
  * Reads the Email search (?q=), a message to open (?message=) and the phone
  * screen (?view=) from the address bar.
  */
-export function validateMailSearch({ q, message, view }: Record<string, unknown>): {
+export function validateMailSearch({ q, message, view, sort }: Record<string, unknown>): {
   q?: string;
   message?: string;
   view?: MailPhoneScreen;
+  sort?: 'newest';
 } {
   const query = typeof q === 'number' && Number.isSafeInteger(q) ? String(q) : q;
-  return {
+  const validated: {
+    q?: string;
+    message?: string;
+    view?: MailPhoneScreen;
+    sort?: 'newest';
+  } = {
     q: typeof query === 'string' && query ? query.slice(0, 1024) : undefined,
     message: typeof message === 'string' && messageIDPattern.test(message) ? message : undefined,
     view: view === 'mailboxes' || view === 'message' ? view : undefined,
   };
+  if (sort === 'newest') validated.sort = 'newest';
+  return validated;
 }
 
 /** The filters. Each one adds or removes one search operator in the query text. */

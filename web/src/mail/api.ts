@@ -20,11 +20,13 @@ export type MailAddress = components['schemas']['MailAddress'];
 export type MailFolderRole = components['schemas']['MailFolderRoleResource'];
 export type MailFolderRoleChoice = components['schemas']['FolderRoleChoice'];
 export type MailView = NonNullable<NonNullable<operations['listMailConversations']['parameters']['query']>['view']>;
+export type MailMessageSort = NonNullable<NonNullable<operations['listMailMessages']['parameters']['query']>['sort']>;
 
 export interface MailMessageFilter {
   accountID?: string;
   folderID?: string;
   view?: MailView;
+  sort?: MailMessageSort;
   limit?: number;
 }
 
@@ -32,7 +34,9 @@ export const mailFoldersKey = (userID: string) => ['mail', userID, 'folders'] as
 export const mailFolderRolesKey = (userID: string, accountID: string) =>
   ['mail', userID, 'folder-roles', accountID] as const;
 export const mailMessagesKey = (userID: string, filter: MailMessageFilter) =>
-  ['mail', userID, 'messages', filter.accountID ?? '', filter.folderID ?? '', filter.view ?? ''] as const;
+  filter.sort === 'newest'
+    ? (['mail', userID, 'messages', filter.accountID ?? '', filter.folderID ?? '', filter.view ?? '', 'newest'] as const)
+    : (['mail', userID, 'messages', filter.accountID ?? '', filter.folderID ?? '', filter.view ?? ''] as const);
 export const mailConversationsKey = (userID: string, filter: MailMessageFilter) =>
   ['mail', userID, 'conversations', filter.accountID ?? '', filter.folderID ?? '', filter.view ?? ''] as const;
 export const mailConversationKey = (userID: string, threadID: string, includeTrash: boolean) =>
@@ -115,6 +119,7 @@ export function useMailMessages(userID: string, filter: MailMessageFilter, enabl
               account_id: filter.accountID || undefined,
               folder_id: filter.folderID || undefined,
               view: filter.folderID ? undefined : (filter.view ?? 'all_inboxes'),
+              sort: filter.sort === 'newest' ? 'newest' : undefined,
               cursor: pageParam,
               limit,
             },
