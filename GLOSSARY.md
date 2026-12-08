@@ -45,7 +45,7 @@ The non-modal, resizable right-edge drawer toggled with `Ctrl+]` that floats ove
 _Avoid_: Companion panel, productivity pane, right rail, sidecar, task drawer
 
 **Scratchpad**:
-The quick-capture Markdown pad inside Workbench backed by a pinned `Notes/Scratchpad.md` note. Edits stay synced live with Notes in the same tab and across devices, and a one-click "Save as Note" action promotes the Scratchpad into a new Note before clearing it.
+The quick-capture Markdown pad available both inside Workbench and as a top-level entry in the Notes App Drawer. Stored privately on disk (`<data_dir>/scratchpads/<workspace_id>.md`) and mirrored in SQLite for backup/restore so it stays hidden from Drive and can never be accidentally deleted; edits stay live-synced across both views and across tabs, share the Notes rich-text formatting bar, and offer a one-click "Save as Note" action that promotes the Scratchpad into a new Note before clearing it.
 _Avoid_: Scratch notes, sticky note, quick note
 
 **User Settings**:
