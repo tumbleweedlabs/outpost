@@ -77,7 +77,7 @@ An authorized OAuth 2.0 connection between an external MCP client and a User's W
 _Avoid_: Integration, connector, OAuth link
 
 **Step-up Re-authentication**:
-A fresh credential verification required within the last 15 minutes on an active session before performing high-impact security or Admin mutations (such as changing a password, modifying TOTP MFA, creating an App Password or MCP Access Token, enabling MCP for a Workspace, or modifying Admin/OIDC settings).
+A fresh credential verification required within the last 15 minutes on an active session before performing high-impact security or Admin mutations (such as changing a password, modifying TOTP MFA, creating an App Password or MCP Access Token, enabling MCP for a Workspace, approving an MCP Connection, or modifying Admin/OIDC settings).
 _Avoid_: Sudo mode, elevated session, fresh login
 
 **Storage Backend**:
