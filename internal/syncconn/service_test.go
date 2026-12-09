@@ -78,6 +78,9 @@ func (h *outboxHolder) OnContactUpsertTx(ctx context.Context, q *sqlcgen.Queries
 func (h *outboxHolder) OnContactDeleteTx(ctx context.Context, q *sqlcgen.Queries, c sqlcgen.Contact) error {
 	return h.svc.OnContactDeleteTx(ctx, q, c)
 }
+func (h *outboxHolder) HasPendingContactDeleteTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, bookID, contactID string) (bool, error) {
+	return h.svc.HasPendingContactDeleteTx(ctx, q, workspaceID, bookID, contactID)
+}
 func (h *outboxHolder) OnGroupUpsertTx(ctx context.Context, q *sqlcgen.Queries, g sqlcgen.ContactGroup) error {
 	return h.svc.OnGroupUpsertTx(ctx, q, g)
 }

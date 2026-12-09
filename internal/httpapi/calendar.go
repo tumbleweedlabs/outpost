@@ -49,11 +49,11 @@ type CalendarEventResource struct {
 
 type CalendarEventDocument struct {
 	CalendarEventResource
-	ICalendar          string                 `json:"icalendar"`
-	Recurrence         *agenda.RecurrenceRule `json:"recurrence,omitempty"`
-	RecurrenceSummary  string                 `json:"recurrence_summary,omitempty"`
-	SyncState          string                 `json:"sync_state,omitempty" enum:"pending,failed" doc:"On a synced Calendar: the latest local change is waiting to upload, or its last upload failed and will be retried."`
-	SyncDetail         string                 `json:"sync_detail,omitempty" doc:"Why the last upload failed."`
+	ICalendar          string                      `json:"icalendar"`
+	Recurrence         *agenda.RecurrenceRule      `json:"recurrence,omitempty"`
+	RecurrenceSummary  string                      `json:"recurrence_summary,omitempty"`
+	SyncState          string                      `json:"sync_state,omitempty" enum:"pending,failed" doc:"On a synced Calendar: the latest local change is waiting to upload, or its last upload failed and will be retried."`
+	SyncDetail         string                      `json:"sync_detail,omitempty" doc:"Why the last upload failed."`
 	Participation      string                      `json:"participation,omitempty" enum:"accepted,tentative,declined,needs_action" doc:"On a synced Calendar whose account is invited: that account's response to the invitation."`
 	FollowingTaskCount int64                       `json:"following_task_count,omitempty" doc:"Number of active Tasks following this event."`
 	LinkedEmail        *agenda.LinkedEmailResource `json:"linked_email,omitempty" doc:"Optional private Outpost-only link back to a source Mail message. Strictly local to Outpost and never exported or synced externally."`

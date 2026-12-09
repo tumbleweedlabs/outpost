@@ -6,7 +6,6 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	agenda "github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 )
 
@@ -134,5 +133,3 @@ func registerCalendarTrash(api huma.API, deps Dependencies) {
 		return out, nil
 	})
 }
-
-var _ = agenda.TrashRetentionDays

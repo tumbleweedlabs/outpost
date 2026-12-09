@@ -197,24 +197,58 @@ func TestSyncedCalendarAndContactsTrashOutboxAndDisconnect(t *testing.T) {
 	if err != nil || cPush.Op != syncconn.PushDelete {
 		t.Fatalf("expected contact PushDelete, got %+v err=%v", cPush, err)
 	}
-	// Simulate contact delete finishing remotely, then restore.
+	// Restore BEFORE the delete push runs -> keeps original ID/UID/href and turns delete into put.
+	restoredQuickCnt, err := env.contacts.RestoreTrashContact(ctx, env.principal, userContactOrigin, cnt.ID)
+	if err != nil {
+		t.Fatalf("restore synced contact before push: %v", err)
+	}
+	if restoredQuickCnt.ID != cnt.ID || restoredQuickCnt.Uid != cnt.Uid {
+		t.Fatalf("expected same ID/UID when restored before delete push, got (%q,%q) vs (%q,%q)",
+			restoredQuickCnt.ID, restoredQuickCnt.Uid, cnt.ID, cnt.Uid)
+	}
+	cPushQuick, err := env.store.Queries().GetCollectionPushForItem(ctx, sqlcgen.GetCollectionPushForItemParams{
+		CollectionID: bookCollID, ItemKind: syncconn.ItemContact, ItemID: restoredQuickCnt.ID,
+	})
+	if err != nil || cPushQuick.Op != syncconn.PushPut || cPushQuick.Href != cPush.Href {
+		t.Fatalf("expected pending delete flipped to PushPut at same href, got %+v err=%v", cPushQuick, err)
+	}
+
+	// Simulate upload completing, trash again, simulate delete finishing remotely, then restore -> fresh ID/UID/href + PushPut.
 	if err := env.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		if err := q.DeleteDAVPush(ctx, sqlcgen.DeleteDAVPushParams{CollectionID: bookCollID, Href: cPush.Href}); err != nil {
+		if err := q.DeleteDAVPush(ctx, sqlcgen.DeleteDAVPushParams{CollectionID: bookCollID, Href: cPushQuick.Href}); err != nil {
 			return err
 		}
-		return q.DeleteDAVCard(ctx, sqlcgen.DeleteDAVCardParams{CollectionID: bookCollID, Href: cPush.Href})
+		return q.UpsertDAVCard(ctx, sqlcgen.UpsertDAVCardParams{
+			CollectionID: bookCollID, Href: cPushQuick.Href, Etag: `"c-2"`, Kind: syncconn.ItemContact,
+			ContactID: sql.NullString{String: restoredQuickCnt.ID, Valid: true},
+		})
+	}); err != nil {
+		t.Fatalf("simulate contact upload: %v", err)
+	}
+	if err := env.contacts.DeleteContact(ctx, env.principal, userContactOrigin, restoredQuickCnt.ID, contacts.ContactETag(restoredQuickCnt.ID, restoredQuickCnt.Version)); err != nil {
+		t.Fatalf("re-trash synced contact: %v", err)
+	}
+	if err := env.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := q.DeleteDAVPush(ctx, sqlcgen.DeleteDAVPushParams{CollectionID: bookCollID, Href: cPushQuick.Href}); err != nil {
+			return err
+		}
+		return q.DeleteDAVCard(ctx, sqlcgen.DeleteDAVCardParams{CollectionID: bookCollID, Href: cPushQuick.Href})
 	}); err != nil {
 		t.Fatalf("simulate contact delete push: %v", err)
 	}
-	restoredCnt, err := env.contacts.RestoreTrashContact(ctx, env.principal, userContactOrigin, cnt.ID)
+	restoredCnt, err := env.contacts.RestoreTrashContact(ctx, env.principal, userContactOrigin, restoredQuickCnt.ID)
 	if err != nil {
-		t.Fatalf("restore synced contact: %v", err)
+		t.Fatalf("restore synced contact after push: %v", err)
+	}
+	if restoredCnt.ID == cnt.ID || restoredCnt.Uid == cnt.Uid {
+		t.Fatalf("expected fresh ID and UID after delete push completed, got (%q,%q) vs (%q,%q)",
+			restoredCnt.ID, restoredCnt.Uid, cnt.ID, cnt.Uid)
 	}
 	cPushAfter, err := env.store.Queries().GetCollectionPushForItem(ctx, sqlcgen.GetCollectionPushForItemParams{
 		CollectionID: bookCollID, ItemKind: syncconn.ItemContact, ItemID: restoredCnt.ID,
 	})
-	if err != nil || cPushAfter.Op != syncconn.PushPut {
-		t.Fatalf("expected contact PushPut on restore, got %+v err=%v", cPushAfter, err)
+	if err != nil || cPushAfter.Op != syncconn.PushPut || cPushAfter.Href == cPush.Href || cPushAfter.BaseEtag != "" {
+		t.Fatalf("expected fresh contact PushPut at new href on restore after delete push, got %+v err=%v", cPushAfter, err)
 	}
 	gPushAfter, err := env.store.Queries().GetCollectionPushForItem(ctx, sqlcgen.GetCollectionPushForItemParams{
 		CollectionID: bookCollID, ItemKind: syncconn.ItemGroup, ItemID: grp.ID,

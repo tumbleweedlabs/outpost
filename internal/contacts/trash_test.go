@@ -98,6 +98,24 @@ func TestContactsTrashLifecycleGroupsSearchAndCascade(t *testing.T) {
 		t.Fatalf("expected trashed Ada hit from in:trash search, got %+v err=%v", trashSearch.Items, err)
 	}
 
+	// in:trash search respects GroupID filtering against snapshotted former groups.
+	trashGroupHit, err := h.svc.Search(ctx, wsID, contacts.SearchParams{Query: "in:trash Ada", GroupID: familyGroup.ID, Limit: 20})
+	if err != nil || len(trashGroupHit.Items) != 1 || trashGroupHit.Items[0].ID != ada.ID {
+		t.Fatalf("expected trashed Ada hit when filtering by Family group, got %+v err=%v", trashGroupHit.Items, err)
+	}
+	var otherGroup sqlcgen.ContactGroup
+	if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		var err error
+		otherGroup, err = h.svc.CreateContactGroupTx(ctx, q, userOrigin, wsID, book.ID, contacts.GroupCreate{Name: "Unrelated"})
+		return err
+	}); err != nil {
+		t.Fatalf("CreateContactGroupTx Unrelated: %v", err)
+	}
+	trashOtherGroup, err := h.svc.Search(ctx, wsID, contacts.SearchParams{Query: "in:trash Ada", GroupID: otherGroup.ID, Limit: 20})
+	if err != nil || len(trashOtherGroup.Items) != 0 {
+		t.Fatalf("expected no trashed Ada hit when filtering by Unrelated group, got %+v err=%v", trashOtherGroup.Items, err)
+	}
+
 	// Delete the Temporary group while Ada is in Trash; Restore should re-add Ada to Family and skip Temporary cleanly.
 	freshOldGroup, err := h.svc.GetContactGroup(ctx, wsID, oldGroup.ID)
 	if err != nil {

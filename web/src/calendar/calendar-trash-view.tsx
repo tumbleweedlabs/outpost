@@ -1,7 +1,7 @@
 import { Calendar as CalendarIcon, Repeat, RotateCcw, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
-import { formatDate, type TimeFormat } from './dates';
+import { createCalendarClock, formatDate, formatMinutes, wallMinutes, type TimeFormat } from './dates';
 import { calendarColor } from './schedule';
 
 export interface TrashedCalendarEventItem {
@@ -57,38 +57,37 @@ function formatDeletedDate(iso: string, timeZone: string): string {
   }
 }
 
+function toWallClock(value: string, wallClock: (instant: Date) => string): string | null {
+  if (!value) return null;
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(value)) {
+    return value.length === 16 ? `${value}:00` : value;
+  }
+  const instant = new Date(value);
+  if (Number.isNaN(instant.getTime())) return null;
+  return wallClock(instant);
+}
+
 function formatEventWhen(item: TrashedCalendarEventItem, timeZone: string, format: TimeFormat): string {
   if (!item.starts_at) return '';
-  if (item.all_day && /^\d{4}-\d{2}-\d{2}/.test(item.starts_at)) {
+  if ((item.all_day || /^\d{4}-\d{2}-\d{2}$/.test(item.starts_at)) && /^\d{4}-\d{2}-\d{2}/.test(item.starts_at)) {
     const startDay = item.starts_at.slice(0, 10);
     return `${formatDate(startDay, { month: 'short', day: 'numeric', year: 'numeric' })} · All day`;
   }
-  const start = new Date(item.starts_at);
-  if (Number.isNaN(start.getTime())) return item.starts_at;
-  const hour12 = format === '12h';
   try {
-    const datePart = new Intl.DateTimeFormat(undefined, {
+    const { wallClock } = createCalendarClock(timeZone);
+    const startWall = toWallClock(item.starts_at, wallClock);
+    if (!startWall) return item.starts_at;
+    const datePart = formatDate(startWall.slice(0, 10), {
       weekday: 'short',
       month: 'short',
       day: 'numeric',
       year: 'numeric',
-      timeZone,
-    }).format(start);
-    const startTime = new Intl.DateTimeFormat(undefined, {
-      hour: 'numeric',
-      minute: '2-digit',
-      hour12,
-      timeZone,
-    }).format(start);
+    });
+    const startTime = formatMinutes(wallMinutes(startWall), format);
     if (item.ends_at) {
-      const end = new Date(item.ends_at);
-      if (!Number.isNaN(end.getTime())) {
-        const endTime = new Intl.DateTimeFormat(undefined, {
-          hour: 'numeric',
-          minute: '2-digit',
-          hour12,
-          timeZone,
-        }).format(end);
+      const endWall = toWallClock(item.ends_at, wallClock);
+      if (endWall) {
+        const endTime = formatMinutes(wallMinutes(endWall), format);
         return `${datePart} · ${startTime} – ${endTime}`;
       }
     }

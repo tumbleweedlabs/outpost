@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -322,8 +323,35 @@ func (s *Service) RestoreTrashContact(ctx context.Context, p *authctx.Principal,
 			}
 		}
 
+		book, err := GetAddressBookTx(ctx, q, workspace, trashed.AddressBookID)
+		if err != nil {
+			return err
+		}
+
+		// Synced Address Book restore: if an upstream delete push is still
+		// pending in the outbox, keep the original ID, UID, and dav_name so
+		// the pending delete flips cleanly back into a put. Once the delete has
+		// already reached the provider, assign a fresh ID and UID and clear
+		// dav_name so CardDAV servers never reject a PUT to a deleted URL/UID.
+		reassignIdentity := false
+		if book.SyncConnectionID.Valid && book.SyncConnectionID.String != "" {
+			pendingDelete, err := s.outbox.HasPendingContactDeleteTx(ctx, q, workspace, trashed.AddressBookID, trashed.ID)
+			if err != nil {
+				return err
+			}
+			if !pendingDelete {
+				reassignIdentity = true
+			}
+		}
+
 		contactID := trashed.ID
-		if _, err := q.GetContact(ctx, sqlcgen.GetContactParams{WorkspaceID: workspace, ID: contactID}); err == nil {
+		if reassignIdentity {
+			newID, err := id.New(id.PrefixContact)
+			if err != nil {
+				return err
+			}
+			contactID = newID
+		} else if _, err := q.GetContact(ctx, sqlcgen.GetContactParams{WorkspaceID: workspace, ID: contactID}); err == nil {
 			newID, err := id.New(id.PrefixContact)
 			if err != nil {
 				return err
@@ -336,13 +364,14 @@ func (s *Service) RestoreTrashContact(ctx context.Context, p *authctx.Principal,
 		uid := trashed.Uid
 		card := trashed.Card
 		davName := ""
-		if trashed.DavName.Valid {
+		if !reassignIdentity && trashed.DavName.Valid {
 			davName = trashed.DavName.String
 		}
 
-		// If another live contact or group took this UID while the contact was in
-		// Trash, allocate a fresh UID and rewrite the vCard cleanly.
-		if err := EnsureAvailableAddressObjectUIDTx(ctx, q, workspace, trashed.AddressBookID, uid); err != nil {
+		// If the synced delete already completed or another live contact or
+		// group took this UID while the contact was in Trash, allocate a fresh
+		// UID and rewrite the vCard cleanly.
+		if reassignIdentity || EnsureAvailableAddressObjectUIDTx(ctx, q, workspace, trashed.AddressBookID, uid) != nil {
 			newUIDSource, genErr := id.New(id.PrefixContact)
 			if genErr != nil {
 				return genErr
@@ -355,17 +384,15 @@ func (s *Service) RestoreTrashContact(ctx context.Context, p *authctx.Principal,
 		// Google Contacts refuses creating a contact with an embedded photo
 		// payload via Outpost; strip any stored photo when restoring into a
 		// Google Address Book so Restore succeeds cleanly.
-		book, err := GetAddressBookTx(ctx, q, workspace, trashed.AddressBookID)
-		if err != nil {
-			return err
-		}
 		if google, err := googleAddressBookTx(ctx, q, book); err != nil {
 			return err
 		} else if google && HasPhoto(card) {
 			empty := ""
-			if stripped, stripErr := EditCard(card, Edit{Photo: &empty}); stripErr == nil {
-				card = stripped
+			stripped, stripErr := EditCard(card, Edit{Photo: &empty})
+			if stripErr != nil {
+				return fmt.Errorf("strip google contact photo: %w", stripErr)
 			}
+			card = stripped
 		}
 
 		// Ensure the DAV member name is available in the destination Address Book.
