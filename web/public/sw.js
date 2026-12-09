@@ -4,6 +4,7 @@
  */
 
 const RESOURCE_ID_PATTERN = /^[a-z]{3}_[0-9a-f-]+$/i;
+const NOTIFICATION_ICON = '/icon-192.png';
 
 self.addEventListener('install', () => {
   self.skipWaiting();
@@ -53,6 +54,7 @@ async function handlePush(event) {
   if (!id || !RESOURCE_ID_PATTERN.test(id)) {
     await self.registration.showNotification(genericTitle, {
       body: 'Open Outpost to view.',
+      icon: NOTIFICATION_ICON,
       tag: 'outpost-push-generic',
       data: { url: genericAppPath, type: type || 'mail' },
     });
@@ -74,6 +76,7 @@ async function handlePush(event) {
   } catch {
     await self.registration.showNotification(genericTitle, {
       body: 'Open Outpost to view.',
+      icon: NOTIFICATION_ICON,
       tag: 'outpost-fallback-' + id,
       data: { url: genericAppPath, type: type || 'mail' },
     });
@@ -83,6 +86,7 @@ async function handlePush(event) {
   if (response.status === 401) {
     await self.registration.showNotification(genericTitle, {
       body: 'Sign in to view.',
+      icon: NOTIFICATION_ICON,
       tag: 'outpost-auth-' + (type || 'push'),
       data: { url: '/login', type: type || 'mail', expired: true },
     });
@@ -94,6 +98,7 @@ async function handlePush(event) {
   if (!response.ok) {
     await self.registration.showNotification(genericTitle, {
       body: 'Open Outpost to view.',
+      icon: NOTIFICATION_ICON,
       tag: 'outpost-fallback-' + id,
       data: { url: genericAppPath, type: type || 'mail' },
     });
@@ -106,6 +111,7 @@ async function handlePush(event) {
   } catch {
     await self.registration.showNotification(genericTitle, {
       body: 'Open Outpost to view.',
+      icon: NOTIFICATION_ICON,
       tag: 'outpost-fallback-' + id,
       data: { url: genericAppPath, type: type || 'mail' },
     });
@@ -125,6 +131,7 @@ async function handlePush(event) {
 
   await self.registration.showNotification(title, {
     body,
+    icon: NOTIFICATION_ICON,
     tag,
     data: {
       url,

@@ -8,6 +8,7 @@ import { deviceName } from '../settings/devices';
 
 export type PushSubscriptionItem = components['schemas']['Subscription'];
 export type WebPushPillar = 'mail' | 'calendar';
+export const NOTIFICATION_ICON_URL = '/icon-192.png';
 
 // Server-side triggers (#544 for mail, #545 for calendar reminders) flip these
 // on once they ship. Until a pillar's server trigger is active, open tabs keep
