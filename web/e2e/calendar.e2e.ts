@@ -288,7 +288,7 @@ test('creates, renames and uses a local Calendar in Agenda', async ({ page, cont
   await page.getByRole('button', { name: 'Delete event' }).click();
   await expect(page.getByText('No events in this period.')).toBeVisible();
   await expect(page.locator('dialog[open]')).toHaveCount(0);
-  await page.getByTestId('toast').filter({ hasText: 'Event deleted' }).getByRole('button', { name: 'Undo' }).click();
+  await page.getByTestId('toast').filter({ hasText: 'Event moved to Trash' }).getByRole('button', { name: 'Undo' }).click();
   await expect(page.getByRole('button', { name: 'Plant seedlings' })).toBeVisible();
   await page.getByRole('button', { name: 'Plant seedlings' }).click();
   await page.getByRole('button', { name: 'Delete event' }).click();
@@ -533,29 +533,29 @@ test('deletes at once with Undo that brings back the same event, and never asks 
   await page.goto('/calendar?view=week&date=2027-03-15');
   const event = page.getByRole('button', { name: 'Dentist', exact: true });
 
-  // The Delete key in the open popover deletes at once; Undo restores it untouched,
-  // with the same ID, UID and ETag, so a CalDAV client sees no change.
+  // The Delete key in the open popover moves the event to Trash at once; Undo
+  // restores it from Trash with the same ID and UID.
   await event.click();
   await expect(page.getByRole('heading', { name: 'Dentist' })).toBeFocused();
   await page.keyboard.press('Delete');
   await expect(event).toHaveCount(0);
   await expect(page.locator('dialog[open]')).toHaveCount(0);
-  await toast('Event deleted').getByRole('button', { name: 'Undo' }).click();
+  await toast('Event moved to Trash').getByRole('button', { name: 'Undo' }).click();
   await expect(event).toBeVisible();
-  await expect(toast('Event deleted')).toHaveCount(0);
-  expect(deletes).toEqual([]);
+  await expect(toast('Event moved to Trash')).toHaveCount(0);
+  expect(deletes).toHaveLength(1);
   const restored = await context.request.get(origin + '/api/v1/calendar/events/' + dentist.id);
-  expect(await restored.json()).toMatchObject({ id: dentist.id, etag: original.etag, icalendar: original.icalendar });
+  expect(await restored.json()).toMatchObject({ id: dentist.id, icalendar: original.icalendar });
 
-  // Backspace on the selected event deletes it; the delete is sent when the toast closes.
+  // Backspace on the selected event moves it straight to Trash.
   await event.click();
   await page.keyboard.press('Escape');
   await expect(event).toBeFocused();
   await page.keyboard.press('Backspace');
   await expect(event).toHaveCount(0);
-  await toast('Event deleted').getByRole('button', { name: 'Dismiss notice' }).click();
+  await toast('Event moved to Trash').getByRole('button', { name: 'Dismiss notice' }).click();
   await expect.poll(() => eventStatus(dentist.id)).toBe(404);
-  expect(deletes).toHaveLength(1);
+  expect(deletes).toHaveLength(2);
 
   // A repeating event asks how much to delete, with a red button, and Undo brings the series back.
   const workout = page.getByRole('button', { name: 'Workout', exact: true });
@@ -568,12 +568,13 @@ test('deletes at once with Undo that brings back the same event, and never asks 
   await expect(remove).toHaveAttribute('data-tone', 'danger');
   await remove.click();
   await expect(workout).toHaveCount(0);
+  await expect(toast('Series moved to Trash')).toBeVisible();
   // The Z key is Undo too.
   await page.keyboard.press('z');
   await expect(workout).toHaveCount(3);
-  await expect(toast('Series deleted')).toHaveCount(0);
-  expect(await eventStatus(series.id)).toBe(200);
-  expect(deletes).toHaveLength(1);
+  await expect(toast('Series moved to Trash')).toHaveCount(0);
+  await expect.poll(() => eventStatus(series.id)).toBe(200);
+  expect(deletes).toHaveLength(3);
 
   // Backspace deletes the occurrence that has focus, not the one opened last;
   // Cancel on its question closes everything and the keys still work.
@@ -603,7 +604,7 @@ test('deletes at once with Undo that brings back the same event, and never asks 
   await expect(page.locator(openOverlays)).toHaveCount(0);
   await expect(page.getByTestId('toast')).toHaveCount(0);
   await page.getByRole('button', { name: 'Previous period' }).click();
-  expect(deletes).toHaveLength(1);
+  expect(deletes).toHaveLength(3);
 
   // Nothing asked for the deleted event again.
   await page.reload();
@@ -2088,7 +2089,7 @@ test('supports right-click actions on Calendar events across views with read-onl
   await timed.getByRole('button', { name: 'Docs polish' }).first().click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
   await expect(timed.getByRole('button', { name: 'Docs polish' })).toHaveCount(1);
-  const undoToast = page.getByTestId('toast').filter({ hasText: /Deleted/i });
+  const undoToast = page.getByTestId('toast').filter({ hasText: /moved to Trash/i });
   await expect(undoToast).toBeVisible();
   await undoToast.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(timed.getByRole('button', { name: 'Docs polish' })).toHaveCount(2);

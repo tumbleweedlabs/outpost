@@ -41,6 +41,7 @@ type ProviderOutbox interface {
 	OnEventUpsertTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error
 	OnEventDeleteTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error
 	EventSyncStateTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, eventID string) (state, detail string, err error)
+	HasPendingEventDeleteTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID, eventID string) (bool, error)
 }
 
 // NopProviderOutbox is an explicit no-op ProviderOutbox for callers and tests
@@ -57,6 +58,10 @@ func (NopProviderOutbox) OnEventDeleteTx(context.Context, *sqlcgen.Queries, sqlc
 
 func (NopProviderOutbox) EventSyncStateTx(context.Context, *sqlcgen.Queries, string, string) (string, string, error) {
 	return "", "", nil
+}
+
+func (NopProviderOutbox) HasPendingEventDeleteTx(context.Context, *sqlcgen.Queries, string, string, string) (bool, error) {
+	return false, nil
 }
 
 // InvitationSender identifies a validated Sending Identity for organizer iMIP

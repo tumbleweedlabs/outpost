@@ -158,7 +158,7 @@ export interface ContactsListPaneProps {
   onSortChange: (sort: ContactSort) => void;
   onOpenLists: () => void;
   onImported: (bookID: string) => void;
-  onSelectSearchHit: (id: string, book: string) => void;
+  onSelectSearchHit: (id: string, book: string, trashed?: boolean) => void;
   onExportSelected: (ids: string[]) => void;
   onOpenBulkDialog: (dialog: BulkDialogState) => void;
   onOpenMergeDialog: (contacts: SelectedContact[]) => void;

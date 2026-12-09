@@ -69,6 +69,9 @@ func (h *outboxHolder) OnEventDeleteTx(ctx context.Context, q *sqlcgen.Queries, 
 func (h *outboxHolder) EventSyncStateTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, eventID string) (string, string, error) {
 	return h.svc.EventSyncStateTx(ctx, q, workspaceID, eventID)
 }
+func (h *outboxHolder) HasPendingEventDeleteTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID, eventID string) (bool, error) {
+	return h.svc.HasPendingEventDeleteTx(ctx, q, workspaceID, calendarID, eventID)
+}
 func (h *outboxHolder) OnContactUpsertTx(ctx context.Context, q *sqlcgen.Queries, c sqlcgen.Contact) error {
 	return h.svc.OnContactUpsertTx(ctx, q, c)
 }

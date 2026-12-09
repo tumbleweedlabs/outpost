@@ -438,6 +438,10 @@ func (s *Service) DeleteContactTx(ctx context.Context, q *sqlcgen.Queries, origi
 }
 
 func (s *Service) deleteContactTxWithAction(ctx context.Context, q *sqlcgen.Queries, origin Origin, row sqlcgen.Contact, action ContactFollowAction) error {
+	return s.deleteContactTxWithOptions(ctx, q, origin, row, action, origin.TrashesOnDelete())
+}
+
+func (s *Service) deleteContactTxWithOptions(ctx context.Context, q *sqlcgen.Queries, origin Origin, row sqlcgen.Contact, action ContactFollowAction, trash bool) error {
 	if err := origin.Validate(); err != nil {
 		return err
 	}
@@ -446,12 +450,20 @@ func (s *Service) deleteContactTxWithAction(ctx context.Context, q *sqlcgen.Quer
 			return err
 		}
 	}
+	var formerGroups []TrashGroupRef
+	if trash {
+		groupsByUID, err := listContactGroupRefsTx(ctx, q, row.WorkspaceID, row.AddressBookID, []string{row.Uid})
+		if err != nil {
+			return err
+		}
+		formerGroups = groupsByUID[row.Uid]
+	}
 	if origin.UpdatesGroupMembershipsOnDelete() {
 		if err := s.removeContactsFromGroupsTx(ctx, q, origin, row.WorkspaceID, row.AddressBookID, []string{row.Uid}); err != nil {
 			return err
 		}
 	}
-	return s.deleteContactRowTx(ctx, q, origin, row, action)
+	return s.deleteContactRowTx(ctx, q, origin, row, action, trash, formerGroups)
 }
 
 // DeleteContactByIDTx loads and deletes a Contact by ID inside the caller's
@@ -473,9 +485,24 @@ func (s *Service) DeleteContactByIDTx(ctx context.Context, q *sqlcgen.Queries, o
 	return s.DeleteContactTx(ctx, q, origin, person)
 }
 
-func (s *Service) deleteContactRowTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, row sqlcgen.Contact, action ContactFollowAction) error {
+func (s *Service) deleteContactRowTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, row sqlcgen.Contact, action ContactFollowAction, trash bool, formerGroups []TrashGroupRef) error {
+	if trash && row.Card == "" {
+		loaded, err := q.GetContact(ctx, sqlcgen.GetContactParams{
+			WorkspaceID: row.WorkspaceID,
+			ID:          row.ID,
+		})
+		if err != nil {
+			return err
+		}
+		row = loaded
+	}
 	if origin.PushesToProvider() {
 		if err := s.outbox.OnContactDeleteTx(ctx, q, row); err != nil {
+			return err
+		}
+	}
+	if trash {
+		if err := s.snapshotContactTrashTx(ctx, q, row, formerGroups); err != nil {
 			return err
 		}
 	}

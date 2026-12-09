@@ -48,6 +48,11 @@ const (
 	// It writes to the subscription's read-only Calendar without pushing to a
 	// provider or running organizer versioning/emails.
 	OriginKindSubscription
+
+	// OriginKindRestore restores a trashed event back into its Calendar. It
+	// pushes synced Calendars to their provider, rejects read-only Calendars,
+	// and stays quiet without emailing attendees.
+	OriginKindRestore
 )
 
 // InvitationOptions configures optional organizer iMIP emailing for a User API
@@ -117,6 +122,12 @@ func OriginSubscription() Origin {
 	return Origin{kind: OriginKindSubscription}
 }
 
+// OriginRestore builds the write Origin for restoring a trashed event back
+// into its Calendar.
+func OriginRestore() Origin {
+	return Origin{kind: OriginKindRestore}
+}
+
 // Kind returns the Origin's kind (or 0 for an invalid zero Origin).
 func (o Origin) Kind() OriginKind {
 	return o.kind
@@ -130,7 +141,7 @@ func (o Origin) Validate() error {
 			return ErrInvalidOrigin
 		}
 		return nil
-	case OriginKindDAV, OriginKindImport, OriginKindInvitation, OriginKindProviderMirror, OriginKindSubscription:
+	case OriginKindDAV, OriginKindImport, OriginKindInvitation, OriginKindProviderMirror, OriginKindSubscription, OriginKindRestore:
 		return nil
 	default:
 		return ErrInvalidOrigin
@@ -147,7 +158,7 @@ func (o Origin) Organizes() bool {
 // enqueue outbound provider sync pushes.
 func (o Origin) PushesToProvider() bool {
 	switch o.kind {
-	case OriginKindUser, OriginKindDAV, OriginKindImport, OriginKindInvitation:
+	case OriginKindUser, OriginKindDAV, OriginKindImport, OriginKindInvitation, OriginKindRestore:
 		return true
 	default:
 		return false
@@ -158,4 +169,10 @@ func (o Origin) PushesToProvider() bool {
 // marked read_only (provider mirrors and feed subscriptions).
 func (o Origin) AllowsReadOnlyCalendar() bool {
 	return o.kind == OriginKindProviderMirror || o.kind == OriginKindSubscription
+}
+
+// TrashesOnDelete reports whether deleting an event with this Origin moves it
+// into restorable Calendar Trash instead of erasing it immediately.
+func (o Origin) TrashesOnDelete() bool {
+	return o.kind == OriginKindUser || o.kind == OriginKindDAV
 }

@@ -35,12 +35,22 @@ const (
 	// KindPurgeTrashedTasks permanently deletes trashed tasks older than 30 days,
 	// cleaning tasks_fts via ON DELETE CASCADE triggers.
 	KindPurgeTrashedTasks = "maintenance.purge_trashed_tasks"
+	// KindPurgeTrashedCalendarEvents permanently deletes trashed Calendar events
+	// older than 30 days, cleaning calendar_trash_fts via AFTER DELETE triggers.
+	KindPurgeTrashedCalendarEvents = "maintenance.purge_trashed_calendar_events"
+	// KindPurgeTrashedContacts permanently deletes trashed Contacts older than
+	// 30 days, cleaning contact_trash_fts via AFTER DELETE triggers.
+	KindPurgeTrashedContacts = "maintenance.purge_trashed_contacts"
 
-	DailyPruningInterval     = 24 * time.Hour
-	JobRetentionDays         = 30
-	JobRetentionWindow       = JobRetentionDays * 24 * time.Hour
-	TaskTrashRetentionDays   = 30
-	TaskTrashRetentionWindow = TaskTrashRetentionDays * 24 * time.Hour
+	DailyPruningInterval        = 24 * time.Hour
+	JobRetentionDays            = 30
+	JobRetentionWindow          = JobRetentionDays * 24 * time.Hour
+	TaskTrashRetentionDays      = 30
+	TaskTrashRetentionWindow    = TaskTrashRetentionDays * 24 * time.Hour
+	CalendarTrashRetentionDays  = 30
+	CalendarTrashRetentionWindow = CalendarTrashRetentionDays * 24 * time.Hour
+	ContactTrashRetentionDays   = 30
+	ContactTrashRetentionWindow = ContactTrashRetentionDays * 24 * time.Hour
 )
 
 // RegisterMaintenanceJobs registers and schedules the real daily pruning jobs
@@ -151,6 +161,32 @@ func RegisterMaintenanceJobs(
 		return err
 	}
 
+	if err := mgr.Register(KindPurgeTrashedCalendarEvents, PoolMaintenance, func(ctx context.Context, _ RunContext) error {
+		purged, err := runPurgeTrashedCalendarEvents(ctx, store, syncSvc, clk)
+		if err != nil {
+			return fmt.Errorf("purge trashed calendar events: %w", err)
+		}
+		if purged > 0 {
+			logger.InfoContext(ctx, "purged expired trashed calendar events", "deleted", purged, "retention_days", CalendarTrashRetentionDays)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	if err := mgr.Register(KindPurgeTrashedContacts, PoolMaintenance, func(ctx context.Context, _ RunContext) error {
+		purged, err := runPurgeTrashedContacts(ctx, store, syncSvc, clk)
+		if err != nil {
+			return fmt.Errorf("purge trashed contacts: %w", err)
+		}
+		if purged > 0 {
+			logger.InfoContext(ctx, "purged expired trashed contacts", "deleted", purged, "retention_days", ContactTrashRetentionDays)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+
 	for _, kind := range []string{
 		KindPruneWorkspaceChanges,
 		KindPruneIdempotencyKeys,
@@ -158,6 +194,8 @@ func RegisterMaintenanceJobs(
 		KindPruneJobs,
 		KindAutoArchiveTasks,
 		KindPurgeTrashedTasks,
+		KindPurgeTrashedCalendarEvents,
+		KindPurgeTrashedContacts,
 	} {
 		if err := mgr.SchedulePeriodic(PeriodicSpec{
 			Kind:        kind,
@@ -384,6 +422,86 @@ func runPurgeTrashedTasks(
 			}
 			if err := appendTaskMaintenanceChangeTx(ctx, q, clk, syncSvc, wt.wsID, touched.ID, touched.ParentID.String, taskMaintenanceETag(touched.ID, touched.Version), wsync.OpUpsert); err != nil {
 				return err
+			}
+		}
+		purged = int64(len(expired))
+		return nil
+	})
+	return purged, err
+}
+
+func runPurgeTrashedCalendarEvents(
+	ctx context.Context,
+	store *db.Store,
+	syncSvc *wsync.Service,
+	clk clock.Clock,
+) (int64, error) {
+	cutoff := db.FormatTime(clk.Now().UTC().Add(-CalendarTrashRetentionWindow))
+	var purged int64
+	err := store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		expired, err := q.ListExpiredCalendarEventTrash(ctx, cutoff)
+		if err != nil {
+			return err
+		}
+		if len(expired) == 0 {
+			return nil
+		}
+		if _, err := q.DeleteExpiredCalendarEventTrash(ctx, cutoff); err != nil {
+			return err
+		}
+		for _, item := range expired {
+			ch, err := wsync.AppendChangeTx(ctx, q, clk, wsync.AppendInput{
+				WorkspaceID:  item.WorkspaceID,
+				Pillar:       "calendar",
+				ResourceType: "calendar_trash",
+				ResourceID:   item.ID,
+				Op:           wsync.OpDelete,
+			})
+			if err != nil {
+				return err
+			}
+			if syncSvc != nil {
+				db.AfterCommit(ctx, func() { syncSvc.NotifyChange(ch) })
+			}
+		}
+		purged = int64(len(expired))
+		return nil
+	})
+	return purged, err
+}
+
+func runPurgeTrashedContacts(
+	ctx context.Context,
+	store *db.Store,
+	syncSvc *wsync.Service,
+	clk clock.Clock,
+) (int64, error) {
+	cutoff := db.FormatTime(clk.Now().UTC().Add(-ContactTrashRetentionWindow))
+	var purged int64
+	err := store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		expired, err := q.ListExpiredContactTrash(ctx, cutoff)
+		if err != nil {
+			return err
+		}
+		if len(expired) == 0 {
+			return nil
+		}
+		if _, err := q.DeleteExpiredContactTrash(ctx, cutoff); err != nil {
+			return err
+		}
+		for _, item := range expired {
+			ch, err := wsync.AppendChangeTx(ctx, q, clk, wsync.AppendInput{
+				WorkspaceID:  item.WorkspaceID,
+				Pillar:       "contacts",
+				ResourceType: "contact_trash",
+				ResourceID:   item.ID,
+				Op:           wsync.OpDelete,
+			})
+			if err != nil {
+				return err
+			}
+			if syncSvc != nil {
+				db.AfterCommit(ctx, func() { syncSvc.NotifyChange(ch) })
 			}
 		}
 		purged = int64(len(expired))

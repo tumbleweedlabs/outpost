@@ -93,10 +93,10 @@ func TestContactsSearchFTSQueryPlans(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		fromWhere, baseArgs := buildSearchFromWhere(tc.match, wsID, tc.bookID, tc.hasEmail, tc.groupID)
+		fromWhere, baseArgs := buildSearchFromWhere(tc.match, wsID, tc.bookID, tc.hasEmail, tc.groupID, false)
 		assertContactsFTSQueryPlan(t, store, tc.name+"_count", "SELECT count(*) "+fromWhere, baseArgs...)
 
-		pageQuery, pageArgs := buildSearchPageQuery(fromWhere, baseArgs, tc.hasTerms, tc.hasCursor, -1.5, cursorID, 21)
+		pageQuery, pageArgs := buildSearchPageQuery(fromWhere, baseArgs, tc.hasTerms, false, tc.hasCursor, -1.5, cursorID, 21)
 		assertContactsFTSQueryPlan(t, store, tc.name+"_page", pageQuery, pageArgs...)
 	}
 }
