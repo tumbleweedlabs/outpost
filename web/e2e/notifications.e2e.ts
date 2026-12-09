@@ -562,7 +562,7 @@ test('delivers Web Push via CDP ServiceWorker.deliverPushMessage, opens target o
   // showNotification() call our /sw.js makes (while still calling through when
   // supported) and let us invoke the real notificationclick listener.
   await sw.evaluate(() => {
-    type CapturedNotification = { title: string; body: string; tag: string; data: unknown; closed: boolean; close: () => void };
+    type CapturedNotification = { title: string; body: string; icon: string; tag: string; data: unknown; closed: boolean; close: () => void };
     const swGlobal = self as unknown as {
       registration: ServiceWorkerRegistration;
       clients: { matchAll: (options?: unknown) => Promise<unknown[]> };
@@ -582,6 +582,7 @@ test('delivers Web Push via CDP ServiceWorker.deliverPushMessage, opens target o
       const record: CapturedNotification = {
         title,
         body: options?.body ?? '',
+        icon: options?.icon ?? '',
         tag: options?.tag ?? '',
         data: options?.data ?? null,
         closed: false,
@@ -604,10 +605,15 @@ test('delivers Web Push via CDP ServiceWorker.deliverPushMessage, opens target o
 
   const getNotifications = () => sw.evaluate(() => {
     const swGlobal = self as unknown as {
-      __shownNotifications: Array<{ title: string; body: string; tag: string; data: unknown }>;
+      __shownNotifications: Array<{ title: string; body: string; icon: string; tag: string; data: unknown }>;
     };
-    return swGlobal.__shownNotifications.map(({ title, body, tag, data }) => ({ title, body, tag, data }));
+    return swGlobal.__shownNotifications.map(({ title, body, icon, tag, data }) => ({ title, body, icon, tag, data }));
   });
+
+  // Static notification icon is served cleanly so desktop notifications display Outpost's mark.
+  const iconResp = await context.request.get(origin + '/icon-192.png');
+  expect(iconResp.status()).toBe(200);
+  expect(iconResp.headers()['content-type']).toContain('image/png');
 
   // Navigate away from the event so the push displays a notification.
   await page.goto('/drive');
@@ -621,6 +627,7 @@ test('delivers Web Push via CDP ServiceWorker.deliverPushMessage, opens target o
     expect.objectContaining({
       title: 'Quarterly planning',
       body: 'Calendar reminder',
+      icon: '/icon-192.png',
       data: expect.objectContaining({
         type: 'calendar_reminder',
         target_id: firstEvent.id,

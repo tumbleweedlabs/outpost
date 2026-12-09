@@ -22,8 +22,12 @@ test.describe('with Drive available', () => {
     const railColour = await rail.evaluate((element) => getComputedStyle(element).backgroundColor);
     await expect(header).toHaveCSS('background-color', railColour);
 
-    // Mark on the left, search in the middle, the User menu at the right end.
-    const mark = (await header.locator('.brand-mark').boundingBox())!;
+    // Mark on the left (bare lookout tower, no background box), search in the middle, the User menu at the right end.
+    const markEl = header.locator('.brand-mark');
+    await expect(markEl).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await expect(markEl.getByTestId('outpost-mark')).toBeVisible();
+    await expect(markEl.locator('[data-part="beacon"]')).toBeVisible();
+    const mark = (await markEl.boundingBox())!;
     const search = (await header.getByTestId('header-search').boundingBox())!;
     const userMenu = (await header.getByRole('button', { name: 'User menu' }).boundingBox())!;
     expect(mark.x + mark.width).toBeLessThan(search.x);
@@ -204,6 +208,12 @@ test('User menu switches Light, Dark, and System appearance with keyboard nav, p
   await expect(html).toHaveAttribute('data-theme', 'nordic');
   await expect(html).toHaveAttribute('data-surface', 'flat');
   await expect(html).toHaveAttribute('data-mode', 'light');
+  // The lookout tower beacon and boxed tab favicon reflect the active palette and light/dark mode.
+  const beaconColor = () => page.getByTestId('workspace-header').locator('[data-part="beacon"]').evaluate((el) => getComputedStyle(el).fill);
+  const faviconHref = () => page.locator('link[rel="icon"]').evaluate((el) => (el as HTMLLinkElement).href);
+  const lightNordicBeacon = await beaconColor();
+  await expect.poll(faviconHref).toContain('data:image/svg+xml,');
+  expect(decodeURIComponent(await faviconHref())).toContain(lightNordicBeacon);
 
   const waitPrefPatch = () =>
     page.waitForResponse((response) =>
@@ -233,6 +243,9 @@ test('User menu switches Light, Dark, and System appearance with keyboard nav, p
   await expect(html).toHaveAttribute('data-theme', 'nordic');
   await expect(html).toHaveAttribute('data-surface', 'flat');
   await patchDark;
+  const darkNordicBeacon = await beaconColor();
+  expect(darkNordicBeacon).not.toBe(lightNordicBeacon);
+  await expect.poll(async () => decodeURIComponent(await faviconHref())).toContain(darkNordicBeacon);
 
   // Keyboard navigation steps through the radio items and activates with Enter, then Escape closes.
   await darkOption.focus();

@@ -4,6 +4,7 @@ import { ChevronRight, X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useCapabilities } from '../api/queries';
 import {
+  NOTIFICATION_ICON_URL,
   closeServiceWorkerNotifications,
   pushSubscriptionsQuery,
   registerOpenNotificationTarget,
@@ -327,7 +328,11 @@ export function TaskReminderToasts({ userID, timezone, desktop }: {
     for (const { reminder, key } of toShow) {
       if (remembered.get(key)?.dismissed) continue;
       try {
-        const notification = new Notification(title(reminder), { body: 'Task reminder', tag: storageKey + key });
+        const notification = new Notification(title(reminder), {
+          body: 'Task reminder',
+          icon: NOTIFICATION_ICON_URL,
+          tag: storageKey + key,
+        });
         notification.onclose = () => notifications.current.delete(key);
         notification.onclick = (event) => {
           event.preventDefault();

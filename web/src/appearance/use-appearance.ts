@@ -1,10 +1,12 @@
 import { useEffect } from 'react';
+import { syncDocumentFavicon } from './favicon';
 import { appearanceKey, bootstrapAppearance, schemeQuery, themeIDs, type Appearance } from './theme';
 
 let currentValue: string | null = null;
 
 function applyCurrentAppearance() {
   bootstrapAppearance(document.documentElement, () => currentValue, matchMedia(schemeQuery).matches, themeIDs);
+  syncDocumentFavicon(document.documentElement);
 }
 
 export function readAppliedAppearance(): Appearance {

@@ -6,6 +6,7 @@ import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
 import {
+  NOTIFICATION_ICON_URL,
   calendarNotificationTag,
   calendarNotificationTarget,
   closeServiceWorkerNotifications,
@@ -234,7 +235,11 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
     for (const { reminder, key } of toShow) {
       if (remembered.get(key)?.dismissed) continue;
       try {
-        const notification = new Notification(title(reminder), { body: 'Calendar reminder', tag: storageKey + key });
+        const notification = new Notification(title(reminder), {
+          body: 'Calendar reminder',
+          icon: NOTIFICATION_ICON_URL,
+          tag: storageKey + key,
+        });
         notification.onclose = () => notifications.current.delete(key);
         notification.onclick = (event) => {
           event.preventDefault();

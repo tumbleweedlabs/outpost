@@ -172,9 +172,8 @@
   .skip-link:focus { inset-block-start: 0.75rem; }
 
   .brand-mark {
-    @apply grid size-8 shrink-0 place-items-center rounded-[0.58rem];
-    background: var(--accent-soft);
-    color: var(--accent-text);
+    @apply grid size-8 shrink-0 place-items-center;
+    color: var(--text-primary);
   }
   .brand-label { @apply text-[0.9375rem] font-semibold tracking-tight; }
 
