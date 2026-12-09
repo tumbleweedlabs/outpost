@@ -91,7 +91,7 @@ test('Workbench toggle, Ctrl+] shortcut, non-modal layout, Escape close, Mini Ca
 
   const drawerBox = (await drawer.boundingBox())!;
   const mainAfter = (await page.locator('#workspace-main').boundingBox())!;
-  expect(drawerBox.y).toBe(48);
+  expect(drawerBox.y).toBe(56);
   expect(Math.round(drawerBox.x + drawerBox.width)).toBe(1440);
   expect(Math.round(drawerBox.width)).toBe(360);
   expect(mainAfter.width).toBe(mainBefore.width);

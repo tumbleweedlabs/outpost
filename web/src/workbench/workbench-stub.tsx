@@ -64,7 +64,7 @@ export function WorkbenchToggle({ user, shortcuts }: HeaderSlotProps) {
         onClick={() => requestToggleWorkbench()}
       >
         <span className="workbench-toggle-circle" aria-hidden="true">
-          <PanelRight size={16} strokeWidth={1.6} aria-hidden="true" />
+          <PanelRight size={18} strokeWidth={1.6} aria-hidden="true" />
           {count > 0 && (
             <span className="workbench-toggle-count" data-testid="workbench-toggle-count">
               {countLabel}

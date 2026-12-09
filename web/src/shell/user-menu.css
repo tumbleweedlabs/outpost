@@ -10,9 +10,12 @@
   .user-avatar > img { @apply size-full rounded-full object-cover; }
 
   .user-menu-trigger {
-    @apply grid size-9 shrink-0 place-items-center rounded-full;
-    min-inline-size: var(--control-size);
-    min-block-size: var(--control-size);
+    @apply grid shrink-0 place-items-center rounded-full;
+    inline-size: var(--workspace-header-control-size);
+    block-size: var(--workspace-header-control-size);
+  }
+  .user-menu-trigger .user-avatar {
+    @apply size-full text-[0.8125rem];
   }
   .user-menu-trigger:hover .user-avatar,
   .user-menu-trigger[data-popup-open] .user-avatar { background: var(--bg-active); color: var(--text-primary); }

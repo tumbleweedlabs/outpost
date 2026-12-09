@@ -9,12 +9,12 @@
   .shortcut-card {
     position: fixed;
     z-index: 29;
-    inset-block-start: calc(var(--workspace-header-size, 3rem) + 0.5rem);
+    inset-block-start: calc(var(--workspace-header-size, 3.5rem) + 0.5rem);
     inset-inline-end: 0.75rem;
     display: flex;
     flex-direction: column;
     inline-size: min(38rem, calc(100vw - 1.5rem));
-    max-block-size: min(34rem, calc(100dvh - var(--workspace-header-size, 3rem) - 1.25rem));
+    max-block-size: min(34rem, calc(100dvh - var(--workspace-header-size, 3.5rem) - 1.25rem));
     border-radius: 0.75rem;
     background: var(--bg-elevated);
     color: var(--text-primary);
@@ -130,9 +130,9 @@
   @media (width < 768px) {
     .shortcut-card {
       inset-inline: 0.75rem;
-      inset-block-start: calc(var(--workspace-header-size, 3rem) + 0.5rem);
+      inset-block-start: calc(var(--workspace-header-size, 3.5rem) + 0.5rem);
       inline-size: auto;
-      max-block-size: calc(100dvh - var(--workspace-header-size, 3rem) - var(--tab-bar-size, 4.25rem) - 1rem);
+      max-block-size: calc(100dvh - var(--workspace-header-size, 3.5rem) - var(--tab-bar-size, 4.25rem) - 1rem);
     }
 
     .shortcut-card-body,

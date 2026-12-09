@@ -57,8 +57,9 @@
 
 @layer base {
   :root {
-    /* The Workspace Header's height. */
-    --workspace-header-size: 3rem;
+    /* The Workspace Header's height and shared control height (36px desktop; 44px touch). */
+    --workspace-header-size: 3.5rem;
+    --workspace-header-control-size: max(2.25rem, var(--control-size));
     /* How much of the top of the window the header covers while the page
        scrolls: what sticks below it starts here. Zero on a phone, where the
        header scrolls away with the page. */
@@ -172,10 +173,10 @@
   .skip-link:focus { inset-block-start: 0.75rem; }
 
   .brand-mark {
-    @apply grid size-8 shrink-0 place-items-center;
+    @apply inline-grid shrink-0 place-items-center;
     color: var(--text-primary);
   }
-  .brand-label { @apply text-[0.9375rem] font-semibold tracking-tight; }
+  .brand-label { @apply text-[1.1875rem] font-semibold leading-none tracking-[-0.02em]; }
 
   .icon-button {
     @apply inline-grid shrink-0 place-items-center rounded-md;
