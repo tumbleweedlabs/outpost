@@ -168,7 +168,7 @@ The one review each ticket gets before it joins its Spec Branch, done by a capab
 _Avoid_: Ticket review, Opus review, code review
 
 **Write Origin** (`Origin`):
-An explicit value passed to every Calendar or Contacts mutation that says who initiated the change (a User edit, an import, a DAV client, an email invitation, or a provider mirror). It decides whether the write triggers outbound provider sync, organizer invitation emails, or neither, so mirrored provider updates never echo back to the upstream server.
+An explicit value passed to every Calendar or Contacts mutation that says who initiated the change (a User edit, an MCP client, an import, a DAV client, an email invitation, or a provider mirror). It decides whether the write triggers outbound provider sync, organizer invitation emails (or approval-queued invites for MCP), or neither, so mirrored provider updates never echo back to the upstream server and MCP safety rules stay enforced inside the domain service.
 _Avoid_: Write source, sync flag, echo flag
 
 **Provider Outbox** (`ProviderOutbox`):
