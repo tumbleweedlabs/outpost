@@ -70,6 +70,13 @@ func (a *syncConnOutboxAdapter) OnContactDeleteTx(ctx context.Context, q *sqlcge
 	return nil
 }
 
+func (a *syncConnOutboxAdapter) HasPendingContactDeleteTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, bookID, contactID string) (bool, error) {
+	if svc := a.svc.Load(); svc != nil {
+		return svc.HasPendingContactDeleteTx(ctx, q, workspaceID, bookID, contactID)
+	}
+	return false, nil
+}
+
 func (a *syncConnOutboxAdapter) OnGroupUpsertTx(ctx context.Context, q *sqlcgen.Queries, group sqlcgen.ContactGroup) error {
 	if svc := a.svc.Load(); svc != nil {
 		return svc.OnGroupUpsertTx(ctx, q, group)

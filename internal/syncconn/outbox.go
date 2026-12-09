@@ -67,6 +67,28 @@ func (s *Service) OnContactDeleteTx(ctx context.Context, q *sqlcgen.Queries, con
 	return s.noteCardDelete(ctx, q, contactCard(contact))
 }
 
+// HasPendingContactDeleteTx implements contacts.ProviderOutbox. It reports
+// whether a synced Address Book still has an unsent delete push queued for
+// contactID.
+func (s *Service) HasPendingContactDeleteTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, bookID, contactID string) (bool, error) {
+	collection, ok, err := cardTarget(ctx, q, workspaceID, bookID)
+	if !ok || err != nil {
+		return false, err
+	}
+	push, err := q.GetCollectionPushForItem(ctx, sqlcgen.GetCollectionPushForItemParams{
+		CollectionID: collection.ID,
+		ItemKind:     ItemContact,
+		ItemID:       contactID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return push.Op == PushDelete, nil
+}
+
 // OnGroupUpsertTx implements contacts.ProviderOutbox. It records, inside the
 // caller's write transaction, that a local Contact Group change must be
 // uploaded to its upstream provider.

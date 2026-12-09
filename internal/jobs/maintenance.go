@@ -42,15 +42,15 @@ const (
 	// 30 days, cleaning contact_trash_fts via AFTER DELETE triggers.
 	KindPurgeTrashedContacts = "maintenance.purge_trashed_contacts"
 
-	DailyPruningInterval        = 24 * time.Hour
-	JobRetentionDays            = 30
-	JobRetentionWindow          = JobRetentionDays * 24 * time.Hour
-	TaskTrashRetentionDays      = 30
-	TaskTrashRetentionWindow    = TaskTrashRetentionDays * 24 * time.Hour
-	CalendarTrashRetentionDays  = 30
+	DailyPruningInterval         = 24 * time.Hour
+	JobRetentionDays             = 30
+	JobRetentionWindow           = JobRetentionDays * 24 * time.Hour
+	TaskTrashRetentionDays       = 30
+	TaskTrashRetentionWindow     = TaskTrashRetentionDays * 24 * time.Hour
+	CalendarTrashRetentionDays   = 30
 	CalendarTrashRetentionWindow = CalendarTrashRetentionDays * 24 * time.Hour
-	ContactTrashRetentionDays   = 30
-	ContactTrashRetentionWindow = ContactTrashRetentionDays * 24 * time.Hour
+	ContactTrashRetentionDays    = 30
+	ContactTrashRetentionWindow  = ContactTrashRetentionDays * 24 * time.Hour
 )
 
 // RegisterMaintenanceJobs registers and schedules the real daily pruning jobs

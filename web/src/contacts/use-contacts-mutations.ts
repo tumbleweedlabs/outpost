@@ -135,6 +135,9 @@ export function useContactsMutations({
 
         showToast({
           message: only ? `Moved ${only.name} to Trash` : `Moved ${selectionLabel(contacts.length)} to Trash`,
+          detail: followingTasksAction === 'delete'
+            ? 'Linked tasks stay in Tasks Trash; Undo restores only the contact.'
+            : undefined,
           action: {
             label: 'Undo',
             run: () => {

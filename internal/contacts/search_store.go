@@ -175,6 +175,10 @@ WHERE contact_trash_fts MATCH ? AND c.workspace_id = ?`
 		if hasEmail {
 			fromWhere += " AND contact_trash_fts.emails <> ''"
 		}
+		if groupID != "" {
+			fromWhere += " AND EXISTS (SELECT 1 FROM json_each(c.groups_json) WHERE json_extract(value, '$.id') = ?)"
+			args = append(args, groupID)
+		}
 		return fromWhere, args
 	}
 	fromWhere := `
