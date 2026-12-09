@@ -17,7 +17,7 @@
     align-items: center;
     gap: 0.75rem;
     min-block-size: var(--workspace-header-size);
-    padding-block: 0.25rem;
+    padding-block: 0;
     padding-inline: 0.75rem;
     background: var(--bg-rail);
     border-block-end: 1px solid var(--border-hairline);
@@ -25,7 +25,7 @@
   }
   .workspace-header::-webkit-scrollbar { display: none; }
 
-  .workspace-header-brand { @apply flex min-w-0 items-center gap-2; }
+  .workspace-header-brand { @apply flex min-w-0 items-center gap-1.5 ps-1; }
   .workspace-header-search { @apply flex min-w-0 items-center; }
   .workspace-header-actions { @apply flex min-w-0 items-center justify-end gap-2.5; }
   .workspace-header-slot { @apply flex items-center gap-1; }

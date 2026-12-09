@@ -2,12 +2,12 @@
 
 @layer components.shell {
   .header-notifications-trigger {
-    @apply relative grid size-9 shrink-0 place-items-center rounded-full;
-    min-inline-size: var(--control-size);
-    min-block-size: var(--control-size);
+    @apply relative grid shrink-0 place-items-center rounded-full;
+    inline-size: var(--workspace-header-control-size);
+    block-size: var(--workspace-header-control-size);
   }
   .header-notifications-circle {
-    @apply relative grid size-7 shrink-0 place-items-center rounded-full;
+    @apply relative grid size-full shrink-0 place-items-center rounded-full;
     background: var(--badge-bg);
     color: var(--badge-text);
   }
@@ -21,8 +21,8 @@
   /* Quiet attention dot tucked onto the bell circle's top-right edge. */
   .header-notifications-dot {
     @apply pointer-events-none absolute rounded-full;
-    inset-block-start: 0;
-    inset-inline-end: 0;
+    inset-block-start: 0.0625rem;
+    inset-inline-end: 0.0625rem;
     inline-size: 0.4375rem;
     block-size: 0.4375rem;
     background: var(--accent);

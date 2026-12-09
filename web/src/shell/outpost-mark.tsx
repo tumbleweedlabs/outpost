@@ -16,12 +16,15 @@ export interface BoxedMarkPalette {
  * The tower inherits `currentColor` (`--text-primary` in `.brand-mark`) while
  * the square inside the lookout hut tracks the active theme's `--accent`.
  */
-export function OutpostMark({ size = 24, className }: OutpostMarkProps) {
+export function OutpostMark({ size = 32, className }: OutpostMarkProps) {
+  // Tight viewBox around the tower silhouette (x=6.4..25.6, y=1.5..30.5) so the
+  // bare mark carries no horizontal dead space next to the Outpost wordmark.
+  const width = Math.round((size * 21) / 30);
   return (
     <svg
-      width={size}
+      width={width}
       height={size}
-      viewBox="0 0 32 32"
+      viewBox="5.5 1 21 30"
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       className={className}
@@ -70,8 +73,8 @@ export function OutpostMark({ size = 24, className }: OutpostMarkProps) {
 export function buildBoxedOutpostSVG({ bg, border, ink, accent }: BoxedMarkPalette): string {
   return [
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">',
-    `<rect x="0.75" y="0.75" width="30.5" height="30.5" rx="7" fill="${bg}" stroke="${border}" stroke-width="1.5"/>`,
-    '<g transform="translate(3.52 3.2) scale(0.78)">',
+    `<rect x="0.5" y="0.5" width="31" height="31" rx="6.5" fill="${bg}" stroke="${border}" stroke-width="1"/>`,
+    '<g transform="translate(1.28 1.28) scale(0.92)">',
     `<rect x="15.15" y="1.5" width="1.7" height="1.9" fill="${ink}"/>`,
     `<path d="M16 2.9L7.2 6.8V8.2H24.8V6.8L16 2.9Z" fill="${ink}"/>`,
     `<rect x="9" y="8" width="2" height="5.4" fill="${ink}"/>`,

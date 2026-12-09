@@ -1,5 +1,5 @@
 /*
- * The Workspace Header: one 48px bar across the top of the window, above the
+ * The Workspace Header: one 56px bar across the top of the window, above the
  * Navigation Rail. The Outpost mark sits on the left, search in the centre,
  * and + New, notifications and the User menu on the right.
  *
@@ -24,7 +24,7 @@ export function WorkspaceHeader({ signingOut, signOut, ...slot }: HeaderSlotProp
   return (
     <header className="workspace-header" data-testid="workspace-header" {...shellNavigationProps}>
       <div className="workspace-header-brand">
-        <span className="brand-mark"><OutpostMark size={25} /></span>
+        <span className="brand-mark"><OutpostMark size={38} /></span>
         <span className="brand-label">Outpost</span>
       </div>
       <div className="workspace-header-search" data-testid="header-search-slot"><HeaderSearch {...slot} /></div>

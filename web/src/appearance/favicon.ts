@@ -26,7 +26,7 @@ export function resolveFaviconPalette(root: HTMLElement = document.documentEleme
     'overflow:hidden',
     'pointer-events:none',
     'visibility:hidden',
-    'background-color:var(--bg-subtle)',
+    'background-color:var(--bg-chrome)',
     'border:1px solid var(--border-strong)',
     'color:var(--text-primary)',
     'outline:1px solid var(--accent)',
