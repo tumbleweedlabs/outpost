@@ -231,10 +231,15 @@ test('Tasks rail badge honors Count, Dot, and Off modes, hides at zero, and skip
   await expect(rail.getByTestId('tasks-rail-dot')).toHaveCount(0);
   await expect(navTasks).toHaveAccessibleName('Tasks, 2 due today');
 
-  // Dot mode shows a subtle dot in both collapsed and pinned rail, and on phone.
+  // Dot mode shows a subtle dot tucked inside the collapsed rail entry, and in pinned rail and phone.
   await setPreferences(context, origin, { tasks_badge_mode: 'dot' });
   await page.reload();
-  await expect(rail.getByTestId('tasks-rail-dot')).toBeVisible();
+  const tasksDot = rail.getByTestId('tasks-rail-dot');
+  await expect(tasksDot).toBeVisible();
+  const navTasksBox = (await navTasks.boundingBox())!;
+  const tasksDotBox = (await tasksDot.boundingBox())!;
+  expect(tasksDotBox.y).toBeGreaterThanOrEqual(navTasksBox.y);
+  expect(tasksDotBox.x + tasksDotBox.width).toBeLessThanOrEqual(navTasksBox.x + navTasksBox.width);
   await expect(rail.getByTestId('tasks-rail-count')).toHaveCount(0);
   await expect(navTasks).toHaveAccessibleName('Tasks, tasks due today');
 

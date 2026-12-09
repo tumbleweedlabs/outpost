@@ -30,6 +30,11 @@
     margin-inline-start: 0;
   }
 
+  .rail[data-expanded="false"] .tasks-rail-slot:has(.tasks-rail-dot) {
+    inset-block-start: 0.25rem;
+    inset-inline-end: 0.25rem;
+  }
+
   .rail[data-expanded="false"] .tasks-rail-count {
     @apply min-w-4 px-1 text-[0.6875rem] font-bold leading-none;
     block-size: 1rem;
@@ -44,6 +49,11 @@
       inset-block-start: 0.125rem;
       inset-inline: calc(50% + 0.75rem) auto;
       margin-inline-start: 0;
+    }
+
+    .rail .rail-pillars .tasks-rail-slot:has(.tasks-rail-dot) {
+      inset-block-start: 0.25rem;
+      inset-inline: calc(50% + 0.5rem) auto;
     }
 
     .rail .rail-pillars .tasks-rail-count {
