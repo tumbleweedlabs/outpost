@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"net/http"
 	"testing"
 )
 
@@ -48,5 +49,20 @@ func init() {
 			target.payload = map[string][]string{"contact_ids": {target.id}}
 			return target
 		}, allowed: 200},
+		{"GET", contactsPath + "/trash/{id}"}:          {target: contactTrashIsolationTarget, allowed: 200},
+		{"POST", contactsPath + "/trash/{id}/restore"}: {target: contactTrashIsolationTarget, allowed: 200},
+		{"DELETE", contactsPath + "/trash/{id}"}:       {target: contactTrashIsolationTarget, allowed: 204},
 	})
+}
+
+func contactTrashIsolationTarget(t *testing.T, f isolationFixture) isolationTarget {
+	t.Helper()
+	target := contactIsolationTarget(true)(t, f)
+	headers := sameOriginHeaders(f.ti)
+	for k, v := range target.headers {
+		headers[k] = v
+	}
+	resp, body := doJSONReq(t, f.ti, http.MethodDelete, contactsPath+"/"+target.id, nil, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, http.StatusNoContent, "")
+	return isolationTarget{id: target.id}
 }

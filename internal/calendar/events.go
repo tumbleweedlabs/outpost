@@ -557,6 +557,11 @@ func (s *Service) deleteEventTxWithSession(ctx context.Context, q *sqlcgen.Queri
 			return err
 		}
 	}
+	if origin.TrashesOnDelete() {
+		if err := s.snapshotEventTrashTx(ctx, q, row); err != nil {
+			return err
+		}
+	}
 	if err := q.DeleteCalendarEvent(ctx, sqlcgen.DeleteCalendarEventParams{WorkspaceID: row.WorkspaceID, ID: row.ID}); err != nil {
 		return err
 	}

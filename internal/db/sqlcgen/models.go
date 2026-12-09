@@ -139,6 +139,25 @@ type CalendarEventInvitation struct {
 	UpdatedAt       string `json:"updated_at"`
 }
 
+type CalendarEventTrash struct {
+	ID                  string         `json:"id"`
+	WorkspaceID         string         `json:"workspace_id"`
+	CalendarID          string         `json:"calendar_id"`
+	Uid                 string         `json:"uid"`
+	DavName             sql.NullString `json:"dav_name"`
+	Ical                string         `json:"ical"`
+	Summary             string         `json:"summary"`
+	StartsAt            string         `json:"starts_at"`
+	UnresolvedStartZone string         `json:"unresolved_start_zone"`
+	EndsAt              string         `json:"ends_at"`
+	UnresolvedEndZone   string         `json:"unresolved_end_zone"`
+	EditableStart       int64          `json:"editable_start"`
+	Recurring           int64          `json:"recurring"`
+	EmailLinkJson       string         `json:"email_link_json"`
+	InvitationJson      string         `json:"invitation_json"`
+	DeletedAt           string         `json:"deleted_at"`
+}
+
 type CalendarFt struct {
 	WsToken      string `json:"ws_token"`
 	EventToken   string `json:"event_token"`
@@ -181,6 +200,18 @@ type CalendarSubscription struct {
 	ValidatorUrlHash string `json:"validator_url_hash"`
 	Etag             string `json:"etag"`
 	LastModified     string `json:"last_modified"`
+}
+
+type CalendarTrashFt struct {
+	WsToken      string `json:"ws_token"`
+	EventToken   string `json:"event_token"`
+	EventID      string `json:"event_id"`
+	RecurrenceID string `json:"recurrence_id"`
+	StartsAt     string `json:"starts_at"`
+	Summary      string `json:"summary"`
+	Location     string `json:"location"`
+	Attendees    string `json:"attendees"`
+	Description  string `json:"description"`
 }
 
 type Contact struct {
@@ -226,6 +257,35 @@ type ContactSearchSource struct {
 	ContactID   string      `json:"contact_id"`
 	Fields      interface{} `json:"fields"`
 	Groups      interface{} `json:"groups"`
+}
+
+type ContactTrash struct {
+	ID            string         `json:"id"`
+	WorkspaceID   string         `json:"workspace_id"`
+	AddressBookID string         `json:"address_book_id"`
+	Uid           string         `json:"uid"`
+	DavName       sql.NullString `json:"dav_name"`
+	FirstName     string         `json:"first_name"`
+	LastName      string         `json:"last_name"`
+	Organization  string         `json:"organization"`
+	Card          string         `json:"card"`
+	GroupsJson    string         `json:"groups_json"`
+	GroupsText    string         `json:"groups_text"`
+	DeletedAt     string         `json:"deleted_at"`
+}
+
+type ContactTrashFt struct {
+	WsToken      string `json:"ws_token"`
+	ContactToken string `json:"contact_token"`
+	ContactID    string `json:"contact_id"`
+	DisplayName  string `json:"display_name"`
+	Aliases      string `json:"aliases"`
+	Emails       string `json:"emails"`
+	Phones       string `json:"phones"`
+	OrgTitle     string `json:"org_title"`
+	Groups       string `json:"groups"`
+	Categories   string `json:"categories"`
+	Notes        string `json:"notes"`
 }
 
 type ContactsFt struct {

@@ -58,6 +58,10 @@ func (o *recordingCalOutbox) EventSyncStateTx(_ context.Context, _ *sqlcgen.Quer
 	return "", "", nil
 }
 
+func (o *recordingCalOutbox) HasPendingEventDeleteTx(_ context.Context, _ *sqlcgen.Queries, _, _, _ string) (bool, error) {
+	return false, nil
+}
+
 func (o *recordingCalOutbox) snapshot() []calOutboxCall {
 	o.mu.Lock()
 	defer o.mu.Unlock()

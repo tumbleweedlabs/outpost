@@ -1193,4 +1193,174 @@
     font-size: .875rem;
     color: var(--text-secondary);
   }
+
+  /* Contacts Trash navigation, list pane, and read-only detail pane */
+  .contacts-trash-nav {
+    margin-block-start: 0.5rem;
+    padding-block-start: 0.5rem;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+  .contacts-empty-trash-btn {
+    margin-inline-start: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    min-block-size: 1.75rem;
+    padding: 0.25rem 0.65rem;
+    font-size: 0.8125rem;
+    white-space: nowrap;
+  }
+  .contacts-empty-trash-btn[data-tone="danger"],
+  .contacts-trash-detail-actions [data-tone="danger"] {
+    color: var(--status-err);
+  }
+  .contacts-trash-list-body {
+    gap: 0.5rem;
+  }
+  .contacts-trash-note {
+    margin: 0;
+    font-size: 0.8125rem;
+    color: var(--text-muted);
+  }
+  .contacts-trash-scroll {
+    flex: 1;
+    min-block-size: 0;
+    overflow: auto;
+  }
+  .contacts-trash-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 0.125rem;
+  }
+  .contacts-trash-item {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.125rem;
+    inline-size: 100%;
+    padding: 0.55rem 0.75rem;
+    border-radius: 0.5rem;
+    text-align: start;
+  }
+  .contacts-trash-item:hover {
+    background: var(--bg-hover);
+  }
+  .contacts-trash-item[aria-current="true"] {
+    background: var(--accent-soft);
+    box-shadow: inset 0 0 0 1px var(--selection-border);
+  }
+  .contacts-trash-item-name {
+    font-size: 0.875rem;
+    font-weight: 500;
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+  }
+  .contacts-trash-item[aria-current="true"] .contacts-trash-item-name {
+    font-weight: 600;
+    color: var(--accent-text);
+  }
+  .contacts-trash-item-meta {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+  }
+  .contacts-trash-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    padding: 2.5rem 1rem;
+    text-align: center;
+    color: var(--text-muted);
+  }
+  .contacts-trash-load-more {
+    display: flex;
+    justify-content: center;
+    padding-block-start: 0.75rem;
+  }
+  .contacts-trash-detail-actions {
+    margin-inline-start: auto;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .contacts-trash-detail-actions button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+  .contacts-trash-card {
+    max-inline-size: 40rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+  }
+  .contacts-trash-card-header h1 {
+    margin: 0;
+    font-size: 1.375rem;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+  .contacts-trash-card-org {
+    margin: 0.25rem 0 0;
+    font-size: 0.9375rem;
+    color: var(--text-secondary);
+  }
+  .contacts-trash-card-status {
+    margin: 0.5rem 0 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    font-size: 0.8125rem;
+    color: var(--text-muted);
+  }
+  .contacts-trash-groups {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.8125rem;
+    color: var(--text-secondary);
+  }
+  .contacts-trash-groups-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    color: var(--text-muted);
+  }
+  .contacts-trash-groups ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+  }
+  .contacts-trash-group-pill {
+    padding: 0.15rem 0.5rem;
+    border-radius: 999px;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-subtle);
+    font-size: 0.75rem;
+    color: var(--text-primary);
+  }
+  .contacts-trash-fields {
+    margin: 0;
+    display: grid;
+    gap: 0.75rem;
+  }
+  .contacts-trash-field dt {
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--text-muted);
+  }
+  .contacts-trash-field dd {
+    margin: 0.15rem 0 0;
+    font-size: 0.9375rem;
+    color: var(--text-primary);
+  }
 }

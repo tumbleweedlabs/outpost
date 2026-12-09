@@ -49,6 +49,13 @@ func (a *syncConnOutboxAdapter) EventSyncStateTx(ctx context.Context, q *sqlcgen
 	return "", "", nil
 }
 
+func (a *syncConnOutboxAdapter) HasPendingEventDeleteTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID, eventID string) (bool, error) {
+	if svc := a.svc.Load(); svc != nil {
+		return svc.HasPendingEventDeleteTx(ctx, q, workspaceID, calendarID, eventID)
+	}
+	return false, nil
+}
+
 func (a *syncConnOutboxAdapter) OnContactUpsertTx(ctx context.Context, q *sqlcgen.Queries, contact sqlcgen.Contact) error {
 	if svc := a.svc.Load(); svc != nil {
 		return svc.OnContactUpsertTx(ctx, q, contact)
