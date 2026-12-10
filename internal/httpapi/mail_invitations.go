@@ -69,6 +69,7 @@ type MailInvitation struct {
 	CanReply          bool                   `json:"can_reply"`
 	ReplyBlocked      string                 `json:"reply_blocked_reason,omitempty"`
 	CanApply          bool                   `json:"can_apply" doc:"The update, cancellation or reply can be applied to the saved copy."`
+	AutoApplied       bool                   `json:"auto_applied,omitempty" doc:"Whether Outpost automatically applied this verified update, cancellation, or reply to your saved Calendar event."`
 	CanCounter        bool                   `json:"can_counter" doc:"Whether the receiving account can propose a new time for this invitation."`
 	CounterBlocked    string                 `json:"counter_blocked_reason,omitempty" doc:"Why proposing a new time is unavailable for this invitation."`
 	CounterDecision   string                 `json:"counter_decision" enum:"accepted,declined," doc:"For a counter-proposal: the organizer's recorded decision (accepted or declined), or empty if undecided."`
@@ -233,6 +234,7 @@ func mailInvitationFromView(v calendar.EmailInvitationView) MailInvitation {
 		CanReply:          v.CanReply,
 		ReplyBlocked:      v.ReplyBlocked,
 		CanApply:          v.CanApply,
+		AutoApplied:       v.AutoApplied,
 		CanCounter:        v.CanCounter,
 		CounterBlocked:    v.CounterBlocked,
 		CounterDecision:   v.CounterDecision,

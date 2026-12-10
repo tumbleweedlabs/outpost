@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-message"
 
 	"github.com/tumbleweedlabs/outpost/internal/calendar"
@@ -20,6 +21,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
 	"github.com/tumbleweedlabs/outpost/internal/settings"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
+	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
 // waitSends reads the stream until n more send jobs succeed.
@@ -1254,4 +1256,173 @@ func TestCalendarInvitationsCounterSingleOccurrenceRoundTripHTTP(t *testing.T) {
 	if parsedDec21.RecurrenceID != "2026-12-21T16:00:00Z" || parsedDec21.Comment != "Holiday week, keeping Dec 21 at 4pm." {
 		t.Fatalf("sent occ DECLINECOUNTER = %+v", parsedDec21)
 	}
+}
+
+// TestCalendarInvitationsAutoApplyRepliesAndSynced verifies that verified guest
+// replies (including single-occurrence replies) and headers-only arrivals
+// outside the local-copy prefetch window auto-apply to local organizer events,
+// while synced external calendars are never mutated.
+func TestCalendarInvitationsAutoApplyRepliesAndSynced(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	f := newComposeFixtureWith(t, fakemail.Options{DisableIdle: true}, nil, testutil.WithStartTime(now))
+	resp, body := doJSONReq(t, f.ti, http.MethodPatch, mailAccountsPath+"/"+f.account.ID,
+		map[string]any{"local_copy_window": mail.LocalCopyWindow30Days}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	f.stream.collectUntilJob(t, mail.KindSyncAccount, "succeeded")
+	if err := f.box.CreateMailbox("Archive", imap.MailboxAttrArchive); err != nil {
+		t.Fatal(err)
+	}
+	triggerMailSyncAndWaitSSE(t, f.isolationFixture, f.stream, f.aliceCookie, f.account.ID, "succeeded")
+
+	cal := createCalendarHTTP(t, f.isolationFixture)
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/mail/identities", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	identID := decodeIsolation[struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+	}](t, body).Items[0].ID
+	setAutoApplyPreferenceHTTP(t, f.isolationFixture, true)
+
+	// Organizer creates a recurring local event inviting Bob.
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, eventWithInvitations(calendarEventsPath, identID), map[string]any{
+		"calendar_id": cal.ID,
+		"summary":     "Weekly sync",
+		"start":       "2026-12-07T16:00:00",
+		"end":         "2026-12-07T16:30:00",
+		"timezone":    "UTC",
+		"recurrence":  map[string]any{"frequency": "weekly", "interval": 1, "count": 4},
+		"attendees":   []string{"bob@example.org"},
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
+	orgSeries := decodeIsolation[httpapi.CalendarEventDocument](t, body)
+	waitSendAndFollowupSync(t, f.stream)
+
+	orgPayload, err := calendar.Inspect(orgSeries.ICalendar)
+	if err != nil {
+		t.Fatalf("Inspect(orgSeries): %v", err)
+	}
+
+	// 1. Headers-only arrival outside the 30-day local-copy window: sync stores
+	//    headers only (body_fetched=0), and the background job fetches the body
+	//    on demand via MessageInvitation and auto-applies Bob's series REPLY.
+	seriesReplyICS := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REPLY",
+		"BEGIN:VEVENT",
+		"UID:" + orgPayload.UID,
+		"DTSTAMP:20261202T100000Z",
+		"SEQUENCE:0",
+		"DTSTART:20261207T160000Z",
+		"DTEND:20261207T163000Z",
+		"SUMMARY:Weekly sync",
+		"ORGANIZER:mailto:alice@example.test",
+		"ATTENDEE;CN=Bob;PARTSTAT=ACCEPTED:mailto:bob@example.org",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	outsideWindow := now.AddDate(0, 0, -40)
+	if _, err := f.box.Deliver("INBOX", invitationMessageWithHeaders(
+		"Bob <bob@example.org>", "Accepted: Weekly sync", "bob-series-reply-auto@example.org", "REPLY", seriesReplyICS,
+		"Authentication-Results: mx.example.test; dmarc=pass header.from=example.org",
+	), fakemail.WithInternalDate(outsideWindow)); err != nil {
+		t.Fatal(err)
+	}
+	triggerMailSyncAndWaitAutoApply(t, f.isolationFixture, f.stream, f.aliceCookie, f.account.ID)
+
+	seriesAfter := getCalendarEventDoc(t, f.isolationFixture, orgSeries.ID, http.StatusOK)
+	masterStatuses := map[string]string{}
+	for _, a := range seriesAfter.AttendeeStatuses {
+		masterStatuses[a.Email] = a.Status
+	}
+	if masterStatuses["bob@example.org"] != "accepted" {
+		t.Fatalf("series master after auto-reply = %+v, want bob=accepted", masterStatuses)
+	}
+	seriesReplyMsgID := findMessageInFolderBySubject(t, f.isolationFixture, f.account.ID, "INBOX", "Accepted: Weekly sync")
+	if v := getMailInvitation(t, f.isolationFixture, seriesReplyMsgID); v == nil || !v.AutoApplied || v.CanApply {
+		t.Fatalf("series reply view = %+v, want auto_applied=true can_apply=false", v)
+	}
+
+	// 2. Single-occurrence REPLY from Bob auto-applies only to Dec 14 occurrence.
+	occReplyICS := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REPLY",
+		"BEGIN:VEVENT",
+		"UID:" + orgPayload.UID,
+		"DTSTAMP:20261202T120000Z",
+		"SEQUENCE:0",
+		"RECURRENCE-ID:20261214T160000Z",
+		"DTSTART:20261214T160000Z",
+		"DTEND:20261214T163000Z",
+		"SUMMARY:Weekly sync",
+		"ORGANIZER:mailto:alice@example.test",
+		"ATTENDEE;CN=Bob;PARTSTAT=DECLINED:mailto:bob@example.org",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	if _, err := f.box.Deliver("INBOX", invitationMessageWithHeaders(
+		"Bob <bob@example.org>", "Declined: Weekly sync (Dec 14)", "bob-occ-reply-auto@example.org", "REPLY", occReplyICS,
+		"Authentication-Results: mx.example.test; dmarc=none; dkim=pass header.d=mail.example.org",
+	), fakemail.WithInternalDate(now)); err != nil {
+		t.Fatal(err)
+	}
+	triggerMailSyncAndWaitAutoApply(t, f.isolationFixture, f.stream, f.aliceCookie, f.account.ID)
+
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath+"/"+orgSeries.ID+"?recurrence_id=2026-12-14T16:00:00Z", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	dec14Doc := decodeIsolation[httpapi.CalendarEventDocument](t, body)
+	dec14Statuses := map[string]string{}
+	for _, a := range dec14Doc.AttendeeStatuses {
+		dec14Statuses[a.Email] = a.Status
+	}
+	if dec14Statuses["bob@example.org"] != "declined" {
+		t.Fatalf("Dec 14 occurrence after auto-reply = %+v, want bob=declined", dec14Statuses)
+	}
+	occReplyMsgID := findMessageInFolderBySubject(t, f.isolationFixture, f.account.ID, "INBOX", "Declined: Weekly sync (Dec 14)")
+	if v := getMailInvitation(t, f.isolationFixture, occReplyMsgID); v == nil || !v.AutoApplied || v.CanApply {
+		t.Fatalf("single-occurrence reply view = %+v, want auto_applied=true can_apply=false", v)
+	}
+
+	// Move-proof check for reply in Archive.
+	if _, err := f.box.Deliver("Archive", invitationMessageWithHeaders(
+		"Bob <bob@example.org>", "Declined: Weekly sync (Dec 14) archived", "bob-occ-reply-auto@example.org", "REPLY", occReplyICS,
+		"Authentication-Results: mx.example.test; dmarc=none; dkim=pass header.d=mail.example.org",
+	), fakemail.WithInternalDate(now.Add(time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	triggerMailSyncAndWaitSSE(t, f.isolationFixture, f.stream, f.aliceCookie, f.account.ID, "succeeded")
+	archivedReplyID := findMessageInFolderBySubject(t, f.isolationFixture, f.account.ID, "Archive", "Declined: Weekly sync (Dec 14) archived")
+	if v := getMailInvitation(t, f.isolationFixture, archivedReplyID); v == nil || !v.AutoApplied {
+		t.Fatalf("archived reply lost auto_applied: %+v", v)
+	}
+
+	// 3. Synced external calendar events are never mutated by auto-apply.
+	davFix := newDAVConnectFixture(t)
+	tw := connectTwoWay(t, davFix)
+	setAutoApplyPreferenceHTTP(t, davFix.isolationFixture, true)
+
+	syncedReq0 := strings.NewReplacer(
+		"UID:design-review-1@example.com\r\n",
+		"UID:synced-no-auto@example.com\r\nATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:alice@provider.test\r\n",
+		":20261203T", ":20270315T",
+	).Replace(imipFixture(t, "request-timezone.ics"))
+	davFix.provider.put("home", "synced-no-auto.ics", strings.Replace(syncedReq0, "METHOD:REQUEST\r\n", "", 1))
+	davFix.syncNow(t, "succeeded")
+
+	syncedReq1 := strings.NewReplacer(
+		"UID:design-review-1@example.com", "UID:synced-no-auto@example.com",
+		":20261203T", ":20270315T",
+	).Replace(imipFixture(t, "request-update.ics"))
+	parsedSyncedReq1, err := calendar.ParseInvitation([]byte(syncedReq1))
+	if err != nil {
+		t.Fatalf("ParseInvitation(syncedReq1): %v", err)
+	}
+	applied, err := davFix.ti.Instance.Calendar().AutoApplyEmailInvitation(t.Context(), davFix.alice.WorkspaceID, calendar.EmailInvitationMessage{
+		AccountID: "mac_test", AccountEmail: "alice@provider.test", AccountCanSend: true,
+		From: "ada@example.com", MessageIDHeader: "synced-update@example.com",
+	}, parsedSyncedReq1)
+	if err != nil || applied {
+		t.Fatalf("AutoApplyEmailInvitation on synced calendar = (%v, %v), want (false, nil)", applied, err)
+	}
+	if obj, ok := davFix.provider.object("home", "synced-no-auto.ics"); !ok || !strings.Contains(obj.data, "SEQUENCE:0") || strings.Contains(obj.data, "SEQUENCE:1") {
+		t.Fatalf("synced external calendar event was mutated (ok=%v):\n%s", ok, obj.data)
+	}
+	_ = tw
 }

@@ -37,6 +37,7 @@ function makePreferences(overrides: Partial<Preferences> = {}): Preferences {
     calendar_tasks_visible: true,
     calendar_tasks_dav_exposed: true,
     calendar_desktop_notifications: false,
+    calendar_auto_apply_trusted_mail_updates: false,
     mail_layout: 'right_split',
     mail_density: 'compact',
     mail_conversation_grouping: true,

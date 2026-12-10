@@ -7296,6 +7296,10 @@
           "all_day": {
             "type": "boolean"
           },
+          "auto_applied": {
+            "description": "Whether Outpost automatically applied this verified update, cancellation, or reply to your saved Calendar event.",
+            "type": "boolean"
+          },
           "can_accept_counter": {
             "description": "For a counter-proposal: whether the organizer can accept the proposed time.",
             "type": "boolean"
@@ -10618,6 +10622,9 @@
       "PreferencePatch": {
         "additionalProperties": false,
         "properties": {
+          "calendar_auto_apply_trusted_mail_updates": {
+            "type": "boolean"
+          },
           "calendar_birthdays_dav_exposed": {
             "type": "boolean"
           },
@@ -10904,6 +10911,10 @@
       "Preferences": {
         "additionalProperties": false,
         "properties": {
+          "calendar_auto_apply_trusted_mail_updates": {
+            "description": "Automatically apply verified email updates, cancellations, and guest replies to already-saved local Calendar events.",
+            "type": "boolean"
+          },
           "calendar_birthdays_dav_exposed": {
             "description": "Expose the read-only Birthdays Calendar over CalDAV when enabled.",
             "type": "boolean"
@@ -11206,6 +11217,7 @@
           "calendar_tasks_visible",
           "calendar_tasks_dav_exposed",
           "calendar_desktop_notifications",
+          "calendar_auto_apply_trusted_mail_updates",
           "mail_layout",
           "mail_density",
           "mail_conversation_grouping",
