@@ -5,6 +5,7 @@ import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { IconButton } from '../components/ui/icon-button';
+import { useDateTimePreferences } from '../lib/date-time';
 import {
   mailFoldersKey,
   useMailConversation,
@@ -138,6 +139,7 @@ export function ConversationReader({
   printWhenReady,
   onPrintHandled,
 }: ConversationReaderProps) {
+  const dateTimePrefs = useDateTimePreferences(userID);
   const queryClient = useQueryClient();
   const conversationQuery = useMailConversation(userID, threadID, includeTrash);
   useReportOpenNotificationTarget(threadID);
@@ -478,9 +480,9 @@ export function ConversationReader({
                           <time
                             className="mail-draft-time"
                             dateTime={draft.updated_at}
-                            title={formatFullDate(draft.updated_at)}
+                            title={formatFullDate(draft.updated_at, dateTimePrefs)}
                           >
-                            {formatShortDate(draft.updated_at)}
+                            {formatShortDate(draft.updated_at, dateTimePrefs)}
                           </time>
                         </div>
                         <p className="mail-draft-snippet">{draft.snippet || '(Empty draft)'}</p>
@@ -556,6 +558,7 @@ function ConversationMessage({
   open: boolean;
   onToggle: (open: boolean) => void;
 }) {
+  const dateTimePrefs = useDateTimePreferences(userID);
   const when = message.sent_at || message.received_at;
   return (
     <details
@@ -584,8 +587,8 @@ function ConversationMessage({
           {message.is_pinned && <Pin size={13} className="mail-pin-icon" aria-label="Pinned" />}
           {message.is_flagged && <Star size={13} className="mail-flag-icon" aria-label="Starred" />}
           {message.has_attachments && <Paperclip size={13} aria-label="Has attachment" />}
-          <time dateTime={when} title={formatFullDate(when)}>
-            {formatShortDate(when)}
+          <time dateTime={when} title={formatFullDate(when, dateTimePrefs)}>
+            {formatShortDate(when, dateTimePrefs)}
           </time>
         </span>
       </summary>

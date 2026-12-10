@@ -42529,6 +42529,17 @@
               ],
               "type": "string"
             }
+          },
+          {
+            "description": "Optional IANA time zone name for the quoted date header. Falls back to the Workspace's saved time zone, then UTC.",
+            "explode": false,
+            "in": "query",
+            "name": "timezone",
+            "schema": {
+              "description": "Optional IANA time zone name for the quoted date header. Falls back to the Workspace's saved time zone, then UTC.",
+              "maxLength": 128,
+              "type": "string"
+            }
           }
         ],
         "responses": {

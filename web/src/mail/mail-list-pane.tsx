@@ -16,6 +16,7 @@ import { ContextMenu, ContextMenuActionList } from '../components/ui/context-men
 import { IconButton } from '../components/ui/icon-button';
 import { showToast } from '../components/ui/toast';
 import { PillarBar, PillarBarLead } from '../shell/pillar-frame';
+import { useDateTimePreferences } from '../lib/date-time';
 import type { useAddToTasksController } from '../tasks/add-to-tasks';
 import { useAddMailToCalendar } from './add-to-calendar';
 import { openReply } from './compose/reply';
@@ -107,6 +108,7 @@ export function MailListPane({
     zone,
   } = view;
   const density = rowDensity.density;
+  const dateTimePrefs = useDateTimePreferences(userID);
   const selectedRows = rowSelection.selectedItems;
   const skipContextFinalFocusRef = useRef(false);
 
@@ -415,7 +417,7 @@ export function MailListPane({
                       {row.isFlagged && <Star size={13} strokeWidth={1.75} className="mail-flag-icon" aria-label="Starred" />}
                       {row.hasAttachments && <Paperclip size={13} strokeWidth={1.75} aria-label="Has attachment" />}
                       {row.snoozedUntil && <SnoozedUntil at={row.snoozedUntil} zone={zone} />}
-                      <time dateTime={row.receivedAt}>{formatShortDate(row.receivedAt)}</time>
+                      <time dateTime={row.receivedAt}>{formatShortDate(row.receivedAt, dateTimePrefs)}</time>
                     </span>
                   );
                   const rowCount = row.count > 1 && (

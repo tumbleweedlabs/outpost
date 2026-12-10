@@ -28446,6 +28446,8 @@ export interface operations {
             query: {
                 /** @description Reply to the sender, reply to everyone, or forward. */
                 kind: "reply" | "reply_all" | "forward";
+                /** @description Optional IANA time zone name for the quoted date header. Falls back to the Workspace's saved time zone, then UTC. */
+                timezone?: string;
             };
             header?: never;
             path: {
