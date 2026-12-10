@@ -2414,7 +2414,7 @@ test('pre-selects Default Calendar in quick-create and event editor while keepin
 
   // Set UTC timezone via User Settings -> Date & time, and Default Calendar = Work via User Settings -> Calendar.
   await openDateTimeSettings(page, origin);
-  await selectTimeZone(page, 'UTC', /Coordinated Universal Time — UTC/);
+  await selectTimeZone(page, 'UTC', /^Coordinated Universal Time — UTC/);
 
   await page.goto('/settings/calendar');
   const defaultSelect = page.getByTestId('calendar-default-select');
