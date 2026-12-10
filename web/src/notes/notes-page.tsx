@@ -49,10 +49,54 @@ import './notes.css';
 
 const notesPillar = pillars.find((pillar) => pillar.path === '/notes')!;
 
-/** Below this width the folders pane folds into a picker at the top of the note list. */
+/** Below this `#workspace-main` width (matching 1100px minus the 56px collapsed rail),
+ * the folders pane folds into a picker at the top of the note list. */
+const NARROW_MAIN_WIDTH = 1044;
+/** Fallback viewport query used only before `#workspace-main` is mounted. */
 const narrowQuery = '(width < 1100px)';
 /** Below this width Notes shows one screen at a time: folders, the list, or the note. */
 const phoneQuery = '(width < 768px)';
+
+function readWorkspaceMainWidth(): number | null {
+  if (typeof document === 'undefined') return null;
+  const main = document.getElementById('workspace-main');
+  if (!main) return null;
+  const width = main.getBoundingClientRect().width;
+  return width > 0 ? width : null;
+}
+
+function useWorkspaceMainNarrow(): boolean {
+  const mediaNarrow = useMediaQuery(narrowQuery);
+  const [measuredNarrow, setMeasuredNarrow] = useState<boolean | null>(() => {
+    const width = readWorkspaceMainWidth();
+    return width === null ? null : width < NARROW_MAIN_WIDTH;
+  });
+
+  useLayoutEffect(() => {
+    const main = document.getElementById('workspace-main');
+    if (!main) {
+      setMeasuredNarrow(null);
+      return;
+    }
+    const update = (width: number) => {
+      if (width > 0) {
+        setMeasuredNarrow(width < NARROW_MAIN_WIDTH);
+      }
+    };
+    update(main.getBoundingClientRect().width);
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const inlineSize = entry.borderBoxSize?.[0]?.inlineSize;
+        update(inlineSize ?? entry.contentRect.width);
+      }
+    });
+    observer.observe(main);
+    return () => observer.disconnect();
+  }, []);
+
+  return measuredNarrow ?? mediaNarrow;
+}
 
 export function NotesPage({ userID, search }: { userID: string; search: NoteSearchParams }) {
   const { noteId: routeNoteID } = useParams({ strict: false });
@@ -63,7 +107,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const queryClient = useQueryClient();
   const { canWrite, canDelete, readOnly } = useDriveUploads();
   const noteTasks = useAddToTasksController(userID, null);
-  const narrow = useMediaQuery(narrowQuery);
+  const narrow = useWorkspaceMainNarrow();
   const phone = useMediaQuery(phoneQuery);
   const foldersScreen = phone && search.view === 'folders' && !noteID;
   const scratchpadView = search.view === 'scratchpad' && !noteID && search.in !== 'deleted';

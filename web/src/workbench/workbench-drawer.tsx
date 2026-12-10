@@ -72,25 +72,42 @@ interface EscapeTargetLike {
   closest?: (selector: string) => unknown;
 }
 
+export type WorkbenchEscapeAction = 'close' | 'swallow' | 'passthrough';
+
+export interface WorkbenchEscapeOptions {
+  docked?: boolean;
+  doc?: Pick<Document, 'querySelector'> | null;
+}
+
+export function workbenchEscapeAction(
+  event: Pick<KeyboardEvent, 'key' | 'defaultPrevented' | 'isComposing' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'> & {
+    target: EventTarget | null;
+  },
+  options?: WorkbenchEscapeOptions,
+): WorkbenchEscapeAction {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return 'passthrough';
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return 'passthrough';
+  const target = event.target && typeof event.target === 'object' ? (event.target as EscapeTargetLike) : null;
+  if (target?.tagName?.toUpperCase() === 'INPUT' && target.type === 'search' && typeof target.value === 'string' && target.value.length > 0) {
+    return 'passthrough';
+  }
+  if (typeof target?.closest === 'function' && target.closest('[role="combobox"][aria-expanded="true"], [role="listbox"], [role="menu"]')) {
+    return 'passthrough';
+  }
+  const doc = options && 'doc' in options ? options.doc : (typeof document !== 'undefined' ? document : null);
+  if (doc?.querySelector(INNER_OVERLAY_SELECTOR)) {
+    return 'passthrough';
+  }
+  return options?.docked ? 'swallow' : 'close';
+}
+
 export function shouldCloseWorkbenchOnEscape(
   event: Pick<KeyboardEvent, 'key' | 'defaultPrevented' | 'isComposing' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'> & {
     target: EventTarget | null;
   },
   doc: Pick<Document, 'querySelector'> | null = typeof document !== 'undefined' ? document : null,
 ): boolean {
-  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return false;
-  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
-  const target = event.target && typeof event.target === 'object' ? (event.target as EscapeTargetLike) : null;
-  if (target?.tagName?.toUpperCase() === 'INPUT' && target.type === 'search' && typeof target.value === 'string' && target.value.length > 0) {
-    return false;
-  }
-  if (typeof target?.closest === 'function' && target.closest('[role="combobox"][aria-expanded="true"], [role="listbox"], [role="menu"]')) {
-    return false;
-  }
-  if (doc?.querySelector(INNER_OVERLAY_SELECTOR)) {
-    return false;
-  }
-  return true;
+  return workbenchEscapeAction(event, { docked: false, doc }) === 'close';
 }
 
 export interface WorkbenchDrawerProps {
@@ -243,8 +260,8 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
 
   const handleDrawerKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLElement>) => {
-      if (
-        !shouldCloseWorkbenchOnEscape({
+      const action = workbenchEscapeAction(
+        {
           key: event.key,
           defaultPrevented: event.defaultPrevented,
           isComposing: event.nativeEvent.isComposing,
@@ -253,15 +270,19 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
           metaKey: event.metaKey,
           shiftKey: event.shiftKey,
           target: event.target,
-        })
-      ) {
+        },
+        { docked: isDocked },
+      );
+      if (action === 'passthrough') {
         return;
       }
       event.preventDefault();
       event.stopPropagation();
-      closeWorkbench();
+      if (action === 'close') {
+        closeWorkbench();
+      }
     },
-    [closeWorkbench],
+    [closeWorkbench, isDocked],
   );
 
   function handleSeparatorPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
