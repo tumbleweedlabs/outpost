@@ -948,15 +948,20 @@ test('inserts horizontal rules from the Formatting Bar in Notes, Scratchpad, and
   // Keyboard toolbar navigation moves across primary and insert buttons cleanly.
   const textStyleBtn = bar.getByRole('button', { name: 'Text style' });
   const itemLinkBtn = bar.getByRole('button', { name: 'Link Outpost item' });
+  const tableBtn = bar.getByRole('button', { name: 'Table', exact: true });
   await textStyleBtn.focus();
   await page.keyboard.press('End');
   await expect(hrButton).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(tableBtn).toBeFocused();
   await page.keyboard.press('ArrowLeft');
   await expect(itemLinkBtn).toBeFocused();
   await page.keyboard.press('ArrowLeft');
   await expect(bar.getByRole('button', { name: 'Link', exact: true })).toBeFocused();
   await page.keyboard.press('ArrowRight');
   await expect(itemLinkBtn).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(tableBtn).toBeFocused();
   await page.keyboard.press('ArrowRight');
   await expect(hrButton).toBeFocused();
   await page.keyboard.press('ArrowRight');

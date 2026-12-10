@@ -3,8 +3,9 @@ import { ensureSyntaxTree } from '@codemirror/language';
 import { Compartment, EditorSelection, EditorState, type StateCommand, type TransactionSpec } from '@codemirror/state';
 import { describe, expect, it } from 'vitest';
 import { createMarkdownEditorState, serializeEditorDoc, type EditorMode } from './editor-buffer';
-import { activeBlockStyle, formatSelection, inlineActive, insertHorizontalRule, insertLink, setBlockStyle } from './format-commands';
+import { activeBlockStyle, formatSelection, inlineActive, insertHorizontalRule, insertLink, insertTable, setBlockStyle } from './format-commands';
 import { selectionTouches } from './idle-source';
+import { focusTableCellEffect, tableEditorField } from './table-editor';
 
 function editor(doc: string, anchor: number, head = anchor, mode: EditorMode = 'raw') {
   let state = createMarkdownEditorState({ doc, mode, modeCompartment: new Compartment() });
@@ -339,6 +340,83 @@ describe('insertHorizontalRule', () => {
     });
     let dispatched = false;
     expect(insertHorizontalRule({ state: base, dispatch: () => { dispatched = true; } })).toBe(false);
+    expect(dispatched).toBe(false);
+  });
+});
+
+describe('insertTable', () => {
+  it('inserts a clean 2x2 GFM table on an empty doc, selects the first header cell, emits focusTableCellEffect in Styled mode, and undoes in one step', () => {
+    for (const mode of ['raw', 'styled'] as const) {
+      let state = createMarkdownEditorState({ doc: '', mode, modeCompartment: new Compartment() });
+      let focusEffect: { tablePos?: number; row: number; col: number; caret?: string } | null = null;
+      expect(insertTable({
+        state,
+        dispatch(tr) {
+          for (const effect of tr.effects) {
+            if (effect.is(focusTableCellEffect)) focusEffect = effect.value;
+          }
+          state = tr.state;
+        },
+      })).toBe(true);
+
+      expect(serializeEditorDoc(state)).toBe('| Column A | Column B |\n| --- | --- |\n|  |  |');
+      const { from, to } = state.selection.main;
+      expect(state.sliceDoc(from, to)).toBe('Column A');
+      if (mode === 'styled') {
+        expect(focusEffect).toEqual({ tablePos: 0, row: 0, col: 0, caret: 'all' });
+        expect(state.field(tableEditorField).tables).toHaveLength(1);
+      } else {
+        expect(focusEffect).toBeNull();
+      }
+
+      // Single Undo step restores the empty doc.
+      let undone = state;
+      undo({ state, dispatch: (tr) => { undone = tr.state; } });
+      expect(serializeEditorDoc(undone)).toBe('');
+    }
+  });
+
+  it('adds clean blank-line separation around adjacent prose and preserves CRLF line endings', () => {
+    const e = editor('Alpha\r\nBeta', 5, 5, 'styled');
+    e.run(insertTable);
+    expect(e.text).toBe('Alpha\r\n\r\n| Column A | Column B |\r\n| --- | --- |\r\n|  |  |\r\n\r\nBeta');
+    const { from, to } = e.state.selection.main;
+    expect(e.state.sliceDoc(from, to)).toBe('Column A');
+    expect(e.state.field(tableEditorField).tables).toHaveLength(1);
+
+    e.run(undo);
+    expect(e.text).toBe('Alpha\r\nBeta');
+  });
+
+  it('inserts cleanly after an existing table instead of corrupting it in both Styled and Raw modes (and inside quoted tables)', () => {
+    const initial = '| A | B |\n| --- | --- |\n| 1 | 2 |';
+    for (const mode of ['styled', 'raw'] as const) {
+      const e = editor(initial, 4, 4, mode);
+      e.run(insertTable);
+      expect(e.text).toBe(`${initial}\n\n| Column A | Column B |\n| --- | --- |\n|  |  |`);
+      const { from, to } = e.state.selection.main;
+      expect(e.state.sliceDoc(from, to)).toBe('Column A');
+      if (mode === 'styled') {
+        expect(e.state.field(tableEditorField).tables).toHaveLength(2);
+      }
+    }
+
+    // Quoted table: inserts cleanly after the enclosing blockquote without splitting it.
+    const quoted = '> | A | B |\n> | --- | --- |\n> | 1 | 2 |';
+    const q = editor(quoted, 6, 6, 'styled');
+    q.run(insertTable);
+    expect(q.text).toBe(`${quoted}\n\n| Column A | Column B |\n| --- | --- |\n|  |  |`);
+  });
+
+  it('does nothing when the editor is read-only', () => {
+    const base = createMarkdownEditorState({
+      doc: 'Locked',
+      mode: 'styled',
+      modeCompartment: new Compartment(),
+      resourceExtensions: [EditorState.readOnly.of(true)],
+    });
+    let dispatched = false;
+    expect(insertTable({ state: base, dispatch: () => { dispatched = true; } })).toBe(false);
     expect(dispatched).toBe(false);
   });
 });

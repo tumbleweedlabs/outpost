@@ -7,6 +7,7 @@ import { completeWikilink } from './wikilink-editor';
 import { completeNoteTag } from './tag-autocomplete';
 import { formatSelection, setBlockStyle, inlineFormats as formats, type InlineFormat as Format } from './format-commands';
 import { attachmentActions, canCompleteInMarkdown, completeAttachment, openAttachmentPicker } from './attachment-actions';
+import { focusTableCellEffect, interactiveTableEditorEnabled } from './table-editor';
 
 export { formatSelection };
 
@@ -122,7 +123,12 @@ const formatting = StateField.define<Tooltip | null>({
   provide: (field) => showTooltip.from(field),
 });
 
-function slashCommand(label: string, template: string, selection?: { from: number; to?: number }): Completion {
+function slashCommand(
+  label: string,
+  template: string,
+  selection?: { from: number; to?: number },
+  options?: { focusFirstTableCell?: boolean },
+): Completion {
   return {
     label,
     apply(view, completion, from, to) {
@@ -141,9 +147,11 @@ function slashCommand(label: string, template: string, selection?: { from: numbe
       const position = (offset: number) => start + offset + (template.slice(0, offset).match(/\n/g)?.length ?? 0) * indent;
       const anchor = position(selection?.from ?? template.length);
       const head = selection?.to === undefined ? anchor : position(selection.to);
+      const focusTable = options?.focusFirstTableCell && view.state.facet(interactiveTableEditorEnabled);
       view.dispatch({
         changes: { from, to, insert },
         selection: { anchor, head },
+        ...(focusTable ? { effects: focusTableCellEffect.of({ tablePos: start, row: 0, col: 0, caret: 'all' }) } : {}),
         annotations: [pickedCompletion.of(completion), isolateHistory.of('full')],
         userEvent: 'input.complete',
         scrollIntoView: true,
@@ -163,7 +171,7 @@ const slashCommands = [
   slashCommand('Note callout', '> [!note] Note\n> '),
   slashCommand('Danger callout', '> [!danger] Danger\n> '),
   slashCommand('Code block', '```\n\n```', { from: 4 }),
-  slashCommand('Table', '| Column A | Column B |\n| --- | --- |\n|  |  |', { from: 40 }),
+  slashCommand('Table', '| Column A | Column B |\n| --- | --- |\n|  |  |', { from: 2, to: 10 }, { focusFirstTableCell: true }),
   slashCommand('Divider', '---'),
 ];
 

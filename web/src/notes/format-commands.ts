@@ -10,6 +10,7 @@ import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { isolateHistory } from '@codemirror/commands';
 import { EditorSelection, Text, type ChangeSpec, type EditorState, type SelectionRange, type StateCommand } from '@codemirror/state';
 import type { SyntaxNode } from '@lezer/common';
+import { focusTableCellEffect, interactiveTableEditorEnabled } from './table-editor';
 
 export const inlineFormats = {
   bold: { label: 'Bold', glyph: 'B', open: '**', close: '**', node: 'StrongEmphasis', shortcut: 'mod+b' },
@@ -242,6 +243,133 @@ export const insertHorizontalRule: StateCommand = ({ state, dispatch }) => {
   dispatch(state.update({
     changes: { from: replaceFrom, to: replaceTo, insert },
     selection: EditorSelection.cursor(caret),
+    userEvent: 'input',
+    annotations: isolateHistory.of('full'),
+    scrollIntoView: true,
+  }));
+  return true;
+};
+
+const DEFAULT_TABLE_HEADER_A = 'Column A';
+const DEFAULT_TABLE_LINES = [
+  `| ${DEFAULT_TABLE_HEADER_A} | Column B |`,
+  '| --- | --- |',
+  '|  |  |',
+] as const;
+
+function findEnclosingTableBlock(state: EditorState, from: number, to: number): { from: number; to: number } | null {
+  const syntax = tree(state);
+  let found: SyntaxNode | null = null;
+  syntax.iterate({
+    from,
+    to,
+    enter({ name, node }) {
+      if (name === 'Table') {
+        found = node;
+        return false;
+      }
+    },
+  });
+  if (!found) {
+    for (const pos of [from, to]) {
+      for (const side of [-1, 1] as const) {
+        for (let node: SyntaxNode | null = syntax.resolveInner(pos, side); node; node = node.parent) {
+          if (node.name === 'Table') {
+            found = node;
+            break;
+          }
+        }
+        if (found) break;
+      }
+      if (found) break;
+    }
+  }
+  if (!found) return null;
+  // If the table sits inside a container block (e.g. a blockquote), exit the
+  // enclosing container so inserting a new table never splits the container.
+  let block: SyntaxNode = found;
+  while (block.parent && block.parent.name !== 'Document') {
+    block = block.parent;
+  }
+  return {
+    from: state.doc.lineAt(block.from).from,
+    to: block.to,
+  };
+}
+
+/**
+ * Inserts a clean 2x2 GFM Markdown table with blank-line separation from
+ * adjacent content (preserving CRLF line endings) in a single Undo step,
+ * selecting the first header cell in Raw mode and focusing it directly in the
+ * interactive Styled Table Editor.
+ */
+export const insertTable: StateCommand = ({ state, dispatch }) => {
+  if (state.readOnly) return false;
+  const { doc } = state;
+  const { from, to } = state.selection.main;
+  const isBlank = (text: string) => text.replace(/\r$/, '').trim() === '';
+
+  const hitTable = findEnclosingTableBlock(state, from, to);
+
+  let replaceFrom: number;
+  let replaceTo: number;
+  let linesBefore: string[];
+  let linesAfter: string[];
+
+  if (hitTable) {
+    const endLine = doc.lineAt(hitTable.to);
+    if (endLine.number < doc.lines && isBlank(doc.line(endLine.number + 1).text)) {
+      const blankLine = doc.line(endLine.number + 1);
+      replaceFrom = blankLine.to;
+      replaceTo = blankLine.to;
+      linesBefore = [''];
+      linesAfter = blankLine.number < doc.lines && !isBlank(doc.line(blankLine.number + 1).text) ? [''] : [];
+    } else {
+      replaceFrom = hitTable.to;
+      replaceTo = hitTable.to;
+      linesBefore = ['', ''];
+      linesAfter = endLine.number < doc.lines && !isBlank(doc.line(endLine.number + 1).text) ? [''] : [];
+    }
+  } else {
+    const startLine = doc.lineAt(from);
+    const endLine = doc.lineAt(to);
+    const beforeSlice = doc.sliceString(startLine.from, from);
+    const afterSlice = doc.sliceString(to, endLine.to);
+    const hasBeforeOnLine = !isBlank(beforeSlice);
+    const hasAfterOnLine = !isBlank(afterSlice);
+
+    const trailingBeforeSpaces = hasBeforeOnLine ? /[ \t]+$/.exec(beforeSlice)?.[0].length ?? 0 : 0;
+    const leadingAfterSpaces = hasAfterOnLine ? /^[ \t]+/.exec(afterSlice)?.[0].length ?? 0 : 0;
+    replaceFrom = hasBeforeOnLine ? from - trailingBeforeSpaces : startLine.from;
+    replaceTo = hasAfterOnLine ? to + leadingAfterSpaces : endLine.to;
+
+    linesBefore = [];
+    if (hasBeforeOnLine) {
+      linesBefore.push('', '');
+    } else if (startLine.number > 1 && !isBlank(doc.line(startLine.number - 1).text)) {
+      linesBefore.push('');
+    }
+
+    linesAfter = [];
+    if (hasAfterOnLine) {
+      linesAfter.push('', '');
+    } else if (endLine.number < doc.lines && !isBlank(doc.line(endLine.number + 1).text)) {
+      linesAfter.push('');
+    }
+  }
+
+  const insert = Text.of([...linesBefore, ...DEFAULT_TABLE_LINES, ...linesAfter]);
+  const tableStart = replaceFrom + linesBefore.length;
+  const headerCellFrom = tableStart + 2;
+  const headerCellTo = headerCellFrom + DEFAULT_TABLE_HEADER_A.length;
+  const interactive = state.facet(interactiveTableEditorEnabled);
+
+  dispatch(state.update({
+    changes: { from: replaceFrom, to: replaceTo, insert },
+    selection: EditorSelection.range(headerCellFrom, headerCellTo),
+    ...(interactive
+      ? { effects: focusTableCellEffect.of({ tablePos: tableStart, row: 0, col: 0, caret: 'all' }) }
+      : {}),
     userEvent: 'input',
     annotations: isolateHistory.of('full'),
     scrollIntoView: true,
