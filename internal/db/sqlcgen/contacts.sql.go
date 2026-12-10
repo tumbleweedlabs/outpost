@@ -10,6 +10,22 @@ import (
 	"database/sql"
 )
 
+const checkContactExists = `-- name: CheckContactExists :one
+SELECT id FROM contacts WHERE workspace_id = ? AND id = ?
+`
+
+type CheckContactExistsParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	ID          string `json:"id"`
+}
+
+func (q *Queries) CheckContactExists(ctx context.Context, arg CheckContactExistsParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, checkContactExists, arg.WorkspaceID, arg.ID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const createAddressBook = `-- name: CreateAddressBook :one
 INSERT INTO address_books (id, workspace_id, name, slug) VALUES (?, ?, ?, ?)
 ON CONFLICT (workspace_id, slug) DO NOTHING RETURNING id, workspace_id, name, slug, dav_revision, sync_connection_id, read_only, dav_exposed

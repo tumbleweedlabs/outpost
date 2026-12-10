@@ -6228,7 +6228,7 @@ export interface components {
             /** @description Position of contact_id when requested and present in this Address Book and optional Contact Group. */
             contact_jump?: components["schemas"]["ContactJump"];
             /** @description Contiguous letter runs in exact sort order. */
-            sections: components["schemas"]["ContactIndexSection"][] | null;
+            sections: components["schemas"]["ContactIndexSection"][];
             /**
              * Format: int64
              * @description Total Contacts matching the Address Book and optional Contact Group.

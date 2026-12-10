@@ -2855,10 +2855,7 @@
             "items": {
               "$ref": "#/components/schemas/ContactIndexSection"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": "array"
           },
           "total_count": {
             "description": "Total Contacts matching the Address Book and optional Contact Group.",

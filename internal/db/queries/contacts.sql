@@ -21,6 +21,9 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *;
 -- name: GetContact :one
 SELECT * FROM contacts WHERE workspace_id = ? AND id = ?;
 
+-- name: CheckContactExists :one
+SELECT id FROM contacts WHERE workspace_id = ? AND id = ?;
+
 -- List the leading bytes containing FN and the version of an embedded photo.
 -- name: ListContactsFirstName :many
 SELECT id, version, first_name, last_name, organization,
