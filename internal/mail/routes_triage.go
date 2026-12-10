@@ -13,7 +13,7 @@ const mailMessageActionsPath = mailMessagesPath + "/actions"
 // MailMessageActionRequest names an action and the messages or
 // conversations it applies to.
 type MailMessageActionRequest struct {
-	Action          string   `json:"action" enum:"archive,trash,delete,spam,not_spam,move,mark_read,mark_unread,flag,unflag,pin,unpin" doc:"What to do. delete removes the messages for good and is allowed only in Trash and Spam. move needs destination_folder_id. pin and unpin are Workspace-local and never reach IMAP."`
+	Action          string   `json:"action" enum:"archive,trash,delete,spam,not_spam,move_to_inbox,move,mark_read,mark_unread,flag,unflag,pin,unpin" doc:"What to do. delete removes the messages for good and is allowed only in Trash and Spam. move needs destination_folder_id. move_to_inbox moves mail from Trash, Archive, or a custom folder back to its account's Inbox. pin and unpin are Workspace-local and never reach IMAP."`
 	MessageIDs      []string `json:"message_ids,omitempty" maxItems:"500" doc:"Messages to act on (msg_...)."`
 	ConversationIDs []string `json:"conversation_ids,omitempty" maxItems:"500" doc:"Conversations to act on (thr_...). Moves and deletes take only the conversation's messages in folder_id or view; mark and flag take every copy; pin pins the newest message in scope and unpin clears every message."`
 	FolderID        string   `json:"folder_id,omitempty" maxLength:"64" doc:"The folder the User is looking at (mfl_...), which scopes conversation_ids."`

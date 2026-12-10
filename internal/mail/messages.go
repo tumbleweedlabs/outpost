@@ -1,11 +1,14 @@
 package mail
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 
@@ -22,6 +25,8 @@ import (
 
 const (
 	maxSourceDisplayBytes = 2 << 20 // 2 MiB JSON cap for the original-source viewer
+	maxHeaderPrefixBytes  = 64 << 10
+	maxNoListHeadersCache = 4096
 
 	// SortDefault puts pinned mail first in Inbox and All Inboxes, then newest first.
 	SortDefault = "default"
@@ -69,7 +74,7 @@ type MailMessageSummary struct {
 	Snippet        string        `json:"snippet"`
 	SentAt         string        `json:"sent_at,omitempty"`
 	ReceivedAt     string        `json:"received_at"`
-	SortAt         string        `json:"sort_at" doc:"Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later."`
+	SortAt         string        `json:"sort_at" doc:"Where the message sorts in lists, newest first: received_at, resurfaced_at, or draft_bumped_at, whichever is latest."`
 	ResurfacedAt   string        `json:"resurfaced_at,omitempty" doc:"When the message last came back from Snooze."`
 	SnoozedUntil   string        `json:"snoozed_until,omitempty" doc:"When its snoozed conversation comes back to the Inbox. Set on messages in a Snoozed folder."`
 	IsRead         bool          `json:"is_read"`
@@ -78,6 +83,10 @@ type MailMessageSummary struct {
 	PinnedAt       string        `json:"pinned_at,omitempty" doc:"When the message was pinned inside Outpost (empty when not pinned)."`
 	IsAnswered     bool          `json:"is_answered"`
 	IsDraft        bool          `json:"is_draft"`
+	HasDraft       bool          `json:"has_draft,omitempty" doc:"True when this message row represents a conversation with at least one saved draft linked to it."`
+	DraftID        string        `json:"draft_id,omitempty" doc:"Newest saved draft linked to the conversation (drf_... or msg_...)."`
+	DraftSnippet   string        `json:"draft_snippet,omitempty" doc:"Preview of the newest saved draft linked to the conversation."`
+	DraftUpdatedAt string        `json:"draft_updated_at,omitempty" doc:"When the newest saved draft linked to the conversation was last edited."`
 	HasAttachments bool          `json:"has_attachments"`
 	HasHTML        bool          `json:"has_html"`
 	SizeBytes      int64         `json:"size_bytes"`
@@ -94,6 +103,7 @@ type MailMessageDetail struct {
 	MessageID   string               `json:"message_id,omitempty"`
 	InReplyTo   string               `json:"in_reply_to,omitempty"`
 	References  []string             `json:"references"`
+	ListID      string               `json:"list_id,omitempty" doc:"Normalized RFC 2919 List-Id header when present on the message."`
 	Flags       []string             `json:"flags"`
 	TextBody    string               `json:"text_body"`
 	Attachments []MailAttachmentMeta `json:"attachments"`
@@ -161,14 +171,50 @@ func (s *Service) ListMessages(ctx context.Context, workspaceID string, params L
 		return pagination.Page[MailMessageSummary]{}, err
 	}
 
-	rows, err := s.listMessageRows(ctx, workspaceID, f, int64(normLimit+1))
+	var (
+		rows          []sqlcgen.MailMessage
+		draftByThread map[string]threadDraftSummary
+	)
+	attachDrafts := f.folderRole != RoleDrafts && f.view != ViewDrafts && !showsHidden(f.folderRole)
+	err = s.store.ReadTxSQL(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		q := sqlcgen.New(tx)
+		var err error
+		rows, err = s.listMessageRows(ctx, q, workspaceID, f, int64(normLimit+1))
+		if err != nil {
+			return err
+		}
+		if attachDrafts {
+			var draftThreads []string
+			for _, r := range rows {
+				if r.IsDraft == 0 && r.ThreadID != "" && r.DraftBumpedAt != "" {
+					draftThreads = append(draftThreads, r.ThreadID)
+				}
+			}
+			if len(draftThreads) > 0 {
+				draftByThread, err = listThreadDraftSummariesTx(ctx, tx, workspaceID, draftThreads)
+				if err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return pagination.Page[MailMessageSummary]{}, err
 	}
 
 	items := make([]MailMessageSummary, 0, len(rows))
 	for _, r := range rows {
-		items = append(items, messageSummaryFromRow(r))
+		sum := messageSummaryFromRow(r)
+		if attachDrafts && r.IsDraft == 0 && r.DraftBumpedAt != "" {
+			if ds, ok := draftByThread[r.ThreadID]; ok {
+				sum.HasDraft = true
+				sum.DraftID = ds.DraftID
+				sum.DraftSnippet = ds.Snippet
+				sum.DraftUpdatedAt = ds.UpdatedAt
+			}
+		}
+		items = append(items, sum)
 	}
 	if f.listsSnoozed() {
 		threadIDs := make([]string, 0, len(items))
@@ -323,7 +369,54 @@ func (s *Service) GetMessage(ctx context.Context, workspaceID, messageID string)
 			Sha256:         row.RawBlobSha256,
 		})
 	}
-	return messageDetailFromRow(row), nil
+	detail := messageDetailFromRow(row)
+	if detail.ListID == "" && row.ListUnsubscribe == "" && row.RawBlobSha256 != "" {
+		// Older messages synced before mail_rules may have empty list_id/list_unsubscribe
+		// columns even when the raw RFC 5322 blob is already cached. Stream only the
+		// RFC 5322 header prefix (never body/attachments) once per blob so "Create rule…"
+		// pre-fills mailing-list rules on older mail without repeating disk I/O.
+		if !s.hasNoListHeaders(row.RawBlobSha256) {
+			if bs, err := s.BlobStore(); err == nil {
+				if rc, err := bs.Open(workspaceID, row.RawBlobSha256); err == nil {
+					headerBytes := readRawHeaderBlock(rc, maxHeaderPrefixBytes)
+					_ = rc.Close()
+					if len(headerBytes) > 0 {
+						lh := ExtractListHeaders(headerBytes)
+						if lh.ListID != "" {
+							detail.ListID = lh.ListID
+						}
+						if lh.ListID != "" || lh.ListUnsubscribe != "" {
+							_ = s.store.WriteQueries().BackfillMailMessageListHeaders(ctx, sqlcgen.BackfillMailMessageListHeadersParams{
+								ListID:          lh.ListID,
+								ListUnsubscribe: lh.ListUnsubscribe,
+								WorkspaceID:     workspaceID,
+								ID:              row.ID,
+							})
+						} else {
+							s.rememberNoListHeaders(row.RawBlobSha256)
+						}
+					}
+				}
+			}
+		}
+	}
+	if row.IsDraft == 0 && row.ThreadID != "" && row.DraftBumpedAt != "" {
+		var draftByThread map[string]threadDraftSummary
+		if err := s.store.ReadTxSQL(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			var derr error
+			draftByThread, derr = listThreadDraftSummariesTx(ctx, tx, workspaceID, []string{row.ThreadID})
+			return derr
+		}); err != nil {
+			return MailMessageDetail{}, err
+		}
+		if ds, ok := draftByThread[row.ThreadID]; ok {
+			detail.HasDraft = true
+			detail.DraftID = ds.DraftID
+			detail.DraftSnippet = ds.Snippet
+			detail.DraftUpdatedAt = ds.UpdatedAt
+		}
+	}
+	return detail, nil
 }
 
 // UpdateMessage commits local flag updates (currently read/unread) and enqueues
@@ -569,6 +662,7 @@ func messageDetailFromRow(r sqlcgen.MailMessage) MailMessageDetail {
 		MessageID:          r.MessageIDHeader,
 		InReplyTo:          r.InReplyTo,
 		References:         decodeStringSlice(r.ReferencesJson),
+		ListID:             r.ListID,
 		Flags:              decodeStringSlice(r.FlagsJson),
 		TextBody:           r.TextBody,
 		Attachments:        decodeAttachmentSlice(r.AttachmentsJson),
@@ -638,4 +732,41 @@ func boolToInt64(v bool) int64 {
 		return 1
 	}
 	return 0
+}
+
+func (s *Service) hasNoListHeaders(sha string) bool {
+	s.noListHeadersMu.Lock()
+	defer s.noListHeadersMu.Unlock()
+	_, ok := s.noListHeaders[sha]
+	return ok
+}
+
+func (s *Service) rememberNoListHeaders(sha string) {
+	s.noListHeadersMu.Lock()
+	defer s.noListHeadersMu.Unlock()
+	if s.noListHeaders == nil || len(s.noListHeaders) >= maxNoListHeadersCache {
+		s.noListHeaders = make(map[string]struct{}, 64)
+	}
+	s.noListHeaders[sha] = struct{}{}
+}
+
+// readRawHeaderBlock reads only the RFC 5322 header section from r, stopping
+// at the first empty line (\r\n or \n) or maxBytes so message bodies and
+// attachments are never decompressed.
+func readRawHeaderBlock(r io.Reader, maxBytes int64) []byte {
+	br := bufio.NewReader(io.LimitReader(r, maxBytes))
+	var out bytes.Buffer
+	for {
+		line, err := br.ReadBytes('\n')
+		if len(line) > 0 {
+			out.Write(line)
+			if bytes.Equal(line, []byte("\r\n")) || bytes.Equal(line, []byte("\n")) {
+				break
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	return out.Bytes()
 }

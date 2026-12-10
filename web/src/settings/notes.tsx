@@ -7,16 +7,15 @@ import { SettingName, SwitchRow } from '../components/ui/switch-row';
 import { useListing } from '../drive/listing';
 import { DriveFolderPicker } from '../drive/folder-picker';
 import type { AttachmentDestination, AttachmentSyntax } from '../notes/attachment-api';
-import { useNoteFolders } from '../notes/api';
-import type { NotesLayout, NotesSort } from '../notes/api';
+import type { NotesEditorWidth, NotesLayout, NotesSort } from '../notes/api';
 import { useNotesPreferences } from '../notes/preferences';
-import { TemplateSelect } from '../notes/templates';
 import '../drive/drive.css';
 import '../notes/notes.css';
 import './notes.css';
 
 export function NotesSettings({ userID }: { userID: string }) {
   const prefs = useNotesPreferences(userID);
+  const editor = useNotesPreferences(userID);
   const links = useNotesPreferences(userID);
   return (
     <>
@@ -38,6 +37,19 @@ export function NotesSettings({ userID }: { userID: string }) {
           </SelectField>
         </div>
         {prefs.error && <p className="drive-error" role="alert">{prefs.error.message}</p>}
+      </section>
+      <section className="settings-group" aria-labelledby="settings-notes-editor">
+        <h2 id="settings-notes-editor">Editor</h2>
+        <div className="notes-settings-fields">
+          <SelectField id="notes-editor-width" label="Editor width" value={editor.editorWidth} disabled={editor.disabled}
+            saved={editor.savedFor('notes_editor_width')}
+            onChange={(value) => editor.setEditorWidth(value as NotesEditorWidth)}>
+            <option value="standard">Standard</option>
+            <option value="wide">Wide</option>
+            <option value="full">Full width</option>
+          </SelectField>
+        </div>
+        {editor.error && <p className="drive-error" role="alert">{editor.error.message}</p>}
       </section>
       <AttachmentSettings userID={userID} />
       <section className="settings-group" aria-labelledby="settings-note-links">
@@ -120,14 +132,14 @@ function AttachmentSettings({ userID }: { userID: string }) {
 }
 
 /** A labelled select whose "Saved" mark sits right after its name. */
-function SelectField({ label, value, disabled, saved, onChange, children }: {
-  label: string; value: string; disabled: boolean; saved: number; onChange: (value: string) => void; children: ReactNode;
+function SelectField({ id: containerID, label, value, disabled, saved, onChange, children }: {
+  id?: string; label: string; value: string; disabled: boolean; saved: number; onChange: (value: string) => void; children: ReactNode;
 }) {
-  const id = useId();
+  const controlID = useId();
   return (
-    <div className="account-field">
-      <SettingName htmlFor={id} saved={saved}>{label}</SettingName>
-      <select id={id} value={value} disabled={disabled} onChange={(event) => onChange(event.currentTarget.value)}>{children}</select>
+    <div id={containerID} className="account-field">
+      <SettingName htmlFor={controlID} saved={saved}>{label}</SettingName>
+      <select id={controlID} value={value} disabled={disabled} onChange={(event) => onChange(event.currentTarget.value)}>{children}</select>
     </div>
   );
 }
@@ -145,47 +157,31 @@ function FolderRow({ label, value, saved, children }: { label: string; value: st
   );
 }
 
-const folderLabels = { templates: 'Templates folder', daily: 'Daily Note folder' };
-
 function NoteTemplateSettings({ userID }: { userID: string }) {
   const prefs = useNotesPreferences(userID);
-  const folders = useNoteFolders(userID);
-  const [picker, setPicker] = useState<keyof typeof folderLabels>();
+  const [picker, setPicker] = useState(false);
   const firstControl = useRef<HTMLButtonElement>(null);
 
-  function saveFolder(kind: keyof typeof folderLabels, id: string, onSuccess?: () => void) {
-    prefs.save(kind === 'templates' ? { notes_templates_folder_id: id } : { notes_daily_folder_id: id }, { onSuccess });
+  function saveFolder(id: string, onSuccess?: () => void) {
+    prefs.save({ notes_templates_folder_id: id }, { onSuccess });
   }
 
   return (
     <section className="settings-group" aria-labelledby="settings-note-templates">
-      <h2 id="settings-note-templates">Templates and Daily Notes</h2>
+      <h2 id="settings-note-templates">Templates</h2>
       <div className="notes-folder-rows">
-        <NoteFolderPreference userID={userID} label={folderLabels.templates} folderID={prefs.templatesFolderID}
+        <NoteFolderPreference userID={userID} label="Templates folder" folderID={prefs.templatesFolderID}
           saved={prefs.savedFor('notes_templates_folder_id')}
-          defaultLabel="No folder selected" disabled={prefs.disabled} choose={() => setPicker('templates')} clear={() => saveFolder('templates', '')} />
-        <NoteFolderPreference userID={userID} label={folderLabels.daily} folderID={prefs.dailyFolderID}
-          saved={prefs.savedFor('notes_daily_folder_id')}
-          defaultLabel="Your first notes folder" disabled={prefs.disabled} choose={() => setPicker('daily')} clear={() => saveFolder('daily', '')} />
+          defaultLabel="No folder selected" disabled={prefs.disabled} choose={() => setPicker(true)} clear={() => saveFolder('')} />
       </div>
-      <div className="account-form">
-        {prefs.templatesFolderID && <TemplateSelect userID={userID} folderID={prefs.templatesFolderID} label="Daily Note starter"
-          value={prefs.dailyTemplateID} emptyLabel="Blank note" disabled={prefs.disabled}
-          saved={prefs.savedFor('notes_daily_template_id')}
-          onChange={(id) => prefs.save({ notes_daily_template_id: id })} />}
-        {prefs.error && !picker && <p className="drive-error" role="alert">{prefs.error.message}</p>}
-      </div>
-      {picker && <Dialog title={'Choose ' + folderLabels[picker]} testID="note-template-folder-picker" variant="account"
-        initialFocus={firstControl} close={() => { if (!prefs.disabled) setPicker(undefined); }}>
+      {prefs.error && !picker && <p className="drive-error" role="alert">{prefs.error.message}</p>}
+      {picker && <Dialog title="Choose Templates folder" testID="note-template-folder-picker" variant="account"
+        initialFocus={firstControl} close={() => { if (!prefs.disabled) setPicker(false); }}>
         <DriveFolderPicker userID={userID} pending={prefs.disabled} error={prefs.error?.message ?? ''} firstControl={firstControl}
-          close={() => setPicker(undefined)} confirmLabel="Use this folder"
-          invalidMessage={picker === 'daily' ? 'Choose a folder inside Notes.' : 'Choose a Drive folder.'}
-          canSelect={(id, crumbs) => {
-            if (!id) return false;
-            if (picker === 'templates') return true;
-            return folders.data?.some((folder) => crumbs.some((crumb) => crumb.id === folder.id)) ?? false;
-          }}
-          submit={async (id) => { if (id) saveFolder(picker, id, () => setPicker(undefined)); }} />
+          close={() => setPicker(false)} confirmLabel="Use this folder"
+          invalidMessage="Choose a Drive folder."
+          canSelect={(id) => Boolean(id)}
+          submit={async (id) => { if (id) saveFolder(id, () => setPicker(false)); }} />
       </Dialog>}
     </section>
   );

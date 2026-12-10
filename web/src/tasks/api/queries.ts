@@ -7,9 +7,9 @@ import {
 } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { apiClient } from '../../api/client';
-import { preferencesQuery } from '../../api/queries';
 import { requireData } from '../../api/result';
 import type { TimeFormat, WeekStart } from '../../calendar/dates';
+import { useDateTimePreferences } from '../../lib/date-time';
 import type { TasksView } from '../search-params';
 import {
   invalidateTaskSurfaces,
@@ -19,7 +19,7 @@ import {
   taskPagedListKey,
   taskTagsKey,
 } from './cache';
-import { browserTimezone, msUntilNextMidnight, todayDateString, useTasksTimezone } from './counts';
+import { msUntilNextMidnight, todayDateString, useTasksTimezone } from './counts';
 import type {
   SharedTag,
   Task,
@@ -33,12 +33,8 @@ export function useTasksCalendarPrefs(userID: string): {
   weekStart: WeekStart;
   timeFormat: TimeFormat;
 } {
-  const { data: prefs } = useQuery(preferencesQuery(userID));
-  return {
-    timezone: prefs?.calendar_timezone || browserTimezone(),
-    weekStart: prefs?.calendar_week_start ?? 'sunday',
-    timeFormat: prefs?.calendar_time_format ?? '12h',
-  };
+  const { timezone, weekStart, timeFormat } = useDateTimePreferences(userID);
+  return { timezone, weekStart, timeFormat };
 }
 
 /**

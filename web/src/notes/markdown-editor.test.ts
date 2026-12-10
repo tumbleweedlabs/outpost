@@ -1,16 +1,23 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { CompletionContext } from '@codemirror/autocomplete';
 import { EditorSelection, EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { describe, expect, it } from 'vitest';
 import { serializeEditorDoc } from './editor-buffer';
 import { transformListPaste } from './list-paste';
+import { expandStyledClipboardRange } from './styled-clipboard';
+import { exitEmptyBlockquote, unwrapLineMarker } from './styled-markdown';
 import {
   completeStandaloneWikilink,
   createStandaloneMarkdownState,
   filterTaskWikilinkSuggestions,
   isRelativeNoteWikilinkTarget,
   parseTaskWikilinkRef,
+  standaloneEditorSurface,
   standaloneWikilinkScope,
+  type StandaloneEditorSurface,
   type StandaloneWikilinkScope,
 } from './markdown-editor';
 
@@ -179,5 +186,39 @@ describe('standalone Markdown editor cursor theme, list paste, and hanging inden
     const fenced = createStandaloneMarkdownState({ doc: '```\n- \n```' })
       .update({ selection: EditorSelection.cursor(6) }).state;
     expect(transformListPaste(fenced, '- inside code')).toBeNull();
+  });
+
+  it('exposes the explicit standalone surface facet across scratchpad, workbench, and task surfaces', () => {
+    // Defaults conservatively to 'task' when omitted in unit helpers.
+    expect(createStandaloneMarkdownState({ doc: '' }).facet(standaloneEditorSurface)).toBe('task');
+
+    const surfaces: StandaloneEditorSurface[] = ['scratchpad', 'workbench', 'task'];
+    for (const surface of surfaces) {
+      const state = createStandaloneMarkdownState({ doc: '### Title\n> Quote\n> ', surface });
+      expect(state.facet(standaloneEditorSurface)).toBe(surface);
+
+      // Styled copy/cut expansion, blockquote styling, Backspace unwrap, and Return exit work identically across all standalone surfaces.
+      const expanded = expandStyledClipboardRange(state, { from: 4, to: 9 });
+      expect(expanded).toEqual({ from: 0, to: 9, expanded: true });
+
+      const css = state.facet(EditorView.styleModule).map((m) => m.getRules()).join('\n');
+      expect(css).toContain('.cm-line.cm-styled-quote-line');
+
+      let quoteExit = state.update({ selection: EditorSelection.cursor(state.doc.line(3).to) }).state;
+      expect(exitEmptyBlockquote({ state: quoteExit, dispatch: (tr) => { quoteExit = tr.state; } })).toBe(true);
+      expect(serializeEditorDoc(quoteExit)).toBe('### Title\n> Quote\n\n');
+
+      let quoteUnwrap = createStandaloneMarkdownState({ doc: '> > Nested', surface })
+        .update({ selection: EditorSelection.cursor(4) }).state;
+      expect(unwrapLineMarker({ state: quoteUnwrap, dispatch: (tr) => { quoteUnwrap = tr.state; } })).toBe(true);
+      expect(serializeEditorDoc(quoteUnwrap)).toBe('> Nested');
+    }
+
+    // Verify all four standalone callers wire their explicit surface prop.
+    const here = dirname(fileURLToPath(import.meta.url));
+    expect(readFileSync(resolve(here, 'scratchpad-pane.tsx'), 'utf8')).toMatch(/standalone[\s\S]*?surface="scratchpad"/);
+    expect(readFileSync(resolve(here, '../workbench/workbench-scratchpad-panel.tsx'), 'utf8')).toMatch(/standalone[\s\S]*?surface="workbench"/);
+    expect(readFileSync(resolve(here, '../tasks/dialog/body.tsx'), 'utf8')).toMatch(/standalone[\s\S]*?surface="task"/);
+    expect(readFileSync(resolve(here, '../tasks/dialog/new-task-dialog.tsx'), 'utf8')).toMatch(/standalone[\s\S]*?surface="task"/);
   });
 });

@@ -34,6 +34,7 @@ describe('computeThreadBarLayout', () => {
       inlineCount: 0,
       showLabels: false,
       separatorBeforeOverflow: false,
+      hasOverflow: false,
     });
   });
 
@@ -43,11 +44,13 @@ describe('computeThreadBarLayout', () => {
       inlineCount: 9,
       showLabels: true,
       separatorBeforeOverflow: false,
+      hasOverflow: false,
     });
     expect(computeThreadBarLayout(desktopInboxItems, metrics(484))).toEqual({
       inlineCount: 9,
       showLabels: true,
       separatorBeforeOverflow: false,
+      hasOverflow: false,
     });
   });
 
@@ -57,11 +60,13 @@ describe('computeThreadBarLayout', () => {
       inlineCount: 9,
       showLabels: false,
       separatorBeforeOverflow: false,
+      hasOverflow: false,
     });
     expect(computeThreadBarLayout(desktopInboxItems, metrics(346))).toEqual({
       inlineCount: 9,
       showLabels: false,
       separatorBeforeOverflow: false,
+      hasOverflow: false,
     });
   });
 
@@ -72,6 +77,7 @@ describe('computeThreadBarLayout', () => {
       inlineCount: 7,
       showLabels: false,
       separatorBeforeOverflow: false,
+      hasOverflow: true,
     });
 
     // 280px: Spam, Print & View source overflow; separator divides Mark from overflow.
@@ -80,6 +86,7 @@ describe('computeThreadBarLayout', () => {
       inlineCount: 6,
       showLabels: false,
       separatorBeforeOverflow: true,
+      hasOverflow: true,
     });
 
     // 230px: Mark read overflows too; Flag stays inline beside overflow with no extra separator.
@@ -88,6 +95,7 @@ describe('computeThreadBarLayout', () => {
       inlineCount: 5,
       showLabels: false,
       separatorBeforeOverflow: false,
+      hasOverflow: true,
     });
 
     // 160px: Move group stays inline, Mark + Secondary overflow after a separator.
@@ -96,6 +104,7 @@ describe('computeThreadBarLayout', () => {
       inlineCount: 3,
       showLabels: false,
       separatorBeforeOverflow: true,
+      hasOverflow: true,
     });
 
     // 70px: Only Archive stays inline beside overflow.
@@ -104,6 +113,7 @@ describe('computeThreadBarLayout', () => {
       inlineCount: 1,
       showLabels: false,
       separatorBeforeOverflow: false,
+      hasOverflow: true,
     });
 
     // 40px: Only the overflow trigger fits.
@@ -111,6 +121,7 @@ describe('computeThreadBarLayout', () => {
       inlineCount: 0,
       showLabels: false,
       separatorBeforeOverflow: false,
+      hasOverflow: true,
     });
   });
 
@@ -135,7 +146,7 @@ describe('computeThreadBarLayout', () => {
           desktopInboxItems,
           result.inlineCount,
           result.showLabels,
-          result.inlineCount < desktopInboxItems.length,
+          result.hasOverflow,
           m,
         );
         expect(rendered).toBeLessThanOrEqual(width);
@@ -158,6 +169,7 @@ describe('computeThreadBarLayout', () => {
     // 9 * 44 = 396 > 360, so coarse controls must fold items into overflow.
     expect(result.inlineCount).toBeLessThan(coarseItems.length);
     expect(result.showLabels).toBe(false);
+    expect(result.hasOverflow).toBe(true);
     const rendered = measureThreadBarWidth(coarseItems, result.inlineCount, false, true, coarseMetrics);
     expect(rendered).toBeLessThanOrEqual(360);
   });
@@ -168,10 +180,11 @@ describe('computeThreadBarLayout', () => {
       inlineCount: 9,
       showLabels: false,
       separatorBeforeOverflow: false,
+      hasOverflow: false,
     });
   });
 
-  it('keeps the full inbox toolbar with add_to_tasks, add_to_calendar, and pin monotonic without overflow', () => {
+  it('keeps the full inbox toolbar with add_to_tasks, add_to_calendar, pin, and menu-only view_source monotonic without overflow', () => {
     const fullInboxItems: ThreadBarMeasureItem[] = [
       { id: 'primary', group: 'move', compactWidth: 32, labelledWidth: 86 },
       { id: 'trash', group: 'move', compactWidth: 32, labelledWidth: 74 },
@@ -184,19 +197,21 @@ describe('computeThreadBarLayout', () => {
       { id: 'toggle_read', group: 'mark', compactWidth: 32 },
       { id: 'spam', group: 'secondary', compactWidth: 32 },
       { id: 'print', group: 'secondary', compactWidth: 32 },
-      { id: 'view_source', group: 'secondary', compactWidth: 32 },
+      { id: 'view_source', group: 'secondary', compactWidth: 32, tier: 'menu-only' },
     ];
 
-    // All 12 labelled: 242 (move) + 17 (sep) + 212 (6 mark: 6*32 + 5*4) + 17 (sep) + 104 (secondary) = 592
+    // All 11 inline labelled + reserved ⋯ (same secondary group): 242 + 17 + 212 + 17 + 68 + 4 + 32 = 592
     expect(computeThreadBarLayout(fullInboxItems, metrics(592))).toEqual({
-      inlineCount: 12,
+      inlineCount: 11,
       showLabels: true,
       separatorBeforeOverflow: false,
+      hasOverflow: true,
     });
     expect(computeThreadBarLayout(fullInboxItems, metrics(591))).toEqual({
-      inlineCount: 12,
+      inlineCount: 11,
       showLabels: false,
       separatorBeforeOverflow: false,
+      hasOverflow: true,
     });
 
     // At 220px, both add_to_tasks and add_to_calendar (and lower-priority items) fold into overflow.
@@ -206,6 +221,7 @@ describe('computeThreadBarLayout', () => {
       inlineCount: 4,
       showLabels: false,
       separatorBeforeOverflow: false,
+      hasOverflow: true,
     });
 
     let prevInline = -1;
@@ -214,13 +230,15 @@ describe('computeThreadBarLayout', () => {
       const m = metrics(width);
       const result = computeThreadBarLayout(fullInboxItems, m);
       expect(result.inlineCount).toBeGreaterThanOrEqual(prevInline);
+      expect(result.inlineCount).toBeLessThanOrEqual(11);
+      expect(result.hasOverflow).toBe(true);
       if (prevLabels) expect(result.showLabels).toBe(true);
       if (width >= m.overflowButtonWidth) {
         const rendered = measureThreadBarWidth(
           fullInboxItems,
           result.inlineCount,
           result.showLabels,
-          result.inlineCount < fullInboxItems.length,
+          result.hasOverflow,
           m,
         );
         expect(rendered).toBeLessThanOrEqual(width);
@@ -228,5 +246,79 @@ describe('computeThreadBarLayout', () => {
       prevInline = result.inlineCount;
       prevLabels = result.showLabels;
     }
+  });
+
+  it('always reserves the overflow trigger when menu-only actions are present, even across groups or with no inline items', () => {
+    // Only move + mark inline items, plus menu-only secondary item: separator sits before ⋯ when all inline items fit.
+    const crossGroupItems: ThreadBarMeasureItem[] = [
+      { id: 'primary', group: 'move', compactWidth: 32, labelledWidth: 86 },
+      { id: 'trash', group: 'move', compactWidth: 32, labelledWidth: 74 },
+      { id: 'flag', group: 'mark', compactWidth: 32 },
+      { id: 'view_source', group: 'secondary', compactWidth: 32, tier: 'menu-only' },
+    ];
+    // Labelled all 3 + sep + ⋯: (86+4+74) + 17 + 32 + 17 + 32 = 262
+    expect(computeThreadBarLayout(crossGroupItems, metrics(600))).toEqual({
+      inlineCount: 3,
+      showLabels: true,
+      separatorBeforeOverflow: true,
+      hasOverflow: true,
+    });
+    expect(computeThreadBarLayout(crossGroupItems, metrics(262))).toEqual({
+      inlineCount: 3,
+      showLabels: true,
+      separatorBeforeOverflow: true,
+      hasOverflow: true,
+    });
+    // Compact all 3 + sep + ⋯: (32+4+32) + 17 + 32 + 17 + 32 = 166
+    expect(computeThreadBarLayout(crossGroupItems, metrics(261))).toEqual({
+      inlineCount: 3,
+      showLabels: false,
+      separatorBeforeOverflow: true,
+      hasOverflow: true,
+    });
+    expect(computeThreadBarLayout(crossGroupItems, metrics(166))).toEqual({
+      inlineCount: 3,
+      showLabels: false,
+      separatorBeforeOverflow: true,
+      hasOverflow: true,
+    });
+    // 165px forces flag into overflow; separator still separates move from overflow (mark).
+    // Width for 2 + sep + ⋯: 68 + 17 + 32 = 117
+    expect(computeThreadBarLayout(crossGroupItems, metrics(165))).toEqual({
+      inlineCount: 2,
+      showLabels: false,
+      separatorBeforeOverflow: true,
+      hasOverflow: true,
+    });
+
+    // Monotonicity across every width for cross-group menu-only layout.
+    let prevInline = -1;
+    let prevLabels = false;
+    for (let width = 0; width <= 400; width += 1) {
+      const m = metrics(width);
+      const result = computeThreadBarLayout(crossGroupItems, m);
+      expect(result.inlineCount).toBeGreaterThanOrEqual(prevInline);
+      expect(result.inlineCount).toBeLessThanOrEqual(3);
+      expect(result.hasOverflow).toBe(true);
+      if (prevLabels) expect(result.showLabels).toBe(true);
+      if (width >= m.overflowButtonWidth) {
+        expect(measureThreadBarWidth(crossGroupItems, result.inlineCount, result.showLabels, result.hasOverflow, m))
+          .toBeLessThanOrEqual(width);
+      }
+      prevInline = result.inlineCount;
+      prevLabels = result.showLabels;
+    }
+
+    // Menu-only items with zero inline items still render the ⋯ trigger.
+    const onlyMenuItems: ThreadBarMeasureItem[] = [
+      { id: 'view_source', group: 'secondary', compactWidth: 32, tier: 'menu-only' },
+    ];
+    expect(computeThreadBarLayout(onlyMenuItems, metrics(600))).toEqual({
+      inlineCount: 0,
+      showLabels: false,
+      separatorBeforeOverflow: false,
+      hasOverflow: true,
+    });
+    expect(measureThreadBarWidth(onlyMenuItems, 0, false, true, metrics(600))).toBe(32);
   });
 });

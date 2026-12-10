@@ -37,15 +37,15 @@ type Preferences struct {
 	DriveRootLayout              string                     `json:"drive_root_layout" enum:"default,list,grid" doc:"Layout override for All Files."`
 	NotesLayout                  string                     `json:"notes_layout" enum:"compact,comfortable"`
 	NotesSort                    string                     `json:"notes_sort" enum:"modified,name,created"`
+	NotesEditorWidth             string                     `json:"notes_editor_width" enum:"standard,wide,full" doc:"Reading column width for Notes, standalone Drive Markdown, and full-pane Scratchpad."`
 	NotesAttachmentDestination   NotesAttachmentDestination `json:"notes_attachment_destination"`
 	NotesAutoUpdateLinks         bool                       `json:"notes_auto_update_links" doc:"Update incoming links when renaming or moving items in Outpost."`
 	NotesAttachmentSyntax        string                     `json:"notes_attachment_syntax" enum:"wiki,markdown"`
 	NotesTemplatesFolderID       string                     `json:"notes_templates_folder_id,omitempty" doc:"Drive folder holding Markdown templates."`
-	NotesDailyFolderID           string                     `json:"notes_daily_folder_id,omitempty" doc:"Destination inside a registered Note Folder. Defaults to the first registered Note Folder."`
-	NotesDailyTemplateID         string                     `json:"notes_daily_template_id,omitempty" doc:"Markdown template used to start a new Daily Note."`
 	CalendarWeekStart            string                     `json:"calendar_week_start" enum:"sunday,monday"`
 	CalendarTimeFormat           string                     `json:"calendar_time_format" enum:"12h,24h"`
 	CalendarTimezone             string                     `json:"calendar_timezone" doc:"IANA time zone name. An empty string uses the browser time zone."`
+	DateFormat                   string                     `json:"date_format" enum:"auto,mdy,dmy,ymd" doc:"Date display format across the Workspace: auto (browser locale), mdy (MM/DD/YYYY), dmy (DD/MM/YYYY), or ymd (YYYY-MM-DD)."`
 	CalendarBirthdaysEnabled     bool                       `json:"calendar_birthdays_enabled" doc:"Enable the local read-only Birthdays Calendar in Settings."`
 	CalendarBirthdaysVisible     bool                       `json:"calendar_birthdays_visible" doc:"Show the Birthdays Calendar on the Calendar grid when enabled."`
 	CalendarTasksEnabled         bool                       `json:"calendar_tasks_enabled" doc:"Enable the local read-only Tasks Calendar in Settings."`
@@ -56,6 +56,9 @@ type Preferences struct {
 	MailDensity                  string                     `json:"mail_density" enum:"compact,comfortable" doc:"Email message list row density."`
 	MailConversationGrouping     bool                       `json:"mail_conversation_grouping" doc:"Group replies into conversations in Email."`
 	MailMarkReadDelay            string                     `json:"mail_mark_read_delay" enum:"short_pause,immediate,manual" doc:"When opening an unread email marks it read."`
+	MailMarkReadOnTrash          bool                       `json:"mail_mark_read_on_trash" doc:"Mark unread messages as read when moving them to Trash."`
+	MailMarkReadOnArchive        bool                       `json:"mail_mark_read_on_archive" doc:"Mark unread messages as read when archiving them."`
+	MailMarkReadOnMove           bool                       `json:"mail_mark_read_on_move" doc:"Mark unread messages as read when moving them to another folder."`
 	MailUndoSendSeconds          int                        `json:"mail_undo_send_seconds" enum:"0,5,10,30" doc:"Undo Send hold duration in seconds (0, 5, 10, or 30)."`
 	MailBadgeMode                string                     `json:"mail_badge_mode" enum:"count,dot,off" doc:"Deprecated synced alias for badge_mode."`
 	MailTabTitleCount            bool                       `json:"mail_tab_title_count" doc:"Show the Unified Inbox unread count in the browser tab title."`
@@ -88,15 +91,17 @@ type PreferencePatch struct {
 	DriveRootLayout              *string                     `json:"drive_root_layout,omitempty" enum:"default,list,grid"`
 	NotesLayout                  *string                     `json:"notes_layout,omitempty" enum:"compact,comfortable"`
 	NotesSort                    *string                     `json:"notes_sort,omitempty" enum:"modified,name,created"`
+	NotesEditorWidth             *string                     `json:"notes_editor_width,omitempty" enum:"standard,wide,full"`
 	NotesAttachmentDestination   *NotesAttachmentDestination `json:"notes_attachment_destination,omitempty"`
 	NotesAutoUpdateLinks         *bool                       `json:"notes_auto_update_links,omitempty"`
 	NotesAttachmentSyntax        *string                     `json:"notes_attachment_syntax,omitempty" enum:"wiki,markdown"`
 	NotesTemplatesFolderID       *string                     `json:"notes_templates_folder_id,omitempty" maxLength:"64" doc:"Drive folder ID. An empty string clears the folder."`
-	NotesDailyFolderID           *string                     `json:"notes_daily_folder_id,omitempty" maxLength:"64" doc:"Daily Note destination ID. An empty string restores the default."`
-	NotesDailyTemplateID         *string                     `json:"notes_daily_template_id,omitempty" maxLength:"64" doc:"Starter template ID. An empty string clears the starter."`
+	NotesDailyFolderID           *string                     `json:"notes_daily_folder_id,omitempty" maxLength:"64" doc:"Deprecated no-op (Daily Notes removed); accepted and ignored for backward compatibility."`
+	NotesDailyTemplateID         *string                     `json:"notes_daily_template_id,omitempty" maxLength:"64" doc:"Deprecated no-op (Daily Notes removed); accepted and ignored for backward compatibility."`
 	CalendarWeekStart            *string                     `json:"calendar_week_start,omitempty" enum:"sunday,monday"`
 	CalendarTimeFormat           *string                     `json:"calendar_time_format,omitempty" enum:"12h,24h"`
 	CalendarTimezone             *string                     `json:"calendar_timezone,omitempty" maxLength:"128" doc:"IANA time zone name. An empty string restores the browser time zone."`
+	DateFormat                   *string                     `json:"date_format,omitempty" enum:"auto,mdy,dmy,ymd" doc:"Date display format across the Workspace."`
 	CalendarBirthdaysEnabled     *bool                       `json:"calendar_birthdays_enabled,omitempty"`
 	CalendarBirthdaysVisible     *bool                       `json:"calendar_birthdays_visible,omitempty"`
 	CalendarTasksEnabled         *bool                       `json:"calendar_tasks_enabled,omitempty"`
@@ -107,6 +112,9 @@ type PreferencePatch struct {
 	MailDensity                  *string                     `json:"mail_density,omitempty" enum:"compact,comfortable"`
 	MailConversationGrouping     *bool                       `json:"mail_conversation_grouping,omitempty"`
 	MailMarkReadDelay            *string                     `json:"mail_mark_read_delay,omitempty" enum:"short_pause,immediate,manual"`
+	MailMarkReadOnTrash          *bool                       `json:"mail_mark_read_on_trash,omitempty"`
+	MailMarkReadOnArchive        *bool                       `json:"mail_mark_read_on_archive,omitempty"`
+	MailMarkReadOnMove           *bool                       `json:"mail_mark_read_on_move,omitempty"`
 	MailUndoSendSeconds          *int                        `json:"mail_undo_send_seconds,omitempty" enum:"0,5,10,30"`
 	MailBadgeMode                *string                     `json:"mail_badge_mode,omitempty" enum:"count,dot,off" doc:"Deprecated synced alias for badge_mode."`
 	MailTabTitleCount            *bool                       `json:"mail_tab_title_count,omitempty"`
@@ -137,12 +145,13 @@ func (e *PreferenceConflict) Error() string { return "preferences have changed" 
 func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string) (Preferences, int64, error) {
 	prefs := Preferences{
 		Theme: "graphite", Mode: "system", Surface: "inset", BadgeMode: "dot", DriveLayout: "list", DriveRootLayout: "default",
-		NotesLayout: "compact", NotesSort: "modified",
+		NotesLayout: "compact", NotesSort: "modified", NotesEditorWidth: "standard",
 		NotesAttachmentDestination: NotesAttachmentDestination{Location: "note_folder"},
 		NotesAttachmentSyntax:      "wiki",
 		NotesAutoUpdateLinks:       true,
 		CalendarWeekStart:          "sunday",
 		CalendarTimeFormat:         "12h",
+		DateFormat:                 "auto",
 		CalendarBirthdaysEnabled:   true,
 		CalendarBirthdaysVisible:   true,
 		CalendarTasksEnabled:       true,
@@ -151,6 +160,9 @@ func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string
 		MailDensity:                "compact",
 		MailConversationGrouping:   true,
 		MailMarkReadDelay:          "short_pause",
+		MailMarkReadOnTrash:        true,
+		MailMarkReadOnArchive:      true,
+		MailMarkReadOnMove:         false,
 		MailUndoSendSeconds:        5,
 		MailBadgeMode:              "dot",
 		TasksAutoArchive:           "2w",
@@ -174,6 +186,14 @@ func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string
 	}
 	if err := json.Unmarshal([]byte(row.Document), &prefs); err != nil {
 		return prefs, 0, err
+	}
+	switch prefs.NotesEditorWidth {
+	case "standard", "wide", "full":
+	default:
+		prefs.NotesEditorWidth = "standard"
+	}
+	if prefs.DateFormat == "" {
+		prefs.DateFormat = "auto"
 	}
 	if prefs.WorkbenchTaskColumns == nil {
 		prefs.WorkbenchTaskColumns = []string{}
@@ -343,6 +363,14 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 		if patch.NotesSort != nil {
 			prefs.NotesSort = *patch.NotesSort
 		}
+		if patch.NotesEditorWidth != nil {
+			switch *patch.NotesEditorWidth {
+			case "standard", "wide", "full":
+				prefs.NotesEditorWidth = *patch.NotesEditorWidth
+			default:
+				return fmt.Errorf("%w: invalid Notes editor width", ErrValidation)
+			}
+		}
 		if destination := patch.NotesAttachmentDestination; destination != nil {
 			switch destination.Location {
 			case "note_folder", "same_folder":
@@ -370,16 +398,11 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 		if patch.NotesAttachmentSyntax != nil {
 			prefs.NotesAttachmentSyntax = *patch.NotesAttachmentSyntax
 		}
-		if patch.NotesTemplatesFolderID != nil && *patch.NotesTemplatesFolderID != prefs.NotesTemplatesFolderID {
+		if patch.NotesTemplatesFolderID != nil {
 			prefs.NotesTemplatesFolderID = *patch.NotesTemplatesFolderID
-			prefs.NotesDailyTemplateID = ""
 		}
-		if patch.NotesDailyFolderID != nil {
-			prefs.NotesDailyFolderID = *patch.NotesDailyFolderID
-		}
-		if patch.NotesDailyTemplateID != nil {
-			prefs.NotesDailyTemplateID = *patch.NotesDailyTemplateID
-		}
+		// Deprecated notes_daily_folder_id and notes_daily_template_id on patch
+		// are accepted and ignored so stale browser tabs never receive 422.
 		if patch.CalendarWeekStart != nil {
 			prefs.CalendarWeekStart = *patch.CalendarWeekStart
 		}
@@ -393,6 +416,14 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 				}
 			}
 			prefs.CalendarTimezone = *zone
+		}
+		if patch.DateFormat != nil {
+			switch *patch.DateFormat {
+			case "auto", "mdy", "dmy", "ymd":
+				prefs.DateFormat = *patch.DateFormat
+			default:
+				return fmt.Errorf("%w: invalid date format", ErrValidation)
+			}
 		}
 		if patch.CalendarBirthdaysEnabled != nil {
 			prefs.CalendarBirthdaysEnabled = *patch.CalendarBirthdaysEnabled
@@ -450,6 +481,15 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 			default:
 				return fmt.Errorf("%w: invalid Mail mark-as-read delay", ErrValidation)
 			}
+		}
+		if patch.MailMarkReadOnTrash != nil {
+			prefs.MailMarkReadOnTrash = *patch.MailMarkReadOnTrash
+		}
+		if patch.MailMarkReadOnArchive != nil {
+			prefs.MailMarkReadOnArchive = *patch.MailMarkReadOnArchive
+		}
+		if patch.MailMarkReadOnMove != nil {
+			prefs.MailMarkReadOnMove = *patch.MailMarkReadOnMove
 		}
 		if patch.MailUndoSendSeconds != nil {
 			switch *patch.MailUndoSendSeconds {

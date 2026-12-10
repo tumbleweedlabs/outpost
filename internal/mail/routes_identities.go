@@ -10,16 +10,16 @@ import (
 
 const (
 	mailIdentitiesPath      = "/api/v1/mail/identities"
-	maxIdentityRequestBytes = maxIdentitySignatureHTML + maxIdentitySignatureHTML/4 + 16<<10
+	maxIdentityRequestBytes = 16 << 10
 )
 
 type createMailIdentityBody struct {
-	AccountID          string `json:"account_id" minLength:"1" maxLength:"64" doc:"The Mail Account that sends as this address (mac_...)."`
-	Email              string `json:"email" minLength:"1" maxLength:"320" doc:"The From address. The account's mail server must let it send as this address."`
-	DisplayName        string `json:"display_name,omitempty" maxLength:"512" doc:"The From name. Empty sends with the User's own display name."`
-	ReplyTo            string `json:"reply_to,omitempty" maxLength:"320" doc:"The Reply-To address, or empty for none."`
-	SignatureHTML      string `json:"signature_html,omitempty" doc:"The signature as HTML. It is cleaned like a composed body."`
-	SignatureOnReplies *bool  `json:"signature_on_replies,omitempty" doc:"Also add the signature to replies and forwards. Defaults to true."`
+	AccountID        string `json:"account_id" minLength:"1" maxLength:"64" doc:"The Mail Account that sends as this address (mac_...)."`
+	Email            string `json:"email" minLength:"1" maxLength:"320" doc:"The From address. The account's mail server must let it send as this address."`
+	DisplayName      string `json:"display_name,omitempty" maxLength:"512" doc:"The From name. Empty sends with the User's own display name."`
+	ReplyTo          string `json:"reply_to,omitempty" maxLength:"320" doc:"The Reply-To address, or empty for none."`
+	NewSignatureID   string `json:"new_signature_id,omitempty" maxLength:"64" doc:"Default signature for new messages (sig_...), or empty for none."`
+	ReplySignatureID string `json:"reply_signature_id,omitempty" maxLength:"64" doc:"Default signature for replies and forwards (sig_...), or empty for none."`
 }
 
 type createMailIdentityInput struct {
@@ -27,11 +27,11 @@ type createMailIdentityInput struct {
 }
 
 type updateMailIdentityBody struct {
-	Email              *string `json:"email,omitempty" maxLength:"320" doc:"The From address. The primary identity's address can't change."`
-	DisplayName        *string `json:"display_name,omitempty" maxLength:"512"`
-	ReplyTo            *string `json:"reply_to,omitempty" maxLength:"320" doc:"An empty value removes the Reply-To."`
-	SignatureHTML      *string `json:"signature_html,omitempty" doc:"An empty value removes the signature."`
-	SignatureOnReplies *bool   `json:"signature_on_replies,omitempty"`
+	Email            *string `json:"email,omitempty" maxLength:"320" doc:"The From address. The primary identity's address can't change."`
+	DisplayName      *string `json:"display_name,omitempty" maxLength:"512"`
+	ReplyTo          *string `json:"reply_to,omitempty" maxLength:"320" doc:"An empty value removes the Reply-To."`
+	NewSignatureID   *string `json:"new_signature_id,omitempty" maxLength:"64" doc:"Default signature for new messages (sig_...). An empty value clears it."`
+	ReplySignatureID *string `json:"reply_signature_id,omitempty" maxLength:"64" doc:"Default signature for replies and forwards (sig_...). An empty value clears it."`
 }
 
 type updateMailIdentityInput struct {
@@ -95,7 +95,7 @@ func registerIdentityRoutes(deps RouteDeps) {
 		b := in.Body
 		identity, err := svc.CreateIdentity(ctx, principal.WorkspaceID, principal.UserID, IdentityParams{
 			AccountID: b.AccountID, Email: b.Email, DisplayName: b.DisplayName, ReplyTo: b.ReplyTo,
-			SignatureHTML: b.SignatureHTML, SignatureOnReplies: b.SignatureOnReplies,
+			NewSignatureID: b.NewSignatureID, ReplySignatureID: b.ReplySignatureID,
 		})
 		if err != nil {
 			return nil, mapIdentityError(ctx, deps, err)
@@ -116,7 +116,7 @@ func registerIdentityRoutes(deps RouteDeps) {
 		}
 		b := in.Body
 		identity, err := svc.UpdateIdentity(ctx, principal.WorkspaceID, principal.UserID, in.ID, in.IfMatch, IdentityPatch{
-			Email: b.Email, DisplayName: b.DisplayName, ReplyTo: b.ReplyTo, SignatureHTML: b.SignatureHTML, SignatureOnReplies: b.SignatureOnReplies,
+			Email: b.Email, DisplayName: b.DisplayName, ReplyTo: b.ReplyTo, NewSignatureID: b.NewSignatureID, ReplySignatureID: b.ReplySignatureID,
 		})
 		if err != nil {
 			return nil, mapIdentityError(ctx, deps, err)
@@ -146,7 +146,7 @@ func mapIdentityError(ctx context.Context, deps RouteDeps, err error) error {
 	case errors.As(err, &conflict):
 		return newProblem(ctx, http.StatusPreconditionFailed, "version_conflict", "This address was changed by another save. Reload it and try again.").
 			WithExtension("current_etag", conflict.CurrentETag)
-	case errors.Is(err, ErrIdentityNotFound):
+	case errors.Is(err, ErrIdentityNotFound), errors.Is(err, ErrSignatureNotFound):
 		return newProblem(ctx, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, ErrIdentityExists):
 		return newProblem(ctx, http.StatusConflict, "identity_exists", err.Error())

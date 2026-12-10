@@ -13,10 +13,12 @@ import {
   serializeEditorDoc,
 } from './editor-buffer';
 import { isMarkdownFile, isPathInNoteFolders, toMarkdownFilename } from './api';
+import { concealedLineMarkers, lineQuoteDepth } from './line-markers';
 import { handleListPaste, listPaste, transformListPaste } from './list-paste';
 import { formatSelection } from './styled-actions';
-import { styledMarkdown } from './styled-markdown';
-import { BULLET_MARKER_WIDTH_EM, TASK_MARKER_WIDTH_EM, orderedMarkerWidthEm } from './styled-widgets';
+import { expandStyledClipboardRange, handleStyledClipboard, styledClipboard } from './styled-clipboard';
+import { exitEmptyBlockquote, styledMarkdown, unwrapLineMarker } from './styled-markdown';
+import { BULLET_MARKER_WIDTH_EM, TASK_MARKER_WIDTH_EM, TaskWidget, orderedMarkerWidthEm } from './styled-widgets';
 
 interface FixtureEntry {
   file: string;
@@ -423,5 +425,372 @@ describe('theme-aware cursor styles and hanging indent sizing', () => {
     expect(serializeEditorDoc(state)).toBe('- Parent\n- Child\n  - [ ] Task');
     expect(indentMore({ state, dispatch: (tr) => { state = tr.state; } })).toBe(true);
     expect(serializeEditorDoc(state)).toBe(doc);
+  });
+});
+
+function runStyledClipboard(state: EditorState, type: 'copy' | 'cut') {
+  let prevented = false;
+  let cleared = false;
+  const written = new Map<string, string>();
+  let nextState = state;
+  const handled = handleStyledClipboard(
+    {
+      type,
+      defaultPrevented: false,
+      target: null,
+      clipboardData: {
+        clearData: () => { cleared = true; },
+        setData: (mime: string, value: string) => { written.set(mime, value); },
+      } as unknown as DataTransfer,
+      preventDefault: () => { prevented = true; },
+    },
+    {
+      state: nextState,
+      dispatch: (spec) => { nextState = nextState.update(spec).state; },
+    },
+  );
+  return { handled, prevented, cleared, text: written.get('text/plain') ?? null, state: nextState };
+}
+
+describe('Styled-mode copy and cut line-marker preservation', () => {
+  it('preserves leading concealed markers on full-line copy and leaves no orphaned marker on cut', () => {
+    const cases = [
+      { doc: '# Main Title', selectFrom: 2, expected: '# Main Title' },
+      { doc: '### Sub Heading', selectFrom: 4, expected: '### Sub Heading' },
+      { doc: '  ### Indented Heading', selectFrom: 6, expected: '  ### Indented Heading' },
+      { doc: '### Closed Heading ###', selectFrom: 4, selectTo: 18, expected: '### Closed Heading ###' },
+      { doc: '### **Bold Heading**', selectFrom: 6, selectTo: 18, expected: '### **Bold Heading**' },
+      { doc: '> Quoted thought', selectFrom: 2, expected: '> Quoted thought' },
+      { doc: '> > Nested quote', selectFrom: 4, expected: '> > Nested quote' },
+      { doc: '- Bullet item', selectFrom: 2, expected: '- Bullet item' },
+      { doc: '  - Nested bullet', selectFrom: 4, expected: '  - Nested bullet' },
+      { doc: '12. Numbered step', selectFrom: 4, expected: '12. Numbered step' },
+      { doc: '- [ ] Open task', selectFrom: 6, expected: '- [ ] Open task' },
+      { doc: '- [x] Done task', selectFrom: 6, expected: '- [x] Done task' },
+      { doc: '> - Quoted bullet', selectFrom: 4, expected: '> - Quoted bullet' },
+      { doc: '- > Bullet quote', selectFrom: 4, expected: '- > Bullet quote' },
+    ];
+
+    for (const item of cases) {
+      const selectTo = item.selectTo ?? item.doc.length;
+      const state = makeStyledState(item.doc, { anchor: item.selectFrom, head: selectTo });
+
+      const copied = runStyledClipboard(state, 'copy');
+      expect(copied.handled, `copy ${item.doc}`).toBe(true);
+      expect(copied.prevented).toBe(true);
+      expect(copied.cleared).toBe(true);
+      expect(copied.text).toBe(item.expected);
+      expect(serializeEditorDoc(copied.state)).toBe(item.doc);
+
+      const cut = runStyledClipboard(state, 'cut');
+      expect(cut.handled, `cut ${item.doc}`).toBe(true);
+      expect(cut.text).toBe(item.expected);
+      expect(serializeEditorDoc(cut.state)).toBe('');
+    }
+  });
+
+  it('preserves leading markers on multi-line selections and respects CRLF line endings', () => {
+    const lfDoc = '### Section\nBody paragraph\n- Item';
+    // Selection starts after `### ` and ends mid-line on line 2 (`Body`).
+    const lfState = makeStyledState(lfDoc, { anchor: 4, head: 16 });
+    const lfCopy = runStyledClipboard(lfState, 'copy');
+    expect(lfCopy.handled).toBe(true);
+    expect(lfCopy.text).toBe('### Section\nBody');
+
+    const lfCut = runStyledClipboard(lfState, 'cut');
+    expect(lfCut.handled).toBe(true);
+    expect(lfCut.text).toBe('### Section\nBody');
+    expect(serializeEditorDoc(lfCut.state)).toBe(' paragraph\n- Item');
+
+    // Backward selection spanning into line 2 also expands cleanly.
+    const backward = makeStyledState(lfDoc, { anchor: 16, head: 4 });
+    expect(runStyledClipboard(backward, 'copy').text).toBe('### Section\nBody');
+
+    // CRLF document preserves CRLF in clipboard output.
+    const crlfDoc = '### First\r\n> Second\r\nThird';
+    const crlfBase = makeStyledState(crlfDoc);
+    const crlfState = crlfBase.update({
+      selection: EditorSelection.range(crlfBase.doc.line(1).from + 4, crlfBase.doc.line(2).to),
+    }).state;
+    const crlfCopy = runStyledClipboard(crlfState, 'copy');
+    expect(crlfCopy.handled).toBe(true);
+    expect(crlfCopy.text).toBe('### First\r\n> Second');
+
+    // Multi-line selection ending right after the next line's concealed marker (e.g. Shift+Down from heading to `> Quoted`)
+    // pulls the end back to endLine.from so it does not copy a stray `> ` or unwrap the next line on cut.
+    const shiftDownDoc = '### Project Roadmap\n\n> Quoted line\n- Bullet item';
+    const line3 = makeStyledState(shiftDownDoc).doc.line(3);
+    const shiftDownState = makeStyledState(shiftDownDoc, { anchor: 4, head: line3.from + 2 });
+    const shiftDownCopy = runStyledClipboard(shiftDownState, 'copy');
+    expect(shiftDownCopy.handled).toBe(true);
+    expect(shiftDownCopy.text).toBe('### Project Roadmap\n\n');
+    const shiftDownCut = runStyledClipboard(shiftDownState, 'cut');
+    expect(shiftDownCut.handled).toBe(true);
+    expect(shiftDownCut.text).toBe('### Project Roadmap\n\n');
+    expect(serializeEditorDoc(shiftDownCut.state)).toBe('> Quoted line\n- Bullet item');
+
+    // Plain-line start + Shift+Down landing after the next line's hidden `- [ ] ` also avoids stealing that marker.
+    const plainToTask = 'Intro\n- [ ] Keep me';
+    const taskLine = makeStyledState(plainToTask).doc.line(2);
+    const plainToTaskState = makeStyledState(plainToTask, { anchor: 0, head: taskLine.from + 6 });
+    const plainToTaskCut = runStyledClipboard(plainToTaskState, 'cut');
+    expect(plainToTaskCut.handled).toBe(true);
+    expect(plainToTaskCut.text).toBe('Intro\n');
+    expect(serializeEditorDoc(plainToTaskCut.state)).toBe('- [ ] Keep me');
+  });
+
+  it('keeps partial intra-line selections plain text, ignores empty selections, and stays off in Raw mode', () => {
+    const heading = '### Project Roadmap';
+    // First word only -> partial selection.
+    expect(expandStyledClipboardRange(makeStyledState(heading), { from: 4, to: 11 }).expanded).toBe(false);
+    // Last word only -> starts mid-line.
+    expect(expandStyledClipboardRange(makeStyledState(heading), { from: 12, to: 19 }).expanded).toBe(false);
+    // Word inside mixed inline heading `### **Hello** World`.
+    const mixed = '### **Hello** World';
+    expect(expandStyledClipboardRange(makeStyledState(mixed), { from: 6, to: 11 }).expanded).toBe(false);
+    // Multi-line selection starting mid-line on a heading stays plain.
+    const multiMid = '### Project Roadmap\nDetails';
+    expect(expandStyledClipboardRange(makeStyledState(multiMid), { from: 12, to: 27 }).expanded).toBe(false);
+    // Selection already starting at line.from (e.g. Select All) needs no expansion.
+    expect(expandStyledClipboardRange(makeStyledState(heading), { from: 0, to: 19 }).expanded).toBe(false);
+    // Empty selection delegates to CodeMirror's built-in linewise copy/cut.
+    expect(runStyledClipboard(makeStyledState(heading, { anchor: 4 }), 'copy').handled).toBe(false);
+
+    // Styled mode includes styledClipboard; Raw mode omits it so Raw stays literal.
+    expect(styledMarkdown).toContain(styledClipboard);
+    const rawExtensions = createRawExtension();
+    expect(Array.isArray(rawExtensions) && rawExtensions.includes(styledClipboard)).toBe(false);
+
+    // Read-only editor copies expanded text on cut without modifying the document.
+    const readOnly = createMarkdownEditorState({
+      doc: '### Locked',
+      mode: 'styled',
+      modeCompartment: new Compartment(),
+      resourceExtensions: EditorState.readOnly.of(true),
+    }).update({ selection: EditorSelection.range(4, 10) }).state;
+    const roCut = runStyledClipboard(readOnly, 'cut');
+    expect(roCut.handled).toBe(true);
+    expect(roCut.text).toBe('### Locked');
+    expect(serializeEditorDoc(roCut.state)).toBe('### Locked');
+  });
+});
+
+describe('Styled-mode blockquotes, Backspace unwrapping, and empty-line Return exit', () => {
+  it('identifies concealed quote markers across nested quotes, lists, lazy continuations, and callouts', () => {
+    const doc = [
+      '> Simple',
+      '> > Nested',
+      '>>Tight',
+      'lazy continuation',
+      '',
+      '- Item',
+      '  > Quoted in list',
+      '- > Quote on bullet',
+      '> - Bullet in quote',
+      '',
+      '> [!tip] Custom title',
+      '> Callout body',
+    ].join('\n');
+    const state = makeStyledState(doc);
+
+    expect(concealedLineMarkers(state, state.doc.line(1)).map((m) => m.kind)).toEqual(['quote']);
+    expect(concealedLineMarkers(state, state.doc.line(2)).map((m) => m.kind)).toEqual(['quote', 'quote']);
+    expect(concealedLineMarkers(state, state.doc.line(3)).map((m) => m.kind)).toEqual(['quote', 'quote']);
+    // Lazy continuation line has no QuoteMark of its own but stays inside the nested Blockquote.
+    expect(concealedLineMarkers(state, state.doc.line(4))).toEqual([]);
+    expect(lineQuoteDepth(state, state.doc.line(4))).toBe(2);
+
+    expect(concealedLineMarkers(state, state.doc.line(7)).map((m) => m.kind)).toEqual(['quote']);
+    expect(concealedLineMarkers(state, state.doc.line(8)).map((m) => m.kind)).toEqual(['list', 'quote']);
+    expect(concealedLineMarkers(state, state.doc.line(9)).map((m) => m.kind)).toEqual(['quote', 'list']);
+
+    // Obsidian callout header reveals raw syntax when selected; callout body conceals `> `.
+    expect(concealedLineMarkers(state, state.doc.line(11))).toEqual([]);
+    expect(concealedLineMarkers(state, state.doc.line(12)).map((m) => m.kind)).toEqual(['quote']);
+  });
+
+  it('keeps bare caret past concealed quote markers and unwraps one quote level per Backspace', () => {
+    // Landing at pos 0 on `> > Inner` snaps to after both `> ` markers (pos 4).
+    let state = makeStyledState('> > Inner', { anchor: 0 });
+    expect(state.selection.main.head).toBe(4);
+
+    // First Backspace unwraps only the inner `> `.
+    expect(unwrapLineMarker({ state, dispatch: (tr) => { state = tr.state; } })).toBe(true);
+    expect(serializeEditorDoc(state)).toBe('> Inner');
+    expect(state.selection.main.head).toBe(2);
+
+    // Second Backspace unwraps the remaining `> `.
+    expect(unwrapLineMarker({ state, dispatch: (tr) => { state = tr.state; } })).toBe(true);
+    expect(serializeEditorDoc(state)).toBe('Inner');
+    expect(state.selection.main.head).toBe(0);
+
+    // Quote inside list preserves list continuation indent on Backspace.
+    let listQuote = makeStyledState('- Item\n  > Quoted', { anchor: 7 });
+    expect(listQuote.selection.main.head).toBe(11);
+    expect(unwrapLineMarker({ state: listQuote, dispatch: (tr) => { listQuote = tr.state; } })).toBe(true);
+    expect(serializeEditorDoc(listQuote)).toBe('- Item\n  Quoted');
+    expect(listQuote.selection.main.head).toBe(9);
+
+    // Bullet inside quote unwraps `- ` first, then `> `.
+    let quotedBullet = makeStyledState('> - Item', { anchor: 0 });
+    expect(quotedBullet.selection.main.head).toBe(4);
+    expect(unwrapLineMarker({ state: quotedBullet, dispatch: (tr) => { quotedBullet = tr.state; } })).toBe(true);
+    expect(serializeEditorDoc(quotedBullet)).toBe('> Item');
+    expect(unwrapLineMarker({ state: quotedBullet, dispatch: (tr) => { quotedBullet = tr.state; } })).toBe(true);
+    expect(serializeEditorDoc(quotedBullet)).toBe('Item');
+  });
+
+  it('exits an empty blockquote line on Return cleanly without lazy continuation trapping subsequent text', () => {
+    // Single quote after content: inserts a blank separator so subsequent typing is outside the quote.
+    let state = makeStyledState('> Hello\n> ', { anchor: 10 });
+    expect(exitEmptyBlockquote({ state, dispatch: (tr) => { state = tr.state; } })).toBe(true);
+    expect(serializeEditorDoc(state)).toBe('> Hello\n\n');
+    const typed = state.update({ changes: { from: state.selection.main.head, insert: 'Outside' } }).state;
+    expect(serializeEditorDoc(typed)).toBe('> Hello\n\nOutside');
+    expect(lineQuoteDepth(typed, typed.doc.line(3))).toBe(0);
+
+    // Standalone empty quote clears directly on the same line.
+    let solo = makeStyledState('> ', { anchor: 2 });
+    expect(exitEmptyBlockquote({ state: solo, dispatch: (tr) => { solo = tr.state; } })).toBe(true);
+    expect(serializeEditorDoc(solo)).toBe('');
+
+    // Nested empty quote steps out one level cleanly; a second Return exits completely without dangling `>`.
+    let nested = makeStyledState('> > Inner\n> > ', { anchor: 14 });
+    expect(exitEmptyBlockquote({ state: nested, dispatch: (tr) => { nested = tr.state; } })).toBe(true);
+    expect(serializeEditorDoc(nested)).toBe('> > Inner\n>\n> ');
+    const outerTyped = nested.update({ changes: { from: nested.selection.main.head, insert: 'Outer' } }).state;
+    expect(lineQuoteDepth(outerTyped, outerTyped.doc.line(3))).toBe(1);
+
+    expect(exitEmptyBlockquote({ state: nested, dispatch: (tr) => { nested = tr.state; } })).toBe(true);
+    expect(serializeEditorDoc(nested)).toBe('> > Inner\n\n');
+    const plainTyped = nested.update({ changes: { from: nested.selection.main.head, insert: 'Plain' } }).state;
+    expect(lineQuoteDepth(plainTyped, plainTyped.doc.line(3))).toBe(0);
+
+    // Quote inside a list exits the quote while keeping list continuation indent.
+    let listQuote = makeStyledState('- Item\n  > Quoted\n  > ', { anchor: 22 });
+    expect(exitEmptyBlockquote({ state: listQuote, dispatch: (tr) => { listQuote = tr.state; } })).toBe(true);
+    expect(serializeEditorDoc(listQuote)).toBe('- Item\n  > Quoted\n\n  ');
+    const afterListQuote = listQuote.update({ changes: { from: listQuote.selection.main.head, insert: 'After' } }).state;
+    expect(lineQuoteDepth(afterListQuote, afterListQuote.doc.line(4))).toBe(0);
+
+    // Callout empty body line exits the callout cleanly.
+    let callout = makeStyledState('> [!tip] Tip\n> ', { anchor: 15 });
+    expect(exitEmptyBlockquote({ state: callout, dispatch: (tr) => { callout = tr.state; } })).toBe(true);
+    expect(serializeEditorDoc(callout)).toBe('> [!tip] Tip\n\n');
+
+    // Preserves CRLF line endings.
+    const crlfBase = makeStyledState('> Hello\r\n> ');
+    let crlf = crlfBase.update({ selection: EditorSelection.cursor(crlfBase.doc.line(2).to) }).state;
+    expect(exitEmptyBlockquote({ state: crlf, dispatch: (tr) => { crlf = tr.state; } })).toBe(true);
+    expect(serializeEditorDoc(crlf)).toBe('> Hello\r\n\r\n');
+
+    // Does not intercept non-empty quotes, list items inside quotes, or fenced code inside quotes.
+    expect(exitEmptyBlockquote({ state: makeStyledState('> Non-empty', { anchor: 11 }), dispatch: () => {} })).toBe(false);
+    expect(exitEmptyBlockquote({ state: makeStyledState('> - ', { anchor: 4 }), dispatch: () => {} })).toBe(false);
+    const fenced = makeStyledState('> ```\n> \n> ```', { anchor: 8 });
+    expect(exitEmptyBlockquote({ state: fenced, dispatch: () => {} })).toBe(false);
+  });
+
+  it('emits unlayered quote theme rules matching Email Compose and keeps checklist spacing inside TaskWidget box', () => {
+    const styled = makeStyledState('> Quote');
+    const css = styled.facet(EditorView.styleModule).map((m) => m.getRules()).join('\n');
+    expect(css).toContain('.cm-line.cm-styled-quote-line');
+    expect(css).toContain('border-inline-start: 3px solid var(--border-strong)');
+    expect(css).toContain('color: var(--text-secondary)');
+    expect(css).toContain('.cm-line.cm-styled-quote-line.cm-styled-list-line');
+
+    // Verify notes.css places post-checkbox spacing on .cm-styled-task-box padding rather than outer margin on .cm-styled-task.
+    const notesCSS = readFileSync(resolve(here, 'notes.css'), 'utf8');
+    expect(notesCSS).toContain('.cm-styled-task-box');
+    expect(notesCSS).toContain('padding-inline: 0.1em 0.45em');
+    expect(notesCSS).toMatch(/\.cm-styled-task\s*\{[^}]*margin:\s*0;/);
+
+    // TaskWidget wraps the checkbox input inside a span.cm-styled-task-box, updates it in place,
+    // and places the caret at the task text start when clicking the post-checkbox padding gap.
+    interface FakeEl {
+      tag: string;
+      className: string;
+      type?: string;
+      checked?: boolean;
+      disabled?: boolean;
+      dataset: Record<string, string>;
+      attrs: Record<string, string>;
+      children: FakeEl[];
+      listeners: Map<string, Array<(event: unknown) => void>>;
+      append: (...items: FakeEl[]) => void;
+      addEventListener: (type: string, fn: (event: unknown) => void) => void;
+      setAttribute: (name: string, value: string) => void;
+      querySelector: (selector: string) => FakeEl | null;
+    }
+    const makeEl = (tag: string): FakeEl => {
+      const el: FakeEl = {
+        tag,
+        className: '',
+        dataset: {},
+        attrs: {},
+        children: [],
+        listeners: new Map(),
+        append(...items) { this.children.push(...items); },
+        addEventListener(type, fn) {
+          const list = this.listeners.get(type) ?? [];
+          list.push(fn);
+          this.listeners.set(type, list);
+        },
+        setAttribute(name, value) { this.attrs[name] = value; },
+        querySelector(selector) {
+          if (selector === 'input.cm-styled-task') {
+            return this.children.find((child) => child.tag === 'input') ?? null;
+          }
+          return null;
+        },
+      };
+      return el;
+    };
+    let taskState = makeStyledState('- [ ] Check me');
+    let focused = false;
+    const dispatchedSpecs: Array<{ selection?: EditorSelection }> = [];
+    const fakeView = {
+      dom: { ownerDocument: { createElement: makeEl } },
+      get state() { return taskState; },
+      dispatch(spec: { selection?: EditorSelection }) {
+        dispatchedSpecs.push(spec);
+        taskState = taskState.update(spec).state;
+      },
+      focus() { focused = true; },
+    } as unknown as EditorView;
+
+    const widget = new TaskWidget(3, false, 'Check me');
+    const dom = widget.toDOM(fakeView) as unknown as FakeEl;
+    expect(dom.tag).toBe('span');
+    expect(dom.className).toBe('cm-styled-task-box');
+    const input = dom.querySelector('input.cm-styled-task');
+    expect(input).not.toBeNull();
+    expect(input?.className).toBe('cm-styled-task');
+    expect(input?.checked).toBe(false);
+    expect(input?.attrs['aria-label']).toBe('Check me');
+
+    // Clicking the checkbox itself prevents default without overriding selection.
+    let prevented = false;
+    for (const fn of dom.listeners.get('mousedown') ?? []) {
+      fn({ button: 0, target: input, preventDefault: () => { prevented = true; } });
+    }
+    expect(prevented).toBe(true);
+    expect(dispatchedSpecs).toHaveLength(0);
+
+    // Clicking the box padding gap outside the checkbox focuses the editor and places the caret right after `- [ ] `.
+    prevented = false;
+    for (const fn of dom.listeners.get('mousedown') ?? []) {
+      fn({ button: 0, target: dom, preventDefault: () => { prevented = true; } });
+    }
+    expect(prevented).toBe(true);
+    expect(focused).toBe(true);
+    expect(dispatchedSpecs).toHaveLength(1);
+    expect(taskState.selection.main.head).toBe(6);
+
+    const updated = new TaskWidget(5, true, 'Updated label');
+    expect(updated.updateDOM(dom as unknown as HTMLElement, fakeView)).toBe(true);
+    expect(input?.checked).toBe(true);
+    expect(input?.dataset.taskPosition).toBe('5');
+    expect(input?.attrs['aria-label']).toBe('Updated label');
   });
 });

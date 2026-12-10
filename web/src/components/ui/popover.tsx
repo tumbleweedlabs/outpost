@@ -24,7 +24,7 @@
  * for anything larger than a short form.
  */
 import { Popover as BasePopover } from '@base-ui/react/popover';
-import { useMemo, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react';
 import './popover.css';
 
 type Anchor = DOMRect | Element | (() => DOMRect | Element | null | undefined);
@@ -78,14 +78,62 @@ export function Popover({
     if (open === undefined) setUncontrolled(next);
     onOpenChange?.(next, details?.reason, details?.event);
   };
+  const triggerRef = useRef<HTMLElement | null>(null);
+  const [portalEl, setPortalEl] = useState<HTMLDivElement | null>(null);
+  const [inTopLayer, setInTopLayer] = useState(false);
+
+  useLayoutEffect(() => {
+    if (!portalEl || typeof portalEl.showPopover !== 'function') {
+      setInTopLayer(false);
+      return;
+    }
+    const resolvedAnchor =
+      triggerRef.current ??
+      (anchor instanceof Element
+        ? anchor
+        : typeof anchor === 'function'
+          ? (() => {
+              const target = anchor();
+              return target instanceof Element ? target : null;
+            })()
+          : null) ??
+      opener.current;
+    // Promote ONLY when this Popover's own trigger/anchor sits inside an open
+    // top-layer surface (such as the docked Compose <dialog popover="manual">),
+    // so ordinary Popovers elsewhere in the app stay in the normal stacking
+    // context and never cover their own nested Menus or Tooltips.
+    if (!resolvedAnchor?.closest(':popover-open, dialog:modal')) {
+      setInTopLayer(false);
+      return;
+    }
+    portalEl.setAttribute('popover', 'manual');
+    try {
+      if (!portalEl.matches(':popover-open')) portalEl.showPopover();
+    } catch {
+      portalEl.removeAttribute('popover');
+      setInTopLayer(false);
+      return;
+    }
+    setInTopLayer(true);
+    return () => {
+      try {
+        if (portalEl.matches(':popover-open')) portalEl.hidePopover();
+      } catch {
+        // Ignore if already disconnected.
+      }
+      portalEl.removeAttribute('popover');
+      setInTopLayer(false);
+    };
+  }, [anchor, portalEl]);
+
   const positioned = useMemo(() => virtualAnchor(anchor), [anchor]);
   const close = () => setOpen(false, { reason: 'close-press' });
   return (
     <BasePopover.Root open={isOpen} onOpenChange={setOpen}>
-      {trigger && <BasePopover.Trigger render={trigger} />}
-      <BasePopover.Portal>
+      {trigger && <BasePopover.Trigger ref={(node: HTMLElement | null) => { triggerRef.current = node; }} render={trigger} />}
+      <BasePopover.Portal ref={setPortalEl}>
         <BasePopover.Positioner className="popover-positioner" side={side} align={align} sideOffset={6}
-          anchor={positioned} collisionPadding={8}>
+          positionMethod={inTopLayer ? 'fixed' : undefined} anchor={positioned} collisionPadding={8}>
           <BasePopover.Popup className={'popover' + (className ? ' ' + className : '')} aria-label={title ? undefined : label}
             data-testid={testID} {...popupProps} initialFocus={initialFocus}
             finalFocus={finalFocus ?? (trigger ? undefined : opener)}>

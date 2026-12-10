@@ -202,6 +202,8 @@ func (s *Service) storeLocalMessageTx(ctx context.Context, q *sqlcgen.Queries, w
 		BodyFetched:       1,
 		AuthDmarcPass:     boolToInt64(m.auth.DMARCPass),
 		AuthBimiSelector:  m.auth.BIMISelector,
+		ListID:            parsed.ListID,
+		ListUnsubscribe:   parsed.ListUnsubscribe,
 		CreatedAt:         nowStr,
 		UpdatedAt:         nowStr,
 	})

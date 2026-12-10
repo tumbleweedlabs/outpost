@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Copy, Link2, Pencil, Trash2 } from 'lucide-react';
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react';
 import { PasswordField, value } from '../account/controls';
 import { useStepUp } from '../account/step-up';
 import { apiClient } from '../api/client';
@@ -8,6 +8,14 @@ import { useCapabilities } from '../api/queries';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { Dialog } from '../components/ui/dialog';
+import {
+  formatDateTime,
+  getDateTimePreferences,
+  resolveDateTimePrefs,
+  subscribeDateTimePreferences,
+  toStrictWallClock,
+  toWallClock,
+} from '../lib/date-time';
 import type { Item } from './listing';
 import '../shares/shares.css';
 
@@ -16,8 +24,6 @@ export type TrashImpact = components['schemas']['TrashImpact'];
 
 export type ExpiryPreset = 'never' | '1h' | '24h' | '7d' | '30d' | 'custom';
 type EditExpiryChoice = 'keep' | ExpiryPreset;
-
-const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
 const statusLabels: Record<ShareLink['status'], string> = {
   active: 'Active',
@@ -29,15 +35,32 @@ const statusLabels: Record<ShareLink['status'], string> = {
 
 let lastCopyAnnouncement = '';
 
-function formatLocalDateTimeValue(iso?: string) {
+function formatDateTimeLocalValue(iso?: string, timezone?: string) {
   if (!iso) return '';
-  const date = new Date(iso);
-  if (Number.isNaN(date.valueOf())) return '';
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const wall = toWallClock(iso, timezone ? { timezone } : undefined);
+  return wall ? wall.slice(0, 16) : '';
 }
 
-export function resolveExpiryISO(preset: ExpiryPreset, customValue: string): { iso?: string; error?: string } {
+function parseDateTimeLocalInZone(raw: string, timezone: string): number {
+  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::(\d{2}))?$/.exec(raw.trim());
+  if (!match) return Number.NaN;
+  const normalized = `${match[1]}T${match[2]}:${match[3] ?? '00'}`;
+  const guess = Date.parse(normalized + 'Z');
+  if (Number.isNaN(guess)) return Number.NaN;
+  try {
+    const offset = (at: number) => Date.parse(toStrictWallClock(at, timezone) + 'Z') - at;
+    const first = guess - offset(guess);
+    return guess - offset(first);
+  } catch {
+    return Number.NaN;
+  }
+}
+
+export function resolveExpiryISO(
+  preset: ExpiryPreset,
+  customValue: string,
+  timezone?: string,
+): { iso?: string; error?: string } {
   const now = Date.now();
   switch (preset) {
     case 'never':
@@ -54,11 +77,12 @@ export function resolveExpiryISO(preset: ExpiryPreset, customValue: string): { i
       if (!customValue.trim()) {
         return { error: 'Choose an expiration date and time.' };
       }
-      const parsed = new Date(customValue);
-      if (Number.isNaN(parsed.valueOf()) || parsed.valueOf() <= now) {
+      const zone = resolveDateTimePrefs(timezone ? { timezone } : undefined).timezone;
+      const parsedMs = parseDateTimeLocalInZone(customValue, zone);
+      if (Number.isNaN(parsedMs) || parsedMs <= now) {
         return { error: 'Choose an expiration date and time in the future.' };
       }
-      return { iso: parsed.toISOString() };
+      return { iso: new Date(parsedMs).toISOString() };
     }
   }
 }
@@ -477,6 +501,11 @@ function ShareLinkRow({ link, showTarget, children }: {
   showTarget: boolean;
   children?: ReactNode;
 }) {
+  const dateTimePrefs = useSyncExternalStore(
+    subscribeDateTimePreferences,
+    getDateTimePreferences,
+    getDateTimePreferences,
+  );
   const revoked = link.status === 'revoked';
   const date = revoked ? link.revoked_at : link.expires_at;
   const dateLabel = revoked ? 'Revoked' : link.status === 'expired' ? 'Expired' : 'Expires';
@@ -494,10 +523,10 @@ function ShareLinkRow({ link, showTarget, children }: {
       )}
       <p className="share-row-meta">
         {earlierExpiry && (
-          <>Expired <time dateTime={earlierExpiry}>{dateFormat.format(new Date(earlierExpiry))}</time> · </>
+          <>Expired <time dateTime={earlierExpiry}>{formatDateTime(earlierExpiry, dateTimePrefs, { style: 'medium' }) || earlierExpiry}</time> · </>
         )}
         {date
-          ? <>{dateLabel} <time dateTime={date}>{dateFormat.format(new Date(date))}</time></>
+          ? <>{dateLabel} <time dateTime={date}>{formatDateTime(date, dateTimePrefs, { style: 'medium' }) || date}</time></>
           : !revoked && 'Never expires'}
         {link.password_protected && ' · Password protected'}
       </p>
@@ -505,7 +534,7 @@ function ShareLinkRow({ link, showTarget, children }: {
         {link.view_count} {link.view_count === 1 ? 'view' : 'views'} · {link.download_count}{' '}
         {link.download_count === 1 ? 'download' : 'downloads'} · Last access{' '}
         {link.last_accessed_at
-          ? <time dateTime={link.last_accessed_at}>{dateFormat.format(new Date(link.last_accessed_at))}</time>
+          ? <time dateTime={link.last_accessed_at}>{formatDateTime(link.last_accessed_at, dateTimePrefs, { style: 'medium' }) || link.last_accessed_at}</time>
           : '—'}
       </p>
       {children}
@@ -519,11 +548,16 @@ function ShareLinkEditForm({ link, maxHours, onCancel, onSaved }: {
   onCancel: () => void;
   onSaved: (updated: ShareLink) => Promise<void>;
 }) {
+  const { timezone } = useSyncExternalStore(
+    subscribeDateTimePreferences,
+    getDateTimePreferences,
+    getDateTimePreferences,
+  );
   const [label, setLabel] = useState(link.label);
   const [expiryChoice, setExpiryChoice] = useState<EditExpiryChoice>('keep');
   const [passwordChoice, setPasswordChoice] = useState('keep');
   const [passwordInput, setPasswordInput] = useState('');
-  const [customExpiry, setCustomExpiry] = useState(formatLocalDateTimeValue(link.expires_at));
+  const [customExpiry, setCustomExpiry] = useState(() => formatDateTimeLocalValue(link.expires_at, timezone));
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -545,7 +579,7 @@ function ShareLinkEditForm({ link, maxHours, onCancel, onSaved }: {
     if (expiryChoice === 'never') {
       body.clear_expiration = true;
     } else if (expiryChoice !== 'keep') {
-      const resolved = resolveExpiryISO(expiryChoice, customExpiry);
+      const resolved = resolveExpiryISO(expiryChoice, customExpiry, timezone);
       if (resolved.error) {
         setError(resolved.error);
         customRef.current?.focus();
