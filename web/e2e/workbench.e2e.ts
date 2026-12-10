@@ -1695,6 +1695,15 @@ test('docked Workbench folds Notes folder sidebar via #workspace-main container 
   await expect(foldersPane).toBeVisible();
   await expect(folderPickerTrigger).toHaveCount(0);
 
+  // Create a note so "open the last note" has a note it would resume on wide screens.
+  await page.getByTestId('header-new-primary').click();
+  await expect(page).toHaveURL(/\/notes\/[^/?]+/);
+  const noteEditor = page.getByTestId('note-editor-pane').getByTestId('markdown-editor').locator('.cm-content');
+  await expect(noteEditor).toBeVisible();
+  await noteEditor.click();
+  await page.keyboard.insertText('# Resume guard\n\nBody text');
+  await expect(page.getByTestId('notes-list')).toContainText('Resume guard');
+
   // Docking Workbench shrinks #workspace-main to 1024px (<1044px), folding the folder sidebar into the picker.
   await page.getByTestId('workbench-toggle').click();
   const drawer = page.getByTestId('workbench-drawer');
@@ -1703,6 +1712,15 @@ test('docked Workbench folds Notes folder sidebar via #workspace-main container 
   await expect(drawer).toHaveAttribute('data-docked', 'true');
   await expect(foldersPane).toHaveCount(0);
   await expect(folderPickerTrigger).toBeVisible();
+
+  // Cold-loading /notes at 1440px while Workbench is already docked starts narrow and does not auto-open the last note.
+  await page.goto('/notes');
+  await expect(drawer).toBeVisible();
+  await expect(drawer).toHaveAttribute('data-docked', 'true');
+  await expect(folderPickerTrigger).toBeVisible();
+  await expect(foldersPane).toHaveCount(0);
+  await expect(page.getByTestId('notes-list')).toContainText('Resume guard');
+  await expect(page).toHaveURL(/\/notes\/?$/);
 
   // Unpinning restores #workspace-main to 1384px (>=1044px), bringing the folder sidebar back.
   await pinBtn.click();

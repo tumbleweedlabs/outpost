@@ -57,11 +57,15 @@ import { WorkbenchTasksPanel } from './workbench-tasks-panel';
 import './workbench-drawer.css';
 
 const INNER_OVERLAY_SELECTOR = [
-  '.popover',
-  '.menu-popup',
-  '[role="menu"]',
-  '[role="listbox"]',
-  'dialog[open]',
+  '[data-workbench].popover',
+  '[data-workbench] .popover',
+  '[data-workbench].menu-popup',
+  '[data-workbench] .menu-popup',
+  '[data-workbench][role="menu"]',
+  '[data-workbench] [role="menu"]',
+  '[data-workbench][role="listbox"]',
+  '[data-workbench] [role="listbox"]',
+  '[data-workbench] dialog[open]',
   '[data-workbench] [popover]:popover-open',
 ].join(', ');
 
@@ -99,15 +103,6 @@ export function workbenchEscapeAction(
     return 'passthrough';
   }
   return options?.docked ? 'swallow' : 'close';
-}
-
-export function shouldCloseWorkbenchOnEscape(
-  event: Pick<KeyboardEvent, 'key' | 'defaultPrevented' | 'isComposing' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'> & {
-    target: EventTarget | null;
-  },
-  doc: Pick<Document, 'querySelector'> | null = typeof document !== 'undefined' ? document : null,
-): boolean {
-  return workbenchEscapeAction(event, { docked: false, doc }) === 'close';
 }
 
 export interface WorkbenchDrawerProps {
