@@ -149,6 +149,17 @@ func (a calendarInviteAdapter) CreateInviteEvent(ctx context.Context, in mail.Cr
 	}, nil
 }
 
+func (a calendarInviteAdapter) AutoApplyEmailInvitation(ctx context.Context, workspaceID string, msg calendar.EmailInvitationMessage, inv calendar.Invitation) (bool, error) {
+	var svc *calendar.Service
+	if a.calendarFn != nil {
+		svc = a.calendarFn()
+	}
+	if svc == nil {
+		return false, errors.New("app: calendar service unavailable")
+	}
+	return svc.AutoApplyEmailInvitation(ctx, workspaceID, msg, inv)
+}
+
 // providerFeedFetcher adapts providersync.FetchFeed to calendar.FeedFetcher so
 // internal/calendar never imports internal/providersync.
 type providerFeedFetcher struct{}

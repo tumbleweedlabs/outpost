@@ -60,3 +60,37 @@ WHERE workspace_id = ?
   AND event_uid = ?
 ORDER BY updated_at DESC
 LIMIT 1;
+
+-- name: UpsertCalendarAutoAppliedInvitation :exec
+INSERT INTO calendar_auto_applied_invitations (
+    workspace_id, event_uid, recurrence_id, method, sender_address, sequence, stamp, message_id_header, applied_at
+)
+VALUES (
+    sqlc.arg(workspace_id), sqlc.arg(event_uid), sqlc.arg(recurrence_id), sqlc.arg(method),
+    sqlc.arg(sender_address), sqlc.arg(sequence), sqlc.arg(stamp), sqlc.arg(message_id_header), sqlc.arg(now)
+)
+ON CONFLICT (workspace_id, event_uid, recurrence_id, method, sender_address, sequence, stamp) DO UPDATE SET
+    message_id_header = CASE WHEN excluded.message_id_header <> '' THEN excluded.message_id_header ELSE calendar_auto_applied_invitations.message_id_header END,
+    applied_at = excluded.applied_at;
+
+-- name: GetCalendarAutoAppliedInvitation :one
+SELECT * FROM calendar_auto_applied_invitations
+WHERE workspace_id = ?
+  AND event_uid = ?
+  AND recurrence_id = ?
+  AND method = ?
+  AND sender_address = ?
+  AND sequence = ?
+  AND stamp = ?;
+
+-- name: GetCalendarAutoAppliedInvitationByMessageID :one
+SELECT * FROM calendar_auto_applied_invitations
+WHERE workspace_id = ?
+  AND message_id_header = ?
+  AND message_id_header <> ''
+  AND event_uid = ?
+  AND recurrence_id = ?
+  AND method = ?
+  AND sender_address = ?
+ORDER BY applied_at DESC
+LIMIT 1;

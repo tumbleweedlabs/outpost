@@ -106,6 +106,7 @@ func (i *Instance) startMail(
 		ProviderOAuth:      providerOAuthSvc,
 		ProviderNetwork:    i.opts.ProviderNetwork,
 		CalendarInvites:    calendarInviteAdapter{calendarFn: i.Calendar},
+		CalendarAutoApply:  calendarInviteAdapter{calendarFn: i.Calendar},
 		RemoteImageTimeout: i.opts.MailRemoteImageTimeout,
 		OnSyncActivity: func(items, errs int64) {
 			i.systemCounters.AddSyncItems(system.SyncPillarMail, items)

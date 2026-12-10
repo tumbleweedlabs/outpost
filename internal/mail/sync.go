@@ -980,14 +980,21 @@ func (s *Service) commitMessageBatch(
 		}
 		isDrafts := folder.Role == RoleDrafts
 		emitEligible := notifyArrivals && !uidValidityChanged && folder.Role == RoleInbox && acct.IncludeInAllInboxes
+		autoApplyFolderEligible := notifyArrivals && !uidValidityChanged && isAutoApplyEligibleFolderRole(folder.Role) && !AuthservMatcherForAccount(acct.Provider, acct.ImapHost).IsEmpty()
+		autoApplyPrefChecked := false
+		autoApplyPrefEnabled := false
 		var ownAddrs map[string]bool
 		var seenInBatch map[string]bool
+		var seenAutoApply map[string]bool
 		if emitEligible {
 			ownAddrs, err = ownAddressesTx(ctx, q, workspaceID, acct.Email)
 			if err != nil {
 				return err
 			}
 			seenInBatch = make(map[string]bool, len(batch))
+		}
+		if autoApplyFolderEligible {
+			seenAutoApply = make(map[string]bool, len(batch))
 		}
 		moving, err := pendingMoveSourcesTx(ctx, q, workspaceID)
 		if err != nil {
@@ -1141,9 +1148,26 @@ func (s *Service) commitMessageBatch(
 			}
 
 			isNewArrival := false
-			if emitEligible && !m.isRead && !m.isDraft && !isOwnSender(fromAddr, ownAddrs) && !isOlderThanArrivalFloor(m.receivedAt, arrivalFloor) {
+			autoApplyCandidate := false
+			wantArrivalCheck := emitEligible && !m.isRead && !m.isDraft && !isOwnSender(fromAddr, ownAddrs) && !isOlderThanArrivalFloor(m.receivedAt, arrivalFloor)
+			wantAutoApplyCheck := autoApplyFolderEligible && !m.isDraft && m.auth.SenderVerified && !isOlderThanArrivalFloor(m.receivedAt, arrivalFloor) && mayHaveCalendarPartFields(atts, m.bodyStructJSON)
+			if wantAutoApplyCheck {
+				if !autoApplyPrefChecked {
+					autoApplyPrefEnabled, err = s.calendarAutoApplyEnabledTx(ctx, q, workspaceID)
+					if err != nil {
+						return err
+					}
+					autoApplyPrefChecked = true
+				}
+				if !autoApplyPrefEnabled {
+					wantAutoApplyCheck = false
+				}
+			}
+			if wantArrivalCheck || wantAutoApplyCheck {
 				dedupeKey := arrivalDedupeKey(msgIDHeader, m.blob.SHA256)
-				if dedupeKey == "" || !seenInBatch[dedupeKey] {
+				needArrival := wantArrivalCheck && (dedupeKey == "" || !seenInBatch[dedupeKey])
+				needAutoApply := wantAutoApplyCheck && (dedupeKey == "" || !seenAutoApply[dedupeKey])
+				if needArrival || needAutoApply {
 					hasPriorBlobRef := false
 					if msgIDHeader == "" && m.bodyFetched && m.blob.SHA256 != "" {
 						refs, rerr := q.CountMailBlobReferences(ctx, sqlcgen.CountMailBlobReferencesParams{
@@ -1160,53 +1184,62 @@ func (s *Service) commitMessageBatch(
 						return aerr
 					}
 					if !alreadyKnown {
-						isNewArrival = true
-						if dedupeKey != "" {
-							seenInBatch[dedupeKey] = true
+						if needArrival {
+							isNewArrival = true
+							if dedupeKey != "" {
+								seenInBatch[dedupeKey] = true
+							}
+						}
+						if needAutoApply {
+							autoApplyCandidate = true
+							if dedupeKey != "" {
+								seenAutoApply[dedupeKey] = true
+							}
 						}
 					}
 				}
 			}
 
 			row, err := q.UpsertMailMessage(ctx, sqlcgen.UpsertMailMessageParams{
-				ID:                stableID,
-				WorkspaceID:       workspaceID,
-				MailAccountID:     accountID,
-				FolderID:          folderID,
-				Uidvalidity:       m.uidValidity,
-				Uid:               m.uid,
-				ThreadID:          threadID,
-				MessageIDHeader:   msgIDHeader,
-				InReplyTo:         inReplyTo,
-				ReferencesJson:    mustMarshalJSON(refs),
-				Subject:           subject,
-				FromName:          fromName,
-				FromAddress:       fromAddr,
-				FromJson:          mustMarshalJSON(fromList),
-				ToJson:            mustMarshalJSON(toList),
-				CcJson:            mustMarshalJSON(ccList),
-				BccJson:           mustMarshalJSON(bccList),
-				ReplyToJson:       mustMarshalJSON(replyToList),
-				SentAt:            m.sentAt,
-				ReceivedAt:        m.receivedAt,
-				SizeBytes:         m.sizeBytes,
-				FlagsJson:         mustMarshalJSON(flags),
-				IsRead:            boolToInt64(m.isRead),
-				IsFlagged:         boolToInt64(m.isFlagged),
-				IsAnswered:        boolToInt64(m.isAnswered),
-				IsDraft:           boolToInt64(m.isDraft),
-				HasAttachments:    boolToInt64(len(atts) > 0),
-				BodyStructureJson: m.bodyStructJSON,
-				AttachmentsJson:   mustMarshalJSON(atts),
-				Snippet:           m.parsed.Snippet,
-				TextBody:          m.parsed.TextBody,
-				HasHtml:           boolToInt64(m.parsed.HasHTML),
-				RawBlobSha256:     m.blob.SHA256,
-				BodyFetched:       boolToInt64(m.bodyFetched),
-				AuthDmarcPass:     boolToInt64(m.auth.DMARCPass),
-				AuthBimiSelector:  m.auth.BIMISelector,
-				CreatedAt:         nowStr,
-				UpdatedAt:         nowStr,
+				ID:                 stableID,
+				WorkspaceID:        workspaceID,
+				MailAccountID:      accountID,
+				FolderID:           folderID,
+				Uidvalidity:        m.uidValidity,
+				Uid:                m.uid,
+				ThreadID:           threadID,
+				MessageIDHeader:    msgIDHeader,
+				InReplyTo:          inReplyTo,
+				ReferencesJson:     mustMarshalJSON(refs),
+				Subject:            subject,
+				FromName:           fromName,
+				FromAddress:        fromAddr,
+				FromJson:           mustMarshalJSON(fromList),
+				ToJson:             mustMarshalJSON(toList),
+				CcJson:             mustMarshalJSON(ccList),
+				BccJson:            mustMarshalJSON(bccList),
+				ReplyToJson:        mustMarshalJSON(replyToList),
+				SentAt:             m.sentAt,
+				ReceivedAt:         m.receivedAt,
+				SizeBytes:          m.sizeBytes,
+				FlagsJson:          mustMarshalJSON(flags),
+				IsRead:             boolToInt64(m.isRead),
+				IsFlagged:          boolToInt64(m.isFlagged),
+				IsAnswered:         boolToInt64(m.isAnswered),
+				IsDraft:            boolToInt64(m.isDraft),
+				HasAttachments:     boolToInt64(len(atts) > 0),
+				BodyStructureJson:  m.bodyStructJSON,
+				AttachmentsJson:    mustMarshalJSON(atts),
+				Snippet:            m.parsed.Snippet,
+				TextBody:           m.parsed.TextBody,
+				HasHtml:            boolToInt64(m.parsed.HasHTML),
+				RawBlobSha256:      m.blob.SHA256,
+				BodyFetched:        boolToInt64(m.bodyFetched),
+				AuthDmarcPass:      boolToInt64(m.auth.DMARCPass),
+				AuthBimiSelector:   m.auth.BIMISelector,
+				AuthSenderVerified: boolToInt64(m.auth.SenderVerified),
+				CreatedAt:          nowStr,
+				UpdatedAt:          nowStr,
 			})
 			if err != nil {
 				return err
@@ -1239,6 +1272,11 @@ func (s *Service) commitMessageBatch(
 						Subject:     subject,
 					},
 				})
+			}
+			if autoApplyCandidate && row.ID == stableID && row.Version == 1 && mayHaveCalendarPart(row) {
+				if err := s.enqueueAutoApplyCalendarInviteTx(ctx, q, workspaceID, row.ID); err != nil {
+					return err
+				}
 			}
 			stored = append(stored, row.ID)
 		}

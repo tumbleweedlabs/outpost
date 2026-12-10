@@ -1,12 +1,25 @@
 package calendar
 
 import (
+	"context"
+	"database/sql"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tumbleweedlabs/outpost/internal/authctx"
+	"github.com/tumbleweedlabs/outpost/internal/clock"
+	"github.com/tumbleweedlabs/outpost/internal/crypto"
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/jobs"
+	"github.com/tumbleweedlabs/outpost/internal/outbound"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
 func readInvitation(t *testing.T, name string) []byte {
@@ -1181,5 +1194,344 @@ func TestCounterAndDeclineCounterBuildAndParse(t *testing.T) {
 	}
 	if !strings.Contains(string(outlookCounter), "SUMMARY:") {
 		t.Fatalf("BuildCounter omitted required SUMMARY property:\n%s", string(outlookCounter))
+	}
+}
+
+type noopAutoApplyOutbox struct{}
+
+func (noopAutoApplyOutbox) OnEventUpsertTx(context.Context, *sqlcgen.Queries, sqlcgen.CalendarEvent) error {
+	return nil
+}
+func (noopAutoApplyOutbox) OnEventDeleteTx(context.Context, *sqlcgen.Queries, sqlcgen.CalendarEvent) error {
+	return nil
+}
+func (noopAutoApplyOutbox) EventSyncStateTx(context.Context, *sqlcgen.Queries, string, string) (string, string, error) {
+	return "", "", nil
+}
+
+type noopAutoApplyMailer struct{}
+
+func (noopAutoApplyMailer) SenderTx(context.Context, *sqlcgen.Queries, string, string, string) (InvitationSender, error) {
+	return InvitationSender{}, ErrMailUnavailable
+}
+func (noopAutoApplyMailer) QueueOrganizerMessageTx(context.Context, *sqlcgen.Queries, OrganizerMessage) error {
+	return ErrMailUnavailable
+}
+func (noopAutoApplyMailer) QueueInvitationReplyTx(context.Context, *sqlcgen.Queries, InvitationReplyMessage) error {
+	return ErrMailUnavailable
+}
+
+type noopAutoApplyFeedFetcher struct{}
+
+func (noopAutoApplyFeedFetcher) FetchFeed(context.Context, outbound.Policy, *url.URL, FeedValidators) (Feed, error) {
+	return Feed{}, nil
+}
+
+func TestAutoApplyEmailInvitation(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	clk := clock.NewFake(now)
+	dataDir := t.TempDir()
+	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir, Clock: clk})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	ring, err := crypto.LoadKeyRing("", "", dataDir)
+	if err != nil {
+		t.Fatalf("LoadKeyRing: %v", err)
+	}
+	crypt, err := crypto.NewService(store, ring, clk)
+	if err != nil {
+		t.Fatalf("crypto.NewService: %v", err)
+	}
+	t.Cleanup(crypt.Close)
+	jobsMgr, err := jobs.NewManager(jobs.Options{Store: store, Clock: clk})
+	if err != nil {
+		t.Fatalf("jobs.NewManager: %v", err)
+	}
+	svc, err := NewService(Options{
+		Store:  store,
+		Crypto: crypt,
+		Jobs:   jobsMgr,
+		Clock:  clk,
+		AuthorizeMutation: func(context.Context, *sqlcgen.Queries, *authctx.Principal, bool, bool) error {
+			return nil
+		},
+		ProviderOutbox:    noopAutoApplyOutbox{},
+		InvitationMailer:  noopAutoApplyMailer{},
+		FeedFetcher:       noopAutoApplyFeedFetcher{},
+		OnWorkspaceChange: func(wsync.Change) {},
+		OnSyncStatus:      func(string, string, string, string) {},
+		OnSyncActivity:    func(int64, int64) {},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	userID := id.MustNew(id.PrefixUser)
+	wsID := "wks_" + strings.TrimPrefix(userID, "usr_")
+	var localCalID, syncedCalID string
+	connID := id.MustNew(id.PrefixSyncConnection)
+	acctID := id.MustNew(id.PrefixMailAccount)
+	nowStr := db.FormatTime(now)
+
+	if err := store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if _, err := q.InsertUser(ctx, sqlcgen.InsertUserParams{
+			ID: userID, Email: "alice@example.test", Username: "alice", DisplayName: "Alice",
+			Status: "active", CreatedAt: nowStr, UpdatedAt: nowStr,
+		}); err != nil {
+			return err
+		}
+		if _, err := q.InsertWorkspace(ctx, sqlcgen.InsertWorkspaceParams{ID: wsID, UserID: userID, CreatedAt: nowStr}); err != nil {
+			return err
+		}
+		localCal, err := svc.CreateCalendarTx(ctx, q, wsID, "Personal", "")
+		if err != nil {
+			return err
+		}
+		localCalID = localCal.ID
+		syncedCal, err := svc.CreateCalendarTx(ctx, q, wsID, "External", "")
+		if err != nil {
+			return err
+		}
+		if err := q.CreateSyncConnection(ctx, sqlcgen.CreateSyncConnectionParams{
+			ID:          connID,
+			WorkspaceID: wsID,
+			Kind:        "caldav",
+		}); err != nil {
+			return err
+		}
+		if _, err := q.LinkDAVCalendar(ctx, sqlcgen.LinkDAVCalendarParams{
+			WorkspaceID:  wsID,
+			ID:           syncedCal.ID,
+			Color:        syncedCal.Color,
+			ReadOnly:     false,
+			ConnectionID: sql.NullString{String: connID, Valid: true},
+		}); err != nil {
+			return err
+		}
+		syncedCalID = syncedCal.ID
+		if _, err := q.CreateMailAccount(ctx, sqlcgen.CreateMailAccountParams{
+			ID: acctID, WorkspaceID: wsID, Name: "Mail", Email: "alice@example.test",
+			Color: "#3b82f6", Provider: "custom", Protocol: "imap", AuthKind: "password",
+			ImapHost: "imap.example.test", ImapPort: 993, ImapSecurity: "tls", ImapUsername: "alice@example.test",
+			SmtpHost: "smtp.example.test", SmtpPort: 465, SmtpSecurity: "tls", SmtpUsername: "alice@example.test",
+			CredentialCipher: "sealed", State: "ready", CreatedAt: nowStr, UpdatedAt: nowStr,
+		}); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed workspace: %v", err)
+	}
+
+	insertSaved := func(calID string, inv Invitation) sqlcgen.CalendarEvent {
+		t.Helper()
+		payload, err := Inspect(inv.Stored)
+		if err != nil {
+			t.Fatalf("Inspect: %v", err)
+		}
+		var row sqlcgen.CalendarEvent
+		if err := store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			var err error
+			row, err = svc.InsertEventTx(ctx, q, OriginInvitation(), wsID, calID, id.MustNew(id.PrefixEvent), "", payload)
+			return err
+		}); err != nil {
+			t.Fatalf("InsertEventTx: %v", err)
+		}
+		return row
+	}
+
+	// 1. Unknown UID REQUEST never creates a new event.
+	req0 := parseCorpus(t, "request-timezone.ics")
+	msgOrg := EmailInvitationMessage{
+		AccountID: acctID, AccountEmail: "alice@example.test", AccountCanSend: true,
+		From: "ada@example.com", MessageIDHeader: "unknown-req-0@example.com",
+	}
+	if applied, err := svc.AutoApplyEmailInvitation(ctx, wsID, msgOrg, req0); err != nil || applied {
+		t.Fatalf("AutoApply(unknown UID) = (%v, %v), want (false, nil)", applied, err)
+	}
+	rows, err := store.Queries().ListCalendarEventsByUID(ctx, sqlcgen.ListCalendarEventsByUIDParams{WorkspaceID: wsID, Uid: req0.UID})
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("unknown UID created event(s): len=%d err=%v", len(rows), err)
+	}
+
+	// 2. Save initial local event, then auto-apply newer REQUEST update.
+	savedLocal := insertSaved(localCalID, req0)
+	req1 := parseCorpus(t, "request-update.ics")
+
+	// Spoofed/mismatched From is rejected.
+	spoofedMsg := msgOrg
+	spoofedMsg.From = "evil@other.example"
+	if applied, err := svc.AutoApplyEmailInvitation(ctx, wsID, spoofedMsg, req1); err != nil || applied {
+		t.Fatalf("AutoApply(spoofed From) = (%v, %v), want (false, nil)", applied, err)
+	}
+
+	// Valid organizer update applies and marks move-proof auto_applied.
+	updateMsg := EmailInvitationMessage{
+		AccountID: acctID, AccountEmail: "alice@example.test", AccountCanSend: true,
+		From: "ada@EXAMPLE.COM", MessageIDHeader: "<update-seq-1@example.com>",
+	}
+	if applied, err := svc.AutoApplyEmailInvitation(ctx, wsID, updateMsg, req1); err != nil || !applied {
+		t.Fatalf("AutoApply(REQUEST update) = (%v, %v), want (true, nil)", applied, err)
+	}
+	// Second call is idempotent no-op.
+	if applied, err := svc.AutoApplyEmailInvitation(ctx, wsID, updateMsg, req1); err != nil || applied {
+		t.Fatalf("AutoApply(repeat update) = (%v, %v), want (false, nil)", applied, err)
+	}
+	updatedRow, err := store.Queries().GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: wsID, ID: savedLocal.ID})
+	if err != nil {
+		t.Fatalf("GetCalendarEvent: %v", err)
+	}
+	if !strings.Contains(updatedRow.Ical, "SEQUENCE:1") {
+		t.Fatalf("updated event missing SEQUENCE:1:\n%s", updatedRow.Ical)
+	}
+	// Move-proof lookup: works with matching key and with message_id_header.
+	view, err := svc.ReadEmailInvitation(ctx, wsID, updateMsg, req1)
+	if err != nil || !view.AutoApplied || view.CanApply || view.State != "current" {
+		t.Fatalf("ReadEmailInvitation after auto-apply = (%+v, %v)", view, err)
+	}
+	movedMsg := updateMsg
+	movedMsg.MessageIDHeader = "" // even without Message-ID, PK resolves auto_applied
+	movedView, err := svc.ReadEmailInvitation(ctx, wsID, movedMsg, req1)
+	if err != nil || !movedView.AutoApplied {
+		t.Fatalf("ReadEmailInvitation without Message-ID = (%+v, %v), want AutoApplied=true", movedView, err)
+	}
+
+	// 3. COUNTER and DECLINECOUNTER are never auto-applied.
+	counterRaw := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:COUNTER",
+		"BEGIN:VEVENT",
+		"UID:" + req0.UID,
+		"DTSTAMP:20261202T120000Z",
+		"SEQUENCE:1",
+		"DTSTART:20261203T210000Z",
+		"DTEND:20261203T220000Z",
+		"SUMMARY:Design review",
+		"ORGANIZER:mailto:ada@example.com",
+		"ATTENDEE;PARTSTAT=TENTATIVE:mailto:alice@example.test",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	counterInv, err := ParseInvitation([]byte(counterRaw))
+	if err != nil {
+		t.Fatalf("ParseInvitation(COUNTER): %v", err)
+	}
+	if applied, err := svc.AutoApplyEmailInvitation(ctx, wsID, updateMsg, counterInv); err != nil || applied {
+		t.Fatalf("AutoApply(COUNTER) = (%v, %v), want (false, nil)", applied, err)
+	}
+	declineRaw := strings.Replace(counterRaw, "METHOD:COUNTER", "METHOD:DECLINECOUNTER", 1)
+	declineInv, err := ParseInvitation([]byte(declineRaw))
+	if err != nil {
+		t.Fatalf("ParseInvitation(DECLINECOUNTER): %v", err)
+	}
+	if applied, err := svc.AutoApplyEmailInvitation(ctx, wsID, updateMsg, declineInv); err != nil || applied {
+		t.Fatalf("AutoApply(DECLINECOUNTER) = (%v, %v), want (false, nil)", applied, err)
+	}
+
+	// 4. CANCEL deletes the event directly, writes tombstone, and records auto_applied.
+	cancelInv := parseCorpus(t, "cancel.ics")
+	cancelMsg := EmailInvitationMessage{
+		AccountID: acctID, AccountEmail: "alice@example.test", AccountCanSend: true,
+		From: "ada@example.com", MessageIDHeader: "cancel-seq-2@example.com",
+	}
+	if applied, err := svc.AutoApplyEmailInvitation(ctx, wsID, cancelMsg, cancelInv); err != nil || !applied {
+		t.Fatalf("AutoApply(CANCEL) = (%v, %v), want (true, nil)", applied, err)
+	}
+	rows, err = store.Queries().ListCalendarEventsByUID(ctx, sqlcgen.ListCalendarEventsByUIDParams{WorkspaceID: wsID, Uid: req0.UID})
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("CANCEL did not remove local event: len=%d err=%v", len(rows), err)
+	}
+	if _, err := store.Queries().GetCalendarInvitationCancellation(ctx, sqlcgen.GetCalendarInvitationCancellationParams{
+		WorkspaceID: wsID, Uid: req0.UID,
+	}); err != nil {
+		t.Fatalf("missing cancellation tombstone: %v", err)
+	}
+	cancelView, err := svc.ReadEmailInvitation(ctx, wsID, cancelMsg, cancelInv)
+	if err != nil || !cancelView.AutoApplied || cancelView.CanApply {
+		t.Fatalf("ReadEmailInvitation(CANCEL) = (%+v, %v)", cancelView, err)
+	}
+	// Earlier REQUEST sees cancellation tombstone.
+	oldReqView, err := svc.ReadEmailInvitation(ctx, wsID, msgOrg, req0)
+	if err != nil || oldReqView.State != "outdated" || oldReqView.AutoApplied {
+		t.Fatalf("ReadEmailInvitation(older REQUEST after cancel) = (%+v, %v)", oldReqView, err)
+	}
+
+	// 5. Series and single-occurrence REPLY auto-apply on organizer's local recurring event.
+	seriesRaw := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REQUEST",
+		"BEGIN:VEVENT",
+		"UID:org-series-auto@example.test",
+		"DTSTAMP:20261201T090000Z",
+		"SEQUENCE:0",
+		"DTSTART:20261207T160000Z",
+		"DTEND:20261207T163000Z",
+		"RRULE:FREQ=WEEKLY;COUNT=4",
+		"SUMMARY:Weekly sync",
+		"ORGANIZER:mailto:alice@example.test",
+		"ATTENDEE;CN=Bob;PARTSTAT=NEEDS-ACTION:mailto:bob@example.org",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	seriesInv, err := ParseInvitation([]byte(seriesRaw))
+	if err != nil {
+		t.Fatalf("ParseInvitation(series): %v", err)
+	}
+	orgEvent := insertSaved(localCalID, seriesInv)
+	occReplyRaw := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REPLY",
+		"BEGIN:VEVENT",
+		"UID:org-series-auto@example.test",
+		"DTSTAMP:20261202T090000Z",
+		"SEQUENCE:0",
+		"RECURRENCE-ID:20261214T160000Z",
+		"DTSTART:20261214T160000Z",
+		"DTEND:20261214T163000Z",
+		"SUMMARY:Weekly sync",
+		"ORGANIZER:mailto:alice@example.test",
+		"ATTENDEE;CN=Bob;PARTSTAT=DECLINED:mailto:bob@example.org",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	occReply, err := ParseInvitation([]byte(occReplyRaw))
+	if err != nil {
+		t.Fatalf("ParseInvitation(occReply): %v", err)
+	}
+	replyMsg := EmailInvitationMessage{
+		AccountID: acctID, AccountEmail: "alice@example.test", AccountCanSend: true,
+		From: "bob@example.org", MessageIDHeader: "bob-occ-reply@example.org",
+	}
+	if applied, err := svc.AutoApplyEmailInvitation(ctx, wsID, replyMsg, occReply); err != nil || !applied {
+		t.Fatalf("AutoApply(single-occurrence REPLY) = (%v, %v), want (true, nil)", applied, err)
+	}
+	orgAfter, err := store.Queries().GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: wsID, ID: orgEvent.ID})
+	if err != nil {
+		t.Fatalf("GetCalendarEvent(org): %v", err)
+	}
+	if got := ParticipationForOccurrence(orgAfter.Ical, "bob@example.org", "2026-12-14T16:00:00Z"); got != ParticipationDeclined {
+		t.Fatalf("occurrence participation = %q, want declined", got)
+	}
+	if got := Participation(orgAfter.Ical, "bob@example.org"); got != ParticipationNeedsAction {
+		t.Fatalf("master participation = %q, want needs_action", got)
+	}
+	replyView, err := svc.ReadEmailInvitation(ctx, wsID, replyMsg, occReply)
+	if err != nil || !replyView.AutoApplied || replyView.CanApply {
+		t.Fatalf("ReadEmailInvitation(occReply) = (%+v, %v)", replyView, err)
+	}
+
+	// 6. Synced external calendar is never mutated by AutoApplyEmailInvitation.
+	syncedReq0 := parseCorpus(t, "request-timezone.ics")
+	syncedEvent := insertSaved(syncedCalID, syncedReq0)
+	if applied, err := svc.AutoApplyEmailInvitation(ctx, wsID, updateMsg, req1); err != nil || applied {
+		t.Fatalf("AutoApply(synced calendar) = (%v, %v), want (false, nil)", applied, err)
+	}
+	syncedAfter, err := store.Queries().GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: wsID, ID: syncedEvent.ID})
+	if err != nil {
+		t.Fatalf("GetCalendarEvent(synced): %v", err)
+	}
+	if syncedAfter.Version != syncedEvent.Version || syncedAfter.Ical != syncedEvent.Ical {
+		t.Fatalf("synced calendar event was mutated: version %d -> %d", syncedEvent.Version, syncedAfter.Version)
 	}
 }

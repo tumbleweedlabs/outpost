@@ -178,6 +178,13 @@ func (s *Service) pop3Session(ctx context.Context, c *pop3Conn, acct sqlcgen.Get
 	// finishes without hitting the per-run download cap). Emit once per
 	// session so multi-message bursts are capped together.
 	notifyArrivals := inbox.LastSyncedAt != ""
+	var arrivalFloor time.Time
+	if notifyArrivals && isAutoApplyEligibleFolderRole(inbox.Role) {
+		arrivalFloor, err = inboxArrivalFloor(ctx, s.store.Queries(), acct.WorkspaceID, inbox.ID)
+		if err != nil {
+			return result, err
+		}
+	}
 	var runArrivals []NewMailArrival
 	defer func() {
 		if len(runArrivals) > 0 {
@@ -246,7 +253,7 @@ func (s *Service) pop3Session(ctx context.Context, c *pop3Conn, acct sqlcgen.Get
 				continue
 			}
 		}
-		row, arrival, err := s.commitPOP3Message(ctx, bs, acct, inbox, raw, l, fp, notifyArrivals)
+		row, arrival, err := s.commitPOP3Message(ctx, bs, acct, inbox, raw, l, fp, notifyArrivals, arrivalFloor)
 		if err != nil {
 			return result, err
 		}
@@ -438,7 +445,7 @@ func (s *Service) makePOP3CommitsDurable(ctx context.Context) error {
 // commitPOP3Message stores a downloaded message in the local Inbox with its
 // record, in one transaction, and returns the record. The blob is synced to
 // disk first, since the server may delete its copy once the record exists.
-func (s *Service) commitPOP3Message(ctx context.Context, bs *BlobStore, acct sqlcgen.GetMailAccountForSyncRow, inbox sqlcgen.MailFolder, raw []byte, l pop3Listing, fp string, notifyArrival bool) (sqlcgen.MailPop3Seen, *NewMailArrival, error) {
+func (s *Service) commitPOP3Message(ctx context.Context, bs *BlobStore, acct sqlcgen.GetMailAccountForSyncRow, inbox sqlcgen.MailFolder, raw []byte, l pop3Listing, fp string, notifyArrival bool, arrivalFloor time.Time) (sqlcgen.MailPop3Seen, *NewMailArrival, error) {
 	meta, release, err := s.putHeldBlob(bs, acct.WorkspaceID, raw)
 	if err != nil {
 		return sqlcgen.MailPop3Seen{}, nil, err
@@ -447,7 +454,8 @@ func (s *Service) commitPOP3Message(ctx context.Context, bs *BlobStore, acct sql
 	if err := syncBlobToDisk(bs, acct.WorkspaceID, meta.SHA256); err != nil {
 		return sqlcgen.MailPop3Seen{}, nil, err
 	}
-	auth := ParseTrustedAuthResults(raw, AuthservMatcherForAccount(acct.Provider, acct.ImapHost))
+	authserv := AuthservMatcherForAccount(acct.Provider, acct.ImapHost)
+	auth := ParseTrustedAuthResults(raw, authserv)
 	now := s.clock.Now().UTC()
 	nowStr := db.FormatTime(now)
 	var row sqlcgen.MailPop3Seen
@@ -468,8 +476,16 @@ func (s *Service) commitPOP3Message(ctx context.Context, bs *BlobStore, acct sql
 			return gerr
 		}
 		emitEligible := notifyArrival && inbox.Role == RoleInbox && fresh.IncludeInAllInboxes
+		autoApplyEligible := notifyArrival && isAutoApplyEligibleFolderRole(inbox.Role) && auth.SenderVerified && !AuthservMatcherForAccount(fresh.Provider, fresh.ImapHost).IsEmpty()
+		if autoApplyEligible {
+			enabled, perr := s.calendarAutoApplyEnabledTx(ctx, q, acct.WorkspaceID)
+			if perr != nil {
+				return perr
+			}
+			autoApplyEligible = enabled
+		}
 		var preBlobRefs int64
-		if emitEligible && meta.SHA256 != "" {
+		if (emitEligible || autoApplyEligible) && meta.SHA256 != "" {
 			refs, rerr := q.CountMailBlobReferences(ctx, sqlcgen.CountMailBlobReferencesParams{
 				WorkspaceID: acct.WorkspaceID,
 				Sha256:      meta.SHA256,
@@ -479,7 +495,7 @@ func (s *Service) commitPOP3Message(ctx context.Context, bs *BlobStore, acct sql
 			}
 			preBlobRefs = refs
 		}
-		msgID, err := s.storeLocalMessageTx(ctx, q, acct.WorkspaceID, acct.ID, inbox, localMessage{
+		msg, err := s.storeLocalMessageTx(ctx, q, acct.WorkspaceID, acct.ID, inbox, localMessage{
 			raw: raw, blob: meta, auth: auth, receivedAt: now, sizeBytes: l.Size,
 		})
 		if err != nil {
@@ -490,41 +506,57 @@ func (s *Service) commitPOP3Message(ctx context.Context, bs *BlobStore, acct sql
 			MailAccountID: acct.ID,
 			Uidl:          l.UIDL,
 			Fingerprint:   fp,
-			MailMessageID: msgID,
+			MailMessageID: msg.ID,
 			DownloadedAt:  nowStr,
 		})
 		if err != nil {
 			return err
 		}
-		row = sqlcgen.MailPop3Seen{ID: seenID, WorkspaceID: acct.WorkspaceID, MailAccountID: acct.ID, Uidl: l.UIDL, Fingerprint: fp, MailMessageID: msgID, DownloadedAt: nowStr}
-		if emitEligible {
-			msg, merr := q.GetMailMessage(ctx, sqlcgen.GetMailMessageParams{
-				WorkspaceID: acct.WorkspaceID,
-				ID:          msgID,
-			})
-			if merr != nil {
-				return merr
+		row = sqlcgen.MailPop3Seen{ID: seenID, WorkspaceID: acct.WorkspaceID, MailAccountID: acct.ID, Uidl: l.UIDL, Fingerprint: fp, MailMessageID: msg.ID, DownloadedAt: nowStr}
+		alreadyKnownChecked := false
+		alreadyKnown := false
+		checkAlreadyKnown := func() (bool, error) {
+			if alreadyKnownChecked {
+				return alreadyKnown, nil
 			}
-			if msg.IsRead == 0 && msg.IsDraft == 0 {
-				ownAddrs, oerr := ownAddressesTx(ctx, q, acct.WorkspaceID, fresh.Email)
-				if oerr != nil {
-					return oerr
+			k, aerr := messageAlreadyInAccountTx(ctx, q, acct.WorkspaceID, acct.ID, fresh.Provider, msg.MessageIDHeader, msg.ID, preBlobRefs > 0)
+			if aerr != nil {
+				return false, aerr
+			}
+			alreadyKnown = k
+			alreadyKnownChecked = true
+			return k, nil
+		}
+		if emitEligible && msg.IsRead == 0 && msg.IsDraft == 0 {
+			ownAddrs, oerr := ownAddressesTx(ctx, q, acct.WorkspaceID, fresh.Email)
+			if oerr != nil {
+				return oerr
+			}
+			if !isOwnSender(msg.FromAddress, ownAddrs) {
+				known, aerr := checkAlreadyKnown()
+				if aerr != nil {
+					return aerr
 				}
-				if !isOwnSender(msg.FromAddress, ownAddrs) {
-					alreadyKnown, aerr := messageAlreadyInAccountTx(ctx, q, acct.WorkspaceID, acct.ID, fresh.Provider, msg.MessageIDHeader, msg.ID, preBlobRefs > 0)
-					if aerr != nil {
-						return aerr
+				if !known {
+					arrival = &NewMailArrival{
+						WorkspaceID: acct.WorkspaceID,
+						AccountID:   acct.ID,
+						FolderID:    inbox.ID,
+						MessageID:   msg.ID,
+						FromAddress: msg.FromAddress,
+						Subject:     msg.Subject,
 					}
-					if !alreadyKnown {
-						arrival = &NewMailArrival{
-							WorkspaceID: acct.WorkspaceID,
-							AccountID:   acct.ID,
-							FolderID:    inbox.ID,
-							MessageID:   msg.ID,
-							FromAddress: msg.FromAddress,
-							Subject:     msg.Subject,
-						}
-					}
+				}
+			}
+		}
+		if autoApplyEligible && msg.IsDraft == 0 && msg.AuthSenderVerified == 1 && !isOlderThanArrivalFloor(msg.ReceivedAt, arrivalFloor) && mayHaveCalendarPart(msg) {
+			known, aerr := checkAlreadyKnown()
+			if aerr != nil {
+				return aerr
+			}
+			if !known {
+				if err := s.enqueueAutoApplyCalendarInviteTx(ctx, q, acct.WorkspaceID, msg.ID); err != nil {
+					return err
 				}
 			}
 		}

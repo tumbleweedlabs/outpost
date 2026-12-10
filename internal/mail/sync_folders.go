@@ -544,10 +544,20 @@ func (s *Service) syncFolderChanges(ctx context.Context, run *accountSyncRun, f 
 		return res, err
 	}
 	var arrivalFloor time.Time
-	if len(delta.newUIDs) > 0 && f.Role == RoleInbox {
+	if len(delta.newUIDs) > 0 && isAutoApplyEligibleFolderRole(f.Role) {
 		arrivalFloor, err = inboxArrivalFloor(ctx, s.store.Queries(), ws, f.ID)
 		if err != nil {
 			return res, err
+		}
+		// For non-Inbox folders (Archive, custom folders), an empty or stale
+		// folder must not treat old messages moved in from another client as
+		// new arrivals: floor at the folder's previous sync timestamp.
+		if f.Role != RoleInbox && f.LastSyncedAt != "" {
+			if lastSynced, perr := time.Parse(db.TimestampFormat, f.LastSyncedAt); perr == nil {
+				if lastSynced = lastSynced.UTC(); arrivalFloor.IsZero() || lastSynced.After(arrivalFloor) {
+					arrivalFloor = lastSynced
+				}
+			}
 		}
 	}
 	var runArrivals []stagedArrival

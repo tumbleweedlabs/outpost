@@ -121,8 +121,8 @@ type localMessage struct {
 
 // storeLocalMessageTx files m into a local folder with a pinned blob, since
 // Outpost's copy may be the only one left. Its text goes into search through
-// the mail_fts triggers. It returns the new msg_ ID.
-func (s *Service) storeLocalMessageTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, accountID string, folder sqlcgen.MailFolder, m localMessage) (string, error) {
+// the mail_fts triggers. It returns the stored mail_messages row.
+func (s *Service) storeLocalMessageTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, accountID string, folder sqlcgen.MailFolder, m localMessage) (sqlcgen.MailMessage, error) {
 	nowStr := db.FormatTime(s.clock.Now().UTC())
 	if err := q.UpsertMailBlob(ctx, sqlcgen.UpsertMailBlobParams{
 		WorkspaceID:     workspaceID,
@@ -133,16 +133,16 @@ func (s *Service) storeLocalMessageTx(ctx context.Context, q *sqlcgen.Queries, w
 		LastAccessedAt:  nowStr,
 		CreatedAt:       nowStr,
 	}); err != nil {
-		return "", err
+		return sqlcgen.MailMessage{}, err
 	}
 	uid, err := q.NextLocalMailUID(ctx, sqlcgen.NextLocalMailUIDParams{WorkspaceID: workspaceID, FolderID: folder.ID})
 	if err != nil {
-		return "", err
+		return sqlcgen.MailMessage{}, err
 	}
 	parsed, _ := ParseMIME(m.raw)
 	msgID, err := id.New(id.PrefixMessage)
 	if err != nil {
-		return "", err
+		return sqlcgen.MailMessage{}, err
 	}
 	receivedAt := m.receivedAt.UTC()
 	sentAt := parsed.Date.UTC()
@@ -170,56 +170,57 @@ func (s *Service) storeLocalMessageTx(ctx context.Context, q *sqlcgen.Queries, w
 		size = int64(len(m.raw))
 	}
 	row, err := q.UpsertMailMessage(ctx, sqlcgen.UpsertMailMessageParams{
-		ID:                msgID,
-		WorkspaceID:       workspaceID,
-		MailAccountID:     accountID,
-		FolderID:          folder.ID,
-		Uidvalidity:       localUIDValidity,
-		Uid:               uid,
-		MessageIDHeader:   parsed.MessageID,
-		InReplyTo:         parsed.InReplyTo,
-		ReferencesJson:    mustMarshalJSON(refs),
-		Subject:           parsed.Subject,
-		FromName:          fromName,
-		FromAddress:       fromAddr,
-		FromJson:          mustMarshalJSON(nonNilAddrs(parsed.From)),
-		ToJson:            mustMarshalJSON(nonNilAddrs(parsed.To)),
-		CcJson:            mustMarshalJSON(nonNilAddrs(parsed.Cc)),
-		BccJson:           mustMarshalJSON(nonNilAddrs(parsed.Bcc)),
-		ReplyToJson:       mustMarshalJSON(nonNilAddrs(parsed.ReplyTo)),
-		SentAt:            sentAt.Format(time.RFC3339),
-		ReceivedAt:        db.FormatTime(receivedAt),
-		SizeBytes:         size,
-		FlagsJson:         mustMarshalJSON(flags),
-		IsRead:            boolToInt64(m.isRead),
-		HasAttachments:    boolToInt64(len(atts) > 0),
-		BodyStructureJson: "",
-		AttachmentsJson:   mustMarshalJSON(atts),
-		Snippet:           parsed.Snippet,
-		TextBody:          parsed.TextBody,
-		HasHtml:           boolToInt64(parsed.HasHTML),
-		RawBlobSha256:     m.blob.SHA256,
-		BodyFetched:       1,
-		AuthDmarcPass:     boolToInt64(m.auth.DMARCPass),
-		AuthBimiSelector:  m.auth.BIMISelector,
-		CreatedAt:         nowStr,
-		UpdatedAt:         nowStr,
+		ID:                 msgID,
+		WorkspaceID:        workspaceID,
+		MailAccountID:      accountID,
+		FolderID:           folder.ID,
+		Uidvalidity:        localUIDValidity,
+		Uid:                uid,
+		MessageIDHeader:    parsed.MessageID,
+		InReplyTo:          parsed.InReplyTo,
+		ReferencesJson:     mustMarshalJSON(refs),
+		Subject:            parsed.Subject,
+		FromName:           fromName,
+		FromAddress:        fromAddr,
+		FromJson:           mustMarshalJSON(nonNilAddrs(parsed.From)),
+		ToJson:             mustMarshalJSON(nonNilAddrs(parsed.To)),
+		CcJson:             mustMarshalJSON(nonNilAddrs(parsed.Cc)),
+		BccJson:            mustMarshalJSON(nonNilAddrs(parsed.Bcc)),
+		ReplyToJson:        mustMarshalJSON(nonNilAddrs(parsed.ReplyTo)),
+		SentAt:             sentAt.Format(time.RFC3339),
+		ReceivedAt:         db.FormatTime(receivedAt),
+		SizeBytes:          size,
+		FlagsJson:          mustMarshalJSON(flags),
+		IsRead:             boolToInt64(m.isRead),
+		HasAttachments:     boolToInt64(len(atts) > 0),
+		BodyStructureJson:  "",
+		AttachmentsJson:    mustMarshalJSON(atts),
+		Snippet:            parsed.Snippet,
+		TextBody:           parsed.TextBody,
+		HasHtml:            boolToInt64(parsed.HasHTML),
+		RawBlobSha256:      m.blob.SHA256,
+		BodyFetched:        1,
+		AuthDmarcPass:      boolToInt64(m.auth.DMARCPass),
+		AuthBimiSelector:   m.auth.BIMISelector,
+		AuthSenderVerified: boolToInt64(m.auth.SenderVerified),
+		CreatedAt:          nowStr,
+		UpdatedAt:          nowStr,
 	})
 	if err != nil {
-		return "", err
+		return sqlcgen.MailMessage{}, err
 	}
 	if err := s.onMessageBodyStoredTx(ctx, q, workspaceID, row.ID, parsed); err != nil {
-		return "", err
+		return sqlcgen.MailMessage{}, err
 	}
 	if err := s.threadMessagesTx(ctx, q, workspaceID, accountID, []string{row.ID}); err != nil {
-		return "", err
+		return sqlcgen.MailMessage{}, err
 	}
 	if err := q.RefreshMailFolderCounts(ctx, sqlcgen.RefreshMailFolderCountsParams{
 		UpdatedAt: nowStr, WorkspaceID: workspaceID, ID: folder.ID,
 	}); err != nil {
-		return "", err
+		return sqlcgen.MailMessage{}, err
 	}
-	return row.ID, nil
+	return row, nil
 }
 
 func nonNilAddrs(a []MailAddress) []MailAddress {

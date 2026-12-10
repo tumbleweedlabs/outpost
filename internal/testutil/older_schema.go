@@ -44,6 +44,8 @@ var startupColumns = []startupColumn{
 		tableFrom: "mail_messages", columnFrom: "mail_auth_results"},
 	{table: "mail_messages", column: "auth_bimi_selector", definition: "TEXT NOT NULL DEFAULT ''",
 		tableFrom: "mail_messages", columnFrom: "mail_auth_results"},
+	{table: "mail_messages", column: "auth_sender_verified", definition: "INTEGER NOT NULL DEFAULT 0 CHECK (auth_sender_verified IN (0, 1))",
+		tableFrom: "mail_messages", columnFrom: "calendar_auto_apply_mail_invites"},
 	// Every Contact read sorts or returns by them. A plain stand-in is
 	// enough while an older schema is populated; the real keys come with
 	// the upgrade.
