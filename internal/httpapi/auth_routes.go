@@ -900,6 +900,8 @@ func mapAuthError(ctx context.Context, logger *slog.Logger, err error) *Problem 
 		p = NewProblem(http.StatusForbidden, "user_suspended", err.Error())
 	case errors.Is(err, auth.ErrLoginModeDisabled):
 		p = NewProblem(http.StatusForbidden, "login_mode_disabled", err.Error())
+	case errors.Is(err, auth.ErrPasswordResetDisabled):
+		p = NewProblem(http.StatusForbidden, "password_reset_disabled", err.Error())
 	case errors.Is(err, auth.ErrInvalidMFACode):
 		p = NewProblem(http.StatusUnauthorized, "invalid_mfa_code", err.Error())
 	case errors.Is(err, auth.ErrInvalidMFAChallenge):
