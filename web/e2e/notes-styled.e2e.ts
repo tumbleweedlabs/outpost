@@ -939,7 +939,7 @@ test('inserts horizontal rules from the Formatting Bar in Notes, Scratchpad, and
   // Narrowing a desktop viewport (still >= 768px) collapses secondary insert actions via ResizeObserver and re-expands when widened.
   await page.setViewportSize({ width: 820, height: 900 });
   await expect(bar).toHaveAttribute('data-overflow', 'compact');
-  await expect(bar.getByRole('button', { name: 'Insert' })).toBeVisible();
+  await expect(bar.getByRole('button', { name: 'Insert', exact: true })).toBeVisible();
   await expect(bar.getByRole('button', { name: 'Horizontal rule' })).toHaveCount(0);
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(bar).toHaveAttribute('data-overflow', 'expanded');
@@ -947,6 +947,7 @@ test('inserts horizontal rules from the Formatting Bar in Notes, Scratchpad, and
 
   // Keyboard toolbar navigation moves across primary and insert buttons cleanly.
   const textStyleBtn = bar.getByRole('button', { name: 'Text style' });
+  const emojiBtn = bar.getByRole('button', { name: 'Insert emoji', exact: true });
   const itemLinkBtn = bar.getByRole('button', { name: 'Link Outpost item' });
   const tableBtn = bar.getByRole('button', { name: 'Table', exact: true });
   await textStyleBtn.focus();
@@ -957,7 +958,11 @@ test('inserts horizontal rules from the Formatting Bar in Notes, Scratchpad, and
   await page.keyboard.press('ArrowLeft');
   await expect(itemLinkBtn).toBeFocused();
   await page.keyboard.press('ArrowLeft');
+  await expect(emojiBtn).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
   await expect(bar.getByRole('button', { name: 'Link', exact: true })).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(emojiBtn).toBeFocused();
   await page.keyboard.press('ArrowRight');
   await expect(itemLinkBtn).toBeFocused();
   await page.keyboard.press('ArrowRight');
@@ -1031,7 +1036,7 @@ test('inserts horizontal rules from the Formatting Bar in Notes, Scratchpad, and
   const workbenchEditor = page.getByTestId('workbench-scratchpad-editor').locator('.cm-content');
   await workbenchEditor.click();
   await workbenchEditor.press('ControlOrMeta+End');
-  await workbenchBar.getByRole('button', { name: 'Insert' }).click();
+  await workbenchBar.getByRole('button', { name: 'Insert', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Horizontal rule' }).click();
   await expect(workbenchEditor).toBeFocused();
   await expect(page.getByTestId('workbench-scratchpad-editor').locator('.cm-styled-divider')).toHaveCount(2);
@@ -1053,7 +1058,7 @@ test('collapses secondary Formatting Bar controls cleanly on phone width across 
   await expect(bar).toHaveAttribute('data-overflow', 'compact');
   await expect(bar.getByRole('button', { name: 'Horizontal rule' })).toHaveCount(0);
 
-  const insertBtn = bar.getByRole('button', { name: 'Insert' });
+  const insertBtn = bar.getByRole('button', { name: 'Insert', exact: true });
   await expect(insertBtn).toBeVisible();
 
   // Verify zero horizontal clipping, zero wrapping, and accessible touch targets across all 3 Surface styles in light & dark modes.
@@ -1082,7 +1087,7 @@ test('collapses secondary Formatting Bar controls cleanly on phone width across 
 
       expect(metrics.overflow, `${mode}/${surface} uses compact overflow`).toBe('compact');
       expect(metrics.scrollWidth, `${mode}/${surface} slot has no horizontal overflow`).toBeLessThanOrEqual(metrics.clientWidth + 1);
-      expect(metrics.buttons.length, `${mode}/${surface} renders primary + Insert trigger`).toBe(6);
+      expect(metrics.buttons.length, `${mode}/${surface} renders primary + Insert trigger`).toBe(7);
       const firstTop = metrics.buttons[0]!.top;
       for (const btn of metrics.buttons) {
         expect(btn.left, `${mode}/${surface} ${btn.label} inside viewport left`).toBeGreaterThanOrEqual(0);
