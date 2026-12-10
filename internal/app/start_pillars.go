@@ -319,6 +319,7 @@ func (i *Instance) startDAV(
 	authSvc *auth.Service,
 	calendarSvc *calendar.Service,
 	contactsSvc *contacts.Service,
+	tasksSvc *tasks.Service,
 	settingsSvc *settings.Service,
 ) (*dav.Handler, error) {
 	davHandler, err := dav.NewHandler(dav.Options{
@@ -326,6 +327,7 @@ func (i *Instance) startDAV(
 		Auth:     davAuthAdapter{auth: authSvc},
 		Calendar: calendarSvc,
 		Contacts: contactsSvc,
+		Tasks:    tasksSvc,
 		VirtualCalendarPreferences: func(prefCtx context.Context, q *sqlcgen.Queries, workspaceID string) (dav.VirtualCalendarPreferences, error) {
 			prefs, perr := settingsSvc.PreferencesTx(prefCtx, q, workspaceID)
 			if perr != nil {
@@ -336,6 +338,7 @@ func (i *Instance) startDAV(
 				BirthdaysDAVExposed: prefs.CalendarBirthdaysDAVExposed,
 				TasksEnabled:        prefs.CalendarTasksEnabled,
 				TasksDAVExposed:     prefs.CalendarTasksDAVExposed,
+				CalendarTimezone:    prefs.CalendarTimezone,
 			}, nil
 		},
 		Logger: logging.WithSubsystem(i.logger, "dav"),

@@ -289,6 +289,9 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 		if err := s.indexTaskTx(ctx, q, updated); err != nil {
 			return err
 		}
+		if err := s.syncTaskDAVTx(ctx, q, updated, false); err != nil {
+			return err
+		}
 		if err := s.recordTaskChangeTx(ctx, q, principal.WorkspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert); err != nil {
 			return err
 		}

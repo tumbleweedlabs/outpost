@@ -42,6 +42,9 @@ func (s *Service) cascadeCompleteSubtasksTx(
 			return nil, err
 		}
 	}
+	if err := s.syncTaskIDsDAVTx(ctx, q, workspaceID, ids...); err != nil {
+		return nil, err
+	}
 	return ids, nil
 }
 
@@ -94,6 +97,9 @@ func (s *Service) restoreCascadedSubtasksTx(
 		}
 		if err != nil {
 			return fmt.Errorf("tasks: restore subtask %s: %w", sub.ID, err)
+		}
+		if err := s.syncTaskIDsDAVTx(ctx, q, workspaceID, upd.ID); err != nil {
+			return err
 		}
 		if err := s.recordTaskChangeTx(ctx, q, workspaceID, upd.ID, upd.ParentID.String, TaskETag(upd.ID, upd.Version), wsync.OpUpsert); err != nil {
 			return err
@@ -174,6 +180,9 @@ func (s *Service) moveTaskParentTx(
 		if err != nil {
 			return TaskResource{}, fmt.Errorf("tasks: promote subtask: %w", err)
 		}
+		if err := s.syncTaskDAVTx(ctx, q, updated, false); err != nil {
+			return TaskResource{}, err
+		}
 		out, err := taskResourceFromRow(updated)
 		if err != nil {
 			return TaskResource{}, err
@@ -231,6 +240,9 @@ func (s *Service) moveTaskParentTx(
 	if err != nil {
 		return TaskResource{}, fmt.Errorf("tasks: nest task: %w", err)
 	}
+	if err := s.syncTaskDAVTx(ctx, q, updated, false); err != nil {
+		return TaskResource{}, err
+	}
 	out, err := taskResourceFromRow(updated)
 	if err != nil {
 		return TaskResource{}, err
@@ -270,6 +282,9 @@ func (s *Service) moveTaskParentTx(
 			})
 			if err != nil {
 				return TaskResource{}, fmt.Errorf("tasks: hoist subtask %s: %w", child.ID, err)
+			}
+			if err := s.syncTaskDAVTx(ctx, q, hoisted, false); err != nil {
+				return TaskResource{}, err
 			}
 			if err := s.recordTaskChangeTx(ctx, q, workspaceID, hoisted.ID, targetParent.ID, TaskETag(hoisted.ID, hoisted.Version), wsync.OpUpsert); err != nil {
 				return TaskResource{}, err
