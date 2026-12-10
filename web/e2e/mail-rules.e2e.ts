@@ -261,3 +261,140 @@ test('creates, validates, edits, toggles, reorders, detects missing folders, and
     'File receipts',
   ]);
 });
+
+test('creates rules from Mail right-click and reading pane overflow menus and applies them via Run now', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await fakeMail.addAccount('work@example.test', 'work-secret', ['Archive', 'Receipts']);
+  await fakeMail.deliverMessage({
+    username: 'work@example.test',
+    from: 'Acme Billing <billing@acme.test>',
+    to: ['work@example.test'],
+    subject: 'January invoice',
+    body: 'Attached is your January invoice.',
+  });
+  await fakeMail.deliverMessage({
+    username: 'work@example.test',
+    from: 'Eng Digest <digest@lists.example.test>',
+    to: ['work@example.test'],
+    subject: 'Weekly engineering digest',
+    body: 'Notes from this week.',
+    headers: {
+      'List-Id': 'Engineering Updates <eng-updates.lists.example.test>',
+      'List-Unsubscribe': '<https://lists.example.test/unsub>',
+    },
+  });
+  await fakeMail.deliverMessage({
+    username: 'work@example.test',
+    from: 'Teammate <teammate@example.test>',
+    to: ['work@example.test'],
+    subject: 'Coffee chat',
+    body: 'See you at 3pm!',
+  });
+
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Work',
+    email: 'work@example.test',
+    username: 'work@example.test',
+    password: 'work-secret',
+  });
+
+  const syncRes = await context.request.post(`${origin}/api/v1/mail/accounts/${account.id}/sync`, {
+    headers: { Origin: origin },
+  });
+  expect(syncRes.status()).toBe(202);
+  await expect
+    .poll(async () => {
+      const res = await context.request.get(`${origin}/api/v1/mail/messages?view=all_inboxes`);
+      const body = (await res.json()) as { items?: { subject: string }[] };
+      return (body.items ?? []).length;
+    })
+    .toBe(3);
+
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  await expect(listPane).toContainText('January invoice');
+  await expect(listPane).toContainText('Weekly engineering digest');
+
+  // 1. Right-click sender message → "Create rule…" pre-fills From + account.
+  const invoiceRow = listPane.locator('li.mail-row-item', { hasText: 'January invoice' });
+  await invoiceRow.click({ button: 'right' });
+  const contextMenu = page.getByRole('menu');
+  await expect(contextMenu.getByRole('menuitem', { name: 'Create rule…' })).toBeVisible();
+  await contextMenu.getByRole('menuitem', { name: 'Create rule…' }).click();
+
+  const ruleDialog = page.getByTestId('mail-rule-dialog');
+  await expect(ruleDialog).toBeVisible();
+  await expect(ruleDialog.getByLabel('Rule name')).toHaveValue('Acme Billing');
+  await expect(ruleDialog.getByTestId('mail-rule-account-select')).toHaveValue(account.id);
+  await expect(ruleDialog.getByLabel('Condition 1 field')).toHaveValue('from');
+  await expect(ruleDialog.getByLabel('Condition 1 operator')).toHaveValue('contains');
+  await expect(ruleDialog.getByLabel('Condition 1 value')).toHaveValue('billing@acme.test');
+
+  await ruleDialog.getByTestId('mail-rule-action-star').check();
+  await ruleDialog.getByRole('button', { name: 'Create rule' }).click();
+  await expect(ruleDialog).toBeHidden();
+
+  // 2. Open mailing-list message → reading pane ⋯ overflow → "Create rule…" pre-fills Mailing list + List-Id token.
+  const digestRow = listPane.locator('li.mail-row-item', { hasText: 'Weekly engineering digest' });
+  await digestRow.locator('button.mail-message-row').click();
+  const readerPane = page.getByTestId('mail-reading-pane');
+  await expect(readerPane).toContainText('Notes from this week.');
+
+  await readerPane.getByRole('button', { name: 'More actions' }).click();
+  const overflowMenu = page.getByRole('menu');
+  await expect(overflowMenu.getByRole('menuitem', { name: 'Create rule…' })).toBeVisible();
+  await overflowMenu.getByRole('menuitem', { name: 'Create rule…' }).click();
+
+  await expect(ruleDialog).toBeVisible();
+  await expect(ruleDialog.getByLabel('Rule name')).toHaveValue('Engineering Updates');
+  await expect(ruleDialog.getByTestId('mail-rule-account-select')).toHaveValue(account.id);
+  await expect(ruleDialog.getByLabel('Condition 1 field')).toHaveValue('mailing_list');
+  await expect(ruleDialog.getByLabel('Condition 1 operator')).toHaveValue('contains');
+  await expect(ruleDialog.getByLabel('Condition 1 value')).toHaveValue('eng-updates.lists.example.test');
+
+  await ruleDialog.getByTestId('mail-rule-action-archive').check();
+  await ruleDialog.getByTestId('mail-rule-action-mark_read').check();
+  await ruleDialog.getByRole('button', { name: 'Create rule' }).click();
+  await expect(ruleDialog).toBeHidden();
+
+  // 3. Go to Settings → Mail → Rules and run the mailing-list rule via Run now (dry-run preview → confirm apply).
+  const section = await openMailRulesSection(page);
+  await expect.poll(() => ruleNames(section)).toEqual(['Acme Billing', 'Engineering Updates']);
+
+  await section.getByRole('button', { name: 'Run Engineering Updates now' }).click();
+  const runDialog = page.getByTestId('mail-rule-run-dialog');
+  await expect(runDialog).toBeVisible();
+  await expect(runDialog.getByTestId('mail-rule-run-match-count')).toContainText(
+    'This rule matches 1 message currently in Inbox.',
+  );
+  await expect(runDialog.getByTestId('mail-rule-run-list-note')).toContainText(
+    'Mailing list conditions match newly synced mail and messages whose headers have been hydrated.',
+  );
+
+  await runDialog.getByRole('button', { name: 'Apply to 1 message' }).click();
+  await expect(runDialog).toBeHidden();
+
+  // Match stats update on the rule row.
+  const engRow = section.locator('[data-testid="mail-rule-item"]', { hasText: 'Engineering Updates' });
+  await expect(engRow.getByTestId('mail-rule-stats')).toContainText('Matched 1 time');
+
+  // Running again previews 0 matches in Inbox.
+  await section.getByRole('button', { name: 'Run Engineering Updates now' }).click();
+  await expect(runDialog).toBeVisible();
+  await expect(runDialog.getByTestId('mail-rule-run-match-count')).toContainText(
+    'No current Inbox messages match this rule.',
+  );
+  await runDialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(runDialog).toBeHidden();
+
+  // Verify in Mail that the digest moved out of Inbox while the other messages remain.
+  await page.goto('/mail');
+  await expect(listPane).toContainText('January invoice');
+  await expect(listPane).toContainText('Coffee chat');
+  await expect(listPane).not.toContainText('Weekly engineering digest');
+});

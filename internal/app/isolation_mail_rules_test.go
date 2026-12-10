@@ -85,6 +85,10 @@ func init() {
 			target:  mailRuleReorderIsolationTarget,
 			allowed: http.StatusOK,
 		},
+		{http.MethodPost, mailRulesPath + "/{id}/run"}: {
+			target:  mailRuleRunIsolationTarget,
+			allowed: http.StatusOK,
+		},
 	})
 }
 
@@ -178,6 +182,62 @@ func mailRuleReorderIsolationTarget(t *testing.T, f isolationFixture) isolationT
 			t.Helper()
 			if got := listMailRuleIDsHTTP(t, f, f.aliceCookie); !slices.Equal(got, before) {
 				t.Fatalf("cross-Workspace reorder mutated Alice's rule order: got %v, want %v", got, before)
+			}
+		},
+	}
+}
+
+func mailRuleRunIsolationTarget(t *testing.T, f isolationFixture) isolationTarget {
+	t.Helper()
+	acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
+		"name":          "Alice Run Acct",
+		"email":         "alice-run@example.test",
+		"color":         "#10b981",
+		"imap_host":     "imap.example.test",
+		"imap_port":     993,
+		"imap_security": "tls",
+		"imap_username": "alice-run@example.test",
+		"imap_password": "alice-secret-password",
+	})
+	inboxID := seedMailFolderForIsolation(t, f, f.alice.WorkspaceID, acct.ID, "INBOX", mail.RoleInbox)
+	msgID := id.MustNew(id.PrefixMessage)
+	threadID := id.MustNew(id.PrefixThread)
+	now := db.FormatTime(f.ti.Clock.Now().UTC())
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(),
+		`INSERT INTO mail_messages (
+			id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id,
+			subject, from_name, from_address, from_json, received_at, sort_at,
+			is_read, is_flagged, body_fetched, created_at, updated_at
+		) VALUES (?, ?, ?, ?, 1, 10, ?, 'Run target', 'Boss', 'boss@example.test', '[{"name":"Boss","address":"boss@example.test"}]', ?, ?, 0, 0, 1, ?, ?)`,
+		msgID, f.alice.WorkspaceID, acct.ID, inboxID, threadID, now, now, now, now); err != nil {
+		t.Fatalf("seed alice inbox message: %v", err)
+	}
+	rule := createMailRuleHTTP(t, f, f.aliceCookie, map[string]any{
+		"name":            "Alice Run Rule",
+		"mail_account_id": acct.ID,
+		"match_mode":      "all",
+		"conditions":      []map[string]any{{"field": "from", "operator": "contains", "value": "boss@example.test"}},
+		"actions":         []map[string]any{{"type": "mark_read"}, {"type": "star"}},
+	}, http.StatusCreated, "")
+
+	return isolationTarget{
+		id:      rule.ID,
+		payload: map[string]any{"dry_run": false},
+		assertUnchanged: func(t *testing.T) {
+			t.Helper()
+			var isRead, isFlagged int
+			if err := f.ti.DB.Reader().QueryRowContext(t.Context(),
+				`SELECT is_read, is_flagged FROM mail_messages WHERE workspace_id = ? AND id = ?`,
+				f.alice.WorkspaceID, msgID).Scan(&isRead, &isFlagged); err != nil {
+				t.Fatalf("read alice message: %v", err)
+			}
+			if isRead != 0 || isFlagged != 0 {
+				t.Fatalf("cross-Workspace run mutated Alice's message: is_read=%d is_flagged=%d", isRead, isFlagged)
+			}
+			for _, r := range listMailRulesHTTP(t, f, f.aliceCookie) {
+				if r.ID == rule.ID && r.MatchCount != 0 {
+					t.Fatalf("cross-Workspace run incremented Alice's rule match_count to %d", r.MatchCount)
+				}
 			}
 		},
 	}

@@ -1,11 +1,14 @@
 package mail
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 
@@ -22,6 +25,8 @@ import (
 
 const (
 	maxSourceDisplayBytes = 2 << 20 // 2 MiB JSON cap for the original-source viewer
+	maxHeaderPrefixBytes  = 64 << 10
+	maxNoListHeadersCache = 4096
 
 	// SortDefault puts pinned mail first in Inbox and All Inboxes, then newest first.
 	SortDefault = "default"
@@ -98,6 +103,7 @@ type MailMessageDetail struct {
 	MessageID   string               `json:"message_id,omitempty"`
 	InReplyTo   string               `json:"in_reply_to,omitempty"`
 	References  []string             `json:"references"`
+	ListID      string               `json:"list_id,omitempty" doc:"Normalized RFC 2919 List-Id header when present on the message."`
 	Flags       []string             `json:"flags"`
 	TextBody    string               `json:"text_body"`
 	Attachments []MailAttachmentMeta `json:"attachments"`
@@ -364,6 +370,36 @@ func (s *Service) GetMessage(ctx context.Context, workspaceID, messageID string)
 		})
 	}
 	detail := messageDetailFromRow(row)
+	if detail.ListID == "" && row.ListUnsubscribe == "" && row.RawBlobSha256 != "" {
+		// Older messages synced before mail_rules may have empty list_id/list_unsubscribe
+		// columns even when the raw RFC 5322 blob is already cached. Stream only the
+		// RFC 5322 header prefix (never body/attachments) once per blob so "Create rule…"
+		// pre-fills mailing-list rules on older mail without repeating disk I/O.
+		if !s.hasNoListHeaders(row.RawBlobSha256) {
+			if bs, err := s.BlobStore(); err == nil {
+				if rc, err := bs.Open(workspaceID, row.RawBlobSha256); err == nil {
+					headerBytes := readRawHeaderBlock(rc, maxHeaderPrefixBytes)
+					_ = rc.Close()
+					if len(headerBytes) > 0 {
+						lh := ExtractListHeaders(headerBytes)
+						if lh.ListID != "" {
+							detail.ListID = lh.ListID
+						}
+						if lh.ListID != "" || lh.ListUnsubscribe != "" {
+							_ = s.store.WriteQueries().BackfillMailMessageListHeaders(ctx, sqlcgen.BackfillMailMessageListHeadersParams{
+								ListID:          lh.ListID,
+								ListUnsubscribe: lh.ListUnsubscribe,
+								WorkspaceID:     workspaceID,
+								ID:              row.ID,
+							})
+						} else {
+							s.rememberNoListHeaders(row.RawBlobSha256)
+						}
+					}
+				}
+			}
+		}
+	}
 	if row.IsDraft == 0 && row.ThreadID != "" && row.DraftBumpedAt != "" {
 		var draftByThread map[string]threadDraftSummary
 		if err := s.store.ReadTxSQL(ctx, func(ctx context.Context, tx *sql.Tx) error {
@@ -626,6 +662,7 @@ func messageDetailFromRow(r sqlcgen.MailMessage) MailMessageDetail {
 		MessageID:          r.MessageIDHeader,
 		InReplyTo:          r.InReplyTo,
 		References:         decodeStringSlice(r.ReferencesJson),
+		ListID:             r.ListID,
 		Flags:              decodeStringSlice(r.FlagsJson),
 		TextBody:           r.TextBody,
 		Attachments:        decodeAttachmentSlice(r.AttachmentsJson),
@@ -695,4 +732,41 @@ func boolToInt64(v bool) int64 {
 		return 1
 	}
 	return 0
+}
+
+func (s *Service) hasNoListHeaders(sha string) bool {
+	s.noListHeadersMu.Lock()
+	defer s.noListHeadersMu.Unlock()
+	_, ok := s.noListHeaders[sha]
+	return ok
+}
+
+func (s *Service) rememberNoListHeaders(sha string) {
+	s.noListHeadersMu.Lock()
+	defer s.noListHeadersMu.Unlock()
+	if s.noListHeaders == nil || len(s.noListHeaders) >= maxNoListHeadersCache {
+		s.noListHeaders = make(map[string]struct{}, 64)
+	}
+	s.noListHeaders[sha] = struct{}{}
+}
+
+// readRawHeaderBlock reads only the RFC 5322 header section from r, stopping
+// at the first empty line (\r\n or \n) or maxBytes so message bodies and
+// attachments are never decompressed.
+func readRawHeaderBlock(r io.Reader, maxBytes int64) []byte {
+	br := bufio.NewReader(io.LimitReader(r, maxBytes))
+	var out bytes.Buffer
+	for {
+		line, err := br.ReadBytes('\n')
+		if len(line) > 0 {
+			out.Write(line)
+			if bytes.Equal(line, []byte("\r\n")) || bytes.Equal(line, []byte("\n")) {
+				break
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	return out.Bytes()
 }

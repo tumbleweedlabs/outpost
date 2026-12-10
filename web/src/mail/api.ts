@@ -24,6 +24,7 @@ export type MailSignature = components['schemas']['MailSignatureResource'];
 export type MailRule = components['schemas']['MailRuleResource'];
 export type MailRuleCondition = components['schemas']['MailRuleCondition'];
 export type MailRuleAction = components['schemas']['MailRuleAction'];
+export type MailRuleRunResult = components['schemas']['RunMailRuleResult'];
 export type MailRuleMatchMode = MailRule['match_mode'];
 export type MailRuleConditionField = MailRuleCondition['field'];
 export type MailRuleConditionOperator = MailRuleCondition['operator'];
@@ -540,6 +541,29 @@ export function useReorderMailRules(userID: string) {
       if (!context || context.seq === seqRef.current) {
         queryClient.setQueryData(mailRulesKey(userID), items);
       }
+    },
+  });
+}
+
+export function useRunMailRule(userID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ id, dryRun }: { id: string; dryRun: boolean }): Promise<MailRuleRunResult> => {
+      return requireData(
+        await apiClient.POST('/api/v1/mail/rules/{id}/run', {
+          params: { path: { id } },
+          body: { dry_run: dryRun },
+        }),
+      );
+    },
+    onSuccess: (_result, variables) => {
+      if (variables.dryRun) return;
+      void queryClient.invalidateQueries({ queryKey: mailRulesKey(userID) });
+      void queryClient.invalidateQueries({ queryKey: mailFoldersKey(userID) });
+      void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'messages'] });
+      void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'conversations'] });
+      void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'conversation'] });
+      void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'search'] });
     },
   });
 }

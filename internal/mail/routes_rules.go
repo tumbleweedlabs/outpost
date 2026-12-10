@@ -51,6 +51,18 @@ type reorderMailRulesInput struct {
 	}
 }
 
+type runMailRuleInput struct {
+	ID   string `path:"id" doc:"Mail Rule identifier (mrl_...)."`
+	Body struct {
+		DryRun bool `json:"dry_run,omitempty" doc:"When true, counts matching Inbox messages without modifying messages or rule statistics."`
+	}
+}
+
+type runMailRuleOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         RunMailRuleResult
+}
+
 type mailRuleOutput struct {
 	ETag         string `header:"ETag"`
 	CacheControl string `header:"Cache-Control"`
@@ -179,6 +191,24 @@ func registerRuleRoutes(deps RouteDeps) {
 			return nil, mapRuleError(ctx, deps, err)
 		}
 		return nil, nil
+	})
+
+	huma.Register(deps.AuthedAPI, mailOperation(
+		"runMailRule", http.MethodPost, mailRulesPath+"/{id}/run",
+		"Preview or apply a single Mail Rule against current Inbox messages (up to 2,000 per run)",
+	), func(ctx context.Context, in *runMailRuleInput) (*runMailRuleOutput, error) {
+		svc, principal, err := requireMailService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		res, err := svc.RunRule(ctx, principal.WorkspaceID, principal.UserID, in.ID, in.Body.DryRun)
+		if err != nil {
+			return nil, mapRuleError(ctx, deps, err)
+		}
+		return &runMailRuleOutput{
+			CacheControl: privateNoStore,
+			Body:         res,
+		}, nil
 	})
 }
 
