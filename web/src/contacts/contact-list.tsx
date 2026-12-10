@@ -234,6 +234,12 @@ export type ContactListSelection = Pick<
   'anchor' | 'touchMode' | 'bulkActive' | 'select' | 'setSingle' | 'getItemProps'
 >;
 
+export interface ContactRevealTarget {
+  contactID: string;
+  serverOffset: number;
+  seq: number;
+}
+
 export function ContactList({
   rows,
   rawRows,
@@ -252,6 +258,9 @@ export function ContactList({
   onLoadNext,
   onLoadPrevious,
   onJumpTo,
+  revealTarget,
+  revealedID,
+  onRevealScrolled,
   sort,
   selected,
   disabled,
@@ -282,6 +291,9 @@ export function ContactList({
   onLoadNext?: () => void;
   onLoadPrevious?: () => void;
   onJumpTo?: (target: WindowAnchor) => void;
+  revealTarget?: ContactRevealTarget;
+  revealedID?: string;
+  onRevealScrolled?: (seq: number) => void;
   sort: ContactSort;
   selected: string;
   disabled: boolean;
@@ -306,11 +318,35 @@ export function ContactList({
   const lastFocusedIDRef = useRef('');
   const focusNext = useRef<number | null>(null);
   const focusNextServerOffset = useRef<number | null>(null);
+  const lastScrolledRevealSeqRef = useRef(0);
 
   const { entries, rowTops, rowDisplayIndices, letters, height, loadedTop, loadedBottom, totalVisibleCount } = useMemo(
     () => buildLayout({ rows, rawRows, heldDeletes, windowStartOffset, sections, totalCount, hasNextPage, sort }),
     [rows, rawRows, heldDeletes, windowStartOffset, sections, totalCount, hasNextPage, sort],
   );
+
+  // Scroll the revealed contact cleanly into view below the pinned letter header.
+  useLayoutEffect(() => {
+    if (!revealTarget || revealTarget.seq === lastScrolledRevealSeqRef.current) return;
+    const node = viewport.current;
+    if (!node) return;
+    const matched =
+      entries.find((entry) => entry.kind === 'row' && entry.row.id === revealTarget.contactID) ??
+      entries.find((entry) => (entry.kind === 'row' || entry.kind === 'placeholder') && entry.serverIndex === revealTarget.serverOffset);
+    if (!matched) return;
+    lastScrolledRevealSeqRef.current = revealTarget.seq;
+    if (pageScroll) {
+      const listTop = list.current?.getBoundingClientRect().top ?? 0;
+      const targetTop = Math.max(0, window.scrollY + listTop + matched.top - letterHeight - 16);
+      window.scrollTo({ top: targetTop });
+    } else {
+      const clientHeight = node.clientHeight || 480;
+      const clearance = Math.max(letterHeight + 8, Math.floor((clientHeight - rowHeight) / 3));
+      node.scrollTop = Math.max(0, matched.top - clearance);
+    }
+    setBounds(measured.current());
+    onRevealScrolled?.(revealTarget.seq);
+  }, [revealTarget, entries, pageScroll, onRevealScrolled]);
 
   useLayoutEffect(() => {
     const serverOffset = focusNextServerOffset.current;
@@ -555,6 +591,7 @@ export function ContactList({
             top={entry.top}
             count={totalVisibleCount}
             current={selected === entry.row.id}
+            revealed={revealedID === entry.row.id}
             disabled={disabled}
             itemProps={selection.getItemProps(entry.row)}
             assignmentMode={assignmentMode}
@@ -632,9 +669,9 @@ export function ContactList({
   );
 }
 
-function ContactRow({ row, index, posinset, top, count, current, disabled, itemProps, assignmentMode, touchMode, canDrag, dragging, onDragStart, onDragEnd, onFocus, onBlur, onKeyboardActivate, onArrow, onJump }: {
+function ContactRow({ row, index, posinset, top, count, current, revealed, disabled, itemProps, assignmentMode, touchMode, canDrag, dragging, onDragStart, onDragEnd, onFocus, onBlur, onKeyboardActivate, onArrow, onJump }: {
   row: Summary; index: number; posinset: number; top: number; count: number;
-  current: boolean; disabled: boolean; itemProps: SelectionItemProps;
+  current: boolean; revealed: boolean; disabled: boolean; itemProps: SelectionItemProps;
   assignmentMode: boolean; touchMode: boolean;
   canDrag: boolean; dragging: boolean;
   onDragStart?: (event: DragEvent, row: Summary) => void;
@@ -654,6 +691,7 @@ function ContactRow({ row, index, posinset, top, count, current, disabled, itemP
       aria-setsize={count}
       style={{ top, height: rowHeight }}
       data-contact-id={row.id}
+      data-revealed={revealed ? 'true' : undefined}
       data-dragging={dragging ? 'true' : undefined}
       draggable={canDrag}
       onDragStart={canDrag && onDragStart ? (event) => onDragStart(event, row) : undefined}

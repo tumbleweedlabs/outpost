@@ -275,11 +275,25 @@ export function useContactsWindow({
   const windowBoundsRef = useRef({ windowStartOffset, rawLength: rawRows.length });
   windowBoundsRef.current = { windowStartOffset, rawLength: rawRows.length };
 
-  const jumpTo = useCallback((target: WindowAnchor) => {
-    const next = resolveJumpAnchor(target, windowBoundsRef.current);
-    if (!next) return;
-    setAnchorState({ scopeKey: scopeRef.current, anchor: next, beforeEnabled: false });
-  }, []);
+  const jumpTo = useCallback((
+    target: WindowAnchor,
+    scopeOverride?: { bookID: string; groupID?: string; sort?: ContactSort },
+  ) => {
+    const targetScopeKey = scopeOverride
+      ? `${userID}|${scopeOverride.bookID}|${scopeOverride.groupID ?? ''}|${scopeOverride.sort ?? sort}`
+      : scopeRef.current;
+    if (targetScopeKey === scopeRef.current) {
+      const next = resolveJumpAnchor(target, windowBoundsRef.current);
+      if (!next) return;
+      setAnchorState({ scopeKey: targetScopeKey, anchor: next, beforeEnabled: false });
+      return;
+    }
+    const offset = Math.max(0, target.offset);
+    const next: WindowAnchor = offset === 0 || !target.cursor
+      ? { offset: 0 }
+      : { offset, cursor: target.cursor, letter: target.letter };
+    setAnchorState({ scopeKey: targetScopeKey, anchor: next, beforeEnabled: false });
+  }, [userID, sort]);
 
   const fetchNextPage = useCallback(() => {
     return afterQuery.fetchNextPage({ cancelRefetch: false });

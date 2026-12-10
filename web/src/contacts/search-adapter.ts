@@ -37,9 +37,10 @@ export function createContactsSearchAdapter(
           to: '/contacts',
           search: (previous) => {
             const base = samePillar ? validateContactSearch(previous) : {};
+            const { reveal: _reveal, ...rest } = base;
             return !replace || !samePillar
-              ? { ...base, q: nextQ, books: 'all' as const }
-              : { ...base, q: nextQ };
+              ? { ...rest, q: nextQ, books: 'all' as const }
+              : { ...rest, q: nextQ };
           },
           replace,
           resetScroll: false,
@@ -69,7 +70,7 @@ export function createContactsSearchAdapter(
           path: hit.address_book,
           highlight: hit.name_highlight,
           snippet: hit.snippet,
-          run: () => navigate({ to: '/contacts', search: { contact: hit.id } }),
+          run: () => navigate({ to: '/contacts', search: { contact: hit.id, reveal: '1' } }),
         }));
     },
   };

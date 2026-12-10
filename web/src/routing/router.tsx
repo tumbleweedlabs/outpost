@@ -366,17 +366,21 @@ const contacts = createRoute({
   pendingComponent: WorkspacePending,
   component: withPreload(function ContactsRoute() {
     const navigate = contacts.useNavigate();
-    const { contact, q, books } = contacts.useSearch();
+    const { contact, q, books, reveal } = contacts.useSearch();
     return <LazyContactsPage userID={contacts.useRouteContext().user.id} contactID={contact ?? ''} query={q ?? ''}
       allBooks={books === 'all'}
+      reveal={reveal === '1'}
+      onRevealTaken={() => {
+        void navigate({ search: (current) => ({ ...current, reveal: undefined }), replace: true, resetScroll: false });
+      }}
       onAllBooksTaken={() => {
         void navigate({ search: (current) => ({ ...current, books: undefined }), replace: true, resetScroll: false });
       }}
       onSelectContact={(id) => {
-        void navigate({ search: (current) => ({ ...current, contact: id || undefined }), replace: true, resetScroll: false });
+        void navigate({ search: (current) => ({ ...current, contact: id || undefined, reveal: undefined }), replace: true, resetScroll: false });
       }}
       onQueryChange={(query) => {
-        void navigate({ search: (current) => ({ ...current, q: query || undefined }), replace: true, resetScroll: false });
+        void navigate({ search: (current) => ({ ...current, q: query || undefined, reveal: undefined }), replace: true, resetScroll: false });
       }} />;
   }, LazyContactsPage),
 });
