@@ -407,13 +407,29 @@ export function MailListPane({
                     phone &&
                     !rowSelection.touchMode &&
                     availableActions(row.folderRole ?? triage.actionScopeRole).has('archive');
+                  const draftTimeMs = row.draftUpdatedAt ? Date.parse(row.draftUpdatedAt) : Number.NaN;
+                  const receivedTimeMs = Date.parse(row.receivedAt);
+                  const draftIsNewer =
+                    row.hasDraft &&
+                    Boolean(row.draftUpdatedAt) &&
+                    (Number.isFinite(draftTimeMs) && Number.isFinite(receivedTimeMs)
+                      ? draftTimeMs > receivedTimeMs
+                      : (row.draftUpdatedAt ?? '') > row.receivedAt);
+                  const displayTime = draftIsNewer ? row.draftUpdatedAt! : row.receivedAt;
+                  const hasDraftSnippet = Boolean(row.hasDraft && row.draftSnippet);
+                  const displaySnippet = hasDraftSnippet ? row.draftSnippet : row.snippet;
+                  const draftIndicator = row.hasDraft ? (
+                    <span className="mail-row-draft-indicator">
+                      , {row.draftCount && row.draftCount > 1 ? `Draft (${row.draftCount})` : 'Draft'}
+                    </span>
+                  ) : null;
                   const rowMeta = (
                     <span className="mail-row-meta">
                       {row.isPinned && <Pin size={13} strokeWidth={1.75} className="mail-pin-icon" aria-label="Pinned" />}
                       {row.isFlagged && <Star size={13} strokeWidth={1.75} className="mail-flag-icon" aria-label="Starred" />}
                       {row.hasAttachments && <Paperclip size={13} strokeWidth={1.75} aria-label="Has attachment" />}
                       {row.snoozedUntil && <SnoozedUntil at={row.snoozedUntil} zone={zone} />}
-                      <time dateTime={row.receivedAt}>{formatShortDate(row.receivedAt, dateTimePrefs)}</time>
+                      <time dateTime={displayTime}>{formatShortDate(displayTime, dateTimePrefs)}</time>
                     </span>
                   );
                   const rowCount = row.count > 1 && (
@@ -446,6 +462,7 @@ export function MailListPane({
                         data-conversation-id={grouping ? row.id : undefined}
                         data-unread={row.isRead ? 'false' : 'true'}
                         data-pinned={row.isPinned ? 'true' : undefined}
+                        data-has-draft={row.hasDraft ? 'true' : undefined}
                         aria-current={isCurrent ? 'true' : undefined}
                         onClick={() => {
                           // Mouse and touch clicks are handled in capture by rowSelection.getItemProps;
@@ -473,26 +490,40 @@ export function MailListPane({
                             <span className="mail-row-body">
                               <span className="mail-row-top">
                                 <span className="mail-row-sender">
-                                  <span className="mail-row-senders">{row.senders}</span>
+                                  <span className="mail-row-sender-group">
+                                    <span className="mail-row-senders">{row.senders}</span>
+                                    {draftIndicator}
+                                  </span>
                                   {rowCount}
                                 </span>
                                 {rowMeta}
                               </span>
                               <span className="mail-row-subject">{row.subject || '(No subject)'}</span>
-                              {row.snippet && <span className="mail-row-snippet">{row.snippet}</span>}
+                              {displaySnippet && (
+                                <span className="mail-row-snippet" data-draft-snippet={hasDraftSnippet ? 'true' : undefined}>
+                                  {displaySnippet}
+                                </span>
+                              )}
                             </span>
                           </>
                         ) : (
                           <>
                             <span className="mail-row-top">
                               <span className="mail-row-sender">
-                                <span className="mail-row-senders">{row.senders}</span>
+                                <span className="mail-row-sender-group">
+                                  <span className="mail-row-senders">{row.senders}</span>
+                                  {draftIndicator}
+                                </span>
                                 {rowCount}
                               </span>
                               {rowMeta}
                             </span>
                             <span className="mail-row-subject">{row.subject || '(No subject)'}</span>
-                            {row.snippet && <span className="mail-row-snippet">{row.snippet}</span>}
+                            {displaySnippet && (
+                              <span className="mail-row-snippet" data-draft-snippet={hasDraftSnippet ? 'true' : undefined}>
+                                {displaySnippet}
+                              </span>
+                            )}
                           </>
                         )}
                       </button>

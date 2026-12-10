@@ -177,6 +177,23 @@ WHERE workspace_id = sqlc.arg(workspace_id)
   AND uidvalidity <> sqlc.arg(uidvalidity)
 LIMIT 1;
 
+-- name: ListMailThreadIDsForOldUIDValidity :many
+SELECT DISTINCT thread_id
+FROM mail_messages
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND folder_id = sqlc.arg(folder_id)
+  AND uidvalidity <> 0
+  AND uidvalidity <> sqlc.arg(uidvalidity)
+  AND thread_id <> '';
+
+-- name: GetMailMessageThreadByUID :one
+SELECT thread_id
+FROM mail_messages
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND folder_id = sqlc.arg(folder_id)
+  AND uidvalidity = sqlc.arg(uidvalidity)
+  AND uid = sqlc.arg(uid);
+
 -- name: DeleteMailMessagesForOldUIDValidity :exec
 DELETE FROM mail_messages
 WHERE workspace_id = sqlc.arg(workspace_id)
@@ -232,8 +249,8 @@ ON CONFLICT(folder_id, uidvalidity, uid) DO UPDATE SET
     reply_to_json = excluded.reply_to_json,
     sent_at = excluded.sent_at,
     received_at = excluded.received_at,
-    -- Mail that came back from Snooze keeps its place at the top.
-    sort_at = max(excluded.received_at, mail_messages.resurfaced_at),
+    -- Mail that came back from Snooze or holds a linked draft keeps its place at the top.
+    sort_at = max(excluded.received_at, COALESCE(mail_messages.resurfaced_at, ''), COALESCE(mail_messages.draft_bumped_at, '')),
     size_bytes = excluded.size_bytes,
     flags_json = excluded.flags_json,
     is_read = excluded.is_read,

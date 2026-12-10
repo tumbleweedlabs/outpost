@@ -797,6 +797,7 @@ type MailMessage struct {
 	AuthDmarcPass     int64  `json:"auth_dmarc_pass"`
 	AuthBimiSelector  string `json:"auth_bimi_selector"`
 	PinnedAt          string `json:"pinned_at"`
+	DraftBumpedAt     string `json:"draft_bumped_at"`
 }
 
 type MailMessageRef struct {

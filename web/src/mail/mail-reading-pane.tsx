@@ -5,10 +5,11 @@ import { PillarBar, PillarBarLead } from '../shell/pillar-frame';
 import { AddToTasksMenu, type AddToTasksTarget, type useAddToTasksController } from '../tasks/add-to-tasks';
 import { LinkedTasksList } from '../tasks/linked-tasks';
 import { useAddMailToCalendar } from './add-to-calendar';
+import { useMailConversation } from './api';
 import { MailAttachments } from './attachments';
 import { MailBackButton } from './back-button';
 import { InlineReply, MessageReplyButtons, ReplyShortcuts, type ReplySource } from './compose/reply';
-import { ConversationReader } from './conversation-reader';
+import { ConversationReader, ThreadDraftCards } from './conversation-reader';
 import { senderInitial } from './format';
 import { MailHTMLBody } from './html-body';
 import { messageRow } from './mail-list-rows';
@@ -65,6 +66,16 @@ export function MailReadingPane({
   const { selectedRow, readerActions, mailActionPending } = triage;
   const addMailToCalendar = useAddMailToCalendar();
   const activeAccount = activeMessage ? accountsByID.get(activeMessage.account_id) : undefined;
+  const flatDraftThreadID =
+    !readingConversation &&
+    activeMessage &&
+    !activeMessage.is_draft &&
+    activeMessage.thread_id &&
+    (activeMessage.has_draft || selectedRow?.hasDraft)
+      ? activeMessage.thread_id
+      : null;
+  const flatConversationQuery = useMailConversation(userID, flatDraftThreadID, view.includeTrash);
+  const flatDrafts = flatConversationQuery.data?.drafts ?? [];
   const phoneBar = (messages: readonly ReplySource[]) =>
     phone && selectedSummary ? { userID, threadID: selectedSummary.id, messages } : undefined;
   const printPendingForSelection = Boolean(pendingPrintRowID && selectedSummary?.id === pendingPrintRowID);
@@ -260,6 +271,15 @@ export function MailReadingPane({
             </div>
           ) : (
             <div className="mail-reader-body">
+              {flatDraftThreadID && flatDrafts.length > 0 && (
+                <ThreadDraftCards
+                  userID={userID}
+                  threadID={flatDraftThreadID}
+                  inlineHostID={selectedSummary.id}
+                  activeMessageID={activeMessage.id}
+                  drafts={flatDrafts}
+                />
+              )}
               <header className="mail-message-header">
                 <h2 className="mail-message-subject">{activeMessage.subject || '(No subject)'}</h2>
                 <div className="mail-sender-bar">

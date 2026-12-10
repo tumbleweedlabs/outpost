@@ -725,6 +725,9 @@ func (s *Service) runSyncDraftJob(ctx context.Context, rc jobs.RunContext) error
 			if uerr != nil {
 				return uerr
 			}
+			if err := syncThreadDraftBumpTx(ctx, q, workspaceID, cur.ThreadID); err != nil {
+				return err
+			}
 			if cleanupOtherAcct != "" {
 				if err := s.enqueueDraftCleanupTx(ctx, q, workspaceID, cleanupOtherAcct); err != nil {
 					return err
@@ -1204,7 +1207,9 @@ func (s *Service) OpenRemoteDraft(ctx context.Context, workspaceID, userID, mess
 			RemoteUid:         msg.Uid,
 			RemoteMessageID:   firstNonEmpty(parsed.MessageID, msg.MessageIDHeader),
 			CreatedAt:         createdAt,
-			UpdatedAt:         nowStr,
+			// Preserve the remote draft's original timestamp on adoption so merely
+			// opening a remote draft without editing does not bump its thread.
+			UpdatedAt:         createdAt,
 		})
 		if err != nil {
 			return err
@@ -1222,6 +1227,9 @@ func (s *Service) OpenRemoteDraft(ctx context.Context, workspaceID, userID, mess
 			WorkspaceID: workspaceID,
 			ID:          folder.ID,
 		}); err != nil {
+			return err
+		}
+		if err := syncThreadsDraftBumpTx(ctx, q, workspaceID, []string{row.ThreadID, msg.ThreadID}); err != nil {
 			return err
 		}
 		out = draftFromRow(row)
@@ -1253,8 +1261,10 @@ func (s *Service) OpenRemoteDraft(ctx context.Context, workspaceID, userID, mess
 // unownedRemoteDraftWhere filters mail_messages rows (aliased as m, joined with
 // mail_folders aliased as f) to exclude remote copies owned by mail_drafts,
 // unsent mail_outbox entries, or pending mail_draft_remote_deletes. Shared by
-// ListDraftsView and GetConversation.drafts so an Outpost draft never shows
-// twice or lingers during Undo Send.
+// ListDraftsView, GetConversation.drafts, and listThreadDraftSummariesTx so an
+// Outpost draft never shows twice or lingers during Undo Send.
+// Keep in sync with GetMailThreadLatestDraftAt in internal/db/queries/mail_threads.sql
+// and the backfill CTE in internal/db/migrations/00098_mail_thread_drafts_bump.sql.
 const unownedRemoteDraftWhere = `
       AND NOT EXISTS (
           SELECT 1 FROM mail_drafts d
