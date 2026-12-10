@@ -31,6 +31,28 @@ const placeholderTitle = /^Untitled(?: \d+)?$/;
 
 const MarkdownEditor = lazy(() => import('./markdown-editor').then((m) => ({ default: m.MarkdownEditor })));
 
+const MAX_REMEMBERED_MODES = 24;
+const rememberedEditorModes = new Map<string, EditorMode>();
+
+function editorModeKey(userID: string, itemID: string): string {
+  return `${userID}\0${itemID}`;
+}
+
+function readRememberedEditorMode(userID: string, itemID: string): EditorMode {
+  return rememberedEditorModes.get(editorModeKey(userID, itemID)) ?? 'styled';
+}
+
+function saveRememberedEditorMode(userID: string, itemID: string, mode: EditorMode) {
+  const key = editorModeKey(userID, itemID);
+  rememberedEditorModes.delete(key);
+  rememberedEditorModes.set(key, mode);
+  while (rememberedEditorModes.size > MAX_REMEMBERED_MODES) {
+    const oldest = rememberedEditorModes.keys().next().value;
+    if (oldest === undefined) break;
+    rememberedEditorModes.delete(oldest);
+  }
+}
+
 let lastCopyAnnouncement = '';
 
 function legacyCopyText(text: string): boolean {
@@ -97,7 +119,10 @@ export function NoteEditorPane({
   const canDelete = Boolean(capabilities?.features.drive_write && capabilities.drive.can_delete);
   const session = useNoteSession(userID, itemID, { readOnly });
   const { doc, problem, working } = session;
-  const [mode, setMode] = useState<EditorMode>('styled');
+  const [mode, setMode] = useState<EditorMode>(() => readRememberedEditorMode(userID, itemID));
+  useEffect(() => {
+    saveRememberedEditorMode(userID, itemID, mode);
+  }, [userID, itemID, mode]);
   const [moveOpen, setMoveOpen] = useState(false);
   const { data: prefs } = useQuery(preferencesQuery(userID));
   const editorWidth = prefs?.notes_editor_width ?? 'standard';

@@ -162,11 +162,29 @@ export function formatSelection(format: InlineFormat): StateCommand {
 export const insertLink: StateCommand = ({ state, dispatch }) => {
   if (state.readOnly || isSelectionInInteractiveTable(state)) return false;
   const transaction = state.changeByRange((range) => {
-    const text = range.empty ? 'link text' : state.sliceDoc(range.from, range.to);
     const address = 'https://';
-    const insert = `[${text}](${address})`;
-    // Positions count a CRLF line break as one, so measure the range, not the text.
-    const start = range.from + (range.empty ? text.length : range.to - range.from) + 3;
+    if (range.empty) {
+      const text = 'link text';
+      const insert = `[${text}](${address})`;
+      const start = range.from + text.length + 3;
+      return {
+        changes: { from: range.from, to: range.to, insert },
+        range: EditorSelection.range(start, start + address.length),
+      };
+    }
+    const raw = state.sliceDoc(range.from, range.to);
+    const lead = /^\s+/.exec(raw)?.[0] ?? '';
+    const trail = /\s+$/.exec(raw)?.[0] ?? '';
+    const trimmed = raw.slice(lead.length, raw.length - trail.length);
+    const hasInner = trimmed.length > 0;
+    const text = hasInner ? trimmed : raw;
+    const prefix = hasInner ? lead : '';
+    const suffix = hasInner ? trail : '';
+    const insert = `${prefix}[${text}](${address})${suffix}`;
+    // Positions count a CRLF line break as one, so measure LF-normalized length.
+    const prefixPositions = prefix.replace(/\r\n/g, '\n').length;
+    const textPositions = text.replace(/\r\n/g, '\n').length;
+    const start = range.from + prefixPositions + textPositions + 3;
     return {
       changes: { from: range.from, to: range.to, insert },
       range: EditorSelection.range(start, start + address.length),

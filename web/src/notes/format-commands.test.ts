@@ -92,6 +92,20 @@ describe('links', () => {
     const { from, to } = e.state.selection.main;
     expect(e.state.sliceDoc(from, to)).toBe('https://');
   });
+
+  it('keeps leading and trailing whitespace (including trailing line breaks) outside the link brackets when wrapping a selection', () => {
+    const e = editor('reviews the work in a running app', 0, 20);
+    e.run(insertLink);
+    expect(e.text).toBe('[reviews the work in](https://) a running app');
+    const { from, to } = e.state.selection.main;
+    expect(e.state.sliceDoc(from, to)).toBe('https://');
+
+    const line = editor('Triple clicked line\nNext', 0, 20);
+    line.run(insertLink);
+    expect(line.text).toBe('[Triple clicked line](https://)\nNext');
+    const sel = line.state.selection.main;
+    expect(line.state.sliceDoc(sel.from, sel.to)).toBe('https://');
+  });
 });
 
 describe('block styles', () => {

@@ -40,11 +40,14 @@ import { openItemLinkPicker } from './item-link-autocomplete';
 import { installToolbarNavigation, syncToolbarTabStops } from './styled-actions';
 import {
   applyInlineFormatToActiveTableCell,
+  captureActiveTableCellTarget,
   flushActiveTableEditor,
   hasActiveTableCell,
   interactiveTableEditorEnabled,
   isSelectionInInteractiveTable,
+  openItemLinkInActiveTableCell,
   subscribeActiveTableCell,
+  type ActiveTableCellTarget,
 } from './table-editor';
 import { useMediaQuery } from './use-media-query';
 
@@ -160,13 +163,13 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
   const barRef = useRef<HTMLDivElement | null>(null);
   const editorFocus = useRef<HTMLElement | null>(null);
   const skipInsertFinalFocusRef = useRef(false);
+  const capturedTableCellRef = useRef<ActiveTableCellTarget | null>(null);
   const expandedWidthRef = useRef(0);
 
   const capabilities = formatBarCapabilities(surface);
   const isPhone = useMediaQuery(PHONE_MEDIA_QUERY);
   const [containerOverflow, setContainerOverflow] = useState(false);
   const [inTableCell, setInTableCell] = useState(() => hasActiveTableCell(viewRef.current));
-  const [insertMenuInTable, setInsertMenuInTable] = useState(false);
 
   useEffect(() => {
     setInTableCell(hasActiveTableCell(viewRef.current));
@@ -186,10 +189,20 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
         id: 'item-link',
         label: 'Link Outpost item',
         icon: AtSign,
-        disabled: inTableCell || insertMenuInTable,
         run: () => {
           const view = viewRef.current;
-          if (!view || disabled || hasActiveTableCell(view) || isSelectionInInteractiveTable(view.state)) return;
+          if (!view || disabled) return;
+          const captured = capturedTableCellRef.current;
+          capturedTableCellRef.current = null;
+          if (hasActiveTableCell(view) || captured) {
+            if (useInsertMenuRef.current) {
+              skipInsertFinalFocusRef.current = true;
+            }
+            if (openItemLinkInActiveTableCell(view, captured)) {
+              return;
+            }
+          }
+          if (isSelectionInInteractiveTable(view.state)) return;
           openItemLinkPicker(view);
         },
       });
@@ -234,7 +247,7 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
       actions.push(...extraInsertActions);
     }
     return actions;
-  }, [capabilities.insertHorizontalRule, capabilities.insertItemLink, capabilities.insertTable, disabled, extraInsertActions, inTableCell, insertMenuInTable, viewRef]);
+  }, [capabilities.insertHorizontalRule, capabilities.insertItemLink, capabilities.insertTable, disabled, extraInsertActions, viewRef]);
 
   const useInsertMenu = insertActions.length > 0 && (capabilities.compactInsert || isPhone || containerOverflow);
   const useInsertMenuRef = useRef(useInsertMenu);
@@ -398,10 +411,9 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
               onOpenChange={(open) => {
                 if (open) {
                   skipInsertFinalFocusRef.current = false;
-                  const view = viewRef.current;
-                  setInsertMenuInTable(Boolean(inTableCell || (view && (hasActiveTableCell(view) || isSelectionInInteractiveTable(view.state)))));
+                  capturedTableCellRef.current = captureActiveTableCellTarget(viewRef.current) ?? capturedTableCellRef.current;
                 } else {
-                  setInsertMenuInTable(false);
+                  capturedTableCellRef.current = null;
                 }
                 syncEditorFocus();
               }}
@@ -413,7 +425,13 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
                       icon={Plus}
                       label="Insert"
                       disabled={disabled}
-                      onMouseDown={keepFocus}
+                      onMouseDown={(event) => {
+                        keepFocus(event);
+                        capturedTableCellRef.current = captureActiveTableCellTarget(viewRef.current);
+                      }}
+                      onKeyDown={() => {
+                        capturedTableCellRef.current = captureActiveTableCellTarget(viewRef.current);
+                      }}
                       data-testid="notes-format-insert-trigger"
                     />
                   }

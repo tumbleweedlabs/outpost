@@ -36,7 +36,8 @@ import { moveFolderWithUndo, moveNotesWithUndo, NoteMoveDialog, type MovableFold
 import { NoteRows, type FolderNavigation, type NotesView } from './navigation';
 import { NoteEditorPane, type NoteEditorHandle } from './note-editor-pane';
 import { NotesViewMenu, useNotesPreferences } from './preferences';
-import { discardIfBlank, editorPositionKey, noteToResume, readEditorPosition, rememberLastNote } from './resume';
+import { discardIfBlank, editorPositionKey, noteToResume, readEditorPosition, readLastNote, rememberLastNote, validateWarmNote } from './resume';
+import { sharedNoteSessionRegistry } from './use-note-session';
 import { NotesScratchpadPane } from './scratchpad-pane';
 import { TagBrowser } from './tag-browser';
 import { isNoteSearchActive, NoteSearchResultList, type NoteSearchParams } from './search';
@@ -56,15 +57,26 @@ const phoneQuery = '(width < 768px)';
 export function NotesPage({ userID, search }: { userID: string; search: NoteSearchParams }) {
   const { noteId: routeNoteID } = useParams({ strict: false });
   const openingLine = useSearch({ strict: false, select: (value) => value.line });
+  const narrow = useMediaQuery(narrowQuery);
+  const phone = useMediaQuery(phoneQuery);
+  const arrivedBare = !routeNoteID && Object.values(search).every((value) => value === undefined);
+  const [warmResume, setWarmResume] = useState<{ note: string; in?: string } | undefined>(() => {
+    if (!arrivedBare || narrow) return undefined;
+    const pending = useCreateRegistry.getState().pendingRequest;
+    if (pending && pending.action.startsWith('notes.')) return undefined;
+    const last = readLastNote(userID);
+    if (!last) return undefined;
+    const warmDoc = sharedNoteSessionRegistry.peek(userID, last.note)?.session.getSnapshot().doc;
+    return warmDoc?.in_note_folder ? last : undefined;
+  });
+  const warmResumedNoteRef = useRef<string | null>(warmResume?.note ?? null);
   // Recently deleted never shows a note beside it, even from a link that names one.
-  const noteID = search.in === 'deleted' ? undefined : routeNoteID;
+  const noteID = search.in === 'deleted' ? undefined : routeNoteID ?? (arrivedBare && !narrow ? warmResume?.note : undefined);
   const navigate = useNavigate();
   const router = useRouter();
   const queryClient = useQueryClient();
   const { canWrite, canDelete, readOnly } = useDriveUploads();
   const noteTasks = useAddToTasksController(userID, null);
-  const narrow = useMediaQuery(narrowQuery);
-  const phone = useMediaQuery(phoneQuery);
   const foldersScreen = phone && search.view === 'folders' && !noteID;
   const scratchpadView = search.view === 'scratchpad' && !noteID && search.in !== 'deleted';
   // A note whose title gets focus once it opens: a new note, or one picked to rename.
@@ -594,10 +606,40 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   // Pick up where you left off: on a wide screen, arriving at Notes with
   // nothing chosen opens the last note and its list, or the most recent note.
   useEffect(() => {
+    if (routeNoteID) setWarmResume(undefined);
+  }, [routeNoteID]);
+  useEffect(() => {
     if (noteID) rememberLastNote(userID, { note: noteID, in: search.in === 'deleted' ? undefined : search.in });
   }, [userID, noteID, search.in]);
   const resumed = useRef(false);
-  const arrivedBare = !noteID && Object.values(search).every((value) => value === undefined);
+  useLayoutEffect(() => {
+    if (resumed.current || !warmResume || !arrivedBare || narrow) return;
+    resumed.current = true;
+    void navigate({ to: '/notes/$noteId', params: { noteId: warmResume.note }, search: { in: warmResume.in }, replace: true });
+  }, [warmResume, arrivedBare, narrow, navigate]);
+  // Revalidate a warm-resumed note in the background so a note trashed or moved
+  // out of Notes (for example from Drive or another tab) falls back to the most
+  // recent valid note just like the cold `noteToResume` path.
+  useEffect(() => {
+    const warmNoteID = warmResumedNoteRef.current;
+    if (!warmNoteID) return;
+    warmResumedNoteRef.current = null;
+    const abort = new AbortController();
+    void validateWarmNote(warmNoteID, abort.signal).then((valid) => {
+      if (abort.signal.aborted || valid) return;
+      sharedNoteSessionRegistry.evict(userID, warmNoteID);
+      if (router.state.location.pathname !== `/notes/${warmNoteID}`) return;
+      return noteToResume(userID, abort.signal).then((fallback) => {
+        if (abort.signal.aborted || router.state.location.pathname !== `/notes/${warmNoteID}`) return;
+        if (fallback && fallback.note !== warmNoteID) {
+          void navigate({ to: '/notes/$noteId', params: { noteId: fallback.note }, search: { in: fallback.in }, replace: true });
+        } else {
+          void navigate({ to: '/notes', replace: true });
+        }
+      });
+    }).catch(() => { /* Keep current view if offline. */ });
+    return () => abort.abort();
+  }, [userID, router, navigate]);
   useEffect(() => {
     if (resumed.current || !foldersQuery.isSuccess) return;
     resumed.current = true;
@@ -680,6 +722,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
         const response = await apiClient.POST('/api/v1/drive/trash', { body: { item_ids: [...targetIDs] } });
         checkResponse(response);
         queued = response.response.status === 202;
+        for (const id of targetIDs) sharedNoteSessionRegistry.evict(userID, id);
       } catch (reason) {
         showToast({ message: 'Could not delete the selected notes.', detail: reason instanceof Error ? reason.message : undefined, tone: 'error' });
         return;
@@ -745,6 +788,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
       const response = await apiClient.POST('/api/v1/drive/trash', { body: { item_ids: [note.id] } });
       checkResponse(response);
       queued = response.response.status === 202;
+      sharedNoteSessionRegistry.evict(userID, note.id);
     } catch (reason) {
       showToast({ message: 'Could not delete the note.', detail: reason instanceof Error ? reason.message : undefined, tone: 'error' });
       return;
@@ -779,6 +823,10 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
       const response = await apiClient.POST('/api/v1/drive/trash', { body: { item_ids: [folder.id] } });
       checkResponse(response);
       queued = response.response.status === 202;
+      sharedNoteSessionRegistry.evictMatching(userID, (entry) => {
+        const docPath = entry.session.getSnapshot().doc?.path;
+        return !docPath || docPath === folder.path || docPath.startsWith(`${folder.path}/`);
+      });
     } catch (reason) {
       showToast({ message: `Could not delete “${folder.name}”.`, detail: reason instanceof APIError ? reason.message : undefined, tone: 'error' });
       return;

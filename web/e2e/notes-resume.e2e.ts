@@ -171,9 +171,29 @@ test.describe('Notes editor cursor and scroll resume', () => {
     // Switch to Mail (another Pillar) immediately — unmount flushes synchronously.
     await openEmailPillar(page);
 
+    // Watch the DOM while returning to Notes to ensure the warm in-memory note never flashes "Opening note…".
+    await page.evaluate(() => {
+      const w = window as unknown as { __sawOpeningNote?: boolean; __openingObserver?: MutationObserver };
+      w.__sawOpeningNote = false;
+      const check = () => {
+        if (document.body.textContent?.includes('Opening note')) {
+          w.__sawOpeningNote = true;
+        }
+      };
+      w.__openingObserver?.disconnect();
+      w.__openingObserver = new MutationObserver(check);
+      w.__openingObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
+    });
+
     // Return to Notes: Alpha auto-resumes with the exact paragraph at the same viewport offset and cursor intact.
     await openNotesPillar(page);
     await expect(page.getByTestId('note-title-input')).toHaveValue('Alpha');
+    const sawOpeningNote = await page.evaluate(() => {
+      const w = window as unknown as { __sawOpeningNote?: boolean; __openingObserver?: MutationObserver };
+      w.__openingObserver?.disconnect();
+      return Boolean(w.__sawOpeningNote);
+    });
+    expect(sawOpeningNote).toBe(false);
     await expect
       .poll(async () => {
         const offset = await getLineViewportOffset(scroller, alphaMarker);

@@ -22,6 +22,7 @@ import { downloadItemURL } from '../drive/download';
 import { itemLinkScope } from './item-links';
 import { createWikilinkNote, resolveWikilink } from './link-api';
 import { frontmatterEnd } from './obsidian-syntax';
+import { TableCellItemLinkPicker } from './table-cell-item-link';
 import { renderTableCellPreview, type TableCellPreviewHandlers } from './table-cell-markdown';
 import {
   alignmentToCssTextAlign,
@@ -968,6 +969,61 @@ export function applyInlineFormatToActiveTableCell(
   return false;
 }
 
+export interface ActiveTableCellTarget {
+  readonly tableID: number;
+  readonly row: number;
+  readonly col: number;
+  readonly caretStart: number;
+  readonly caretEnd: number;
+}
+
+/**
+ * Snapshots the currently focused Styled Table Editor cell and its DOM
+ * selection offsets before a toolbar menu (such as the compact Insert menu)
+ * moves focus out of the cell.
+ */
+export function captureActiveTableCellTarget(view: EditorView | null): ActiveTableCellTarget | null {
+  if (!view) return null;
+  const controllers = viewControllers.get(view);
+  if (!controllers) return null;
+  const active = view.root.activeElement;
+  for (const controller of controllers) {
+    if (controller.hasActiveCell(active)) {
+      return controller.captureActiveCellTarget();
+    }
+  }
+  return null;
+}
+
+/**
+ * Triggers `@` Item Link autocomplete directly inside the active Styled Table
+ * Editor cell (invoked by the Formatting Bar `@` button). When `fallbackTarget`
+ * is provided (captured right before opening a compact overflow menu that
+ * moved focus away from the cell), focus and selection are restored to that
+ * cell first.
+ */
+export function openItemLinkInActiveTableCell(
+  view: EditorView,
+  fallbackTarget?: ActiveTableCellTarget | null,
+): boolean {
+  const controllers = viewControllers.get(view);
+  if (!controllers) return false;
+  const active = view.root.activeElement;
+  for (const controller of controllers) {
+    if (controller.hasActiveCell(active)) {
+      return controller.openItemLinkTrigger();
+    }
+  }
+  if (fallbackTarget) {
+    for (const controller of controllers) {
+      if (controller.matchesTableID(fallbackTarget.tableID)) {
+        return controller.openItemLinkAtTarget(fallbackTarget);
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Flushes any active inline table cell edit and aligns CodeMirror's selection
  * to that cell's Markdown offset (used before switching Styled -> Raw mode or
@@ -1175,6 +1231,7 @@ class TableDOMController {
   private controlsEl: HTMLDivElement | null = null;
   private controlButtons = new Map<TableStructureAction, HTMLButtonElement>();
   private cleanupToolbarNav: (() => void) | null = null;
+  private readonly itemLinkPicker: TableCellItemLinkPicker;
 
   private editingCell: { row: number; col: number } | null = null;
   private selectedCell: { row: number; col: number } = { row: 0, col: 0 };
@@ -1213,6 +1270,23 @@ class TableDOMController {
     this.dom.append(this.scrollEl);
 
     this.reconcileControls();
+    this.itemLinkPicker = new TableCellItemLinkPicker({
+      view: this.view,
+      isReadOnly: () => this.readOnly,
+      getActiveCell: () => {
+        const coords = this.getFocusedCellCoords() ?? this.editingCell;
+        if (!coords) return null;
+        const element = this.getCellEditorElement(coords.row, coords.col);
+        return element ? { row: coords.row, col: coords.col, element } : null;
+      },
+      getCellCaret: (element) => {
+        const info = getCellCaretInfo(element);
+        return info ? { start: info.start, end: info.end, collapsed: info.collapsed } : null;
+      },
+      replaceCellRange: (row, col, from, to, insert, expectedTrigger) => {
+        this.replaceCellTextRange(row, col, from, to, insert, expectedTrigger);
+      },
+    });
     this.attachEvents();
     this.renderTable(true);
     this.syncControlStates();
@@ -1266,7 +1340,94 @@ class TableDOMController {
     return true;
   }
 
+  matchesTableID(tableID: number): boolean {
+    return this.tableID === tableID;
+  }
+
+  captureActiveCellTarget(): ActiveTableCellTarget | null {
+    if (this.readOnly || this.view.state.readOnly) return null;
+    const coords = this.getFocusedCellCoords() ?? this.editingCell;
+    if (!coords) return null;
+    const editor = this.getCellEditorElement(coords.row, coords.col);
+    if (!editor) return null;
+    const textLen = (editor.textContent ?? '').length;
+    const caret = getCellCaretInfo(editor) ?? { start: textLen, end: textLen, collapsed: true };
+    return {
+      tableID: this.tableID,
+      row: coords.row,
+      col: coords.col,
+      caretStart: caret.start,
+      caretEnd: caret.end,
+    };
+  }
+
+  openItemLinkAtTarget(target: ActiveTableCellTarget): boolean {
+    if (this.readOnly || this.view.state.readOnly) return false;
+    const maxRow = tableRowCount(this.model) - 1;
+    const maxCol = tableColumnCount(this.model) - 1;
+    if (maxRow < 0 || maxCol < 0) return false;
+    const row = Math.max(0, Math.min(target.row, maxRow));
+    const col = Math.max(0, Math.min(target.col, maxCol));
+    const editor = this.getCellEditorElement(row, col);
+    if (!editor) return false;
+
+    this.enterCellEditMode(row, col);
+    editor.focus({ preventScroll: true });
+    const textLen = (editor.textContent ?? '').length;
+    const start = Math.max(0, Math.min(target.caretStart, textLen));
+    const end = Math.max(start, Math.min(target.caretEnd, textLen));
+    setCellSelectionRange(editor, start, end);
+    this.syncSelectionToCell(row, col);
+    return this.itemLinkPicker.insertTriggerAtActiveCell();
+  }
+
+  openItemLinkTrigger(): boolean {
+    if (this.readOnly || this.view.state.readOnly) return false;
+    const coords = this.getFocusedCellCoords() ?? this.editingCell;
+    if (!coords) return false;
+    if (this.editingCell?.row !== coords.row || this.editingCell?.col !== coords.col) {
+      this.enterCellEditMode(coords.row, coords.col);
+    }
+    return this.itemLinkPicker.insertTriggerAtActiveCell();
+  }
+
+  private replaceCellTextRange(
+    row: number,
+    col: number,
+    from: number,
+    to: number,
+    insert: string,
+    expectedTrigger: string,
+  ): void {
+    if (this.readOnly || this.view.state.readOnly) return;
+    const editor = this.getCellEditorElement(row, col);
+    if (!editor) return;
+
+    const current = editor.textContent ?? '';
+    const clampedFrom = Math.max(0, Math.min(from, current.length));
+    const clampedTo = Math.max(clampedFrom, Math.min(to, current.length));
+    if (current.slice(clampedFrom, clampedTo) !== expectedTrigger) return;
+
+    const cleanInsert = sanitizeTableCellText(insert);
+    const nextText = current.slice(0, clampedFrom) + cleanInsert + current.slice(clampedTo);
+    const nextCaret = clampedFrom + cleanInsert.length;
+
+    this.isComposing = false;
+    editor.textContent = nextText;
+    if (this.editingCell?.row === row && this.editingCell?.col === col) {
+      if (this.view.root.activeElement !== editor) {
+        editor.focus({ preventScroll: true });
+      }
+      placeCellCaret(editor, nextCaret);
+    }
+    this.commitCellEdit(row, col, nextText, true, {
+      isolateFull: true,
+      preserveDomSelection: true,
+    });
+  }
+
   destroy(): void {
+    this.itemLinkPicker.destroy();
     const active = this.view.root.activeElement;
     const hadFocus = active instanceof HTMLElement && this.dom.contains(active);
     this.cleanupToolbarNav?.();
@@ -1301,6 +1462,7 @@ class TableDOMController {
       this.to = widget.to;
       this.model = widget.model;
       this.dom.dataset.tableId = String(widget.tableID);
+      this.updateControlsPlacement();
       return;
     }
 
@@ -1416,10 +1578,31 @@ class TableDOMController {
 
   private setTableActive(active: boolean): void {
     const next = active && !this.readOnly;
+    if (next) {
+      this.updateControlsPlacement();
+    }
     if (this.isTableActive === next) return;
     this.isTableActive = next;
     this.dom.dataset.active = next ? 'true' : 'false';
     this.syncActiveCellHighlights();
+  }
+
+  private updateControlsPlacement(): void {
+    const currentEntry = this.findCurrentEntry();
+    const markdownStart = frontmatterEnd(this.view.state);
+    if (currentEntry !== null && currentEntry.from <= markdownStart) {
+      this.dom.dataset.controlsPlacement = 'below';
+      return;
+    }
+    if (this.dom.isConnected && this.view.scrollDOM.isConnected) {
+      const tableRect = this.dom.getBoundingClientRect();
+      const scrollRect = this.view.scrollDOM.getBoundingClientRect();
+      if (scrollRect.height > 0 && tableRect.height > 0 && tableRect.top - scrollRect.top < 36) {
+        this.dom.dataset.controlsPlacement = 'below';
+        return;
+      }
+    }
+    this.dom.dataset.controlsPlacement = 'above';
   }
 
   private syncActiveCellHighlights(): void {
@@ -1736,6 +1919,7 @@ class TableDOMController {
 
   private runStructuralAction(action: TableStructureAction, triggeredFromToolbarFocus: boolean): void {
     if (this.readOnly || this.view.state.readOnly) return;
+    this.itemLinkPicker.close();
 
     // Flush any uncommitted draft in the active cell so structural edits never drop user typing.
     this.flushActiveCellDraft();
@@ -1871,6 +2055,7 @@ class TableDOMController {
   private renderTable(forceRerenderPreviews = false): void {
     const doc = this.dom.ownerDocument;
     this.dom.dataset.readonly = this.readOnly ? 'true' : 'false';
+    this.updateControlsPlacement();
     this.scrollEl.setAttribute('aria-label', this.readOnly ? 'Table' : 'Editable table');
     if (this.readOnly) {
       this.scrollEl.tabIndex = 0;
@@ -2047,6 +2232,7 @@ class TableDOMController {
 
   private runUndo(): void {
     if (this.readOnly || this.view.state.readOnly) return;
+    this.itemLinkPicker.close();
     const coords = this.getFocusedCellCoords();
     if (coords) {
       const cellEl = this.getCellEditorElement(coords.row, coords.col);
@@ -2061,11 +2247,13 @@ class TableDOMController {
 
   private runRedo(): void {
     if (this.readOnly || this.view.state.readOnly) return;
+    this.itemLinkPicker.close();
     this.hasEditedSinceFocus = false;
     redo(this.view);
   }
 
   private exitToProse(direction: 'before' | 'after'): void {
+    this.itemLinkPicker.close();
     const latest = this.findCurrentEntry();
     const tableFrom = latest?.from ?? this.from;
     const tableTo = latest?.to ?? this.to;
@@ -2081,6 +2269,10 @@ class TableDOMController {
   }
 
   private attachEvents(): void {
+    this.dom.addEventListener('mouseenter', () => {
+      this.updateControlsPlacement();
+    });
+
     this.tableEl.addEventListener('mousedown', (event) => {
       if (event.button !== 0) return;
       const target = event.target;
@@ -2148,6 +2340,7 @@ class TableDOMController {
     });
 
     this.dom.addEventListener('focusout', (event) => {
+      this.itemLinkPicker.close();
       const target = event.target;
       if (target instanceof HTMLElement && target.classList.contains('cm-table-cell-editor') && this.tableEl.contains(target)) {
         const coords = readCellCoords(target);
@@ -2174,6 +2367,7 @@ class TableDOMController {
       const coords = readCellCoords(editor);
       if (!coords) return;
       this.commitCellEdit(coords.row, coords.col, editor.textContent ?? '');
+      this.itemLinkPicker.syncFromActiveCell();
     });
 
     this.tableEl.addEventListener('beforeinput', (event) => {
@@ -2230,6 +2424,7 @@ class TableDOMController {
         placeCellCaret(editor, caret ? Math.min(caret.end, sanitized.length) : sanitized.length);
       }
       this.commitCellEdit(coords.row, coords.col, editor.textContent ?? '');
+      this.itemLinkPicker.syncFromActiveCell();
     });
 
     this.tableEl.addEventListener('keydown', (event) => {
@@ -2241,6 +2436,7 @@ class TableDOMController {
       const coords = readCellCoords(editor);
       if (!coords) return;
       if (event.isComposing || this.isComposing) return;
+      if (this.itemLinkPicker.handleKeyDown(event)) return;
 
       const doc = this.dom.ownerDocument;
       const lowerKey = event.key.toLowerCase();

@@ -1,6 +1,6 @@
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import type { SyntaxNode } from '@lezer/common';
-import { findBareExternalLinks, parseSafeExternalURL } from './external-links';
+import { findBareExternalLinks, parseSafeExternalURL, parseSafeRelativeLinkDestination } from './external-links';
 import { parseItemLinkURI, type ItemLinkKind, type ParsedItemLinkURI } from './item-link-uri';
 import { createItemKindIcon } from './item-links';
 import { decodeHtmlEntities, parseLinkTitle } from './markdown-text';
@@ -23,6 +23,12 @@ export type TableCellInlineNode =
       parsed: ParsedItemLinkURI;
       plainLabel: string;
       children: readonly TableCellInlineNode[];
+    }
+  | {
+      kind: 'relative-link';
+      destination: string;
+      children: readonly TableCellInlineNode[];
+      tooltip: string;
     }
   | { kind: 'wikilink'; target: string; label: string };
 
@@ -231,6 +237,21 @@ function buildInlineNodes(
           break;
         }
 
+        const relativeDestination = parseSafeRelativeLinkDestination(rawUrl, { unescapeMarkdown: true });
+        if (relativeDestination && closeBracket.from > openBracket.to) {
+          const labelChildren = buildInlineNodes(docText, child, openBracket.to, closeBracket.from, false);
+          if (flattenInlineText(labelChildren).trim()) {
+            const linkTitle = parseLinkTitle(docText, child);
+            nodes.push({
+              kind: 'relative-link',
+              destination: relativeDestination,
+              children: labelChildren,
+              tooltip: linkTitle ? `${linkTitle} — ${relativeDestination}` : relativeDestination,
+            });
+            break;
+          }
+        }
+
         // Reject dangerous or unsupported schemes as inert plain text (never a link).
         pushTextNode(nodes, docText.slice(childFrom, childTo));
         break;
@@ -431,6 +452,14 @@ function appendInlineDOM(
           span.append(icon, labelSpan);
           parent.append(span);
         }
+        break;
+      }
+      case 'relative-link': {
+        const span = doc.createElement('span');
+        span.className = 'cm-styled-relative-link';
+        span.title = node.tooltip;
+        appendInlineDOM(doc, span, node.children, handlers);
+        parent.append(span);
         break;
       }
       case 'wikilink': {

@@ -254,7 +254,7 @@ export function rememberLastNote(userID: string, last: LastNote) {
   }
 }
 
-function readLastNote(userID: string): LastNote | undefined {
+export function readLastNote(userID: string): LastNote | undefined {
   try {
     const value: unknown = JSON.parse(localStorage.getItem(key(userID)) ?? 'null');
     if (value && typeof value === 'object' && typeof (value as LastNote).note === 'string') return value as LastNote;
@@ -262,6 +262,12 @@ function readLastNote(userID: string): LastNote | undefined {
     // Missing or unreadable: fall back to the most recent note.
   }
   return undefined;
+}
+
+/** Verifies that a note kept warm in memory still exists inside a Notes folder on the server. */
+export async function validateWarmNote(itemID: string, signal: AbortSignal): Promise<boolean> {
+  const doc = await getNoteRequest(itemID, signal).catch(() => undefined);
+  return Boolean(doc?.in_note_folder);
 }
 
 /** The note to open on arrival: the last one open, if it is still a note, else the most recently edited. */

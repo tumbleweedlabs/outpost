@@ -671,7 +671,51 @@ test('renders styled inline Markdown previews inside unfocused cells (styles, ex
   await expect(itemButton.locator('svg[data-item-icon="contact"]')).toBeVisible();
   await itemButton.click();
   await expect(page).toHaveURL(/\/contacts/);
-  await expect(page.getByText('maya@example.test')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'maya@example.test' })).toBeVisible();
+
+  // 5b. Typing @ inside an editable table cell opens the Item Link picker right beside the cell and inserts a clickable chip.
+  await page.goto('/notes');
+  await page.getByRole('link', { name: 'RichTable', exact: true }).click();
+  await expect(table).toBeVisible();
+  await cellAt(2, 1).click();
+  await page.keyboard.press('Tab'); // appends row 3 and focuses (3, 0)
+  const newCell = cellAt(3, 0);
+  await expect(newCell).toBeFocused();
+  await page.keyboard.type('@Maya');
+  const cellPicker = page.getByTestId('table-cell-item-link-picker');
+  await expect(cellPicker).toBeVisible();
+  await expect(cellPicker.getByRole('option', { name: /Maya Lin/ })).toBeVisible();
+  await expect(newCell).toHaveAttribute('aria-expanded', 'true');
+  await expect(newCell).toHaveAttribute('aria-controls', /.+/);
+  await expect(newCell).toHaveAttribute('aria-activedescendant', /.+/);
+  // Picker must be anchored near the active cell (not shifted off by container-type: inline-size).
+  const cellBox = await newCell.boundingBox();
+  const pickerBox = await cellPicker.boundingBox();
+  expect(cellBox).not.toBeNull();
+  expect(pickerBox).not.toBeNull();
+  expect(Math.abs(pickerBox!.x - cellBox!.x)).toBeLessThan(260);
+  expect(pickerBox!.y).toBeGreaterThanOrEqual(cellBox!.y - pickerBox!.height - 24);
+  expect(pickerBox!.y).toBeLessThanOrEqual(cellBox!.y + cellBox!.height + 24);
+  await page.keyboard.press('Enter');
+  await expect(cellPicker).toHaveCount(0);
+  await expect(newCell).toContainText(`[Maya Lin](outpost-item://contact/${contact.id})`);
+  await page.keyboard.press('Escape');
+  await expect(newCell.getByRole('button', { name: 'Maya Lin' })).toBeVisible();
+
+  // 5c. Clicking the Formatting Bar @ button while inside a table cell also opens the cell picker and inserts a chip.
+  const secondCell = cellAt(3, 1);
+  await secondCell.click();
+  await expect(secondCell).toBeFocused();
+  const barItemLinkBtn = page.getByTestId('notes-format-bar').getByRole('button', { name: 'Link Outpost item', exact: true });
+  await barItemLinkBtn.click();
+  await page.keyboard.type('Maya');
+  await expect(cellPicker).toBeVisible();
+  await expect(cellPicker.getByRole('option', { name: /Maya Lin/ })).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect(cellPicker).toHaveCount(0);
+  await expect(secondCell).toContainText(`[Maya Lin](outpost-item://contact/${contact.id})`);
+  await page.keyboard.press('Escape');
+  await expect(secondCell.getByRole('button', { name: 'Maya Lin' })).toBeVisible();
 
   // 6. In a read-only Workspace, structural controls stay hidden while links inside cells remain clickable.
   await page.route('**/api/v1/me/capabilities', async (route) => {
@@ -736,13 +780,22 @@ test('Formatting Bar formats active Styled table cells, inserts Horizontal rule 
       ? table.locator('thead tr').first().locator('th').nth(col).locator('.cm-table-cell-editor')
       : table.locator('tbody tr').nth(row - 1).locator('td').nth(col).locator('.cm-table-cell-editor');
 
-  // 1. Focusing a table cell disables Text style, Checklist, and @ while keeping Bold, Italic, Link, Table, and HR enabled.
+  // 1. A table at the very top of a note places controls below and floating controls never shift table height/top.
+  const inactiveBox = await table.boundingBox();
+  expect(inactiveBox).not.toBeNull();
+  await expect(table).toHaveAttribute('data-controls-placement', 'below');
+
+  // Focusing a table cell disables Text style and Checklist while keeping Bold, Italic, Link, @, Table, and HR enabled.
   const alphaCell = cellAt(1, 0);
   await alphaCell.click();
   await expect(alphaCell).toBeFocused();
+  const activeBox = await table.boundingBox();
+  expect(activeBox).not.toBeNull();
+  expect(Math.abs(activeBox!.y - inactiveBox!.y)).toBeLessThanOrEqual(1);
+  expect(Math.abs(activeBox!.height - inactiveBox!.height)).toBeLessThanOrEqual(1);
   await expect(textStyleBtn).toBeDisabled();
   await expect(checklistBtn).toBeDisabled();
-  await expect(itemLinkBtn).toBeDisabled();
+  await expect(itemLinkBtn).toBeEnabled();
   await expect(boldBtn).toBeEnabled();
   await expect(italicBtn).toBeEnabled();
   await expect(linkBtn).toBeEnabled();

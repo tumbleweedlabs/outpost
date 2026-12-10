@@ -40,6 +40,7 @@ import {
 import { createItemKindIcon } from './item-links';
 import { frontmatterEnd } from './obsidian-syntax';
 import { hasActiveTableCell, isSelectionInInteractiveTable } from './table-editor';
+import { escapeTableCellText } from './table-model';
 
 export const ALL_ITEM_LINK_KINDS: readonly ItemLinkKind[] = [
   'note',
@@ -50,7 +51,7 @@ export const ALL_ITEM_LINK_KINDS: readonly ItemLinkKind[] = [
   'task',
 ];
 
-const KIND_BADGE_LABELS: Record<ItemLinkKind, string> = {
+export const KIND_BADGE_LABELS: Record<ItemLinkKind, string> = {
   note: 'Note',
   file: 'Drive',
   event: 'Calendar',
@@ -84,7 +85,7 @@ const EXCLUDED_COMPLETION_NODES = new Set([
 ]);
 
 const VALID_AT_PRECEDING_RE = /^[\s(\[{"'«‹“‘—–（【「『]$/;
-const QUERY_STOP_CHAR_RE = /[\r\n\t[\])<>`{}\\]/;
+const QUERY_STOP_CHAR_RE = /[\r\n\t|[\])<>`{}\\]/;
 const WIKILINK_FORBIDDEN_RE = /[\\\x00[\]|#\r\n]/;
 const MARKDOWN_EXT_RE = /\.(md|markdown)$/i;
 const MAX_QUERY_LENGTH = 60;
@@ -193,14 +194,54 @@ function isInsideExcludedSyntaxNode(state: EditorState, pos: number): boolean {
  * mid-word (`alice@example.com`), after `\`, after `@`, inside `[[`, or at a
  * Markdown link destination `](`.
  */
-export function isValidAtBoundary(prefix: string): boolean {
+export function isValidAtBoundary(prefix: string, inTable = false): boolean {
   if (prefix.length === 0) return true;
   const prev = prefix[prefix.length - 1]!;
-  if (!VALID_AT_PRECEDING_RE.test(prev)) return false;
+  if (!(VALID_AT_PRECEDING_RE.test(prev) || (inTable && prev === '|'))) return false;
   if (prefix.endsWith('](')) return false;
   if (prefix.endsWith('[[')) return false;
   if (hasUnclosedWikilinkBefore(prefix)) return false;
   return true;
+}
+
+/**
+ * Pure text-level `@` Item Link trigger matcher used both by CodeMirror's
+ * `findItemLinkTrigger` and by Styled Table Editor inline cell editors.
+ */
+export function findItemLinkTriggerInText(
+  text: string,
+  caret: number,
+  options: { explicit?: boolean; active?: boolean; inTable?: boolean } = {},
+): ItemLinkTriggerMatch | null {
+  const clampedCaret = Math.max(0, Math.min(caret, text.length));
+  const linePrefix = text.slice(0, clampedCaret);
+  const scanStart = Math.max(0, linePrefix.length - MAX_QUERY_LENGTH - 1);
+
+  for (let i = linePrefix.length - 1; i >= scanStart; i--) {
+    const ch = linePrefix[i]!;
+    if (ch === '@') {
+      const beforeAt = linePrefix.slice(0, i);
+      if (!isValidAtBoundary(beforeAt, options.inTable)) return null;
+
+      const query = linePrefix.slice(i + 1);
+      if (query.length > MAX_QUERY_LENGTH) return null;
+      if (/^\s/.test(query)) return null;
+      if (/\s{2}/.test(query)) return null;
+      if (/[.,;!?]\s/.test(query)) return null;
+
+      const spaces = query.match(/ /g)?.length ?? 0;
+      if (spaces > 0) {
+        if (spaces > MAX_QUERY_SPACES) return null;
+        if (!options.explicit && !options.active) return null;
+      }
+
+      return { from: i, to: clampedCaret, query };
+    }
+    if (QUERY_STOP_CHAR_RE.test(ch)) {
+      return null;
+    }
+  }
+  return null;
 }
 
 /**
@@ -216,36 +257,14 @@ export function findItemLinkTrigger(
 
   const line = state.doc.lineAt(pos);
   const linePrefix = state.sliceDoc(line.from, pos);
-  const scanStart = Math.max(0, linePrefix.length - MAX_QUERY_LENGTH - 1);
+  const inTable = isInsideTableNode(state, pos);
+  const local = findItemLinkTriggerInText(linePrefix, linePrefix.length, { ...options, inTable });
+  if (!local) return null;
 
-  for (let i = linePrefix.length - 1; i >= scanStart; i--) {
-    const ch = linePrefix[i]!;
-    if (ch === '@') {
-      const beforeAt = linePrefix.slice(0, i);
-      if (!isValidAtBoundary(beforeAt)) return null;
+  const atPos = line.from + local.from;
+  if (isInsideExcludedSyntaxNode(state, atPos)) return null;
 
-      const query = linePrefix.slice(i + 1);
-      if (query.length > MAX_QUERY_LENGTH) return null;
-      if (/^\s/.test(query)) return null;
-      if (/\s{2}/.test(query)) return null;
-      if (/[.,;!?]\s/.test(query)) return null;
-
-      const spaces = query.match(/ /g)?.length ?? 0;
-      if (spaces > 0) {
-        if (spaces > MAX_QUERY_SPACES) return null;
-        if (!options.explicit && !options.active) return null;
-      }
-
-      const atPos = line.from + i;
-      if (isInsideExcludedSyntaxNode(state, atPos)) return null;
-
-      return { from: atPos, to: pos, query };
-    }
-    if (QUERY_STOP_CHAR_RE.test(ch)) {
-      return null;
-    }
-  }
-  return null;
+  return { from: atPos, to: pos, query: local.query };
 }
 
 function stripSingleMarkdownExt(name: string): string {
@@ -370,6 +389,19 @@ function formatCompletionSubtitle(candidate: LinkCandidate): string | undefined 
   return candidate.subtitle?.trim() || undefined;
 }
 
+function isInsideTableNode(state: EditorState, pos: number): boolean {
+  const tree = ensureSyntaxTree(state, pos, 50) ?? syntaxTree(state);
+  for (let cur = tree.resolveInner(pos, -1); cur; cur = cur.parent!) {
+    if (cur.name === 'Table') return true;
+    if (!cur.parent) break;
+  }
+  return false;
+}
+
+function escapeInsertionForTableIfNeeded(state: EditorState, pos: number, insert: string): string {
+  return isInsideTableNode(state, pos) ? escapeTableCellText(insert) : insert;
+}
+
 function dispatchItemLinkInsertion(
   view: EditorView,
   completion: Completion,
@@ -377,9 +409,10 @@ function dispatchItemLinkInsertion(
   to: number,
   insert: string,
 ): void {
+  const safeInsert = escapeInsertionForTableIfNeeded(view.state, from, insert);
   view.dispatch({
-    changes: { from, to, insert },
-    selection: { anchor: from + insert.length },
+    changes: { from, to, insert: safeInsert },
+    selection: { anchor: from + safeInsert.length },
     annotations: [pickedCompletion.of(completion), isolateHistory.of('full')],
     userEvent: 'input.complete',
     scrollIntoView: true,
@@ -477,8 +510,9 @@ function applyAsyncItemLinkInsertion(
     return;
   }
 
+  const safeInsert = escapeInsertionForTableIfNeeded(view.state, from, insert);
   view.dispatch({
-    changes: { from, to, insert },
+    changes: { from, to, insert: safeInsert },
     annotations: [pickedCompletion.of(completion), isolateHistory.of('full')],
     userEvent: 'input.complete',
   });
@@ -595,6 +629,115 @@ const EMPTY_RECENT_HINT: ItemLinkCompletion = {
   },
 };
 
+export interface ItemLinkOptionGroup {
+  readonly section: string;
+  readonly items: readonly LinkCandidate[];
+  readonly siblingNotes: readonly LinkCandidate[];
+}
+
+/**
+ * Loads grouped `@` Item Link candidates (recent items on bare `@`, or live
+ * workspace search for non-empty queries) for reuse in Styled table cells.
+ */
+export async function loadItemLinkOptionGroups(
+  scope: ItemLinkAutocompleteScope,
+  query: string,
+  signal: AbortSignal,
+): Promise<ItemLinkOptionGroup[]> {
+  const enabledKinds = enabledItemLinkKinds(scope.getCapabilities?.());
+  if (enabledKinds.length === 0) return [];
+  const enabledSet = new Set<ItemLinkKind>(enabledKinds);
+  const trimmedQuery = query.trim();
+
+  if (!trimmedQuery) {
+    const rawRecent = scope.getRecentItems ? scope.getRecentItems() : readRecentItems(scope.userID);
+    const filteredRecent = rawRecent.filter((item) => {
+      if (!enabledSet.has(item.kind)) return false;
+      if (
+        scope.currentItemID
+        && (item.kind === 'note' || item.kind === 'file')
+        && item.id === scope.currentItemID
+      ) {
+        return false;
+      }
+      return true;
+    });
+    const candidates = mapRecentItemsToLinkCandidates(filteredRecent);
+    if (candidates.length === 0) return [];
+    const siblingNotes = candidates.filter((candidate) => candidate.kind === 'note');
+    return [{ section: RECENT_SECTION.name, items: candidates, siblingNotes }];
+  }
+
+  const results = await scope
+    .searchItems({ q: trimmedQuery, kinds: enabledKinds, limit: SEARCH_LIMIT_PER_KIND }, signal)
+    .catch(() => undefined);
+  if (signal.aborted || !results) return [];
+
+  const groups = mapSearchResultsToLinkCandidates(results).filter((group) => enabledSet.has(group.kind));
+  const siblingNotes = groups.find((group) => group.kind === 'note')?.items ?? [];
+  return groups
+    .filter((group) => group.items.length > 0)
+    .map((group) => ({
+      section: KIND_SECTIONS[group.kind].name,
+      items: group.items,
+      siblingNotes,
+    }));
+}
+
+/**
+ * Formats a picked `@` Item Link candidate into its final Markdown text
+ * (`[[Note]]` or `[Label](outpost-item://...)`), resolving canonical Email /
+ * Calendar URIs or verified Note wikilink targets when supported by `scope`.
+ */
+export async function resolveItemLinkInsertMarkdown(
+  scope: ItemLinkAutocompleteScope,
+  candidate: LinkCandidate,
+  siblingNotes: readonly LinkCandidate[],
+): Promise<string> {
+  const displayTitle = candidate.title.trim()
+    || (candidate.kind === 'email' ? '(No subject)' : candidate.kind === 'event' ? 'Untitled event' : candidate.taskRef || candidate.targetID);
+
+  if (candidate.kind === 'note') {
+    if (scope.supportsNoteWikilinks === false) {
+      return formatImmediateItemLink(candidate);
+    }
+    const fallbackInsert = formatNoteWikilink(candidate, siblingNotes);
+    if (!scope.resolveNoteWikilinkTarget) return fallbackInsert;
+    try {
+      const verifiedTarget = await runWithTimeout((signal) =>
+        scope.resolveNoteWikilinkTarget!(candidate, signal),
+      );
+      if (verifiedTarget) {
+        return formatVerifiedNoteWikilink(verifiedTarget, candidate);
+      }
+    } catch {
+      return fallbackInsert;
+    }
+    return fallbackInsert;
+  }
+
+  if (candidate.kind === 'contact' || candidate.kind === 'task' || candidate.kind === 'file') {
+    return formatImmediateItemLink(candidate);
+  }
+
+  const params = buildCanonicalResolveParams(candidate);
+  const fallbackURI = formatItemLinkURI(params);
+  let finalURI = fallbackURI;
+  try {
+    const resolved = await runWithTimeout((signal) => scope.resolveCanonicalURI(params, signal));
+    if (resolved?.canonical_uri && parseItemLinkURI(resolved.canonical_uri)) {
+      finalURI = resolved.canonical_uri;
+    }
+  } catch {
+    finalURI = fallbackURI;
+  }
+  return formatItemLinkMarkdown(displayTitle, finalURI);
+}
+
+export function formatItemLinkOptionSubtitle(candidate: LinkCandidate): string | undefined {
+  return formatCompletionSubtitle(candidate);
+}
+
 export const completeItemLink: CompletionSource = async (context) => {
   const { state, pos } = context;
   const scope = state.facet(itemLinkAutocompleteScope);
@@ -707,7 +850,7 @@ export const insertItemLinkTrigger: StateCommand = ({ state, dispatch }) => {
       return true;
     }
 
-    const insert = isValidAtBoundary(before) ? '@' : ' @';
+    const insert = isValidAtBoundary(before, isInsideTableNode(state, range.from)) ? '@' : ' @';
     dispatch(state.update({
       changes: { from: range.from, to: range.to, insert },
       selection: EditorSelection.cursor(range.from + insert.length),
@@ -724,7 +867,7 @@ export const insertItemLinkTrigger: StateCommand = ({ state, dispatch }) => {
     const startLine = state.doc.lineAt(range.from);
     const beforeStart = state.sliceDoc(startLine.from, range.from);
     if (!hasUnclosedWikilinkBefore(beforeStart) && !beforeStart.endsWith('](')) {
-      const prefix = isValidAtBoundary(beforeStart) ? '@' : ' @';
+      const prefix = isValidAtBoundary(beforeStart, isInsideTableNode(state, range.from)) ? '@' : ' @';
       dispatch(state.update({
         changes: { from: range.from, to: range.from, insert: prefix },
         selection: EditorSelection.cursor(range.to + prefix.length),
@@ -742,7 +885,7 @@ export const insertItemLinkTrigger: StateCommand = ({ state, dispatch }) => {
   const endLine = state.doc.lineAt(range.to);
   const beforeEnd = state.sliceDoc(endLine.from, range.to);
   if (hasUnclosedWikilinkBefore(beforeEnd) || beforeEnd.endsWith('](')) return false;
-  const insert = isValidAtBoundary(beforeEnd) ? '@' : ' @';
+  const insert = isValidAtBoundary(beforeEnd, isInsideTableNode(state, range.to)) ? '@' : ' @';
   dispatch(state.update({
     changes: { from: range.to, to: range.to, insert },
     selection: EditorSelection.cursor(range.to + insert.length),

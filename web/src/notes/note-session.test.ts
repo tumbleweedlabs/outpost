@@ -1458,4 +1458,63 @@ describe('createNoteSessionRegistry', () => {
     lease.release();
     expect(env.registry.has('user-a', 'aborted-render')).toBe(false);
   });
+
+  it('keeps cleanly loaded sessions warm in memory across unmount/remount and supports eviction', async () => {
+    const env = createRegistryHarness();
+    const lease1 = env.registry.acquire('user-a', 'note-warm');
+    await vi.advanceTimersByTimeAsync(50);
+
+    const session = lease1.entry.session;
+    expect(session.getSnapshot().loading).toBe('ready');
+    expect(session.getSnapshot().doc?.id).toBe('note-warm');
+
+    lease1.release();
+    expect(env.registry.has('user-a', 'note-warm')).toBe(false);
+    expect(env.registry.refCount('user-a', 'note-warm')).toBe(0);
+    expect(env.registry.peek('user-a', 'note-warm')?.session).toBe(session);
+
+    // Reopening reuses the warm session synchronously with doc already ready (no Opening flash).
+    const reusedEntry = env.registry.getOrCreate('user-a', 'note-warm');
+    expect(reusedEntry.session).toBe(session);
+    expect(reusedEntry.session.getSnapshot().loading).toBe('ready');
+    expect(reusedEntry.session.getSnapshot().doc?.id).toBe('note-warm');
+
+    const lease2 = env.registry.retain(reusedEntry);
+    expect(env.registry.has('user-a', 'note-warm')).toBe(true);
+    lease2.release();
+    expect(env.registry.peek('user-a', 'note-warm')?.session).toBe(session);
+
+    env.registry.evict('user-a', 'note-warm');
+    expect(env.registry.peek('user-a', 'note-warm')).toBeUndefined();
+    const freshEntry = env.registry.getOrCreate('user-a', 'note-warm');
+    expect(freshEntry.session).not.toBe(session);
+    expect(freshEntry.session.getSnapshot().loading).toBe('opening');
+  });
+
+  it('does not re-park an evicted session when another consumer releases later, and supports evictMatching', async () => {
+    const env = createRegistryHarness();
+    const leaseA = env.registry.acquire('user-a', 'note-shared');
+    const leaseB = env.registry.acquire('user-a', 'note-shared');
+    await vi.advanceTimersByTimeAsync(50);
+
+    // Evict while leaseB is still active (e.g. Scratchpad holds it while Notes deletes it).
+    env.registry.evict('user-a', 'note-shared');
+    expect(env.registry.peek('user-a', 'note-shared')).toBeUndefined();
+    leaseA.release();
+    leaseB.release();
+    expect(env.registry.peek('user-a', 'note-shared')).toBeUndefined();
+
+    // evictMatching removes parked entries matching a folder predicate without touching others.
+    const lease1 = env.registry.acquire('user-a', 'note-in-folder');
+    const lease2 = env.registry.acquire('user-a', 'note-other');
+    await vi.advanceTimersByTimeAsync(50);
+    lease1.release();
+    lease2.release();
+    expect(env.registry.peek('user-a', 'note-in-folder')).toBeDefined();
+    expect(env.registry.peek('user-a', 'note-other')).toBeDefined();
+
+    env.registry.evictMatching('user-a', (entry) => entry.itemID === 'note-in-folder');
+    expect(env.registry.peek('user-a', 'note-in-folder')).toBeUndefined();
+    expect(env.registry.peek('user-a', 'note-other')).toBeDefined();
+  });
 });

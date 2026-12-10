@@ -1283,7 +1283,7 @@
   }
 
   .notes-document-editing {
-    @apply flex min-h-0 flex-1 flex-col;
+    @apply flex min-h-0 min-w-0 w-full flex-1 flex-col;
   }
 
   /* The slim formatting bar above the note. */
@@ -1476,13 +1476,15 @@
 
 
   .notes-editor-host {
-    @apply flex min-h-0 flex-1 flex-col;
+    @apply flex min-h-0 min-w-0 w-full flex-1 flex-col;
     min-block-size: var(--notes-editor-min-block-size, 20rem);
     max-block-size: var(--notes-editor-max-block-size, calc(100dvh - 15rem));
   }
 
   .notes-editor-host .cm-editor {
     height: 100%;
+    inline-size: 100%;
+    min-inline-size: 0;
     flex: 1;
     min-height: 0;
     background: transparent;
@@ -1596,16 +1598,75 @@
     cursor: pointer;
   }
 
+  .notes-editor-host .cm-note-wikilink {
+    position: relative;
+    display: inline;
+  }
+
   .notes-editor-host .cm-note-wikilink-edit {
-    padding-inline: 0.2em;
-    margin-inline-start: 0.2em;
-    font-size: 0.75em;
+    position: absolute;
+    inset-block-end: calc(100% + 2px);
+    inset-inline-end: 0;
+    z-index: 4;
+    padding: 0.1rem 0.35rem;
+    border: 1px solid var(--border-hairline);
+    border-radius: 0.3125rem;
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-sheet);
+    font-size: 0.72rem;
+    line-height: 1.25;
     color: var(--text-secondary);
+    white-space: nowrap;
     opacity: 0;
+    pointer-events: none;
+    cursor: pointer;
+  }
+
+  .notes-editor-host .cm-note-wikilink-edit::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    inset-block-start: 100%;
+    block-size: 0.5rem;
+  }
+
+  :root[data-surface="hybrid"] .notes-editor-host .cm-note-wikilink-edit {
+    background: var(--bg-subtle);
+    box-shadow: none;
+  }
+
+  :root[data-surface="flat"] .notes-editor-host .cm-note-wikilink-edit {
+    border-radius: 0;
+    background: var(--bg-canvas);
+    border-color: var(--border-strong);
+    box-shadow: none;
   }
 
   .notes-editor-host .cm-note-wikilink:is(:hover, :focus-within) .cm-note-wikilink-edit {
     opacity: 1;
+    pointer-events: auto;
+  }
+
+  .notes-editor-host .cm-note-wikilink-edit:hover {
+    color: var(--text-primary);
+    background: var(--bg-hover);
+  }
+
+  @media (hover: none) {
+    .notes-editor-host .cm-note-wikilink-edit {
+      position: static;
+      padding-inline: 0.2em;
+      margin-inline-start: 0.2em;
+      border: 0;
+      background: transparent;
+      box-shadow: none;
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .notes-editor-host .cm-note-wikilink-edit::after {
+      display: none;
+    }
   }
 
   .notes-editor-host .cm-styled-comment-widget,
@@ -1886,6 +1947,9 @@
 }
 
 .notes-editor-host .cm-styled-toolbar button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-inline-size: 1.75rem;
   min-block-size: 1.75rem;
   padding-inline: 0.25rem;

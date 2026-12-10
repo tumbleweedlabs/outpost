@@ -4,10 +4,13 @@ import { describe, expect, it } from 'vitest';
 import { createMarkdownEditorState, createRawExtension, serializeEditorDoc } from './editor-buffer';
 import {
   collectExternalLinkCandidates,
+  collectRelativeLinkCandidates,
   ExternalLinkWidget,
   externalLinkWidgets,
   findBareExternalLinks,
   parseSafeExternalURL,
+  parseSafeRelativeLinkDestination,
+  relativeLinkDecorations,
 } from './external-links';
 import { insertLink } from './format-commands';
 import { createStandaloneMarkdownState, type StandaloneEditorSurface } from './markdown-editor';
@@ -464,4 +467,59 @@ describe('Styled mode external link decorations and widget DOM', () => {
       expect(widgets[1]!.widget.href).toBe('https://status.outpost.example/');
     },
   );
+});
+
+describe('relativeLinkDecorations', () => {
+  it('accepts safe relative and fragment destinations and rejects schemes and protocol-relative URLs', () => {
+    expect(parseSafeRelativeLinkDestination('docs/adr/0025-migration.md', { unescapeMarkdown: true })).toBe(
+      'docs/adr/0025-migration.md',
+    );
+    expect(parseSafeRelativeLinkDestination('./local.md', { unescapeMarkdown: true })).toBe('./local.md');
+    expect(parseSafeRelativeLinkDestination('../parent.md', { unescapeMarkdown: true })).toBe('../parent.md');
+    expect(parseSafeRelativeLinkDestination('#section-heading', { unescapeMarkdown: true })).toBe('#section-heading');
+    expect(parseSafeRelativeLinkDestination('<docs/with spaces.md>', { unescapeMarkdown: true })).toBe(
+      'docs/with spaces.md',
+    );
+
+    expect(parseSafeRelativeLinkDestination('https://outpost.example', { unescapeMarkdown: true })).toBeNull();
+    expect(parseSafeRelativeLinkDestination('outpost-item://note/1', { unescapeMarkdown: true })).toBeNull();
+    expect(parseSafeRelativeLinkDestination('javascript:alert(1)', { unescapeMarkdown: true })).toBeNull();
+    expect(parseSafeRelativeLinkDestination('data:text/html,hi', { unescapeMarkdown: true })).toBeNull();
+    expect(parseSafeRelativeLinkDestination('//evil.example/path', { unescapeMarkdown: true })).toBeNull();
+  });
+
+  it('collapses relative link paths when cursor is away and reveals full syntax when clicked into', () => {
+    const doc = 'Intro\n\nchange before it lands ([ADR-0025](docs/adr/0025-migration.md)) and [Bad](javascript:alert(1)).\n';
+    let state = createMarkdownEditorState({ doc, mode: 'styled', modeCompartment: new Compartment() });
+
+    const candidates = collectRelativeLinkCandidates(state);
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]!.destination).toBe('docs/adr/0025-migration.md');
+    expect(state.sliceDoc(candidates[0]!.labelFrom, candidates[0]!.labelTo)).toBe('ADR-0025');
+
+    // Cursor at start (outside link): `[` and `](docs/adr/0025-migration.md)` are hidden, label is marked.
+    const countVisible = (s: EditorState) => {
+      const items: { from: number; to: number; cls?: string }[] = [];
+      const set = s.field(relativeLinkDecorations).visible;
+      for (let iter = set.iter(); iter.value; iter.next()) {
+        items.push({ from: iter.from, to: iter.to, cls: iter.value.spec.class as string | undefined });
+      }
+      return items;
+    };
+
+    const collapsed = countVisible(state);
+    expect(collapsed).toHaveLength(3);
+    expect(state.sliceDoc(collapsed[0]!.from, collapsed[0]!.to)).toBe('[');
+    expect(state.sliceDoc(collapsed[1]!.from, collapsed[1]!.to)).toBe('ADR-0025');
+    expect(collapsed[1]!.cls).toBe('cm-styled-relative-link');
+    expect(state.sliceDoc(collapsed[2]!.from, collapsed[2]!.to)).toBe('](docs/adr/0025-migration.md)');
+
+    // Move cursor into the link label -> decorations drop and full raw source is revealed.
+    state = state.update({ selection: EditorSelection.cursor(candidates[0]!.labelFrom + 2) }).state;
+    expect(countVisible(state)).toHaveLength(0);
+
+    // Move cursor back out -> link collapses again.
+    state = state.update({ selection: EditorSelection.cursor(0) }).state;
+    expect(countVisible(state)).toHaveLength(3);
+  });
 });

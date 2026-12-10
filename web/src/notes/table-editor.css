@@ -2,31 +2,42 @@
 
 @layer components.notes {
   .outpost-cm-styled .cm-content:has(.cm-table-editor) {
+    inline-size: 100%;
+    max-inline-size: 100%;
     min-inline-size: 0;
   }
 
   .outpost-cm-styled .cm-table-editor {
+    position: relative;
     inline-size: 100%;
     max-inline-size: 100%;
     min-inline-size: 0;
-    margin-block: 0.5rem;
+    margin-block: 0.125rem 0.5rem;
     white-space: normal;
   }
 
   .outpost-cm-styled .cm-table-controls {
+    position: absolute;
+    inset-block-end: calc(100% + 0.3rem);
+    inset-inline-start: 0;
+    z-index: 10;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 0.125rem;
     inline-size: fit-content;
     max-inline-size: 100%;
-    margin-block-end: 0.35rem;
     padding: 0.2rem 0.25rem;
     border-radius: 0.4375rem;
     border: 1px solid var(--border-hairline);
     background: var(--bg-subtle);
     opacity: 0;
     pointer-events: none;
+  }
+
+  .outpost-cm-styled .cm-table-editor[data-controls-placement="below"] .cm-table-controls {
+    inset-block-end: auto;
+    inset-block-start: calc(100% + 0.3rem);
   }
 
   .outpost-cm-styled .cm-table-editor:is([data-active="true"], :focus-within) .cm-table-controls {
@@ -50,7 +61,7 @@
 
   :root[data-surface="flat"] .outpost-cm-styled .cm-table-controls {
     border-radius: 0;
-    background: transparent;
+    background: var(--bg-canvas);
     box-shadow: none;
     border-color: var(--border-strong);
   }
@@ -168,7 +179,7 @@
 
   .outpost-cm-styled .cm-table-editor-table {
     inline-size: 100%;
-    min-inline-size: max-content;
+    min-inline-size: 0;
     border-collapse: separate;
     border-spacing: 0;
     font-size: 0.875rem;
@@ -179,7 +190,6 @@
   .outpost-cm-styled .cm-table-editor-table :is(th, td) {
     position: relative;
     min-inline-size: 6rem;
-    max-inline-size: 28rem;
     padding: 0;
     vertical-align: top;
     border-inline-end: 1px solid var(--border-hairline);
