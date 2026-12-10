@@ -523,7 +523,7 @@ func TestBackfillTasksDAVIdempotent(t *testing.T) {
 	ws := h.principal.WorkspaceID
 	nowStr := db.FormatTime(now)
 
-	// Seed a legacy dated task directly in SQLite (simulating an upgraded DB from before migration 00096).
+	// Seed a legacy dated task directly in SQLite (simulating an upgraded DB from before the virtual_dav migration).
 	tid := id.MustNew(id.PrefixTask)
 	if _, err := h.store.Writer().ExecContext(ctx,
 		`INSERT INTO tasks (id, workspace_id, task_number, column_id, position, title, description, due_date, created_at, updated_at)

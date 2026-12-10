@@ -673,6 +673,7 @@ type MailDraft struct {
 	PendingSyncMessageID string `json:"pending_sync_message_id"`
 	PlainText            bool   `json:"plain_text"`
 	IdentityID           string `json:"identity_id"`
+	ThreadID             string `json:"thread_id"`
 	CalendarInviteJson   string `json:"calendar_invite_json"`
 }
 
@@ -771,6 +772,8 @@ type MailIdentity struct {
 	Version            int64  `json:"version"`
 	CreatedAt          string `json:"created_at"`
 	UpdatedAt          string `json:"updated_at"`
+	NewSignatureID     string `json:"new_signature_id"`
+	ReplySignatureID   string `json:"reply_signature_id"`
 }
 
 type MailMessage struct {
@@ -819,6 +822,9 @@ type MailMessage struct {
 	AuthDmarcPass      int64  `json:"auth_dmarc_pass"`
 	AuthBimiSelector   string `json:"auth_bimi_selector"`
 	PinnedAt           string `json:"pinned_at"`
+	DraftBumpedAt      string `json:"draft_bumped_at"`
+	ListID             string `json:"list_id"`
+	ListUnsubscribe    string `json:"list_unsubscribe"`
 	AuthSenderVerified int64  `json:"auth_sender_verified"`
 }
 
@@ -880,8 +886,37 @@ type MailRemoteImageSender struct {
 	CreatedAt   string `json:"created_at"`
 }
 
+type MailRule struct {
+	ID             string         `json:"id"`
+	WorkspaceID    string         `json:"workspace_id"`
+	MailAccountID  string         `json:"mail_account_id"`
+	Name           string         `json:"name"`
+	Enabled        bool           `json:"enabled"`
+	Position       int64          `json:"position"`
+	MatchMode      string         `json:"match_mode"`
+	ConditionsJson string         `json:"conditions_json"`
+	ActionsJson    string         `json:"actions_json"`
+	StopProcessing bool           `json:"stop_processing"`
+	MatchCount     int64          `json:"match_count"`
+	LastMatchedAt  sql.NullString `json:"last_matched_at"`
+	Version        int64          `json:"version"`
+	CreatedAt      string         `json:"created_at"`
+	UpdatedAt      string         `json:"updated_at"`
+}
+
 type MailSearchUpdate struct {
 	ID string `json:"id"`
+}
+
+type MailSignature struct {
+	ID          string `json:"id"`
+	WorkspaceID string `json:"workspace_id"`
+	Name        string `json:"name"`
+	BodyHtml    string `json:"body_html"`
+	BodyText    string `json:"body_text"`
+	Version     int64  `json:"version"`
+	CreatedAt   string `json:"created_at"`
+	UpdatedAt   string `json:"updated_at"`
 }
 
 type MailSnooze struct {

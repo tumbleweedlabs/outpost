@@ -429,7 +429,7 @@ func TestBackfillBirthdaysDAVIdempotent(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// Seed a contact directly in SQLite (as an upgraded DB from before migration 00096 would have).
+	// Seed a contact directly in SQLite (as an upgraded DB from before the virtual_dav migration would have).
 	cid := id.MustNew(id.PrefixContact)
 	uid := strings.TrimPrefix(cid, "cnt_")
 	card := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:urn:uuid:" + uid + "\r\nFN:Legacy Ada\r\nBDAY:--0314\r\nEND:VCARD\r\n"
