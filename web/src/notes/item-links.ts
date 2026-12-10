@@ -95,12 +95,16 @@ const KIND_ICON_NODES: Record<ItemLinkKind, readonly IconElementDef[]> = {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-function createKindIcon(doc: Document, kind: ItemLinkKind): SVGElement | HTMLElement {
+export function createItemKindIcon(
+  doc: Document,
+  kind: ItemLinkKind,
+  className = 'cm-styled-item-link-icon',
+): SVGElement | HTMLElement {
   const createSVG = typeof doc.createElementNS === 'function'
     ? (tag: string) => doc.createElementNS(SVG_NS, tag)
     : (tag: string) => doc.createElement(tag);
   const svg = createSVG('svg');
-  svg.setAttribute('class', 'cm-styled-item-link-icon');
+  svg.setAttribute('class', className);
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('fill', 'none');
   svg.setAttribute('stroke', 'currentColor');
@@ -210,7 +214,7 @@ export class ItemLinkWidget extends WidgetType {
     trigger.title = `Open ${KIND_LABELS[this.parsed.kind]}: ${this.plainLabel}`;
     trigger.setAttribute('aria-description', `${KIND_LABELS[this.parsed.kind]} link`);
 
-    const icon = createKindIcon(doc, this.parsed.kind);
+    const icon = createItemKindIcon(doc, this.parsed.kind);
     const labelSpan = doc.createElement('span');
     labelSpan.className = 'cm-styled-item-link-label';
     appendLabelNodes(doc, labelSpan, this.labelNodes);
