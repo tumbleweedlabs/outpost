@@ -7,6 +7,7 @@ import {
   contactsWindowQueryKey,
   getDirectionalNextPageParam,
   mergeDirectionalPages,
+  reconcileLetterAnchor,
   resolveEffectiveAnchorOffset,
   resolveJumpAnchor,
   resolveWindowStartOffset,
@@ -147,25 +148,40 @@ describe('use-contacts-window', () => {
     expect(afterEnd.hasNextPage).toBe(false);
   });
 
-  it('re-aligns anchor offset when inserts or deletes shift earlier sections', () => {
+  it('re-aligns anchor offset and reconciles letter cursor when inserts or deletes shift sections', () => {
     const anchor: WindowAnchor = { offset: 500, cursor: 'cur:M', letter: 'M' };
     const shiftedAfterDelete: ContactIndexSection[] = [
       { letter: 'A', offset: 0, count: 499, start_cursor: 'cur:A' },
       { letter: 'M', offset: 499, count: 20, start_cursor: 'cur:M' },
     ];
     expect(resolveEffectiveAnchorOffset(anchor, shiftedAfterDelete)).toBe(499);
+    expect(reconcileLetterAnchor(anchor, shiftedAfterDelete)).toBeNull();
 
-    // If M's first row was deleted so start_cursor changed, falls back to M's fresh offset.
-    const shiftedFirstRowDeleted: ContactIndexSection[] = [
-      { letter: 'A', offset: 0, count: 501, start_cursor: 'cur:A' },
-      { letter: 'M', offset: 501, count: 19, start_cursor: 'cur:M2' },
+    // If a new contact sorts first in M (or the first M row was deleted) so start_cursor
+    // changed, do not shift the old cursor's rows into the wrong slot; reconcile both cursor and offset.
+    const shiftedFirstRowChanged: ContactIndexSection[] = [
+      { letter: 'A', offset: 0, count: 500, start_cursor: 'cur:A' },
+      { letter: 'M', offset: 500, count: 21, start_cursor: 'cur:M0' },
     ];
-    expect(resolveEffectiveAnchorOffset(anchor, shiftedFirstRowDeleted)).toBe(501);
+    expect(resolveEffectiveAnchorOffset(anchor, shiftedFirstRowChanged)).toBe(500);
+    expect(reconcileLetterAnchor(anchor, shiftedFirstRowChanged)).toEqual({
+      offset: 500,
+      cursor: 'cur:M0',
+      letter: 'M',
+    });
 
-    // resolveJumpAnchor skips refetch when offset is already in loaded window.
+    // If the entire M section disappears, reconcile resets to offset 0.
+    const sectionGone: ContactIndexSection[] = [
+      { letter: 'A', offset: 0, count: 500, start_cursor: 'cur:A' },
+    ];
+    expect(reconcileLetterAnchor(anchor, sectionGone)).toEqual({ offset: 0 });
+
+    // resolveJumpAnchor skips refetch when offset is already in loaded window and preserves contactID.
     expect(resolveJumpAnchor({ offset: 12, cursor: 'at:12' }, { windowStartOffset: 10, rawLength: 5 })).toBeNull();
     expect(resolveJumpAnchor({ offset: 2, cursor: 'at:2', letter: 'A' }, { windowStartOffset: 10, rawLength: 5 }))
-      .toEqual({ offset: 2, cursor: 'at:2', letter: 'A' });
+      .toEqual({ offset: 2, cursor: 'at:2', letter: 'A', contactID: undefined });
+    expect(resolveJumpAnchor({ offset: 25, cursor: 'at:25', contactID: 'cnt_025' }, { windowStartOffset: 0, rawLength: 10 }))
+      .toEqual({ offset: 25, cursor: 'at:25', letter: undefined, contactID: 'cnt_025' });
     expect(resolveJumpAnchor({ offset: 0, cursor: 'at:0', letter: 'A' }, { windowStartOffset: 10, rawLength: 5 }))
       .toEqual({ offset: 0 });
   });

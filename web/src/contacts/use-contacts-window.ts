@@ -14,6 +14,7 @@ export interface WindowAnchor {
   offset: number;
   cursor?: string;
   letter?: string;
+  contactID?: string;
 }
 
 export interface ContactWindowPage {
@@ -86,25 +87,42 @@ export function mergeDirectionalPages(
 }
 
 /**
- * Resolves the anchor's live 0-based offset against the latest server index so
- * inserts or deletes above a jump point never misalign loaded rows or letters.
+ * Resolves the anchor's live 0-based offset against the latest server index when
+ * the anchor cursor still exactly matches a section's start_cursor.
  */
 export function resolveEffectiveAnchorOffset(
   anchor: WindowAnchor,
   sections: readonly ContactIndexSection[] | undefined,
 ): number {
   if (anchor.offset <= 0) return 0;
-  if (sections && sections.length > 0) {
-    if (anchor.cursor) {
-      const exact = sections.find((sec) => sec.start_cursor === anchor.cursor);
-      if (exact) return exact.offset;
-    }
-    if (anchor.letter) {
-      const byLetter = sections.find((sec) => sec.letter === anchor.letter);
-      if (byLetter) return byLetter.offset;
-    }
+  if (sections && sections.length > 0 && anchor.cursor) {
+    const exact = sections.find((sec) => sec.start_cursor === anchor.cursor);
+    if (exact) return exact.offset;
   }
   return anchor.offset;
+}
+
+/**
+ * When a letter-rail jump's start_cursor no longer exists in the refreshed index
+ * (for example, a new contact was inserted at the top of that letter, or the first
+ * contact was deleted), returns a fresh anchor whose cursor and offset both match
+ * the updated section so loaded rows stay aligned with their letter headings.
+ */
+export function reconcileLetterAnchor(
+  anchor: WindowAnchor,
+  sections: readonly ContactIndexSection[],
+): WindowAnchor | null {
+  if (anchor.offset <= 0 || !anchor.letter) return null;
+  if (anchor.cursor && sections.some((sec) => sec.start_cursor === anchor.cursor)) {
+    return null;
+  }
+  const byLetter = sections.find((sec) => sec.letter === anchor.letter);
+  if (!byLetter || byLetter.offset === 0) return { offset: 0 };
+  return {
+    offset: byLetter.offset,
+    cursor: byLetter.start_cursor,
+    letter: byLetter.letter,
+  };
 }
 
 export function resolveWindowStartOffset(
@@ -129,7 +147,7 @@ export function resolveJumpAnchor(
   if (offset === 0 || !target.cursor) {
     return { offset: 0 };
   }
-  return { offset, cursor: target.cursor, letter: target.letter };
+  return { offset, cursor: target.cursor, letter: target.letter, contactID: target.contactID };
 }
 
 export function useContactsWindow({
@@ -145,6 +163,7 @@ export function useContactsWindow({
     scopeKey: string;
     anchor: WindowAnchor;
     beforeEnabled: boolean;
+    settledIndexAt?: number;
   }>(() => ({
     scopeKey,
     anchor: { offset: 0 },
@@ -155,6 +174,7 @@ export function useContactsWindow({
   const inScope = anchorState.scopeKey === scopeKey;
   const anchor = inScope ? anchorState.anchor : { offset: 0 };
   const beforeEnabled = inScope ? anchorState.beforeEnabled : false;
+  const settledIndexAt = inScope ? anchorState.settledIndexAt : undefined;
   const anchorCursorKey = anchor.offset > 0 && anchor.cursor ? anchor.cursor : '';
 
   const scopeRef = useRef(scopeKey);
@@ -252,6 +272,115 @@ export function useContactsWindow({
     () => mergeDirectionalPages(beforeEnabled ? beforeQuery.data?.pages : undefined, afterQuery.data?.pages),
     [beforeEnabled, beforeQuery.data?.pages, afterQuery.data?.pages],
   );
+  const firstAfterContactID = afterQuery.data?.pages[0]?.items[0]?.id;
+
+  // Keep jumped anchors aligned with the latest index after inserts, deletes, or renames:
+  // 1) Letter-rail jumps whose section start_cursor changed re-anchor to the fresh section cursor.
+  // 2) Contact-jump reveals (no letter) re-probe their anchor contact's offset when the index refreshes.
+  useEffect(() => {
+    if (!bookID || !index.isSuccess || anchor.offset <= 0 || !anchor.cursor) return;
+
+    if (anchor.letter) {
+      const reconciled = reconcileLetterAnchor(anchor, sections);
+      if (reconciled) {
+        setAnchorState({
+          scopeKey,
+          anchor: reconciled,
+          beforeEnabled: false,
+          settledIndexAt: index.dataUpdatedAt,
+        });
+      }
+      return;
+    }
+
+    if (sections.some((sec) => sec.start_cursor === anchor.cursor)) {
+      if (settledIndexAt !== index.dataUpdatedAt) {
+        setAnchorState((prev) =>
+          prev.scopeKey === scopeKey ? { ...prev, settledIndexAt: index.dataUpdatedAt } : prev,
+        );
+      }
+      return;
+    }
+
+    if (settledIndexAt === undefined) {
+      setAnchorState((prev) =>
+        prev.scopeKey === scopeKey ? { ...prev, settledIndexAt: index.dataUpdatedAt } : prev,
+      );
+      return;
+    }
+    if (settledIndexAt === index.dataUpdatedAt) return;
+
+    const probeContactID = firstAfterContactID ?? anchor.contactID;
+    if (!probeContactID) {
+      setAnchorState({
+        scopeKey,
+        anchor: { offset: 0 },
+        beforeEnabled: false,
+        settledIndexAt: index.dataUpdatedAt,
+      });
+      return;
+    }
+
+    const controller = new AbortController();
+    const targetUpdatedAt = index.dataUpdatedAt;
+    void (async () => {
+      try {
+        const res = await apiClient.GET('/api/v1/address-books/{id}/contacts/index', {
+          params: {
+            path: { id: bookID },
+            query: { sort, group_id: groupID || undefined, contact_id: probeContactID },
+          },
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted || scopeRef.current !== scopeKey) return;
+        if (res.error) {
+          if (res.response.status === 404) {
+            setAnchorState({
+              scopeKey,
+              anchor: { offset: 0 },
+              beforeEnabled: false,
+              settledIndexAt: targetUpdatedAt,
+            });
+          } else {
+            setAnchorState((prev) =>
+              prev.scopeKey === scopeKey ? { ...prev, settledIndexAt: targetUpdatedAt } : prev,
+            );
+          }
+          return;
+        }
+        const jump = res.data?.contact_jump;
+        if (!jump || jump.offset === 0) {
+          setAnchorState({
+            scopeKey,
+            anchor: { offset: 0 },
+            beforeEnabled: false,
+            settledIndexAt: targetUpdatedAt,
+          });
+          return;
+        }
+        setAnchorState((prev) => {
+          if (prev.scopeKey !== scopeKey || prev.anchor.cursor !== anchor.cursor) return prev;
+          if (jump.cursor === prev.anchor.cursor) {
+            return {
+              ...prev,
+              anchor: { ...prev.anchor, offset: jump.offset, contactID: probeContactID },
+              settledIndexAt: targetUpdatedAt,
+            };
+          }
+          return {
+            scopeKey,
+            anchor: { offset: jump.offset, cursor: jump.cursor, contactID: probeContactID },
+            beforeEnabled: false,
+            settledIndexAt: targetUpdatedAt,
+          };
+        });
+      } catch {
+        // Ignore aborted or transient probe failures.
+      }
+    })();
+
+    return () => controller.abort();
+  }, [bookID, groupID, sort, scopeKey, index.isSuccess, index.dataUpdatedAt, sections, anchor, settledIndexAt, firstAfterContactID]);
 
   const hasPreviousPage = Boolean(
     anchorCursorKey && (
@@ -291,7 +420,7 @@ export function useContactsWindow({
     const offset = Math.max(0, target.offset);
     const next: WindowAnchor = offset === 0 || !target.cursor
       ? { offset: 0 }
-      : { offset, cursor: target.cursor, letter: target.letter };
+      : { offset, cursor: target.cursor, letter: target.letter, contactID: target.contactID };
     setAnchorState({ scopeKey: targetScopeKey, anchor: next, beforeEnabled: false });
   }, [userID, sort]);
 

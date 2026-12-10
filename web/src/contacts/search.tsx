@@ -71,7 +71,10 @@ function ContactsSearchEnd({
     if (!visible) return;
     const element = marker.current;
     if (!element) return;
-    const options: IntersectionObserverInit & { scrollMargin?: string } = { scrollMargin: SEARCH_LOAD_AHEAD };
+    const options: IntersectionObserverInit & { scrollMargin?: string } = {
+      rootMargin: SEARCH_LOAD_AHEAD,
+      scrollMargin: SEARCH_LOAD_AHEAD,
+    };
     const observer = new IntersectionObserver((entries) => setNear(entries.at(-1)?.isIntersecting ?? false), options);
     observer.observe(element);
     return () => observer.disconnect();
@@ -85,7 +88,11 @@ function ContactsSearchEnd({
 
   if (!hasNextPage && !isFetchNextPageError) return null;
   return (
-    <li ref={marker} className="contacts-search-end">
+    <li
+      ref={marker}
+      className="contacts-search-end"
+      aria-hidden={!isFetchNextPageError && !isFetching ? 'true' : undefined}
+    >
       {isFetchNextPageError ? (
         <>
           <span role="status">Could not load more matches.</span>
@@ -93,9 +100,9 @@ function ContactsSearchEnd({
             Try again
           </button>
         </>
-      ) : (
+      ) : isFetching ? (
         <span role="status">Loading more matches…</span>
-      )}
+      ) : null}
     </li>
   );
 }
