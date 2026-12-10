@@ -1,6 +1,7 @@
 import { useLocation } from '@tanstack/react-router';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { keyboardLayout, refreshKeyboardLayout } from './keyboard-layout';
+export { keyboardLayout } from './keyboard-layout';
 import {
   createShortcutMatcher,
   destructiveShortcutActions,
@@ -246,7 +247,7 @@ function onGlobalKeyDown(event: KeyboardEvent) {
   if (shouldIgnoreShortcutKeyEvent(event)) return;
   if (event.key === 'Alt') refreshKeyboardLayout();
   if (['Control', 'Meta', 'Alt', 'Shift'].includes(event.key)) return;
-  if (document.querySelector('.dialog[data-open], dialog[open]:not([data-draft-editor])')) {
+  if (document.querySelector('.dialog[data-open], dialog[open]:not([data-draft-editor]), [data-pillar-switcher]')) {
     globalCoordinator.reset();
     return;
   }
@@ -335,13 +336,25 @@ export function useShortcuts(
   }, [onAction]);
   const pathname = useLocation({ select: (location) => location.pathname });
   const pillar = activePillar === undefined ? pillarScopeForPath(pathname) : activePillar;
+  // Single-stroke `nav.switchPillar` bindings are coordinated directly by
+  // PillarSwitcher so forward/Shift-reverse, held-modifier repeat taps, and
+  // modifier-release commit work cleanly without competing preventDefault calls.
+  // Two-key chord overrides (e.g. `g p`) still flow through the shared coordinator.
+  const registeredDefinitions = useMemo(
+    () => definitions.filter((definition) => {
+      if (definition.id !== 'nav.switchPillar') return true;
+      const parsed = parseBinding(definition.binding);
+      return Boolean(parsed && parsed.length > 1);
+    }),
+    [definitions],
+  );
 
   useEffect(() => {
     if (paused) return;
     const wasEmpty = globalCoordinator.size === 0;
     const unregister = globalCoordinator.register({
       order,
-      definitions,
+      definitions: registeredDefinitions,
       activePillar: pillar,
       onAction: (action) => onActionRef.current(action),
     });
@@ -350,5 +363,5 @@ export function useShortcuts(
       unregister();
       if (globalCoordinator.size === 0) detachGlobalListeners();
     };
-  }, [order, paused, definitions, pillar]);
+  }, [order, paused, registeredDefinitions, pillar]);
 }

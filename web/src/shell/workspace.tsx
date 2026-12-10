@@ -27,6 +27,7 @@ import { WorkbenchStub } from '../workbench/workbench-stub';
 import { createPillarForPath, primaryCreateAction, runRegisteredCreateHandler, useCreateRegistry } from './create-actions';
 import { clearAllDraftsForUser, useCrossPillarUnloadGuard } from './drafts';
 import { flushHeldDeletes } from './held-deletes';
+import { PillarSwitcher, type SwitcherDirection } from './pillar-switcher';
 import { pillars } from './pillars';
 import { Rail } from './rail';
 import { activePillarForPath } from './search-entries';
@@ -79,6 +80,7 @@ function WorkspaceChrome({ user }: { user: User }) {
   const setSidebarOpen = useShellState((s) => s.setSidebarOpen);
   const toggleRail = useShellState((s) => s.toggleRail);
   const titleUnreadCount = useMailShellSlots((s) => s.titleUnreadCount);
+  const openPillarSwitcherRef = useRef<((direction?: SwitcherDirection) => void) | null>(null);
 
   useEffect(() => {
     if (prefs) applyAppearance({ theme: prefs.theme, mode: prefs.mode, surface: prefs.surface });
@@ -125,6 +127,7 @@ function WorkspaceChrome({ user }: { user: User }) {
           focusHeaderSearch(activePillarForPath(path) ?? null);
         }
         break;
+      case 'nav.switchPillar': openPillarSwitcherRef.current?.(); break;
       case 'nav.settings': void navigate({ to: '/settings' }); break;
       case 'nav.admin': if (user.is_admin) void navigate({ to: '/admin' }); break;
     }
@@ -207,6 +210,13 @@ function WorkspaceChrome({ user }: { user: User }) {
               timezone={prefs.calendar_timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'}
               desktop={prefs.tasks_desktop_notifications} />}
             <ToastHost shortcuts={shortcuts} />
+            <PillarSwitcher
+              userID={user.id}
+              path={path}
+              shortcuts={shortcuts}
+              onOpen={() => setShortcutCardOpen(false)}
+              openManualRef={openPillarSwitcherRef}
+            />
             {shortcutCardOpen && <ShortcutCard shortcuts={shortcuts} path={path} close={() => setShortcutCardOpen(false)} />}
           </div>
         </DriveUploads>
