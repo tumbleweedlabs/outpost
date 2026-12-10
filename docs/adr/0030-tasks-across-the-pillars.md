@@ -10,7 +10,7 @@ Tasks live in their own Pillar ([ADR-0028](0028-tasks-storage-api-and-realtime.m
 
 ### The Tasks calendar
 
-- **Tasks appear on the Calendar through one built-in, read-only calendar called "Tasks".** It has no events of its own and can't be edited, shared or deleted.
+- **Tasks appear on the Calendar through one built-in, read-only calendar called "Tasks".** It has no events of its own and can't be edited, shared or deleted. When enabled, it is also exposed as a read-only `VEVENT` collection over Outpost's embedded CalDAV server (`/dav/<handle>/calendars/_tasks/`, [ADR-0004](0004-caldav-carddav-and-external-sync.md)) by default, with a nested "Show on other devices" opt-out toggle in Settings → Calendar; two-way `VTODO` sync remains out of scope.
 - **Two levels, the same as Birthdays.** Settings → Calendar has a switch for the Birthdays calendar and one for the Tasks calendar, both on by default. Turning one off removes it from the Calendar, sidebar entry included. While it is on, its checkbox in the sidebar shows or hides it on the grid like any other calendar, and that choice is saved for the account. Birthdays changes to match: it is already on by default today, and gains this separate enabled switch vs. sidebar visibility checkbox.
 - **It shows every open Task and Subtask with a due date,** plus the ones finished that day, crossed out. Tasks with no due date never appear.
 - **Every task is the same height as an all-day chip.** A date-only task sits in the all-day strip. A task with a due time sits at that time in the day and week views, still at chip height, so a task never looks like a booked block of time.
