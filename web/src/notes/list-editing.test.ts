@@ -16,6 +16,7 @@ function makeNoteState(doc: string, mode: EditorMode, anchor: number, head = anc
     mode,
     modeCompartment: new Compartment(),
   });
+  ensureSyntaxTree(base, base.doc.length, 5000);
   return base.update({ selection: EditorSelection.range(anchor, head) }).state;
 }
 
@@ -26,6 +27,7 @@ function makeStandaloneState(
   head = anchor,
 ): EditorState {
   const base = createStandaloneMarkdownState({ doc, surface });
+  ensureSyntaxTree(base, base.doc.length, 5000);
   return base.update({ selection: EditorSelection.range(anchor, head) }).state;
 }
 
@@ -76,7 +78,7 @@ function hasKeyBinding(state: EditorState, key: 'Tab' | 'Shift-Tab'): boolean {
 }
 
 function countListAncestorsAtLine(state: EditorState, lineNumber: number): { ordered: number; bullet: number; code: boolean } {
-  const tree = ensureSyntaxTree(state, state.doc.length, 50)!;
+  const tree = ensureSyntaxTree(state, state.doc.length, 5000)!;
   const line = state.doc.line(lineNumber);
   let ordered = 0;
   let bullet = 0;
@@ -664,7 +666,7 @@ describe('list-aware Tab and Shift+Tab indentation, ordered renumbering, and sur
       '  - [ ] Child task',
     ].join('\n');
     const state = makeNoteState(doc, 'styled', 0);
-    const tree = ensureSyntaxTree(state, state.doc.length, 50)!;
+    const tree = ensureSyntaxTree(state, state.doc.length, 5000)!;
 
     const indentAtLine = (lineNumber: number) => {
       const line = state.doc.line(lineNumber);

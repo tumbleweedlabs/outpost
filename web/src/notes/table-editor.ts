@@ -1,5 +1,5 @@
 import { isolateHistory, redo, undo } from '@codemirror/commands';
-import { syntaxTree } from '@codemirror/language';
+import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import {
   Annotation,
   EditorSelection,
@@ -2673,7 +2673,11 @@ function buildTableEditorState(
   const lineEnding: '\r\n' | '\n' = state.lineBreak === '\r\n' ? '\r\n' : '\n';
   const rawFound: Array<{ from: number; to: number; source: string; model: TableModel }> = [];
 
-  syntaxTree(state).iterate({
+  let tree = syntaxTree(state);
+  if (tree.length < state.doc.length && state.doc.length <= 100_000) {
+    tree = ensureSyntaxTree(state, state.doc.length, 500) ?? tree;
+  }
+  tree.iterate({
     from: markdownStart,
     enter({ name, from, to, node }) {
       if (to <= markdownStart || name === 'Frontmatter') return false;
