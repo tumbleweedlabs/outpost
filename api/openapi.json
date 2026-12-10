@@ -8935,13 +8935,19 @@
               "null"
             ]
           },
+          "pinned_count": {
+            "description": "Pinned Markdown notes across the Workspace Notes tree.",
+            "format": "int64",
+            "type": "integer"
+          },
           "unavailable": {
             "type": "string"
           }
         },
         "required": [
           "items",
-          "note_counts"
+          "note_counts",
+          "pinned_count"
         ],
         "type": "object"
       },
@@ -47632,6 +47638,16 @@
             "schema": {
               "description": "Optional Workspace Notes folder or descendant ID.",
               "type": "string"
+            }
+          },
+          {
+            "description": "List only pinned notes.",
+            "explode": false,
+            "in": "query",
+            "name": "pinned",
+            "schema": {
+              "description": "List only pinned notes.",
+              "type": "boolean"
             }
           },
           {

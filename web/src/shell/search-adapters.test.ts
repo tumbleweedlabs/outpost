@@ -439,6 +439,7 @@ describe('driveSearchAdapter', () => {
         items: [{ id: 'fld_notes', name: 'Notes', path: 'Notes' }],
         former_folders: [],
         note_counts: [],
+        pinned_count: 0,
       },
       browserTimezone: 'UTC',
       navigate,

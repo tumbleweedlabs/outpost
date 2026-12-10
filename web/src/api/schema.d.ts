@@ -8185,6 +8185,11 @@ export interface components {
             items: components["schemas"]["NoteFolder"][] | null;
             /** @description Notes directly inside each folder of the Notes tree. Folders with no notes are left out. */
             note_counts: components["schemas"]["NoteFolderCount"][] | null;
+            /**
+             * Format: int64
+             * @description Pinned Markdown notes across the Workspace Notes tree.
+             */
+            pinned_count: number;
             unavailable?: string;
         };
         NoteLinkTarget: {
@@ -32125,6 +32130,8 @@ export interface operations {
                 tag?: string[] | null;
                 /** @description Optional Workspace Notes folder or descendant ID. */
                 parent_id?: string;
+                /** @description List only pinned notes. */
+                pinned?: boolean;
                 /** @description Include a bounded Markdown prefix for each available note. */
                 preview?: boolean;
                 /** @description List only notes directly in the selected folder. */

@@ -49,6 +49,7 @@ type NoteFolderList struct {
 	Unavailable   string            `json:"unavailable,omitempty"`
 	FormerFolders []string          `json:"former_folders,omitempty"`
 	NoteCounts    []NoteFolderCount `json:"note_counts" doc:"Notes directly inside each folder of the Notes tree. Folders with no notes are left out."`
+	PinnedCount   int64             `json:"pinned_count" doc:"Pinned Markdown notes across the Workspace Notes tree."`
 }
 
 type NoteFolderCount struct {
@@ -213,6 +214,10 @@ func (s *Service) ListNoteFolders(ctx context.Context, workspaceID string) (Note
 		for _, count := range counts {
 			out.NoteCounts = append(out.NoteCounts, NoteFolderCount{FolderID: count.ParentID, Count: count.NoteCount})
 		}
+		out.PinnedCount, err = q.CountPinnedNotes(ctx, workspaceID)
+		if err != nil {
+			return err
+		}
 		return nil
 	})
 	return out, err
@@ -221,6 +226,7 @@ func (s *Service) ListNoteFolders(ctx context.Context, workspaceID string) (Note
 type NoteListOptions struct {
 	ParentID string
 	Tags     []string
+	Pinned   bool
 	Direct   bool
 	Preview  bool
 	Sort     string
@@ -264,7 +270,13 @@ func (s *Service) ListNotes(ctx context.Context, workspaceID string, opts NoteLi
 	if opts.Direct {
 		params.Direct = 1
 	}
+	if opts.Pinned {
+		params.PinnedOnly = 1
+	}
 	scope := workspaceID + ":" + opts.ParentID + ":" + opts.Sort + ":" + strconv.FormatBool(opts.Direct) + ":"
+	if opts.Pinned {
+		scope += "pinned:"
+	}
 	if len(tags) > 0 {
 		scope += "tags=" + strings.Join(tags, ",") + ":"
 	}
