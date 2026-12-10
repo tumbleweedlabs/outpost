@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/emersion/go-ical"
+
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
@@ -109,14 +111,22 @@ func (s *Service) RespondToEmailInvitation(ctx context.Context, p *authctx.Princ
 		if err != nil {
 			return err
 		}
-		if inv.RecurrenceID != "" {
-			allowed, reason := canReplyEmailInvitation(EmailInvitationView{}, inv, msg, synced, local)
-			if !allowed {
-				return httpx.NewProblem(409, "cannot_reply", reason)
-			}
-		}
 		if synced != nil {
 			// The provider tells the organizer.
+			if inv.RecurrenceID != "" {
+				if allowed, reason := canReplyEmailInvitation(ctx, EmailInvitationView{}, inv, msg, synced, local); !allowed {
+					return httpx.NewProblem(409, "cannot_reply", reason)
+				}
+				if ParticipationForOccurrence(synced.row.Ical, synced.address, inv.RecurrenceID) == status {
+					return nil
+				}
+				payload, err := respondOccurrence(ctx, synced.row.Ical, synced.address, inv.RecurrenceID, status)
+				if err != nil {
+					return OccurrenceError(err)
+				}
+				_, err = s.ReplaceEventTx(ctx, q, OriginInvitation(), synced.row, synced.row.CalendarID, payload)
+				return err
+			}
 			if Participation(synced.row.Ical, synced.address) == status {
 				return nil
 			}
@@ -127,7 +137,10 @@ func (s *Service) RespondToEmailInvitation(ctx context.Context, p *authctx.Princ
 			_, err = s.ReplaceEventTx(ctx, q, OriginInvitation(), synced.row, synced.row.CalendarID, payload)
 			return err
 		}
-		view := EmailInvitationView{State: "new"}
+		view := EmailInvitationView{
+			State:   "new",
+			Trusted: sameInvitationAddress(msg.From, inv.Organizer.Address),
+		}
 		if local != nil {
 			view.State = map[InvitationOrder]string{
 				InvitationNewer: "newer", InvitationSame: "current", InvitationOlder: "outdated",
@@ -135,14 +148,14 @@ func (s *Service) RespondToEmailInvitation(ctx context.Context, p *authctx.Princ
 		} else if view.cancelled, err = cancelledInvitationTx(ctx, q, workspace, inv); err != nil {
 			return err
 		}
-		if allowed, reason := canReplyEmailInvitation(view, inv, msg, nil, local); !allowed {
+		if allowed, reason := canReplyEmailInvitation(ctx, view, inv, msg, nil, local); !allowed {
 			return httpx.NewProblem(409, "cannot_reply", reason)
 		}
 		var row sqlcgen.CalendarEvent
 		var address string
 		if local != nil {
 			row, address = local.row, local.address
-			if view.State == "newer" && sameInvitationAddress(msg.From, inv.Organizer.Address) {
+			if view.State == "newer" && view.Trusted {
 				// Answering a newer invitation from the organizer saves it first.
 				applied, deleted, err := ApplyInvitation(row.Ical, inv)
 				if err != nil {
@@ -183,10 +196,16 @@ func (s *Service) RespondToEmailInvitation(ctx context.Context, p *authctx.Princ
 		if err := s.rememberInvitationTx(ctx, q, row, msg, address); err != nil {
 			return err
 		}
-		if Participation(row.Ical, address) == status {
+		var scope EventScope
+		if inv.RecurrenceID != "" {
+			scope = EventScope{Scope: "occurrence", RecurrenceID: inv.RecurrenceID}
+			if ParticipationForOccurrence(row.Ical, address, inv.RecurrenceID) == status {
+				return nil
+			}
+		} else if allVEventsHaveParticipation(row.Ical, address, status) {
 			return nil
 		}
-		_, err = s.AnswerLocalInvitationTx(ctx, q, OriginInvitation(), p.UserID, row, msg.AccountID, address, status, EventScope{}, msg.MessageIDHeader, msg.References)
+		_, err = s.AnswerLocalInvitationTx(ctx, q, OriginInvitation(), p.UserID, row, msg.AccountID, address, status, scope, msg.MessageIDHeader, msg.References)
 		return err
 	})
 	return remember, err
@@ -213,6 +232,9 @@ func (s *Service) ApplyEmailInvitation(ctx context.Context, p *authctx.Principal
 		if inv.Method == MethodReply {
 			payload, _, err := ApplyReply(local.row.Ical, inv)
 			if err != nil {
+				if errors.Is(err, ErrOccurrenceNotFound) || errors.Is(err, ErrSeriesSplit) {
+					return OccurrenceError(err)
+				}
 				return FieldsError(err)
 			}
 			_, err = s.ReplaceEventTx(ctx, q, OriginInvitation(), local.row, local.row.CalendarID, payload)
@@ -274,7 +296,7 @@ func invitationCopiesTx(ctx context.Context, q *sqlcgen.Queries, workspaceID str
 			return nil, nil, err
 		}
 		if address != "" {
-			if Participation(row.Ical, address) == "" {
+			if ParticipationForOccurrence(row.Ical, address, inv.RecurrenceID) == "" && anyVEventParticipation(row.Ical, address) == "" {
 				continue
 			}
 			c := &invitationCopy{row: row, calendar: cal, address: address, synced: true}
@@ -374,7 +396,7 @@ func invitationViewTx(ctx context.Context, q *sqlcgen.Queries, workspaceID strin
 	}
 	if saved != nil {
 		view.Saved = &EmailInvitationSaved{EventID: saved.row.ID, CalendarID: saved.row.CalendarID, Synced: saved.synced}
-		if status := Participation(saved.row.Ical, saved.address); status != "" {
+		if status := savedInvitationParticipation(saved.row.Ical, saved.address, inv.RecurrenceID); status != "" {
 			view.Status = status
 		}
 		switch CompareInvitation(saved.row.Ical, inv) {
@@ -386,7 +408,7 @@ func invitationViewTx(ctx context.Context, q *sqlcgen.Queries, workspaceID strin
 			view.State = "outdated"
 		}
 		if inv.Method == MethodRequest && view.State == "newer" && inv.Stored != "" {
-			view.Changes = ChangedFields(inv.Stored, saved.row.Ical)
+			view.Changes = invitationChangedFields(ctx, inv, saved.row.Ical)
 		}
 	}
 	if inv.Method == MethodRequest && inv.Event.Availability != "free" {
@@ -400,19 +422,100 @@ func invitationViewTx(ctx context.Context, q *sqlcgen.Queries, workspaceID strin
 			return view, err
 		}
 	}
-	view.CanReply, view.ReplyBlocked = canReplyEmailInvitation(view, inv, msg, synced, local)
+	view.CanReply, view.ReplyBlocked = canReplyEmailInvitation(ctx, view, inv, msg, synced, local)
 	view.CanApply = canApplyEmailInvitation(view, inv, local)
 	return view, nil
 }
 
-func canReplyEmailInvitation(view EmailInvitationView, inv Invitation, msg EmailInvitationMessage, synced, local *invitationCopy) (bool, string) {
+func savedInvitationParticipation(raw, address, recurrenceID string) string {
+	if address == "" {
+		return ""
+	}
+	cal, err := decodeCalendar(raw)
+	if err != nil {
+		return ""
+	}
+	if recurrenceID == "" && !hasMasterEvent(cal) {
+		return ""
+	}
+	return componentParticipation(componentForOccurrence(cal, recurrenceID), address)
+}
+
+func invitationChangedFields(ctx context.Context, inv Invitation, savedRaw string) []FieldChange {
+	if inv.RecurrenceID == "" {
+		return ChangedFields(inv.Stored, savedRaw)
+	}
+	remoteRaw, err := occurrenceComparableRaw(inv.cal, inv.RecurrenceID)
+	if err != nil {
+		return ChangedFields(inv.Stored, savedRaw)
+	}
+	sel, err := readSeriesSelection(ctx, savedRaw, inv.RecurrenceID)
+	if err != nil {
+		return []FieldChange{}
+	}
+	source := sel.master
+	if sel.effective != nil {
+		source = *sel.effective
+	}
+	eventRaw := source.raw
+	if sel.exact == nil {
+		rebased, err := rebaseComponent(source, sel.start, sel.end, sel.period)
+		if err != nil {
+			return []FieldChange{}
+		}
+		eventRaw = rebased
+	}
+	eventRaw = editComponent(source.event, eventRaw, clearSchedule())
+	return ChangedFields(remoteRaw, sel.object(eventRaw))
+}
+
+func occurrenceComparableRaw(cal *ical.Calendar, recurrenceID string) (string, error) {
+	if cal == nil {
+		return "", ErrInvitation
+	}
+	comp := savedComponent(cal, recurrenceID)
+	if comp == nil {
+		events := cal.Events()
+		if len(events) == 0 {
+			return "", ErrInvitation
+		}
+		comp = events[0].Component
+	}
+	shown := ical.NewCalendar()
+	for _, child := range cal.Children {
+		if child.Name == ical.CompTimezone {
+			shown.Children = append(shown.Children, child)
+		}
+	}
+	single := ical.NewComponent(ical.CompEvent)
+	for name, props := range comp.Props {
+		if name != ical.PropRecurrenceID {
+			single.Props[name] = props
+		}
+	}
+	if single.Props.Get(ical.PropDateTimeStart) == nil {
+		if rid := comp.Props.Get(ical.PropRecurrenceID); rid != nil {
+			start := *rid
+			start.Name = ical.PropDateTimeStart
+			single.Props.Set(&start)
+		}
+	}
+	shown.Children = append(shown.Children, single)
+	return encodeCalendar(shown)
+}
+
+func canReplyEmailInvitation(ctx context.Context, view EmailInvitationView, inv Invitation, msg EmailInvitationMessage, synced, local *invitationCopy) (bool, string) {
 	switch {
 	case inv.Method != MethodRequest:
 		return false, ""
-	case inv.RecurrenceID != "":
-		// Respond and BuildReply answer the whole series.
-		return false, "This message is about one occurrence of a repeating event. Answering a single occurrence isn't supported yet."
+	case inv.multipleOccurrences():
+		return false, "This message covers multiple occurrences of a repeating event. Answer each occurrence in Calendar."
 	case synced != nil:
+		if inv.RecurrenceID != "" {
+			if _, err := readSeriesSelection(ctx, synced.row.Ical, inv.RecurrenceID); err != nil {
+				return false, "This occurrence is no longer in your Calendar."
+			}
+		}
 		return true, ""
 	case view.cancelled:
 		return false, "The organizer cancelled this event."
@@ -425,6 +528,16 @@ func canReplyEmailInvitation(view EmailInvitationView, inv Invitation, msg Email
 		saved, err := SavedInvitation(local.row.Ical)
 		if err != nil || !sameInvitationAddress(saved.Organizer.Address, inv.Organizer.Address) {
 			return false, "This invitation's organizer doesn't match the event in your Calendar."
+		}
+		if inv.RecurrenceID != "" {
+			if !local.row.Recurring {
+				return false, "This message is about one occurrence of a repeating event, but the saved event doesn't repeat."
+			}
+			if !(view.State == "newer" && view.Trusted) {
+				if _, err := readSeriesSelection(ctx, local.row.Ical, inv.RecurrenceID); err != nil {
+					return false, "This occurrence is no longer in your Calendar."
+				}
+			}
 		}
 	}
 	if _, ok := inv.Attendee(msg.AccountEmail); !ok {
@@ -450,14 +563,17 @@ func canApplyEmailInvitation(view EmailInvitationView, inv Invitation, local *in
 	}
 	switch inv.Method {
 	case MethodReply:
-		if view.Replier == nil || inv.RecurrenceID != "" || !view.organizes {
+		if view.Replier == nil || !view.organizes {
 			return false
 		}
 		// A newer reply with the answer already shown is still taken, so an
 		// older answer that arrives after it can't win.
-		_, ok := saved.Attendee(view.Replier.Address)
+		_, ok := saved.AttendeeForOccurrence(view.Replier.Address, inv.RecurrenceID)
 		return ok && ReplyIsNewer(local.row.Ical, inv)
 	default:
+		if inv.RecurrenceID != "" && !local.row.Recurring {
+			return false
+		}
 		return view.State == "newer"
 	}
 }

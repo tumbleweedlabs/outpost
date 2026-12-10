@@ -1,6 +1,7 @@
 package calendar
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -62,8 +63,8 @@ type Invitation struct {
 	// the message covers occurrences only. Instants are in UTC.
 	Event Payload
 	// Stored is the event as it is saved to a Calendar: the message without
-	// METHOD. It is empty when the message covers occurrences only, which
-	// can only change an event already saved.
+	// METHOD. It is empty for occurrence-only CANCEL/REPLY messages, which can
+	// only update an event already saved.
 	Stored string
 
 	cal *ical.Calendar
@@ -179,9 +180,24 @@ func decodeInvitation(cal *ical.Calendar, method string) (Invitation, error) {
 		inv.Stored = stored
 		inv.Event, err = Inspect(stored)
 	} else {
-		inv.RecurrenceID, _, err = projectDateTime(first.Props.Get(ical.PropRecurrenceID))
+		rid := first.Props.Get(ical.PropRecurrenceID)
+		var zone string
+		inv.RecurrenceID, zone, err = projectDateTime(rid)
+		if err == nil && zone != "" {
+			if wall, werr := recurrenceWall(rid); werr == nil {
+				clocks := newOccurrenceClocks(cal, wall.AddDate(0, 0, 2))
+				if oid, oerr := clocks.parse(rid); oerr == nil && oid.absolute {
+					inv.RecurrenceID = oid.key()
+				}
+			}
+		}
 		if err == nil {
 			inv.Event, err = occurrenceDisplay(cal, first)
+		}
+		if err == nil && method == MethodRequest {
+			if _, inspectErr := Inspect(stored); inspectErr == nil {
+				inv.Stored = stored
+			}
 		}
 	}
 	if err != nil {
@@ -243,6 +259,10 @@ func (inv Invitation) IsOrganizer(address string) bool {
 	return address != "" && AttendeeKey(address) == AttendeeKey(inv.Organizer.Address)
 }
 
+func (inv Invitation) multipleOccurrences() bool {
+	return inv.RecurrenceID != "" && inv.cal != nil && len(inv.cal.Events()) > 1
+}
+
 func participationName(partstat string) string {
 	if partstat == "" {
 		return ParticipationNeedsAction
@@ -272,7 +292,9 @@ func componentVersion(event *ical.Component) (int, time.Time) {
 }
 
 // storedInvitation is the message as a calendar object: METHOD removed, as
-// CalDAV and the Calendar store require.
+// CalDAV and the Calendar store require. Any standalone RECURRENCE-ID event
+// that omits DTSTART gets DTSTART copied from RECURRENCE-ID on a cloned
+// component so cal is never mutated.
 func storedInvitation(cal *ical.Calendar) (string, error) {
 	copied := ical.NewCalendar()
 	for name, props := range cal.Props {
@@ -280,7 +302,24 @@ func storedInvitation(cal *ical.Calendar) (string, error) {
 			copied.Props[name] = props
 		}
 	}
-	copied.Children = cal.Children
+	copied.Children = make([]*ical.Component, 0, len(cal.Children))
+	for _, child := range cal.Children {
+		if child.Name == ical.CompEvent && child.Props.Get(ical.PropDateTimeStart) == nil {
+			if rid := child.Props.Get(ical.PropRecurrenceID); rid != nil {
+				clone := ical.NewComponent(child.Name)
+				for name, props := range child.Props {
+					clone.Props[name] = props
+				}
+				clone.Children = child.Children
+				start := *rid
+				start.Name = ical.PropDateTimeStart
+				clone.Props.Set(&start)
+				copied.Children = append(copied.Children, clone)
+				continue
+			}
+		}
+		copied.Children = append(copied.Children, child)
+	}
 	return encodeCalendar(copied)
 }
 
@@ -378,13 +417,24 @@ func CompareInvitation(stored string, inv Invitation) InvitationOrder {
 // master.
 func savedComponent(cal *ical.Calendar, recurrenceID string) *ical.Component {
 	var master *ical.Component
+	var clocks *occurrenceClocks
 	for _, event := range cal.Events() {
 		rid := event.Props.Get(ical.PropRecurrenceID)
 		if rid == nil {
 			master = event.Component
 			continue
 		}
-		if recurrenceID != "" && sameRecurrenceID(rid, recurrenceID) {
+		if recurrenceID == "" {
+			continue
+		}
+		if sameRecurrenceID(rid, recurrenceID) {
+			return event.Component
+		}
+		if clocks == nil {
+			c := newOccurrenceClocks(cal, maxCalendarWall(cal).AddDate(0, 0, 2))
+			clocks = &c
+		}
+		if oid, err := clocks.parse(rid); err == nil && oid.key() == recurrenceID {
 			return event.Component
 		}
 	}
@@ -396,12 +446,53 @@ func sameRecurrenceID(prop *ical.Prop, recurrenceID string) bool {
 	return err == nil && utcInstant(value) == recurrenceID
 }
 
+func hasMasterEvent(cal *ical.Calendar) bool {
+	for _, event := range cal.Events() {
+		if event.Props.Get(ical.PropRecurrenceID) == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func maxCalendarWall(cal *ical.Calendar) time.Time {
+	var maxWall time.Time
+	for _, event := range cal.Events() {
+		for _, name := range []string{ical.PropDateTimeStart, ical.PropDateTimeEnd, ical.PropRecurrenceID} {
+			if prop := event.Props.Get(name); prop != nil {
+				if wall, err := recurrenceWall(prop); err == nil && wall.After(maxWall) {
+					maxWall = wall
+				}
+			}
+		}
+	}
+	return maxWall
+}
+
+func recurrencePropKey(prop *ical.Prop, clocks *occurrenceClocks) (string, bool) {
+	if prop == nil {
+		return "", false
+	}
+	if clocks != nil {
+		if oid, err := clocks.parse(prop); err == nil {
+			return oid.key(), true
+		}
+	}
+	value, _, err := projectDateTime(prop)
+	if err != nil {
+		return "", false
+	}
+	return utcInstant(value), true
+}
+
 // ApplyInvitation applies an organizer's update (REQUEST) or cancellation
 // (CANCEL) to the saved event with the same UID. A message for the whole
-// series replaces it, or deletes it when cancelled (deleted is true). A
-// message for single occurrences replaces or adds those exceptions, and a
-// cancelled occurrence is kept as a STATUS:CANCELLED exception so the series
-// skips it. The caller checks the order with CompareInvitation first.
+// series replaces it (merging preserved standalone RECURRENCE-ID overrides
+// when a full-series REQUEST arrives after standalone occurrence answers), or
+// deletes it when cancelled (deleted is true). A message for single
+// occurrences replaces or adds those exceptions, and a cancelled occurrence is
+// kept as a STATUS:CANCELLED exception so the series skips it. The caller
+// checks the order with CompareInvitation first.
 func ApplyInvitation(stored string, inv Invitation) (applied Payload, deleted bool, err error) {
 	if inv.Method != MethodRequest && inv.Method != MethodCancel {
 		return Payload{}, false, ErrInvitation
@@ -414,12 +505,17 @@ func ApplyInvitation(stored string, inv Invitation) (applied Payload, deleted bo
 		if inv.Method == MethodCancel {
 			return Payload{}, true, nil
 		}
+		if !hasMasterEvent(cal) && inv.Event.Recurring {
+			return mergeStandaloneIntoSeries(cal, inv.Stored)
+		}
 		applied, err = Inspect(inv.Stored)
 		return applied, false, err
 	}
 	if !current.Recurring {
 		return Payload{}, false, ErrInvitation
 	}
+	savedClocks := newOccurrenceClocks(cal, maxCalendarWall(cal).AddDate(0, 0, 2))
+	invClocks := newOccurrenceClocks(inv.cal, maxCalendarWall(inv.cal).AddDate(0, 0, 2))
 	for _, event := range inv.cal.Events() {
 		rid := event.Props.Get(ical.PropRecurrenceID)
 		if rid == nil {
@@ -437,15 +533,17 @@ func ApplyInvitation(stored string, inv Invitation) (applied Payload, deleted bo
 		if inv.Method == MethodCancel {
 			override.Props.SetText(ical.PropStatus, "CANCELLED")
 		}
-		value, _, err := projectDateTime(rid)
-		if err != nil {
+		ridKey, ok := recurrencePropKey(rid, &invClocks)
+		if !ok {
 			return Payload{}, false, ErrInvitation
 		}
 		kept := cal.Children[:0:0]
 		for _, child := range cal.Children {
 			if child.Name == ical.CompEvent {
-				if saved := child.Props.Get(ical.PropRecurrenceID); saved != nil && sameRecurrenceID(saved, utcInstant(value)) {
-					continue
+				if saved := child.Props.Get(ical.PropRecurrenceID); saved != nil {
+					if savedKey, sok := recurrencePropKey(saved, &savedClocks); sok && savedKey == ridKey {
+						continue
+					}
 				}
 			}
 			kept = append(kept, child)
@@ -461,11 +559,79 @@ func ApplyInvitation(stored string, inv Invitation) (applied Payload, deleted bo
 	return applied, false, err
 }
 
+// mergeStandaloneIntoSeries merges existing standalone RECURRENCE-ID overrides
+// (including their recorded PARTSTAT and details) into an arriving full-series
+// REQUEST when the override's RECURRENCE-ID still belongs to the new series
+// and is not superseded by a higher master SEQUENCE or a strictly newer
+// incoming override (by SEQUENCE, then DTSTAMP) for that RECURRENCE-ID.
+func mergeStandaloneIntoSeries(standaloneCal *ical.Calendar, incomingStored string) (Payload, bool, error) {
+	merged, err := decodeCalendar(incomingStored)
+	if err != nil {
+		return Payload{}, false, ErrInvitation
+	}
+	masterSeq := 0
+	if master := savedComponent(merged, ""); master != nil {
+		masterSeq, _ = componentVersion(master)
+	}
+	savedClocks := newOccurrenceClocks(standaloneCal, maxCalendarWall(standaloneCal).AddDate(0, 0, 2))
+	mergedClocks := newOccurrenceClocks(merged, maxCalendarWall(merged).AddDate(0, 0, 2))
+	for _, savedEv := range standaloneCal.Events() {
+		savedRID := savedEv.Props.Get(ical.PropRecurrenceID)
+		if savedRID == nil {
+			continue
+		}
+		savedKey, ok := recurrencePropKey(savedRID, &savedClocks)
+		if !ok {
+			continue
+		}
+		savedSeq, savedStamp := componentVersion(savedEv.Component)
+		matchedIdx := -1
+		for i, child := range merged.Children {
+			if child.Name != ical.CompEvent {
+				continue
+			}
+			incRID := child.Props.Get(ical.PropRecurrenceID)
+			if incRID == nil {
+				continue
+			}
+			if incKey, iok := recurrencePropKey(incRID, &mergedClocks); iok && incKey == savedKey {
+				matchedIdx = i
+				break
+			}
+		}
+		if matchedIdx >= 0 {
+			incSeq, incStamp := componentVersion(merged.Children[matchedIdx])
+			superseded := masterSeq > savedSeq || incSeq > savedSeq || (incSeq == savedSeq && incStamp.After(savedStamp))
+			if !superseded {
+				merged.Children[matchedIdx] = savedEv.Component
+			}
+		} else {
+			if masterSeq > savedSeq {
+				continue
+			}
+			if _, selErr := readSeriesSelection(context.Background(), incomingStored, savedKey); errors.Is(selErr, ErrOccurrenceNotFound) {
+				continue
+			}
+			merged.Children = append(merged.Children, savedEv.Component)
+		}
+	}
+	addTimezones(merged, standaloneCal)
+	raw, err := encodeCalendar(merged)
+	if err != nil {
+		return Payload{}, false, err
+	}
+	applied, err := Inspect(raw)
+	return applied, false, err
+}
+
 // ApplyReply records an attendee's answer from an iMIP REPLY on the saved
-// event with the same UID. It returns the attendee and their answer. A
-// reply from someone the event does not invite returns ErrNotInvited.
+// event with the same UID. For a single-occurrence reply (inv.RecurrenceID !=
+// ""), it materializes or updates the matching RECURRENCE-ID override and
+// marks X-OUTPOST-REPLY-SEQUENCE / X-OUTPOST-REPLY-STAMP on that override's
+// ATTENDEE line only. A reply from someone the event does not invite returns
+// ErrNotInvited.
 func ApplyReply(stored string, inv Invitation) (Payload, Party, error) {
-	if inv.Method != MethodReply || len(inv.Attendees) != 1 || inv.RecurrenceID != "" {
+	if inv.Method != MethodReply || len(inv.Attendees) != 1 || inv.multipleOccurrences() {
 		return Payload{}, Party{}, ErrInvitation
 	}
 	attendee := inv.Attendees[0]
@@ -474,8 +640,24 @@ func ApplyReply(stored string, inv Invitation) (Payload, Party, error) {
 	default:
 		return Payload{}, Party{}, ErrInvitation
 	}
-	if _, _, err := decodeSaved(stored, inv.UID); err != nil {
+	_, current, err := decodeSaved(stored, inv.UID)
+	if err != nil {
 		return Payload{}, Party{}, err
+	}
+	if inv.RecurrenceID != "" {
+		if !current.Recurring {
+			return Payload{}, Party{}, ErrInvitation
+		}
+		applied, err := RespondOccurrence(stored, attendee.Address, inv.RecurrenceID, attendee.Status)
+		if err != nil {
+			return Payload{}, Party{}, err
+		}
+		marked, err := markReplyForOccurrence(applied.Raw, attendee.Address, inv.RecurrenceID, inv.Sequence, inv.Stamp)
+		if err != nil {
+			return Payload{}, Party{}, err
+		}
+		applied, err = Inspect(marked)
+		return applied, attendee, err
 	}
 	applied, err := Respond(stored, attendee.Address, attendee.Status)
 	if err != nil {
@@ -510,27 +692,87 @@ func markReply(raw, address string, sequence int, stamp time.Time) string {
 	})
 }
 
+func markReplyForOccurrence(raw, address, recurrenceID string, sequence int, stamp time.Time) (string, error) {
+	cal, err := decodeCalendar(raw)
+	if err != nil {
+		return "", ErrInvitation
+	}
+	want := utcInstant(strings.TrimSpace(recurrenceID))
+	clocks := newOccurrenceClocks(cal, maxCalendarWall(cal).AddDate(0, 0, 2))
+	components := calendarComponents(raw, ical.CompEvent)
+	for i, event := range cal.Events() {
+		if i >= len(components) {
+			break
+		}
+		rid := event.Props.Get(ical.PropRecurrenceID)
+		if rid == nil || strings.EqualFold(rid.Params.Get("RANGE"), "THISANDFUTURE") {
+			continue
+		}
+		matched := sameRecurrenceID(rid, want)
+		if !matched {
+			if oid, err := clocks.parse(rid); err == nil && oid.key() == want {
+				matched = true
+			}
+		}
+		if !matched {
+			continue
+		}
+		const begin = "BEGIN:VCALENDAR\r\n"
+		const end = "END:VCALENDAR\r\n"
+		wrapped := markReply(begin+components[i].raw+end, address, sequence, stamp)
+		updated := wrapped[len(begin) : len(wrapped)-len(end)]
+		return raw[:components[i].start] + updated + raw[components[i].end:], nil
+	}
+	return "", ErrOccurrenceNotFound
+}
+
 // ReplyIsNewer reports whether an attendee's REPLY is newer than both the
 // saved event's version and the last reply taken from that attendee, by
 // SEQUENCE and then DTSTAMP (RFC 5546 section 2.1.5). An older reply that
 // arrives late must not undo a newer answer.
 func ReplyIsNewer(stored string, inv Invitation) bool {
-	if inv.Method != MethodReply || len(inv.Attendees) != 1 {
+	if inv.Method != MethodReply || len(inv.Attendees) != 1 || inv.multipleOccurrences() {
 		return false
 	}
-	cal, err := decodeCalendar(stored)
-	if err != nil {
+	switch inv.Attendees[0].Status {
+	case ParticipationAccepted, ParticipationTentative, ParticipationDeclined:
+	default:
 		return false
 	}
-	master := savedComponent(cal, "")
-	if master == nil {
-		return false
+	var target *ical.Component
+	var eventSeq int
+	if inv.RecurrenceID != "" {
+		sel, err := readSeriesSelection(context.Background(), stored, inv.RecurrenceID)
+		if err != nil {
+			return false
+		}
+		target = sel.master.event.Component
+		if sel.effective != nil {
+			target = sel.effective.event.Component
+		}
+		if target == nil {
+			return false
+		}
+		eventSeq, _ = componentVersion(target)
+		if target.Props.Get(ical.PropSequence) == nil && sel.master.event.Component != nil {
+			eventSeq, _ = componentVersion(sel.master.event.Component)
+		}
+	} else {
+		cal, err := decodeCalendar(stored)
+		if err != nil {
+			return false
+		}
+		target = savedComponent(cal, "")
+		if target == nil {
+			return false
+		}
+		eventSeq, _ = componentVersion(target)
 	}
-	if sequence, _ := componentVersion(master); inv.Sequence < sequence {
+	if inv.Sequence < eventSeq {
 		return false
 	}
 	key := AttendeeKey(inv.Attendees[0].Address)
-	for _, prop := range master.Props.Values(ical.PropAttendee) {
+	for _, prop := range target.Props.Values(ical.PropAttendee) {
 		address, ok := attendeeEmail(prop.Value)
 		if !ok || AttendeeKey(address) != key {
 			continue
