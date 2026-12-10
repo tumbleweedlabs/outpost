@@ -167,6 +167,9 @@ export function useContactsSelection({
   selectedContactsRef.current = selectedContacts;
   const selectedIDs = useMemo(() => selectedContacts.map(({ id }) => id), [selectedContacts]);
 
+  // Track which (resetKey, contactID) pair has been synced to single selection.
+  const syncedContactKeyRef = useRef('');
+
   // Sequence single selection for a universal-search / deep-link reveal AFTER
   // selectionResetKey settles, selection is enabled, and the target row loads.
   useEffect(() => {
@@ -180,7 +183,6 @@ export function useContactsSelection({
 
   // Keep the open contact as the initial single selection / Shift-click anchor
   // when arriving by URL, reload, creation, or merge.
-  const syncedContactKeyRef = useRef('');
   useEffect(() => {
     if (!contactID || !selectionEnabled || assignmentGroupID) {
       if (!contactID || searchShowing || assignmentGroupID) syncedContactKeyRef.current = '';

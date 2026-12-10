@@ -261,6 +261,7 @@ export function ContactList({
   revealTarget,
   revealedID,
   onRevealScrolled,
+  listHidden = false,
   sort,
   selected,
   disabled,
@@ -294,6 +295,8 @@ export function ContactList({
   revealTarget?: ContactRevealTarget;
   revealedID?: string;
   onRevealScrolled?: (seq: number) => void;
+  /** True when the list pane is hidden on phone (detail view showing), deferring page-scroll reveals. */
+  listHidden?: boolean;
   sort: ContactSort;
   selected: string;
   disabled: boolean;
@@ -326,8 +329,10 @@ export function ContactList({
   );
 
   // Scroll the revealed contact cleanly into view below the pinned letter header.
+  // On phone when the full-screen detail card is open (listHidden), defer scrolling
+  // until the user returns to the list so window.scrollTo never scrolls the open card.
   useLayoutEffect(() => {
-    if (!revealTarget || revealTarget.seq === lastScrolledRevealSeqRef.current) return;
+    if (!revealTarget || listHidden || revealTarget.seq === lastScrolledRevealSeqRef.current) return;
     const node = viewport.current;
     if (!node) return;
     const matched =
@@ -346,7 +351,7 @@ export function ContactList({
     }
     setBounds(measured.current());
     onRevealScrolled?.(revealTarget.seq);
-  }, [revealTarget, entries, pageScroll, onRevealScrolled]);
+  }, [revealTarget, listHidden, entries, pageScroll, onRevealScrolled]);
 
   useLayoutEffect(() => {
     const serverOffset = focusNextServerOffset.current;

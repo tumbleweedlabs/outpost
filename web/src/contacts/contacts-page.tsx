@@ -192,9 +192,12 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
             { bookID: targetBook, groupID: '', sort },
           );
           setRevealTarget({ contactID: card.id, serverOffset: idx.contact_jump.offset, seq });
+          setPendingRevealSelection({ contactID: card.id, bookID: targetBook, groupID: '' });
+          setRevealedID(card.id);
+        } else {
+          setPendingRevealSelection(undefined);
+          setRevealedID('');
         }
-        setPendingRevealSelection({ contactID: card.id, bookID: targetBook, groupID: '' });
-        setRevealedID(card.id);
       } catch {
         // Leave the contact detail open even if the index jump request failed or was aborted.
       } finally {
@@ -208,13 +211,16 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     return () => controller.abort();
   }, [wantReveal, contactID, detail.isError, detail.isSuccess, card, userID, sort, queryClient, listJumpTo]);
 
-  // Clear the temporary arrival highlight once the revealed row has rendered on screen.
-  const revealedRowLoaded = Boolean(revealedID && rows.some((row) => row.id === revealedID));
+  const detailShown = !!(contactID || draft.mode);
+  const listHidden = phone && detailShown;
+
+  // Clear the temporary arrival highlight once the revealed row has rendered visibly on screen.
+  const revealedRowVisible = Boolean(revealedID && !listHidden && rows.some((row) => row.id === revealedID));
   useEffect(() => {
-    if (!revealedRowLoaded) return;
+    if (!revealedRowVisible) return;
     const timer = window.setTimeout(() => setRevealedID(''), 1600);
     return () => window.clearTimeout(timer);
-  }, [revealedRowLoaded, revealedID]);
+  }, [revealedRowVisible, revealedID]);
 
   const handleRevealSelected = useCallback(() => setPendingRevealSelection(undefined), []);
   const handleRevealScrolled = useCallback((seq: number) => {
@@ -272,10 +278,12 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   recordLocalSaveRef.current = selectionState.recordLocalSave;
   const { selection, resolveSingleContact, selectedContacts, selectedIDs, selectAll, endSelection } = selectionState;
 
-  const detailShown = !!(contactID || draft.mode);
   // Back on a phone returns to where the list was. The page scrolls, so its
-  // position is noted while the list shows and put back when the card closes.
+  // position is noted while the list shows and put back when the card closes,
+  // unless a pending reveal is about to scroll the list to the revealed contact.
   const listScroll = useRef(0);
+  const hasPendingRevealTargetRef = useRef(false);
+  hasPendingRevealTargetRef.current = Boolean(revealTarget);
   useEffect(() => {
     if (!phone || detailShown) return;
     const note = () => { listScroll.current = window.scrollY; };
@@ -287,15 +295,27 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   useLayoutEffect(() => {
     if (shownBefore.current === detailShown) return;
     shownBefore.current = detailShown;
-    if (phone) window.scrollTo({ top: detailShown ? 0 : listScroll.current });
+    if (phone && (detailShown || !hasPendingRevealTargetRef.current)) {
+      window.scrollTo({ top: detailShown ? 0 : listScroll.current });
+    }
     // Back puts focus on the row that was open, without scrolling past it.
     if (!detailShown && returnTo.current) listHandleRef.current?.focus(returnTo.current);
     returnTo.current = '';
   }, [phone, detailShown]);
 
   function back() {
+    if (draft.formDirtyRef.current) {
+      draft.guard(() => back());
+      return;
+    }
     returnTo.current = contactID;
-    select('');
+    setColdRevealID('');
+    setPendingRevealSelection(undefined);
+    save.reset();
+    onSelectContact('');
+    draft.setRestoredDraft(undefined);
+    draft.setSeedInitial(undefined);
+    draft.setMode(undefined);
   }
 
   async function reloadContact() {
@@ -492,6 +512,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
               revealTarget={revealTarget}
               revealedID={revealedID}
               onRevealScrolled={handleRevealScrolled}
+              listHidden={listHidden}
               onEditRow={(id) => draft.guard(() => {
                 draft.clearDraft();
                 save.reset();
