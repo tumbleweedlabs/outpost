@@ -50,7 +50,7 @@ type resolveItemLinkInput struct {
 		Kind         string `json:"kind" enum:"contact,email,task,event,file,note" doc:"Target Pillar kind (contact, email, task, event, file, or note)."`
 		TargetID     string `json:"target_id" minLength:"1" maxLength:"128" doc:"Target resource ID (cnt_, msg_, drf_, tsk_/T- ref, evt_, or itm_)."`
 		FallbackKey  string `json:"fallback_key,omitempty" maxLength:"512" doc:"Optional durable fallback key: normalized Email Message-ID (?mid=) or Calendar event UID (?uid=)."`
-		RecurrenceID string `json:"recurrence_id,omitempty" maxLength:"64" doc:"Optional Calendar occurrence RECURRENCE-ID (?occ=)."`
+		RecurrenceID string `json:"recurrence_id,omitempty" maxLength:"35" doc:"Optional Calendar occurrence RECURRENCE-ID (?occ=)."`
 		Date         string `json:"date,omitempty" maxLength:"10" doc:"Optional Calendar occurrence civil date YYYY-MM-DD (?date=)."`
 	}
 }

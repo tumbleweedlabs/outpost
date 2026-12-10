@@ -149,8 +149,8 @@ describe('item-link-uri helpers', () => {
     });
   });
 
-  it('ignores malformed calendar dates while preserving valid event identity', () => {
-    const parsed = parseItemLinkURI('outpost-item://event/evt_1?uid=abc&date=2026-02-30');
+  it('ignores malformed calendar dates and oversized occurrence IDs while preserving valid event identity', () => {
+    const parsed = parseItemLinkURI(`outpost-item://event/evt_1?uid=abc&date=2026-02-30&occ=${'x'.repeat(36)}`);
     expect(parsed).toEqual({
       kind: 'event',
       targetID: 'evt_1',

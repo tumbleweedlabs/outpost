@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"os"
@@ -8,7 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
+	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/tasks"
 )
 
@@ -275,8 +279,32 @@ func TestNotesResolveItemLinkCrossWorkspaceIsolation(t *testing.T) {
 	f := newIsolationFixture(t)
 	createOrdinaryDriveFolders(t, f)
 
-	// Seed one Alice resource in every Pillar.
+	// Seed one Alice resource in every Pillar, plus a local Mail draft (drf_...).
 	aliceAcctID, _, aliceMsgID := seedAliceMailMessageForIsolation(t, f)
+	aliceWS, _ := lookupWorkspaceForMailAccount(t, f, aliceAcctID)
+	aliceDraftID := id.MustNew(id.PrefixMailDraft)
+	draftTS := db.FormatTime(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC))
+	if err := f.ti.DB.WriteTx(t.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+		_, err := q.CreateMailDraft(ctx, sqlcgen.CreateMailDraftParams{
+			ID:             aliceDraftID,
+			WorkspaceID:    aliceWS,
+			MailAccountID:  aliceAcctID,
+			ToJson:         "[]",
+			CcJson:         "[]",
+			BccJson:        "[]",
+			Subject:        "Alice Private Draft",
+			BodyHtml:       "<p>Secret</p>",
+			BodyText:       "Secret",
+			Snippet:        "Secret",
+			InReplyTo:      "",
+			ReferencesJson: "[]",
+			CreatedAt:      draftTS,
+			UpdatedAt:      draftTS,
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("CreateMailDraft: %v", err)
+	}
 	aliceCal := createCalendarHTTP(t, f)
 	aliceEvt := createCalendarEventHTTP(t, f, map[string]string{
 		"calendar_id": aliceCal.ID,
@@ -288,13 +316,14 @@ func TestNotesResolveItemLinkCrossWorkspaceIsolation(t *testing.T) {
 	aliceContactID := createContactWithEmail(t, f, f.aliceCookie, aliceBook.ID, "Alice", "Mentor", "mentor@example.test", http.StatusCreated, "")
 	aliceTask := createTaskHTTP(t, f, f.aliceCookie, map[string]any{"title": "Alice Secret Task"})
 
-	// 1. Bob & Admin probing Alice's IDs across all 6 kinds always receive status=deleted with zero leaked metadata.
+	// 1. Bob & Admin probing Alice's IDs across all 6 kinds (including local drf_ draft) always receive status=deleted with zero leaked metadata.
 	for _, ft := range []struct {
 		kind string
 		id   string
 	}{
 		{"contact", aliceContactID},
 		{"email", aliceMsgID},
+		{"email", aliceDraftID},
 		{"task", aliceTask.ID},
 		{"event", aliceEvt.ID},
 		{"file", aliceFile.ID},
@@ -343,7 +372,6 @@ func TestNotesResolveItemLinkCrossWorkspaceIsolation(t *testing.T) {
 	}, f.bobCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, resp, body, http.StatusCreated, "")
 
-	aliceWS, _ := lookupWorkspaceForMailAccount(t, f, aliceAcctID)
 	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `DELETE FROM mail_messages WHERE workspace_id = ? AND id = ?`, aliceWS, aliceMsgID); err != nil {
 		t.Fatalf("delete alice mail: %v", err)
 	}
