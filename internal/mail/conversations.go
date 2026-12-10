@@ -43,6 +43,7 @@ type MailConversationSummary struct {
 	SortAt         string `json:"sort_at" doc:"Where the conversation sorts, newest first: latest_at, or when it came back from Snooze if that is later."`
 	ResurfacedAt   string `json:"resurfaced_at,omitempty" doc:"When the conversation last came back from Snooze."`
 	SnoozedUntil   string `json:"snoozed_until,omitempty" doc:"When the conversation comes back to the Inbox, while it is snoozed."`
+	CanMoveToInbox bool   `json:"can_move_to_inbox,omitempty" doc:"True in mixed unified views (All Mail, Starred) when the conversation has at least one in-scope message eligible for move_to_inbox."`
 }
 
 // MailThreadDraftResource is one draft linked to a conversation: either an
@@ -100,10 +101,12 @@ func (s *Service) ListConversations(ctx context.Context, workspaceID string, par
 		return pagination.Page[MailConversationSummary]{}, err
 	}
 	var (
-		heads     []conversationHead
-		threadIDs []string
-		byThread  = map[string][]sqlcgen.ListMailConversationStatsRow{}
+		heads          []conversationHead
+		threadIDs      []string
+		byThread       = map[string][]sqlcgen.ListMailConversationStatsRow{}
+		canMoveToInbox map[string]bool
 	)
+	checkMoveToInbox := f.folderID == "" && (f.view == ViewAllMail || f.view == ViewFlagged)
 	err = s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		var err error
 		heads, err = s.listConversationHeadRows(ctx, q, workspaceID, f, int64(limit+1))
@@ -129,6 +132,24 @@ func (s *Service) ListConversations(ctx context.Context, workspaceID string, par
 				byThread[r.ThreadID] = append(byThread[r.ThreadID], r)
 			}
 		}
+		if checkMoveToInbox && len(threadIDs) > 0 {
+			sc := triageScope{view: f.view}
+			canMoveToInbox = map[string]bool{}
+			for _, chunk := range chunks(threadIDs) {
+				triageRows, err := q.ListMailTriageMessagesByThreads(ctx, sqlcgen.ListMailTriageMessagesByThreadsParams{
+					WorkspaceID: workspaceID,
+					ThreadIds:   chunk,
+				})
+				if err != nil {
+					return err
+				}
+				for _, r := range triageRows {
+					if sc.holds(r.MailMessage, r.FolderRole) && moveSourceAllowed(ActionMoveToInbox, r.FolderRole) {
+						canMoveToInbox[r.MailMessage.ThreadID] = true
+					}
+				}
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -136,7 +157,11 @@ func (s *Service) ListConversations(ctx context.Context, workspaceID string, par
 	}
 	items := make([]MailConversationSummary, 0, len(heads))
 	for _, h := range heads {
-		items = append(items, conversationSummary(h.row, byThread[h.row.ThreadID]))
+		item := conversationSummary(h.row, byThread[h.row.ThreadID])
+		if checkMoveToInbox {
+			item.CanMoveToInbox = canMoveToInbox[h.row.ThreadID]
+		}
+		items = append(items, item)
 	}
 	if f.listsSnoozed() {
 		until, err := s.snoozedUntil(ctx, workspaceID, threadIDs)

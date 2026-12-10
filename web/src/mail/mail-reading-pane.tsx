@@ -14,6 +14,7 @@ import { MailHTMLBody } from './html-body';
 import { messageRow } from './mail-list-rows';
 import { MessageRecipients, MessageSender } from './message-header';
 import { MailThreadBar, printReader, type ShortcutBindings } from './thread-bar';
+import type { MailMessageAction } from './triage-api';
 import type { MailReadingController } from './use-mail-reading';
 import type { MailTriageController } from './use-mail-triage';
 import type { MailViewData } from './use-mail-view-data';
@@ -126,17 +127,39 @@ export function MailReadingPane({
               : null;
             const calendarTarget =
               reader.targetMessage && !reader.targetMessage.is_draft ? reader.targetMessage : null;
+            let conversationAvailable: ReadonlySet<MailMessageAction> = selectedRow ? readerActions : new Set();
+            if (selectedRow && triage.actionScopeRole === undefined && reader.messages.length > 0 && conversationAvailable.has('move_to_inbox')) {
+              const isStarredView = !view.search.active && view.selection.kind === 'unified' && view.selection.id === 'flagged';
+              const isAllMailView = !view.search.active && view.selection.kind === 'unified' && view.selection.id === 'all_mail';
+              const hasMovableNonInbox = reader.messages.some((msg) => {
+                const folder = view.folders.find((f) => f.id === msg.folder_id);
+                if (!folder) return false;
+                const role = folder.role ?? '';
+                if (isStarredView) {
+                  return msg.is_flagged && (role === 'archive' || role === '');
+                }
+                if (isAllMailView) {
+                  return role === 'archive' || role === '';
+                }
+                return role === 'trash' || role === 'archive' || role === '';
+              });
+              if (!hasMovableNonInbox) {
+                const next = new Set(conversationAvailable);
+                next.delete('move_to_inbox');
+                conversationAvailable = next;
+              }
+            }
             return (
               <MailThreadBar
                 phone={phoneBar(reader.messages)}
                 label="Conversation actions"
-                available={selectedRow ? readerActions : new Set()}
+                available={conversationAvailable}
                 pinned={reader.pinned ?? selectedRow?.isPinned ?? false}
                 flagged={selectedRow?.isFlagged ?? false}
                 unread={reader.unread}
                 pending={mailActionPending}
                 shortcuts={shortcutBindings}
-                onAction={(action) => selectedRow && triage.runAction(action, [selectedRow], readerActions)}
+                onAction={(action) => selectedRow && triage.runAction(action, [selectedRow], conversationAvailable)}
                 onToggleRead={reader.onToggleRead}
                 onMove={selectedRow ? () => triage.setMoveRows([selectedRow]) : undefined}
                 snooze={selectedRow ? triage.snoozeMenu('toolbar', [selectedRow]) : undefined}
