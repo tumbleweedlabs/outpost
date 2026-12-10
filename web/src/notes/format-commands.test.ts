@@ -237,7 +237,7 @@ describe('insertHorizontalRule', () => {
       expect(caret(e.state)).toBe(6);
 
       if (mode === 'styled') {
-        const tree = ensureSyntaxTree(e.state, e.state.doc.length, 50)!;
+        const tree = ensureSyntaxTree(e.state, e.state.doc.length, 5000)!;
         let hrNode: { from: number; to: number } | null = null;
         tree.iterate({
           enter({ name, from, to }) {

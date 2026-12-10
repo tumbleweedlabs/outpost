@@ -1,4 +1,4 @@
-import { syntaxTree } from '@codemirror/language';
+import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { StateField, type EditorState, type Range } from '@codemirror/state';
 import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
@@ -339,9 +339,20 @@ function mergeRanges(ranges: { from: number; to: number }[]): { from: number; to
   return merged;
 }
 
+const SMALL_DOC_PARSE_LIMIT = 100_000;
+const SMALL_DOC_PARSE_TIMEOUT_MS = 500;
+
+function readMarkdownSyntaxTree(state: EditorState) {
+  let tree = syntaxTree(state);
+  if (tree.length < state.doc.length && state.doc.length <= SMALL_DOC_PARSE_LIMIT) {
+    tree = ensureSyntaxTree(state, state.doc.length, SMALL_DOC_PARSE_TIMEOUT_MS) ?? tree;
+  }
+  return tree;
+}
+
 export function collectExternalLinkCandidates(state: EditorState): ExternalLinkCandidate[] {
   const start = frontmatterEnd(state);
-  const tree = syntaxTree(state);
+  const tree = readMarkdownSyntaxTree(state);
   const parseEnd = Math.min(state.doc.length, tree.length);
   if (start >= parseEnd) return [];
 
@@ -575,7 +586,7 @@ export interface RelativeLinkCandidate {
 
 export function collectRelativeLinkCandidates(state: EditorState): RelativeLinkCandidate[] {
   const start = frontmatterEnd(state);
-  const tree = syntaxTree(state);
+  const tree = readMarkdownSyntaxTree(state);
   const parseEnd = Math.min(state.doc.length, tree.length);
   if (start >= parseEnd) return [];
 

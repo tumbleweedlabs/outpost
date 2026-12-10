@@ -97,7 +97,7 @@ function hasExcludedAncestor(node: SyntaxNode | null): boolean {
 
 function isLineInExcludedBlock(state: EditorState, line: Line): boolean {
   if (line.from < frontmatterEnd(state)) return true;
-  const tree = ensureSyntaxTree(state, Math.min(state.doc.length, line.to + 1), 50) ?? syntaxTree(state);
+  const tree = ensureSyntaxTree(state, Math.min(state.doc.length, line.to + 1), 500) ?? syntaxTree(state);
   if (hasExcludedAncestor(tree.resolveInner(line.from, 1))) return true;
   if (line.to > line.from && hasExcludedAncestor(tree.resolveInner(line.to, -1))) return true;
   const nonSpace = line.text.search(/\S/);
@@ -836,7 +836,7 @@ export const markdownReturn: StateCommand = ({ state, dispatch }) => {
     if (!range.empty) return false;
     if (range.to > maxRangeTo) maxRangeTo = range.to;
   }
-  ensureSyntaxTree(state, Math.min(state.doc.length, maxRangeTo + 1), 50);
+  ensureSyntaxTree(state, Math.min(state.doc.length, maxRangeTo + 1), 500);
 
   for (const range of state.selection.ranges) {
     const line = state.doc.lineAt(range.from);
