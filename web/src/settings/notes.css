@@ -4,7 +4,7 @@
 @layer components.settings {
   .notes-settings-fields { @apply flex flex-wrap gap-3; }
   .notes-settings-fields > .account-field { flex: 1 1 13rem; min-inline-size: 0; }
-  .notes-settings-fields .setting-name, .notes-folder-rows + .account-form .setting-name { @apply text-sm; }
+  .notes-settings-fields .setting-name { @apply text-sm; }
 
   .notes-folder-rows { @apply grid; }
   .notes-folder-row {

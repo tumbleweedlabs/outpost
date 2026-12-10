@@ -40,8 +40,6 @@ type Preferences struct {
 	NotesAutoUpdateLinks         bool                       `json:"notes_auto_update_links" doc:"Update incoming links when renaming or moving items in Outpost."`
 	NotesAttachmentSyntax        string                     `json:"notes_attachment_syntax" enum:"wiki,markdown"`
 	NotesTemplatesFolderID       string                     `json:"notes_templates_folder_id,omitempty" doc:"Drive folder holding Markdown templates."`
-	NotesDailyFolderID           string                     `json:"notes_daily_folder_id,omitempty" doc:"Destination inside a registered Note Folder. Defaults to the first registered Note Folder."`
-	NotesDailyTemplateID         string                     `json:"notes_daily_template_id,omitempty" doc:"Markdown template used to start a new Daily Note."`
 	CalendarWeekStart            string                     `json:"calendar_week_start" enum:"sunday,monday"`
 	CalendarTimeFormat           string                     `json:"calendar_time_format" enum:"12h,24h"`
 	CalendarTimezone             string                     `json:"calendar_timezone" doc:"IANA time zone name. An empty string uses the browser time zone."`
@@ -90,8 +88,8 @@ type PreferencePatch struct {
 	NotesAutoUpdateLinks         *bool                       `json:"notes_auto_update_links,omitempty"`
 	NotesAttachmentSyntax        *string                     `json:"notes_attachment_syntax,omitempty" enum:"wiki,markdown"`
 	NotesTemplatesFolderID       *string                     `json:"notes_templates_folder_id,omitempty" maxLength:"64" doc:"Drive folder ID. An empty string clears the folder."`
-	NotesDailyFolderID           *string                     `json:"notes_daily_folder_id,omitempty" maxLength:"64" doc:"Daily Note destination ID. An empty string restores the default."`
-	NotesDailyTemplateID         *string                     `json:"notes_daily_template_id,omitempty" maxLength:"64" doc:"Starter template ID. An empty string clears the starter."`
+	NotesDailyFolderID           *string                     `json:"notes_daily_folder_id,omitempty" maxLength:"64" doc:"Deprecated no-op (Daily Notes removed); accepted and ignored for backward compatibility."`
+	NotesDailyTemplateID         *string                     `json:"notes_daily_template_id,omitempty" maxLength:"64" doc:"Deprecated no-op (Daily Notes removed); accepted and ignored for backward compatibility."`
 	CalendarWeekStart            *string                     `json:"calendar_week_start,omitempty" enum:"sunday,monday"`
 	CalendarTimeFormat           *string                     `json:"calendar_time_format,omitempty" enum:"12h,24h"`
 	CalendarTimezone             *string                     `json:"calendar_timezone,omitempty" maxLength:"128" doc:"IANA time zone name. An empty string restores the browser time zone."`
@@ -329,16 +327,11 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 		if patch.NotesAttachmentSyntax != nil {
 			prefs.NotesAttachmentSyntax = *patch.NotesAttachmentSyntax
 		}
-		if patch.NotesTemplatesFolderID != nil && *patch.NotesTemplatesFolderID != prefs.NotesTemplatesFolderID {
+		if patch.NotesTemplatesFolderID != nil {
 			prefs.NotesTemplatesFolderID = *patch.NotesTemplatesFolderID
-			prefs.NotesDailyTemplateID = ""
 		}
-		if patch.NotesDailyFolderID != nil {
-			prefs.NotesDailyFolderID = *patch.NotesDailyFolderID
-		}
-		if patch.NotesDailyTemplateID != nil {
-			prefs.NotesDailyTemplateID = *patch.NotesDailyTemplateID
-		}
+		// Deprecated notes_daily_folder_id and notes_daily_template_id on patch
+		// are accepted and ignored so stale browser tabs never receive 422.
 		if patch.CalendarWeekStart != nil {
 			prefs.CalendarWeekStart = *patch.CalendarWeekStart
 		}

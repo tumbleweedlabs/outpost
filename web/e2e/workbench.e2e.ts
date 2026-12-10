@@ -1019,7 +1019,7 @@ test('Workbench Scratchpad uses private on-disk storage, exposes rich-text toolb
   expect(notesList.items).toEqual([]);
 
   // Navigate to Notes: Scratchpad is a dedicated top-level item in the Notes App Drawer
-  // right under All notes and Today (above Folders).
+  // right under All notes (above Folders).
   await page.getByTestId('nav-notes').click();
   await expect(page).toHaveURL(/\/notes/);
   const notesDrawerNav = page.getByRole('navigation', { name: 'Note Folders' });
@@ -1027,7 +1027,6 @@ test('Workbench Scratchpad uses private on-disk storage, exposes rich-text toolb
   await expect(scratchpadNavBtn).toBeVisible();
   await expect(notesDrawerNav.locator('> ul.notes-tree > li .notes-folder-top')).toHaveText([
     'All notes',
-    'Today',
     'Scratchpad',
   ]);
 
