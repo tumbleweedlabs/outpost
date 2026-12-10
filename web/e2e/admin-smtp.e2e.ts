@@ -14,7 +14,9 @@ test('Email delivery is set up in two steps, mail server then sender and test, t
   // Off: an explanation and Set up, with no empty fields.
   const smtp = page.getByTestId('admin-smtp');
   await expect(smtp.getByRole('heading', { name: 'Email delivery' })).toBeVisible();
-  await expect(smtp.getByTestId('admin-smtp-off')).toBeVisible();
+  const offIntro = smtp.getByTestId('admin-smtp-off');
+  await expect(offIntro).toBeVisible();
+  await expect(offIntro).toContainText('invites, password resets, 2FA resets, storage warnings, and test messages');
   await expect(smtp.getByRole('textbox')).toHaveCount(0);
   await smtp.getByRole('button', { name: 'Set up' }).click();
 
@@ -103,7 +105,9 @@ test('Email delivery is set up in two steps, mail server then sender and test, t
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
 
   await status.getByRole('button', { name: 'Turn off' }).click();
-  await page.getByRole('alertdialog', { name: 'Turn off email delivery?' }).getByRole('button', { name: 'Turn off' }).click();
+  const turnOff = page.getByRole('alertdialog', { name: 'Turn off email delivery?' });
+  await expect(turnOff).toContainText('invites, password resets, 2FA resets, storage warnings, and test messages');
+  await turnOff.getByRole('button', { name: 'Turn off' }).click();
   await expect(smtp.getByTestId('admin-smtp-off')).toBeVisible();
 });
 
