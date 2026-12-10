@@ -8,7 +8,7 @@
  */
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { isolateHistory } from '@codemirror/commands';
-import { EditorSelection, type ChangeSpec, type EditorState, type SelectionRange, type StateCommand } from '@codemirror/state';
+import { EditorSelection, Text, type ChangeSpec, type EditorState, type SelectionRange, type StateCommand } from '@codemirror/state';
 import type { SyntaxNode } from '@lezer/common';
 
 export const inlineFormats = {
@@ -167,6 +167,79 @@ export const insertLink: StateCommand = ({ state, dispatch }) => {
     };
   });
   dispatch(state.update({ ...transaction, userEvent: 'input', annotations: isolateHistory.of('full'), scrollIntoView: true }));
+  return true;
+};
+
+/**
+ * Inserts a Markdown horizontal rule (`---`) with clean blank-line separation
+ * from adjacent content (avoiding Setext heading ambiguity above) and places
+ * the caret onto a fresh empty line below in a single Undo step.
+ */
+export const insertHorizontalRule: StateCommand = ({ state, dispatch }) => {
+  if (state.readOnly) return false;
+  const { doc } = state;
+  const { from, to } = state.selection.main;
+  const startLine = doc.lineAt(from);
+  const endLine = doc.lineAt(to);
+
+  const isBlank = (text: string) => text.replace(/\r$/, '').trim() === '';
+  const hasBeforeOnLine = !isBlank(doc.sliceString(startLine.from, from));
+  const hasAfterOnLine = !isBlank(doc.sliceString(to, endLine.to));
+
+  // Clear whitespace-only edges on affected lines so `---` starts at column 0.
+  const replaceFrom = hasBeforeOnLine ? from : startLine.from;
+  const replaceTo = hasAfterOnLine ? to : endLine.to;
+
+  const linesBefore: string[] = [];
+  if (hasBeforeOnLine) {
+    linesBefore.push('', '');
+  } else if (startLine.number === 1) {
+    // Keep `---` off line 1 so YAML frontmatter parsers never treat it as an
+    // unclosed frontmatter opening fence.
+    linesBefore.push('');
+  } else if (!isBlank(doc.line(startLine.number - 1).text)) {
+    linesBefore.push('');
+  }
+
+  let linesAfter: string[];
+  let caretAdvanceAfterHR: number;
+
+  if (hasAfterOnLine) {
+    linesAfter = ['', ''];
+    caretAdvanceAfterHR = 1;
+  } else if (endLine.number < doc.lines) {
+    const nextLine = doc.line(endLine.number + 1);
+    if (isBlank(nextLine.text)) {
+      if (nextLine.number < doc.lines) {
+        const afterBlank = doc.line(nextLine.number + 1);
+        linesAfter = [];
+        caretAdvanceAfterHR = isBlank(afterBlank.text) ? nextLine.length + 2 : 1;
+      } else {
+        // Single trailing empty line at document end (`...\n`): keep a blank
+        // separator after `---` and land on a fresh line below it.
+        linesAfter = [''];
+        caretAdvanceAfterHR = 2;
+      }
+    } else {
+      linesAfter = [''];
+      caretAdvanceAfterHR = 1;
+    }
+  } else {
+    linesAfter = ['', ''];
+    caretAdvanceAfterHR = 2;
+  }
+
+  const insert = Text.of([...linesBefore, '---', ...linesAfter]);
+  const hrEnd = replaceFrom + linesBefore.length + 3;
+  const caret = hrEnd + caretAdvanceAfterHR;
+
+  dispatch(state.update({
+    changes: { from: replaceFrom, to: replaceTo, insert },
+    selection: EditorSelection.cursor(caret),
+    userEvent: 'input',
+    annotations: isolateHistory.of('full'),
+    scrollIntoView: true,
+  }));
   return true;
 };
 

@@ -1,7 +1,10 @@
-import { Compartment, EditorSelection, type EditorState, type StateCommand, type TransactionSpec } from '@codemirror/state';
+import { undo } from '@codemirror/commands';
+import { ensureSyntaxTree } from '@codemirror/language';
+import { Compartment, EditorSelection, EditorState, type StateCommand, type TransactionSpec } from '@codemirror/state';
 import { describe, expect, it } from 'vitest';
 import { createMarkdownEditorState, serializeEditorDoc, type EditorMode } from './editor-buffer';
-import { activeBlockStyle, formatSelection, inlineActive, insertLink, setBlockStyle } from './format-commands';
+import { activeBlockStyle, formatSelection, inlineActive, insertHorizontalRule, insertLink, setBlockStyle } from './format-commands';
+import { selectionTouches } from './idle-source';
 
 function editor(doc: string, anchor: number, head = anchor, mode: EditorMode = 'raw') {
   let state = createMarkdownEditorState({ doc, mode, modeCompartment: new Compartment() });
@@ -207,5 +210,130 @@ describe('review fixes', () => {
     const e = editor('```\n# data\n```\n', 6);
     e.run(setBlockStyle('body'));
     expect(e.text).toBe('```\n# data\n```\n');
+  });
+});
+
+describe('insertHorizontalRule', () => {
+  for (const mode of ['raw', 'styled'] as const) {
+    it(`inserts a divider at document start on an empty document without triggering YAML frontmatter and undoes in one step (${mode})`, () => {
+      const e = editor('', 0, 0, mode);
+      e.run(insertHorizontalRule);
+      expect(e.text).toBe('\n---\n\n');
+      expect(caret(e.state)).toBe(6);
+
+      if (mode === 'styled') {
+        const tree = ensureSyntaxTree(e.state, e.state.doc.length, 50)!;
+        let hrNode: { from: number; to: number } | null = null;
+        tree.iterate({
+          enter({ name, from, to }) {
+            if (name === 'HorizontalRule') hrNode = { from, to };
+          },
+        });
+        expect(hrNode).toEqual({ from: 1, to: 4 });
+        expect(selectionTouches(e.state, 1, 4)).toBe(false);
+      }
+
+      e.type('Below');
+      expect(e.text).toBe('\n---\n\nBelow');
+
+      // Undo typing, then undo the horizontal rule in one atomic step.
+      e.run(undo);
+      expect(e.text).toBe('\n---\n\n');
+      e.run(undo);
+      expect(e.text).toBe('');
+    });
+  }
+
+  it('adds blank-line separation after prose at document end so --- never becomes a Setext heading', () => {
+    const e = editor('Section one', 11, 11, 'styled');
+    e.run(insertHorizontalRule);
+    expect(e.text).toBe('Section one\n\n---\n\n');
+    expect(caret(e.state)).toBe(18);
+    e.type('Section two');
+    expect(e.text).toBe('Section one\n\n---\n\nSection two');
+  });
+
+  it('handles trailing newline and empty lines after prose cleanly without duplicate blank lines', () => {
+    const atEndBeforeNL = editor('Alpha\n', 5);
+    atEndBeforeNL.run(insertHorizontalRule);
+    expect(atEndBeforeNL.text).toBe('Alpha\n\n---\n\n');
+    expect(caret(atEndBeforeNL.state)).toBe(12);
+
+    const onEmptyAfterProse = editor('Alpha\n', 6);
+    onEmptyAfterProse.run(insertHorizontalRule);
+    expect(onEmptyAfterProse.text).toBe('Alpha\n\n---\n\n');
+    expect(caret(onEmptyAfterProse.state)).toBe(12);
+
+    const afterExistingBlank = editor('Alpha\n\n', 7);
+    afterExistingBlank.run(insertHorizontalRule);
+    expect(afterExistingBlank.text).toBe('Alpha\n\n---\n\n');
+    expect(caret(afterExistingBlank.state)).toBe(12);
+  });
+
+  it('separates adjacent prose above and below and lands the caret on a fresh line below', () => {
+    const adjacent = editor('Alpha\nBeta', 5);
+    adjacent.run(insertHorizontalRule);
+    expect(adjacent.text).toBe('Alpha\n\n---\n\nBeta');
+    expect(caret(adjacent.state)).toBe(11);
+
+    const emptyBetween = editor('Alpha\n\nBeta', 6);
+    emptyBetween.run(insertHorizontalRule);
+    expect(emptyBetween.text).toBe('Alpha\n\n---\n\nBeta');
+    expect(caret(emptyBetween.state)).toBe(11);
+
+    const beforeExistingBlank = editor('Alpha\n\nBeta', 5);
+    beforeExistingBlank.run(insertHorizontalRule);
+    expect(beforeExistingBlank.text).toBe('Alpha\n\n---\n\nBeta');
+    expect(caret(beforeExistingBlank.state)).toBe(11);
+  });
+
+  it('handles document start before content, mid-line splits, selections, and whitespace-only lines', () => {
+    const docStart = editor('Beta', 0);
+    docStart.run(insertHorizontalRule);
+    expect(docStart.text).toBe('\n---\n\nBeta');
+    expect(caret(docStart.state)).toBe(5);
+
+    const midLine = editor('Hello world', 6);
+    midLine.run(insertHorizontalRule);
+    expect(midLine.text).toBe('Hello \n\n---\n\nworld');
+    expect(caret(midLine.state)).toBe(12);
+
+    const selection = editor('Alpha cut Beta', 6, 9);
+    selection.run(insertHorizontalRule);
+    expect(selection.text).toBe('Alpha \n\n---\n\n Beta');
+    expect(caret(selection.state)).toBe(12);
+
+    const spaces = editor('    ', 4);
+    spaces.run(insertHorizontalRule);
+    expect(spaces.text).toBe('\n---\n\n');
+    expect(caret(spaces.state)).toBe(6);
+  });
+
+  it('preserves CRLF line endings and reverts in a single Undo step', () => {
+    const between = editor('Alpha\r\nBeta', 5, 5, 'styled');
+    between.run(insertHorizontalRule);
+    expect(between.text).toBe('Alpha\r\n\r\n---\r\n\r\nBeta');
+    expect(caret(between.state)).toBe(11);
+    between.run(undo);
+    expect(between.text).toBe('Alpha\r\nBeta');
+
+    const endCrlf = editor('Alpha\r\n', 6, 6, 'raw');
+    endCrlf.run(insertHorizontalRule);
+    expect(endCrlf.text).toBe('Alpha\r\n\r\n---\r\n\r\n');
+    expect(caret(endCrlf.state)).toBe(12);
+    endCrlf.type('Next');
+    expect(endCrlf.text).toBe('Alpha\r\n\r\n---\r\n\r\nNext');
+  });
+
+  it('does nothing when the editor is read-only', () => {
+    const base = createMarkdownEditorState({
+      doc: 'Locked',
+      mode: 'styled',
+      modeCompartment: new Compartment(),
+      resourceExtensions: [EditorState.readOnly.of(true)],
+    });
+    let dispatched = false;
+    expect(insertHorizontalRule({ state: base, dispatch: () => { dispatched = true; } })).toBe(false);
+    expect(dispatched).toBe(false);
   });
 });

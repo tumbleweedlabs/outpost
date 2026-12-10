@@ -1300,6 +1300,10 @@
     @apply flex shrink-0 items-center gap-0.5;
   }
 
+  .notes-format-group {
+    @apply flex shrink-0 items-center gap-0.5;
+  }
+
   /* Without a header slot (Drive's Markdown view), the bar sits above the text. */
   .notes-document-editing > .notes-format-bar {
     margin-block-end: 0.25rem;
@@ -1307,10 +1311,16 @@
   }
 
   .notes-format-separator {
+    flex-shrink: 0;
     inline-size: 1px;
     block-size: 1.25rem;
     margin-inline: 0.25rem;
     border-inline-start: 1px solid var(--border-hairline);
+  }
+
+  .notes-format-menu-item > svg {
+    flex: none;
+    color: var(--text-secondary);
   }
 
   .notes-style-item[data-style="title"] { @apply text-lg font-semibold; }
@@ -1686,7 +1696,22 @@
   }
 
   .notes-editor-host .cm-styled-divider {
-    background: linear-gradient(var(--border-strong), var(--border-strong)) center / 100% 1px no-repeat;
+    position: relative;
+  }
+
+  .notes-editor-host .cm-styled-divider::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    inset-block-start: 50%;
+    border-block-start: 1px solid var(--border-strong);
+    pointer-events: none;
+  }
+
+  @media (forced-colors: active) {
+    .notes-editor-host .cm-styled-divider::after {
+      border-block-start-color: GrayText;
+    }
   }
 
   .notes-editor-host .cm-styled-table-widget {
