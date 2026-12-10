@@ -9,6 +9,98 @@ import (
 	"context"
 )
 
+const getCalendarAutoAppliedInvitation = `-- name: GetCalendarAutoAppliedInvitation :one
+SELECT workspace_id, event_uid, recurrence_id, method, sender_address, sequence, stamp, message_id_header, applied_at FROM calendar_auto_applied_invitations
+WHERE workspace_id = ?
+  AND event_uid = ?
+  AND recurrence_id = ?
+  AND method = ?
+  AND sender_address = ?
+  AND sequence = ?
+  AND stamp = ?
+`
+
+type GetCalendarAutoAppliedInvitationParams struct {
+	WorkspaceID   string `json:"workspace_id"`
+	EventUid      string `json:"event_uid"`
+	RecurrenceID  string `json:"recurrence_id"`
+	Method        string `json:"method"`
+	SenderAddress string `json:"sender_address"`
+	Sequence      int64  `json:"sequence"`
+	Stamp         string `json:"stamp"`
+}
+
+func (q *Queries) GetCalendarAutoAppliedInvitation(ctx context.Context, arg GetCalendarAutoAppliedInvitationParams) (CalendarAutoAppliedInvitation, error) {
+	row := q.db.QueryRowContext(ctx, getCalendarAutoAppliedInvitation,
+		arg.WorkspaceID,
+		arg.EventUid,
+		arg.RecurrenceID,
+		arg.Method,
+		arg.SenderAddress,
+		arg.Sequence,
+		arg.Stamp,
+	)
+	var i CalendarAutoAppliedInvitation
+	err := row.Scan(
+		&i.WorkspaceID,
+		&i.EventUid,
+		&i.RecurrenceID,
+		&i.Method,
+		&i.SenderAddress,
+		&i.Sequence,
+		&i.Stamp,
+		&i.MessageIDHeader,
+		&i.AppliedAt,
+	)
+	return i, err
+}
+
+const getCalendarAutoAppliedInvitationByMessageID = `-- name: GetCalendarAutoAppliedInvitationByMessageID :one
+SELECT workspace_id, event_uid, recurrence_id, method, sender_address, sequence, stamp, message_id_header, applied_at FROM calendar_auto_applied_invitations
+WHERE workspace_id = ?
+  AND message_id_header = ?
+  AND message_id_header <> ''
+  AND event_uid = ?
+  AND recurrence_id = ?
+  AND method = ?
+  AND sender_address = ?
+ORDER BY applied_at DESC
+LIMIT 1
+`
+
+type GetCalendarAutoAppliedInvitationByMessageIDParams struct {
+	WorkspaceID     string `json:"workspace_id"`
+	MessageIDHeader string `json:"message_id_header"`
+	EventUid        string `json:"event_uid"`
+	RecurrenceID    string `json:"recurrence_id"`
+	Method          string `json:"method"`
+	SenderAddress   string `json:"sender_address"`
+}
+
+func (q *Queries) GetCalendarAutoAppliedInvitationByMessageID(ctx context.Context, arg GetCalendarAutoAppliedInvitationByMessageIDParams) (CalendarAutoAppliedInvitation, error) {
+	row := q.db.QueryRowContext(ctx, getCalendarAutoAppliedInvitationByMessageID,
+		arg.WorkspaceID,
+		arg.MessageIDHeader,
+		arg.EventUid,
+		arg.RecurrenceID,
+		arg.Method,
+		arg.SenderAddress,
+	)
+	var i CalendarAutoAppliedInvitation
+	err := row.Scan(
+		&i.WorkspaceID,
+		&i.EventUid,
+		&i.RecurrenceID,
+		&i.Method,
+		&i.SenderAddress,
+		&i.Sequence,
+		&i.Stamp,
+		&i.MessageIDHeader,
+		&i.AppliedAt,
+	)
+	return i, err
+}
+
 const getCalendarCounterDecision = `-- name: GetCalendarCounterDecision :one
 SELECT workspace_id, event_uid, recurrence_id, attendee_address, stamp, message_id_header, decision, created_at, updated_at FROM calendar_counter_decisions
 WHERE workspace_id = ?
@@ -194,6 +286,46 @@ func (q *Queries) ListCalendarEventsByUID(ctx context.Context, arg ListCalendarE
 		return nil, err
 	}
 	return items, nil
+}
+
+const upsertCalendarAutoAppliedInvitation = `-- name: UpsertCalendarAutoAppliedInvitation :exec
+INSERT INTO calendar_auto_applied_invitations (
+    workspace_id, event_uid, recurrence_id, method, sender_address, sequence, stamp, message_id_header, applied_at
+)
+VALUES (
+    ?1, ?2, ?3, ?4,
+    ?5, ?6, ?7, ?8, ?9
+)
+ON CONFLICT (workspace_id, event_uid, recurrence_id, method, sender_address, sequence, stamp) DO UPDATE SET
+    message_id_header = CASE WHEN excluded.message_id_header <> '' THEN excluded.message_id_header ELSE calendar_auto_applied_invitations.message_id_header END,
+    applied_at = excluded.applied_at
+`
+
+type UpsertCalendarAutoAppliedInvitationParams struct {
+	WorkspaceID     string `json:"workspace_id"`
+	EventUid        string `json:"event_uid"`
+	RecurrenceID    string `json:"recurrence_id"`
+	Method          string `json:"method"`
+	SenderAddress   string `json:"sender_address"`
+	Sequence        int64  `json:"sequence"`
+	Stamp           string `json:"stamp"`
+	MessageIDHeader string `json:"message_id_header"`
+	Now             string `json:"now"`
+}
+
+func (q *Queries) UpsertCalendarAutoAppliedInvitation(ctx context.Context, arg UpsertCalendarAutoAppliedInvitationParams) error {
+	_, err := q.db.ExecContext(ctx, upsertCalendarAutoAppliedInvitation,
+		arg.WorkspaceID,
+		arg.EventUid,
+		arg.RecurrenceID,
+		arg.Method,
+		arg.SenderAddress,
+		arg.Sequence,
+		arg.Stamp,
+		arg.MessageIDHeader,
+		arg.Now,
+	)
+	return err
 }
 
 const upsertCalendarCounterDecision = `-- name: UpsertCalendarCounterDecision :exec

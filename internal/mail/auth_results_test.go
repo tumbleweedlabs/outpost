@@ -165,7 +165,7 @@ func TestParseTrustedAuthResults(t *testing.T) {
 				"To: alice@gmail.com",
 				"Subject: Verified",
 			),
-			want: TrustedAuthResult{DMARCPass: true, BIMISelector: "brand2026"},
+			want: TrustedAuthResult{DMARCPass: true, BIMISelector: "brand2026", SenderVerified: true},
 		},
 		{
 			name:    "trusted header without BIMI entry falls back to BIMI-Selector header",
@@ -175,7 +175,7 @@ func TestParseTrustedAuthResults(t *testing.T) {
 				"BIMI-Selector: v=BIMI1; s=Spring2026;",
 				"From: Billing <billing@brand.example>",
 			),
-			want: TrustedAuthResult{DMARCPass: true, BIMISelector: "spring2026"},
+			want: TrustedAuthResult{DMARCPass: true, BIMISelector: "spring2026", SenderVerified: true},
 		},
 		{
 			name:    "trusted header with DMARC pass and no BIMI selector stores empty selector",
@@ -184,7 +184,7 @@ func TestParseTrustedAuthResults(t *testing.T) {
 				"Authentication-Results: imap.example.test; dmarc=pass header.from=brand.example",
 				"From: Brand <hello@brand.example>",
 			),
-			want: TrustedAuthResult{DMARCPass: true, BIMISelector: ""},
+			want: TrustedAuthResult{DMARCPass: true, BIMISelector: "", SenderVerified: true},
 		},
 		{
 			name:    "trusted header with omitted header.from still passes for single valid From",
@@ -193,7 +193,7 @@ func TestParseTrustedAuthResults(t *testing.T) {
 				"Authentication-Results: mx.example.test; dmarc=pass",
 				"From: Brand <hello@brand.example>",
 			),
-			want: TrustedAuthResult{DMARCPass: true, BIMISelector: ""},
+			want: TrustedAuthResult{DMARCPass: true, BIMISelector: "", SenderVerified: true},
 		},
 		{
 			name:    "trusted M365 header with authserv-id, action=none and no spaces after semicolons",
@@ -202,7 +202,7 @@ func TestParseTrustedAuthResults(t *testing.T) {
 				"Authentication-Results: spf.protection.outlook.com;spf=pass (sender IP is 198.51.100.1) smtp.mailfrom=brand.example;dkim=pass header.d=brand.example;dmarc=pass action=none header.from=brand.example;",
 				"From: Brand <hello@brand.example>",
 			),
-			want: TrustedAuthResult{DMARCPass: true, BIMISelector: ""},
+			want: TrustedAuthResult{DMARCPass: true, BIMISelector: "", SenderVerified: true},
 		},
 		{
 			name:    "trusted M365 Exchange Online bare header without authserv-id",
@@ -212,7 +212,7 @@ func TestParseTrustedAuthResults(t *testing.T) {
 				"BIMI-Selector: v=BIMI1; s=o365brand;",
 				"From: Brand <hello@brand.example>",
 			),
-			want: TrustedAuthResult{DMARCPass: true, BIMISelector: "o365brand"},
+			want: TrustedAuthResult{DMARCPass: true, BIMISelector: "o365brand", SenderVerified: true},
 		},
 		{
 			name:    "M365 rejects untrusted explicit authserv-id even with bare mode enabled",
@@ -239,7 +239,7 @@ func TestParseTrustedAuthResults(t *testing.T) {
 				`Authentication-Results: "mx.google.com" 1; spf=none smtp.mailfrom=; dkim=pass header.i="john doe"@brand.example; dmarc/1=pass header.from="BRAND.EXAMPLE."; bimi/1=pass header.d=brand.example header.selector=custom`,
 				"From: =?UTF-8?Q?Caf=C3=A9_Brand?= <hello@brand.example>",
 			),
-			want: TrustedAuthResult{DMARCPass: true, BIMISelector: "custom"},
+			want: TrustedAuthResult{DMARCPass: true, BIMISelector: "custom", SenderVerified: true},
 		},
 		{
 			name:    "topmost trusted header lacking dmarc does not fall through to lower spoofed header",
@@ -249,7 +249,7 @@ func TestParseTrustedAuthResults(t *testing.T) {
 				"Authentication-Results: mx.example.test; dmarc=pass header.from=brand.example; bimi=pass header.selector=forged",
 				"From: hello@brand.example",
 			),
-			want: TrustedAuthResult{},
+			want: TrustedAuthResult{DMARCPass: false, BIMISelector: "", SenderVerified: true},
 		},
 		{
 			name:    "topmost untrusted Authentication-Results stops scan before lower matching header",
@@ -277,7 +277,7 @@ func TestParseTrustedAuthResults(t *testing.T) {
 				"Authentication-Results: mx.google.com; dmarc=pass header.from=mail.brand.example; bimi=pass header.d=brand.example header.selector=corp",
 				"From: alerts@mail.brand.example",
 			),
-			want: TrustedAuthResult{DMARCPass: true, BIMISelector: "corp"},
+			want: TrustedAuthResult{DMARCPass: true, BIMISelector: "corp", SenderVerified: true},
 		},
 		{
 			name:    "spoofed untrusted authserv-id is completely ignored",
@@ -317,7 +317,7 @@ func TestParseTrustedAuthResults(t *testing.T) {
 				"Authentication-Results: mx.example.test; bimi=pass header.d=brand.example header.selector=forged",
 				"From: security@brand.example",
 			),
-			want: TrustedAuthResult{DMARCPass: true, BIMISelector: ""},
+			want: TrustedAuthResult{DMARCPass: true, BIMISelector: "", SenderVerified: true},
 		},
 		{
 			name:    "comment injection containing semicolon and dmarc=pass cannot spoof DMARC",
@@ -372,7 +372,7 @@ func TestParseTrustedAuthResults(t *testing.T) {
 				"Authentication-Results: mx.google.com; dmarc=pass header.from=bank.example; bimi=pass header.d=other.example header.selector=evil",
 				"From: security@bank.example",
 			),
-			want: TrustedAuthResult{DMARCPass: true, BIMISelector: ""},
+			want: TrustedAuthResult{DMARCPass: true, BIMISelector: "", SenderVerified: true},
 		},
 		{
 			name:    "explicit provider bimi=declined suppresses BIMI-Selector fallback",
@@ -382,7 +382,7 @@ func TestParseTrustedAuthResults(t *testing.T) {
 				"BIMI-Selector: v=BIMI1; s=brand2026;",
 				"From: security@bank.example",
 			),
-			want: TrustedAuthResult{DMARCPass: true, BIMISelector: ""},
+			want: TrustedAuthResult{DMARCPass: true, BIMISelector: "", SenderVerified: true},
 		},
 		{
 			name:    "duplicate BIMI-Selector headers are ignored",
@@ -393,7 +393,7 @@ func TestParseTrustedAuthResults(t *testing.T) {
 				"BIMI-Selector: v=BIMI1; s=second;",
 				"From: security@bank.example",
 			),
-			want: TrustedAuthResult{DMARCPass: true, BIMISelector: ""},
+			want: TrustedAuthResult{DMARCPass: true, BIMISelector: "", SenderVerified: true},
 		},
 		{
 			name:    "DNS-injection BIMI selector is rejected",
@@ -402,7 +402,7 @@ func TestParseTrustedAuthResults(t *testing.T) {
 				"Authentication-Results: mx.google.com; dmarc=pass header.from=bank.example; bimi=pass header.d=bank.example header.selector=evil.attacker.com",
 				"From: security@bank.example",
 			),
-			want: TrustedAuthResult{DMARCPass: true, BIMISelector: ""},
+			want: TrustedAuthResult{DMARCPass: true, BIMISelector: "", SenderVerified: true},
 		},
 		{
 			name:    "X-Original-Authentication-Results and ARC-Authentication-Results are ignored",
@@ -444,6 +444,187 @@ func TestParseTrustedAuthResults(t *testing.T) {
 			),
 			want: TrustedAuthResult{},
 		},
+		{
+			name:    "dmarc=pass verifies sender even when spf=fail on forwarded mail",
+			matcher: gmail,
+			raw: msg(
+				"Authentication-Results: mx.google.com; spf=fail smtp.mailfrom=forwarder@relay.example; dkim=pass header.d=brand.example; dmarc=pass header.from=brand.example",
+				"From: Organizer <org@brand.example>",
+			),
+			want: TrustedAuthResult{DMARCPass: true, SenderVerified: true},
+		},
+		{
+			name:    "dmarc=none with relaxed-aligned dkim=pass header.d verifies sender",
+			matcher: generic,
+			raw: msg(
+				"Authentication-Results: mx.example.test; dmarc=none; dkim=pass header.d=mail.brand.example",
+				"From: Organizer <org@calendar.brand.example>",
+			),
+			want: TrustedAuthResult{SenderVerified: true},
+		},
+		{
+			name:    "dmarc=none with Gmail dkim=pass header.i relaxed-aligned verifies sender",
+			matcher: gmail,
+			raw: msg(
+				"Authentication-Results: mx.google.com; dmarc=none; dkim=pass header.i=@sub.brand.example header.s=s1",
+				"From: Organizer <org@brand.example>",
+			),
+			want: TrustedAuthResult{SenderVerified: true},
+		},
+		{
+			name:    "dmarc=none with relaxed-aligned spf=pass smtp.mailfrom address verifies sender",
+			matcher: generic,
+			raw: msg(
+				"Authentication-Results: mx.example.test; dmarc=none; spf=pass smtp.mailfrom=bounces@mail.brand.example",
+				"From: Organizer <org@brand.example>",
+			),
+			want: TrustedAuthResult{SenderVerified: true},
+		},
+		{
+			name:    "dmarc=none with relaxed-aligned spf=pass bare smtp.mailfrom domain verifies sender",
+			matcher: m365,
+			raw: msg(
+				"Authentication-Results: spf=pass smtp.mailfrom=sub.brand.example; dmarc=none",
+				"From: Organizer <org@brand.example>",
+			),
+			want: TrustedAuthResult{SenderVerified: true},
+		},
+		{
+			name:    "spf=pass with header.from only (no smtp.mailfrom) is rejected",
+			matcher: generic,
+			raw: msg(
+				"Authentication-Results: mx.example.test; spf=pass header.from=brand.example",
+				"From: Organizer <org@brand.example>",
+			),
+			want: TrustedAuthResult{},
+		},
+		{
+			name:    "spf=pass with smtp.helo only (no smtp.mailfrom) is rejected",
+			matcher: generic,
+			raw: msg(
+				"Authentication-Results: mx.example.test; spf=pass smtp.helo=mail.brand.example",
+				"From: Organizer <org@brand.example>",
+			),
+			want: TrustedAuthResult{},
+		},
+		{
+			name:    "spf=pass with misaligned smtp.mailfrom is rejected even if header.from matches",
+			matcher: generic,
+			raw: msg(
+				"Authentication-Results: mx.example.test; spf=pass smtp.mailfrom=bounce@other.example header.from=brand.example",
+				"From: Organizer <org@brand.example>",
+			),
+			want: TrustedAuthResult{},
+		},
+		{
+			name:    "spf=pass with empty smtp.mailfrom DSN is rejected",
+			matcher: generic,
+			raw: msg(
+				"Authentication-Results: mx.example.test; spf=pass smtp.mailfrom=",
+				"From: Organizer <org@brand.example>",
+			),
+			want: TrustedAuthResult{},
+		},
+		{
+			name:    "misaligned dkim=pass header.d is rejected",
+			matcher: generic,
+			raw: msg(
+				"Authentication-Results: mx.example.test; dkim=pass header.d=other.example",
+				"From: Organizer <org@brand.example>",
+			),
+			want: TrustedAuthResult{},
+		},
+		{
+			name:    "misaligned dkim=pass header.d is rejected even if header.i looks aligned",
+			matcher: generic,
+			raw: msg(
+				"Authentication-Results: mx.example.test; dkim=pass header.d=other.example header.i=@brand.example",
+				"From: Organizer <org@brand.example>",
+			),
+			want: TrustedAuthResult{},
+		},
+		{
+			name:    "sibling domains under multi-part public suffix are not aligned",
+			matcher: generic,
+			raw: msg(
+				"Authentication-Results: mx.example.test; dkim=pass header.d=evil.co.uk; spf=pass smtp.mailfrom=a@evil.co.uk",
+				"From: Organizer <org@company.co.uk>",
+			),
+			want: TrustedAuthResult{},
+		},
+		{
+			name:    "bare public suffix never aligns",
+			matcher: generic,
+			raw: msg(
+				"Authentication-Results: mx.example.test; dkim=pass header.d=co.uk",
+				"From: Organizer <org@co.uk>",
+			),
+			want: TrustedAuthResult{},
+		},
+		{
+			name:    "sibling tenants under private public suffix are not aligned",
+			matcher: generic,
+			raw: msg(
+				"Authentication-Results: mx.example.test; dkim=pass header.d=evil.github.io",
+				"From: Organizer <org@good.github.io>",
+			),
+			want: TrustedAuthResult{},
+		},
+		{
+			name:    "any spf=fail without dmarc=pass rejects aligned dkim=pass",
+			matcher: generic,
+			raw: msg(
+				"Authentication-Results: mx.example.test; dmarc=none; spf=fail smtp.mailfrom=org@brand.example; dkim=pass header.d=brand.example",
+				"From: Organizer <org@brand.example>",
+			),
+			want: TrustedAuthResult{},
+		},
+		{
+			name:    "any dkim=fail without dmarc=pass rejects aligned dkim=pass and spf=pass",
+			matcher: generic,
+			raw: msg(
+				"Authentication-Results: mx.example.test; dkim=fail header.d=other.example; dkim=pass header.d=brand.example; spf=pass smtp.mailfrom=org@brand.example",
+				"From: Organizer <org@brand.example>",
+			),
+			want: TrustedAuthResult{},
+		},
+		{
+			name:    "dmarc=fail rejects aligned dkim=pass and spf=pass",
+			matcher: generic,
+			raw: msg(
+				"Authentication-Results: mx.example.test; dmarc=fail header.from=brand.example; dkim=pass header.d=brand.example; spf=pass smtp.mailfrom=org@brand.example",
+				"From: Organizer <org@brand.example>",
+			),
+			want: TrustedAuthResult{},
+		},
+		{
+			name:    "mismatched dmarc=pass header.from rejects aligned dkim=pass fallback",
+			matcher: generic,
+			raw: msg(
+				"Authentication-Results: mx.example.test; dmarc=pass header.from=other.example; dkim=pass header.d=brand.example",
+				"From: Organizer <org@brand.example>",
+			),
+			want: TrustedAuthResult{},
+		},
+		{
+			name:    "untrusted authserv-id with aligned dkim=pass and spf=pass is rejected",
+			matcher: generic,
+			raw: msg(
+				"Authentication-Results: attacker.example; dkim=pass header.d=brand.example; spf=pass smtp.mailfrom=org@brand.example",
+				"From: Organizer <org@brand.example>",
+			),
+			want: TrustedAuthResult{},
+		},
+		{
+			name:    "lower aligned dkim=pass does not pass when topmost trusted header has no pass",
+			matcher: generic,
+			raw: msg(
+				"Authentication-Results: mx.example.test; dkim=none; spf=none",
+				"Authentication-Results: mx.example.test; dkim=pass header.d=brand.example",
+				"From: Organizer <org@brand.example>",
+			),
+			want: TrustedAuthResult{},
+		},
 	}
 
 	for _, tc := range cases {
@@ -469,8 +650,8 @@ func TestParseTrustedAuthResultsLargeFoldedHeaders(t *testing.T) {
 			pad +
 			"From: Brand <hello@brand.example>\r\n\r\nBody.\r\n",
 	)
-	if got := ParseTrustedAuthResults(withPad, gmail); got != (TrustedAuthResult{DMARCPass: true, BIMISelector: "fast"}) {
-		t.Fatalf("large unrelated folded header got %+v, want DMARCPass=true selector=fast", got)
+	if got := ParseTrustedAuthResults(withPad, gmail); got != (TrustedAuthResult{DMARCPass: true, BIMISelector: "fast", SenderVerified: true}) {
+		t.Fatalf("large unrelated folded header got %+v, want DMARCPass=true selector=fast SenderVerified=true", got)
 	}
 
 	// Oversized Authentication-Results (>64 KiB) fails closed safely.
@@ -551,6 +732,15 @@ func TestIMAPSyncStoresTrustedAuthResults(t *testing.T) {
 	)
 	deliver("Mismatched header.from", recent,
 		"Authentication-Results: mx.example.test; dmarc=pass header.from=other.example; bimi=pass header.d=other.example header.selector=other",
+	)
+	deliver("Trusted DKIM-only no DMARC", recent,
+		"Authentication-Results: mx.example.test; dmarc=none; dkim=pass header.d=sub.brand.example",
+	)
+	deliver("Trusted SPF-only headers only", old,
+		"Authentication-Results: mx.example.test; spf=pass smtp.mailfrom=bounce@brand.example",
+	)
+	deliver("Unverified SPF header.from only", recent,
+		"Authentication-Results: mx.example.test; spf=pass header.from=brand.example",
 	)
 
 	dir := t.TempDir()
@@ -644,17 +834,21 @@ func TestIMAPSyncStoresTrustedAuthResults(t *testing.T) {
 	}
 
 	want := map[string]struct {
-		pass        int64
-		selector    string
-		bodyFetched int64
+		pass           int64
+		selector       string
+		senderVerified int64
+		bodyFetched    int64
 	}{
-		"Trusted full body":              {1, "brand2026", 1},
-		"Trusted BIMI-Selector fallback": {1, "alt2026", 1},
-		"Trusted headers only":           {1, "oldbrand", 0},
-		"Spoofed untrusted host":         {0, "", 1},
-		"Spoofed headers only":           {0, "", 0},
-		"Fail above spoofed pass":        {0, "", 1},
-		"Mismatched header.from":         {0, "", 1},
+		"Trusted full body":               {1, "brand2026", 1, 1},
+		"Trusted BIMI-Selector fallback":  {1, "alt2026", 1, 1},
+		"Trusted headers only":            {1, "oldbrand", 1, 0},
+		"Spoofed untrusted host":          {0, "", 0, 1},
+		"Spoofed headers only":            {0, "", 0, 0},
+		"Fail above spoofed pass":         {0, "", 0, 1},
+		"Mismatched header.from":          {0, "", 0, 1},
+		"Trusted DKIM-only no DMARC":      {0, "", 1, 1},
+		"Trusted SPF-only headers only":   {0, "", 1, 0},
+		"Unverified SPF header.from only": {0, "", 0, 1},
 	}
 	for subj, w := range want {
 		m, ok := gotBySubject[subj]
@@ -665,9 +859,9 @@ func TestIMAPSyncStoresTrustedAuthResults(t *testing.T) {
 			}
 			t.Fatalf("missing synced message %q (have %d messages: %q)", subj, len(gotBySubject), gotSubjects)
 		}
-		if m.AuthDmarcPass != w.pass || m.AuthBimiSelector != w.selector || m.BodyFetched != w.bodyFetched {
-			t.Errorf("%q = (dmarc_pass=%d, selector=%q, body_fetched=%d), want (%d, %q, %d)",
-				subj, m.AuthDmarcPass, m.AuthBimiSelector, m.BodyFetched, w.pass, w.selector, w.bodyFetched)
+		if m.AuthDmarcPass != w.pass || m.AuthBimiSelector != w.selector || m.AuthSenderVerified != w.senderVerified || m.BodyFetched != w.bodyFetched {
+			t.Errorf("%q = (dmarc_pass=%d, selector=%q, sender_verified=%d, body_fetched=%d), want (%d, %q, %d, %d)",
+				subj, m.AuthDmarcPass, m.AuthBimiSelector, m.AuthSenderVerified, m.BodyFetched, w.pass, w.selector, w.senderVerified, w.bodyFetched)
 		}
 	}
 }
@@ -690,6 +884,12 @@ func TestPOP3SyncStoresTrustedAuthResults(t *testing.T) {
 	h.box.DeliverPOP3(rawAuthTestMessage("Brand <hello@brand.example>", "alice@example.test", "POP3 fail above spoof", date,
 		"Authentication-Results: pop.example.test; dmarc=fail header.from=brand.example",
 		"Authentication-Results: pop.example.test; dmarc=pass header.from=brand.example; bimi=pass header.selector=forged",
+	))
+	h.box.DeliverPOP3(rawAuthTestMessage("Brand <hello@brand.example>", "alice@example.test", "POP3 DKIM aligned no DMARC", date,
+		"Authentication-Results: pop.example.test; dmarc=none; dkim=pass header.d=brand.example",
+	))
+	h.box.DeliverPOP3(rawAuthTestMessage("Brand <hello@brand.example>", "alice@example.test", "POP3 SPF header.from rejected", date,
+		"Authentication-Results: pop.example.test; spf=pass header.from=brand.example",
 	))
 
 	h.mustSync()
@@ -717,23 +917,26 @@ func TestPOP3SyncStoresTrustedAuthResults(t *testing.T) {
 	}
 
 	want := map[string]struct {
-		pass     int64
-		selector string
+		pass           int64
+		selector       string
+		senderVerified int64
 	}{
-		"POP3 trusted":             {1, "popbrand"},
-		"POP3 trusted mx fallback": {1, "mxselector"},
-		"POP3 spoofed host":        {0, ""},
-		"POP3 fail above spoof":    {0, ""},
-		"POP3 local sent copy":     {0, ""},
+		"POP3 trusted":                  {1, "popbrand", 1},
+		"POP3 trusted mx fallback":      {1, "mxselector", 1},
+		"POP3 spoofed host":             {0, "", 0},
+		"POP3 fail above spoof":         {0, "", 0},
+		"POP3 DKIM aligned no DMARC":    {0, "", 1},
+		"POP3 SPF header.from rejected": {0, "", 0},
+		"POP3 local sent copy":          {0, "", 0},
 	}
 	for subj, w := range want {
 		m, ok := gotBySubject[subj]
 		if !ok {
 			t.Fatalf("missing POP3 message %q", subj)
 		}
-		if m.AuthDmarcPass != w.pass || m.AuthBimiSelector != w.selector {
-			t.Errorf("%q = (dmarc_pass=%d, selector=%q), want (%d, %q)",
-				subj, m.AuthDmarcPass, m.AuthBimiSelector, w.pass, w.selector)
+		if m.AuthDmarcPass != w.pass || m.AuthBimiSelector != w.selector || m.AuthSenderVerified != w.senderVerified {
+			t.Errorf("%q = (dmarc_pass=%d, selector=%q, sender_verified=%d), want (%d, %q, %d)",
+				subj, m.AuthDmarcPass, m.AuthBimiSelector, m.AuthSenderVerified, w.pass, w.selector, w.senderVerified)
 		}
 	}
 }
