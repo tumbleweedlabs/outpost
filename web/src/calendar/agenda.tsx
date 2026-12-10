@@ -85,6 +85,11 @@ type EventTiming = {
   seedTitle?: string;
   seedDescription?: string;
   seedLinkedEmail?: LinkedEmailSeed;
+  seedAllDay?: boolean;
+  seedTimezone?: string;
+  seedUrl?: string;
+  seedLocation?: string;
+  seedInferred?: boolean;
 };
 type EventForm = { selection: Event | 'new'; anchor?: HTMLElement | null; startAction?: EventStartAction; formID?: number } & EventTiming;
 
@@ -858,6 +863,36 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const goToDate = useCallback((next: string) => onNavigate({ view: search.view, date: next }), [onNavigate, search.view]);
   const goToView = useCallback((next: CalendarView, nextDate = date) => onNavigate({ view: next, date: nextDate }), [onNavigate, date]);
 
+  function buildSeedEventTiming(seed: CreateActionSeed): EventTiming {
+    const seedTitle = seed.title?.trim();
+    const seedDescription = seed.description?.trim();
+    const seedLinkedEmail = seed.linkedEmail;
+    const seedStart = seed.start?.trim();
+    const seedEnd = seed.end?.trim();
+    const seedAllDay = Boolean(seedStart && seed.allDay);
+    const seedTimezone = seedStart && !seedAllDay ? seed.timezone?.trim() : undefined;
+    const seedUrl = seed.url?.trim();
+    const seedLocation = seed.location?.trim();
+    const seedInferred = Boolean(seed.inferred);
+    const createTime: GridCreateTime = seedStart
+      ? {
+          start: seedStart,
+          ...(seedEnd ? { end: seedEnd } : seedAllDay ? { end: addDays(seedStart.slice(0, 10), 1) } : {}),
+        }
+      : nextWholeHourRange(new Date(), clock.wallClock);
+    return {
+      createTime,
+      ...(seedTitle ? { seedTitle } : {}),
+      ...(seedDescription ? { seedDescription } : {}),
+      ...(seedLinkedEmail ? { seedLinkedEmail } : {}),
+      ...(seedAllDay ? { seedAllDay: true } : {}),
+      ...(seedTimezone ? { seedTimezone } : {}),
+      ...(seedUrl ? { seedUrl } : {}),
+      ...(seedLocation ? { seedLocation } : {}),
+      ...(seedInferred ? { seedInferred: true } : {}),
+    };
+  }
+
   const calendarCreateRef = useRef({
     newEvent: (_seed?: CreateActionSeed) => {},
     newCalendar: (_seed?: CreateActionSeed) => {},
@@ -878,26 +913,33 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         return;
       }
       if (pending) return;
-      const seedTitle = seed?.title?.trim();
-      const seedDescription = seed?.description?.trim();
-      const seedLinkedEmail = seed?.linkedEmail;
-      const hasSeed = Boolean(seedTitle || seedDescription || seedLinkedEmail);
+      const normalizedSeed: CreateActionSeed = {
+        ...(seed?.title?.trim() ? { title: seed.title.trim() } : {}),
+        ...(seed?.description?.trim() ? { description: seed.description.trim() } : {}),
+        ...(seed?.linkedEmail ? { linkedEmail: seed.linkedEmail } : {}),
+        ...(seed?.start?.trim() ? { start: seed.start.trim() } : {}),
+        ...(seed?.end?.trim() ? { end: seed.end.trim() } : {}),
+        ...(seed?.allDay ? { allDay: true } : {}),
+        ...(seed?.timezone?.trim() ? { timezone: seed.timezone.trim() } : {}),
+        ...(seed?.url?.trim() ? { url: seed.url.trim() } : {}),
+        ...(seed?.location?.trim() ? { location: seed.location.trim() } : {}),
+        ...(seed?.inferred ? { inferred: true } : {}),
+      };
+      const hasSeed = Boolean(
+        normalizedSeed.title ||
+        normalizedSeed.description ||
+        normalizedSeed.linkedEmail ||
+        normalizedSeed.start ||
+        normalizedSeed.url ||
+        normalizedSeed.location,
+      );
       if (hasSeed && hasCalendarDraftForUser(useCalendarEventDraft.getState().session, userID)) {
-        setConfirmReplaceDraftSeed({
-          ...(seedTitle ? { title: seedTitle } : {}),
-          ...(seedDescription ? { description: seedDescription } : {}),
-          ...(seedLinkedEmail ? { linkedEmail: seedLinkedEmail } : {}),
-        });
+        setConfirmReplaceDraftSeed(normalizedSeed);
         return;
       }
       if (eventForm || calendarForm || openTaskRef) return;
       if (hasSeed) {
-        openEvent('new', {
-          createTime: nextWholeHourRange(new Date(), clock.wallClock),
-          ...(seedTitle ? { seedTitle } : {}),
-          ...(seedDescription ? { seedDescription } : {}),
-          ...(seedLinkedEmail ? { seedLinkedEmail } : {}),
-        });
+        openEvent('new', buildSeedEventTiming(normalizedSeed));
       } else if (narrow) {
         if (!draft) newOnPhone();
       } else {
@@ -1638,12 +1680,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
             draftAnchor.current = null;
             useCalendarEventDraft.getState().clear(userID);
             setDraft(undefined);
-            openEvent('new', {
-              createTime: nextWholeHourRange(new Date(), clock.wallClock),
-              ...(nextSeed.title ? { seedTitle: nextSeed.title } : {}),
-              ...(nextSeed.description ? { seedDescription: nextSeed.description } : {}),
-              ...(nextSeed.linkedEmail ? { seedLinkedEmail: nextSeed.linkedEmail } : {}),
-            });
+            openEvent('new', buildSeedEventTiming(nextSeed));
           }}
           close={() => {
             setConfirmReplaceDraftSeed(null);

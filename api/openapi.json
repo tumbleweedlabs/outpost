@@ -6151,6 +6151,51 @@
         ],
         "type": "object"
       },
+      "MailCalendarSuggestionResource": {
+        "additionalProperties": false,
+        "properties": {
+          "all_day": {
+            "description": "True when only a date (no explicit time) was inferred.",
+            "type": "boolean"
+          },
+          "end": {
+            "description": "Suggested wall-clock end in YYYY-MM-DDTHH:MM:SS (timed) or exclusive YYYY-MM-DD (all-day) in the resolved timezone.",
+            "type": "string"
+          },
+          "inferred": {
+            "description": "True when at least one field (date/time, url, or location) was inferred from the message.",
+            "type": "boolean"
+          },
+          "location": {
+            "description": "Explicit labeled location line (Location:, Where:, Venue:), excluding values that only repeat url.",
+            "type": "string"
+          },
+          "start": {
+            "description": "Suggested wall-clock start in YYYY-MM-DDTHH:MM:SS (timed) or YYYY-MM-DD (all-day) in the resolved timezone.",
+            "type": "string"
+          },
+          "timezone": {
+            "description": "Resolved IANA timezone used for timed start/end values.",
+            "type": "string"
+          },
+          "url": {
+            "description": "Recognized conferencing link or first clean non-footer body link.",
+            "type": "string"
+          },
+          "url_kind": {
+            "description": "Classification of url: conferencing or link.",
+            "enum": [
+              "conferencing",
+              "link"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "inferred"
+        ],
+        "type": "object"
+      },
       "MailConversation": {
         "additionalProperties": false,
         "properties": {
@@ -40816,6 +40861,165 @@
           }
         ],
         "summary": "Get a mail message's verified BIMI brand logo",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/messages/{id}/calendar-suggestion": {
+      "get": {
+        "operationId": "getMailCalendarSuggestion",
+        "parameters": [
+          {
+            "description": "Mail Message identifier (msg_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Mail Message identifier (msg_...).",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional viewer IANA timezone (e.g. America/New_York). Falls back to user CalendarTimezone preference, then UTC.",
+            "explode": false,
+            "in": "query",
+            "name": "timezone",
+            "schema": {
+              "description": "Optional viewer IANA timezone (e.g. America/New_York). Falls back to user CalendarTimezone preference, then UTC.",
+              "maxLength": 128,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailCalendarSuggestionResource"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Infer suggested calendar date/time, meeting/body URL, and labeled location from a mail message",
         "tags": [
           "Mail"
         ]
