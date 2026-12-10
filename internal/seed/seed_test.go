@@ -143,6 +143,14 @@ func TestRunSmallSeedAllPillars(t *testing.T) {
 		t.Errorf("note_links = 0, want > 0")
 	}
 
+	var pinnedNotes int
+	if err := store.Reader().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM note_pins WHERE workspace_id = ?`, res.WorkspaceID).Scan(&pinnedNotes); err != nil {
+		t.Fatalf("count note_pins: %v", err)
+	}
+	if pinnedNotes == 0 {
+		t.Errorf("note_pins = 0, want > 0")
+	}
+
 	var unfinishedJobs int
 	if err := store.Reader().QueryRowContext(t.Context(),
 		`SELECT COUNT(*) FROM jobs WHERE workspace_id = ? AND status IN ('queued', 'running', 'failed')`,

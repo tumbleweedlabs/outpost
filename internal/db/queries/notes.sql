@@ -34,6 +34,10 @@ WITH ranked_notes AS (
           WHERE folder.workspace_id = i.workspace_id
             AND i.rel_path >= folder.rel_path || '/' AND i.rel_path < folder.rel_path || '0'
       )
+      AND (CAST(sqlc.arg(pinned_only) AS INTEGER) = 0 OR EXISTS (
+          SELECT 1 FROM note_pins AS p
+          WHERE p.workspace_id = i.workspace_id AND p.item_id = i.id
+      ))
       AND (CAST(sqlc.arg(has_tag_filter) AS INTEGER) = 0 OR EXISTS (
           SELECT 1 FROM note_tag_paths AS tag
           JOIN indexed_note_metadata AS meta ON meta.workspace_id = tag.workspace_id AND meta.item_id = tag.item_id
@@ -160,3 +164,17 @@ WHERE i.workspace_id = ?
         AND i.rel_path >= folder.rel_path || '/' AND i.rel_path < folder.rel_path || '0'
   )
 GROUP BY i.parent_id;
+
+-- name: CountPinnedNotes :one
+SELECT COUNT(*) AS pinned_count
+FROM note_pins AS p
+JOIN drive_items AS i ON i.workspace_id = p.workspace_id AND i.id = p.item_id
+WHERE p.workspace_id = ?
+  AND i.kind = 'file' AND i.classification = 'visible' AND i.missing_since = 0
+  AND (i.rel_path < '.trash/' OR i.rel_path >= '.trash0')
+  AND length(i.name) > 3 AND lower(i.name) LIKE '%.md'
+  AND EXISTS (
+      SELECT 1 FROM active_note_folders AS folder
+      WHERE folder.workspace_id = i.workspace_id
+        AND i.rel_path >= folder.rel_path || '/' AND i.rel_path < folder.rel_path || '0'
+  );
