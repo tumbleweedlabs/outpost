@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
@@ -32,6 +33,7 @@ type ListContactsParams struct {
 	AddressBookID string
 	GroupID       string
 	Sort          string
+	Direction     string
 	Cursor        string
 	Limit         int
 }
@@ -102,23 +104,42 @@ func (s *Service) GetContactPhoto(ctx context.Context, workspaceID, contactID st
 // ListContacts returns a cursor-paginated page of Contacts in an Address Book,
 // optionally filtered by Contact Group and sorted by first or last name.
 func (s *Service) ListContacts(ctx context.Context, workspaceID string, params ListContactsParams) (pagination.Page[ContactSummary], error) {
-	// "keys" marks cursors that hold sort keys, so a cursor from before the
-	// keys skipped leading punctuation is refused instead of misplaced.
-	scope := params.AddressBookID + ":" + params.Sort + ":keys:"
-	if params.GroupID != "" {
-		scope = params.GroupID + ":" + scope
+	sortMode, err := normalizeContactSort(params.Sort)
+	if err != nil {
+		return pagination.Page[ContactSummary]{}, err
 	}
+	direction := params.Direction
+	if direction == "" {
+		direction = "after"
+	}
+	if direction != "after" && direction != "before" {
+		return pagination.Page[ContactSummary]{}, httpx.NewProblem(400, "invalid_direction", "direction must be after or before")
+	}
+	limit, err := pagination.NormalizeLimit(params.Limit)
+	if err != nil {
+		return pagination.Page[ContactSummary]{}, httpx.NewProblem(400, "invalid_limit", err.Error())
+	}
+	if direction == "before" && params.Cursor == "" {
+		return pagination.Page[ContactSummary]{}, httpx.NewProblem(400, "invalid_cursor", "Pagination cursor is required when direction is before")
+	}
+	scope := contactsListScope(params.AddressBookID, params.GroupID, sortMode)
 	cursor, err := ReadCursor(params.Cursor, scope, id.PrefixContact)
 	if err != nil {
 		return pagination.Page[ContactSummary]{}, err
 	}
 	var names [2]string
+	inclusiveAfter := false
 	if params.Cursor != "" {
-		if err := json.Unmarshal([]byte(strings.TrimPrefix(cursor.Timestamp, scope)), &names); err != nil {
+		rest := strings.TrimPrefix(cursor.Timestamp, scope)
+		if trimmed, ok := strings.CutPrefix(rest, "at:"); ok {
+			inclusiveAfter = true
+			rest = trimmed
+		}
+		if err := json.Unmarshal([]byte(rest), &names); err != nil {
 			return pagination.Page[ContactSummary]{}, httpx.NewProblem(400, "invalid_cursor", "Invalid pagination cursor")
 		}
 	}
-	items := make([]ContactSummary, 0, params.Limit+1)
+	items := make([]ContactSummary, 0, limit+1)
 	err = s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		if err := CheckAddressBookTx(ctx, q, workspaceID, params.AddressBookID); err != nil {
 			return err
@@ -136,7 +157,53 @@ func (s *Service) ListContacts(ctx context.Context, workspaceID string, params L
 				return err
 			}
 		}
-		if params.Sort == "last" {
+		appendSummary := func(contactID string, version int64, firstName, lastName, organization, cardHeader string, photoVersion int64, firstKey, lastKey string) error {
+			item, err := contactListSummaryTx(ctx, q, workspaceID, contactID, version, firstName, lastName, organization, cardHeader, photoVersion, [2]string{firstKey, lastKey})
+			if err != nil {
+				return err
+			}
+			items = append(items, item)
+			return nil
+		}
+		pageLimit := int64(limit + 1)
+		switch {
+		case sortMode == "last" && direction == "before":
+			rows, err := q.ListContactsLastNameBefore(ctx, sqlcgen.ListContactsLastNameBeforeParams{
+				WorkspaceID:   workspaceID,
+				AddressBookID: params.AddressBookID,
+				GroupID:       params.GroupID,
+				FirstCursor:   names[0],
+				LastCursor:    names[1],
+				IDCursor:      cursor.ID,
+				PageLimit:     pageLimit,
+			})
+			if err != nil {
+				return err
+			}
+			for _, r := range rows {
+				if err := appendSummary(r.ID, r.Version, r.FirstName, r.LastName, r.Organization, r.CardHeader, r.PhotoVersion, r.FirstKey, r.LastKey); err != nil {
+					return err
+				}
+			}
+		case sortMode == "last" && inclusiveAfter:
+			rows, err := q.ListContactsLastNameFrom(ctx, sqlcgen.ListContactsLastNameFromParams{
+				WorkspaceID:   workspaceID,
+				AddressBookID: params.AddressBookID,
+				GroupID:       params.GroupID,
+				FirstCursor:   names[0],
+				LastCursor:    names[1],
+				IDCursor:      cursor.ID,
+				PageLimit:     pageLimit,
+			})
+			if err != nil {
+				return err
+			}
+			for _, r := range rows {
+				if err := appendSummary(r.ID, r.Version, r.FirstName, r.LastName, r.Organization, r.CardHeader, r.PhotoVersion, r.FirstKey, r.LastKey); err != nil {
+					return err
+				}
+			}
+		case sortMode == "last":
 			rows, err := q.ListContactsLastName(ctx, sqlcgen.ListContactsLastNameParams{
 				WorkspaceID:   workspaceID,
 				AddressBookID: params.AddressBookID,
@@ -144,19 +211,53 @@ func (s *Service) ListContacts(ctx context.Context, workspaceID string, params L
 				FirstCursor:   names[0],
 				LastCursor:    names[1],
 				IDCursor:      cursor.ID,
-				PageLimit:     int64(params.Limit + 1),
+				PageLimit:     pageLimit,
 			})
 			if err != nil {
 				return err
 			}
 			for _, r := range rows {
-				item, err := contactListSummaryTx(ctx, q, workspaceID, r.ID, r.Version, r.FirstName, r.LastName, r.Organization, r.CardHeader, r.PhotoVersion, [2]string{r.FirstKey, r.LastKey})
-				if err != nil {
+				if err := appendSummary(r.ID, r.Version, r.FirstName, r.LastName, r.Organization, r.CardHeader, r.PhotoVersion, r.FirstKey, r.LastKey); err != nil {
 					return err
 				}
-				items = append(items, item)
 			}
-		} else {
+		case direction == "before":
+			rows, err := q.ListContactsFirstNameBefore(ctx, sqlcgen.ListContactsFirstNameBeforeParams{
+				WorkspaceID:   workspaceID,
+				AddressBookID: params.AddressBookID,
+				GroupID:       params.GroupID,
+				FirstCursor:   names[0],
+				LastCursor:    names[1],
+				IDCursor:      cursor.ID,
+				PageLimit:     pageLimit,
+			})
+			if err != nil {
+				return err
+			}
+			for _, r := range rows {
+				if err := appendSummary(r.ID, r.Version, r.FirstName, r.LastName, r.Organization, r.CardHeader, r.PhotoVersion, r.FirstKey, r.LastKey); err != nil {
+					return err
+				}
+			}
+		case inclusiveAfter:
+			rows, err := q.ListContactsFirstNameFrom(ctx, sqlcgen.ListContactsFirstNameFromParams{
+				WorkspaceID:   workspaceID,
+				AddressBookID: params.AddressBookID,
+				GroupID:       params.GroupID,
+				FirstCursor:   names[0],
+				LastCursor:    names[1],
+				IDCursor:      cursor.ID,
+				PageLimit:     pageLimit,
+			})
+			if err != nil {
+				return err
+			}
+			for _, r := range rows {
+				if err := appendSummary(r.ID, r.Version, r.FirstName, r.LastName, r.Organization, r.CardHeader, r.PhotoVersion, r.FirstKey, r.LastKey); err != nil {
+					return err
+				}
+			}
+		default:
 			rows, err := q.ListContactsFirstName(ctx, sqlcgen.ListContactsFirstNameParams{
 				WorkspaceID:   workspaceID,
 				AddressBookID: params.AddressBookID,
@@ -164,17 +265,15 @@ func (s *Service) ListContacts(ctx context.Context, workspaceID string, params L
 				FirstCursor:   names[0],
 				LastCursor:    names[1],
 				IDCursor:      cursor.ID,
-				PageLimit:     int64(params.Limit + 1),
+				PageLimit:     pageLimit,
 			})
 			if err != nil {
 				return err
 			}
 			for _, r := range rows {
-				item, err := contactListSummaryTx(ctx, q, workspaceID, r.ID, r.Version, r.FirstName, r.LastName, r.Organization, r.CardHeader, r.PhotoVersion, [2]string{r.FirstKey, r.LastKey})
-				if err != nil {
+				if err := appendSummary(r.ID, r.Version, r.FirstName, r.LastName, r.Organization, r.CardHeader, r.PhotoVersion, r.FirstKey, r.LastKey); err != nil {
 					return err
 				}
-				items = append(items, item)
 			}
 		}
 		return nil
@@ -182,10 +281,17 @@ func (s *Service) ListContacts(ctx context.Context, workspaceID string, params L
 	if err != nil {
 		return pagination.Page[ContactSummary]{}, err
 	}
-	return BuildPage(items, params.Limit, func(r ContactSummary) (pagination.Cursor, error) {
+	page, err := BuildPage(items, limit, func(r ContactSummary) (pagination.Cursor, error) {
 		raw, err := json.Marshal(r.sortKeys)
 		return pagination.Cursor{Timestamp: scope + string(raw), ID: r.ID}, err
 	})
+	if err != nil {
+		return pagination.Page[ContactSummary]{}, err
+	}
+	if direction == "before" {
+		slices.Reverse(page.Items)
+	}
+	return page, nil
 }
 
 func contactListSummaryTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, contactID string, version int64, firstName, lastName, organization, cardHeader string, photoVersion int64, sortKeys [2]string) (ContactSummary, error) {

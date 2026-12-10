@@ -45,8 +45,18 @@ type ContactPageInput struct {
 type listContactsInput struct {
 	ContactIDInput
 	ContactPageInput
-	Sort    string `query:"sort" default:"first" enum:"first,last"`
-	GroupID string `query:"group_id"`
+	Sort      string `query:"sort" default:"first" enum:"first,last"`
+	Direction string `query:"direction" default:"after" enum:"after,before" doc:"Pagination direction relative to cursor: after (default) or before."`
+	GroupID   string `query:"group_id"`
+}
+type contactsIndexInput struct {
+	ContactIDInput
+	Sort      string `query:"sort" default:"first" enum:"first,last"`
+	GroupID   string `query:"group_id"`
+	ContactID string `query:"contact_id" doc:"Optional Contact ID to locate within this Address Book and optional Contact Group."`
+}
+type contactsIndexOutput struct {
+	Body contacts.ContactsIndex
 }
 type bookPageOutput struct{ Body pagination.Page[addressBook] }
 type ContactSummary struct {
@@ -228,6 +238,7 @@ func registerContacts(api huma.API, deps Dependencies) {
 			AddressBookID: in.ID,
 			GroupID:       in.GroupID,
 			Sort:          in.Sort,
+			Direction:     in.Direction,
 			Cursor:        in.Cursor,
 			Limit:         in.Limit,
 		})
@@ -243,6 +254,22 @@ func registerContacts(api huma.API, deps Dependencies) {
 			NextCursor: page.NextCursor,
 			HasMore:    page.HasMore,
 		}}, nil
+	})
+	huma.Register(api, contactsOperation("getContactsIndex", "GET", path+"/index", "Get letter sections and jump cursors for Contacts in an Address Book"), func(ctx context.Context, in *contactsIndexInput) (*contactsIndexOutput, error) {
+		svc, p, err := contactsService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		index, err := svc.GetContactsIndex(ctx, p.WorkspaceID, contacts.ContactsIndexParams{
+			AddressBookID: in.ID,
+			GroupID:       in.GroupID,
+			Sort:          in.Sort,
+			ContactID:     in.ContactID,
+		})
+		if err != nil {
+			return nil, contactsError(ctx, deps, err)
+		}
+		return &contactsIndexOutput{Body: index}, nil
 	})
 	create := contactsOperation("createContact", "POST", path, "Create a Contact")
 	create.DefaultStatus = 201

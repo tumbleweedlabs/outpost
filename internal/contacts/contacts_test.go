@@ -3,8 +3,10 @@ package contacts_test
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -357,4 +359,274 @@ func TestAddressBookSlugsAndRetry(t *testing.T) {
 	if another := apiclient.Decode[struct{ Slug string }](t, body); another.Slug != book.Slug {
 		t.Fatalf("Workspace scope did not isolate slugs: %s", body)
 	}
+}
+
+func TestIndexLetter(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"Alice", "A"},
+		{"alice", "A"},
+		{"Zed", "Z"},
+		{"Élodie", "E"},
+		{"élan", "E"},
+		{"Åsa", "A"},
+		{"ñandú", "N"},
+		{"411 Info", "#"},
+		{"#1 Support", "#"},
+		{"東京", "#"},
+		{"Алексей", "#"},
+		{"😀 Smile", "#"},
+		{"", "#"},
+	}
+	for _, tc := range cases {
+		if got := contacts.IndexLetter(tc.in); got != tc.want {
+			t.Errorf("IndexLetter(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestContactsIndexAndBidirectionalCursor(t *testing.T) {
+	f := newContactsFixture(t)
+	headers := apiclient.SameOriginHeaders(f.TI)
+
+	resp, body := apiclient.DoJSON(t, f.TI, "POST", addressBooksPath, map[string]string{"name": "Main"}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 201, "")
+	book := apiclient.Decode[struct{ ID string }](t, body)
+
+	resp, body = apiclient.DoJSON(t, f.TI, "POST", addressBooksPath, map[string]string{"name": "Other"}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 201, "")
+	otherBook := apiclient.Decode[struct{ ID string }](t, body)
+
+	listPath := addressBooksPath + "/" + book.ID + "/contacts"
+	indexPath := listPath + "/index"
+
+	// Empty Address Book returns zero count and an empty non-null sections array.
+	resp, body = apiclient.DoJSON(t, f.TI, "GET", indexPath, nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	if !strings.Contains(string(body), `"sections":[]`) {
+		t.Fatalf("empty index should serialize sections as []: %s", body)
+	}
+	emptyIdx := apiclient.Decode[contacts.ContactsIndex](t, body)
+	if emptyIdx.TotalCount != 0 || len(emptyIdx.Sections) != 0 || emptyIdx.ContactJump != nil {
+		t.Fatalf("unexpected empty index: %+v", emptyIdx)
+	}
+
+	// Seed contacts spanning digits (# before A), ASCII A..Z (including [tag]),
+	// accented Latin (E and A after Z in SQLite NOCASE walk order), and CJK (# after Z).
+	seed := []map[string]string{
+		{"first_name": "411", "last_name": "Directory"},
+		{"first_name": "Alice", "last_name": "Young"},
+		{"first_name": "[VIP] Anna", "last_name": "Bell"},
+		{"first_name": "Bob", "last_name": "Stone"},
+		{"first_name": "Clara", "last_name": "Mills"},
+		{"first_name": "Eva", "last_name": "North"},
+		{"first_name": "Zed", "last_name": "Adams"},
+		{"first_name": "Åsa", "last_name": "Lind"},
+		{"first_name": "Élodie", "last_name": "Dupont"},
+		{"first_name": "東京", "last_name": "Office"},
+	}
+	idsByFirst := map[string]string{}
+	for _, c := range seed {
+		resp, body = apiclient.DoJSON(t, f.TI, "POST", listPath, c, f.AliceCookie, headers)
+		apiclient.AssertStatus(t, resp, body, 201, "")
+		created := apiclient.Decode[struct{ ID string }](t, body)
+		idsByFirst[c["first_name"]] = created.ID
+	}
+
+	// Create one contact in otherBook to verify cross-book same-Workspace contact_id behavior.
+	resp, body = apiclient.DoJSON(t, f.TI, "POST", addressBooksPath+"/"+otherBook.ID+"/contacts", map[string]string{"first_name": "OtherBook", "last_name": "Person"}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 201, "")
+	otherContactID := apiclient.Decode[struct{ ID string }](t, body).ID
+
+	// Create a group containing a subset of contacts in book.
+	resp, body = apiclient.DoJSON(t, f.TI, "POST", addressBooksPath+"/"+book.ID+"/groups", map[string]any{
+		"name": "Core",
+	}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 201, "")
+	createdGroup := apiclient.Decode[struct{ ID, ETag string }](t, body)
+	groupID := createdGroup.ID
+	patchHeaders := apiclient.SameOriginHeaders(f.TI)
+	patchHeaders["If-Match"] = createdGroup.ETag
+	resp, body = apiclient.DoJSON(t, f.TI, "PATCH", "/api/v1/contact-groups/"+groupID, map[string]any{
+		"add_contact_ids": []string{idsByFirst["Bob"], idsByFirst["Zed"], idsByFirst["Élodie"]},
+	}, f.AliceCookie, patchHeaders)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+
+	type pagePayload struct {
+		Items []struct {
+			ID        string `json:"id"`
+			FirstName string `json:"first_name"`
+			LastName  string `json:"last_name"`
+		} `json:"items"`
+		NextCursor *string `json:"next_cursor"`
+		HasMore    bool    `json:"has_more"`
+	}
+
+	// Verify both sort=first and sort=last against full list, section start_cursors, and bidirectional traversal.
+	for _, sortMode := range []string{"first", "last"} {
+		t.Run("sort_"+sortMode, func(t *testing.T) {
+			// Collect full ground-truth ordered IDs via standard forward listing.
+			resp, body := apiclient.DoJSON(t, f.TI, "GET", listPath+"?sort="+sortMode+"&limit=50", nil, f.AliceCookie, nil)
+			apiclient.AssertStatus(t, resp, body, 200, "")
+			full := apiclient.Decode[pagePayload](t, body)
+			allIDs := make([]string, len(full.Items))
+			for i, item := range full.Items {
+				allIDs[i] = item.ID
+			}
+			if len(allIDs) != len(seed) {
+				t.Fatalf("full list len = %d, want %d", len(allIDs), len(seed))
+			}
+
+			// Fetch index with contact_id targeting Clara.
+			targetID := idsByFirst["Clara"]
+			resp, body = apiclient.DoJSON(t, f.TI, "GET", indexPath+"?sort="+sortMode+"&contact_id="+url.QueryEscape(targetID), nil, f.AliceCookie, nil)
+			apiclient.AssertStatus(t, resp, body, 200, "")
+			idx := apiclient.Decode[contacts.ContactsIndex](t, body)
+			if idx.TotalCount != len(allIDs) {
+				t.Fatalf("total_count = %d, want %d", idx.TotalCount, len(allIDs))
+			}
+
+			// Verify section offsets and counts partition [0, TotalCount) cleanly.
+			cursorOffset := 0
+			for _, sec := range idx.Sections {
+				if sec.Offset != cursorOffset {
+					t.Fatalf("section %+v offset = %d, want %d", sec, sec.Offset, cursorOffset)
+				}
+				if sec.Count <= 0 || sec.StartCursor == "" {
+					t.Fatalf("invalid section %+v", sec)
+				}
+				cursorOffset += sec.Count
+			}
+			if cursorOffset != idx.TotalCount {
+				t.Fatalf("section counts sum to %d, want %d", cursorOffset, idx.TotalCount)
+			}
+
+			if sortMode == "first" {
+				// Exact walk order: # (411), A (Alice, Anna), B (Bob), C (Clara), E (Eva), Z (Zed), A (Åsa), E (Élodie), # (東京)
+				wantLetters := []string{"#", "A", "B", "C", "E", "Z", "A", "E", "#"}
+				gotLetters := make([]string, len(idx.Sections))
+				for i, s := range idx.Sections {
+					gotLetters[i] = s.Letter
+				}
+				if !slices.Equal(gotLetters, wantLetters) {
+					t.Fatalf("sections letters = %v, want %v", gotLetters, wantLetters)
+				}
+			}
+
+			// Every section's start_cursor walks forward to allIDs[sec.Offset:] and backward to allIDs[:sec.Offset].
+			for _, sec := range idx.Sections {
+				// Forward from start_cursor with limit=2.
+				var forward []string
+				cur := sec.StartCursor
+				for {
+					resp, body := apiclient.DoJSON(t, f.TI, "GET", listPath+"?sort="+sortMode+"&direction=after&limit=2&cursor="+url.QueryEscape(cur), nil, f.AliceCookie, nil)
+					apiclient.AssertStatus(t, resp, body, 200, "")
+					p := apiclient.Decode[pagePayload](t, body)
+					for _, it := range p.Items {
+						forward = append(forward, it.ID)
+					}
+					if !p.HasMore {
+						if p.NextCursor != nil {
+							t.Fatalf("expected nil next_cursor when has_more=false")
+						}
+						break
+					}
+					if p.NextCursor == nil {
+						t.Fatalf("expected next_cursor when has_more=true")
+					}
+					cur = *p.NextCursor
+				}
+				if !slices.Equal(forward, allIDs[sec.Offset:]) {
+					t.Fatalf("forward from section %s (offset %d) = %v, want %v", sec.Letter, sec.Offset, forward, allIDs[sec.Offset:])
+				}
+
+				// Backward from start_cursor with limit=2.
+				var backward []string
+				cur = sec.StartCursor
+				for {
+					resp, body := apiclient.DoJSON(t, f.TI, "GET", listPath+"?sort="+sortMode+"&direction=before&limit=2&cursor="+url.QueryEscape(cur), nil, f.AliceCookie, nil)
+					apiclient.AssertStatus(t, resp, body, 200, "")
+					p := apiclient.Decode[pagePayload](t, body)
+					pageIDs := make([]string, len(p.Items))
+					for i, it := range p.Items {
+						pageIDs[i] = it.ID
+					}
+					backward = append(pageIDs, backward...)
+					if !p.HasMore {
+						if p.NextCursor != nil {
+							t.Fatalf("expected nil next_cursor when has_more=false on before")
+						}
+						break
+					}
+					if p.NextCursor == nil {
+						t.Fatalf("expected next_cursor when has_more=true on before")
+					}
+					cur = *p.NextCursor
+				}
+				if !slices.Equal(backward, allIDs[:sec.Offset]) {
+					t.Fatalf("backward from section %s (offset %d) = %v, want %v", sec.Letter, sec.Offset, backward, allIDs[:sec.Offset])
+				}
+			}
+
+			// Verify contact_jump offset and cursor match targetID exactly.
+			wantOffset := slices.Index(allIDs, targetID)
+			if idx.ContactJump == nil || idx.ContactJump.Offset != wantOffset || idx.ContactJump.Cursor == "" {
+				t.Fatalf("contact_jump = %+v, want offset %d", idx.ContactJump, wantOffset)
+			}
+			resp, body = apiclient.DoJSON(t, f.TI, "GET", listPath+"?sort="+sortMode+"&direction=after&limit=1&cursor="+url.QueryEscape(idx.ContactJump.Cursor), nil, f.AliceCookie, nil)
+			apiclient.AssertStatus(t, resp, body, 200, "")
+			afterJump := apiclient.Decode[pagePayload](t, body)
+			if len(afterJump.Items) != 1 || afterJump.Items[0].ID != targetID {
+				t.Fatalf("after contact_jump returned %+v, want %s", afterJump.Items, targetID)
+			}
+			resp, body = apiclient.DoJSON(t, f.TI, "GET", listPath+"?sort="+sortMode+"&direction=before&limit=1&cursor="+url.QueryEscape(idx.ContactJump.Cursor), nil, f.AliceCookie, nil)
+			apiclient.AssertStatus(t, resp, body, 200, "")
+			beforeJump := apiclient.Decode[pagePayload](t, body)
+			if wantOffset > 0 && (len(beforeJump.Items) != 1 || beforeJump.Items[0].ID != allIDs[wantOffset-1]) {
+				t.Fatalf("before contact_jump returned %+v, want %s", beforeJump.Items, allIDs[wantOffset-1])
+			}
+		})
+	}
+
+	// Group-filtered index and bidirectional cursor listing.
+	resp, body = apiclient.DoJSON(t, f.TI, "GET", indexPath+"?group_id="+url.QueryEscape(groupID)+"&contact_id="+url.QueryEscape(idsByFirst["Zed"]), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	groupIdx := apiclient.Decode[contacts.ContactsIndex](t, body)
+	if groupIdx.TotalCount != 3 || len(groupIdx.Sections) != 3 || groupIdx.ContactJump == nil || groupIdx.ContactJump.Offset != 1 {
+		t.Fatalf("unexpected group index: %+v", groupIdx)
+	}
+	resp, body = apiclient.DoJSON(t, f.TI, "GET", listPath+"?group_id="+url.QueryEscape(groupID)+"&direction=before&limit=5&cursor="+url.QueryEscape(groupIdx.ContactJump.Cursor), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	groupBefore := apiclient.Decode[pagePayload](t, body)
+	if len(groupBefore.Items) != 1 || groupBefore.Items[0].ID != idsByFirst["Bob"] || groupBefore.HasMore {
+		t.Fatalf("unexpected group direction=before: %+v", groupBefore)
+	}
+
+	// Same-Workspace contact_id in another Address Book -> 200 with contact_jump omitted.
+	resp, body = apiclient.DoJSON(t, f.TI, "GET", indexPath+"?contact_id="+url.QueryEscape(otherContactID), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	if idx := apiclient.Decode[contacts.ContactsIndex](t, body); idx.ContactJump != nil || idx.TotalCount != len(seed) {
+		t.Fatalf("cross-book contact_id should omit contact_jump: %+v", idx)
+	}
+
+	// Same-Workspace contact_id in this Address Book but not in group_id -> 200 with contact_jump omitted.
+	resp, body = apiclient.DoJSON(t, f.TI, "GET", indexPath+"?group_id="+url.QueryEscape(groupID)+"&contact_id="+url.QueryEscape(idsByFirst["Alice"]), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	if idx := apiclient.Decode[contacts.ContactsIndex](t, body); idx.ContactJump != nil || idx.TotalCount != 3 {
+		t.Fatalf("non-member contact_id should omit contact_jump: %+v", idx)
+	}
+
+	// Malformed / nonexistent contact_id -> 404.
+	resp, body = apiclient.DoJSON(t, f.TI, "GET", indexPath+"?contact_id=not-a-contact-id", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 404, "not_found")
+
+	// direction=before without cursor -> 400 invalid_cursor.
+	resp, body = apiclient.DoJSON(t, f.TI, "GET", listPath+"?direction=before", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 400, "invalid_cursor")
+
+	// Cross-sort cursor rejected with 400 invalid_cursor.
+	resp, body = apiclient.DoJSON(t, f.TI, "GET", listPath+"?sort=last&direction=before&cursor="+url.QueryEscape(groupIdx.ContactJump.Cursor), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 400, "invalid_cursor")
 }

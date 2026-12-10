@@ -1,6 +1,8 @@
 package app_test
 
 import (
+	"net/http"
+	"net/url"
 	"testing"
 )
 
@@ -17,6 +19,7 @@ func init() {
 		}, allowed: 200},
 		{"DELETE", addressBooksPath + "/{id}"}:                    {target: contactIsolationTarget(false), allowed: 204},
 		{"GET", addressBooksPath + "/{id}/contacts"}:              {target: contactIsolationTarget(false), allowed: 200},
+		{"GET", addressBooksPath + "/{id}/contacts/index"}:        {target: contactIsolationTarget(false), allowed: 200},
 		{"POST", addressBooksPath + "/{id}/contacts"}:             {target: contactIsolationTarget(false), allowed: 201},
 		{"POST", addressBooksPath + "/{id}" + contactMergeSuffix}: {target: mergeContactIsolationTarget, allowed: 200},
 		{"GET", contactsPath + "/{id}"}:                           {target: contactIsolationTarget(true), allowed: 200},
@@ -49,4 +52,66 @@ func init() {
 			return target
 		}, allowed: 200},
 	})
+}
+
+func TestContactsIndexQueryParamWorkspaceIsolation(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	headers := sameOriginHeaders(f.ti)
+
+	// Alice's Address Book, Contact, and Contact Group.
+	resp, body := doJSONReq(t, f.ti, "POST", addressBooksPath, map[string]string{"name": "Alice Book"}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
+	aliceBook := decodeIsolation[struct{ ID string }](t, body).ID
+
+	resp, body = doJSONReq(t, f.ti, "POST", addressBooksPath+"/"+aliceBook+"/contacts", map[string]string{"first_name": "AliceSecret", "last_name": "Contact"}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
+	aliceContact := decodeIsolation[struct{ ID string }](t, body).ID
+
+	resp, body = doJSONReq(t, f.ti, "POST", addressBooksPath+"/"+aliceBook+"/groups", map[string]any{"name": "Alice Secret Group"}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
+	createdGroup := decodeIsolation[struct{ ID, ETag string }](t, body)
+	aliceGroup := createdGroup.ID
+	patchHeaders := sameOriginHeaders(f.ti)
+	patchHeaders["If-Match"] = createdGroup.ETag
+	resp, body = doJSONReq(t, f.ti, "PATCH", contactGroupsPath+"/"+aliceGroup, map[string]any{"add_contact_ids": []string{aliceContact}}, f.aliceCookie, patchHeaders)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+
+	// Bob's own Address Book and Contact.
+	resp, body = doJSONReq(t, f.ti, "POST", addressBooksPath, map[string]string{"name": "Bob Book"}, f.bobCookie, headers)
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
+	bobBook := decodeIsolation[struct{ ID string }](t, body).ID
+
+	resp, body = doJSONReq(t, f.ti, "POST", addressBooksPath+"/"+bobBook+"/contacts", map[string]string{"first_name": "Bob", "last_name": "Own"}, f.bobCookie, headers)
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
+
+	bobIndex := addressBooksPath + "/" + bobBook + "/contacts/index"
+	aliceIndex := addressBooksPath + "/" + aliceBook + "/contacts/index"
+
+	// Bob querying his own Address Book with Alice's group_id or contact_id must return 404.
+	for _, query := range []url.Values{
+		{"group_id": {aliceGroup}},
+		{"contact_id": {aliceContact}},
+		{"group_id": {aliceGroup}, "contact_id": {aliceContact}},
+	} {
+		resp, body = doJSONReq(t, f.ti, "GET", bobIndex+"?"+query.Encode(), nil, f.bobCookie, headers)
+		assertAccountStatus(t, resp, body, http.StatusNotFound, "not_found")
+		resp, body = doJSONReq(t, f.ti, "GET", bobIndex+"?"+query.Encode(), nil, f.adminCookie, headers)
+		assertAccountStatus(t, resp, body, http.StatusNotFound, "not_found")
+	}
+
+	// Alice querying her own book with her own group_id and contact_id succeeds and returns contact_jump.
+	aliceQuery := url.Values{"group_id": {aliceGroup}, "contact_id": {aliceContact}}
+	resp, body = doJSONReq(t, f.ti, "GET", aliceIndex+"?"+aliceQuery.Encode(), nil, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	got := decodeIsolation[struct {
+		TotalCount  int `json:"total_count"`
+		ContactJump *struct {
+			Offset int    `json:"offset"`
+			Cursor string `json:"cursor"`
+		} `json:"contact_jump"`
+	}](t, body)
+	if got.TotalCount != 1 || got.ContactJump == nil || got.ContactJump.Offset != 0 || got.ContactJump.Cursor == "" {
+		t.Fatalf("unexpected Alice index response: %s", body)
+	}
 }
