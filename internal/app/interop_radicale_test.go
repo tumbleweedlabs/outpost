@@ -277,7 +277,7 @@ func TestInteropRadicaleContactsTwoWay(t *testing.T) {
 
 	// Changes made directly on Radicale reach Outpost.
 	server.Put(t, "alice", "/alice/people/ada.vcf", appleCard(adaUID, "Ada Lovelace", "X-PROVIDER-NOTE:keep me\r\n"))
-	server.Put(t, "alice", "/alice/people/carol.vcf", appleCard(carolUID, "Carol"))
+	server.Put(t, "alice", "/alice/people/carol.vcf", appleCard(carolUID, "Carol", "BDAY:1990-05-15\r\n"))
 	server.Put(t, "alice", "/alice/people/friends.vcf", appleGroup(friendsUID, "Friends", adaUID, carolUID))
 	server.Delete(t, "alice", "/alice/people/"+erin.ID+".vcf")
 	f.syncNow(t, "succeeded")
@@ -289,6 +289,16 @@ func TestInteropRadicaleContactsTwoWay(t *testing.T) {
 	if got := memberships(t, f.davConnectFixture, carol.ID); len(got.Items) != 1 || got.Items[0].ID != friends.ID {
 		t.Fatalf("Carol should have joined Friends: %+v", got)
 	}
+	// A birthday pulled from Radicale is immediately exposed over Outpost's virtual _birthdays CalDAV collection.
+	davClient := newDAVFixtureClientFor(t, f.isolationFixture, f.aliceCookie, "")
+	birthdaysPath := davClient.home + "_birthdays/"
+	carolBdayHref := birthdaysPath + carol.ID + ".ics"
+	bdaySync := davClient.sync(t, birthdaysPath, "", "")
+	if len(bdaySync.Responses) != 1 || bdaySync.Responses[0].Href != carolBdayHref {
+		t.Fatalf("Radicale birthday missing from Outpost _birthdays sync: %+v", bdaySync)
+	}
+	_, carolBdayICS := davClient.call(t, http.MethodGet, carolBdayHref, "", nil, http.StatusOK)
+	assertContains(t, carolBdayICS, "DTSTART;VALUE=DATE:19900515", "SUMMARY:Carol’s birthday")
 
 	// Both sides change Carol before the next sync.
 	server.Put(t, "alice", "/alice/people/carol.vcf", appleCard(carolUID, "Carol Phone", "EMAIL:carol@example.test\r\n"))
@@ -308,6 +318,11 @@ func TestInteropRadicaleContactsTwoWay(t *testing.T) {
 	}
 	if got := f.conflicts(t); len(got) != 0 {
 		t.Fatalf("the conflict was not resolved: %+v", got)
+	}
+	// Removing Carol's BDAY on Radicale produces a 404 tombstone in Outpost's _birthdays sync.
+	bdayDelta := davClient.sync(t, birthdaysPath, bdaySync.Token, "")
+	if len(bdayDelta.Responses) != 1 || bdayDelta.Responses[0].Href != carolBdayHref || bdayDelta.Responses[0].Status != "HTTP/1.1 404 Not Found" {
+		t.Fatalf("expected 404 tombstone for %s in _birthdays delta sync: %+v", carolBdayHref, bdayDelta)
 	}
 }
 

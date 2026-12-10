@@ -1343,6 +1343,24 @@ type UserResetLink struct {
 	ExpiresAt string `json:"expires_at"`
 }
 
+type VirtualDavChange struct {
+	WorkspaceID string `json:"workspace_id"`
+	Kind        string `json:"kind"`
+	Name        string `json:"name"`
+	Revision    int64  `json:"revision"`
+	Etag        string `json:"etag"`
+	Deleted     bool   `json:"deleted"`
+}
+
+type VirtualDavCollection struct {
+	WorkspaceID string `json:"workspace_id"`
+	Kind        string `json:"kind"`
+	Revision    int64  `json:"revision"`
+	TokenEpoch  int64  `json:"token_epoch"`
+	LastDate    string `json:"last_date"`
+	UpdatedAt   string `json:"updated_at"`
+}
+
 type VisibleNoteFolder struct {
 	WorkspaceID string `json:"workspace_id"`
 	ItemID      string `json:"item_id"`

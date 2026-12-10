@@ -6443,6 +6443,20 @@ export interface components {
             /** @description Wikilink text inside the brackets. */
             target: string;
         };
+        DAVVirtualCalendar: {
+            /**
+             * @description Built-in read-only virtual Calendar identifier.
+             * @enum {string}
+             */
+            kind: "birthdays" | "tasks";
+            /** @description Display name of the virtual Calendar. */
+            name: string;
+            /**
+             * Format: uri
+             * @description Stable CalDAV collection URL for this virtual Calendar.
+             */
+            url: string;
+        };
         DavAccountInput: {
             /** @description Completed OAuth authorization to use instead of a password. */
             oauth_grant_id?: string;
@@ -6487,6 +6501,8 @@ export interface components {
             server_url: string;
             /** @description Stable username for CalDAV and CardDAV Basic authentication with an App Password. */
             username: string;
+            /** @description Built-in read-only virtual Calendars currently exposed over CalDAV. */
+            virtual_calendars: components["schemas"]["DAVVirtualCalendar"][];
         };
         DefaultStorageThreshold: {
             locked: boolean;
@@ -8572,11 +8588,13 @@ export interface components {
             next_cursor: string | null;
         };
         PreferencePatch: {
+            calendar_birthdays_dav_exposed?: boolean;
             calendar_birthdays_enabled?: boolean;
             calendar_birthdays_visible?: boolean;
             /** @description Default Calendar ID for new events and email invitations. An empty string restores automatic selection. */
             calendar_default_id?: string;
             calendar_desktop_notifications?: boolean;
+            calendar_tasks_dav_exposed?: boolean;
             calendar_tasks_enabled?: boolean;
             calendar_tasks_visible?: boolean;
             /** @enum {string} */
@@ -8655,6 +8673,8 @@ export interface components {
             workbench_task_tags?: string[];
         };
         Preferences: {
+            /** @description Expose the read-only Birthdays Calendar over CalDAV when enabled. */
+            calendar_birthdays_dav_exposed: boolean;
             /** @description Enable the local read-only Birthdays Calendar in Settings. */
             calendar_birthdays_enabled: boolean;
             /** @description Show the Birthdays Calendar on the Calendar grid when enabled. */
@@ -8663,6 +8683,8 @@ export interface components {
             calendar_default_id?: string;
             /** @description Allow desktop Calendar reminders while an Outpost tab is open and browser permission is granted. */
             calendar_desktop_notifications: boolean;
+            /** @description Expose the read-only Tasks Calendar over CalDAV when enabled. */
+            calendar_tasks_dav_exposed: boolean;
             /** @description Enable the local read-only Tasks Calendar in Settings. */
             calendar_tasks_enabled: boolean;
             /** @description Show the Tasks Calendar on the Calendar grid when enabled. */

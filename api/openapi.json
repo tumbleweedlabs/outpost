@@ -3595,6 +3595,34 @@
         ],
         "type": "object"
       },
+      "DAVVirtualCalendar": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "description": "Built-in read-only virtual Calendar identifier.",
+            "enum": [
+              "birthdays",
+              "tasks"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "description": "Display name of the virtual Calendar.",
+            "type": "string"
+          },
+          "url": {
+            "description": "Stable CalDAV collection URL for this virtual Calendar.",
+            "format": "uri",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "name",
+          "url"
+        ],
+        "type": "object"
+      },
       "DavAccountInput": {
         "additionalProperties": false,
         "properties": {
@@ -3708,13 +3736,21 @@
           "username": {
             "description": "Stable username for CalDAV and CardDAV Basic authentication with an App Password.",
             "type": "string"
+          },
+          "virtual_calendars": {
+            "description": "Built-in read-only virtual Calendars currently exposed over CalDAV.",
+            "items": {
+              "$ref": "#/components/schemas/DAVVirtualCalendar"
+            },
+            "type": "array"
           }
         },
         "required": [
           "server_url",
           "username",
           "calendar_home_url",
-          "contacts_home_url"
+          "contacts_home_url",
+          "virtual_calendars"
         ],
         "type": "object"
       },
@@ -10273,6 +10309,9 @@
       "PreferencePatch": {
         "additionalProperties": false,
         "properties": {
+          "calendar_birthdays_dav_exposed": {
+            "type": "boolean"
+          },
           "calendar_birthdays_enabled": {
             "type": "boolean"
           },
@@ -10285,6 +10324,9 @@
             "type": "string"
           },
           "calendar_desktop_notifications": {
+            "type": "boolean"
+          },
+          "calendar_tasks_dav_exposed": {
             "type": "boolean"
           },
           "calendar_tasks_enabled": {
@@ -10553,6 +10595,10 @@
       "Preferences": {
         "additionalProperties": false,
         "properties": {
+          "calendar_birthdays_dav_exposed": {
+            "description": "Expose the read-only Birthdays Calendar over CalDAV when enabled.",
+            "type": "boolean"
+          },
           "calendar_birthdays_enabled": {
             "description": "Enable the local read-only Birthdays Calendar in Settings.",
             "type": "boolean"
@@ -10567,6 +10613,10 @@
           },
           "calendar_desktop_notifications": {
             "description": "Allow desktop Calendar reminders while an Outpost tab is open and browser permission is granted.",
+            "type": "boolean"
+          },
+          "calendar_tasks_dav_exposed": {
+            "description": "Expose the read-only Tasks Calendar over CalDAV when enabled.",
             "type": "boolean"
           },
           "calendar_tasks_enabled": {
@@ -10842,8 +10892,10 @@
           "calendar_timezone",
           "calendar_birthdays_enabled",
           "calendar_birthdays_visible",
+          "calendar_birthdays_dav_exposed",
           "calendar_tasks_enabled",
           "calendar_tasks_visible",
+          "calendar_tasks_dav_exposed",
           "calendar_desktop_notifications",
           "mail_layout",
           "mail_density",
