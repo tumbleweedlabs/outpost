@@ -35,6 +35,7 @@ export interface MailContextMenuActions {
   canReply: boolean;
   canAddToTasks: boolean;
   canAddToCalendar: boolean;
+  canCreateRule: boolean;
   canPrint: boolean;
   allPinned: boolean;
   allFlagged: boolean;
@@ -55,6 +56,7 @@ export interface MailContextMenuActions {
   onAddToTasksNew: () => void;
   onAddToTasksExisting: () => void;
   onAddToCalendar: () => void;
+  onCreateRule: () => void;
   onPrint: () => void;
   onSpam: () => void;
   onTrash: () => void;
@@ -172,6 +174,13 @@ export const mailMessageContextActions = defineContextMenuActions<MailContextMen
     onSelect: ({ target }) => target.onAddToCalendar(),
   },
   { kind: 'separator', id: 'sep-utilities' },
+  {
+    id: 'create-rule',
+    label: 'Create rule…',
+    scope: 'single',
+    visible: ({ target }) => target.canCreateRule,
+    onSelect: ({ target }) => target.onCreateRule(),
+  },
   {
     id: 'print',
     label: 'Print',

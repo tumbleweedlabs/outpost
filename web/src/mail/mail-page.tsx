@@ -1,11 +1,15 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation } from '@tanstack/react-router';
 import { ChevronLeft, Mail } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { apiClient } from '../api/client';
+import { requireData } from '../api/result';
 import { useSelectionController } from '../components/selection';
 import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
 import { PillarBar, PillarBarLead, PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import { useAddToTasksController } from '../tasks/add-to-tasks';
+import { mailMessageKey, type MailMessageDetail } from './api';
 import { openDraft } from './compose/store';
 import { DraftsView } from './drafts/drafts-view';
 import type { FolderDialogState } from './folder-manage';
@@ -18,6 +22,8 @@ import { MailSidebar } from './mail-sidebar';
 import { OutboxView } from './outbox/outbox-view';
 import { useMailDensity, useMailLayout } from './reading-layout';
 import { MailReadingSplit, useStackedViewport } from './reading-split';
+import type { MailRuleInitialDraft } from './rule-dialog';
+import { buildMailRuleDraftFromMessage, type CreateRuleFromMessageRequest } from './rule-prefill';
 import { ScheduledView } from './scheduled/scheduled-view';
 import type { MailPhoneScreen, MailSearchLink } from './search';
 import { MailBulkBar } from './triage';
@@ -68,12 +74,23 @@ export function MailPage({
   const [pickedSelection, setSelection] = useState<MailSelection | null>(
     () => (restored !== undefined ? restored.selection : getSessionMailSelection(userID)),
   );
+  const queryClient = useQueryClient();
   const mailTasks = useAddToTasksController(userID, null);
   const [outboxOpen, setOutboxOpen] = useState(() => restored?.outboxOpen ?? false);
   const [folderDialog, setFolderDialog] = useState<FolderDialogState | null>(null);
+  const [ruleDialog, setRuleDialog] = useState<{ key: number; initial: MailRuleInitialDraft } | null>(null);
   const [pendingPrintRowID, setPendingPrintRowID] = useState<string | null>(null);
+  const ruleDialogSeqRef = useRef(0);
+  const mountedRef = useRef(true);
   const listPaneRef = useRef<HTMLElement>(null);
   const conversationToggleReadRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const readingLayout = useMailLayout(userID);
   const rowDensity = useMailDensity(userID);
@@ -115,6 +132,55 @@ export function MailPage({
       openRowFromList(row);
     }
     setPendingPrintRowID(row.id);
+  }
+
+  function handleCreateRuleFromMessage(req: CreateRuleFromMessageRequest) {
+    const seq = ++ruleDialogSeqRef.current;
+    if (req.listID !== undefined) {
+      setRuleDialog({ key: seq, initial: buildMailRuleDraftFromMessage(req) });
+      return;
+    }
+    const cached = queryClient.getQueryData<MailMessageDetail>(mailMessageKey(userID, req.messageID));
+    if (cached) {
+      setRuleDialog({
+        key: seq,
+        initial: buildMailRuleDraftFromMessage({
+          accountID: cached.account_id || req.accountID,
+          from: cached.from ?? req.from,
+          listID: cached.list_id ?? '',
+        }),
+      });
+      return;
+    }
+    void queryClient
+      .fetchQuery({
+        queryKey: mailMessageKey(userID, req.messageID),
+        queryFn: async ({ signal }) =>
+          requireData(
+            await apiClient.GET('/api/v1/mail/messages/{id}', {
+              signal,
+              params: { path: { id: req.messageID } },
+            }),
+          ),
+      })
+      .then((detail) => {
+        if (!mountedRef.current || ruleDialogSeqRef.current !== seq) return;
+        setRuleDialog({
+          key: seq,
+          initial: buildMailRuleDraftFromMessage({
+            accountID: detail.account_id || req.accountID,
+            from: detail.from ?? req.from,
+            listID: detail.list_id ?? '',
+          }),
+        });
+      })
+      .catch(() => {
+        if (!mountedRef.current || ruleDialogSeqRef.current !== seq) return;
+        setRuleDialog({
+          key: seq,
+          initial: buildMailRuleDraftFromMessage(req),
+        });
+      });
   }
 
   const rowSelection = useSelectionController<ListRow>({
@@ -235,6 +301,7 @@ export function MailPage({
     view.accounts.length > 0 &&
     view.listInteractive &&
     folderDialog === null &&
+    ruleDialog === null &&
     triage.moveRows === null &&
     triage.snoozeRows === null &&
     triage.confirmDelete === null &&
@@ -243,7 +310,13 @@ export function MailPage({
   useMailKeyboard({
     listKeyActive,
     shortcutsDisabled:
-      outboxOpen || view.scheduledOpen || view.draftsOpen || folderDialog !== null || triage.moveRows !== null || triage.snoozeRows !== null,
+      outboxOpen ||
+      view.scheduledOpen ||
+      view.draftsOpen ||
+      folderDialog !== null ||
+      ruleDialog !== null ||
+      triage.moveRows !== null ||
+      triage.snoozeRows !== null,
     listPaneRef,
     view,
     rowSelection,
@@ -410,6 +483,7 @@ export function MailPage({
                   onOpenFolderDialog={setFolderDialog}
                   onToggleSection={handleToggleSection}
                   onToggleAllDateSections={handleToggleAllDateSections}
+                  onCreateRule={handleCreateRuleFromMessage}
                   onPrintRow={handlePrintRow}
                 />
               }
@@ -428,6 +502,7 @@ export function MailPage({
                   triage={triage}
                   pendingPrintRowID={pendingPrintRowID}
                   onPrintHandled={() => setPendingPrintRowID(null)}
+                  onCreateRule={handleCreateRuleFromMessage}
                 />
               }
             />
@@ -443,6 +518,8 @@ export function MailPage({
         taskPickerDialog={mailTasks.pickerDialog}
         folderDialog={folderDialog}
         onCloseFolderDialog={() => setFolderDialog(null)}
+        ruleDialog={ruleDialog}
+        onCloseRuleDialog={() => setRuleDialog(null)}
         listPaneRef={listPaneRef}
         onClearSelectionAndReader={() => {
           rowSelection.clear();

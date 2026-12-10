@@ -14,6 +14,7 @@ import { senderInitial } from './format';
 import { MailHTMLBody } from './html-body';
 import { messageRow } from './mail-list-rows';
 import { MessageRecipients, MessageSender } from './message-header';
+import type { CreateRuleFromMessageRequest } from './rule-prefill';
 import { MailThreadBar, printReader, type ShortcutBindings } from './thread-bar';
 import type { MailMessageAction } from './triage-api';
 import type { MailReadingController } from './use-mail-reading';
@@ -34,6 +35,7 @@ interface MailReadingPaneProps {
   triage: MailTriageController;
   pendingPrintRowID?: string | null;
   onPrintHandled?: () => void;
+  onCreateRule: (request: CreateRuleFromMessageRequest) => void;
 }
 
 export function MailReadingPane({
@@ -50,6 +52,7 @@ export function MailReadingPane({
   triage,
   pendingPrintRowID,
   onPrintHandled,
+  onCreateRule,
 }: MailReadingPaneProps) {
   const { accountsByID, showMultipleAccounts, backTo, markReadDelay } = view;
   const {
@@ -186,6 +189,16 @@ export function MailReadingPane({
                 }
                 addToTasksPhoneItems={taskTarget ? renderAddToTasksPhoneItems(taskTarget) : undefined}
                 onAddToCalendar={calendarTarget ? () => addMailToCalendar(calendarTarget) : undefined}
+                onCreateRule={
+                  calendarTarget
+                    ? () =>
+                        onCreateRule({
+                          messageID: calendarTarget.id,
+                          accountID: calendarTarget.account_id,
+                          from: calendarTarget.from,
+                        })
+                    : undefined
+                }
                 onViewSource={reader.onViewSource}
                 onPrint={reader.onPrint}
               />
@@ -246,6 +259,17 @@ export function MailReadingPane({
               }
               onAddToCalendar={
                 activeMessage && !activeMessage.is_draft ? () => addMailToCalendar(activeMessage) : undefined
+              }
+              onCreateRule={
+                activeMessage && !activeMessage.is_draft
+                  ? () =>
+                      onCreateRule({
+                        messageID: activeMessage.id,
+                        accountID: activeMessage.account_id,
+                        from: activeMessage.from,
+                        listID: activeMessage.list_id ?? '',
+                      })
+                  : undefined
               }
               onViewSource={
                 activeMessage

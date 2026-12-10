@@ -7,7 +7,34 @@ package sqlcgen
 
 import (
 	"context"
+	"database/sql"
 )
+
+const backfillMailMessageListHeaders = `-- name: BackfillMailMessageListHeaders :exec
+UPDATE mail_messages
+SET list_id = CASE WHEN list_id = '' THEN ?1 ELSE list_id END,
+    list_unsubscribe = CASE WHEN list_unsubscribe = '' THEN ?2 ELSE list_unsubscribe END
+WHERE workspace_id = ?3
+  AND id = ?4
+  AND (list_id = '' OR list_unsubscribe = '')
+`
+
+type BackfillMailMessageListHeadersParams struct {
+	ListID          string `json:"list_id"`
+	ListUnsubscribe string `json:"list_unsubscribe"`
+	WorkspaceID     string `json:"workspace_id"`
+	ID              string `json:"id"`
+}
+
+func (q *Queries) BackfillMailMessageListHeaders(ctx context.Context, arg BackfillMailMessageListHeadersParams) error {
+	_, err := q.db.ExecContext(ctx, backfillMailMessageListHeaders,
+		arg.ListID,
+		arg.ListUnsubscribe,
+		arg.WorkspaceID,
+		arg.ID,
+	)
+	return err
+}
 
 const countMailRules = `-- name: CountMailRules :one
 SELECT count(*)
@@ -170,6 +197,143 @@ func (q *Queries) GetMailRule(ctx context.Context, arg GetMailRuleParams) (MailR
 	return i, err
 }
 
+const listEnabledMailRules = `-- name: ListEnabledMailRules :many
+SELECT id, workspace_id, mail_account_id, name, enabled, position, match_mode, conditions_json, actions_json, stop_processing, match_count, last_matched_at, version, created_at, updated_at
+FROM mail_rules
+WHERE workspace_id = ?1
+  AND enabled = 1
+ORDER BY position ASC, id ASC
+`
+
+func (q *Queries) ListEnabledMailRules(ctx context.Context, workspaceID string) ([]MailRule, error) {
+	rows, err := q.db.QueryContext(ctx, listEnabledMailRules, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MailRule{}
+	for rows.Next() {
+		var i MailRule
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.MailAccountID,
+			&i.Name,
+			&i.Enabled,
+			&i.Position,
+			&i.MatchMode,
+			&i.ConditionsJson,
+			&i.ActionsJson,
+			&i.StopProcessing,
+			&i.MatchCount,
+			&i.LastMatchedAt,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMailInboxMessagesForRuleRun = `-- name: ListMailInboxMessagesForRuleRun :many
+SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, m.pre_move_modseq, m.move_modseq_json, m.auth_dmarc_pass, m.auth_bimi_selector, m.pinned_at, m.draft_bumped_at, m.list_id, m.list_unsubscribe
+FROM mail_messages m
+JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
+WHERE m.workspace_id = ?1
+  AND f.role = 'inbox'
+  AND m.is_draft = 0
+  AND (?2 = '' OR m.mail_account_id = ?2)
+ORDER BY m.received_at DESC, m.id DESC
+LIMIT ?3
+`
+
+type ListMailInboxMessagesForRuleRunParams struct {
+	WorkspaceID   string      `json:"workspace_id"`
+	MailAccountID interface{} `json:"mail_account_id"`
+	ScanLimit     int64       `json:"scan_limit"`
+}
+
+func (q *Queries) ListMailInboxMessagesForRuleRun(ctx context.Context, arg ListMailInboxMessagesForRuleRunParams) ([]MailMessage, error) {
+	rows, err := q.db.QueryContext(ctx, listMailInboxMessagesForRuleRun, arg.WorkspaceID, arg.MailAccountID, arg.ScanLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MailMessage{}
+	for rows.Next() {
+		var i MailMessage
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.MailAccountID,
+			&i.FolderID,
+			&i.Uidvalidity,
+			&i.Uid,
+			&i.ThreadID,
+			&i.MessageIDHeader,
+			&i.InReplyTo,
+			&i.ReferencesJson,
+			&i.Subject,
+			&i.FromName,
+			&i.FromAddress,
+			&i.FromJson,
+			&i.ToJson,
+			&i.CcJson,
+			&i.BccJson,
+			&i.ReplyToJson,
+			&i.SentAt,
+			&i.ReceivedAt,
+			&i.SizeBytes,
+			&i.FlagsJson,
+			&i.IsRead,
+			&i.IsFlagged,
+			&i.IsAnswered,
+			&i.IsDraft,
+			&i.HasAttachments,
+			&i.BodyStructureJson,
+			&i.AttachmentsJson,
+			&i.Snippet,
+			&i.TextBody,
+			&i.HasHtml,
+			&i.RawBlobSha256,
+			&i.BodyFetched,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Modseq,
+			&i.ResurfacedAt,
+			&i.SortAt,
+			&i.PreMoveModseq,
+			&i.MoveModseqJson,
+			&i.AuthDmarcPass,
+			&i.AuthBimiSelector,
+			&i.PinnedAt,
+			&i.DraftBumpedAt,
+			&i.ListID,
+			&i.ListUnsubscribe,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listMailRules = `-- name: ListMailRules :many
 SELECT id, workspace_id, mail_account_id, name, enabled, position, match_mode, conditions_json, actions_json, stop_processing, match_count, last_matched_at, version, created_at, updated_at
 FROM mail_rules
@@ -227,6 +391,35 @@ func (q *Queries) NextMailRulePosition(ctx context.Context, workspaceID string) 
 	var next_position int64
 	err := row.Scan(&next_position)
 	return next_position, err
+}
+
+const recordMailRuleMatches = `-- name: RecordMailRuleMatches :exec
+UPDATE mail_rules
+SET match_count = match_count + ?1,
+    last_matched_at = CASE
+        WHEN last_matched_at IS NULL OR last_matched_at < ?2
+        THEN ?2
+        ELSE last_matched_at
+    END
+WHERE workspace_id = ?3
+  AND id = ?4
+`
+
+type RecordMailRuleMatchesParams struct {
+	MatchDelta    int64          `json:"match_delta"`
+	LastMatchedAt sql.NullString `json:"last_matched_at"`
+	WorkspaceID   string         `json:"workspace_id"`
+	ID            string         `json:"id"`
+}
+
+func (q *Queries) RecordMailRuleMatches(ctx context.Context, arg RecordMailRuleMatchesParams) error {
+	_, err := q.db.ExecContext(ctx, recordMailRuleMatches,
+		arg.MatchDelta,
+		arg.LastMatchedAt,
+		arg.WorkspaceID,
+		arg.ID,
+	)
+	return err
 }
 
 const updateMailRule = `-- name: UpdateMailRule :one
@@ -337,4 +530,18 @@ func (q *Queries) UpdateMailRulePosition(ctx context.Context, arg UpdateMailRule
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const workspaceHasAnyMailDrafts = `-- name: WorkspaceHasAnyMailDrafts :one
+SELECT CAST(
+    EXISTS (SELECT 1 FROM mail_drafts d WHERE d.workspace_id = ?1)
+    OR EXISTS (SELECT 1 FROM mail_messages m WHERE m.workspace_id = ?1 AND m.is_draft = 1)
+AS INTEGER) AS has_drafts
+`
+
+func (q *Queries) WorkspaceHasAnyMailDrafts(ctx context.Context, workspaceID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, workspaceHasAnyMailDrafts, workspaceID)
+	var has_drafts int64
+	err := row.Scan(&has_drafts)
+	return has_drafts, err
 }
