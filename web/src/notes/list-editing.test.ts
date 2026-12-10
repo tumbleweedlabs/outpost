@@ -37,6 +37,7 @@ function makeStandaloneState(
  */
 function dispatchKey(state: EditorState, key: 'Enter' | 'Tab' | 'Shift-Tab' | 'Backspace'): { handled: boolean; state: EditorState } {
   let current = state;
+  ensureSyntaxTree(current, current.doc.length, 5000);
   const fakeView = {
     get state() { return current; },
     dispatch(specOrTr: Parameters<EditorView['dispatch']>[0]) {

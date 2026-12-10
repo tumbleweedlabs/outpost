@@ -1,4 +1,4 @@
-import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
+import { ensureSyntaxTree, syntaxTree, syntaxTreeAvailable } from '@codemirror/language';
 import { StateField, type EditorState, type Range } from '@codemirror/state';
 import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
@@ -343,11 +343,10 @@ const SMALL_DOC_PARSE_LIMIT = 100_000;
 const SMALL_DOC_PARSE_TIMEOUT_MS = 500;
 
 function readMarkdownSyntaxTree(state: EditorState) {
-  let tree = syntaxTree(state);
-  if (tree.length < state.doc.length && state.doc.length <= SMALL_DOC_PARSE_LIMIT) {
-    tree = ensureSyntaxTree(state, state.doc.length, SMALL_DOC_PARSE_TIMEOUT_MS) ?? tree;
+  if (state.doc.length <= SMALL_DOC_PARSE_LIMIT && !syntaxTreeAvailable(state, state.doc.length)) {
+    return ensureSyntaxTree(state, state.doc.length, SMALL_DOC_PARSE_TIMEOUT_MS) ?? syntaxTree(state);
   }
-  return tree;
+  return syntaxTree(state);
 }
 
 export function collectExternalLinkCandidates(state: EditorState): ExternalLinkCandidate[] {
