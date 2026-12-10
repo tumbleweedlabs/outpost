@@ -80,7 +80,7 @@ test.describe('Styled mode external links and autolinks', () => {
     for (let i = 0; i < 'Outpost Docs'.length; i++) {
       await editor.press('Shift+ArrowLeft');
     }
-    await bar.getByRole('button', { name: 'Link' }).click();
+    await bar.getByRole('button', { name: 'Link', exact: true }).click();
     // Placeholder URL is selected; typing replaces "https://".
     await page.keyboard.type(docsOriginUrl);
     const expectedSaved = initialSource.replace('Outpost Docs', `[Outpost Docs](${docsOriginUrl})`);
@@ -555,5 +555,367 @@ test.describe('Styled mode outpost-item:// Item Links', () => {
       }
     }
     expect([...seenBgByMode.light][0]).not.toBe([...seenBgByMode.dark][0]);
+  });
+});
+
+test.describe('@ Item Link autocomplete and Formatting Bar @ button', () => {
+  test.use({ driveSeed: admin });
+
+  test('supports bare @ recent items without search, multi-Pillar @ search, Note wikilinks, durable Event URIs, FormatBar @ button across Notes/Scratchpad/Workbench, email exclusion, and Task exclusion', async ({
+    page,
+    context,
+    origin,
+    dataDir,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+
+    // Seed resources across Contacts, Tasks, Calendar, Drive, and Notes.
+    const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Team' });
+    const contact = await post<{ id: string }>(context, origin, `/address-books/${book.id}/contacts`, {
+      first_name: 'Nora',
+      last_name: 'Solis',
+      details: [{ kind: 'EMAIL', line: -1, label: 'Work', value: 'nora@example.test' }],
+    });
+
+    const task = await post<{ id: string; ref: string }>(context, origin, '/tasks', {
+      title: 'Audit Aurora metrics',
+    });
+
+    const cal = await post<{ id: string }>(context, origin, '/calendars', { name: 'Work' });
+    const event = await post<{ id: string }>(context, origin, '/calendar/events', {
+      calendar_id: cal.id,
+      icalendar: [
+        'BEGIN:VCALENDAR',
+        'VERSION:2.0',
+        'PRODID:-//Outpost//Test//EN',
+        'BEGIN:VEVENT',
+        'UID:aurora-sync-e2e@example.test',
+        'DTSTAMP:20261201T090000Z',
+        'DTSTART:20261215T100000Z',
+        'DTEND:20261215T103000Z',
+        'SUMMARY:Aurora Sync',
+        'END:VEVENT',
+        'END:VCALENDAR',
+        '',
+      ].join('\r\n'),
+    });
+
+    const destNote = await post<{ id: string }>(context, origin, '/notes', {
+      name: 'Aurora Guide.md',
+      content: '# Aurora Guide\n\nDestination note body.\n',
+    });
+
+    const driveRoot = join(dataDir, 'storage', 'users', 'drive-smoke');
+    await writeFile(join(driveRoot, 'aurora-spec.txt'), 'Aurora spec contents\n');
+    await writeFile(join(driveRoot, 'DriveDoc.md'), '# Drive Doc\n\n');
+    await post(context, origin, '/drive/rescan');
+
+    let specFileID: string | undefined;
+    let driveDocID: string | undefined;
+    await expect.poll(async () => {
+      const res = await context.request.get(`${origin}/api/v1/drive/items`);
+      if (!res.ok()) return undefined;
+      const items = (await res.json()).items as Array<{ id: string; name: string }> | undefined;
+      specFileID = items?.find((i) => i.name === 'aurora-spec.txt')?.id;
+      driveDocID = items?.find((i) => i.name === 'DriveDoc.md')?.id;
+      return specFileID && driveDocID ? specFileID : undefined;
+    }, { timeout: 15_000 }).toBeTruthy();
+
+    const hostNote = await post<{ id: string }>(context, origin, '/notes', {
+      name: 'At Picker Host.md',
+      content: '# At Picker Host\n\n',
+    });
+    const hostNotePath = join(driveRoot, 'Notes', 'At Picker Host.md');
+
+    // Visit Contact and Task first so recent-items is populated naturally.
+    await page.goto(`/contacts?contact=${contact.id}`);
+    await expect(page.getByText('Nora Solis').first()).toBeVisible();
+    await page.goto(`/tasks/${task.ref}`);
+    await expect(page.getByTestId('task-dialog-main')).toBeVisible();
+
+    await page.goto(`/notes/${hostNote.id}`);
+    const editor = page.getByRole('textbox', { name: 'Note editor' });
+    const bar = page.getByRole('toolbar', { name: 'Formatting', exact: true });
+    await expect(editor).toBeVisible();
+
+    // 1. Bare `@` shows recent items immediately with ZERO /api/v1/search requests.
+    let searchRequests = 0;
+    const onRequest = (req: { url: () => string }) => {
+      if (req.url().includes('/api/v1/search')) searchRequests++;
+    };
+    page.on('request', onRequest);
+
+    await editor.click();
+    await editor.press('ControlOrMeta+End');
+    await page.keyboard.type('Email alice@example.com should stay plain.\nSee @');
+
+    const tooltip = page.locator('.cm-tooltip-autocomplete');
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip.locator('completion-section')).toHaveText('Recently opened');
+    const recentTaskOpt = tooltip.locator('li.cm-item-link-option', { hasText: 'Audit Aurora metrics' });
+    await expect(recentTaskOpt).toBeVisible();
+    await expect(recentTaskOpt.locator('.cm-item-link-option-badge')).toHaveText('Task');
+    await expect(recentTaskOpt.locator('.cm-item-link-option-sub')).toContainText(task.ref);
+    expect(searchRequests).toBe(0);
+
+    // Pick Task from bare `@` recent items -> inserts [Audit Aurora metrics](outpost-item://task/T-...)
+    await recentTaskOpt.click();
+    await page.keyboard.type('\n');
+    await expect.poll(() => readFile(hostNotePath, 'utf8')).toContain(
+      `[Audit Aurora metrics](outpost-item://task/${task.ref})`,
+    );
+
+    // 2. Typing `@Aurora` queries /api/v1/search across Pillars with badges and subtitles.
+    const searchResponse = page.waitForResponse((res) =>
+      res.url().includes('/api/v1/search') && res.url().includes('q=Aurora') && res.status() === 200,
+    );
+    await page.keyboard.type('Note: @Aurora');
+    await searchResponse;
+    await expect(tooltip).toBeVisible();
+
+    // Picking a Note inserts a standard `[[Aurora Guide]]` wikilink.
+    const noteOpt = tooltip.locator('li.cm-item-link-option', { hasText: 'Aurora Guide' });
+    await expect(noteOpt).toBeVisible();
+    await expect(noteOpt.locator('.cm-item-link-option-badge')).toHaveText('Note');
+    await noteOpt.click();
+    await page.keyboard.type('\n');
+    await expect.poll(() => readFile(hostNotePath, 'utf8')).toContain('Note: [[Aurora Guide]]');
+
+    // 3. Picking a Calendar event resolves durable ?uid= via /api/v1/notes/resolve-item-link before inserting.
+    const eventResolveResponse = page.waitForResponse((res) =>
+      res.url().includes('/api/v1/notes/resolve-item-link') && res.status() === 200,
+    );
+    await page.keyboard.type('Event: @Aurora');
+    const eventOpt = tooltip.locator('li.cm-item-link-option', { hasText: 'Aurora Sync' });
+    await expect(eventOpt).toBeVisible();
+    await expect(eventOpt.locator('.cm-item-link-option-badge')).toHaveText('Calendar');
+    await eventOpt.click();
+    await eventResolveResponse;
+    await page.keyboard.type('\n');
+    await expect.poll(() => readFile(hostNotePath, 'utf8')).toContain(
+      `Event: [Aurora Sync](outpost-item://event/${event.id}?uid=aurora-sync-e2e%40example.test)`,
+    );
+
+    // 4. Picking a Drive file inserts [aurora-spec.txt](outpost-item://file/<id>).
+    await page.keyboard.type('File: @aurora-spec');
+    const fileOpt = tooltip.locator('li.cm-item-link-option', { hasText: 'aurora-spec.txt' });
+    await expect(fileOpt).toBeVisible();
+    await expect(fileOpt.locator('.cm-item-link-option-badge')).toHaveText('Drive');
+    await fileOpt.click();
+    await page.keyboard.type('\n');
+    await expect.poll(() => readFile(hostNotePath, 'utf8')).toContain(
+      `File: [aurora-spec.txt](outpost-item://file/${specFileID})`,
+    );
+
+    // 5. Clicking the Formatting Bar `@` ("Link Outpost item") button inserts `@` (spacing cleanly after a word) and opens the picker.
+    await page.keyboard.type('Contact:');
+    const atButton = bar.getByRole('button', { name: 'Link Outpost item' });
+    await expect(atButton).toBeVisible();
+    await atButton.click();
+    await expect(tooltip).toBeVisible();
+    const contactSearchResponse = page.waitForResponse((res) =>
+      res.url().includes('/api/v1/search') && res.url().includes('q=Nora') && res.status() === 200,
+    );
+    await page.keyboard.type('Nora');
+    await contactSearchResponse;
+    await expect(tooltip.locator('completion-section', { hasText: 'Contacts' })).toBeVisible();
+    const contactOpt = tooltip.locator('li.cm-item-link-option', { hasText: 'Nora Solis' });
+    await expect(contactOpt).toBeVisible();
+    await expect(contactOpt.locator('.cm-item-link-option-badge')).toHaveText('Contact');
+    await contactOpt.click();
+    await page.keyboard.type('\nEnd line');
+    await expect.poll(() => readFile(hostNotePath, 'utf8')).toContain(
+      `Contact: [Nora Solis](outpost-item://contact/${contact.id})`,
+    );
+
+    // Confirm `alice@example.com` stayed plain text and did not get turned into an item link.
+    const savedSource = await readFile(hostNotePath, 'utf8');
+    expect(savedSource).toContain('Email alice@example.com should stay plain.');
+
+    // 6. Verify `[[` stays strictly Notes-only in Notes documents (no Task or Contact options).
+    await page.keyboard.type('\n[[Aurora');
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip.locator('li[role="option"]', { hasText: 'Aurora Guide' })).toBeVisible();
+    await expect(tooltip.locator('li[role="option"]', { hasText: 'Audit Aurora metrics' })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(tooltip).toHaveCount(0);
+    // Clean up trailing `[[Aurora` line so widgets below stay settled.
+    await editor.press('ControlOrMeta+z');
+
+    // 7. Click through inserted Note wikilink and inserted Contact Item Link.
+    const wikiLink = editor.locator('.cm-note-wikilink a', { hasText: 'Aurora Guide' });
+    await expect(wikiLink).toBeVisible();
+    await wikiLink.click();
+    await expect(page).toHaveURL(new RegExp(`/notes/${destNote.id}`));
+    await expect(editor).toContainText('Destination note body.');
+
+    await page.goto(`/notes/${hostNote.id}`);
+    await expect(editor).toContainText('End line');
+    const insertedContactTrigger = editor.locator('.cm-styled-item-link-trigger[data-item-kind="contact"]', {
+      hasText: 'Nora Solis',
+    });
+    await expect(insertedContactTrigger).toBeVisible();
+    await insertedContactTrigger.click();
+    await expect(page).toHaveURL(new RegExp(`/contacts\\?.*contact=${contact.id}`));
+
+    // 8. Scratchpad & Workbench Scratchpad: `@` works inline and via Workbench Insert overflow menu.
+    await page.goto('/notes?view=scratchpad');
+    const scratchpadHost = page.getByTestId('notes-scratchpad-editor');
+    await expect(scratchpadHost).toHaveAttribute('data-editor-surface', 'scratchpad');
+    const padBar = page.getByRole('toolbar', { name: 'Formatting', exact: true });
+    await expect(padBar.getByRole('button', { name: 'Link Outpost item' })).toBeVisible();
+    await scratchpadHost.locator('.cm-content').click();
+    await padBar.getByRole('button', { name: 'Link Outpost item' }).click();
+    await expect(tooltip).toBeVisible();
+    const padContactOpt = tooltip.locator('li.cm-item-link-option', { hasText: 'Nora Solis' });
+    await expect(padContactOpt).toBeVisible();
+    await padContactOpt.click();
+    await page.keyboard.type('\nPad end');
+    await expect(
+      scratchpadHost.locator('.cm-styled-item-link-trigger[data-item-kind="contact"]', { hasText: 'Nora Solis' }),
+    ).toBeVisible();
+
+    // Open Workbench drawer and verify Link Outpost item is inside the Insert menu and opens picker.
+    await page.getByTestId('workbench-toggle').click();
+    await page.getByTestId('workbench-tab-scratchpad').click();
+    const wbPanel = page.getByTestId('workbench-scratchpad');
+    await expect(wbPanel).toBeVisible();
+    const wbBar = wbPanel.getByRole('toolbar', { name: 'Formatting', exact: true });
+    await expect(wbBar).toHaveAttribute('data-overflow', 'compact');
+    const wbEditor = wbPanel.getByTestId('workbench-scratchpad-editor').locator('.cm-content');
+    await wbEditor.click();
+    await wbEditor.press('ControlOrMeta+End');
+    await wbBar.getByRole('button', { name: 'Insert' }).click();
+    const wbItemLinkMenuItem = page.getByRole('menuitem', { name: 'Link Outpost item' });
+    await expect(wbItemLinkMenuItem).toBeVisible();
+    await wbItemLinkMenuItem.click();
+    await expect(wbPanel.locator('.cm-tooltip-autocomplete')).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    // 9. Standalone Drive Markdown (outside Notes/): `@` button works and picking a Note inserts a clickable outpost-item://note/ link.
+    await page.goto(`/drive?file=${driveDocID}`);
+    const driveBar = page.getByRole('toolbar', { name: 'Formatting', exact: true });
+    await expect(driveBar).toHaveAttribute('data-format-surface', 'drive');
+    const driveEditor = page.getByRole('textbox', { name: 'Note editor' });
+    await expect(driveEditor).toBeVisible();
+    await driveEditor.click();
+    await driveEditor.press('ControlOrMeta+End');
+    await driveBar.getByRole('button', { name: 'Link Outpost item' }).click();
+    await expect(tooltip).toBeVisible();
+    const driveNoteSearch = page.waitForResponse((res) =>
+      res.url().includes('/api/v1/search') && res.url().includes('q=Aurora') && res.status() === 200,
+    );
+    await page.keyboard.type('Aurora');
+    await driveNoteSearch;
+    const driveNoteOpt = tooltip.locator('li.cm-item-link-option', { hasText: 'Aurora Guide' });
+    await expect(driveNoteOpt).toBeVisible();
+    await driveNoteOpt.click();
+    await page.keyboard.type('\nDrive end');
+    await expect.poll(() => readFile(join(driveRoot, 'DriveDoc.md'), 'utf8')).toContain(
+      `[Aurora Guide](outpost-item://note/${destNote.id})`,
+    );
+    const driveNoteTrigger = driveEditor.locator('.cm-styled-item-link-trigger[data-item-kind="note"]', {
+      hasText: 'Aurora Guide',
+    });
+    await expect(driveNoteTrigger).toBeVisible();
+    await driveNoteTrigger.click();
+    await expect(page).toHaveURL(new RegExp(`/notes/${destNote.id}`));
+
+    // 10. Task descriptions do NOT get cross-Pillar `@` autocomplete or `@` button.
+    await page.goto(`/tasks/${task.ref}`);
+    const taskDialog = page.getByTestId('task-dialog-main');
+    await expect(taskDialog).toBeVisible();
+    await expect(taskDialog.getByRole('button', { name: 'Link Outpost item' })).toHaveCount(0);
+    const taskDescEditor = taskDialog.locator('[data-editor-surface="task"]');
+    await taskDescEditor.locator('.cm-content').click();
+    // Prove autocomplete itself is active in the Task description editor via `[[`, then confirm `@` stays silent with zero search requests.
+    await page.keyboard.type('[[Aurora');
+    await expect(page.locator('.cm-tooltip-autocomplete')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.cm-tooltip-autocomplete')).toHaveCount(0);
+    const searchCountBeforeAt = searchRequests;
+    await page.keyboard.type('\nPing @Nora');
+    await expect(taskDescEditor).toContainText('Ping @Nora');
+    await expect(page.locator('.cm-tooltip-autocomplete')).toHaveCount(0);
+    expect(searchRequests).toBe(searchCountBeforeAt);
+
+    page.off('request', onRequest);
+  });
+
+  test('renders @ Item Link autocomplete cleanly across all three Surface styles in light and dark modes', async ({
+    page,
+    context,
+    origin,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+
+    const task = await post<{ id: string; ref: string }>(context, origin, '/tasks', {
+      title: 'Surface Check Task',
+    });
+    const note = await post<{ id: string }>(context, origin, '/notes', {
+      name: 'Autocomplete Surfaces.md',
+      content: '# Autocomplete Surfaces\n\n',
+    });
+
+    // Populate recent-items by visiting the Task.
+    await page.goto(`/tasks/${task.ref}`);
+    await expect(page.getByTestId('task-dialog-main')).toBeVisible();
+
+    await page.goto(`/notes/${note.id}`);
+    const editor = page.getByRole('textbox', { name: 'Note editor' });
+    await expect(editor).toBeVisible();
+
+    for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+      for (const mode of ['light', 'dark'] as const) {
+        await setPreferences(context, origin, { surface, mode });
+        await page.reload();
+        await expect(page.locator('html')).toHaveAttribute('data-surface', surface);
+        await expect(page.locator('html')).toHaveAttribute('data-mode', mode);
+        await expect(editor).toBeVisible();
+
+        const bar = page.getByRole('toolbar', { name: 'Formatting', exact: true });
+        await editor.click();
+        await editor.press('ControlOrMeta+End');
+        await bar.getByRole('button', { name: 'Link Outpost item' }).click();
+
+        const tooltip = page.locator('.cm-tooltip-autocomplete');
+        await expect(tooltip).toBeVisible();
+        const option = tooltip.locator('li.cm-item-link-option', { hasText: 'Surface Check Task' });
+        await expect(option).toBeVisible();
+
+        const metrics = await option.evaluate((el) => {
+          const tip = el.closest('.cm-tooltip-autocomplete') as HTMLElement;
+          const tipRect = tip.getBoundingClientRect();
+          const optRect = el.getBoundingClientRect();
+          const icon = el.querySelector('svg');
+          const badge = el.querySelector('.cm-item-link-option-badge');
+          const tipStyle = getComputedStyle(tip);
+          return {
+            tipWidth: tipRect.width,
+            tipRight: tipRect.right,
+            viewportWidth: window.innerWidth,
+            optHeight: optRect.height,
+            hasIcon: Boolean(icon && icon.getBoundingClientRect().width > 8),
+            badgeText: badge?.textContent?.trim() ?? '',
+            tipBorderRadius: tipStyle.borderRadius,
+            docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+          };
+        });
+
+        expect(metrics.tipWidth).toBeGreaterThan(120);
+        expect(metrics.tipRight).toBeLessThanOrEqual(metrics.viewportWidth);
+        expect(metrics.optHeight).toBeGreaterThanOrEqual(24);
+        expect(metrics.hasIcon).toBe(true);
+        expect(metrics.badgeText).toBe('Task');
+        expect(metrics.docOverflow).toBe(false);
+        if (surface === 'flat') {
+          expect(metrics.tipBorderRadius).toBe('4px');
+        } else {
+          expect(metrics.tipBorderRadius).toBe('8px');
+        }
+      }
+    }
   });
 });

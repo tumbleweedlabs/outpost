@@ -25,11 +25,14 @@ import { Info } from 'lucide-react';
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { apiClient } from '../api/client';
+import { capabilitiesQuery, preferencesQuery } from '../api/queries';
 import { APIError, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { IconButton } from '../components/ui/icon-button';
 import { Popover } from '../components/ui/popover';
 import { useDriveUploads } from '../drive/uploads';
+import { readRecentItems } from '../shell/recent-items';
+import { searchWorkspaceLinks } from '../tasks/api/links';
 import { canCompleteInMarkdown } from './attachment-actions';
 import { AttachmentPicker } from './attachment-picker';
 import {
@@ -56,7 +59,14 @@ import {
 import { emptyFormatState, FormatBar, readFormatState, sameFormatState, type FormatState } from './format-bar';
 import { frontmatterRange, leadingHeading } from './frontmatter';
 import { idleSourceDecorations, revealSource } from './idle-source';
-import { openItemLink } from './item-link-api';
+import { openItemLink, resolveItemLink, type WorkspaceCapabilities } from './item-link-api';
+import {
+  completeItemLink,
+  itemLinkAutocompleteScope,
+  notesAutocompletion,
+  noteWikilinkStem,
+  type ItemLinkAutocompleteScope,
+} from './item-link-autocomplete';
 import { itemLinkScope, itemLinkWidgets, type ItemLinkScope } from './item-links';
 import { isPlainLinkClick, noteLinkHref, resolveWikilink, suggestWikilinks } from './link-api';
 import { listIndentKeymap, markdownReturnKeymap } from './list-editing';
@@ -428,6 +438,7 @@ export interface StandaloneMarkdownStateConfig {
   surface?: StandaloneEditorSurface;
   scope?: StandaloneWikilinkScope;
   itemLinks?: ItemLinkScope;
+  itemLinkAutocomplete?: ItemLinkAutocompleteScope;
   scopeCompartment?: Compartment;
   readOnly?: boolean;
   readOnlyCompartment?: Compartment;
@@ -445,6 +456,7 @@ export function createStandaloneMarkdownState({
   surface = 'task',
   scope,
   itemLinks,
+  itemLinkAutocomplete,
   scopeCompartment,
   readOnly = false,
   readOnlyCompartment,
@@ -461,6 +473,7 @@ export function createStandaloneMarkdownState({
   const scopeExtension = [
     ...(scope ? [standaloneWikilinkScope.of(scope)] : []),
     ...(enableItemLinks && itemLinks ? [itemLinkScope.of(itemLinks)] : []),
+    ...(enableItemLinks && itemLinkAutocomplete ? [itemLinkAutocompleteScope.of(itemLinkAutocomplete)] : []),
   ];
   const readOnlyExtension = [
     EditorState.readOnly.of(readOnly),
@@ -489,7 +502,9 @@ export function createStandaloneMarkdownState({
     markdownReturnKeymap,
     ...(surface === 'scratchpad' ? [listIndentKeymap] : []),
     tooltips({ position: 'fixed' }),
-    autocompletion({ override: [completeStandaloneWikilink], interactionDelay: 0 }),
+    enableItemLinks
+      ? notesAutocompletion([completeStandaloneWikilink, completeItemLink])
+      : autocompletion({ override: [completeStandaloneWikilink], interactionDelay: 0 }),
     standaloneWikilinkWidgets,
     keymap.of([
       ...editorDefaultKeymap,
@@ -666,6 +681,81 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
   return <NoteMarkdownEditor {...props} />;
 }
 
+function buildNoteWikilinkResolver({
+  resolveNote,
+  suggestNotes,
+}: {
+  resolveNote: (target: string, signal?: AbortSignal) => Promise<WikilinkResolution>;
+  suggestNotes: (query: string, signal: AbortSignal) => Promise<readonly WikilinkSuggestion[]>;
+}): NonNullable<ItemLinkAutocompleteScope['resolveNoteWikilinkTarget']> {
+  return async (candidate, signal) => {
+    const path = candidate.subtitle?.trim() ?? '';
+    const stem = noteWikilinkStem(path || candidate.title);
+    if (!stem) return null;
+
+    // 1. Check whether bare `[[stem]]` resolves unambiguously to this exact Note ID.
+    try {
+      const bare = await resolveNote(stem, signal);
+      if (bare.status === 'resolved' && bare.target?.id === candidate.targetID) {
+        return stem;
+      }
+    } catch {
+      // Fall through to server suggestion / full-path fallback.
+    }
+
+    // 2. Ask the server's shortestWikilink algorithm for the exact matching path.
+    if (signal && path) {
+      try {
+        const suggestions = await suggestNotes(stem, signal);
+        const exact = suggestions.find((item) => item.path === path && !item.target.includes('|'));
+        if (exact?.target) return exact.target;
+      } catch {
+        // Fall through to full-path fallback.
+      }
+    }
+
+    // 3. Fall back to root-qualified Workspace path (resolves uniquely by exact rel_path).
+    if (path && /\.(md|markdown)$/i.test(path)) {
+      const stripped = path.replace(/\.(md|markdown)$/i, '');
+      const fullTarget = /\.(md|markdown)$/i.test(stripped) ? path : stripped;
+      return `/${fullTarget.replace(/^\/+/, '')}`;
+    }
+
+    return null;
+  };
+}
+
+function buildItemLinkAutocompleteScope(
+  queryClient: QueryClient,
+  userID: string,
+  options: {
+    currentItemID?: string;
+    supportsNoteWikilinks: boolean;
+    resolveNoteWikilinkTarget?: ItemLinkAutocompleteScope['resolveNoteWikilinkTarget'];
+  },
+): ItemLinkAutocompleteScope {
+  return {
+    userID,
+    ...(options.currentItemID ? { currentItemID: options.currentItemID } : {}),
+    supportsNoteWikilinks: options.supportsNoteWikilinks,
+    getCapabilities: () =>
+      queryClient.getQueryData<WorkspaceCapabilities>(capabilitiesQuery(userID).queryKey),
+    getRecentItems: () => readRecentItems(userID),
+    searchItems: ({ q, kinds, limit }, signal) => {
+      const cachedPrefs = queryClient.getQueryData<{ calendar_timezone?: string }>(
+        preferencesQuery(userID).queryKey,
+      );
+      const timezone =
+        cachedPrefs?.calendar_timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+      return searchWorkspaceLinks({ q, kinds, limit, timezone }, signal);
+    },
+    resolveCanonicalURI: (params, signal) => resolveItemLink(params, signal),
+    ...(options.resolveNoteWikilinkTarget
+      ? { resolveNoteWikilinkTarget: options.resolveNoteWikilinkTarget }
+      : {}),
+  };
+}
+
 function StandaloneMarkdownEditor({
   surface,
   docKey,
@@ -806,6 +896,21 @@ function StandaloneMarkdownEditor({
   const itemLinksScopeRef = useRef(itemLinksScope);
   itemLinksScopeRef.current = itemLinksScope;
 
+  const itemAutocomplete = useMemo<ItemLinkAutocompleteScope | undefined>(
+    () => (surface === 'task'
+      ? undefined
+      : buildItemLinkAutocompleteScope(queryClient, userID, {
+          supportsNoteWikilinks: true,
+          resolveNoteWikilinkTarget: buildNoteWikilinkResolver({
+            resolveNote: scope.resolveNote,
+            suggestNotes: scope.suggestNotes,
+          }),
+        })),
+    [queryClient, scope.resolveNote, scope.suggestNotes, surface, userID],
+  );
+  const itemAutocompleteRef = useRef(itemAutocomplete);
+  itemAutocompleteRef.current = itemAutocomplete;
+
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
 
@@ -815,6 +920,7 @@ function StandaloneMarkdownEditor({
       surface,
       scope: scopeRef.current,
       itemLinks: itemLinksScopeRef.current,
+      itemLinkAutocomplete: itemAutocompleteRef.current,
       scopeCompartment: scopeCompartment.current,
       readOnly: readOnlyRef.current,
       readOnlyCompartment: readOnlyCompartment.current,
@@ -936,9 +1042,10 @@ function StandaloneMarkdownEditor({
       effects: scopeCompartment.current.reconfigure([
         standaloneWikilinkScope.of(scope),
         ...(itemLinksScope ? [itemLinkScope.of(itemLinksScope)] : []),
+        ...(itemAutocomplete ? [itemLinkAutocompleteScope.of(itemAutocomplete)] : []),
       ]),
     });
-  }, [itemLinksScope, scope]);
+  }, [itemAutocomplete, itemLinksScope, scope]);
 
   useEffect(() => {
     viewRef.current?.dispatch({
@@ -1034,6 +1141,19 @@ function NoteMarkdownEditor({
     itemLinkScope.of({
       open: (parsed) => openItemLink({ userID, queryClient, navigate, parsed }),
     }),
+    itemLinkAutocompleteScope.of(buildItemLinkAutocompleteScope(queryClient, userID, {
+      currentItemID: note.id,
+      supportsNoteWikilinks: note.in_note_folder,
+      ...(note.in_note_folder
+        ? {
+            resolveNoteWikilinkTarget: buildNoteWikilinkResolver({
+              resolveNote: (target, signal) => resolveWikilink(note.id, target, signal),
+              suggestNotes: async (query, signal) =>
+                (await suggestWikilinks(note.id, query, signal)).items ?? [],
+            }),
+          }
+        : {}),
+    })),
     noteTagAutocompleteScope.of({
       suggestTags: (prefix, signal) => fetchSharedTags(prefix, 8, signal),
     }),
