@@ -334,17 +334,290 @@ func TestMailInvitationRSVPByEmailHTTP(t *testing.T) {
 	}
 	postMailInvitation(t, f.isolationFixture, mailInvitationPath(inviteID)+"/response", map[string]any{"status": "accepted", "calendar_id": cal.ID}, http.StatusConflict, "cannot_reply")
 
-	// Answering one occurrence would answer the whole series, so it waits.
-	occurrence := strings.Replace(imipFixture(t, "request-timezone.ics"), "UID:design-review-1@example.com\r\n",
-		"UID:design-review-1@example.com\r\nRECURRENCE-ID;TZID=America/Los_Angeles:20261210T090000\r\n", 1)
+	// A fresh standalone single-occurrence invitation can be answered directly:
+	// it saves as a standalone RECURRENCE-ID event and sends an occurrence REPLY.
+	occurrence := strings.NewReplacer(
+		"UID:design-review-1@example.com\r\n",
+		"UID:design-review-occ@example.com\r\nRECURRENCE-ID;TZID=America/Los_Angeles:20261210T090000\r\n",
+		"DTSTART;TZID=America/Los_Angeles:20261203T090000",
+		"DTSTART;TZID=America/Los_Angeles:20261210T090000",
+		"DTEND;TZID=America/Los_Angeles:20261203T100000",
+		"DTEND;TZID=America/Los_Angeles:20261210T100000",
+	).Replace(imipFixture(t, "request-timezone.ics"))
 	occurrenceID := f.deliverInvitation(t, "Ada Organizer <ada@example.com>", "Moved: Design review", "invite-4@example.com", "REQUEST", occurrence)
-	if v := getMailInvitation(t, f.isolationFixture, occurrenceID); !v.Occurrence || v.CanReply || !strings.Contains(v.ReplyBlocked, "one occurrence") {
+	if v := getMailInvitation(t, f.isolationFixture, occurrenceID); !v.Occurrence || !v.CanReply || v.ReplyBlocked != "" {
 		t.Fatalf("an occurrence invitation = %+v", v)
 	}
-	postMailInvitation(t, f.isolationFixture, mailInvitationPath(occurrenceID)+"/response", map[string]string{"status": "accepted"}, http.StatusConflict, "cannot_reply")
-	if n := len(f.fake.SMTPMessages()); n != 2 {
-		t.Fatalf("applying updates sent %d messages, want none beyond the 2 answers", n-2)
+	occAccepted := postMailInvitation(t, f.isolationFixture, mailInvitationPath(occurrenceID)+"/response",
+		map[string]string{"status": "accepted"}, http.StatusOK, "")
+	if occAccepted.Status != "accepted" || occAccepted.State != "current" || occAccepted.Saved == nil || occAccepted.Saved.CalendarID != cal.ID {
+		t.Fatalf("after accepting standalone occurrence = %+v", occAccepted)
 	}
+	waitSendAndFollowupSync(t, f.stream)
+	sent = f.fake.SMTPMessages()
+	if len(sent) != 3 {
+		t.Fatalf("SMTP got %d messages, want 3 (2 series answers + 1 occurrence answer)", len(sent))
+	}
+	occReply, _ := sentCalendarPart(t, sent[2].Data)
+	assertICal(t, "the occurrence REPLY", occReply, "METHOD:REPLY", "UID:design-review-occ@example.com",
+		"RECURRENCE-ID;TZID=America/Los_Angeles:20261210T090000",
+		"ATTENDEE;CN=Alice;PARTSTAT=ACCEPTED:mailto:alice@example.test")
+	// Answering the same occurrence with the same status sends nothing more.
+	postMailInvitation(t, f.isolationFixture, mailInvitationPath(occurrenceID)+"/response",
+		map[string]string{"status": "accepted"}, http.StatusOK, "")
+	if n := countOutbox(t, f.isolationFixture); n != 3 {
+		t.Fatalf("Outbox holds %d entries after answering occurrence twice, want 3", n)
+	}
+}
+
+// TestMailInvitationOccurrenceFlowsHTTP exercises standalone single-occurrence
+// RSVP, full-series merge preserving standalone RSVP, local series override
+// RSVP, and organizer single-occurrence guest reply application over HTTP.
+func TestMailInvitationOccurrenceFlowsHTTP(t *testing.T) {
+	t.Parallel()
+	f := newComposeFixture(t, nil)
+	cal := createCalendarHTTP(t, f.isolationFixture)
+
+	// 1. Standalone single-occurrence REQUEST arrives before the series.
+	standaloneICS := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REQUEST",
+		"BEGIN:VEVENT",
+		"UID:weekly-merge-http@example.com",
+		"DTSTAMP:20261121T100000Z",
+		"SEQUENCE:1",
+		"RECURRENCE-ID:20261214T160000Z",
+		"DTSTART:20261214T170000Z",
+		"DTEND:20261214T173000Z",
+		"SUMMARY:Weekly sync (shifted)",
+		"LOCATION:Room 4",
+		"ORGANIZER;CN=Ada Organizer:mailto:ada@example.com",
+		"ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:alice@example.test",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	standaloneID := f.deliverInvitation(t, "Ada Organizer <ada@example.com>", "Shifted: Weekly sync", "occ-merge-1@example.com", "REQUEST", standaloneICS)
+	standaloneAns := postMailInvitation(t, f.isolationFixture, mailInvitationPath(standaloneID)+"/response",
+		map[string]string{"status": "accepted", "calendar_id": cal.ID}, http.StatusOK, "")
+	if standaloneAns.Saved == nil || standaloneAns.Status != "accepted" || !standaloneAns.Occurrence {
+		t.Fatalf("standalone answer = %+v", standaloneAns)
+	}
+	waitSendAndFollowupSync(t, f.stream)
+
+	listOccs := func() []httpapi.CalendarEventResource {
+		t.Helper()
+		resp, body := doJSONReq(t, f.ti, http.MethodGet,
+			"/api/v1/calendar/occurrences?start=2026-12-07&end=2026-12-22&timezone=UTC", nil, f.aliceCookie, nil)
+		assertAccountStatus(t, resp, body, http.StatusOK, "")
+		return decodeIsolation[struct {
+			Items []httpapi.CalendarEventResource `json:"items"`
+		}](t, body).Items
+	}
+	occs := listOccs()
+	if len(occs) != 1 || occs[0].RecurrenceID != "2026-12-14T16:00:00Z" || occs[0].Start != "2026-12-14T17:00:00Z" || occs[0].Participation != "accepted" {
+		t.Fatalf("standalone occurrences = %+v", occs)
+	}
+
+	// 2. Full-series REQUEST arrives later for the same UID; applying merges master
+	// and preserves the standalone Dec 14 override + accepted status.
+	fullSeriesICS := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REQUEST",
+		"BEGIN:VEVENT",
+		"UID:weekly-merge-http@example.com",
+		"DTSTAMP:20261120T090000Z",
+		"SEQUENCE:0",
+		"DTSTART:20261207T160000Z",
+		"DTEND:20261207T163000Z",
+		"RRULE:FREQ=WEEKLY;COUNT=3",
+		"SUMMARY:Weekly sync",
+		"LOCATION:Room 4",
+		"ORGANIZER;CN=Ada Organizer:mailto:ada@example.com",
+		"ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:alice@example.test",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	seriesID := f.deliverInvitation(t, "Ada Organizer <ada@example.com>", "Invitation: Weekly sync", "occ-merge-2@example.com", "REQUEST", fullSeriesICS)
+	seriesView := getMailInvitation(t, f.isolationFixture, seriesID)
+	if seriesView.State != "newer" || !seriesView.CanApply || seriesView.Status != "needs_action" ||
+		seriesView.Saved == nil || seriesView.Saved.EventID != standaloneAns.Saved.EventID {
+		t.Fatalf("full series before apply = %+v", seriesView)
+	}
+	seriesApplied := postMailInvitation(t, f.isolationFixture, mailInvitationPath(seriesID)+"/apply", nil, http.StatusOK, "")
+	if seriesApplied.State != "current" || seriesApplied.CanApply {
+		t.Fatalf("full series after apply = %+v", seriesApplied)
+	}
+	occs = listOccs()
+	if len(occs) != 3 ||
+		occs[0].RecurrenceID != "2026-12-07T16:00:00Z" || occs[0].Participation != "needs_action" ||
+		occs[1].RecurrenceID != "2026-12-14T16:00:00Z" || occs[1].Start != "2026-12-14T17:00:00Z" || occs[1].Participation != "accepted" ||
+		occs[2].RecurrenceID != "2026-12-21T16:00:00Z" || occs[2].Participation != "needs_action" {
+		t.Fatalf("merged occurrences = %+v", occs)
+	}
+
+	// 3. Single-occurrence REQUEST update for Dec 21 on the saved local series:
+	// shows occurrence-scoped diff, saves override, and emails single-occurrence REPLY.
+	dec21ICS := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REQUEST",
+		"BEGIN:VEVENT",
+		"UID:weekly-merge-http@example.com",
+		"DTSTAMP:20261122T100000Z",
+		"SEQUENCE:1",
+		"RECURRENCE-ID:20261221T160000Z",
+		"DTSTART:20261221T160000Z",
+		"DTEND:20261221T163000Z",
+		"SUMMARY:Weekly sync",
+		"LOCATION:Room 8",
+		"ORGANIZER;CN=Ada Organizer:mailto:ada@example.com",
+		"ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:alice@example.test",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	dec21ID := f.deliverInvitation(t, "Ada Organizer <ada@example.com>", "Room change: Weekly sync", "occ-merge-3@example.com", "REQUEST", dec21ICS)
+	dec21View := getMailInvitation(t, f.isolationFixture, dec21ID)
+	if !dec21View.Occurrence || dec21View.State != "newer" || !dec21View.CanReply || !dec21View.CanApply {
+		t.Fatalf("dec21 view = %+v", dec21View)
+	}
+	var diffFields []string
+	for _, c := range dec21View.Changes {
+		diffFields = append(diffFields, c.Field)
+	}
+	if !slices.Equal(diffFields, []string{"location"}) {
+		t.Fatalf("dec21 occurrence diff = %+v, want only location", dec21View.Changes)
+	}
+	dec21Ans := postMailInvitation(t, f.isolationFixture, mailInvitationPath(dec21ID)+"/response",
+		map[string]string{"status": "declined"}, http.StatusOK, "")
+	if dec21Ans.Status != "declined" || dec21Ans.State != "current" {
+		t.Fatalf("dec21 answered = %+v", dec21Ans)
+	}
+	waitSendAndFollowupSync(t, f.stream)
+	sent := f.fake.SMTPMessages()
+	if len(sent) != 2 {
+		t.Fatalf("SMTP got %d messages, want 2", len(sent))
+	}
+	dec21Reply, _ := sentCalendarPart(t, sent[1].Data)
+	assertICal(t, "dec21 REPLY", dec21Reply, "METHOD:REPLY", "RECURRENCE-ID:20261221T160000Z",
+		"ATTENDEE;CN=Alice;PARTSTAT=DECLINED:mailto:alice@example.test")
+	occs = listOccs()
+	if len(occs) != 3 ||
+		occs[0].Participation != "needs_action" ||
+		occs[1].Participation != "accepted" ||
+		occs[2].Participation != "declined" {
+		t.Fatalf("occurrences after dec21 decline = %+v", occs)
+	}
+
+	// 4. Organizer receives a single-occurrence guest METHOD:REPLY and applies it.
+	identities := listIdentitiesHTTP(t, f.isolationFixture, f.aliceCookie)
+	var defaultIdentityID string
+	for _, ident := range identities {
+		if ident.Email == "alice@example.test" {
+			defaultIdentityID = ident.ID
+			break
+		}
+	}
+	if defaultIdentityID == "" {
+		t.Fatalf("alice identity not found: %+v", identities)
+	}
+	orgFields := map[string]any{
+		"calendar_id": cal.ID,
+		"summary":     "Organizer weekly",
+		"start":       "2026-12-07T16:00:00",
+		"end":         "2026-12-07T16:30:00",
+		"timezone":    "UTC",
+		"recurrence":  map[string]any{"frequency": "weekly", "count": 3},
+		"attendees":   []string{"bob@example.org"},
+	}
+	orgResp, orgBody := doJSONReq(t, f.ti, http.MethodPost,
+		calendarEventsPath+"?send_invitations_from="+defaultIdentityID, orgFields, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, orgResp, orgBody, http.StatusCreated, "")
+	orgEvent := decodeIsolation[httpapi.CalendarEventDocument](t, orgBody)
+	waitSendAndFollowupSync(t, f.stream)
+	sent = f.fake.SMTPMessages()
+	orgInvite, _ := sentCalendarPart(t, sent[len(sent)-1].Data)
+	orgUID := ""
+	for _, line := range strings.Split(orgInvite, "\r\n") {
+		if v, ok := strings.CutPrefix(line, "UID:"); ok {
+			orgUID = v
+			break
+		}
+	}
+	if orgUID == "" {
+		t.Fatalf("organizer invite missing UID:\n%s", orgInvite)
+	}
+
+	makeGuestReply := func(stamp, partstat string) string {
+		return strings.Join([]string{
+			"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REPLY",
+			"BEGIN:VEVENT",
+			"UID:" + orgUID,
+			"DTSTAMP:" + stamp,
+			"SEQUENCE:0",
+			"RECURRENCE-ID:20261214T160000Z",
+			"DTSTART:20261214T160000Z",
+			"DTEND:20261214T163000Z",
+			"SUMMARY:Organizer weekly",
+			"ORGANIZER:mailto:alice@example.test",
+			"ATTENDEE;CN=Bob;PARTSTAT=" + partstat + ":mailto:bob@example.org",
+			"END:VEVENT", "END:VCALENDAR", "",
+		}, "\r\n")
+	}
+	bobReplyID := f.deliverInvitation(t, "Bob <bob@example.org>", "Declined: Organizer weekly (Dec 14)", "bob-occ-1@example.org", "REPLY", makeGuestReply("20301201T100000Z", "DECLINED"))
+	bobStaleID := f.deliverInvitation(t, "Bob <bob@example.org>", "Accepted: Organizer weekly (Dec 14 stale)", "bob-occ-0@example.org", "REPLY", makeGuestReply("20301130T100000Z", "ACCEPTED"))
+
+	bobView := getMailInvitation(t, f.isolationFixture, bobReplyID)
+	if bobView.Method != "reply" || !bobView.Occurrence || !bobView.Trusted || !bobView.CanApply ||
+		bobView.Replier == nil || bobView.Replier.Status != "declined" || bobView.Saved == nil || bobView.Saved.EventID != orgEvent.ID {
+		t.Fatalf("organizer single-occurrence reply view = %+v", bobView)
+	}
+	bobApplied := postMailInvitation(t, f.isolationFixture, mailInvitationPath(bobReplyID)+"/apply", nil, http.StatusOK, "")
+	if bobApplied.CanApply {
+		t.Fatalf("reply should no longer be applicable after apply: %+v", bobApplied)
+	}
+	postMailInvitation(t, f.isolationFixture, mailInvitationPath(bobReplyID)+"/apply", nil, http.StatusConflict, "nothing_to_apply")
+	if staleView := getMailInvitation(t, f.isolationFixture, bobStaleID); staleView.CanApply {
+		t.Fatalf("stale single-occurrence reply must not be applicable: %+v", staleView)
+	}
+	postMailInvitation(t, f.isolationFixture, mailInvitationPath(bobStaleID)+"/apply", nil, http.StatusConflict, "nothing_to_apply")
+
+	// Verify master still shows Bob needs_action while Dec 14 shows Bob declined.
+	masterDoc := getCalendarEventDoc(t, f.isolationFixture, orgEvent.ID, http.StatusOK)
+	if len(masterDoc.AttendeeStatuses) != 1 || masterDoc.AttendeeStatuses[0].Status != "needs_action" {
+		t.Fatalf("master attendee statuses = %+v, want Bob needs_action", masterDoc.AttendeeStatuses)
+	}
+	occResp, occBody := doJSONReq(t, f.ti, http.MethodGet,
+		calendarEventsPath+"/"+orgEvent.ID+"?recurrence_id=2026-12-14T16:00:00Z", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, occResp, occBody, http.StatusOK, "")
+	occDoc := decodeIsolation[httpapi.CalendarEventDocument](t, occBody)
+	if len(occDoc.AttendeeStatuses) != 1 || occDoc.AttendeeStatuses[0].Status != "declined" {
+		t.Fatalf("Dec 14 attendee statuses = %+v, want Bob declined", occDoc.AttendeeStatuses)
+	}
+
+	// 5. A multi-occurrence-only REQUEST (two RECURRENCE-ID VEVENTs, no master)
+	// blocks replying from Mail rather than silently answering only the first date.
+	multiOccICS := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REQUEST",
+		"BEGIN:VEVENT",
+		"UID:multi-occ-only@example.com",
+		"DTSTAMP:20261121T100000Z",
+		"RECURRENCE-ID:20261214T160000Z",
+		"DTSTART:20261214T160000Z",
+		"DTEND:20261214T163000Z",
+		"SUMMARY:Two occurrences",
+		"ORGANIZER:mailto:ada@example.com",
+		"ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:alice@example.test",
+		"END:VEVENT",
+		"BEGIN:VEVENT",
+		"UID:multi-occ-only@example.com",
+		"DTSTAMP:20261121T100000Z",
+		"RECURRENCE-ID:20261221T160000Z",
+		"DTSTART:20261221T160000Z",
+		"DTEND:20261221T163000Z",
+		"SUMMARY:Two occurrences",
+		"ORGANIZER:mailto:ada@example.com",
+		"ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:alice@example.test",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	multiOccID := f.deliverInvitation(t, "Ada Organizer <ada@example.com>", "Two occurrences", "multi-occ-1@example.com", "REQUEST", multiOccICS)
+	if mv := getMailInvitation(t, f.isolationFixture, multiOccID); !mv.Occurrence || mv.CanReply || !strings.Contains(mv.ReplyBlocked, "multiple occurrences") {
+		t.Fatalf("multi-occurrence invite = %+v", mv)
+	}
+	postMailInvitation(t, f.isolationFixture, mailInvitationPath(multiOccID)+"/response",
+		map[string]string{"status": "accepted", "calendar_id": cal.ID}, http.StatusConflict, "cannot_reply")
 }
 
 // TestMailInvitationRSVPOnSyncedCalendarHTTP answers an invitation whose
@@ -401,6 +674,105 @@ func TestMailInvitationRSVPOnSyncedCalendarHTTP(t *testing.T) {
 	if n := countOutbox(t, f.isolationFixture); n != 0 {
 		t.Fatalf("answering a synced invitation queued %d emails, want none: the provider replies", n)
 	}
+
+	// Single-occurrence REQUEST matching a recurring series on the synced Calendar
+	// updates ONLY that RECURRENCE-ID override on the provider and queues no email.
+	syncedSeries := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN",
+		"BEGIN:VEVENT",
+		"UID:synced-series-occ@example.com",
+		"DTSTAMP:20261120T090000Z",
+		"DTSTART:20270315T170000Z",
+		"DTEND:20270315T180000Z",
+		"RRULE:FREQ=WEEKLY;COUNT=3",
+		"SUMMARY:Synced weekly",
+		"ORGANIZER;CN=Ada Organizer:mailto:ada@example.com",
+		"ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:alice@provider.test",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	f.provider.put("home", "weekly.ics", syncedSeries)
+	f.syncNow(t, "succeeded")
+
+	occInvite := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REQUEST",
+		"BEGIN:VEVENT",
+		"UID:synced-series-occ@example.com",
+		"DTSTAMP:20261121T090000Z",
+		"SEQUENCE:0",
+		"RECURRENCE-ID:20270322T170000Z",
+		"DTSTART:20270322T170000Z",
+		"DTEND:20270322T180000Z",
+		"SUMMARY:Synced weekly",
+		"ORGANIZER;CN=Ada Organizer:mailto:ada@example.com",
+		"ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:alice@provider.test",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	occMsgID := seedAliceRawMailMessage(t, f.isolationFixture,
+		invitationMessage("Ada Organizer <ada@example.com>", "Synced weekly (Mar 22)", "synced-occ-1@example.com", "REQUEST", occInvite),
+		"Synced weekly (Mar 22)", false)
+	occView := getMailInvitation(t, f.isolationFixture, occMsgID)
+	if !occView.Occurrence || occView.Saved == nil || !occView.Saved.Synced || !occView.CanReply || occView.Status != "needs_action" {
+		t.Fatalf("synced single-occurrence view = %+v", occView)
+	}
+	occAnswered := postMailInvitation(t, f.isolationFixture, mailInvitationPath(occMsgID)+"/response",
+		map[string]string{"status": "declined"}, http.StatusOK, "")
+	if occAnswered.Status != "declined" || !occAnswered.Saved.Synced {
+		t.Fatalf("synced single-occurrence answered = %+v", occAnswered)
+	}
+	tw.awaitIdle(t)
+	weeklyObj, ok := f.provider.object("home", "weekly.ics")
+	if !ok {
+		t.Fatal("the provider lost weekly.ics")
+	}
+	unfolded := strings.ReplaceAll(weeklyObj.data, "\r\n ", "")
+	assertICal(t, "provider weekly series", unfolded,
+		"RECURRENCE-ID:20270322T170000Z",
+		"ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:alice@provider.test",
+		"ATTENDEE;RSVP=TRUE;PARTSTAT=DECLINED:mailto:alice@provider.test")
+	if n := countOutbox(t, f.isolationFixture); n != 0 {
+		t.Fatalf("answering a synced single-occurrence invite queued %d emails, want 0", n)
+	}
+
+	// A synced standalone occurrence for Date A still deduplicates by UID when
+	// a Mail invite arrives for Date B of the same UID (never creates a duplicate local copy).
+	syncedStandalone := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN",
+		"BEGIN:VEVENT",
+		"UID:synced-standalone-dedup@example.com",
+		"DTSTAMP:20261120T090000Z",
+		"RECURRENCE-ID:20270315T170000Z",
+		"DTSTART:20270315T170000Z",
+		"DTEND:20270315T180000Z",
+		"SUMMARY:Synced standalone",
+		"ORGANIZER;CN=Ada Organizer:mailto:ada@example.com",
+		"ATTENDEE;PARTSTAT=ACCEPTED;RSVP=TRUE:mailto:alice@provider.test",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	f.provider.put("home", "standalone.ics", syncedStandalone)
+	f.syncNow(t, "succeeded")
+
+	otherDateInvite := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REQUEST",
+		"BEGIN:VEVENT",
+		"UID:synced-standalone-dedup@example.com",
+		"DTSTAMP:20261121T090000Z",
+		"RECURRENCE-ID:20270322T170000Z",
+		"DTSTART:20270322T170000Z",
+		"DTEND:20270322T180000Z",
+		"SUMMARY:Synced standalone",
+		"ORGANIZER;CN=Ada Organizer:mailto:ada@example.com",
+		"ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:alice@provider.test",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	otherDateMsgID := seedAliceRawMailMessage(t, f.isolationFixture,
+		invitationMessage("Ada Organizer <ada@example.com>", "Synced standalone (Mar 22)", "synced-dedup-2@example.com", "REQUEST", otherDateInvite),
+		"Synced standalone (Mar 22)", false)
+	otherDateView := getMailInvitation(t, f.isolationFixture, otherDateMsgID)
+	if otherDateView.Saved == nil || !otherDateView.Saved.Synced || otherDateView.CanReply {
+		t.Fatalf("same-UID synced standalone must deduplicate and block unknown date: %+v", otherDateView)
+	}
+	postMailInvitation(t, f.isolationFixture, mailInvitationPath(otherDateMsgID)+"/response",
+		map[string]string{"status": "accepted"}, http.StatusConflict, "cannot_reply")
 }
 
 func TestMailInvitationConferenceAndLinksHTTP(t *testing.T) {
