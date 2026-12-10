@@ -10413,6 +10413,14 @@
             "maxLength": 64,
             "type": "string"
           },
+          "notes_editor_width": {
+            "enum": [
+              "standard",
+              "wide",
+              "full"
+            ],
+            "type": "string"
+          },
           "notes_layout": {
             "enum": [
               "compact",
@@ -10693,6 +10701,15 @@
             "description": "Update incoming links when renaming or moving items in Outpost.",
             "type": "boolean"
           },
+          "notes_editor_width": {
+            "description": "Reading column width for Notes, standalone Drive Markdown, and full-pane Scratchpad.",
+            "enum": [
+              "standard",
+              "wide",
+              "full"
+            ],
+            "type": "string"
+          },
           "notes_layout": {
             "enum": [
               "compact",
@@ -10821,6 +10838,7 @@
           "drive_root_layout",
           "notes_layout",
           "notes_sort",
+          "notes_editor_width",
           "notes_attachment_destination",
           "notes_auto_update_links",
           "notes_attachment_syntax",

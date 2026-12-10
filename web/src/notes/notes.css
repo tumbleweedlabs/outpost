@@ -926,11 +926,25 @@
     color: var(--status-err);
   }
 
-  /* A reading column of about 70 characters of body text. */
+  /* A reading column of ~70ch by default (standard), ~96ch (wide), or full
+     pane width with comfortable horizontal gutters (full). On narrow viewports
+     every choice fills the column identically. */
   .notes-editor-column {
     @apply mx-auto flex min-h-0 w-full flex-1 flex-col px-5 pt-6 pb-6;
+    container-type: inline-size;
     font-size: 0.96875rem;
     max-inline-size: calc(70ch + 2.5rem);
+  }
+
+  @media (width >= 768px) {
+    .notes-editor-column[data-editor-width="wide"] {
+      max-inline-size: calc(96ch + 2.5rem);
+    }
+
+    .notes-editor-column[data-editor-width="full"] {
+      max-inline-size: 100%;
+      padding-inline: clamp(1.25rem, 2vw, 2.5rem);
+    }
   }
 
   .notes-title-form {
@@ -1266,10 +1280,6 @@
       background: Mark;
       color: MarkText;
     }
-  }
-
-  .notes-editor-column {
-    container-type: inline-size;
   }
 
   .notes-document-editing {

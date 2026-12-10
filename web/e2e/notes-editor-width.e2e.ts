@@ -1,0 +1,178 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { Locator } from '@playwright/test';
+import { admin, expect, post, setPreferences, test } from './instance';
+
+const LONG_BODY =
+  '# Width Check\n\n' +
+  'Outpost renders calm reading columns across Notes, standalone Drive Markdown files, and the full-pane Scratchpad. ' +
+  'Switching between Standard, Wide, and Full width updates the column immediately and keeps comfortable side gutters even on ultrawide monitors.\n';
+
+async function measureColumn(column: Locator) {
+  return column.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const surface = el.closest('.notes-editor-surface');
+    const surfaceRect = surface ? surface.getBoundingClientRect() : rect;
+    const style = getComputedStyle(el);
+    return {
+      width: rect.width,
+      left: rect.left,
+      right: rect.right,
+      surfaceLeft: surfaceRect.left,
+      surfaceRight: surfaceRect.right,
+      paddingLeft: parseFloat(style.paddingLeft),
+      paddingRight: parseFloat(style.paddingRight),
+      docScrollWidth: document.documentElement.scrollWidth,
+      docClientWidth: document.documentElement.clientWidth,
+    };
+  });
+}
+
+test.describe('Notes editor width preference', () => {
+  test.use({ driveSeed: admin });
+
+  test('switches Standard, Wide, and Full width via View Options and Settings across Notes, Scratchpad, Drive Markdown, surfaces, Workbench, and mobile', async ({
+    page,
+    context,
+    origin,
+    dataDir,
+  }) => {
+    const userRoot = join(dataDir, 'storage', 'users', 'drive-smoke');
+    await mkdir(join(userRoot, 'Notes'), { recursive: true });
+    await mkdir(join(userRoot, 'Documents'), { recursive: true });
+    await writeFile(join(userRoot, 'Notes', 'WidthDemo.md'), LONG_BODY);
+    await writeFile(join(userRoot, 'Documents', 'Standalone.md'), LONG_BODY);
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    // Use a wide desktop viewport so Standard (~70ch), Wide (~96ch), and Full width are clearly distinct.
+    await page.setViewportSize({ width: 1680, height: 900 });
+    await page.goto('/notes');
+
+    const list = page.getByRole('navigation', { name: 'Notes list' });
+    await list.getByRole('link', { name: /^WidthDemo/ }).click();
+    const editorPane = page.getByTestId('note-editor-pane');
+    const editorColumn = editorPane.locator('.notes-editor-column');
+    await expect(editorColumn).toBeVisible();
+    await expect(editorColumn).toHaveAttribute('data-editor-width', 'standard');
+
+    const standardBox = await measureColumn(editorColumn);
+
+    // Switch to Wide from Notes' View Options menu.
+    const viewMenuButton = page.getByTestId('notes-view-menu');
+    await viewMenuButton.click();
+    const widthGroup = page.getByRole('group', { name: 'Editor width' });
+    await expect(widthGroup.getByRole('menuitemradio', { name: 'Standard' })).toHaveAttribute('aria-checked', 'true');
+    await widthGroup.getByRole('menuitemradio', { name: 'Wide' }).click();
+    await expect(editorColumn).toHaveAttribute('data-editor-width', 'wide');
+
+    const wideBox = await measureColumn(editorColumn);
+    expect(wideBox.width).toBeGreaterThan(standardBox.width + 80);
+
+    // Persists across reload.
+    await page.reload();
+    await expect(editorColumn).toHaveAttribute('data-editor-width', 'wide');
+    await viewMenuButton.click();
+    await expect(page.getByRole('group', { name: 'Editor width' }).getByRole('menuitemradio', { name: 'Wide' })).toHaveAttribute('aria-checked', 'true');
+
+    // Switch to Full width from View Options and verify comfortable gutters on an ultrawide viewport.
+    await page.getByRole('group', { name: 'Editor width' }).getByRole('menuitemradio', { name: 'Full width' }).click();
+    await expect(editorColumn).toHaveAttribute('data-editor-width', 'full');
+
+    const fullBox = await measureColumn(editorColumn);
+    expect(fullBox.width).toBeGreaterThan(wideBox.width + 40);
+    expect(fullBox.paddingLeft).toBeGreaterThanOrEqual(20);
+    expect(fullBox.paddingRight).toBeGreaterThanOrEqual(20);
+
+    await page.setViewportSize({ width: 2200, height: 900 });
+    const ultrawideBox = await measureColumn(editorColumn);
+    expect(ultrawideBox.width).toBeGreaterThan(fullBox.width + 200);
+    expect(ultrawideBox.paddingLeft).toBeGreaterThanOrEqual(32);
+    expect(ultrawideBox.paddingRight).toBeGreaterThanOrEqual(32);
+    expect(ultrawideBox.left).toBeGreaterThanOrEqual(ultrawideBox.surfaceLeft - 1);
+    expect(ultrawideBox.right).toBeLessThanOrEqual(ultrawideBox.surfaceRight + 1);
+    expect(ultrawideBox.docScrollWidth).toBeLessThanOrEqual(ultrawideBox.docClientWidth);
+    await page.setViewportSize({ width: 1680, height: 900 });
+
+    // Full-pane Scratchpad applies the selected width and updates immediately via View Options.
+    const tree = page.getByRole('navigation', { name: 'Note Folders' });
+    await tree.getByRole('button', { name: 'Scratchpad' }).click();
+    const scratchpadColumn = page.getByTestId('notes-scratchpad-pane').locator('.notes-editor-column');
+    await expect(scratchpadColumn).toBeVisible();
+    await expect(scratchpadColumn).toHaveAttribute('data-editor-width', 'full');
+
+    await viewMenuButton.click();
+    await page.getByRole('group', { name: 'Editor width' }).getByRole('menuitemradio', { name: 'Wide' }).click();
+    await expect(scratchpadColumn).toHaveAttribute('data-editor-width', 'wide');
+
+    // Standalone Drive Markdown (outside Notes/) also receives notes_editor_width.
+    await page.goto('/drive');
+    await page.getByTestId('drive-folder-tree').getByRole('link', { name: 'Documents' }).click();
+    await page.getByRole('link', { name: 'Standalone.md' }).click();
+    const driveEditorColumn = page.getByTestId('note-editor-pane').locator('.notes-editor-column');
+    await expect(driveEditorColumn).toBeVisible();
+    await expect(driveEditorColumn).toHaveAttribute('data-editor-width', 'wide');
+
+    // User Settings -> Notes exposes the Editor width select with the standard "Saved" indicator and persists across reload.
+    await page.goto('/settings/notes');
+    const editorWidthSelect = page.getByLabel('Editor width');
+    await expect(editorWidthSelect).toHaveValue('wide');
+
+    const editorField = page.locator('#notes-editor-width');
+    await editorWidthSelect.selectOption('full');
+    await expect(editorField.getByText('Saved')).toBeVisible();
+
+    await page.reload();
+    await expect(page.getByLabel('Editor width')).toHaveValue('full');
+
+    // Verify all three Surface styles render cleanly in both light and dark modes with full width.
+    await page.goto('/notes');
+    await list.getByRole('link', { name: /^WidthDemo/ }).click();
+    await expect(editorColumn).toHaveAttribute('data-editor-width', 'full');
+
+    for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+      for (const mode of ['light', 'dark'] as const) {
+        await setPreferences(context, origin, { surface, mode, notes_editor_width: 'full' });
+        await page.reload();
+        await expect(page.locator('html')).toHaveAttribute('data-surface', surface);
+        await expect(editorColumn).toHaveAttribute('data-editor-width', 'full');
+        const box = await measureColumn(editorColumn);
+        expect(box.paddingLeft).toBeGreaterThanOrEqual(20);
+        expect(box.paddingRight).toBeGreaterThanOrEqual(20);
+        expect(box.docScrollWidth).toBeLessThanOrEqual(box.docClientWidth);
+      }
+    }
+
+    // Workbench Scratchpad drawer stays unaffected by notes_editor_width.
+    await page.getByTestId('workbench-toggle').click();
+    await expect(page.getByTestId('workbench-drawer')).toBeVisible();
+    await page.getByTestId('workbench-tab-scratchpad').click();
+    const workbenchScratchpad = page.getByTestId('workbench-scratchpad');
+    await expect(workbenchScratchpad).toBeVisible();
+    await expect(workbenchScratchpad.locator('[data-editor-width]')).toHaveCount(0);
+    await expect(workbenchScratchpad.locator('.notes-editor-column')).toHaveCount(0);
+    await page.getByTestId('workbench-toggle').click();
+
+    // Narrow mobile viewport: Standard, Wide, and Full width are visual no-ops with identical column width & padding.
+    await page.setViewportSize({ width: 390, height: 844 });
+    const mobileBoxes: Array<{ width: number; paddingLeft: number; paddingRight: number }> = [];
+    for (const width of ['standard', 'wide', 'full'] as const) {
+      await setPreferences(context, origin, { notes_editor_width: width });
+      await page.reload();
+      await expect(editorColumn).toHaveAttribute('data-editor-width', width);
+      const box = await measureColumn(editorColumn);
+      expect(box.docScrollWidth).toBeLessThanOrEqual(box.docClientWidth);
+      mobileBoxes.push({ width: Math.round(box.width), paddingLeft: box.paddingLeft, paddingRight: box.paddingRight });
+    }
+    expect(mobileBoxes[1]).toEqual(mobileBoxes[0]);
+    expect(mobileBoxes[2]).toEqual(mobileBoxes[0]);
+
+    // Switch back to Standard from Settings and verify Notes reflects it.
+    await page.setViewportSize({ width: 1680, height: 900 });
+    await page.goto('/settings/notes');
+    await page.getByLabel('Editor width').selectOption('standard');
+    await expect(page.locator('#notes-editor-width').getByText('Saved')).toBeVisible();
+    await page.goto('/notes');
+    await expect(page.getByTestId('note-editor-pane').locator('.notes-editor-column')).toHaveAttribute('data-editor-width', 'standard');
+  });
+});
