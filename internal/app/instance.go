@@ -30,6 +30,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
+	"github.com/tumbleweedlabs/outpost/internal/mailer"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/provideroauth"
 	"github.com/tumbleweedlabs/outpost/internal/settings"
@@ -135,6 +136,7 @@ type Instance struct {
 	davHandler             *dav.Handler
 	syncConnSvc            *syncconn.Service
 	mailSvc                *mail.Service
+	mailerSvc              *mailer.Sender
 	sharesSvc              *shares.Service
 	syncSvc                *wsync.Service
 	jobsMgr                *jobs.Manager
@@ -226,6 +228,7 @@ func New(opts Options) (*Instance, error) {
 		DAV:             inst.DAV,
 		SyncConn:        inst.SyncConn,
 		Mail:            inst.Mail,
+		Mailer:          inst.Mailer,
 		Shares:          inst.Shares,
 		Store:           inst.DB,
 		Crypto:          inst.Crypto,
@@ -306,17 +309,18 @@ func (i *Instance) Start(ctx context.Context) error {
 	i.mu.Unlock()
 	i.wireStreamCallbacks(syncSvc, driveSvc, sseHub, adminStream)
 
-	// Phase 4: Settings, Auth, and Provider OAuth.
-	settingsSvc, authSvc, providerOAuthSvc, err := i.startCoreServices(store, cryptoSvc, driveSvc, syncSvc, sseHub, adminStream)
+	// Phase 4: Mailer, Settings, Auth, and Provider OAuth.
+	mailerSvc, settingsSvc, authSvc, providerOAuthSvc, err := i.startCoreServices(store, cryptoSvc, driveSvc, syncSvc, sseHub, adminStream)
 	if err != nil {
 		return i.closeOnStartErr(err)
 	}
 	i.mu.Lock()
+	i.mailerSvc = mailerSvc
 	i.providerOAuthSvc = providerOAuthSvc
 	i.mu.Unlock()
 
 	// Phase 5: Durable jobs manager and core maintenance/backup/Drive/search jobs.
-	jobsMgr, err := i.startJobsManager(ctx, store, syncSvc, driveSvc, settingsSvc, authSvc, sseHub, adminStream)
+	jobsMgr, err := i.startJobsManager(ctx, store, cryptoSvc, mailerSvc, syncSvc, driveSvc, settingsSvc, authSvc, sseHub, adminStream)
 	if err != nil {
 		return i.closeOnStartErr(err)
 	}
@@ -639,6 +643,13 @@ func (i *Instance) Mail() *mail.Service {
 	return i.mailSvc
 }
 
+// Mailer returns the shared Instance outbound SMTP Sender (nil before Start).
+func (i *Instance) Mailer() *mailer.Sender {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.mailerSvc
+}
+
 // Shares returns the Share Links Service (nil before Start).
 func (i *Instance) Shares() *shares.Service {
 	i.mu.Lock()
@@ -898,6 +909,7 @@ func (i *Instance) Close() error {
 	i.davHandler = nil
 	i.syncConnSvc = nil
 	i.mailSvc = nil
+	i.mailerSvc = nil
 	i.sharesSvc = nil
 	i.webpushSvc = nil
 	i.syncSvc = nil

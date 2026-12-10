@@ -38,3 +38,14 @@ ORDER BY w.id;
 
 -- name: DeleteAppPasswordsForMasterKey :execrows
 DELETE FROM app_passwords WHERE key_id = ?;
+
+-- name: RevokePendingS3InvitesForRecovery :execrows
+UPDATE invites
+SET revoked_at = ?
+WHERE used_at IS NULL
+  AND revoked_at IS NULL
+  AND expires_at > sqlc.arg(now)
+  AND id IN (SELECT invite_id FROM invite_storage_assignments WHERE backend = 's3');
+
+-- name: DeleteS3InviteStorageAssignments :execrows
+DELETE FROM invite_storage_assignments WHERE backend = 's3';

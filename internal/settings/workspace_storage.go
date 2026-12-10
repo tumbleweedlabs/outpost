@@ -22,6 +22,24 @@ func (s *Service) WorkspaceStorage(ctx context.Context, userID string) (drive.Wo
 	return s.drive.WorkspaceStorage(ctx, workspaceID)
 }
 
+// PendingStorageDefaults returns the pending Instance default local users
+// directory and S3 settings staged for the next restart. Callers needing a
+// snapshot atomic with operational settings updates must hold
+// WithOperationalSettingsLock.
+func (s *Service) PendingStorageDefaults() (string, *config.S3Settings, error) {
+	cfg := s.cfgFn()
+	defaultUsers, err := filepath.Abs(filepath.Join(cfg.LocalStorageRoot(), "users"))
+	if err != nil {
+		return "", nil, err
+	}
+	var pendingS3 *config.S3Settings
+	if cfg.StorageBackend == drive.StorageBackendS3 {
+		cp := cfg.StorageS3
+		pendingS3 = &cp
+	}
+	return defaultUsers, pendingS3, nil
+}
+
 func (s *Service) UpdateWorkspaceStorageV2(ctx context.Context, p *authctx.Principal, userID string, update drive.WorkspaceStorageUpdate, clientIP string) (drive.WorkspaceStorage, error) {
 	if s.drive == nil {
 		return drive.WorkspaceStorage{}, drive.ErrUnavailable
@@ -37,15 +55,9 @@ func (s *Service) UpdateWorkspaceStorageV2(ctx context.Context, p *authctx.Princ
 	// for the next restart. An attachment must be disjoint from both default trees.
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
-	cfg := s.cfgFn()
-	defaultUsers, err := filepath.Abs(filepath.Join(cfg.LocalStorageRoot(), "users"))
+	defaultUsers, pendingS3, err := s.PendingStorageDefaults()
 	if err != nil {
 		return drive.WorkspaceStorage{}, err
-	}
-	var pendingS3 *config.S3Settings
-	if cfg.StorageBackend == drive.StorageBackendS3 {
-		cp := cfg.StorageS3
-		pendingS3 = &cp
 	}
 	return s.drive.UpdateWorkspaceStorageV2(ctx, workspaceID, update, defaultUsers, pendingS3, func(ctx context.Context, q *sqlcgen.Queries) error {
 		if err := s.authorizeMutation(ctx, q, p, true, true); err != nil {

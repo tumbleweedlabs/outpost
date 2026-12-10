@@ -45,17 +45,18 @@ test('E then Z puts the message back in the Inbox, unread and open; Ctrl+Z and t
   await expect(openRow).toContainText('Alder report');
   await expect(row('Alder report')).toHaveAttribute('data-unread', 'true');
 
-  // E archives and opens the next message; the notice sits over the list.
+  // E archives and opens the next message; the notice sits bottom-center.
   await page.keyboard.press('e');
   await expect(row('Alder report')).toHaveCount(0);
   await expect(openRow).toContainText('Beech notes');
   const archivedToast = toast('Archived 1 message');
   await expect(archivedToast).toBeVisible();
-  const list = await listPane.boundingBox();
-  const notice = await archivedToast.boundingBox();
-  expect(notice!.x).toBeGreaterThanOrEqual(list!.x);
-  expect(notice!.x + notice!.width).toBeLessThanOrEqual(list!.x + list!.width);
-  expect(notice!.y + notice!.height).toBeLessThanOrEqual(Math.min(list!.y + list!.height, page.viewportSize()!.height));
+  await expect(archivedToast).toHaveCSS('opacity', '1');
+  const viewport = page.viewportSize()!;
+  const notice = (await archivedToast.boundingBox())!;
+  expect(Math.abs((notice.x + notice.width / 2) - viewport.width / 2)).toBeLessThanOrEqual(2);
+  expect(notice.y + notice.height).toBeLessThanOrEqual(viewport.height);
+  expect(viewport.height - (notice.y + notice.height)).toBeLessThanOrEqual(32);
 
   // Z puts it back: in the Inbox, still unread, and open again.
   await page.keyboard.press('z');
@@ -226,4 +227,71 @@ test('Undo Send on a Mail-first meeting invite restores invite fields with zero 
   await expect(sheet).toBeVisible();
   await expect(sheet.getByTestId('compose-invite-strip')).toHaveCount(0);
   await expect(sheet.getByTestId('compose-invite-toggle')).toHaveAttribute('aria-pressed', 'false');
+});
+
+test('stacks action toasts cleanly above bottom-center Undo send on desktop and phone', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await seed(fakeMail, ['Alder report', 'Beech notes']);
+  await connectSendingAccount(context, origin, fakeMail, { undoSendSeconds: 30 });
+  await setPreferences(context, origin, {
+    mail_mark_read_delay: 'manual',
+    mail_conversation_grouping: false,
+  });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
+  await expect(row('Alder report')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Compose', exact: true }).click();
+  const sheet = page.getByTestId('compose-sheet');
+  await expect(sheet).toBeVisible();
+  await addRecipient(sheet, 'rowan@grove.example');
+  await sheet.getByLabel('Subject', { exact: true }).fill('Bottom center notice');
+  await sheet.getByTestId('compose-body').click();
+  await page.keyboard.type('Checking toast stacking.');
+  await sheet.getByRole('button', { name: /^Send/ }).click();
+  await expect(sheet).toHaveCount(0);
+
+  const sendNotice = page.getByTestId('compose-notice');
+  await expect(sendNotice).toContainText(/Sending in \d+s/u);
+
+  await row('Alder report').click();
+  await page.keyboard.press('e');
+  const archivedToast = liveToast(page, 'Archived 1 message');
+  await expect(archivedToast).toBeVisible();
+  await expect(archivedToast).toHaveCSS('opacity', '1');
+
+  const desktop = page.viewportSize()!;
+  const sendBox = (await sendNotice.boundingBox())!;
+  const toastBox = (await archivedToast.boundingBox())!;
+  expect(Math.abs((sendBox.x + sendBox.width / 2) - desktop.width / 2)).toBeLessThanOrEqual(2);
+  expect(Math.abs((toastBox.x + toastBox.width / 2) - desktop.width / 2)).toBeLessThanOrEqual(2);
+  expect(toastBox.y + toastBox.height).toBeLessThanOrEqual(sendBox.y);
+
+  // On phone both clear the bottom tab bar and remain centered and stacked.
+  const phone = { width: 390, height: 844 };
+  await page.setViewportSize(phone);
+  await page.locator('.mail-back-button').click();
+  const tabBar = page.getByRole('navigation', { name: 'Workspace navigation' });
+  await expect(tabBar).toBeVisible();
+  await expect.poll(async () => {
+    const [tabBox, sBox, tBox] = await Promise.all([
+      tabBar.boundingBox(),
+      sendNotice.boundingBox(),
+      archivedToast.boundingBox(),
+    ]);
+    if (!tabBox || !sBox || !tBox) return false;
+    return (
+      Math.abs((sBox.x + sBox.width / 2) - phone.width / 2) <= 2
+      && Math.abs((tBox.x + tBox.width / 2) - phone.width / 2) <= 2
+      && sBox.y + sBox.height <= tabBox.y
+      && tBox.y + tBox.height <= sBox.y
+    );
+  }).toBe(true);
 });

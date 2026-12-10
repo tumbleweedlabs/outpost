@@ -260,6 +260,34 @@ func (s *Service) EncryptWithExistingUserDEK(ctx context.Context, userID, record
 	return sealForOwner(dek, userID, recordID, purpose, plaintext)
 }
 
+// EncryptWithUserDEKTx encrypts plaintext under userID's wrapped DEK read from
+// the active transaction q, without touching the read pool or caching an
+// uncommitted DEK in memory.
+func (s *Service) EncryptWithUserDEKTx(ctx context.Context, q *sqlcgen.Queries, userID, recordID, purpose string, plaintext []byte) (string, error) {
+	if q == nil {
+		return "", errors.New("crypto: transaction queries are required")
+	}
+	if userID == "" || userID == InstanceOwnerID {
+		return "", fmt.Errorf("crypto: invalid userID %q", userID)
+	}
+	if recordID == "" || purpose == "" {
+		return "", errors.New("crypto: recordID and purpose are required")
+	}
+	row, err := q.GetEncryptionKey(ctx, userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("%w: owner %q", ErrDEKNotFound, userID)
+	}
+	if err != nil {
+		return "", fmt.Errorf("crypto: load encryption key for %q: %w", userID, err)
+	}
+	dek, err := unwrapDEK(s.ring, row)
+	if err != nil {
+		return "", fmt.Errorf("%w: unwrap DEK for %q: %v", ErrMasterKeyMismatch, userID, err)
+	}
+	defer clear(dek)
+	return sealForOwner(dek, userID, recordID, purpose, plaintext)
+}
+
 // DecryptForUser decrypts a JSON-encoded Envelope under userID's per-User DEK
 // with AAD (userID, recordID, purpose). Returns ErrDEKNotFound if the User's
 // DEK does not exist or was cryptographically shredded via DestroyUserDEK.

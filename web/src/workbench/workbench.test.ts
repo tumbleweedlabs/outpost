@@ -2,12 +2,15 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { QueryClient } from '@tanstack/react-query';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { preferencesQuery } from '../api/queries';
 import type { Task, TaskColumn } from '../tasks/api/types';
 import { shouldCloseWorkbenchOnEscape } from './workbench-drawer';
 import { deriveScratchpadNoteTitle } from './workbench-scratchpad-panel';
+import { WorkbenchToggleButton, workbenchToggleAriaLabel } from './workbench-stub';
 import {
   clampWorkbenchWidth,
   effectiveWorkbenchTab,
@@ -431,6 +434,7 @@ function makePrefs(overrides?: Partial<Preferences>): Preferences {
     theme: 'graphite',
     mode: 'system',
     surface: 'inset',
+    badge_mode: 'dot',
     drive_layout: 'list',
     drive_root_layout: 'default',
     notes_layout: 'compact',
@@ -459,7 +463,7 @@ function makePrefs(overrides?: Partial<Preferences>): Preferences {
     mail_mark_read_on_archive: true,
     mail_mark_read_on_move: false,
     mail_undo_send_seconds: 5,
-    mail_badge_mode: 'count',
+    mail_badge_mode: 'dot',
     mail_tab_title_count: false,
     mail_desktop_notifications: false,
     tasks_auto_archive: '2w',
@@ -469,7 +473,7 @@ function makePrefs(overrides?: Partial<Preferences>): Preferences {
     tasks_float_shown: false,
     tasks_float_source: 'today',
     tasks_desktop_notifications: false,
-    tasks_badge_mode: 'count',
+    tasks_badge_mode: 'dot',
     workbench_task_scope: 'columns',
     workbench_task_columns: [],
     workbench_task_tags: [],
@@ -684,5 +688,60 @@ describe('workbench tasks filter & grouping', () => {
     expect(onError).toHaveBeenCalledWith('Task filters changed in another session. Try again.');
     expect(getWorkbenchFilterQueueSnapshot(userID).pending).toEqual({});
     expect(queryClient.getQueryData<Preferences>(queryKey)?.workbench_task_scope).toBe('columns');
+  });
+});
+
+describe('WorkbenchToggleButton badge modes', () => {
+  it('renders dot, count, and off badge styles with accessible labels', () => {
+    const renderToggle = (badgeMode: 'dot' | 'count' | 'off' | undefined, todayCount: number) =>
+      renderToStaticMarkup(
+        createElement(WorkbenchToggleButton, {
+          open: false,
+          badgeMode,
+          todayCount,
+          shortcut: 'Ctrl+]',
+          onToggle: () => {},
+        }),
+      );
+
+    // Dot mode with due tasks renders workbench-toggle-dot and hides count.
+    const dotHtml = renderToggle('dot', 2);
+    expect(dotHtml).toContain('data-testid="workbench-toggle-dot"');
+    expect(dotHtml).toContain('class="workbench-toggle-dot"');
+    expect(dotHtml).not.toContain('workbench-toggle-count');
+    expect(dotHtml).toContain('aria-label="Workbench, tasks due today"');
+
+    // Count mode renders workbench-toggle-count with singular/plural labels and 99+ cap.
+    const singleHtml = renderToggle('count', 1);
+    expect(singleHtml).toContain('data-testid="workbench-toggle-count"');
+    expect(singleHtml).toContain('>1</span>');
+    expect(singleHtml).not.toContain('workbench-toggle-dot');
+    expect(singleHtml).toContain('aria-label="Workbench, 1 task due today"');
+
+    const multiHtml = renderToggle('count', 3);
+    expect(multiHtml).toContain('>3</span>');
+    expect(multiHtml).toContain('aria-label="Workbench, 3 tasks due today"');
+
+    const cappedHtml = renderToggle('count', 120);
+    expect(cappedHtml).toContain('>99+</span>');
+    expect(cappedHtml).toContain('aria-label="Workbench, 120 tasks due today"');
+
+    // Off mode renders neither dot nor count even when tasks are due today.
+    const offHtml = renderToggle('off', 5);
+    expect(offHtml).not.toContain('workbench-toggle-dot');
+    expect(offHtml).not.toContain('workbench-toggle-count');
+    expect(offHtml).toContain('aria-label="Workbench"');
+
+    // Zero tasks due today or loading (undefined badgeMode) hides the badge.
+    for (const html of [renderToggle('dot', 0), renderToggle('count', 0), renderToggle(undefined, 2)]) {
+      expect(html).not.toContain('workbench-toggle-dot');
+      expect(html).not.toContain('workbench-toggle-count');
+      expect(html).toContain('aria-label="Workbench"');
+    }
+
+    expect(workbenchToggleAriaLabel('dot', 4)).toBe('Workbench, tasks due today');
+    expect(workbenchToggleAriaLabel('count', 1)).toBe('Workbench, 1 task due today');
+    expect(workbenchToggleAriaLabel('count', 4)).toBe('Workbench, 4 tasks due today');
+    expect(workbenchToggleAriaLabel('off', 4)).toBe('Workbench');
   });
 });

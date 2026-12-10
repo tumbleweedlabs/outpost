@@ -382,7 +382,7 @@ func TestRestoreOlderSchemaMigratesAndReconcilesOnNextStart(t *testing.T) {
 	authSvc, err := auth.NewService(auth.Options{
 		Store:        store,
 		Crypto:       cryptoSvc,
-		Drive:        driveSvc,
+		Drive:        app.NewWorkspaceStorageBridge(driveSvc, nil),
 		Clock:        fc,
 		Config:       func() *config.Config { return cfg },
 		Argon2Params: auth.Argon2Params{Memory: 8 * 1024, Iterations: 1, Parallelism: 1, SaltLength: 16, KeyLength: 32},

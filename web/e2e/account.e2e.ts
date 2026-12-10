@@ -188,3 +188,71 @@ test('production binary does not serve Vite build manifests', async ({ context, 
     expect(body).not.toContain('"isEntry"');
   }
 });
+
+test('forgot password link follows SMTP state and completes emailed password reset', async ({ page, context, origin, fakeMail }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await post(context, origin, '/admin/users', regularUser);
+
+  // 1. SMTP off -> "Forgot password?" link is hidden on /login.
+  await context.clearCookies();
+  await page.goto('/login');
+  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Forgot password?', exact: true })).toHaveCount(0);
+
+  // 2. Sign in as Admin and configure outbound SMTP pointing at fakeMail.
+  await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+  const smtpResponse = await context.request.patch(origin + '/api/v1/admin/settings/smtp', {
+    headers: { Origin: origin },
+    data: {
+      host: fakeMail.smtpHost,
+      port: fakeMail.smtpPort,
+      security: 'local_bridge',
+      from_address: 'outpost@example.test',
+      username: fakeMail.username,
+      password: fakeMail.password,
+    },
+  });
+  await expect(smtpResponse).toBeOK();
+
+  // 3. Signed out on /login -> "Forgot password?" is visible and opens /forgot-password.
+  await context.clearCookies();
+  await page.goto('/login');
+  const forgotLink = page.getByRole('link', { name: 'Forgot password?', exact: true });
+  await expect(forgotLink).toBeVisible();
+  await forgotLink.click();
+  await expect(page).toHaveURL((url) => url.pathname === '/forgot-password');
+
+  // 4. Submit regularUser's email -> uniform confirmation view and "Back to sign in" link.
+  await page.getByLabel('Email', { exact: true }).fill(regularUser.email);
+  await page.getByRole('button', { name: 'Send reset link', exact: true }).click();
+  await expect(page.getByTestId('forgot-password-confirmation')).toHaveText(
+    'If an active account with a local password matches that address, we sent a password reset link.',
+  );
+  await expect(page.getByRole('link', { name: 'Back to sign in', exact: true })).toBeVisible();
+
+  // 5. Capture the delivered email from fakeMail and open the #token= reset link.
+  await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(1);
+  const [sent] = await fakeMail.smtpMessages();
+  expect(sent?.to).toEqual([regularUser.email]);
+  const decoded = (sent?.data ?? '')
+    .replace(/=\r?\n/g, '')
+    .replace(/=([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+  const match = decoded.match(/\/reset\/password#token=([A-Za-z0-9_-]+)/);
+  expect(match, 'password reset email must contain a /reset/password#token=... link').not.toBeNull();
+
+  // 6. Complete the reset on /reset/password and sign in with the new password.
+  const newPassword = 'new self-service reset password';
+  await page.goto(origin + match![0]);
+  await expect(page.getByTestId('password-reset-form')).toBeVisible();
+  await page.getByLabel('New password', { exact: true }).fill(newPassword);
+  await page.getByRole('button', { name: 'Set new password', exact: true }).click();
+  await expect(page.getByRole('status')).toContainText('Your password has been reset.');
+
+  await page.getByRole('link', { name: 'Sign in', exact: true }).click();
+  await expect(page).toHaveURL((url) => url.pathname === '/login');
+  await page.getByLabel('Email or username', { exact: true }).fill(regularUser.email);
+  await page.getByLabel('Password', { exact: true }).fill(newPassword);
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page.getByTestId('workspace-shell')).toBeVisible();
+  expect(await profile(page)).toMatchObject({ email: regularUser.email, is_admin: false });
+});

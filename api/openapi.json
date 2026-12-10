@@ -3331,6 +3331,14 @@
             "format": "email",
             "maxLength": 254,
             "type": "string"
+          },
+          "send_email": {
+            "description": "Whether to email the invite link when outbound SMTP is configured. Defaults to true when SMTP is configured.",
+            "type": "boolean"
+          },
+          "storage": {
+            "$ref": "#/components/schemas/StorageAssignment",
+            "description": "Optional Storage Backend override for the invited User. Requires recent Step-up Re-authentication when assigning local or S3 storage. Omit or use backend \"default\" for the Instance default."
           }
         },
         "required": [
@@ -3682,6 +3690,10 @@
               "totp"
             ],
             "type": "string"
+          },
+          "send_email": {
+            "description": "Whether to email the reset link when outbound SMTP is configured. Defaults to true when SMTP is configured.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -4801,6 +4813,24 @@
         },
         "type": "object"
       },
+      "EmailDelivery": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "description": "Whether Outpost queued an email for this link.",
+            "enum": [
+              "queued",
+              "skipped",
+              "not_configured"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
       "EmptyMailFolderResult": {
         "additionalProperties": false,
         "properties": {
@@ -5430,6 +5460,9 @@
           "email": {
             "type": "string"
           },
+          "email_delivery": {
+            "$ref": "#/components/schemas/EmailDelivery"
+          },
           "etag": {
             "type": "string"
           },
@@ -5456,6 +5489,9 @@
             ],
             "type": "string"
           },
+          "storage": {
+            "$ref": "#/components/schemas/InviteStorageView"
+          },
           "url": {
             "type": "string"
           },
@@ -5469,10 +5505,12 @@
         },
         "required": [
           "url",
+          "email_delivery",
           "etag",
           "id",
           "email",
           "status",
+          "storage",
           "created_at",
           "expires_at",
           "used_at",
@@ -5516,6 +5554,9 @@
             ],
             "type": "string"
           },
+          "storage": {
+            "$ref": "#/components/schemas/InviteStorageView"
+          },
           "used_at": {
             "format": "date-time",
             "type": [
@@ -5529,10 +5570,37 @@
           "id",
           "email",
           "status",
+          "storage",
           "created_at",
           "expires_at",
           "used_at",
           "revoked_at"
+        ],
+        "type": "object"
+      },
+      "InviteStorageView": {
+        "additionalProperties": false,
+        "properties": {
+          "backend": {
+            "description": "Pre-assigned Storage Backend for the invited User.",
+            "enum": [
+              "default",
+              "local",
+              "s3"
+            ],
+            "type": "string"
+          },
+          "local_root": {
+            "description": "Pre-assigned absolute local directory path, when backend is \"local\".",
+            "type": "string"
+          },
+          "s3": {
+            "$ref": "#/components/schemas/WorkspaceS3View",
+            "description": "Non-secret pre-assigned S3 storage metadata, when backend is \"s3\"."
+          }
+        },
+        "required": [
+          "backend"
         ],
         "type": "object"
       },
@@ -9557,6 +9625,10 @@
             "description": "Current major HTTP API version.",
             "type": "string"
           },
+          "forgot_password_enabled": {
+            "description": "True when signed-out Users can request a password reset email from /login.",
+            "type": "boolean"
+          },
           "initialized": {
             "description": "True once initial Admin setup has been completed.",
             "type": "boolean"
@@ -9611,6 +9683,7 @@
           "min_client_api_version",
           "initialized",
           "login_modes",
+          "forgot_password_enabled",
           "registration_mode",
           "oidc",
           "oauth",
@@ -9731,6 +9804,10 @@
             "maxLength": 1024,
             "minLength": 8,
             "type": "string"
+          },
+          "storage": {
+            "$ref": "#/components/schemas/StorageAssignment",
+            "description": "Optional Storage Backend override for the new Workspace. Omit or use backend \"default\" for the Instance default."
           },
           "username": {
             "maxLength": 64,
@@ -11279,6 +11356,15 @@
       "PreferencePatch": {
         "additionalProperties": false,
         "properties": {
+          "badge_mode": {
+            "description": "Workspace-wide badge style for Mail, Tasks, and the Workbench button.",
+            "enum": [
+              "count",
+              "dot",
+              "off"
+            ],
+            "type": "string"
+          },
           "calendar_auto_apply_trusted_mail_updates": {
             "type": "boolean"
           },
@@ -11353,6 +11439,7 @@
             "type": "string"
           },
           "mail_badge_mode": {
+            "description": "Deprecated synced alias for badge_mode.",
             "enum": [
               "count",
               "dot",
@@ -11501,6 +11588,7 @@
             "type": "string"
           },
           "tasks_badge_mode": {
+            "description": "Deprecated synced alias for badge_mode.",
             "enum": [
               "count",
               "dot",
@@ -11595,6 +11683,15 @@
       "Preferences": {
         "additionalProperties": false,
         "properties": {
+          "badge_mode": {
+            "description": "Workspace-wide badge style for Mail, Tasks, and the Workbench button.",
+            "enum": [
+              "count",
+              "dot",
+              "off"
+            ],
+            "type": "string"
+          },
           "calendar_auto_apply_trusted_mail_updates": {
             "description": "Automatically apply verified email updates, cancellations, and guest replies to already-saved local Calendar events.",
             "type": "boolean"
@@ -11680,7 +11777,7 @@
             "type": "string"
           },
           "mail_badge_mode": {
-            "description": "Email rail unread badge style.",
+            "description": "Deprecated synced alias for badge_mode.",
             "enum": [
               "count",
               "dot",
@@ -11825,7 +11922,7 @@
             "type": "string"
           },
           "tasks_badge_mode": {
-            "description": "Tasks rail due-today badge style.",
+            "description": "Deprecated synced alias for badge_mode.",
             "enum": [
               "count",
               "dot",
@@ -11907,6 +12004,7 @@
           "theme",
           "mode",
           "surface",
+          "badge_mode",
           "drive_layout",
           "drive_root_layout",
           "notes_layout",
@@ -12948,6 +13046,16 @@
         ],
         "type": "object"
       },
+      "RenewInviteInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "send_email": {
+            "description": "Whether to email the renewed invite link when outbound SMTP is configured. Defaults to true when SMTP is configured.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "ReorderMailAccountsInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -13005,6 +13113,34 @@
         ],
         "type": "object"
       },
+      "RequestPasswordResetInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "description": "Account email address.",
+            "format": "email",
+            "maxLength": 254,
+            "type": "string"
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "type": "object"
+      },
+      "RequestPasswordResetOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "message": {
+            "description": "Uniform confirmation message.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
       "RescheduleMailScheduledInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -13022,6 +13158,9 @@
       "ResetLink": {
         "additionalProperties": false,
         "properties": {
+          "email_delivery": {
+            "$ref": "#/components/schemas/EmailDelivery"
+          },
           "expires_at": {
             "format": "date-time",
             "type": "string"
@@ -13044,7 +13183,8 @@
           "id",
           "kind",
           "url",
-          "expires_at"
+          "expires_at",
+          "email_delivery"
         ],
         "type": "object"
       },
@@ -14621,6 +14761,30 @@
         ],
         "type": "object"
       },
+      "StorageAssignment": {
+        "additionalProperties": false,
+        "properties": {
+          "backend": {
+            "description": "Storage override mode. Omit to infer from local_root or s3.",
+            "enum": [
+              "default",
+              "local",
+              "s3"
+            ],
+            "type": "string"
+          },
+          "local_root": {
+            "description": "Existing absolute directory on the server. Leave empty to use the Instance default.",
+            "maxLength": 4096,
+            "type": "string"
+          },
+          "s3": {
+            "$ref": "#/components/schemas/StorageS3Assignment",
+            "description": "Dedicated S3-compatible bucket/prefix override with credentials."
+          }
+        },
+        "type": "object"
+      },
       "StorageBackendStatus": {
         "additionalProperties": false,
         "properties": {
@@ -14713,6 +14877,55 @@
         "required": [
           "category",
           "bytes"
+        ],
+        "type": "object"
+      },
+      "StorageS3Assignment": {
+        "additionalProperties": false,
+        "properties": {
+          "access_key_id": {
+            "maxLength": 512,
+            "type": "string",
+            "writeOnly": true
+          },
+          "bucket": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          "delete": {
+            "description": "Allow removals and relocations. Requires write.",
+            "type": "boolean"
+          },
+          "endpoint": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "type": "string"
+          },
+          "path_style": {
+            "type": "boolean"
+          },
+          "prefix": {
+            "maxLength": 1024,
+            "type": "string"
+          },
+          "region": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "secret_access_key": {
+            "maxLength": 4096,
+            "type": "string",
+            "writeOnly": true
+          },
+          "write": {
+            "description": "Allow uploads and edits. Read access is required.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "endpoint",
+          "bucket"
         ],
         "type": "object"
       },
@@ -20802,6 +21015,7 @@
         ]
       },
       "post": {
+        "description": "Optionally assigns a local directory or dedicated S3-compatible Storage Backend override to the invite. Plain default-storage invites do not require Step-up Re-authentication; local or S3 assignments require a recent web-session Step-up Re-authentication (including Idempotency-Key replays).",
         "operationId": "createAdminInvite",
         "parameters": [
           {
@@ -20847,6 +21061,16 @@
               }
             }
           },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
           "409": {
             "content": {
               "application/problem+json": {
@@ -20856,6 +21080,36 @@
               }
             },
             "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           },
           "default": {
             "content": {
@@ -20919,6 +21173,146 @@
           }
         ],
         "summary": "Revoke a pending invite",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/invites/{id}/renew": {
+      "post": {
+        "description": "Preserves any pre-assigned local or S3 storage on the invite (re-verifying storage outside the database transaction when renewing an expired invite). Renewing a custom-storage invite requires recent Step-up Re-authentication.",
+        "operationId": "renewAdminInvite",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional retry key, retained for 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "description": "Optional retry key, retained for 24 hours.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenewInviteInputBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InviteCreatedOutputBody"
+                }
+              }
+            },
+            "description": "Created",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Renew a pending or expired invite",
         "tags": [
           "Administration"
         ]
@@ -23496,6 +23890,7 @@
         ]
       },
       "post": {
+        "description": "Requires recent Step-up Re-authentication. Optionally assigns a local directory or dedicated S3-compatible Storage Backend override at creation time. S3 assignments require ListBucket and GetObject at the effective prefix; Write and Delete are optional, and Delete requires Write.",
         "operationId": "createAdminUser",
         "requestBody": {
           "content": {
@@ -23525,7 +23920,7 @@
               }
             }
           },
-          "default": {
+          "409": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -23533,7 +23928,47 @@
                 }
               }
             },
-            "description": "Error"
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "security": [
@@ -24744,6 +25179,77 @@
         ]
       }
     },
+    "/api/v1/auth/password-reset/request": {
+      "post": {
+        "operationId": "requestPasswordReset",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestPasswordResetInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestPasswordResetOutputBody"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Request a self-service password reset email",
+        "tags": [
+          "Authentication"
+        ]
+      }
+    },
     "/api/v1/auth/register": {
       "post": {
         "operationId": "registerUser",
@@ -24814,6 +25320,16 @@
               }
             },
             "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "summary": "Register or redeem an invite",
@@ -24853,7 +25369,7 @@
           "204": {
             "description": "No Content"
           },
-          "default": {
+          "422": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -24861,7 +25377,27 @@
                 }
               }
             },
-            "description": "Error"
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
           }
         },
         "summary": "Redeem a password or TOTP reset link",
