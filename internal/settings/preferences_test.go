@@ -711,3 +711,72 @@ func TestDateTimePreferencesDefaultValidationAndBackwardCompatibility(t *testing
 		}
 	}
 }
+
+func TestMailFilingMarkReadPreferencesDefaultsAndPatch(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	env := newPrefTestEnv(t)
+	alice := env.createWorkspace(t, "alice-mail-filing")
+	legacy := env.createWorkspace(t, "legacy-mail-filing")
+
+	// Fresh workspace defaults: Trash=true, Archive=true, Move=false.
+	defaults, err := env.svc.Preferences(ctx, alice.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences defaults: %v", err)
+	}
+	if !defaults.MailMarkReadOnTrash || !defaults.MailMarkReadOnArchive || defaults.MailMarkReadOnMove {
+		t.Errorf("defaults = (trash=%v, archive=%v, move=%v), want (true, true, false)",
+			defaults.MailMarkReadOnTrash, defaults.MailMarkReadOnArchive, defaults.MailMarkReadOnMove)
+	}
+
+	// Legacy stored preferences document without the new keys inherits defaults without bumping ETag.
+	env.saveRawPreferences(t, legacy.WorkspaceID, `{"mail_layout":"list","mail_mark_read_delay":"manual"}`, 4)
+	legacyPrefs, err := env.svc.Preferences(ctx, legacy.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences(legacy): %v", err)
+	}
+	if !legacyPrefs.MailMarkReadOnTrash || !legacyPrefs.MailMarkReadOnArchive || legacyPrefs.MailMarkReadOnMove {
+		t.Errorf("legacy defaults = (trash=%v, archive=%v, move=%v), want (true, true, false)",
+			legacyPrefs.MailMarkReadOnTrash, legacyPrefs.MailMarkReadOnArchive, legacyPrefs.MailMarkReadOnMove)
+	}
+	if legacyPrefs.ETag != preferenceETag(4) {
+		t.Errorf("legacy ETag = %q, want %q", legacyPrefs.ETag, preferenceETag(4))
+	}
+
+	boolPtr := func(b bool) *bool { return &b }
+
+	// Explicit overrides (including false overriding true defaults) persist and survive reload.
+	updated, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{
+		MailMarkReadOnTrash:   boolPtr(false),
+		MailMarkReadOnArchive: boolPtr(false),
+		MailMarkReadOnMove:    boolPtr(true),
+	}, nil)
+	if err != nil {
+		t.Fatalf("UpdatePreferences overrides: %v", err)
+	}
+	if updated.MailMarkReadOnTrash || updated.MailMarkReadOnArchive || !updated.MailMarkReadOnMove {
+		t.Fatalf("updated = (trash=%v, archive=%v, move=%v), want (false, false, true)",
+			updated.MailMarkReadOnTrash, updated.MailMarkReadOnArchive, updated.MailMarkReadOnMove)
+	}
+
+	reloaded, err := env.svc.Preferences(ctx, alice.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences reload: %v", err)
+	}
+	if reloaded.MailMarkReadOnTrash || reloaded.MailMarkReadOnArchive || !reloaded.MailMarkReadOnMove {
+		t.Fatalf("reloaded = (trash=%v, archive=%v, move=%v), want (false, false, true)",
+			reloaded.MailMarkReadOnTrash, reloaded.MailMarkReadOnArchive, reloaded.MailMarkReadOnMove)
+	}
+
+	// Partial patch updates only the named preference and leaves the others alone.
+	partial, err := env.svc.UpdatePreferences(ctx, alice, reloaded.ETag, PreferencePatch{
+		MailMarkReadOnArchive: boolPtr(true),
+	}, nil)
+	if err != nil {
+		t.Fatalf("UpdatePreferences partial: %v", err)
+	}
+	if partial.MailMarkReadOnTrash || !partial.MailMarkReadOnArchive || !partial.MailMarkReadOnMove {
+		t.Fatalf("partial = (trash=%v, archive=%v, move=%v), want (false, true, true)",
+			partial.MailMarkReadOnTrash, partial.MailMarkReadOnArchive, partial.MailMarkReadOnMove)
+	}
+}
