@@ -7,7 +7,7 @@ import { SettingName, SwitchRow } from '../components/ui/switch-row';
 import { useListing } from '../drive/listing';
 import { DriveFolderPicker } from '../drive/folder-picker';
 import type { AttachmentDestination, AttachmentSyntax } from '../notes/attachment-api';
-import type { NotesLayout, NotesSort } from '../notes/api';
+import type { NotesEditorWidth, NotesLayout, NotesSort } from '../notes/api';
 import { useNotesPreferences } from '../notes/preferences';
 import '../drive/drive.css';
 import '../notes/notes.css';
@@ -15,6 +15,7 @@ import './notes.css';
 
 export function NotesSettings({ userID }: { userID: string }) {
   const prefs = useNotesPreferences(userID);
+  const editor = useNotesPreferences(userID);
   const links = useNotesPreferences(userID);
   return (
     <>
@@ -36,6 +37,19 @@ export function NotesSettings({ userID }: { userID: string }) {
           </SelectField>
         </div>
         {prefs.error && <p className="drive-error" role="alert">{prefs.error.message}</p>}
+      </section>
+      <section className="settings-group" aria-labelledby="settings-notes-editor">
+        <h2 id="settings-notes-editor">Editor</h2>
+        <div className="notes-settings-fields">
+          <SelectField id="notes-editor-width" label="Editor width" value={editor.editorWidth} disabled={editor.disabled}
+            saved={editor.savedFor('notes_editor_width')}
+            onChange={(value) => editor.setEditorWidth(value as NotesEditorWidth)}>
+            <option value="standard">Standard</option>
+            <option value="wide">Wide</option>
+            <option value="full">Full width</option>
+          </SelectField>
+        </div>
+        {editor.error && <p className="drive-error" role="alert">{editor.error.message}</p>}
       </section>
       <AttachmentSettings userID={userID} />
       <section className="settings-group" aria-labelledby="settings-note-links">
@@ -118,14 +132,14 @@ function AttachmentSettings({ userID }: { userID: string }) {
 }
 
 /** A labelled select whose "Saved" mark sits right after its name. */
-function SelectField({ label, value, disabled, saved, onChange, children }: {
-  label: string; value: string; disabled: boolean; saved: number; onChange: (value: string) => void; children: ReactNode;
+function SelectField({ id: containerID, label, value, disabled, saved, onChange, children }: {
+  id?: string; label: string; value: string; disabled: boolean; saved: number; onChange: (value: string) => void; children: ReactNode;
 }) {
-  const id = useId();
+  const controlID = useId();
   return (
-    <div className="account-field">
-      <SettingName htmlFor={id} saved={saved}>{label}</SettingName>
-      <select id={id} value={value} disabled={disabled} onChange={(event) => onChange(event.currentTarget.value)}>{children}</select>
+    <div id={containerID} className="account-field">
+      <SettingName htmlFor={controlID} saved={saved}>{label}</SettingName>
+      <select id={controlID} value={value} disabled={disabled} onChange={(event) => onChange(event.currentTarget.value)}>{children}</select>
     </div>
   );
 }

@@ -8,6 +8,7 @@ export type NoteFolder = components['schemas']['NoteFolder'];
 export type ListedNote = components['schemas']['ListedNote'];
 export type NotesSort = components['schemas']['Preferences']['notes_sort'];
 export type NotesLayout = components['schemas']['Preferences']['notes_layout'];
+export type NotesEditorWidth = components['schemas']['Preferences']['notes_editor_width'];
 export type NoteDocument = components['schemas']['NoteDocument'];
 export type NoteSaveResult = components['schemas']['NoteSaveResult'];
 export type NoteRenameResult = components['schemas']['NoteRenameResult'];

@@ -6,8 +6,10 @@
  * useScratchpadSession so edits stay live-synced across both surfaces with
  * zero 412 conflicts, provides the full Notes FormatBar, and offers Save as Note.
  */
+import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle, Check, ChevronLeft, Copy, FilePlus2, NotebookPen, RotateCcw } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState } from 'react';
+import { preferencesQuery } from '../api/queries';
 import { APIError } from '../api/result';
 import { Tip } from '../components/ui/icon-button';
 import { useDriveUploads } from '../drive/uploads';
@@ -26,6 +28,8 @@ export interface NotesScratchpadPaneProps {
 
 export function NotesScratchpadPane({ userID, back }: NotesScratchpadPaneProps) {
   const { canWrite, readOnly } = useDriveUploads();
+  const { data: prefs } = useQuery(preferencesQuery(userID));
+  const editorWidth = prefs?.notes_editor_width ?? 'standard';
   const session = useScratchpadSession(userID);
   const editorOrigin = useId();
   const [formatSlot, setFormatSlot] = useState<HTMLDivElement | null>(null);
@@ -266,7 +270,7 @@ export function NotesScratchpadPane({ userID, back }: NotesScratchpadPaneProps) 
         </p>
       )}
 
-      <div className="notes-editor-column notes-scratchpad-column">
+      <div className="notes-editor-column notes-scratchpad-column" data-editor-width={editorWidth}>
         <div className="notes-scratchpad-heading">
           <h1 className="notes-scratchpad-title">Scratchpad</h1>
           <p className="notes-scratchpad-subtitle">Private quick notes synced with Workbench.</p>
