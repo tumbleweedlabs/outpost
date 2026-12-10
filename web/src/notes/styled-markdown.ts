@@ -9,7 +9,7 @@ import { calloutPrefix, concealedLineMarkers, isCalloutHeaderQuoteMark, isInside
 import { listPaste } from './list-paste';
 import { frontmatterEnd } from './obsidian-syntax';
 import { styledClipboard } from './styled-clipboard';
-import { interactiveTableEditorEnabled } from './table-editor';
+import { interactiveTableEditorEnabled, isInteractiveTableNode } from './table-editor';
 import {
   BULLET_MARKER_WIDTH_EM,
   CalloutLabel,
@@ -99,7 +99,7 @@ const idleWidgets = idleSourceDecorations((state) => {
       const { from, to, name, node } = ref;
       if (to <= markdownStart || name === 'Frontmatter') return false;
       if (name === 'Table') {
-        if (!useInteractiveTables) {
+        if (!useInteractiveTables || !isInteractiveTableNode(state, node)) {
           const widget = tableWidget(state, node);
           if (widget) {
             decorations.push(Decoration.replace({ widget, block: true }).range(state.doc.lineAt(from).from, to));

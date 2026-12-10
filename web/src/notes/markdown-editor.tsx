@@ -16,6 +16,7 @@ import {
   keymap,
   placeholder as cmPlaceholder,
   tooltips,
+  ViewPlugin,
   WidgetType,
   type ViewUpdate,
 } from '@codemirror/view';
@@ -520,11 +521,26 @@ export function createStandaloneMarkdownState({
         }
         return false;
       },
-      blur() {
-        onBlur?.();
-        return false;
-      },
     }),
+    ...(onBlur
+      ? [
+          ViewPlugin.fromClass(class {
+            private readonly handleFocusOut = (event: FocusEvent) => {
+              const related = event.relatedTarget;
+              if (related instanceof Node && this.view.dom.contains(related)) return;
+              onBlur?.();
+            };
+
+            constructor(private readonly view: EditorView) {
+              view.dom.addEventListener('focusout', this.handleFocusOut);
+            }
+
+            destroy() {
+              this.view.dom.removeEventListener('focusout', this.handleFocusOut);
+            }
+          }),
+        ]
+      : []),
     scopeCompartment ? scopeCompartment.of(scopeExtension) : scopeExtension,
     readOnlyCompartment ? readOnlyCompartment.of(readOnlyExtension) : readOnlyExtension,
   ];

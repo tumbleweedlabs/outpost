@@ -149,24 +149,25 @@ export function sanitizeTableCellText(text: string): string {
 }
 
 /**
- * Escapes unescaped literal `|` characters in edited cell text so they never
- * split a GFM table cell. Pipes already preceded by an odd number of
- * backslashes stay valid escaped pipes instead of turning into `\\|`.
+ * Escapes literal `|` characters in edited cell text so they never split a GFM
+ * table cell. Any run of `k` backslashes immediately before `|` is doubled to
+ * `2k` backslashes plus one escape backslash (`2k + 1` total), forming an exact
+ * bijection with `unescapeTableCellText` so literal `\|` also round-trips.
  */
 export function escapeTableCellText(text: string): string {
   return text.replace(/(\\*)\|/g, (_match, backslashes: string) =>
-    backslashes.length % 2 === 0 ? `${backslashes}\\|` : `${backslashes}|`,
+    `${'\\'.repeat(backslashes.length * 2 + 1)}|`,
   );
 }
 
 /**
  * Unescapes GFM cell text for inline editing: strips outer cell padding spaces
- * and removes one escape backslash from each odd-backslash-escaped pipe.
+ * and inverts `escapeTableCellText` on any odd-length backslash run before `|`.
  */
 export function unescapeTableCellText(rawCell: string): string {
   const trimmed = rawCell.replace(/^[ \t]+|[ \t]+$/g, '');
   return trimmed.replace(/(\\*)\|/g, (_match, backslashes: string) =>
-    backslashes.length % 2 === 1 ? `${backslashes.slice(0, -1)}|` : `${backslashes}|`,
+    backslashes.length % 2 === 1 ? `${'\\'.repeat((backslashes.length - 1) / 2)}|` : `${backslashes}|`,
   );
 }
 
