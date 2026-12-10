@@ -7,14 +7,14 @@ import './rail-badge.css';
 export type TasksBadgeMode = 'count' | 'dot' | 'off';
 
 /**
- * Reads the User's configured Tasks Rail badge mode. Returns undefined while
+ * Reads the User's configured Workspace-wide badge style. Returns undefined while
  * preferences are still loading so the rail does not issue an unnecessary
- * `/api/v1/tasks/counts` request when the badge is turned off.
+ * `/api/v1/tasks/counts` request when badges are turned off.
  */
 export function useTasksBadgeMode(userID: string): TasksBadgeMode | undefined {
   const { data: prefs, isError } = useQuery(preferencesQuery(userID));
-  if (prefs) return prefs.tasks_badge_mode ?? 'count';
-  return isError ? 'count' : undefined;
+  if (prefs) return prefs.badge_mode ?? 'dot';
+  return isError ? 'dot' : undefined;
 }
 
 function useRailTaskCounts(userID: string, badgeMode: TasksBadgeMode | undefined) {
@@ -43,7 +43,7 @@ export function useTasksRailAriaLabel(
 
 /**
  * Tasks Navigation Rail badge showing open Tasks and Subtasks due today
- * or overdue. Honors `tasks_badge_mode` (`count`, `dot`, or `off`), hides at
+ * or overdue. Honors `badge_mode` (`dot`, `count`, or `off`), hides at
  * zero, updates on task SSE events (via the shared `['tasks']` query key
  * invalidation), and rolls over automatically at midnight in the user's
  * configured timezone when enabled.

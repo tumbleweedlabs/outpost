@@ -8572,6 +8572,11 @@ export interface components {
             next_cursor: string | null;
         };
         PreferencePatch: {
+            /**
+             * @description Workspace-wide badge style for Mail, Tasks, and the Workbench button.
+             * @enum {string}
+             */
+            badge_mode?: "count" | "dot" | "off";
             calendar_birthdays_enabled?: boolean;
             calendar_birthdays_visible?: boolean;
             /** @description Default Calendar ID for new events and email invitations. An empty string restores automatic selection. */
@@ -8589,7 +8594,10 @@ export interface components {
             drive_layout?: "list" | "grid";
             /** @enum {string} */
             drive_root_layout?: "default" | "list" | "grid";
-            /** @enum {string} */
+            /**
+             * @description Deprecated synced alias for badge_mode.
+             * @enum {string}
+             */
             mail_badge_mode?: "count" | "dot" | "off";
             mail_conversation_grouping?: boolean;
             /** @enum {string} */
@@ -8630,7 +8638,10 @@ export interface components {
             surface?: "inset" | "hybrid" | "flat";
             /** @enum {string} */
             tasks_auto_archive?: "1w" | "2w" | "1m" | "never";
-            /** @enum {string} */
+            /**
+             * @description Deprecated synced alias for badge_mode.
+             * @enum {string}
+             */
             tasks_badge_mode?: "count" | "dot" | "off";
             tasks_date_reminder_time?: string;
             /** @enum {string} */
@@ -8655,6 +8666,11 @@ export interface components {
             workbench_task_tags?: string[];
         };
         Preferences: {
+            /**
+             * @description Workspace-wide badge style for Mail, Tasks, and the Workbench button.
+             * @enum {string}
+             */
+            badge_mode: "count" | "dot" | "off";
             /** @description Enable the local read-only Birthdays Calendar in Settings. */
             calendar_birthdays_enabled: boolean;
             /** @description Show the Birthdays Calendar on the Calendar grid when enabled. */
@@ -8685,7 +8701,7 @@ export interface components {
             drive_root_layout: "default" | "list" | "grid";
             etag: string;
             /**
-             * @description Email rail unread badge style.
+             * @description Deprecated synced alias for badge_mode.
              * @enum {string}
              */
             mail_badge_mode: "count" | "dot" | "off";
@@ -8747,7 +8763,7 @@ export interface components {
              */
             tasks_auto_archive: "1w" | "2w" | "1m" | "never";
             /**
-             * @description Tasks rail due-today badge style.
+             * @description Deprecated synced alias for badge_mode.
              * @enum {string}
              */
             tasks_badge_mode: "count" | "dot" | "off";
