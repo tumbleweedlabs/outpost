@@ -433,20 +433,25 @@ export function collectExternalLinkCandidates(state: EditorState): ExternalLinkC
     },
   });
 
-  const mergedExcluded = mergeRanges(excluded);
-  let pos = start;
-  for (const gap of mergedExcluded) {
-    if (gap.from > pos) {
-      const segFrom = pos;
-      const segTo = Math.min(gap.from, parseEnd);
-      if (segTo > segFrom) {
-        candidates.push(...findBareExternalLinks(state.sliceDoc(segFrom, segTo), segFrom));
+  // Never scan bare URLs past an incomplete syntax tree: Lezer pads tree.length
+  // to doc.length even when parsing stopped early, which would otherwise match
+  // URLs inside unparsed code fences, HTML comments, or tables until parsing finishes.
+  if (syntaxTreeAvailable(state, parseEnd)) {
+    const mergedExcluded = mergeRanges(excluded);
+    let pos = start;
+    for (const gap of mergedExcluded) {
+      if (gap.from > pos) {
+        const segFrom = pos;
+        const segTo = Math.min(gap.from, parseEnd);
+        if (segTo > segFrom) {
+          candidates.push(...findBareExternalLinks(state.sliceDoc(segFrom, segTo), segFrom));
+        }
       }
+      if (gap.to > pos) pos = gap.to;
     }
-    if (gap.to > pos) pos = gap.to;
-  }
-  if (pos < parseEnd) {
-    candidates.push(...findBareExternalLinks(state.sliceDoc(pos, parseEnd), pos));
+    if (pos < parseEnd) {
+      candidates.push(...findBareExternalLinks(state.sliceDoc(pos, parseEnd), pos));
+    }
   }
 
   candidates.sort((a, b) => a.from - b.from || a.to - b.to);
