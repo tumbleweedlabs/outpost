@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
-import { Outlet, useNavigate, useParams, useRouter } from '@tanstack/react-router';
+import { Outlet, useNavigate, useParams, useRouter, useSearch } from '@tanstack/react-router';
 import { BookOpen, ChevronDown, ChevronLeft, FolderInput, LayoutTemplate, Pin, SquarePen, Trash2, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { apiClient } from '../api/client';
@@ -36,7 +36,7 @@ import { moveFolderWithUndo, moveNotesWithUndo, NoteMoveDialog, type MovableFold
 import { NoteRows, type FolderNavigation, type NotesView } from './navigation';
 import { NoteEditorPane, type NoteEditorHandle } from './note-editor-pane';
 import { NotesViewMenu, useNotesPreferences } from './preferences';
-import { discardIfBlank, noteToResume, rememberLastNote } from './resume';
+import { discardIfBlank, editorPositionKey, noteToResume, readEditorPosition, rememberLastNote } from './resume';
 import { NotesScratchpadPane } from './scratchpad-pane';
 import { TagBrowser } from './tag-browser';
 import { isNoteSearchActive, NoteSearchResultList, type NoteSearchParams } from './search';
@@ -55,6 +55,7 @@ const phoneQuery = '(width < 768px)';
 
 export function NotesPage({ userID, search }: { userID: string; search: NoteSearchParams }) {
   const { noteId: routeNoteID } = useParams({ strict: false });
+  const openingLine = useSearch({ strict: false, select: (value) => value.line });
   // Recently deleted never shows a note beside it, even from a link that names one.
   const noteID = search.in === 'deleted' ? undefined : routeNoteID;
   const navigate = useNavigate();
@@ -264,10 +265,27 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     window.addEventListener('scroll', remember, { passive: true });
     return () => window.removeEventListener('scroll', remember);
   }, [phoneScreen]);
+  const phoneScrollContextRef = useRef({ noteID, scratchpadView, openingLine, focusTitleID, userID });
+  phoneScrollContextRef.current = { noteID, scratchpadView, openingLine, focusTitleID, userID };
   useLayoutEffect(() => {
     const was = shownScreen.current;
     shownScreen.current = phoneScreen;
     if (!was || was === phoneScreen) return;
+    if (phoneScreen === 'note') {
+      const ctx = phoneScrollContextRef.current;
+      const rememberedKey = ctx.noteID
+        ? editorPositionKey('notes', ctx.noteID)
+        : ctx.scratchpadView
+          ? editorPositionKey('scratchpad')
+          : undefined;
+      const isAutoFocusTitle = Boolean(ctx.noteID && ctx.focusTitleID === ctx.noteID);
+      const keepEditorScroll =
+        !isAutoFocusTitle &&
+        (Boolean(ctx.openingLine) ||
+          (rememberedKey !== undefined &&
+            (readEditorPosition(ctx.userID, rememberedKey)?.scrollTop ?? 0) > 0));
+      if (keepEditorScroll) return;
+    }
     const top = phoneScreen === 'list' ? listScrollY.current : 0;
     window.scrollTo(0, top);
     // The router puts the page at the top after each history step; put it

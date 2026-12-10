@@ -657,6 +657,7 @@ export function NoteEditorPane({
             formatSlot={formatSlot}
             onLeadingHeading={onLeadingHeading}
             highlight={highlight}
+            autoFocusTitle={autoFocusTitle}
           />
         </Suspense>
       </div>
