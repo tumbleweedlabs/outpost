@@ -8608,6 +8608,11 @@ export interface components {
             calendar_timezone?: string;
             /** @enum {string} */
             calendar_week_start?: "sunday" | "monday";
+            /**
+             * @description Date display format across the Workspace.
+             * @enum {string}
+             */
+            date_format?: "auto" | "mdy" | "dmy" | "ymd";
             /** @enum {string} */
             drive_layout?: "list" | "grid";
             /** @enum {string} */
@@ -8696,6 +8701,11 @@ export interface components {
             calendar_timezone: string;
             /** @enum {string} */
             calendar_week_start: "sunday" | "monday";
+            /**
+             * @description Date display format across the Workspace: auto (browser locale), mdy (MM/DD/YYYY), dmy (DD/MM/YYYY), or ymd (YYYY-MM-DD).
+             * @enum {string}
+             */
+            date_format: "auto" | "mdy" | "dmy" | "ymd";
             /**
              * @description Default Drive layout for folders without a media default or saved override.
              * @enum {string}
