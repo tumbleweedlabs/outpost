@@ -24,7 +24,7 @@ import {
   mapRecentItemsToLinkCandidates,
   mapSearchResultsToLinkCandidates,
   type LinkCandidate,
-} from '../tasks/link-picker';
+} from '../tasks/link-candidates';
 import {
   isPillarDisabledInCapabilities,
   type ItemLinkResolution,
@@ -89,11 +89,18 @@ const MARKDOWN_EXT_RE = /\.(md|markdown)$/i;
 const MAX_QUERY_LENGTH = 60;
 const MAX_QUERY_SPACES = 3;
 const SEARCH_LIMIT_PER_KIND = 6;
+const ASYNC_RESOLVE_TIMEOUT_MS = 5_000;
 
 export interface ItemLinkAutocompleteScope {
   userID: string;
   /** Optional current Note/File ID to omit from bare `@` recent items. */
   currentItemID?: string;
+  /**
+   * True when the host editor resolves `[[Note]]` wikilinks (Notes inside
+   * `Notes/`, Scratchpad, Workbench). False for standalone Drive `.md` files
+   * outside `Notes/`, where Notes are inserted as clickable `outpost-item://note/<id>` links.
+   */
+  supportsNoteWikilinks?: boolean;
   /** Reads cached Workspace capabilities to filter out disabled Pillars. */
   getCapabilities?: () => Pick<WorkspaceCapabilities, 'features'> | undefined;
   /** Reads recent items synchronously (defaults to `readRecentItems(userID)`). */
@@ -108,6 +115,14 @@ export interface ItemLinkAutocompleteScope {
     params: ItemLinkURIParams,
     signal?: AbortSignal,
   ) => Promise<ItemLinkResolution>;
+  /**
+   * Resolves the server-verified unambiguous `[[target]]` for a picked Note so
+   * duplicate filenames or same-folder aliases across the Workspace never break.
+   */
+  resolveNoteWikilinkTarget?: (
+    candidate: Pick<LinkCandidate, 'targetID' | 'title' | 'subtitle'>,
+    signal?: AbortSignal,
+  ) => Promise<string | null>;
 }
 
 /**
@@ -370,6 +385,115 @@ function dispatchItemLinkInsertion(
   });
 }
 
+export function noteWikilinkStem(pathOrTitle: string): string {
+  const trimmed = pathOrTitle.trim();
+  if (!trimmed) return '';
+  if (MARKDOWN_EXT_RE.test(trimmed)) {
+    const segments = notePathSegments(trimmed);
+    return segments[segments.length - 1] ?? '';
+  }
+  return stripSingleMarkdownExt(trimmed);
+}
+
+/**
+ * Formats a server-verified wikilink target string (e.g. `Destination` or
+ * `Work/Plan` or `/Notes/Work/Plan`) into `[[target]]` (preserving a custom
+ * frontmatter display title as `[[target|Title]]` when appropriate).
+ */
+export function formatVerifiedNoteWikilink(
+  target: string,
+  candidate: Pick<LinkCandidate, 'targetID' | 'title' | 'subtitle'>,
+): string {
+  const cleanTarget = target.trim();
+  const title = candidate.title.trim();
+  if (isValidWikilinkTarget(cleanTarget)) {
+    const stem = noteWikilinkStem(candidate.subtitle || cleanTarget);
+    if (
+      title
+      && stem
+      && title.toLowerCase() !== stem.toLowerCase()
+      && !WIKILINK_FORBIDDEN_RE.test(title)
+    ) {
+      return `[[${cleanTarget}|${title}]]`;
+    }
+    return `[[${cleanTarget}]]`;
+  }
+  const fallbackURI = formatItemLinkURI({ kind: 'note', targetID: candidate.targetID });
+  return formatItemLinkMarkdown(title || candidate.targetID, fallbackURI);
+}
+
+function runWithTimeout<T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ASYNC_RESOLVE_TIMEOUT_MS);
+  return fn(controller.signal).finally(() => clearTimeout(timer));
+}
+
+const SAFE_CONTINUATION_START_RE = /^[\s.,;:!?)\]]/;
+
+function applyAsyncItemLinkInsertion(
+  view: EditorView,
+  completion: Completion,
+  from: number,
+  to: number,
+  insert: string,
+  snapshot: {
+    doc: EditorState['doc'];
+    selection: EditorState['selection']['main'];
+    triggerText: string;
+    lineNumber: number;
+    linePrefix: string;
+  },
+): void {
+  if (!view.dom.isConnected || view.state.readOnly) return;
+
+  if (view.state.doc === snapshot.doc && view.state.selection.main.eq(snapshot.selection)) {
+    dispatchItemLinkInsertion(view, completion, from, to, insert);
+    return;
+  }
+
+  // Safe continuation path: if the user immediately typed whitespace/newline/
+  // punctuation right after accepting while the lookup was in flight, replace
+  // only the untouched `@query` range and let CodeMirror map their cursor.
+  const curDoc = view.state.doc;
+  const curSel = view.state.selection.main;
+  if (
+    !curSel.empty
+    || curSel.from < to
+    || curDoc.length < to
+    || curDoc.sliceString(from, to) !== snapshot.triggerText
+  ) {
+    return;
+  }
+  const curLine = curDoc.lineAt(from);
+  if (
+    curLine.number !== snapshot.lineNumber
+    || curDoc.sliceString(curLine.from, from) !== snapshot.linePrefix
+  ) {
+    return;
+  }
+  const typedAfter = curDoc.sliceString(to, curSel.from);
+  if (!typedAfter || !SAFE_CONTINUATION_START_RE.test(typedAfter)) {
+    return;
+  }
+
+  view.dispatch({
+    changes: { from, to, insert },
+    annotations: [pickedCompletion.of(completion), isolateHistory.of('full')],
+    userEvent: 'input.complete',
+  });
+}
+
+function captureAsyncSnapshot(state: EditorState, from: number, to: number) {
+  const line = state.doc.lineAt(from);
+  return {
+    doc: state.doc,
+    selection: state.selection.main,
+    triggerText: state.doc.sliceString(from, to),
+    lineNumber: line.number,
+    linePrefix: state.doc.sliceString(line.from, from),
+  };
+}
+
 function createItemLinkCompletion(
   candidate: LinkCandidate,
   section: CompletionSection,
@@ -396,8 +520,35 @@ function createItemLinkCompletion(
       }
 
       if (candidate.kind === 'note') {
-        const insert = formatNoteWikilink(candidate, siblingNotes);
-        dispatchItemLinkInsertion(view, completion, from, to, insert);
+        if (scope.supportsNoteWikilinks === false) {
+          const insert = formatImmediateItemLink(candidate);
+          dispatchItemLinkInsertion(view, completion, from, to, insert);
+          return;
+        }
+        const fallbackInsert = formatNoteWikilink(candidate, siblingNotes);
+        if (!scope.resolveNoteWikilinkTarget) {
+          dispatchItemLinkInsertion(view, completion, from, to, fallbackInsert);
+          return;
+        }
+
+        const snapshot = captureAsyncSnapshot(view.state, from, to);
+        closeCompletion(view);
+
+        void (async () => {
+          let insert = fallbackInsert;
+          try {
+            const verifiedTarget = await runWithTimeout((signal) =>
+              scope.resolveNoteWikilinkTarget!(candidate, signal),
+            );
+            if (verifiedTarget) {
+              insert = formatVerifiedNoteWikilink(verifiedTarget, candidate);
+            }
+          } catch {
+            insert = fallbackInsert;
+          }
+
+          applyAsyncItemLinkInsertion(view, completion, from, to, insert, snapshot);
+        })();
         return;
       }
 
@@ -409,8 +560,7 @@ function createItemLinkCompletion(
 
       // Email and Calendar events resolve durable canonical URIs (?mid= / ?uid=&occ=&date=)
       // before inserting, guarding against cursor or document drift during the async call.
-      const snapshotDoc = view.state.doc;
-      const snapshotSelection = view.state.selection.main;
+      const snapshot = captureAsyncSnapshot(view.state, from, to);
       const params = buildCanonicalResolveParams(candidate);
       const fallbackURI = formatItemLinkURI(params);
 
@@ -419,7 +569,7 @@ function createItemLinkCompletion(
       void (async () => {
         let finalURI = fallbackURI;
         try {
-          const resolved = await scope.resolveCanonicalURI(params);
+          const resolved = await runWithTimeout((signal) => scope.resolveCanonicalURI(params, signal));
           if (resolved?.canonical_uri && parseItemLinkURI(resolved.canonical_uri)) {
             finalURI = resolved.canonical_uri;
           }
@@ -427,17 +577,8 @@ function createItemLinkCompletion(
           finalURI = fallbackURI;
         }
 
-        if (
-          !view.dom.isConnected
-          || view.state.readOnly
-          || view.state.doc !== snapshotDoc
-          || !view.state.selection.main.eq(snapshotSelection)
-        ) {
-          return;
-        }
-
         const insert = formatItemLinkMarkdown(displayTitle, finalURI);
-        dispatchItemLinkInsertion(view, completion, from, to, insert);
+        applyAsyncItemLinkInsertion(view, completion, from, to, insert, snapshot);
       })();
     },
   };
@@ -535,26 +676,75 @@ export const completeItemLink: CompletionSource = async (context) => {
   };
 };
 
+function isReusableSelectionQuery(selected: string): boolean {
+  if (!selected || selected.length > MAX_QUERY_LENGTH) return false;
+  if (QUERY_STOP_CHAR_RE.test(selected) || selected.includes('@')) return false;
+  if (/^\s/.test(selected) || /\s{2}/.test(selected) || /[.,;!?]\s/.test(selected)) return false;
+  const spaces = selected.match(/ /g)?.length ?? 0;
+  return spaces <= MAX_QUERY_SPACES;
+}
+
 /**
  * Inserts `@` at the cursor (adding a leading space when immediately after a
- * word character so `@` always lands on a valid trigger boundary, and avoiding
- * a duplicate `@@` when the cursor already sits after a bare `@`).
+ * word character so `@` always lands on a valid trigger boundary, preserving
+ * selected text as `@<selection>` when it is a single-line query, avoiding
+ * duplicate `@@`, and refusing excluded syntax contexts such as code blocks,
+ * frontmatter, Obsidian comments, or unclosed `[[` wikilinks).
  */
 export const insertItemLinkTrigger: StateCommand = ({ state, dispatch }) => {
   if (state.readOnly) return false;
   const range = state.selection.main;
+
   if (range.empty) {
+    if (isInsideExcludedSyntaxNode(state, range.from)) return false;
+    const line = state.doc.lineAt(range.from);
+    const before = state.sliceDoc(line.from, range.from);
+    if (hasUnclosedWikilinkBefore(before) || before.endsWith('](')) return false;
+
     const existing = findItemLinkTrigger(state, range.from, { explicit: true, active: true });
     if (existing && existing.query === '') {
       return true;
     }
+
+    const insert = isValidAtBoundary(before) ? '@' : ' @';
+    dispatch(state.update({
+      changes: { from: range.from, to: range.to, insert },
+      selection: EditorSelection.cursor(range.from + insert.length),
+      userEvent: 'input',
+      annotations: isolateHistory.of('full'),
+      scrollIntoView: true,
+    }));
+    return true;
   }
-  const line = state.doc.lineAt(range.from);
-  const before = state.sliceDoc(line.from, range.from);
-  const insert = isValidAtBoundary(before) ? '@' : ' @';
+
+  // Non-empty selection: preserve the selected text instead of deleting it.
+  const selected = state.sliceDoc(range.from, range.to);
+  if (isReusableSelectionQuery(selected) && !isInsideExcludedSyntaxNode(state, range.from)) {
+    const startLine = state.doc.lineAt(range.from);
+    const beforeStart = state.sliceDoc(startLine.from, range.from);
+    if (!hasUnclosedWikilinkBefore(beforeStart) && !beforeStart.endsWith('](')) {
+      const prefix = isValidAtBoundary(beforeStart) ? '@' : ' @';
+      dispatch(state.update({
+        changes: { from: range.from, to: range.from, insert: prefix },
+        selection: EditorSelection.cursor(range.to + prefix.length),
+        userEvent: 'input',
+        annotations: isolateHistory.of('full'),
+        scrollIntoView: true,
+      }));
+      return true;
+    }
+  }
+
+  // Fallback for multi-line or non-query selections: insert after selection end
+  // without deleting the selected text.
+  if (isInsideExcludedSyntaxNode(state, range.to)) return false;
+  const endLine = state.doc.lineAt(range.to);
+  const beforeEnd = state.sliceDoc(endLine.from, range.to);
+  if (hasUnclosedWikilinkBefore(beforeEnd) || beforeEnd.endsWith('](')) return false;
+  const insert = isValidAtBoundary(beforeEnd) ? '@' : ' @';
   dispatch(state.update({
-    changes: { from: range.from, to: range.to, insert },
-    selection: EditorSelection.cursor(range.from + insert.length),
+    changes: { from: range.to, to: range.to, insert },
+    selection: EditorSelection.cursor(range.to + insert.length),
     userEvent: 'input',
     annotations: isolateHistory.of('full'),
     scrollIntoView: true,

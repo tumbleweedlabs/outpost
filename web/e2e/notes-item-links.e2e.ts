@@ -608,15 +608,18 @@ test.describe('@ Item Link autocomplete and Formatting Bar @ button', () => {
 
     const driveRoot = join(dataDir, 'storage', 'users', 'drive-smoke');
     await writeFile(join(driveRoot, 'aurora-spec.txt'), 'Aurora spec contents\n');
+    await writeFile(join(driveRoot, 'DriveDoc.md'), '# Drive Doc\n\n');
     await post(context, origin, '/drive/rescan');
 
     let specFileID: string | undefined;
+    let driveDocID: string | undefined;
     await expect.poll(async () => {
       const res = await context.request.get(`${origin}/api/v1/drive/items`);
       if (!res.ok()) return undefined;
       const items = (await res.json()).items as Array<{ id: string; name: string }> | undefined;
       specFileID = items?.find((i) => i.name === 'aurora-spec.txt')?.id;
-      return specFileID;
+      driveDocID = items?.find((i) => i.name === 'DriveDoc.md')?.id;
+      return specFileID && driveDocID ? specFileID : undefined;
     }, { timeout: 15_000 }).toBeTruthy();
 
     const hostNote = await post<{ id: string }>(context, origin, '/notes', {
@@ -780,7 +783,9 @@ test.describe('@ Item Link autocomplete and Formatting Bar @ button', () => {
     await expect(wbPanel).toBeVisible();
     const wbBar = wbPanel.getByRole('toolbar', { name: 'Formatting', exact: true });
     await expect(wbBar).toHaveAttribute('data-overflow', 'compact');
-    await wbPanel.getByTestId('workbench-scratchpad-editor').locator('.cm-content').click();
+    const wbEditor = wbPanel.getByTestId('workbench-scratchpad-editor').locator('.cm-content');
+    await wbEditor.click();
+    await wbEditor.press('ControlOrMeta+End');
     await wbBar.getByRole('button', { name: 'Insert' }).click();
     const wbItemLinkMenuItem = page.getByRole('menuitem', { name: 'Link Outpost item' });
     await expect(wbItemLinkMenuItem).toBeVisible();
@@ -788,15 +793,52 @@ test.describe('@ Item Link autocomplete and Formatting Bar @ button', () => {
     await expect(wbPanel.locator('.cm-tooltip-autocomplete')).toBeVisible();
     await page.keyboard.press('Escape');
 
-    // 9. Task descriptions do NOT get cross-Pillar `@` autocomplete or `@` button.
+    // 9. Standalone Drive Markdown (outside Notes/): `@` button works and picking a Note inserts a clickable outpost-item://note/ link.
+    await page.goto(`/drive?file=${driveDocID}`);
+    const driveBar = page.getByRole('toolbar', { name: 'Formatting', exact: true });
+    await expect(driveBar).toHaveAttribute('data-format-surface', 'drive');
+    const driveEditor = page.getByRole('textbox', { name: 'Note editor' });
+    await expect(driveEditor).toBeVisible();
+    await driveEditor.click();
+    await driveEditor.press('ControlOrMeta+End');
+    await driveBar.getByRole('button', { name: 'Link Outpost item' }).click();
+    await expect(tooltip).toBeVisible();
+    const driveNoteSearch = page.waitForResponse((res) =>
+      res.url().includes('/api/v1/search') && res.url().includes('q=Aurora') && res.status() === 200,
+    );
+    await page.keyboard.type('Aurora');
+    await driveNoteSearch;
+    const driveNoteOpt = tooltip.locator('li.cm-item-link-option', { hasText: 'Aurora Guide' });
+    await expect(driveNoteOpt).toBeVisible();
+    await driveNoteOpt.click();
+    await page.keyboard.type('\nDrive end');
+    await expect.poll(() => readFile(join(driveRoot, 'DriveDoc.md'), 'utf8')).toContain(
+      `[Aurora Guide](outpost-item://note/${destNote.id})`,
+    );
+    const driveNoteTrigger = driveEditor.locator('.cm-styled-item-link-trigger[data-item-kind="note"]', {
+      hasText: 'Aurora Guide',
+    });
+    await expect(driveNoteTrigger).toBeVisible();
+    await driveNoteTrigger.click();
+    await expect(page).toHaveURL(new RegExp(`/notes/${destNote.id}`));
+
+    // 10. Task descriptions do NOT get cross-Pillar `@` autocomplete or `@` button.
     await page.goto(`/tasks/${task.ref}`);
     const taskDialog = page.getByTestId('task-dialog-main');
     await expect(taskDialog).toBeVisible();
     await expect(taskDialog.getByRole('button', { name: 'Link Outpost item' })).toHaveCount(0);
     const taskDescEditor = taskDialog.locator('[data-editor-surface="task"]');
     await taskDescEditor.locator('.cm-content').click();
-    await page.keyboard.type('Ping @Nora');
+    // Prove autocomplete itself is active in the Task description editor via `[[`, then confirm `@` stays silent with zero search requests.
+    await page.keyboard.type('[[Aurora');
+    await expect(page.locator('.cm-tooltip-autocomplete')).toBeVisible();
+    await page.keyboard.press('Escape');
     await expect(page.locator('.cm-tooltip-autocomplete')).toHaveCount(0);
+    const searchCountBeforeAt = searchRequests;
+    await page.keyboard.type('\nPing @Nora');
+    await expect(taskDescEditor).toContainText('Ping @Nora');
+    await expect(page.locator('.cm-tooltip-autocomplete')).toHaveCount(0);
+    expect(searchRequests).toBe(searchCountBeforeAt);
 
     page.off('request', onRequest);
   });

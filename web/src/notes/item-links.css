@@ -137,24 +137,25 @@
 }
 
 /* CodeMirror's base autocomplete styles sit outside CSS layers, so item-link
-   autocomplete layout and surface refinements also sit unlayered here. */
-.notes-editor-host .cm-editor .cm-tooltip-autocomplete {
+   autocomplete layout and surface refinements also sit unlayered here, scoped
+   strictly to menus showing `@` item-link options so /, [[, ![[, and # stay unchanged. */
+.notes-editor-host .cm-editor .cm-tooltip-autocomplete:has(> ul > li.cm-item-link-option) {
   max-inline-size: min(26rem, calc(100vw - 1.5rem));
 }
 
-:root[data-surface="flat"] .notes-editor-host .cm-editor .cm-tooltip-autocomplete {
+:root[data-surface="flat"] .notes-editor-host .cm-editor .cm-tooltip-autocomplete:has(> ul > li.cm-item-link-option) {
   border-radius: 0.25rem;
   border-color: var(--border-strong);
   box-shadow: none;
 }
 
-.notes-editor-host .cm-editor .cm-tooltip-autocomplete > ul {
+.notes-editor-host .cm-editor .cm-tooltip-autocomplete:has(> ul > li.cm-item-link-option) > ul {
   max-block-size: min(20rem, 45dvh);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 
-.notes-editor-host .cm-editor .cm-tooltip-autocomplete > ul > completion-section {
+.notes-editor-host .cm-editor .cm-tooltip-autocomplete:has(> ul > li.cm-item-link-option) > ul > completion-section {
   padding: 0.35rem 0.55rem 0.15rem;
   border: 0;
   color: var(--text-muted);
@@ -166,7 +167,7 @@
   opacity: 1;
 }
 
-.notes-editor-host .cm-editor .cm-tooltip-autocomplete > ul > li + completion-section {
+.notes-editor-host .cm-editor .cm-tooltip-autocomplete:has(> ul > li.cm-item-link-option) > ul > li + completion-section {
   margin-block-start: 0.2rem;
   padding-block-start: 0.4rem;
   border-block-start: 1px solid var(--border-hairline);
@@ -275,7 +276,7 @@
 }
 
 @media (forced-colors: active) {
-  .notes-editor-host .cm-editor .cm-tooltip-autocomplete {
+  .notes-editor-host .cm-editor .cm-tooltip-autocomplete:has(> ul > li.cm-item-link-option) {
     border: 1px solid CanvasText;
     background: Canvas;
     color: CanvasText;
