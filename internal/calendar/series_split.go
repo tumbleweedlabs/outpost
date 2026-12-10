@@ -19,6 +19,9 @@ func SplitSeries(ctx context.Context, raw, key string, fields *Fields) (*Payload
 	if err != nil {
 		return nil, nil, err
 	}
+	if s.master.event.Component == nil {
+		return nil, nil, ErrSeriesSplit
+	}
 	retainSchedule := fields != nil && fields.Recurrence == nil
 	pastPart, futurePart, err := s.partitionSeries(ctx, retainSchedule)
 	if err != nil {

@@ -665,6 +665,9 @@ func (s *Service) changeEventTx(ctx context.Context, q *sqlcgen.Queries, origin 
 		}
 		payload, err := ChangeOccurrence(ctx, row.Ical, scope.RecurrenceID, fields)
 		if err != nil {
+			if fields == nil && errors.Is(err, ErrDeleteStandaloneEvent) {
+				return row, s.deleteEventTxWithSession(ctx, q, origin, org, row, followAction)
+			}
 			return row, OccurrenceError(err)
 		}
 		return s.replaceEventTxWithSession(ctx, q, origin, org, row, calendarID, payload)
