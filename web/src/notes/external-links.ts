@@ -3,6 +3,7 @@ import type { EditorState, Range } from '@codemirror/state';
 import { Decoration, type EditorView, WidgetType } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
 import { idleSourceDecorations, revealSource } from './idle-source';
+import { decodeHtmlEntities, parseLinkTitle, unescapeMarkdown } from './markdown-text';
 import { frontmatterEnd } from './obsidian-syntax';
 import './external-links.css';
 
@@ -59,39 +60,6 @@ const SEGMENT_BREAK_NODES = new Set([
   'ListMark',
   'TaskMarker',
 ]);
-
-const NAMED_ENTITIES: Record<string, string> = {
-  amp: '&',
-  lt: '<',
-  gt: '>',
-  quot: '"',
-  apos: '\'',
-  nbsp: '\u00A0',
-};
-
-function decodeHtmlEntities(text: string): string {
-  return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (match, body: string) => {
-    if (body.startsWith('#x') || body.startsWith('#X')) {
-      const code = Number.parseInt(body.slice(2), 16);
-      if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
-        return '\uFFFD';
-      }
-      return String.fromCodePoint(code);
-    }
-    if (body.startsWith('#')) {
-      const code = Number.parseInt(body.slice(1), 10);
-      if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
-        return '\uFFFD';
-      }
-      return String.fromCodePoint(code);
-    }
-    return NAMED_ENTITIES[body.toLowerCase()] ?? match;
-  });
-}
-
-function unescapeMarkdown(text: string): string {
-  return text.replace(/\\([!-/:-@[-`{-~])/g, '$1');
-}
 
 function countChar(text: string, ch: string): number {
   let count = 0;
@@ -353,20 +321,6 @@ export function appendLabelNodes(doc: Document, parent: HTMLElement, nodes: read
     appendLabelNodes(doc, el, node.children);
     parent.append(el);
   }
-}
-
-function parseLinkTitle(state: EditorState, node: SyntaxNode): string | undefined {
-  const titleNode = node.getChild('LinkTitle');
-  if (!titleNode) return undefined;
-  const raw = state.sliceDoc(titleNode.from, titleNode.to).trim();
-  if (raw.length < 2) return undefined;
-  const first = raw[0];
-  const last = raw[raw.length - 1];
-  const unwrapped = (first === '"' && last === '"') || (first === '\'' && last === '\'') || (first === '(' && last === ')')
-    ? raw.slice(1, -1)
-    : raw;
-  const cleaned = normalizeInlineText(decodeHtmlEntities(unescapeMarkdown(unwrapped))).trim();
-  return cleaned || undefined;
 }
 
 function mergeRanges(ranges: { from: number; to: number }[]): { from: number; to: number }[] {

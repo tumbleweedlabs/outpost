@@ -210,6 +210,108 @@ export function resolveTableKeyAction(input: TableKeyInput): TableKeyAction {
   return null;
 }
 
+export type TableCellInlineFormat = 'bold' | 'italic' | 'link';
+
+export interface TableCellFormatResult {
+  readonly text: string;
+  readonly selectionStart: number;
+  readonly selectionEnd: number;
+}
+
+function countTrailingChar(text: string, ch: string): number {
+  let count = 0;
+  for (let i = text.length - 1; i >= 0 && text[i] === ch; i--) count++;
+  return count;
+}
+
+function countLeadingChar(text: string, ch: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length && text[i] === ch; i++) count++;
+  return count;
+}
+
+/**
+ * Pure Markdown inline-format transform for a Styled Table Editor cell's text
+ * and DOM selection (`bold`, `italic`, `link`). Sanitizes any raw newlines so
+ * pipe-table rows are never split, toggles surrounding `**` / `*` marks cleanly,
+ * and selects `https://` for inserted links.
+ */
+export function applyInlineFormatToCellText(
+  rawText: string,
+  rawStart: number,
+  rawEnd: number,
+  kind: TableCellInlineFormat,
+): TableCellFormatResult {
+  const cleanText = sanitizeTableCellText(rawText);
+  const start = Math.max(0, Math.min(rawStart, cleanText.length));
+  const end = Math.max(start, Math.min(rawEnd, cleanText.length));
+  const before = cleanText.slice(0, start);
+  const selected = cleanText.slice(start, end);
+  const after = cleanText.slice(end);
+
+  if (kind === 'link') {
+    const label = selected.length > 0 ? selected : 'link text';
+    const address = 'https://';
+    const insert = `[${label}](${address})`;
+    const urlStart = start + label.length + 3;
+    return {
+      text: before + insert + after,
+      selectionStart: urlStart,
+      selectionEnd: urlStart + address.length,
+    };
+  }
+
+  const marker = kind === 'bold' ? '**' : '*';
+  const markerLen = marker.length;
+
+  const isSurrounded = kind === 'bold'
+    ? before.endsWith('**') && after.startsWith('**')
+    : countTrailingChar(before, '*') % 2 === 1 && countLeadingChar(after, '*') % 2 === 1;
+
+  if (start === end) {
+    if (isSurrounded) {
+      return {
+        text: before.slice(0, -markerLen) + after.slice(markerLen),
+        selectionStart: start - markerLen,
+        selectionEnd: start - markerLen,
+      };
+    }
+    return {
+      text: before + marker + marker + after,
+      selectionStart: start + markerLen,
+      selectionEnd: start + markerLen,
+    };
+  }
+
+  const isSelfWrapped = kind === 'bold'
+    ? selected.startsWith('**') && selected.endsWith('**') && selected.length >= 4
+    : selected.startsWith('*') && selected.endsWith('*') && selected.length >= 2
+      && !(selected.startsWith('**') && selected.endsWith('**') && selected.length >= 4);
+
+  if (isSelfWrapped) {
+    const inner = selected.slice(markerLen, -markerLen);
+    return {
+      text: before + inner + after,
+      selectionStart: start,
+      selectionEnd: start + inner.length,
+    };
+  }
+
+  if (isSurrounded) {
+    return {
+      text: before.slice(0, -markerLen) + selected + after.slice(markerLen),
+      selectionStart: start - markerLen,
+      selectionEnd: end - markerLen,
+    };
+  }
+
+  return {
+    text: before + marker + selected + marker + after,
+    selectionStart: start + markerLen,
+    selectionEnd: end + markerLen,
+  };
+}
+
 /** Builds a CodeMirror TransactionSpec for updating a single table cell. */
 export function buildCellEditTransactionSpec(
   state: EditorState,
@@ -217,7 +319,7 @@ export function buildCellEditTransactionSpec(
   row: number,
   col: number,
   rawText: string,
-  options: { isolateBefore?: boolean; kind?: 'cell-input' | 'cell-commit' } = {},
+  options: { isolateBefore?: boolean; isolateFull?: boolean; kind?: 'cell-input' | 'cell-commit' } = {},
 ): TransactionSpec | null {
   if (state.readOnly) return null;
   const nextModel = updateTableCell(entry.model, row, col, rawText);
@@ -239,7 +341,11 @@ export function buildCellEditTransactionSpec(
         row,
         col,
       }),
-      ...(options.isolateBefore ? [isolateHistory.of('before')] : []),
+      ...(options.isolateFull
+        ? [isolateHistory.of('full')]
+        : options.isolateBefore
+          ? [isolateHistory.of('before')]
+          : []),
     ],
     userEvent: 'input.type.table',
   };
@@ -652,6 +758,51 @@ function placeCellCaret(el: HTMLElement, position: 'start' | 'end' | 'all' | num
   sel.addRange(range);
 }
 
+function resolveCellTextPosition(el: HTMLElement, offset: number): { node: Node; offset: number } | null {
+  const doc = el.ownerDocument;
+  const walker = doc.createTreeWalker(el, 4 /* NodeFilter.SHOW_TEXT */);
+  let remaining = Math.max(0, offset);
+  let node = walker.nextNode();
+  let lastText: Node | null = null;
+  while (node) {
+    lastText = node;
+    const len = node.textContent?.length ?? 0;
+    if (remaining <= len) {
+      return { node, offset: remaining };
+    }
+    remaining -= len;
+    node = walker.nextNode();
+  }
+  if (lastText) {
+    return { node: lastText, offset: lastText.textContent?.length ?? 0 };
+  }
+  return null;
+}
+
+function setCellSelectionRange(el: HTMLElement, start: number, end: number): void {
+  if (start === end) {
+    placeCellCaret(el, start);
+    return;
+  }
+  const doc = el.ownerDocument;
+  const sel = doc.defaultView?.getSelection();
+  if (!sel) return;
+  const textLen = (el.textContent ?? '').length;
+  const clampedStart = Math.max(0, Math.min(start, textLen));
+  const clampedEnd = Math.max(clampedStart, Math.min(end, textLen));
+  const startPos = resolveCellTextPosition(el, clampedStart);
+  const endPos = resolveCellTextPosition(el, clampedEnd);
+  if (!startPos || !endPos) {
+    placeCellCaret(el, clampedEnd);
+    return;
+  }
+  const range = doc.createRange();
+  range.setStart(startPos.node, startPos.offset);
+  range.setEnd(endPos.node, endPos.offset);
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
 function insertPlainTextAtSelection(el: HTMLElement, text: string): void {
   const doc = el.ownerDocument;
   const sel = doc.defaultView?.getSelection();
@@ -718,6 +869,9 @@ function findCellEditor(target: EventTarget | null, tableEl: HTMLTableElement): 
 
 const domControllers = new WeakMap<HTMLElement, TableDOMController>();
 const viewControllers = new WeakMap<EditorView, Set<TableDOMController>>();
+type ActiveTableCellListener = (view: EditorView, active: boolean) => void;
+const activeTableCellListeners = new Set<ActiveTableCellListener>();
+const activeTableCellState = new WeakMap<EditorView, boolean>();
 
 function registerController(view: EditorView, controller: TableDOMController): void {
   let set = viewControllers.get(view);
@@ -730,6 +884,88 @@ function registerController(view: EditorView, controller: TableDOMController): v
 
 function unregisterController(view: EditorView, controller: TableDOMController): void {
   viewControllers.get(view)?.delete(controller);
+}
+
+function notifyActiveTableCell(view: EditorView): void {
+  const next = hasActiveTableCell(view);
+  if (activeTableCellState.get(view) === next) return;
+  activeTableCellState.set(view, next);
+  for (const listener of activeTableCellListeners) {
+    listener(view, next);
+  }
+}
+
+/**
+ * Returns `true` while a Styled Table Editor cell in `view` is actively being
+ * edited (focused cell editor in an editable table).
+ */
+export function hasActiveTableCell(view: EditorView | null | undefined): boolean {
+  if (!view) return false;
+  const controllers = viewControllers.get(view);
+  if (!controllers) return false;
+  const active = view.root.activeElement;
+  for (const controller of controllers) {
+    if (controller.hasActiveCell(active)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Subscribes to active Styled Table Editor cell transitions across views so
+ * `FormatBar` updates immediately when focus enters or leaves a table cell.
+ */
+export function subscribeActiveTableCell(listener: ActiveTableCellListener): () => void {
+  activeTableCellListeners.add(listener);
+  return () => {
+    activeTableCellListeners.delete(listener);
+  };
+}
+
+/**
+ * Returns `true` when `state` has the interactive Styled Table Editor enabled
+ * and any selection range overlaps an interactive table block (so raw
+ * CodeMirror block/trigger commands must not mutate its pipe syntax).
+ */
+export function isSelectionInInteractiveTable(state: EditorState | null | undefined): boolean {
+  if (!state || !state.facet(interactiveTableEditorEnabled)) return false;
+  const tables = state.field(tableEditorField, false)?.tables;
+  if (!tables || tables.length === 0) return false;
+  return state.selection.ranges.some((range) =>
+    tables.some((table) => range.from <= table.to && range.to >= table.from),
+  );
+}
+
+/**
+ * Returns `true` when `pos` falls inside an interactive Styled Table Editor
+ * block (`table.from <= pos <= table.to`).
+ */
+export function isPosInInteractiveTable(state: EditorState, pos: number): boolean {
+  if (!state.facet(interactiveTableEditorEnabled)) return false;
+  const tables = state.field(tableEditorField, false)?.tables;
+  if (!tables || tables.length === 0) return false;
+  return tables.some((table) => pos >= table.from && pos <= table.to);
+}
+
+/**
+ * Applies Markdown inline formatting (`bold`, `italic`, or `link`) directly to
+ * the active Styled Table Editor cell's DOM selection, keeping focus in that
+ * cell and committing cleanly to CodeMirror in a single Undo step.
+ */
+export function applyInlineFormatToActiveTableCell(
+  view: EditorView,
+  kind: TableCellInlineFormat,
+): boolean {
+  const controllers = viewControllers.get(view);
+  if (!controllers) return false;
+  const active = view.root.activeElement;
+  for (const controller of controllers) {
+    if (controller.hasActiveCell(active)) {
+      return controller.applyInlineFormat(kind);
+    }
+  }
+  return false;
 }
 
 /**
@@ -993,6 +1229,43 @@ class TableDOMController {
     );
   }
 
+  hasActiveCell(activeElement: Element | null): boolean {
+    if (this.readOnly || this.view.state.readOnly) return false;
+    if (this.editingCell) return true;
+    return activeElement instanceof HTMLElement
+      && this.tableEl.contains(activeElement)
+      && activeElement.classList.contains('cm-table-cell-editor');
+  }
+
+  applyInlineFormat(kind: TableCellInlineFormat): boolean {
+    if (this.readOnly || this.view.state.readOnly) return false;
+    const coords = this.getFocusedCellCoords() ?? this.editingCell;
+    if (!coords) return false;
+    const editor = this.getCellEditorElement(coords.row, coords.col);
+    if (!editor) return false;
+    if (this.editingCell?.row !== coords.row || this.editingCell?.col !== coords.col) {
+      this.enterCellEditMode(coords.row, coords.col);
+    }
+
+    const rawText = editor.textContent ?? '';
+    const caret = getCellCaretInfo(editor);
+    const start = caret ? caret.start : rawText.length;
+    const end = caret ? caret.end : rawText.length;
+    const result = applyInlineFormatToCellText(rawText, start, end, kind);
+
+    this.isComposing = false;
+    editor.textContent = result.text;
+    if (this.view.root.activeElement !== editor) {
+      editor.focus({ preventScroll: true });
+    }
+    setCellSelectionRange(editor, result.selectionStart, result.selectionEnd);
+    this.commitCellEdit(coords.row, coords.col, result.text, true, {
+      isolateFull: true,
+      preserveDomSelection: true,
+    });
+    return true;
+  }
+
   destroy(): void {
     const active = this.view.root.activeElement;
     const hadFocus = active instanceof HTMLElement && this.dom.contains(active);
@@ -1003,6 +1276,7 @@ class TableDOMController {
     this.committingCell = null;
     domControllers.delete(this.dom);
     unregisterController(this.view, this);
+    notifyActiveTableCell(this.view);
 
     if (hadFocus && this.view.dom.isConnected) {
       queueMicrotask(() => {
@@ -1054,6 +1328,7 @@ class TableDOMController {
     if (this.readOnly) {
       this.editingCell = null;
       this.setTableActive(false);
+      notifyActiveTableCell(this.view);
     }
 
     const activeCellEl = previousFocused
@@ -1271,6 +1546,7 @@ class TableDOMController {
     this.setTableActive(true);
     this.syncActiveCellHighlights();
     this.syncControlStates();
+    notifyActiveTableCell(this.view);
   }
 
   private exitCellEditMode(row: number, col: number, commit: boolean): void {
@@ -1292,6 +1568,7 @@ class TableDOMController {
       }
       this.renderCellPreviewElement(editor, row, col);
     }
+    notifyActiveTableCell(this.view);
   }
 
   private reconcileControls(): void {
@@ -1477,6 +1754,7 @@ class TableDOMController {
       this.editingCell = null;
       this.isTableActive = false;
       this.hasEditedSinceFocus = false;
+      notifyActiveTableCell(this.view);
       this.view.dispatch(spec);
       this.view.focus();
       return;
@@ -1708,7 +1986,13 @@ class TableDOMController {
     }
   }
 
-  private commitCellEdit(row: number, col: number, rawText: string, forceNormalizeDom = false): void {
+  private commitCellEdit(
+    row: number,
+    col: number,
+    rawText: string,
+    forceNormalizeDom = false,
+    options: { isolateFull?: boolean; preserveDomSelection?: boolean } = {},
+  ): void {
     if (this.readOnly || this.view.state.readOnly) return;
 
     const latest = this.findCurrentEntry() ?? {
@@ -1719,9 +2003,10 @@ class TableDOMController {
       model: this.model,
     };
 
-    const isolateBefore = !this.hasEditedSinceFocus;
+    const isolateBefore = !options.isolateFull && !this.hasEditedSinceFocus;
     const spec = buildCellEditTransactionSpec(this.view.state, latest, row, col, rawText, {
       isolateBefore,
+      isolateFull: options.isolateFull,
       kind: forceNormalizeDom ? 'cell-commit' : 'cell-input',
     });
     if (!spec) {
@@ -1735,8 +2020,8 @@ class TableDOMController {
       return;
     }
 
-    this.hasEditedSinceFocus = true;
-    this.committingCell = forceNormalizeDom ? null : { row, col };
+    this.hasEditedSinceFocus = !options.isolateFull;
+    this.committingCell = (forceNormalizeDom && !options.preserveDomSelection) ? null : { row, col };
     try {
       this.view.dispatch(spec);
     } finally {
@@ -1984,6 +2269,22 @@ class TableDOMController {
         event.preventDefault();
         event.stopPropagation();
         this.runRedo();
+        return;
+      }
+
+      // Inline Bold / Italic shortcuts directly inside the active table cell,
+      // and suppress Mod+Shift+L (Checklist) so it never mutates pipe syntax.
+      if (mod && !event.altKey && !event.shiftKey && (lowerKey === 'b' || lowerKey === 'i')) {
+        if (!this.readOnly) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.applyInlineFormat(lowerKey === 'b' ? 'bold' : 'italic');
+          return;
+        }
+      }
+      if (mod && event.shiftKey && !event.altKey && lowerKey === 'l') {
+        event.preventDefault();
+        event.stopPropagation();
         return;
       }
 

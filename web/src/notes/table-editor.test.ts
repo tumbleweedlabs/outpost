@@ -9,9 +9,16 @@ import {
   externalSync,
   serializeEditorDoc,
 } from './editor-buffer';
+import {
+  formatSelection,
+  insertLink,
+  setBlockStyle,
+} from './format-commands';
+import { insertItemLinkTrigger } from './item-link-autocomplete';
 import { createStandaloneMarkdownState } from './markdown-editor';
 import { TableWidget } from './styled-widgets';
 import {
+  applyInlineFormatToCellText,
   buildAppendRowTransactionSpec,
   buildCellEditTransactionSpec,
   buildDeleteColumnTransactionSpec,
@@ -25,6 +32,8 @@ import {
   buildSetColumnAlignmentTransactionSpec,
   interactiveTableEditorEnabled,
   isInteractiveTableNode,
+  isPosInInteractiveTable,
+  isSelectionInInteractiveTable,
   resolveTableKeyAction,
   tableEditorField,
   TableEditorWidget,
@@ -655,5 +664,131 @@ describe('table-cell-markdown: inline preview AST and dangerous scheme rejection
     expect(parseTableCellInline('- Not a list')).toEqual([{ kind: 'text', text: '- Not a list' }]);
     expect(parseTableCellInline('> Not a quote')).toEqual([{ kind: 'text', text: '> Not a quote' }]);
     expect(parseTableCellInline('---')).toEqual([{ kind: 'text', text: '---' }]);
+  });
+});
+
+describe('applyInlineFormatToCellText and interactive table command guards', () => {
+  it('applies and toggles Bold, Italic, and Link cleanly on cell selections and collapsed carets while sanitizing newlines', () => {
+    // Bold wrap & toggle off (surrounding and self-wrapped).
+    expect(applyInlineFormatToCellText('hello world', 0, 5, 'bold')).toEqual({
+      text: '**hello** world',
+      selectionStart: 2,
+      selectionEnd: 7,
+    });
+    expect(applyInlineFormatToCellText('**hello** world', 2, 7, 'bold')).toEqual({
+      text: 'hello world',
+      selectionStart: 0,
+      selectionEnd: 5,
+    });
+    expect(applyInlineFormatToCellText('**hello**', 0, 9, 'bold')).toEqual({
+      text: 'hello',
+      selectionStart: 0,
+      selectionEnd: 5,
+    });
+    expect(applyInlineFormatToCellText('hello', 5, 5, 'bold')).toEqual({
+      text: 'hello****',
+      selectionStart: 7,
+      selectionEnd: 7,
+    });
+    expect(applyInlineFormatToCellText('hello****', 7, 7, 'bold')).toEqual({
+      text: 'hello',
+      selectionStart: 5,
+      selectionEnd: 5,
+    });
+
+    // Italic wrap & toggle off without clobbering **bold** marks.
+    expect(applyInlineFormatToCellText('hello world', 6, 11, 'italic')).toEqual({
+      text: 'hello *world*',
+      selectionStart: 7,
+      selectionEnd: 12,
+    });
+    expect(applyInlineFormatToCellText('hello *world*', 7, 12, 'italic')).toEqual({
+      text: 'hello world',
+      selectionStart: 6,
+      selectionEnd: 11,
+    });
+    expect(applyInlineFormatToCellText('**bold**', 2, 6, 'italic')).toEqual({
+      text: '***bold***',
+      selectionStart: 3,
+      selectionEnd: 7,
+    });
+    expect(applyInlineFormatToCellText('***bold***', 3, 7, 'italic')).toEqual({
+      text: '**bold**',
+      selectionStart: 2,
+      selectionEnd: 6,
+    });
+    expect(applyInlineFormatToCellText('', 0, 0, 'italic')).toEqual({
+      text: '**',
+      selectionStart: 1,
+      selectionEnd: 1,
+    });
+    expect(applyInlineFormatToCellText('**', 1, 1, 'italic')).toEqual({
+      text: '',
+      selectionStart: 0,
+      selectionEnd: 0,
+    });
+
+    // Link wraps selection or inserts placeholder and selects https://.
+    expect(applyInlineFormatToCellText('Read Docs now', 5, 9, 'link')).toEqual({
+      text: 'Read [Docs](https://) now',
+      selectionStart: 12,
+      selectionEnd: 20,
+    });
+    expect(applyInlineFormatToCellText('See ', 4, 4, 'link')).toEqual({
+      text: 'See [link text](https://)',
+      selectionStart: 16,
+      selectionEnd: 24,
+    });
+
+    // Embedded newlines are sanitized to single spaces so pipe rows cannot split.
+    expect(applyInlineFormatToCellText('line1\nline2', 0, 11, 'bold')).toEqual({
+      text: '**line1 line2**',
+      selectionStart: 2,
+      selectionEnd: 13,
+    });
+  });
+
+  it('guards block styles, raw inline format commands, and @ trigger inside interactive Styled tables while leaving Raw mode editable', () => {
+    const doc = `Intro\n\n${SAMPLE_TABLE}\n\nOutro`;
+    const tableStart = doc.indexOf('| Key');
+    const insideTablePos = tableStart + 4;
+
+    const styledInside = createMarkdownEditorState({
+      doc,
+      mode: 'styled',
+      modeCompartment: new Compartment(),
+    }).update({ selection: EditorSelection.cursor(insideTablePos) }).state;
+
+    expect(isSelectionInInteractiveTable(styledInside)).toBe(true);
+    expect(isPosInInteractiveTable(styledInside, insideTablePos)).toBe(true);
+    expect(isPosInInteractiveTable(styledInside, 0)).toBe(false);
+
+    for (const command of [
+      setBlockStyle('heading'),
+      setBlockStyle('checklist'),
+      setBlockStyle('bullets'),
+      setBlockStyle('code'),
+      setBlockStyle('body'),
+      formatSelection('bold'),
+      formatSelection('italic'),
+      insertLink,
+      insertItemLinkTrigger,
+    ]) {
+      let dispatched = false;
+      expect(command({ state: styledInside, dispatch: () => { dispatched = true; } })).toBe(false);
+      expect(dispatched).toBe(false);
+    }
+
+    // Raw mode disables the interactive table editor, so raw Markdown editing still works.
+    const rawInside = createMarkdownEditorState({
+      doc,
+      mode: 'raw',
+      modeCompartment: new Compartment(),
+    }).update({ selection: EditorSelection.cursor(insideTablePos) }).state;
+
+    expect(isSelectionInInteractiveTable(rawInside)).toBe(false);
+    let rawDispatched = false;
+    expect(formatSelection('bold')({ state: rawInside, dispatch: () => { rawDispatched = true; } })).toBe(true);
+    expect(rawDispatched).toBe(true);
   });
 });

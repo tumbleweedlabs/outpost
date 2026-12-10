@@ -1,7 +1,7 @@
 import type { EditorView } from '@codemirror/view';
 import { Table2 } from 'lucide-react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TooltipProvider } from '../components/ui/icon-button';
 import {
   computeExpandedFormatBarWidth,
@@ -12,6 +12,7 @@ import {
   type FormatBarInsertAction,
   type FormatBarSurface,
 } from './format-bar';
+import * as tableEditor from './table-editor';
 
 const nullViewRef: { current: EditorView | null } = { current: null };
 
@@ -175,5 +176,41 @@ describe('FormatBar rendering by surface', () => {
     expect(workbenchHtml).not.toContain('data-insert-action="item-link"');
     expect(workbenchHtml).not.toContain('data-insert-action="table"');
     expect(workbenchHtml).not.toContain('data-insert-action="custom-insert"');
+  });
+});
+
+describe('FormatBar active Styled table cell state', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('disables Text style, Checklist, and @ Link Outpost item while keeping Bold, Italic, Link, Table, and Horizontal rule enabled', () => {
+    vi.spyOn(tableEditor, 'hasActiveTableCell').mockReturnValue(true);
+
+    const html = renderToStaticMarkup(
+      <TooltipProvider>
+        <FormatBar
+          viewRef={{ current: {} as EditorView }}
+          active={{ bold: true, italic: true, strike: false, block: 'checklist' }}
+          surface="notes"
+        />
+      </TooltipProvider>,
+    );
+
+    const buttonTag = (ariaLabel: string) =>
+      new RegExp(`<button[^>]*aria-label="${ariaLabel}"[^>]*>`).exec(html)?.[0] ?? '';
+
+    expect(buttonTag('Text style')).toContain('disabled=""');
+    expect(buttonTag('Checklist')).toContain('disabled=""');
+    expect(buttonTag('Checklist')).toContain('aria-pressed="false"');
+    expect(buttonTag('Link Outpost item')).toContain('disabled=""');
+
+    expect(buttonTag('Bold')).not.toContain('disabled=');
+    expect(buttonTag('Bold')).toContain('aria-pressed="false"');
+    expect(buttonTag('Italic')).not.toContain('disabled=');
+    expect(buttonTag('Italic')).toContain('aria-pressed="false"');
+    expect(buttonTag('Link')).not.toContain('disabled=');
+    expect(buttonTag('Table')).not.toContain('disabled=');
+    expect(buttonTag('Horizontal rule')).not.toContain('disabled=');
   });
 });
