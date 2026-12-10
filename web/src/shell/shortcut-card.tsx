@@ -117,7 +117,7 @@ export function ShortcutCard({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
-      if (document.querySelector('.dialog[data-open], dialog[open], [role="menu"]')) return;
+      if (document.querySelector('.dialog[data-open], dialog[open], [role="menu"], [data-pillar-switcher]')) return;
       event.preventDefault();
       event.stopPropagation();
       close();
@@ -133,7 +133,7 @@ export function ShortcutCard({
       if (event.defaultPrevented || event.isComposing) return;
       if (['Control', 'Meta', 'Alt', 'Shift'].includes(event.key)) return;
       if (isEditingTarget(event.composedPath()[0])) return;
-      if (document.querySelector('.dialog[data-open], dialog[open]:not([data-draft-editor]), [role="menu"]')) return;
+      if (document.querySelector('.dialog[data-open], dialog[open]:not([data-draft-editor]), [role="menu"], [data-pillar-switcher]')) return;
       const target = event.target instanceof HTMLElement ? event.target : null;
       const onCardControl = Boolean(
         target && target !== cardRef.current && cardRef.current?.contains(target) && target.closest('a[href], button'),
