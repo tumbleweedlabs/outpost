@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 
@@ -44,13 +45,29 @@ type MailConversationSummary struct {
 	SnoozedUntil   string `json:"snoozed_until,omitempty" doc:"When the conversation comes back to the Inbox, while it is snoozed."`
 }
 
+// MailThreadDraftResource is one draft linked to a conversation: either an
+// Outpost draft (kind="draft", id="drf_...") or an unowned remote draft synced
+// from a provider's Drafts folder (kind="message", id="msg_...").
+type MailThreadDraftResource struct {
+	ID         string        `json:"id" doc:"Draft identifier (drf_...) for kind=draft or synced message identifier (msg_...) for kind=message."`
+	Kind       string        `json:"kind" enum:"draft,message" doc:"Whether this draft lives in Outpost (draft) or is an unowned remote copy in Drafts (message)."`
+	SourceKind string        `json:"source_kind" enum:",reply,reply_all,forward" doc:"reply, reply_all, forward, or empty for a remote draft."`
+	To         []MailAddress `json:"to" nullable:"false"`
+	Cc         []MailAddress `json:"cc" nullable:"false"`
+	Subject    string        `json:"subject"`
+	Snippet    string        `json:"snippet"`
+	UpdatedAt  string        `json:"updated_at"`
+}
+
 // MailConversation is the reading-pane view of GET /api/v1/mail/conversations/{id}.
 type MailConversation struct {
 	ID        string `json:"id"`
 	AccountID string `json:"account_id"`
 	Subject   string `json:"subject"`
-	// Messages lists each message once, newest first.
+	// Messages lists each non-draft message once, newest first.
 	Messages []MailConversationMessage `json:"messages"`
+	// Drafts lists deduplicated thread-linked drafts, newest first.
+	Drafts []MailThreadDraftResource `json:"drafts" nullable:"false" doc:"Deduplicated drafts linked to this conversation, newest first."`
 }
 
 // MailConversationMessage is one message of a conversation. Its fields come
@@ -135,46 +152,62 @@ func (s *Service) ListConversations(ctx context.Context, workspaceID string, par
 	})
 }
 
-// GetConversation returns every message of a conversation once, newest first.
+// GetConversation returns every non-draft message of a conversation once,
+// newest first, along with any deduplicated drafts linked to the conversation.
 // Messages whose only copies are in Trash or Spam are left out unless
 // includeTrash is set.
 func (s *Service) GetConversation(ctx context.Context, workspaceID, threadID string, includeTrash bool) (MailConversation, error) {
 	if !id.IsValid(id.PrefixThread, threadID) {
 		return MailConversation{}, ErrConversationNotFound
 	}
-	q := s.store.Queries()
-	rows, err := q.ListMailConversationMessages(ctx, sqlcgen.ListMailConversationMessagesParams{
-		WorkspaceID:   workspaceID,
-		ThreadIds:     []string{threadID},
-		IncludeHidden: boolToInt64(includeTrash),
-	})
-	if err != nil {
-		return MailConversation{}, err
-	}
-	if len(rows) == 0 {
-		// The conversation may have merged into another one since the link
-		// was made; its old ID then names the one it joined.
-		target, err := q.GetMailThreadAlias(ctx, sqlcgen.GetMailThreadAliasParams{
-			WorkspaceID: workspaceID, OldThreadID: threadID,
-		})
-		if errors.Is(err, sql.ErrNoRows) || (err == nil && target == threadID) {
-			return MailConversation{}, ErrConversationNotFound
-		}
-		if err != nil {
-			return MailConversation{}, err
-		}
-		threadID = target
+	var (
+		rows           []sqlcgen.ListMailConversationMessagesRow
+		drafts         []MailThreadDraftResource
+		draftAccountID string
+	)
+	err := s.store.ReadTxSQL(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		q := sqlcgen.New(tx)
+		var err error
 		rows, err = q.ListMailConversationMessages(ctx, sqlcgen.ListMailConversationMessagesParams{
 			WorkspaceID:   workspaceID,
 			ThreadIds:     []string{threadID},
 			IncludeHidden: boolToInt64(includeTrash),
 		})
 		if err != nil {
-			return MailConversation{}, err
+			return err
 		}
 		if len(rows) == 0 {
-			return MailConversation{}, ErrConversationNotFound
+			// The conversation may have merged into another one since the link
+			// was made; its old ID then names the one it joined.
+			target, aerr := q.GetMailThreadAlias(ctx, sqlcgen.GetMailThreadAliasParams{
+				WorkspaceID: workspaceID, OldThreadID: threadID,
+			})
+			if aerr != nil && !errors.Is(aerr, sql.ErrNoRows) {
+				return aerr
+			}
+			if aerr == nil && target != "" && target != threadID {
+				threadID = target
+				rows, err = q.ListMailConversationMessages(ctx, sqlcgen.ListMailConversationMessagesParams{
+					WorkspaceID:   workspaceID,
+					ThreadIds:     []string{threadID},
+					IncludeHidden: boolToInt64(includeTrash),
+				})
+				if err != nil {
+					return err
+				}
+			}
 		}
+		drafts, draftAccountID, err = listConversationDraftsTx(ctx, tx, workspaceID, threadID)
+		if err != nil {
+			return err
+		}
+		if len(rows) == 0 && len(drafts) == 0 {
+			return ErrConversationNotFound
+		}
+		return nil
+	})
+	if err != nil {
+		return MailConversation{}, err
 	}
 
 	type group struct {
@@ -189,6 +222,9 @@ func (s *Service) GetConversation(ctx context.Context, workspaceID, threadID str
 	groups := map[string]*group{}
 	for _, r := range rows { // newest first
 		m := r.MailMessage
+		if m.IsDraft != 0 || r.FolderRole == RoleDrafts {
+			continue
+		}
 		key := copyKey(m.ID, m.MessageIDHeader)
 		g, ok := groups[key]
 		rank := copyRank(r.FolderRole)
@@ -206,6 +242,9 @@ func (s *Service) GetConversation(ctx context.Context, workspaceID, threadID str
 			g.pinnedAt = m.PinnedAt
 		}
 	}
+	if len(order) == 0 && len(drafts) == 0 {
+		return MailConversation{}, ErrConversationNotFound
+	}
 	// Newest first by the copy each message shows, so the time on screen and
 	// the order agree even when a newer copy sits in another folder.
 	sort.SliceStable(order, func(i, j int) bool {
@@ -215,10 +254,18 @@ func (s *Service) GetConversation(ctx context.Context, workspaceID, threadID str
 		}
 		return a.ID > b.ID
 	})
+	accountID := draftAccountID
+	if len(rows) > 0 {
+		accountID = rows[0].MailMessage.MailAccountID
+	}
 	conv := MailConversation{
 		ID:        threadID,
-		AccountID: rows[0].MailMessage.MailAccountID,
+		AccountID: accountID,
 		Messages:  make([]MailConversationMessage, 0, len(order)),
+		Drafts:    drafts,
+	}
+	if conv.Drafts == nil {
+		conv.Drafts = []MailThreadDraftResource{}
 	}
 	for _, key := range order {
 		g := groups[key]
@@ -229,8 +276,83 @@ func (s *Service) GetConversation(ctx context.Context, workspaceID, threadID str
 		sum.IsPinned = g.pinnedAt != ""
 		conv.Messages = append(conv.Messages, MailConversationMessage{MailMessageSummary: sum, CopyIDs: g.copies})
 	}
-	conv.Subject = conv.Messages[len(conv.Messages)-1].Subject
+	if len(conv.Messages) > 0 {
+		conv.Subject = conv.Messages[len(conv.Messages)-1].Subject
+	} else if len(conv.Drafts) > 0 {
+		conv.Subject = conv.Drafts[0].Subject
+	}
 	return conv, nil
+}
+
+// listConversationDraftsTx returns deduplicated local Outpost drafts and
+// unowned remote IMAP drafts linked to threadID (resolving mail_thread_aliases
+// on read as defense-in-depth), ordered newest first, plus the account ID of
+// the newest draft (used when a conversation holds only drafts).
+func listConversationDraftsTx(ctx context.Context, tx *sql.Tx, workspaceID, threadID string) ([]MailThreadDraftResource, string, error) {
+	const threadDraftsSQL = `
+WITH thread_drafts (kind, id, account_id, source_kind, to_json, cc_json, subject, snippet, updated_at) AS (
+    SELECT 'draft', d.id, d.mail_account_id, d.source_kind, d.to_json, d.cc_json, d.subject, d.snippet, d.updated_at
+    FROM mail_drafts d
+    WHERE d.workspace_id = ?
+      AND d.thread_id <> ''
+      AND (
+          d.thread_id = ?
+          OR EXISTS (
+              SELECT 1 FROM mail_thread_aliases a
+              WHERE a.workspace_id = d.workspace_id
+                AND a.old_thread_id = d.thread_id
+                AND a.thread_id = ?
+          )
+      )
+    UNION ALL
+    SELECT 'message', m.id, m.mail_account_id, '', m.to_json, m.cc_json, m.subject, m.snippet, m.received_at
+    FROM mail_messages m
+    JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
+    WHERE m.workspace_id = ?
+      AND f.role = 'drafts'
+      AND (
+          m.thread_id = ?
+          OR EXISTS (
+              SELECT 1 FROM mail_thread_aliases a
+              WHERE a.workspace_id = m.workspace_id
+                AND a.old_thread_id = m.thread_id
+                AND a.thread_id = ?
+          )
+      )` + unownedRemoteDraftWhere + `
+)
+SELECT kind, id, account_id, source_kind, to_json, cc_json, subject, snippet, updated_at
+FROM thread_drafts
+ORDER BY updated_at DESC, id DESC`
+
+	rows, err := tx.QueryContext(ctx, threadDraftsSQL, workspaceID, threadID, threadID, workspaceID, threadID, threadID)
+	if err != nil {
+		return nil, "", fmt.Errorf("list conversation drafts: %w", err)
+	}
+	defer rows.Close()
+
+	out := []MailThreadDraftResource{}
+	firstAccountID := ""
+	for rows.Next() {
+		var (
+			item      MailThreadDraftResource
+			accountID string
+			toJSON    string
+			ccJSON    string
+		)
+		if err := rows.Scan(&item.Kind, &item.ID, &accountID, &item.SourceKind, &toJSON, &ccJSON, &item.Subject, &item.Snippet, &item.UpdatedAt); err != nil {
+			return nil, "", err
+		}
+		if firstAccountID == "" {
+			firstAccountID = accountID
+		}
+		item.To = decodeAddressList(toJSON)
+		item.Cc = decodeAddressList(ccJSON)
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", err
+	}
+	return out, firstAccountID, nil
 }
 
 func conversationSummary(head sqlcgen.MailMessage, stats []sqlcgen.ListMailConversationStatsRow) MailConversationSummary {

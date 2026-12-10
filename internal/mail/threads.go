@@ -2,6 +2,8 @@ package mail
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"sort"
 
 	"github.com/tumbleweedlabs/outpost/internal/db"
@@ -357,11 +359,105 @@ func (s *Service) assignThreads(ctx context.Context, q *sqlcgen.Queries, workspa
 		}); err != nil {
 			return err
 		}
+		if err := q.RepointMailDraftThreads(ctx, sqlcgen.RepointMailDraftThreadsParams{
+			NewThreadID: to, WorkspaceID: workspaceID, OldThreadID: old,
+		}); err != nil {
+			return err
+		}
 		if err := repointSnoozesTx(ctx, q, workspaceID, old, to); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// resolveThreadAliasTx follows mail_thread_aliases so callers always store or
+// read the canonical conversation thread_id after thread merges.
+func resolveThreadAliasTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, threadID string) (string, error) {
+	if threadID == "" {
+		return "", nil
+	}
+	target, err := q.GetMailThreadAlias(ctx, sqlcgen.GetMailThreadAliasParams{
+		WorkspaceID: workspaceID,
+		OldThreadID: threadID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return threadID, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if target == "" {
+		return threadID, nil
+	}
+	return target, nil
+}
+
+// resolveDraftThreadByHeadersTx resolves the canonical conversation thread_id
+// (and matched non-draft parent message ID, when found) for a draft from its
+// In-Reply-To and References headers, searching nearest ancestor first and
+// excluding excludeMessageID (the remote draft row itself, if any).
+func resolveDraftThreadByHeadersTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	workspaceID, accountID, excludeMessageID, inReplyTo string,
+	references []string,
+) (parentMessageID, threadID string, err error) {
+	seen := make(map[string]struct{}, len(references)+1)
+	candidates := make([]string, 0, len(references)+1)
+	add := func(raw string) {
+		norm := threading.Normalize(raw)
+		if norm == "" {
+			return
+		}
+		if _, dup := seen[norm]; dup {
+			return
+		}
+		seen[norm] = struct{}{}
+		candidates = append(candidates, norm)
+	}
+	add(inReplyTo)
+	for i := len(references) - 1; i >= 0; i-- {
+		add(references[i])
+	}
+	for _, ref := range candidates {
+		rows, err := q.FindMailMessageAndThreadByMessageIDHeader(ctx, sqlcgen.FindMailMessageAndThreadByMessageIDHeaderParams{
+			WorkspaceID:      workspaceID,
+			MailAccountID:    accountID,
+			Ref:              ref,
+			ExcludeMessageID: excludeMessageID,
+		})
+		if err != nil {
+			return "", "", err
+		}
+		if len(rows) > 0 && rows[0].ThreadID != "" {
+			tid, err := resolveThreadAliasTx(ctx, q, workspaceID, rows[0].ThreadID)
+			if err != nil {
+				return "", "", err
+			}
+			return rows[0].ID, tid, nil
+		}
+		refRows, err := q.FindMailMessageAndThreadByRef(ctx, sqlcgen.FindMailMessageAndThreadByRefParams{
+			WorkspaceID:      workspaceID,
+			MailAccountID:    accountID,
+			Ref:              ref,
+			ExcludeMessageID: excludeMessageID,
+		})
+		if err != nil {
+			return "", "", err
+		}
+		if len(refRows) > 0 && refRows[0].ThreadID != "" {
+			tid, err := resolveThreadAliasTx(ctx, q, workspaceID, refRows[0].ThreadID)
+			if err != nil {
+				return "", "", err
+			}
+			// A ref match locates the thread via a sibling or descendant that
+			// also referenced ref, not the parent message itself, so leave
+			// parentMessageID empty.
+			return "", tid, nil
+		}
+	}
+	return "", "", nil
 }
 
 // sortThreadRows orders rows oldest first, then by ID, so threading the same
