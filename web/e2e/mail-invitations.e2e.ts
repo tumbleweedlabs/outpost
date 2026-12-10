@@ -167,6 +167,10 @@ test('explains why an invitation cannot be answered when the account cannot send
   const accept = card.getByRole('button', { name: 'Accept', exact: true });
   await expect(accept).toHaveAttribute('aria-disabled', 'true');
   await expect(card).toContainText(`Set up sending for ${me} in Mail settings to answer invitations.`);
+  const propose = card.getByRole('button', { name: 'Propose new time', exact: true });
+  await expect(propose).toHaveAttribute('aria-disabled', 'true');
+  await expect(card.getByTestId('mail-invite-counter-blocked'))
+    .toContainText(`Set up sending for ${me} in Mail settings to propose a new time.`);
   expect(await fakeMail.smtpMessages()).toEqual([]);
 });
 
@@ -495,4 +499,329 @@ test('answers a single-occurrence REQUEST and applies a single-occurrence REPLY 
   await expect(page.getByRole('dialog', { name: 'Product sync' })
     .getByTestId('calendar-attendee-statuses').getByRole('listitem').filter({ hasText: 'bob@example.com' }))
     .toContainText('Pending');
+});
+
+test('proposes a new time from Mail and handles incoming counter-proposals and declined proposals', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setTimezone(context, origin, 'UTC');
+  const work = await post<components['schemas']['CalendarResource']>(context, origin, '/calendars', { name: 'Work' });
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+    smtp_host: fakeMail.smtpHost,
+    smtp_port: fakeMail.smtpPort,
+    smtp_security: 'local_bridge',
+  });
+
+  // 1. Attendee proposes a new time from an incoming REQUEST in Mail.
+  await deliver(
+    context,
+    origin,
+    fakeMail,
+    account.id,
+    'Invitation: Trail planning',
+    message(
+      'Invitation: Trail planning',
+      'counter-req-1',
+      'REQUEST',
+      invite({
+        method: 'REQUEST',
+        sequence: 0,
+        start: '2030-01-15T15:00:00Z'.replace(/[-:]/g, ''),
+        end: '2030-01-15T16:00:00Z'.replace(/[-:]/g, ''),
+        location: 'Ranger station',
+      }),
+    ),
+  );
+
+  await page.goto('/mail');
+  const reqCard = await open(page, 'Invitation: Trail planning');
+  await reqCard.getByRole('combobox', { name: 'Save to' }).selectOption(work.id);
+  await reqCard.getByRole('button', { name: 'Propose new time', exact: true }).click();
+  const form = reqCard.getByTestId('counter-proposal-form');
+  await expect(form).toBeVisible();
+  await expect(form.getByRole('radio', { name: 'Maybe' })).toBeChecked();
+
+  // Changing Start auto-shifts End by the original 1-hour duration.
+  const startInput = form.getByLabel('Start', { exact: true });
+  const endInput = form.getByLabel('End', { exact: true });
+  await startInput.fill('2030-01-15T17:00');
+  await expect(endInput).toHaveValue(/^2030-01-15T18:00/);
+  await form.getByRole('radio', { name: 'Decline' }).check();
+  await form.getByLabel('Note (optional)').fill('Two hours later works better.');
+  await form.getByRole('button', { name: 'Send proposal', exact: true }).click();
+
+  await expect(form).toHaveCount(0);
+  await expect(reqCard.getByTestId('mail-invite-status')).toHaveText('Time proposal sent.');
+  await expect(reqCard.getByRole('button', { name: 'Decline', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+  await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(1);
+  const [sentCounter] = await fakeMail.smtpMessages();
+  expect(sentCounter!.to).toEqual(['ada@example.com']);
+  expect(sentCounter!.data).toContain('METHOD:COUNTER');
+  expect(sentCounter!.data).toMatch(/PARTSTAT=(3D)?DECLINED/);
+  expect(sentCounter!.data).toContain('Two hours later works better.');
+
+  // 2. Organizer receives incoming METHOD:COUNTER with clash against proposed slot & accepts it.
+  await post(context, origin, '/calendar/events', {
+    calendar_id: work.id,
+    icalendar: [
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN',
+      'BEGIN:VEVENT',
+      'UID:clash-slot@example.test',
+      'DTSTAMP:20291201T120000Z',
+      'DTSTART:20300410T183000Z',
+      'DTEND:20300410T193000Z',
+      'SUMMARY:Budget review',
+      'END:VEVENT', 'END:VCALENDAR', '',
+    ].join('\r\n'),
+  });
+  const hostedEvent = await post<components['schemas']['CalendarEventDocument']>(context, origin, '/calendar/events', {
+    calendar_id: work.id,
+    icalendar: [
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN',
+      'BEGIN:VEVENT',
+      'UID:hosted-counter-accept@example.test',
+      'SEQUENCE:0',
+      'DTSTAMP:20291201T120000Z',
+      'DTSTART:20300410T150000Z',
+      'DTEND:20300410T160000Z',
+      'SUMMARY:Roadmap review',
+      `ORGANIZER;CN=Alice:mailto:${me}`,
+      'ATTENDEE;CN=Bob Guest;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bob@example.com',
+      'END:VEVENT', 'END:VCALENDAR', '',
+    ].join('\r\n'),
+  });
+
+  const counterAcceptICS = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:COUNTER',
+    'BEGIN:VEVENT',
+    'UID:hosted-counter-accept@example.test',
+    'SEQUENCE:0',
+    'DTSTAMP:20291202T120000Z',
+    'DTSTART:20300410T180000Z',
+    'DTEND:20300410T190000Z',
+    'SUMMARY:Roadmap review',
+    'COMMENT:Can we do 6 PM UTC?',
+    `ORGANIZER;CN=Alice:mailto:${me}`,
+    'ATTENDEE;CN=Bob Guest;PARTSTAT=TENTATIVE:mailto:bob@example.com',
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+
+  const rawCounterAccept = [
+    'From: Bob Guest <bob@example.com>',
+    `To: ${me}`,
+    'Subject: New time proposed: Roadmap review',
+    'Message-ID: <bob-counter-accept-1@example.com>',
+    'Date: Sun, 02 Dec 2029 12:00:00 +0000',
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/alternative; boundary="alt"',
+    '',
+    '--alt',
+    'Content-Type: text/plain; charset=utf-8',
+    '',
+    'Can we do 6 PM UTC?',
+    '--alt',
+    'Content-Type: text/calendar; charset=utf-8; method=COUNTER',
+    '',
+    counterAcceptICS,
+    '--alt--',
+    '',
+  ].join('\r\n');
+
+  await deliver(context, origin, fakeMail, account.id, 'New time proposed: Roadmap review', rawCounterAccept);
+  const acceptCard = await open(page, 'New time proposed: Roadmap review');
+  await expect(acceptCard).toContainText('New time proposed');
+  await expect(acceptCard.getByTestId('mail-invite-original-time')).toContainText('Apr 10, 2030 · 3:00 PM – 4:00 PM');
+  await expect(acceptCard.getByTestId('mail-invite-proposed-time')).toContainText('Apr 10, 2030 · 6:00 PM – 7:00 PM');
+  await expect(acceptCard.getByTestId('mail-invite-clash')).toContainText('Proposed time clashes with Budget review');
+  await expect(acceptCard.getByTestId('mail-invite-comment')).toContainText('Can we do 6 PM UTC?');
+
+  await acceptCard.getByRole('button', { name: 'Accept new time', exact: true }).click();
+  await expect(acceptCard.getByTestId('mail-invite-counter-decision')).toHaveText('Accepted new time');
+  await expect(acceptCard.getByRole('button', { name: 'Accept new time', exact: true })).toHaveCount(0);
+
+  // Persists across reload and moved the organizer's Calendar event.
+  await page.reload();
+  const reloadedAccept = await open(page, 'New time proposed: Roadmap review');
+  await expect(reloadedAccept.getByTestId('mail-invite-counter-decision')).toHaveText('Accepted new time');
+  const updatedEvent = await context.request.get(`${origin}/api/v1/calendar/events/${hostedEvent.id}`);
+  expect((await updatedEvent.json()).start).toBe('2030-04-10T18:00:00Z');
+
+  // 3. Organizer declines another proposal with an optional note, then handles 409 counter_outdated cleanly.
+  const hostedDecline = await post<components['schemas']['CalendarEventDocument']>(context, origin, '/calendar/events', {
+    calendar_id: work.id,
+    icalendar: [
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN',
+      'BEGIN:VEVENT',
+      'UID:hosted-counter-decline@example.test',
+      'SEQUENCE:0',
+      'DTSTAMP:20291201T120000Z',
+      'DTSTART:20300412T150000Z',
+      'DTEND:20300412T160000Z',
+      'SUMMARY:Launch prep',
+      `ORGANIZER;CN=Alice:mailto:${me}`,
+      'ATTENDEE;CN=Bob Guest;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bob@example.com',
+      'END:VEVENT', 'END:VCALENDAR', '',
+    ].join('\r\n'),
+  });
+
+  const counterDeclineICS = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:COUNTER',
+    'BEGIN:VEVENT',
+    'UID:hosted-counter-decline@example.test',
+    'SEQUENCE:0',
+    'DTSTAMP:20291203T120000Z',
+    'DTSTART:20300412T190000Z',
+    'DTEND:20300412T200000Z',
+    'SUMMARY:Launch prep',
+    `ORGANIZER;CN=Alice:mailto:${me}`,
+    'ATTENDEE;CN=Bob Guest;PARTSTAT=TENTATIVE:mailto:bob@example.com',
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+
+  const rawCounterDecline = [
+    'From: Bob Guest <bob@example.com>',
+    `To: ${me}`,
+    'Subject: New time proposed: Launch prep',
+    'Message-ID: <bob-counter-decline-1@example.com>',
+    'Date: Mon, 03 Dec 2029 12:00:00 +0000',
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/alternative; boundary="alt"',
+    '',
+    '--alt',
+    'Content-Type: text/plain; charset=utf-8',
+    '',
+    'Could we move Launch prep?',
+    '--alt',
+    'Content-Type: text/calendar; charset=utf-8; method=COUNTER',
+    '',
+    counterDeclineICS,
+    '--alt--',
+    '',
+  ].join('\r\n');
+
+  await deliver(context, origin, fakeMail, account.id, 'New time proposed: Launch prep', rawCounterDecline);
+  const declineCard = await open(page, 'New time proposed: Launch prep');
+  await declineCard.getByRole('button', { name: 'Decline proposal', exact: true }).click();
+  const declineForm = declineCard.getByTestId('mail-invite-decline-form');
+  await declineForm.getByLabel('Note for guest (optional)').fill('We need to stick with the original slot.');
+  await declineForm.getByRole('button', { name: 'Send decline', exact: true }).click();
+  await expect(declineCard.getByTestId('mail-invite-counter-decision')).toHaveText('Declined proposal');
+
+  await expect.poll(async () => (await fakeMail.smtpMessages()).some((m) => m.data.includes('METHOD:DECLINECOUNTER'))).toBe(true);
+  const declineMail = (await fakeMail.smtpMessages()).find((m) => m.data.includes('METHOD:DECLINECOUNTER'))!;
+  expect(declineMail.to).toEqual(['bob@example.com']);
+  expect(declineMail.data).toContain('We need to stick with the original slot.');
+
+  // 4. Outdated proposal returns 409 counter_outdated when the event moved after the card loaded.
+  const counterOutdatedICS = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:COUNTER',
+    'BEGIN:VEVENT',
+    'UID:hosted-counter-decline@example.test',
+    'SEQUENCE:0',
+    'DTSTAMP:20291204T120000Z',
+    'DTSTART:20300412T200000Z',
+    'DTEND:20300412T210000Z',
+    'SUMMARY:Launch prep',
+    `ORGANIZER;CN=Alice:mailto:${me}`,
+    'ATTENDEE;CN=Bob Guest;PARTSTAT=TENTATIVE:mailto:bob@example.com',
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+  const rawCounterOutdated = [
+    'From: Bob Guest <bob@example.com>',
+    `To: ${me}`,
+    'Subject: Second time proposed: Launch prep',
+    'Message-ID: <bob-counter-outdated-1@example.com>',
+    'Date: Tue, 04 Dec 2029 12:00:00 +0000',
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/alternative; boundary="alt"',
+    '',
+    '--alt',
+    'Content-Type: text/plain; charset=utf-8',
+    '',
+    'How about 8 PM?',
+    '--alt',
+    'Content-Type: text/calendar; charset=utf-8; method=COUNTER',
+    '',
+    counterOutdatedICS,
+    '--alt--',
+    '',
+  ].join('\r\n');
+
+  await deliver(context, origin, fakeMail, account.id, 'Second time proposed: Launch prep', rawCounterOutdated);
+  const outdatedCard = await open(page, 'Second time proposed: Launch prep');
+  await expect(outdatedCard.getByRole('button', { name: 'Accept new time', exact: true })).toBeVisible();
+
+  // Organizer moves the event behind the scenes, bumping SEQUENCE to 1.
+  const patchResp = await context.request.patch(`${origin}/api/v1/calendar/events/${hostedDecline.id}`, {
+    headers: { Origin: origin, 'If-Match': hostedDecline.etag },
+    data: { start: '2030-04-12T16:00:00', end: '2030-04-12T17:00:00', timezone: 'UTC' },
+  });
+  await expect(patchResp).toBeOK();
+
+  await outdatedCard.getByRole('button', { name: 'Accept new time', exact: true }).click();
+  await expect(outdatedCard.getByRole('alert')).toContainText('This event has moved since this time was proposed');
+  await expect(outdatedCard.getByRole('button', { name: 'Accept new time', exact: true })).toHaveCount(0);
+  await expect(outdatedCard.getByTestId('mail-invite-counter-outdated')).toHaveCount(0);
+
+  // 5. Attendee receives trusted and untrusted METHOD:DECLINECOUNTER cards.
+  const declineCounterICS = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:DECLINECOUNTER',
+    'BEGIN:VEVENT',
+    'UID:trail-planning@example.com',
+    'SEQUENCE:0',
+    'DTSTAMP:20291205T120000Z',
+    'DTSTART:20300115T150000Z',
+    'DTEND:20300115T160000Z',
+    'SUMMARY:Trail planning',
+    'COMMENT:Sorry, the ranger station closes early.',
+    'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
+    `ATTENDEE;CN=Alice:mailto:${me}`,
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+
+  await deliver(
+    context,
+    origin,
+    fakeMail,
+    account.id,
+    'Time proposal declined: Trail planning',
+    message('Time proposal declined: Trail planning', 'decline-counter-trusted', 'DECLINECOUNTER', declineCounterICS),
+  );
+  const trustedDeclineCard = await open(page, 'Time proposal declined: Trail planning');
+  await expect(trustedDeclineCard).toContainText('Time proposal declined');
+  await expect(trustedDeclineCard.getByTestId('mail-invite-comment')).toContainText('Sorry, the ranger station closes early.');
+  await expect(trustedDeclineCard.getByTestId('mail-invite-original-time')).toContainText('Jan 15, 2030 · 3:00 PM – 4:00 PM');
+  await expect(trustedDeclineCard.getByTestId('mail-invite-untrusted-warning')).toHaveCount(0);
+
+  const rawUntrustedDecline = [
+    'From: Spoofer <spoof@example.net>',
+    `To: ${me}`,
+    'Subject: Spoofed decline: Trail planning',
+    'Message-ID: <decline-counter-untrusted@example.net>',
+    'Date: Thu, 06 Dec 2029 12:00:00 +0000',
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/alternative; boundary="alt"',
+    '',
+    '--alt',
+    'Content-Type: text/plain; charset=utf-8',
+    '',
+    'Declined.',
+    '--alt',
+    'Content-Type: text/calendar; charset=utf-8; method=DECLINECOUNTER',
+    '',
+    declineCounterICS,
+    '--alt--',
+    '',
+  ].join('\r\n');
+
+  await deliver(context, origin, fakeMail, account.id, 'Spoofed decline: Trail planning', rawUntrustedDecline);
+  const untrustedDeclineCard = await open(page, 'Spoofed decline: Trail planning');
+  await expect(untrustedDeclineCard).toContainText('Time proposal declined');
+  await expect(untrustedDeclineCard.getByTestId('mail-invite-untrusted-warning')).toContainText('organizer');
 });

@@ -661,7 +661,8 @@
   .calendar-event-response-actions {
     @apply flex flex-wrap justify-start gap-2;
   }
-  .calendar-event-response-actions button[aria-pressed="true"] {
+  .calendar-event-response-actions button[aria-pressed="true"],
+  .calendar-event-response-actions button[aria-expanded="true"] {
     border-color: var(--accent);
     background: var(--accent-soft);
     color: var(--text-primary);
@@ -670,11 +671,24 @@
     opacity: 0.6;
     cursor: progress;
   }
+  .calendar-event-response-actions button[aria-disabled="true"][data-blocked="true"] {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  .calendar-event-counter-note {
+    @apply m-0 text-xs;
+    color: var(--text-secondary);
+  }
+  .calendar-event-counter-status {
+    @apply m-0 text-xs font-medium;
+    color: var(--status-ok);
+  }
   @media (forced-colors: active) {
     .calendar-attendee-badge {
       border-color: CanvasText;
     }
-    .calendar-event-response-actions button[aria-pressed="true"] {
+    .calendar-event-response-actions button[aria-pressed="true"],
+    .calendar-event-response-actions button[aria-expanded="true"] {
       border-color: Highlight;
     }
   }
