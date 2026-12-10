@@ -286,10 +286,18 @@ test('supports inline table editing in Scratchpad and enforces read-only Workspa
 
   const roCell = roWidget.locator('tbody td .cm-table-cell-editor').first();
   await expect(roCell).not.toHaveAttribute('contenteditable', /plaintext-only|true/);
+  let notePutRequests = 0;
+  page.on('request', (req) => {
+    if (req.method() === 'PUT' && req.url().includes('/api/v1/notes/')) {
+      notePutRequests++;
+    }
+  });
   await roCell.click();
   await page.keyboard.type('nope');
   await page.keyboard.press('Tab');
+  await expect(roCell).toHaveText('one');
   await expect(roWidget.locator('tbody tr')).toHaveCount(1);
+  expect(notePutRequests).toBe(0);
   expect(await readFile(notePath, 'utf8')).toBe('| Col A | Col B |\n| --- | --- |\n| one | two |\n');
 });
 

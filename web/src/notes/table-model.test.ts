@@ -108,15 +108,16 @@ describe('table-model: pipe escaping and newline sanitization', () => {
     expect(getTableCellText(reparsed, 1, 1)).toBe('keep|this');
   });
 
-  it('never turns odd-backslash pipes into unescaped column delimiters', () => {
+  it('round-trips literal pipes and backslash-pipe runs bijectively without splitting cells', () => {
     expect(escapeTableCellText('a|b')).toBe('a\\|b');
     expect(escapeTableCellText('[[Note|Alias]]')).toBe('[[Note\\|Alias]]');
     expect(escapeTableCellText('`a|b`')).toBe('`a\\|b`');
-    expect(escapeTableCellText('a\\|b')).toBe('a\\|b');
-    expect(escapeTableCellText('a\\\\|b')).toBe('a\\\\\\|b');
+    expect(escapeTableCellText('a\\|b')).toBe('a\\\\\\|b');
+    expect(escapeTableCellText('a\\\\|b')).toBe('a\\\\\\\\\\|b');
 
     expect(unescapeTableCellText(' a\\|b ')).toBe('a|b');
-    expect(unescapeTableCellText(' a\\\\\\|b ')).toBe('a\\\\|b');
+    expect(unescapeTableCellText(' a\\\\\\|b ')).toBe('a\\|b');
+    expect(unescapeTableCellText(' a\\\\\\\\\\|b ')).toBe('a\\\\|b');
   });
 
   it('replaces raw LF, CRLF, and CR newlines with spaces inside edited cells', () => {

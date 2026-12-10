@@ -16,6 +16,7 @@ import {
   buildCellEditTransactionSpec,
   buildExitTableTransactionSpec,
   interactiveTableEditorEnabled,
+  isInteractiveTableNode,
   resolveTableKeyAction,
   tableEditorField,
   TableEditorWidget,
@@ -149,6 +150,18 @@ describe('table-editor: surface scoping and StateField behavior', () => {
       '> | 1 | 2 |',
     ].join('\n')).state;
     expect(collectTableEditorWidgets(fencedAndQuoted)).toHaveLength(0);
+
+    // Blockquote-nested tables are declined by `isInteractiveTableNode` so `idleWidgets` keeps drawing them.
+    let quotedTableFound = false;
+    syntaxTree(fencedAndQuoted).iterate({
+      enter({ name, node }) {
+        if (name === 'Table') {
+          quotedTableFound = true;
+          expect(isInteractiveTableNode(fencedAndQuoted, node)).toBe(false);
+        }
+      },
+    });
+    expect(quotedTableFound).toBe(true);
   });
 
   it('preserves stable tableID across edits above the table, edits inside the table, and multiple tables', () => {
@@ -335,6 +348,50 @@ describe('table-editor: Undo/Redo history, CRLF preservation, Raw parity, and ex
       },
     });
     expect(nodeNames).toEqual(['Table', 'TableRow', 'Paragraph']);
+  });
+
+  it('inserts a blank line above when exiting upward from a table at the top of a document or right after frontmatter', () => {
+    let { state } = makeNotesState(SAMPLE_TABLE);
+    const table = state.field(tableEditorField).tables[0]!;
+
+    state = state.update(buildExitTableTransactionSpec(state, table.from, table.to, 'before')).state;
+    expect(serializeEditorDoc(state)).toBe(`\n\n${SAMPLE_TABLE}`);
+    expect(state.selection.main.head).toBe(0);
+
+    state = state.update({ changes: { from: 0, insert: 'Top prose' } }).state;
+    expect(serializeEditorDoc(state)).toBe(`Top prose\n\n${SAMPLE_TABLE}`);
+    expect(state.field(tableEditorField).tables).toHaveLength(1);
+
+    // Table directly after frontmatter with no preceding body line also gets a clean line above.
+    const fmDoc = `---\ntitle: FM\n---\n${SAMPLE_TABLE}`;
+    let { state: fmState } = makeNotesState(fmDoc);
+    const fmTable = fmState.field(tableEditorField).tables[0]!;
+    fmState = fmState.update(buildExitTableTransactionSpec(fmState, fmTable.from, fmTable.to, 'before')).state;
+    expect(serializeEditorDoc(fmState)).toBe(`---\ntitle: FM\n---\n\n\n${SAMPLE_TABLE}`);
+    expect(fmState.selection.main.head).toBe(fmTable.from);
+  });
+
+  it('redirects bare CodeMirror typing at table start/end edges into clean prose instead of corrupting the table', () => {
+    const { state: base } = makeNotesState(SAMPLE_TABLE);
+    const table = base.field(tableEditorField).tables[0]!;
+
+    // Typing at table.from creates a paragraph above instead of "x| Key | Value |".
+    const atStart = base.update({ selection: EditorSelection.cursor(table.from) }).state;
+    const typedStart = atStart.update({
+      changes: { from: table.from, insert: 'x' },
+      userEvent: 'input.type',
+    }).state;
+    expect(serializeEditorDoc(typedStart)).toBe(`x\n\n${SAMPLE_TABLE}`);
+    expect(typedStart.field(tableEditorField).tables).toHaveLength(1);
+
+    // Typing at table.to creates a paragraph below instead of vanishing into extraRaw.
+    const atEnd = base.update({ selection: EditorSelection.cursor(table.to) }).state;
+    const typedEnd = atEnd.update({
+      changes: { from: table.to, insert: 'x' },
+      userEvent: 'input.type',
+    }).state;
+    expect(serializeEditorDoc(typedEnd)).toBe(`${SAMPLE_TABLE}\n\nx`);
+    expect(typedEnd.field(tableEditorField).tables).toHaveLength(1);
   });
 
   it('does not insert extra lines when exiting below in readOnly mode or when prose already follows', () => {

@@ -3,7 +3,9 @@ import { syntaxTree } from '@codemirror/language';
 import {
   Annotation,
   EditorSelection,
+  EditorState as State,
   Facet,
+  Prec,
   StateEffect,
   StateField,
   Text,
@@ -11,9 +13,10 @@ import {
   type EditorState,
   type Extension,
   type Range,
+  type Transaction,
   type TransactionSpec,
 } from '@codemirror/state';
-import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view';
+import { Decoration, EditorView, keymap, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import { frontmatterEnd } from './obsidian-syntax';
 import {
   alignmentToCssTextAlign,
@@ -241,9 +244,11 @@ export function buildAppendRowTransactionSpec(
 
 /**
  * Builds the CodeMirror TransactionSpec for exiting a table into surrounding
- * prose (`'before'` or `'after'`). When exiting `'after'` at the end of the
- * document (in a writable editor), inserts a blank separator line so new prose
- * starts as a Paragraph instead of being absorbed into the GFM table.
+ * prose (`'before'` or `'after'`). When exiting `'before'` at the top of a
+ * document (or immediately after frontmatter with no preceding line) or exiting
+ * `'after'` at the end of the document (in a writable editor), inserts a blank
+ * separator line so new prose starts as a Paragraph instead of corrupting or
+ * being absorbed into the GFM table.
  */
 export function buildExitTableTransactionSpec(
   state: EditorState,
@@ -254,15 +259,28 @@ export function buildExitTableTransactionSpec(
   if (direction === 'before') {
     const startLine = state.doc.lineAt(tableFrom);
     const minPos = frontmatterEnd(state);
-    let targetPos = tableFrom;
     if (startLine.number > 1) {
       const prevLine = state.doc.line(startLine.number - 1);
       if (prevLine.from >= minPos) {
-        targetPos = prevLine.to;
+        return {
+          selection: EditorSelection.cursor(prevLine.to),
+          scrollIntoView: true,
+          userEvent: 'select',
+        };
       }
     }
+    if (!state.readOnly) {
+      const insert = Text.of(['', '', '']);
+      return {
+        changes: { from: tableFrom, insert },
+        selection: EditorSelection.cursor(tableFrom),
+        annotations: isolateHistory.of('full'),
+        scrollIntoView: true,
+        userEvent: 'input',
+      };
+    }
     return {
-      selection: EditorSelection.cursor(targetPos),
+      selection: EditorSelection.cursor(tableFrom),
       scrollIntoView: true,
       userEvent: 'select',
     };
@@ -590,6 +608,16 @@ class TableDOMController {
   }
 
   syncFromWidget(widget: TableEditorWidget): void {
+    // Fast path: when prose changed above the table, only `from`/`to` shifted.
+    if (this.source === widget.source && this.readOnly === widget.readOnly) {
+      this.tableID = widget.tableID;
+      this.from = widget.from;
+      this.to = widget.to;
+      this.model = widget.model;
+      this.dom.dataset.tableId = String(widget.tableID);
+      return;
+    }
+
     const previousFocused = this.getFocusedCellCoords();
     const prevCaret = previousFocused
       ? getCellCaretInfo(this.getCellEditorElement(previousFocused.row, previousFocused.col)!)
@@ -602,6 +630,11 @@ class TableDOMController {
     this.model = widget.model;
     this.readOnly = widget.readOnly;
     this.dom.dataset.tableId = String(widget.tableID);
+
+    const activeCellEl = previousFocused
+      ? this.getCellEditorElement(previousFocused.row, previousFocused.col)
+      : null;
+    const prevActiveDomText = activeCellEl ? (activeCellEl.textContent ?? '') : null;
 
     this.renderTable();
 
@@ -619,7 +652,7 @@ class TableDOMController {
           && this.committingCell?.col === previousFocused.col;
         if (!isLocalCommit) {
           const cellEl = this.getCellEditorElement(previousFocused.row, previousFocused.col);
-          if (cellEl) {
+          if (cellEl && (cellEl.textContent ?? '') !== prevActiveDomText) {
             const active = this.view.root.activeElement;
             if (active !== cellEl) {
               cellEl.focus({ preventScroll: true });
@@ -778,7 +811,11 @@ class TableDOMController {
       const isLocallyCommitting = this.committingCell?.row === rowIndex && this.committingCell?.col === col;
       if (!isLocallyCommitting) {
         const expectedText = getTableCellText(this.model, rowIndex, col);
-        if ((editor.textContent ?? '') !== expectedText) {
+        const currentDomText = editor.textContent ?? '';
+        const isFocusedCell = this.view.root.activeElement === editor;
+        // Preserve mid-typing leading/trailing spaces in the focused cell when
+        // an external update touched a different part of the document.
+        if (currentDomText !== expectedText && !(isFocusedCell && sanitizeTableCellText(currentDomText).trim() === expectedText)) {
           editor.textContent = expectedText;
         }
       }
@@ -892,6 +929,22 @@ class TableDOMController {
         this.hasEditedSinceFocus = false;
       }
       this.activeCell = coords;
+      // Align CodeMirror's selection to this cell before the first edit so
+      // Undo restores selection at this table instead of scrolling far away.
+      if (!this.readOnly) {
+        const latest = this.findCurrentEntry();
+        if (latest) {
+          const relOffset = getCellMarkdownOffset(latest.model, coords.row, coords.col, 1);
+          const targetPos = Math.max(latest.from, Math.min(latest.from + relOffset, this.view.state.doc.length));
+          const main = this.view.state.selection.main;
+          if (!main.empty || main.head !== targetPos) {
+            this.view.dispatch({
+              selection: EditorSelection.cursor(targetPos),
+              userEvent: 'select',
+            });
+          }
+        }
+      }
     });
 
     this.tableEl.addEventListener('focusout', (event) => {
@@ -1109,6 +1162,24 @@ export class TableEditorWidget extends WidgetType {
   }
 }
 
+type SyntaxNodeRef = ReturnType<typeof syntaxTree>['topNode'];
+
+/**
+ * Returns true when a Lezer `Table` node is handled by the interactive
+ * Styled Table Editor (top-level GFM pipe table directly under `Document` that
+ * parses cleanly). Tables nested inside blockquotes/lists or rejected by
+ * `parseGfmTable` return `false` so `idleWidgets` continues rendering them via
+ * the read-only `TableWidget`.
+ */
+export function isInteractiveTableNode(state: EditorState, node: SyntaxNodeRef): boolean {
+  if (node.name !== 'Table' || node.parent?.name !== 'Document') return false;
+  const lineFrom = state.doc.lineAt(node.from).from;
+  if (!/^[ \t]*$/.test(state.sliceDoc(lineFrom, node.from))) return false;
+  const source = state.doc.sliceString(lineFrom, node.to, '\n');
+  const lineEnding: '\r\n' | '\n' = state.lineBreak === '\r\n' ? '\r\n' : '\n';
+  return parseGfmTable(source, lineEnding) !== null;
+}
+
 function buildTableEditorState(
   state: EditorState,
   previousTables: readonly TableEntry[],
@@ -1121,12 +1192,11 @@ function buildTableEditorState(
 
   syntaxTree(state).iterate({
     from: markdownStart,
-    enter({ name, from, to }) {
+    enter({ name, from, to, node }) {
       if (to <= markdownStart || name === 'Frontmatter') return false;
-      if (name === 'FencedCode' || name === 'CodeBlock') return false;
       if (name === 'Table') {
+        if (node.parent?.name !== 'Document') return false;
         const lineFrom = state.doc.lineAt(from).from;
-        // Skip tables nested inside blockquotes/lists where line prefixes belong to the outer container.
         if (!/^[ \t]*$/.test(state.sliceDoc(lineFrom, from))) return false;
         const source = state.doc.sliceString(lineFrom, to, '\n');
         const model = parseGfmTable(source, lineEnding);
@@ -1135,6 +1205,9 @@ function buildTableEditorState(
         }
         return false;
       }
+      // Only top-level tables under `Document` become interactive editors; skip
+      // entering paragraphs, headings, code blocks, lists, and blockquotes.
+      if (name !== 'Document') return false;
     },
   });
 
@@ -1241,9 +1314,172 @@ const tableEditorFocusPlugin = ViewPlugin.fromClass(class {
   }
 });
 
+/**
+ * Prevents bare CodeMirror typing at a table's start/end edge (or inside a
+ * table after Raw->Styled switch or cursor restore) from corrupting the header
+ * row (`x| A | B |`) or appending invisible text past the closing pipe
+ * (`| 1 | 2 |x`). Instead, redirects typed text onto a clean prose line above
+ * or below the table.
+ */
+const tableEdgeInputGuard = State.transactionFilter.of((tr: Transaction) => {
+  if (
+    !tr.docChanged
+    || tr.state.readOnly
+    || !tr.isUserEvent('input.type')
+    || tr.annotation(tableEditAnnotation)
+  ) {
+    return tr;
+  }
+  const sel = tr.startState.selection;
+  if (sel.ranges.length !== 1 || !sel.main.empty) return tr;
+
+  const tables = tr.startState.field(tableEditorField, false)?.tables;
+  if (!tables || tables.length === 0) return tr;
+
+  let changeCount = 0;
+  let fromA = -1;
+  let toA = -1;
+  let inserted = '';
+  tr.changes.iterChanges((fA, tA, _fB, _tB, text) => {
+    changeCount++;
+    fromA = fA;
+    toA = tA;
+    inserted = text.toString();
+  });
+  if (changeCount !== 1 || fromA !== toA || inserted.length === 0) return tr;
+
+  const hit = tables.find((table) => fromA >= table.from && fromA <= table.to);
+  if (!hit) return tr;
+
+  const { doc } = tr.startState;
+  if (fromA === hit.from) {
+    const insert = Text.of([inserted, '', '']);
+    return {
+      changes: { from: hit.from, insert },
+      selection: EditorSelection.cursor(hit.from + inserted.length),
+      scrollIntoView: true,
+      userEvent: 'input.type',
+    };
+  }
+
+  const endLine = doc.lineAt(hit.to);
+  if (endLine.number < doc.lines && doc.line(endLine.number + 1).text.trim() === '') {
+    const blankLine = doc.line(endLine.number + 1);
+    const insert = Text.of(['', inserted]);
+    return {
+      changes: { from: blankLine.to, insert },
+      selection: EditorSelection.cursor(blankLine.to + 1 + inserted.length),
+      scrollIntoView: true,
+      userEvent: 'input.type',
+    };
+  }
+
+  const insert = Text.of(['', '', inserted]);
+  return {
+    changes: { from: hit.to, insert },
+    selection: EditorSelection.cursor(hit.to + 2 + inserted.length),
+    scrollIntoView: true,
+    userEvent: 'input.type',
+  };
+});
+
+function focusTableControllerCell(view: EditorView, tableID: number, row: number, col: number, caret: 'start' | 'end'): boolean {
+  const controllers = viewControllers.get(view);
+  if (!controllers) return false;
+  for (const controller of controllers) {
+    if (controller.tableID === tableID) {
+      return controller.focusCell(row, col, caret);
+    }
+  }
+  return false;
+}
+
+const tableBoundaryKeymap = Prec.high(keymap.of([
+  {
+    key: 'ArrowDown',
+    run(view) {
+      const { state } = view;
+      if (state.selection.ranges.length !== 1 || !state.selection.main.empty) return false;
+      const tables = state.field(tableEditorField, false)?.tables;
+      if (!tables?.length) return false;
+      const head = state.selection.main.head;
+      const line = state.doc.lineAt(head);
+      for (const table of tables) {
+        const startLine = state.doc.lineAt(table.from);
+        if (head === table.from || line.number + 1 === startLine.number) {
+          return focusTableControllerCell(view, table.id, 0, 0, 'start');
+        }
+      }
+      return false;
+    },
+  },
+  {
+    key: 'ArrowUp',
+    run(view) {
+      const { state } = view;
+      if (state.selection.ranges.length !== 1 || !state.selection.main.empty) return false;
+      const tables = state.field(tableEditorField, false)?.tables;
+      if (!tables?.length) return false;
+      const head = state.selection.main.head;
+      const line = state.doc.lineAt(head);
+      for (const table of tables) {
+        const endLine = state.doc.lineAt(table.to);
+        if (head === table.to || line.number === endLine.number + 1) {
+          return focusTableControllerCell(view, table.id, tableRowCount(table.model) - 1, 0, 'end');
+        }
+      }
+      return false;
+    },
+  },
+  {
+    key: 'Backspace',
+    run(view) {
+      const { state } = view;
+      if (state.readOnly || state.selection.ranges.length !== 1 || !state.selection.main.empty) return false;
+      const tables = state.field(tableEditorField, false)?.tables;
+      if (!tables?.length) return false;
+      const head = state.selection.main.head;
+      const line = state.doc.lineAt(head);
+      for (const table of tables) {
+        const endLine = state.doc.lineAt(table.to);
+        // Never glue the line after a table onto its closing pipe row.
+        if (head === table.to || (line.number === endLine.number + 1 && head === line.from)) {
+          return focusTableControllerCell(
+            view,
+            table.id,
+            tableRowCount(table.model) - 1,
+            tableColumnCount(table.model) - 1,
+            'end',
+          ) || true;
+        }
+      }
+      return false;
+    },
+  },
+  {
+    key: 'Delete',
+    run(view) {
+      const { state } = view;
+      if (state.readOnly || state.selection.ranges.length !== 1 || !state.selection.main.empty) return false;
+      const tables = state.field(tableEditorField, false)?.tables;
+      if (!tables?.length) return false;
+      const head = state.selection.main.head;
+      for (const table of tables) {
+        if (head === table.from) {
+          return focusTableControllerCell(view, table.id, 0, 0, 'start') || true;
+        }
+      }
+      return false;
+    },
+  },
+]));
+
 /** Complete Styled Table Editor extension for Notes, Drive Markdown, and Scratchpad. */
 export const styledTableEditor: Extension = [
   interactiveTableEditorEnabled.of(true),
   tableEditorField,
   tableEditorFocusPlugin,
+  tableEdgeInputGuard,
+  tableBoundaryKeymap,
+  EditorView.atomicRanges.of((view) => view.state.field(tableEditorField, false)?.decorations ?? Decoration.none),
 ];
