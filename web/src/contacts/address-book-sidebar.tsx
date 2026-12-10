@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { BookUser, Check, Ellipsis, Plus } from 'lucide-react';
-import { useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { apiClient } from '../api/client';
 import { newIdempotencyKey } from '../api/idempotency';
 import { checkResponse, requireData } from '../api/result';
@@ -24,7 +24,7 @@ export function contactCount(n: number) {
 // AddressBookSidebar lists the Address Books with their counts. The open
 // book shows its Groups under it. Each book's ⋯ menu holds the actions that
 // used to sit open in the sidebar: rename, DAV visibility, export, delete.
-export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, suppressContextTouch = false, drop, retryMoreBooks, select, addMembers, created, deleted }: {
+export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, suppressContextTouch = false, drop, retryMoreBooks, revealBookTarget, select, addMembers, created, deleted }: {
   userID: string;
   books: AddressBook[];
   activeBook: string;
@@ -34,12 +34,24 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, s
   suppressContextTouch?: boolean;
   drop?: ContactDropController;
   retryMoreBooks?: () => void;
+  /** When set, scrolls the matching Address Book row into view once loaded. */
+  revealBookTarget?: { bookID: string; seq: number };
   /** Opens a book, or one of its Groups. */
   select: (groupID: string, bookID: string) => void;
   addMembers: (groupID: string) => void;
   created: (bookID: string) => void;
   deleted: (bookID: string) => void;
 }) {
+  const navRef = useRef<HTMLElement>(null);
+  const lastScrolledBookSeqRef = useRef(0);
+  useEffect(() => {
+    if (!revealBookTarget || revealBookTarget.seq === lastScrolledBookSeqRef.current) return;
+    if (!books.some((b) => b.id === revealBookTarget.bookID)) return;
+    const row = navRef.current?.querySelector<HTMLElement>(`.contacts-nav-row[data-book-id="${CSS.escape(revealBookTarget.bookID)}"]`);
+    if (!row) return;
+    lastScrolledBookSeqRef.current = revealBookTarget.seq;
+    row.scrollIntoView({ block: 'nearest' });
+  }, [revealBookTarget, books]);
   const cache = useQueryClient();
   const root = ['contacts', userID];
   const [dialog, setDialog] = useState<BookDialog>();
@@ -107,7 +119,7 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, s
         <h2 id={headingID}>Address Books</h2>
         <IconButton icon={Plus} label="New address book" disabled={busy} onClick={() => setDialog({ kind: 'create' })} />
       </div>
-      <nav aria-labelledby={headingID}>
+      <nav ref={navRef} aria-labelledby={headingID}>
         <ContextMenu<AddressBook>
           triggerClassName="contacts-nav-context"
           markTarget

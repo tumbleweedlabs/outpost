@@ -2246,3 +2246,96 @@ test('auto-loads Contact search results on scroll with no Load more matches butt
   await expect(hits.locator('li[data-contact-id]')).toHaveCount(60);
   await expect(page.getByRole('button', { name: 'Load more matches' })).toHaveCount(0);
 });
+
+test('follows selected contact from universal search and cold deep links across books, groups, and pages', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const personal = await startingAddressBook(context, origin, 'Personal');
+  const work = await post<{ id: string }>(context, origin, '/address-books', { name: 'Work' });
+
+  const ada = await post<{ id: string }>(context, origin, '/address-books/' + personal.id + '/contacts', {
+    first_name: 'Ada', last_name: 'Lovelace',
+  });
+  await post(context, origin, '/address-books/' + personal.id + '/contacts', {
+    first_name: 'Grace', last_name: 'Hopper',
+  });
+  const group = await post<{ id: string; etag: string }>(context, origin, '/address-books/' + personal.id + '/groups', { name: 'Team' });
+  await expect(await context.request.patch(origin + '/api/v1/contact-groups/' + group.id, {
+    headers: { Origin: origin, 'If-Match': group.etag },
+    data: { add_contact_ids: [ada.id] },
+  })).toBeOK();
+
+  // Seed Work with >50 contacts so Target Zebra lives past page 1.
+  const alphaFirst = await post<{ id: string }>(context, origin, '/address-books/' + work.id + '/contacts', {
+    first_name: 'Aaron', last_name: 'First',
+  });
+  for (let i = 0; i < 54; i++) {
+    await post(context, origin, '/address-books/' + work.id + '/contacts', {
+      first_name: 'Alpha', last_name: String(i).padStart(2, '0'),
+    });
+  }
+  const targetZebra = await post<{ id: string }>(context, origin, '/address-books/' + work.id + '/contacts', {
+    first_name: 'Target', last_name: 'Zebra',
+  });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/contacts');
+  const sidebar = page.getByRole('complementary', { name: 'Contacts sidebar' });
+  const list = page.locator('.contacts-list-scroll');
+  const detailRegion = page.getByRole('region', { name: 'Contact details' });
+
+  // Open Team group in Personal; normal row click inside the group must NOT clear the group filter.
+  await sidebar.getByRole('button', { name: 'Team', exact: true }).click();
+  await expect(sidebar.getByRole('button', { name: 'Team', exact: true })).toHaveAttribute('aria-current', 'true');
+  await list.getByRole('button', { name: 'Ada Lovelace', exact: true }).click();
+  await expect(detailRegion.getByRole('heading', { name: 'Ada Lovelace', exact: true })).toBeVisible();
+  await expect(sidebar.getByRole('button', { name: 'Team', exact: true })).toHaveAttribute('aria-current', 'true');
+  await expect(list.locator('li[data-contact-id="' + ada.id + '"]')).toHaveAttribute('data-selected', 'true');
+
+  // Open Workspace Header universal search and select Target Zebra (in Work, past page 1).
+  const headerSearch = page.getByRole('search', { name: 'Workspace search' }).getByRole('combobox', { name: 'Search' });
+  await headerSearch.click();
+  await headerSearch.fill('Target Zebra');
+  const searchOption = page.getByRole('option', { name: /Target Zebra/ });
+  await expect(searchOption).toBeVisible();
+  await searchOption.click();
+
+  // Detail opens, App Drawer switches to Work and clears Team, list jumps past page 1, row is visible below pinned header, selected, and URL strips reveal & q.
+  await expect(detailRegion.getByRole('heading', { name: 'Target Zebra', exact: true })).toBeVisible();
+  await expect(sidebar.getByRole('button', { name: 'Work', exact: true })).toHaveAttribute('aria-current', 'true');
+  await expect(sidebar.getByRole('button', { name: 'Team', exact: true })).toHaveCount(0);
+  const zebraBtn = list.getByRole('button', { name: 'Target Zebra', exact: true });
+  await expect(zebraBtn).toBeVisible();
+  await expect(zebraBtn).toHaveAttribute('aria-current', 'true');
+  await expect(list.locator('li[data-contact-id="' + targetZebra.id + '"]')).toHaveAttribute('data-selected', 'true');
+  await expect.poll(() => new URL(page.url()).search).toBe('?contact=' + targetZebra.id);
+
+  // Confirm Target Zebra is cleanly inside the scroll viewport and clear of the 28px pinned letter header.
+  const listBox = (await list.boundingBox())!;
+  const zebraBox = (await zebraBtn.boundingBox())!;
+  expect(zebraBox.y).toBeGreaterThanOrEqual(listBox.y + 28 - 1);
+  expect(zebraBox.y + zebraBox.height).toBeLessThanOrEqual(listBox.y + listBox.height + 1);
+
+  // Universal search to another contact in the SAME book overrides the previous selection cleanly.
+  await headerSearch.click();
+  await headerSearch.fill('Aaron First');
+  await page.getByRole('option', { name: /Aaron First/ }).click();
+  await expect(detailRegion.getByRole('heading', { name: 'Aaron First', exact: true })).toBeVisible();
+  await expect(list.locator('li[data-contact-id="' + alphaFirst.id + '"]')).toHaveAttribute('data-selected', 'true');
+  await expect(list.locator('li[data-selected="true"]')).toHaveCount(1);
+  await expect(page.getByTestId('contacts-bulk-bar')).toHaveCount(0);
+
+  // A 404 contact with ?reveal=1 strips reveal and leaves the current Address Book & Group untouched.
+  await sidebar.getByRole('button', { name: 'Personal', exact: true }).click();
+  await sidebar.getByRole('button', { name: 'Team', exact: true }).click();
+  await expect(sidebar.getByRole('button', { name: 'Team', exact: true })).toHaveAttribute('aria-current', 'true');
+  await page.goto('/contacts?contact=cnt_00000000-0000-7000-8000-000000000000&reveal=1');
+  await expect.poll(() => new URL(page.url()).searchParams.has('reveal')).toBe(false);
+  await expect(page.getByRole('alert')).toBeVisible();
+
+  // Cold deep link directly to /contacts?contact=<id> (without reveal=1) jumps past page 1 and selects the contact.
+  await page.goto('/contacts?contact=' + targetZebra.id);
+  await expect(detailRegion.getByRole('heading', { name: 'Target Zebra', exact: true })).toBeVisible();
+  await expect(sidebar.getByRole('button', { name: 'Work', exact: true })).toHaveAttribute('aria-current', 'true');
+  await expect(list.getByRole('button', { name: 'Target Zebra', exact: true })).toBeVisible();
+  await expect(list.locator('li[data-contact-id="' + targetZebra.id + '"]')).toHaveAttribute('data-selected', 'true');
+});

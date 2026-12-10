@@ -13,16 +13,25 @@ export interface ContactsListPaginator {
   ensureTopLoaded: (limit: number) => Promise<boolean>;
 }
 
+export interface PendingRevealSelection {
+  contactID: string;
+  bookID: string;
+  groupID: string;
+}
+
 export interface UseContactsSelectionOptions {
   rows: ContactSummary[];
   heldDeletes: ReadonlySet<string>;
   selectionResetKey: string;
   activeBook: string;
+  groupID: string;
   contactID: string;
   searchShowing: boolean;
   assignmentGroupID: string;
   busy: boolean;
   list: ContactsListPaginator;
+  pendingRevealSelection?: PendingRevealSelection;
+  onRevealSelected?: () => void;
   selectionRef: MutableRefObject<SelectionController<ContactSummary, ContactMeta> | null>;
   selectedContactsRef: MutableRefObject<SelectedContact[]>;
   onResetMutations: () => void;
@@ -34,11 +43,14 @@ export function useContactsSelection({
   heldDeletes,
   selectionResetKey,
   activeBook,
+  groupID,
   contactID,
   searchShowing,
   assignmentGroupID,
   busy,
   list,
+  pendingRevealSelection,
+  onRevealSelected,
   selectionRef,
   selectedContactsRef,
   onResetMutations,
@@ -88,12 +100,14 @@ export function useContactsSelection({
     [],
   );
 
+  const selectionEnabled = !busy && !list.isRefetching && !searchShowing && Boolean(activeBook);
+
   const selection = useSelectionController<ContactSummary, ContactMeta>({
     items: selectionItems,
     getKey: getContactKey,
     getMeta: getContactMeta,
     resetKey: selectionResetKey,
-    enabled: !busy && !list.isRefetching && !searchShowing && Boolean(activeBook),
+    enabled: selectionEnabled,
     focusSelector: '[data-selection-row]',
     longPress: true,
     onPlainSelect: (row) => {
@@ -153,20 +167,32 @@ export function useContactsSelection({
   selectedContactsRef.current = selectedContacts;
   const selectedIDs = useMemo(() => selectedContacts.map(({ id }) => id), [selectedContacts]);
 
+  // Sequence single selection for a universal-search / deep-link reveal AFTER
+  // selectionResetKey settles, selection is enabled, and the target row loads.
+  useEffect(() => {
+    if (!pendingRevealSelection || !selectionEnabled || assignmentGroupID) return;
+    if (activeBook !== pendingRevealSelection.bookID || groupID !== pendingRevealSelection.groupID) return;
+    if (!rows.some((row) => row.id === pendingRevealSelection.contactID)) return;
+    syncedContactKeyRef.current = `${selectionResetKey}|${pendingRevealSelection.contactID}`;
+    selection.setSingle(pendingRevealSelection.contactID);
+    onRevealSelected?.();
+  }, [pendingRevealSelection, selectionEnabled, assignmentGroupID, activeBook, groupID, rows, selectionResetKey, selection, onRevealSelected]);
+
   // Keep the open contact as the initial single selection / Shift-click anchor
   // when arriving by URL, reload, creation, or merge.
   const syncedContactKeyRef = useRef('');
   useEffect(() => {
-    if (!contactID || searchShowing || assignmentGroupID) {
-      syncedContactKeyRef.current = '';
+    if (!contactID || !selectionEnabled || assignmentGroupID) {
+      if (!contactID || searchShowing || assignmentGroupID) syncedContactKeyRef.current = '';
       return;
     }
+    if (pendingRevealSelection) return;
     const key = `${selectionResetKey}|${contactID}`;
     if (syncedContactKeyRef.current === key) return;
     if (!rows.some((row) => row.id === contactID)) return;
     syncedContactKeyRef.current = key;
     if (!selection.hasSelection) selection.setSingle(contactID);
-  }, [contactID, searchShowing, assignmentGroupID, selectionResetKey, rows, selection]);
+  }, [contactID, selectionEnabled, searchShowing, assignmentGroupID, pendingRevealSelection, selectionResetKey, rows, selection]);
 
   // Select all loads forward from the top of the list up to the most one action can change.
   const allSelected =

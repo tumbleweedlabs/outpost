@@ -156,7 +156,7 @@ export function TaskDialogLinksSection({
               }
               break;
             case 'contact':
-              void navigate({ to: '/contacts', search: { contact: resolved.target_id } });
+              void navigate({ to: '/contacts', search: { contact: resolved.target_id, reveal: '1' } });
               break;
           }
         } catch (err) {

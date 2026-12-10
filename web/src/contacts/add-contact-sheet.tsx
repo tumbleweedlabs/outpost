@@ -70,7 +70,7 @@ export function AddContactSheet({ userID, name, address, close }: {
       close();
       showToast({
         message: `Added ${displayName(card) || address} to Contacts`,
-        action: { label: 'Open', run: () => void navigate({ to: '/contacts', search: { contact: card.id } }) },
+        action: { label: 'Open', run: () => void navigate({ to: '/contacts', search: { contact: card.id, reveal: '1' } }) },
       });
       await Promise.all([
         cache.invalidateQueries({ queryKey: ['contacts', userID] }),

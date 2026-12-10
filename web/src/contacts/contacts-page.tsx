@@ -1,4 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { apiClient } from '../api/client';
+import { requireData } from '../api/result';
 import type { SelectionController } from '../components/selection';
 import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
 import { SplitPane } from '../components/ui/split-pane';
@@ -9,7 +12,7 @@ import { splitName } from './add-contact-sheet';
 import { AddressBookSidebar } from './address-book-sidebar';
 import type { ContactDraftSession } from './contact-draft-store';
 import { usePhone } from './contact-form';
-import type { ContactListHandle, ContactSort } from './contact-list';
+import type { ContactListHandle, ContactRevealTarget, ContactSort } from './contact-list';
 import { useExportSelectedContacts, type ContactImportHandle } from './contact-transfer';
 import { ContactsDetailPane } from './contacts-detail-pane';
 import { ContactsDialogs } from './contacts-dialogs';
@@ -25,21 +28,33 @@ import { readInitialContactDraft, useContactDraftGuard } from './use-contact-dra
 import { useContactsData } from './use-contacts-data';
 import { useContactsDrag } from './use-contacts-drag';
 import { useContactsMutations } from './use-contacts-mutations';
-import { useContactsSelection } from './use-contacts-selection';
+import { useContactsSelection, type PendingRevealSelection } from './use-contacts-selection';
 import { useContactsShortcuts } from './use-contacts-shortcuts';
+import { contactsIndexQueryKey } from './use-contacts-window';
 import './contacts.css';
 
 const pillar = pillars.find(({ path }) => path === '/contacts')!;
 
-export function ContactsPage({ userID, contactID, onSelectContact, query, onQueryChange, allBooks, onAllBooksTaken }: {
+export function ContactsPage({ userID, contactID, onSelectContact, query, onQueryChange, allBooks, onAllBooksTaken, reveal = false, onRevealTaken }: {
   userID: string; contactID: string; onSelectContact: (contact: string) => void;
   query: string; onQueryChange: (query: string) => void;
   /** A link asks the search to cover every Address Book. */
   allBooks?: boolean; onAllBooksTaken?: () => void;
+  /** One-shot flag from universal search or deep links to follow the contact in the drawer and list. */
+  reveal?: boolean; onRevealTaken?: () => void;
 }) {
+  const queryClient = useQueryClient();
   const [initialDraft] = useState<ContactDraftSession | undefined>(() => readInitialContactDraft(userID, contactID));
   const [bookID, setBookID] = useState(() => initialDraft?.bookID ?? '');
   const [groupID, setGroupID] = useState('');
+  const [coldRevealID, setColdRevealID] = useState(() => contactID || '');
+  const [revealBookTarget, setRevealBookTarget] = useState<{ bookID: string; seq: number }>();
+  const [revealTarget, setRevealTarget] = useState<ContactRevealTarget>();
+  const [pendingRevealSelection, setPendingRevealSelection] = useState<PendingRevealSelection>();
+  const [revealedID, setRevealedID] = useState('');
+  const revealSeqRef = useRef(0);
+  const revealTakenRef = useRef(onRevealTaken);
+  revealTakenRef.current = onRevealTaken;
   const [bulkDialog, setBulkDialog] = useState<BulkDialogState>();
   const [groupDialogContacts, setGroupDialogContacts] = useState<SelectedContact[]>();
   const [mergeContacts, setMergeContacts] = useState<SelectedContact[]>();
@@ -111,6 +126,10 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
       draft.guard(() => select(id, book));
       return;
     }
+    setColdRevealID('');
+    setPendingRevealSelection(undefined);
+    setRevealTarget(undefined);
+    setRevealedID('');
     save.reset();
     setBookID(book);
     onSelectContact(id);
@@ -119,6 +138,88 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     draft.setMode(undefined);
   }
   selectRef.current = select;
+
+  // Strip a stray ?reveal=1 when contact_id is missing or malformed (filtered out by validateContactSearch).
+  useEffect(() => {
+    if (reveal && !contactID) {
+      setColdRevealID('');
+      revealTakenRef.current?.();
+    }
+  }, [reveal, contactID]);
+
+  // Follow a universal-search, cross-pillar, or cold-load contact in the App Drawer and Contact list.
+  const wantReveal = Boolean(contactID && (reveal || coldRevealID === contactID));
+  const listJumpTo = list.jumpTo;
+  const resetBulkRef = useRef(() => { bulk.reset(); merge.reset(); });
+  resetBulkRef.current = () => { bulk.reset(); merge.reset(); };
+
+  useEffect(() => {
+    if (!wantReveal) return;
+    if (detail.isError) {
+      setColdRevealID('');
+      revealTakenRef.current?.();
+      return;
+    }
+    if (!detail.isSuccess || !card || card.id !== contactID) return;
+
+    const controller = new AbortController();
+    const targetBook = card.address_book_id;
+    const seq = ++revealSeqRef.current;
+
+    resetBulkRef.current();
+    setBookID(targetBook);
+    setGroupID('');
+    setAssignmentGroupID('');
+    setRevealBookTarget({ bookID: targetBook, seq });
+
+    void (async () => {
+      try {
+        const idx = requireData(await apiClient.GET('/api/v1/address-books/{id}/contacts/index', {
+          params: {
+            path: { id: targetBook },
+            query: { sort, contact_id: card.id },
+          },
+          signal: controller.signal,
+        }));
+        if (controller.signal.aborted) return;
+        queryClient.setQueryData(contactsIndexQueryKey(userID, targetBook, sort, ''), {
+          total_count: idx.total_count,
+          sections: idx.sections,
+        });
+        if (idx.contact_jump) {
+          listJumpTo(
+            { offset: idx.contact_jump.offset, cursor: idx.contact_jump.cursor },
+            { bookID: targetBook, groupID: '', sort },
+          );
+          setRevealTarget({ contactID: card.id, serverOffset: idx.contact_jump.offset, seq });
+        }
+        setPendingRevealSelection({ contactID: card.id, bookID: targetBook, groupID: '' });
+        setRevealedID(card.id);
+      } catch {
+        // Leave the contact detail open even if the index jump request failed or was aborted.
+      } finally {
+        if (!controller.signal.aborted) {
+          setColdRevealID('');
+          revealTakenRef.current?.();
+        }
+      }
+    })();
+
+    return () => controller.abort();
+  }, [wantReveal, contactID, detail.isError, detail.isSuccess, card, userID, sort, queryClient, listJumpTo]);
+
+  // Clear the temporary arrival highlight once the revealed row has rendered on screen.
+  const revealedRowLoaded = Boolean(revealedID && rows.some((row) => row.id === revealedID));
+  useEffect(() => {
+    if (!revealedRowLoaded) return;
+    const timer = window.setTimeout(() => setRevealedID(''), 1600);
+    return () => window.clearTimeout(timer);
+  }, [revealedRowLoaded, revealedID]);
+
+  const handleRevealSelected = useCallback(() => setPendingRevealSelection(undefined), []);
+  const handleRevealScrolled = useCallback((seq: number) => {
+    setRevealTarget((prev) => (prev && prev.seq === seq ? undefined : prev));
+  }, []);
 
   function selectGroup(id: string, book = activeBook) {
     if (draft.formDirtyRef.current) {
@@ -155,11 +256,14 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     heldDeletes: data.heldDeletes,
     selectionResetKey,
     activeBook,
+    groupID,
     contactID,
     searchShowing,
     assignmentGroupID,
     busy,
     list,
+    pendingRevealSelection,
+    onRevealSelected: handleRevealSelected,
     selectionRef,
     selectedContactsRef,
     onResetMutations: resetBulkAndMerge,
@@ -317,6 +421,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
       suppressContextTouch={phone}
       drop={phone ? undefined : drag.dropController}
       retryMoreBooks={retryMoreBooks}
+      revealBookTarget={revealBookTarget}
       select={(id, book) => { setListsOpen(false); selectGroup(id, book); }}
       addMembers={(id) => { setListsOpen(false); selectGroup(''); setAssignmentGroupID(id); }}
       created={(id) => { setListsOpen(false); selectGroup('', id); }}
@@ -384,6 +489,9 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
               onOpenGroupDialog={setGroupDialogContacts}
               onClearAssignmentGroup={() => setAssignmentGroupID('')}
               onNewContact={newContact}
+              revealTarget={revealTarget}
+              revealedID={revealedID}
+              onRevealScrolled={handleRevealScrolled}
               onEditRow={(id) => draft.guard(() => {
                 draft.clearDraft();
                 save.reset();

@@ -12,7 +12,7 @@ import { contactCount } from './address-book-sidebar';
 import { selectionLabel } from './contact-bulk-dialog';
 import { RawVCardDialog } from './contact-card';
 import { AddToGroupMenu, GroupAssignment } from './contact-groups';
-import { ContactList, displayName, type ContactListHandle, type ContactSort } from './contact-list';
+import { ContactList, displayName, type ContactListHandle, type ContactRevealTarget, type ContactSort } from './contact-list';
 import { ContactImport, type ContactImportHandle } from './contact-transfer';
 import { EmptyContacts } from './contacts-detail-pane';
 import { isStale, type BulkDialogState, type ContactSummary, type SelectedContact } from './contacts-types';
@@ -166,6 +166,9 @@ export interface ContactsListPaneProps {
   onClearAssignmentGroup: () => void;
   onNewContact: () => void;
   onEditRow: (id: string) => void;
+  revealTarget?: ContactRevealTarget;
+  revealedID?: string;
+  onRevealScrolled?: (seq: number) => void;
 }
 
 export function ContactsListPane({
@@ -202,6 +205,9 @@ export function ContactsListPane({
   onClearAssignmentGroup,
   onNewContact,
   onEditRow,
+  revealTarget,
+  revealedID,
+  onRevealScrolled,
 }: ContactsListPaneProps) {
   const {
     books,
@@ -460,6 +466,9 @@ export function ContactsListPane({
             onLoadNext={() => void list.fetchNextPage()}
             onLoadPrevious={() => void list.fetchPreviousPage()}
             onJumpTo={list.jumpTo}
+            revealTarget={revealTarget}
+            revealedID={revealedID}
+            onRevealScrolled={onRevealScrolled}
             sort={sort}
             selected={contactID}
             disabled={busy || list.isRefetching}
