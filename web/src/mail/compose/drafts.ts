@@ -1,6 +1,7 @@
 import { apiClient } from '../../api/client';
 import { requireData, checkResponse } from '../../api/result';
 import type { components } from '../../api/schema';
+import { resolveDateTimePrefs } from '../../lib/date-time';
 import type { MailIdentity } from '../identities';
 import { addressOf } from './recipient-field';
 import { withoutSignatureHTML, withoutSignatureText } from './signature';
@@ -190,9 +191,17 @@ function draftBody(fields: ComposeFields) {
 // getReplySeed asks the server what a reply, reply all or forward starts
 // with: the account that received the message, the recipients, the subject
 // and the cleaned quote.
-export async function getReplySeed(messageID: string, kind: 'reply' | 'reply_all' | 'forward'): Promise<MailReplySeed> {
+export async function getReplySeed(
+  messageID: string,
+  kind: 'reply' | 'reply_all' | 'forward',
+  timezone?: string,
+): Promise<MailReplySeed> {
+  const resolvedTimezone = timezone ?? resolveDateTimePrefs().timezone;
   return requireData(await apiClient.GET('/api/v1/mail/messages/{id}/reply-seed', {
-    params: { path: { id: messageID }, query: { kind } },
+    params: {
+      path: { id: messageID },
+      query: { kind, ...(resolvedTimezone ? { timezone: resolvedTimezone } : {}) },
+    },
   }));
 }
 

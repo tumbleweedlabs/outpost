@@ -3,16 +3,13 @@ import { CloudDownload } from 'lucide-react';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import type { components } from '../api/schema';
+import { useDateTimePreferences } from '../lib/date-time';
 
 type RemoteSearchAccount = components['schemas']['MailRemoteSearchAccount'];
 type RemoteSearchResult = components['schemas']['MailRemoteSearchResult'];
 
 async function searchServerRequest(body: { q: string; timezone: string }): Promise<RemoteSearchResult> {
   return requireData(await apiClient.POST('/api/v1/mail/search/remote', { body }));
-}
-
-function browserTimezone(): string {
-  return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 }
 
 function plural(n: number, one: string, many: string): string {
@@ -56,9 +53,10 @@ function accountProblem(account: RemoteSearchAccount): string | null {
  * for the same search and stores what it finds, then refreshes the results.
  */
 export function MailRemoteSearch({ query, onFound }: { query: string; onFound: () => void }) {
+  const { timezone } = useDateTimePreferences();
   const search = useMutation({
-    mutationKey: ['mail', 'search-remote', query],
-    mutationFn: () => searchServerRequest({ q: query, timezone: browserTimezone() }),
+    mutationKey: ['mail', 'search-remote', query, timezone],
+    mutationFn: () => searchServerRequest({ q: query, timezone }),
     onSuccess: (result) => {
       if (result.hydrated > 0) onFound();
     },

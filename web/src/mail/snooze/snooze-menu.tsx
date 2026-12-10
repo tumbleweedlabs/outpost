@@ -11,6 +11,7 @@ import {
 } from 'react';
 import { customWakeAt, formatWakeAt, snoozePresets, wallClockValue, type SnoozePreset } from './snooze-times';
 import { IconButton } from '../../components/ui/icon-button';
+import { useDateTimePreferences } from '../../lib/date-time';
 import './snooze.css';
 
 export interface SnoozeMenuHandle {
@@ -44,6 +45,7 @@ export const SnoozeMenu = forwardRef<SnoozeMenuHandle, SnoozeMenuProps>(function
 ) {
   const menuID = useId();
   const triggerID = useId();
+  const dateTimePrefs = useDateTimePreferences();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -155,7 +157,7 @@ export const SnoozeMenu = forwardRef<SnoozeMenuHandle, SnoozeMenuProps>(function
       >
         <div role="menu" aria-labelledby={triggerID} onKeyDown={onMenuKeyDown}>
           {snoozedUntil ? (
-            <p className="mail-snooze-current">Snoozed until {formatWakeAt(new Date(snoozedUntil), zone)}</p>
+            <p className="mail-snooze-current">Snoozed until {formatWakeAt(new Date(snoozedUntil), zone, dateTimePrefs)}</p>
           ) : (
             <p className="mail-snooze-current">Snooze until…</p>
           )}
@@ -170,7 +172,7 @@ export const SnoozeMenu = forwardRef<SnoozeMenuHandle, SnoozeMenuProps>(function
               onPointerMove={(event) => event.currentTarget.focus()}
             >
               <span>{p.label}</span>
-              <small>{p.wakeAt ? formatWakeAt(p.wakeAt, zone) : p.note}</small>
+              <small>{p.wakeAt ? formatWakeAt(p.wakeAt, zone, dateTimePrefs) : p.note}</small>
             </button>
           ))}
           <button
@@ -267,6 +269,7 @@ export function SnoozePickerDialog({
   onClose: () => void;
 }) {
   const titleID = useId();
+  const dateTimePrefs = useDateTimePreferences();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [presets] = useState<SnoozePreset[]>(() => snoozePresets(new Date(), zone));
   const [showCustom, setShowCustom] = useState(false);
@@ -353,7 +356,7 @@ export function SnoozePickerDialog({
       ) : (
         <div className="grid gap-1">
           <h2 id={titleID} className="mail-snooze-current">
-            {snoozedUntil ? `Snoozed until ${formatWakeAt(new Date(snoozedUntil), zone)}` : 'Snooze until…'}
+            {snoozedUntil ? `Snoozed until ${formatWakeAt(new Date(snoozedUntil), zone, dateTimePrefs)}` : 'Snooze until…'}
           </h2>
           {presets.map((p) => (
             <button
@@ -364,7 +367,7 @@ export function SnoozePickerDialog({
               onClick={() => p.wakeAt && choose(p.wakeAt)}
             >
               <span>{p.label}</span>
-              <small>{p.wakeAt ? formatWakeAt(p.wakeAt, zone) : p.note}</small>
+              <small>{p.wakeAt ? formatWakeAt(p.wakeAt, zone, dateTimePrefs) : p.note}</small>
             </button>
           ))}
           <button

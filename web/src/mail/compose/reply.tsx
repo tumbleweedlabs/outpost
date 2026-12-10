@@ -2,6 +2,7 @@ import { Forward, Reply, ReplyAll } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { preferencesQuery } from '../../api/queries';
+import { useDateTimePreferences } from '../../lib/date-time';
 import { useMailAccounts } from '../accounts-query';
 import { configuredShortcuts, type ShortcutActionId } from '../../shortcuts/registry';
 import { useShortcuts } from '../../shortcuts/use-shortcuts';
@@ -30,8 +31,14 @@ export type ReplySource = { id: string; is_draft?: boolean };
 // answers, starting from what the server builds for it.
 // When the User has left that conversation by the time the server answers
 // (stillHere is false), it opens docked instead of hidden.
-export async function openReply(message: ReplySource, kind: ReplyKind, threadID: string, stillHere = () => true) {
-  const seed = await getReplySeed(message.id, kind);
+export async function openReply(
+  message: ReplySource,
+  kind: ReplyKind,
+  threadID: string,
+  stillHere = () => true,
+  timezone?: string,
+) {
+  const seed = await getReplySeed(message.id, kind, timezone);
   return openCompose({
     accountID: seed.account_id,
     identityID: seed.identity_id,
@@ -59,6 +66,7 @@ export function replyTarget(messages: readonly ReplySource[]) {
 // being prepared and whether the last one failed.
 export function useReplyStarter(userID: string, threadID: string) {
   const accounts = useMailAccounts(userID).data;
+  const { timezone } = useDateTimePreferences(userID);
   const canSend = (accounts ?? []).some((account) => account.has_smtp);
   const [opening, setOpening] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -71,10 +79,10 @@ export function useReplyStarter(userID: string, threadID: string) {
     if (opening) return;
     setOpening(true);
     setFailed(false);
-    openReply(target, kind, threadID, () => shownThread.current === threadID)
+    openReply(target, kind, threadID, () => shownThread.current === threadID, timezone)
       .catch(() => setFailed(true))
       .finally(() => setOpening(false));
-  }, [opening, threadID]);
+  }, [opening, threadID, timezone]);
   const explanation = accounts !== undefined && !canSend ? 'No account can send mail' : '';
   return { canSend, opening, failed, start, explanation };
 }
