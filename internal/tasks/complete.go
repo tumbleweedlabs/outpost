@@ -145,6 +145,9 @@ func (s *Service) CompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, worksp
 	if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, row.ID); err != nil {
 		return CompleteTaskResource{}, err
 	}
+	if err := s.syncTaskDAVTx(ctx, q, updated, false); err != nil {
+		return CompleteTaskResource{}, err
+	}
 	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert); err != nil {
 		return CompleteTaskResource{}, err
 	}
@@ -318,6 +321,9 @@ func (s *Service) UncompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, work
 		return TaskResource{}, fmt.Errorf("tasks: uncomplete task: %w", err)
 	}
 	if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, row.ID); err != nil {
+		return TaskResource{}, err
+	}
+	if err := s.syncTaskDAVTx(ctx, q, updated, false); err != nil {
 		return TaskResource{}, err
 	}
 	out, err := taskResourceFromRow(updated)

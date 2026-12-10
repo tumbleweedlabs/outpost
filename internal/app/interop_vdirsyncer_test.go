@@ -156,9 +156,10 @@ func assertQuietSync(t *testing.T, out string) {
 }
 
 // TestInteropVdirsyncerCalDAV checks Outpost's CalDAV server with vdirsyncer:
-// discovery (both the starting writable Calendar and the built-in read-only
-// _birthdays collection), the first download, changes in both directions,
-// Birthdays projection/tombstone sync, and a quiet repeat sync.
+// discovery (the starting writable Calendar plus the built-in read-only
+// _birthdays and _tasks collections), the first download, changes in both
+// directions, Birthdays and Tasks projection/tombstone sync, and a quiet
+// repeat sync.
 func TestInteropVdirsyncerCalDAV(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
@@ -171,6 +172,7 @@ func TestInteropVdirsyncerCalDAV(t *testing.T) {
 	v.sync(t)
 	calDir := v.collectionNamed(t, cal.Slug)
 	_ = v.collectionNamed(t, "_birthdays")
+	_ = v.collectionNamed(t, "_tasks")
 	path, content := v.file(t, "UID:outpost-made@example.test")
 	assertContains(t, content, "SUMMARY:Made in Outpost")
 
@@ -241,6 +243,48 @@ func TestInteropVdirsyncerCalDAV(t *testing.T) {
 		t.Fatalf("deleted Contact birthday still present locally: %s (%v)", bdayPath, err)
 	}
 	v.file(t, "UID:outpost-birthday-"+grace.ID+"@outpost.local")
+	assertQuietSync(t, v.sync(t))
+
+	// Dated Tasks flow into the read-only _tasks collection (date-only + floating
+	// timed), update on completion, and disappear when trashed. Keep a second
+	// dated task so deleting the first (2 -> 1) never trips vdirsyncer's
+	// empty-storage guard.
+	allDayTask := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+		"title":       "Renew passport",
+		"description": "Check **photo** size",
+		"due_date":    "2027-04-10",
+	})
+	timedTask := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+		"title":    "Call dentist",
+		"due_date": "2027-04-11",
+		"due_time": "14:30",
+	})
+	v.sync(t)
+	taskPath, taskContent := v.file(t, "UID:outpost-task-"+allDayTask.ID+"@outpost.local")
+	if filepath.Dir(taskPath) != v.collectionNamed(t, "_tasks") {
+		t.Fatalf("task synced into unexpected folder: %s", taskPath)
+	}
+	assertContains(t, taskContent, "DTSTART;VALUE=DATE:20270410", "DTEND;VALUE=DATE:20270411", "SUMMARY:Renew passport", "TRANSP:TRANSPARENT")
+	_, timedContent := v.file(t, "UID:outpost-task-"+timedTask.ID+"@outpost.local")
+	assertContains(t, timedContent, "DTSTART:20270411T143000", "DTEND:20270411T150000", "SUMMARY:Call dentist")
+	assertQuietSync(t, v.sync(t))
+
+	// Completing timedTask today updates its summary with a checkmark.
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/"+timedTask.ID+"/complete", nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	v.sync(t)
+	_, timedDoneContent := v.file(t, "UID:outpost-task-"+timedTask.ID+"@outpost.local")
+	assertContains(t, timedDoneContent, "SUMMARY:✓ Call dentist")
+	assertQuietSync(t, v.sync(t))
+
+	// Trashing allDayTask removes its local .ics file via tombstone sync.
+	resp, body = doJSONReq(t, f.ti, http.MethodDelete, tasksAPIPath+"/"+allDayTask.ID, nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusNoContent, "")
+	v.sync(t)
+	if _, err := os.Stat(taskPath); !os.IsNotExist(err) {
+		t.Fatalf("trashed Task still present locally: %s (%v)", taskPath, err)
+	}
+	v.file(t, "UID:outpost-task-"+timedTask.ID+"@outpost.local")
 	assertQuietSync(t, v.sync(t))
 }
 

@@ -23,6 +23,7 @@ VALUES (sqlc.arg(workspace_id), sqlc.arg(kind), 1, 2, '', sqlc.arg(updated_at))
 ON CONFLICT (workspace_id, kind) DO UPDATE SET
     token_epoch = virtual_dav_collections.token_epoch + 1,
     revision = virtual_dav_collections.revision + 1,
+    last_date = '',
     updated_at = excluded.updated_at
 RETURNING *;
 
@@ -86,3 +87,141 @@ LIMIT sqlc.arg(scan_limit);
 SELECT * FROM contacts
 WHERE workspace_id = ? AND address_book_id = ?
 ORDER BY id;
+
+-- name: ListWorkspacesNeedingVirtualDAVTasksBackfill :many
+SELECT w.id
+FROM workspaces w
+WHERE NOT EXISTS (
+    SELECT 1 FROM virtual_dav_collections v
+    WHERE v.workspace_id = w.id AND v.kind = sqlc.arg(kind)
+)
+AND EXISTS (
+    SELECT 1 FROM tasks t WHERE t.workspace_id = w.id
+)
+ORDER BY w.id;
+
+-- name: ListActiveVirtualDAVTasks :many
+SELECT
+    t.id,
+    t.workspace_id,
+    t.task_number,
+    t.parent_id,
+    t.title,
+    t.description,
+    t.due_date,
+    t.due_time,
+    t.return_date,
+    t.completed_at,
+    t.archived_at,
+    t.deleted_at,
+    p.completed_at AS parent_completed_at,
+    p.return_date AS parent_return_date
+FROM virtual_dav_changes v
+JOIN tasks t
+  ON t.id = substr(v.name, 1, length(v.name) - 4)
+ AND t.workspace_id = v.workspace_id
+ AND t.id || '.ics' = v.name
+LEFT JOIN tasks p ON p.workspace_id = t.workspace_id AND p.id = t.parent_id
+WHERE v.workspace_id = sqlc.arg(workspace_id)
+  AND v.kind = sqlc.arg(kind)
+  AND NOT v.deleted
+  AND t.id > sqlc.arg(after_id)
+ORDER BY t.id
+LIMIT sqlc.arg(scan_limit);
+
+-- name: ListVirtualDAVTasksNeedingRolloverCheck :many
+SELECT
+    v.name,
+    t.id AS task_id,
+    t.task_number,
+    t.parent_id,
+    t.title,
+    t.description,
+    t.due_date,
+    t.due_time,
+    t.return_date,
+    t.completed_at,
+    t.archived_at,
+    t.deleted_at,
+    p.completed_at AS parent_completed_at,
+    p.return_date AS parent_return_date
+FROM virtual_dav_changes v
+LEFT JOIN tasks t
+  ON t.id = substr(v.name, 1, length(v.name) - 4)
+ AND t.workspace_id = v.workspace_id
+ AND t.id || '.ics' = v.name
+LEFT JOIN tasks p ON p.workspace_id = t.workspace_id AND p.id = t.parent_id
+WHERE v.workspace_id = sqlc.arg(workspace_id)
+  AND v.kind = sqlc.arg(kind)
+  AND NOT v.deleted
+  AND (
+      t.id IS NULL
+      OR t.archived_at IS NOT NULL
+      OR t.deleted_at IS NOT NULL
+      OR t.due_date IS NULL
+      OR t.completed_at IS NOT NULL
+  )
+ORDER BY v.name;
+
+-- name: ListReturnedVirtualDAVTaskCandidates :many
+SELECT
+    t.id,
+    t.workspace_id,
+    t.task_number,
+    t.parent_id,
+    t.title,
+    t.description,
+    t.due_date,
+    t.due_time,
+    t.return_date,
+    t.completed_at,
+    t.archived_at,
+    t.deleted_at,
+    p.completed_at AS parent_completed_at,
+    p.return_date AS parent_return_date
+FROM tasks t
+LEFT JOIN tasks p ON p.workspace_id = t.workspace_id AND p.id = t.parent_id
+WHERE t.workspace_id = sqlc.arg(workspace_id)
+  AND t.archived_at IS NULL
+  AND t.deleted_at IS NULL
+  AND t.due_date IS NOT NULL
+  AND (
+      (t.completed_at IS NOT NULL AND t.return_date IS NOT NULL AND t.return_date <= sqlc.arg(today))
+      OR
+      (p.id IS NOT NULL AND p.completed_at IS NOT NULL AND p.return_date IS NOT NULL AND p.return_date <= sqlc.arg(today))
+  )
+ORDER BY t.id;
+
+-- name: ListDatedActiveTasksForDAV :many
+SELECT
+    t.id,
+    t.workspace_id,
+    t.task_number,
+    t.parent_id,
+    t.title,
+    t.description,
+    t.due_date,
+    t.due_time,
+    t.return_date,
+    t.completed_at,
+    t.archived_at,
+    t.deleted_at,
+    p.completed_at AS parent_completed_at,
+    p.return_date AS parent_return_date
+FROM tasks t
+LEFT JOIN tasks p ON p.workspace_id = t.workspace_id AND p.id = t.parent_id
+WHERE t.workspace_id = sqlc.arg(workspace_id)
+  AND t.archived_at IS NULL
+  AND t.deleted_at IS NULL
+  AND t.due_date IS NOT NULL
+  AND t.id > sqlc.arg(after_id)
+ORDER BY t.id
+LIMIT sqlc.arg(scan_limit);
+
+-- name: ListActiveVirtualDAVChangeNames :many
+SELECT name
+FROM virtual_dav_changes
+WHERE workspace_id = ?
+  AND kind = ?
+  AND NOT deleted
+ORDER BY name;

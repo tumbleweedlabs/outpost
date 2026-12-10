@@ -238,6 +238,9 @@ func (s *Service) OnContactUpsertTx(ctx context.Context, q *sqlcgen.Queries, _ c
 			if dErr != nil {
 				return fmt.Errorf("tasks: detach birthday-removed task: %w", dErr)
 			}
+			if err := s.syncTaskDAVTx(ctx, q, updated, false); err != nil {
+				return err
+			}
 			if err := s.recordTaskChangeTx(ctx, q, row.WorkspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert); err != nil {
 				return err
 			}
@@ -390,6 +393,9 @@ func (s *Service) syncSingleBirthdayFollowingTaskTx(
 			return sqlcgen.Task{}, false, err
 		}
 	}
+	if err := s.syncTaskDAVTx(ctx, q, updated, false); err != nil {
+		return sqlcgen.Task{}, false, err
+	}
 	return updated, true, nil
 }
 
@@ -418,6 +424,9 @@ func (s *Service) reconcileBirthdayFollowOnReactivateTx(
 		if err != nil {
 			return sqlcgen.Task{}, fmt.Errorf("tasks: detach orphaned birthday task on reactivate: %w", err)
 		}
+		if err := s.syncTaskDAVTx(ctx, q, detached, false); err != nil {
+			return sqlcgen.Task{}, err
+		}
 		return detached, nil
 	}
 	contact, err := q.GetFollowContactByID(ctx, sqlcgen.GetFollowContactByIDParams{
@@ -434,6 +443,9 @@ func (s *Service) reconcileBirthdayFollowOnReactivateTx(
 		if dErr != nil {
 			return sqlcgen.Task{}, fmt.Errorf("tasks: detach deleted-contact birthday task on reactivate: %w", dErr)
 		}
+		if err := s.syncTaskDAVTx(ctx, q, detached, false); err != nil {
+			return sqlcgen.Task{}, err
+		}
 		return detached, nil
 	}
 	if err != nil {
@@ -449,6 +461,9 @@ func (s *Service) reconcileBirthdayFollowOnReactivateTx(
 		})
 		if dErr != nil {
 			return sqlcgen.Task{}, fmt.Errorf("tasks: detach birthday-removed task on reactivate: %w", dErr)
+		}
+		if err := s.syncTaskDAVTx(ctx, q, detached, false); err != nil {
+			return sqlcgen.Task{}, err
 		}
 		return detached, nil
 	}
@@ -560,6 +575,9 @@ func (s *Service) OnContactsMergedTx(
 			if err != nil {
 				return fmt.Errorf("tasks: detach merged task without survivor birthday: %w", err)
 			}
+			if err := s.syncTaskDAVTx(ctx, q, finalRow, false); err != nil {
+				return err
+			}
 		} else {
 			finalRow, _, err = s.syncSingleBirthdayFollowingTaskTx(ctx, q, survivor.WorkspaceID, rebound, month, day, weekStart, defaults, nowStr)
 			if err != nil {
@@ -643,6 +661,9 @@ func (s *Service) OnContactDeleteTx(
 					return err
 				}
 			}
+			if err := s.markTaskIDsDeletedDAVTx(ctx, q, row.WorkspaceID, deletedIDs...); err != nil {
+				return err
+			}
 			if _, err := s.notifyWaitingTasksForBlockersTx(ctx, q, row.WorkspaceID, nowStr, deletedIDs...); err != nil {
 				return err
 			}
@@ -663,6 +684,9 @@ func (s *Service) OnContactDeleteTx(
 		})
 		if err != nil {
 			return fmt.Errorf("tasks: detach birthday-following task on contact delete: %w", err)
+		}
+		if err := s.syncTaskDAVTx(ctx, q, updated, false); err != nil {
+			return err
 		}
 		if err := s.recordTaskChangeTx(ctx, q, row.WorkspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert); err != nil {
 			return err
