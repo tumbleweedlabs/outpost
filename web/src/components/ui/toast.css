@@ -33,7 +33,7 @@
   /* Stack above Undo send (.compose-notice) and open reminder popovers so
      transient toasts are never hidden behind top-layer trays. */
   :root:has(.compose-notice) .toast-viewport {
-    --toast-compose-offset: calc(var(--control-size) + 1.5rem);
+    --toast-compose-offset: var(--compose-notice-offset, calc(var(--control-size) + 1.5rem));
   }
 
   :root:has(.calendar-reminder-tray:popover-open) .toast-viewport {

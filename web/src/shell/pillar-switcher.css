@@ -12,6 +12,9 @@
     z-index: 40;
     inset-block-start: 50%;
     inset-inline-start: 50%;
+    inset-block-end: auto;
+    inset-inline-end: auto;
+    margin: 0;
     translate: -50% -50%;
     display: flex;
     flex-direction: column;

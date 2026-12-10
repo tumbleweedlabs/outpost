@@ -11,7 +11,7 @@
  * `event.stopPropagation()`.
  */
 import { useNavigate } from '@tanstack/react-router';
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from 'react';
 import {
   createShortcutMatcher,
   equivalentStroke,
@@ -691,6 +691,22 @@ export function PillarSwitcher({
     };
   }, [controller]);
 
+  // Promote the overlay into the browser's top layer via popover="manual" while
+  // open so it always renders above top-layer popovers like ComposeSheet and
+  // reminder trays, while remaining non-modal (never <dialog open>).
+  useLayoutEffect(() => {
+    const el = overlayRef.current;
+    if (!state.open || !el || typeof el.showPopover !== 'function') return;
+    if (!el.matches(':popover-open')) {
+      el.showPopover();
+    }
+    return () => {
+      if (typeof el.hidePopover === 'function' && el.matches(':popover-open')) {
+        el.hidePopover();
+      }
+    };
+  }, [state.open]);
+
   if (!state.open) return null;
 
   const selectedPath = state.order[state.selectedIndex] ?? state.order[0]!;
@@ -700,6 +716,7 @@ export function PillarSwitcher({
   return (
     <div
       ref={overlayRef}
+      popover="manual"
       className="pillar-switcher"
       data-pillar-switcher=""
       data-testid="pillar-switcher"

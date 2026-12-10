@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { admin, expect, post, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, post, test } from './instance';
 
 function shortcutRow(page: Page, group: string, label: string) {
   return page.getByTestId('shortcut-settings').getByRole('table', { name: group, exact: true }).getByRole('row')
@@ -238,6 +238,46 @@ test.describe('Pillar switcher (Ctrl+` / Ctrl+Shift+`)', () => {
     await expect(switcher.getByRole('option').nth(1)).toHaveAttribute('aria-selected', 'true');
     await page.keyboard.press('Enter');
     await expect(switcher).toHaveCount(0);
+    await expect(page).toHaveURL(/\/mail$/);
+  });
+
+  test('renders above an expanded top-layer Compose sheet when triggered', async ({ page, context, origin, fakeMail }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await post(context, origin, '/auth/setup', admin);
+    await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+      name: 'Personal',
+      smtp_host: fakeMail.smtpHost,
+      smtp_port: fakeMail.smtpPort,
+      smtp_security: 'local_bridge',
+    });
+
+    await page.goto('/mail');
+    await expect(page.getByRole('heading', { level: 1, name: 'Mail', exact: true })).toBeVisible();
+    await page.getByTestId('header-new-primary').click();
+    const compose = page.getByTestId('compose-sheet');
+    await expect(compose).toBeVisible();
+    await compose.getByRole('button', { name: 'Expand', exact: true }).click();
+    await expect(compose).toHaveAttribute('data-view', 'expanded');
+
+    // Holding Ctrl+` opens the Pillar switcher in the top layer ABOVE the expanded compose popover.
+    await page.keyboard.down('Control');
+    await page.keyboard.press('Backquote');
+    const switcher = page.getByTestId('pillar-switcher');
+    await expect(switcher).toBeVisible();
+    const box = (await switcher.boundingBox())!;
+    const hitSwitcherFirst = await page.evaluate(({ x, y }) => {
+      const hit = document.elementsFromPoint(x, y);
+      const switcherIdx = hit.findIndex((el) => el.matches('[data-pillar-switcher]'));
+      const composeIdx = hit.findIndex((el) => el.matches('.compose-sheet'));
+      return switcherIdx !== -1 && (composeIdx === -1 || switcherIdx < composeIdx);
+    }, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    expect(hitSwitcherFirst).toBe(true);
+
+    // Escape cancels cleanly without switching away from Mail or dropping the Compose draft.
+    await page.keyboard.press('Escape');
+    await page.keyboard.up('Control');
+    await expect(switcher).toHaveCount(0);
+    await expect(compose).toBeVisible();
     await expect(page).toHaveURL(/\/mail$/);
   });
 });
