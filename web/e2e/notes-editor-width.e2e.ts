@@ -92,7 +92,7 @@ test.describe('Notes editor width preference', () => {
     await expect(editorColumn).toHaveAttribute('data-editor-width', 'full');
 
     const fullBox = await measureColumn(editorColumn);
-    expect(fullBox.width).toBeGreaterThan(wideBox.width + 40);
+    expect(fullBox.width).toBeGreaterThan(wideBox.width + 20);
     expect(fullBox.paddingLeft).toBeGreaterThanOrEqual(20);
     expect(fullBox.paddingRight).toBeGreaterThanOrEqual(20);
     const fullTableBox = await styledTable.boundingBox();

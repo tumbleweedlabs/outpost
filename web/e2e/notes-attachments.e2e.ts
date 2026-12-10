@@ -126,7 +126,8 @@ test('embeds existing Drive images by slash picker and completion without copyin
   await expect(existing).toHaveAttribute('height', '160');
   await expect(editor.getByRole('img', { name: 'Markdown size' })).toHaveAttribute('width', '120');
   await expect(editor).toContainText('![[Existing note.md]]');
-  await expect(editor).toContainText('[Another note](Another.md)');
+  await expect(editor).toContainText('Another note');
+  await expect(editor).not.toContainText('(Another.md)');
   await expect(editor.getByRole('link', { name: 'Another note' })).toHaveCount(0);
 
   await editor.press('ControlOrMeta+End');
