@@ -1,3 +1,4 @@
+import { ensureSyntaxTree } from '@codemirror/language';
 import { Compartment, EditorSelection, EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { describe, expect, it } from 'vitest';
@@ -14,6 +15,11 @@ import {
 } from './external-links';
 import { insertLink } from './format-commands';
 import { createStandaloneMarkdownState, type StandaloneEditorSurface } from './markdown-editor';
+
+function finishParse(state: EditorState): EditorState {
+  ensureSyntaxTree(state, state.doc.length, 10_000);
+  return state.update({}).state;
+}
 
 function visibleExternalWidgets(state: EditorState): Array<{ from: number; to: number; widget: ExternalLinkWidget }> {
   const out: Array<{ from: number; to: number; widget: ExternalLinkWidget }> = [];
@@ -231,7 +237,7 @@ describe('findBareExternalLinks and collectExternalLinkCandidates', () => {
     ].join('\n');
 
     const mode = new Compartment();
-    const state = createMarkdownEditorState({ doc, mode: 'styled', modeCompartment: mode });
+    const state = finishParse(createMarkdownEditorState({ doc, mode: 'styled', modeCompartment: mode }));
     const found = collectExternalLinkCandidates(state);
 
     expect(found.map((item) => ({ kind: item.kind, label: item.plainLabel, href: item.href }))).toEqual([
@@ -395,7 +401,7 @@ describe('Styled mode external link decorations and widget DOM', () => {
       '<javascript:alert(1)>',
     ].join('\n');
     const mode = new Compartment();
-    const state = createMarkdownEditorState({ doc, mode: 'styled', modeCompartment: mode });
+    const state = finishParse(createMarkdownEditorState({ doc, mode: 'styled', modeCompartment: mode }));
 
     expect(visibleExternalWidgets(state)).toHaveLength(0);
   });
@@ -403,7 +409,7 @@ describe('Styled mode external link decorations and widget DOM', () => {
   it('stays literal in Raw mode and omits the Edit button in read-only mode', () => {
     const doc = 'Top\n\n[Docs](https://outpost.example)\n';
     const mode = new Compartment();
-    let state = createMarkdownEditorState({ doc, mode: 'styled', modeCompartment: mode });
+    let state = finishParse(createMarkdownEditorState({ doc, mode: 'styled', modeCompartment: mode }));
 
     expect(visibleExternalWidgets(state)).toHaveLength(1);
 
@@ -413,12 +419,12 @@ describe('Styled mode external link decorations and widget DOM', () => {
 
     // Read-only mode: anchor stays clickable, Edit button is omitted, toggling readOnly updates widget.
     const readOnlyCompartment = new Compartment();
-    let roState = createStandaloneMarkdownState({
+    let roState = finishParse(createStandaloneMarkdownState({
       doc,
       surface: 'scratchpad',
       readOnly: true,
       readOnlyCompartment,
-    });
+    }));
     const [roEntry] = visibleExternalWidgets(roState);
     expect(roEntry).toBeDefined();
     expect(roEntry!.widget.readOnly).toBe(true);
@@ -457,7 +463,7 @@ describe('Styled mode external link decorations and widget DOM', () => {
     'renders pretty clickable external links in standalone %s surface',
     (surface) => {
       const doc = 'Top\n\n[Site](https://outpost.example) and https://status.outpost.example\n';
-      const state = createStandaloneMarkdownState({ doc, surface });
+      const state = finishParse(createStandaloneMarkdownState({ doc, surface }));
 
       const widgets = visibleExternalWidgets(state);
       expect(widgets).toHaveLength(2);
@@ -490,7 +496,7 @@ describe('relativeLinkDecorations', () => {
 
   it('collapses relative link paths when cursor is away and reveals full syntax when clicked into', () => {
     const doc = 'Intro\n\nchange before it lands ([ADR-0025](docs/adr/0025-migration.md)) and [Bad](javascript:alert(1)).\n';
-    let state = createMarkdownEditorState({ doc, mode: 'styled', modeCompartment: new Compartment() });
+    let state = finishParse(createMarkdownEditorState({ doc, mode: 'styled', modeCompartment: new Compartment() }));
 
     const candidates = collectRelativeLinkCandidates(state);
     expect(candidates).toHaveLength(1);

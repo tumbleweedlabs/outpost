@@ -8,11 +8,13 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/adminstream"
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/backup"
+	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
+	"github.com/tumbleweedlabs/outpost/internal/mailer"
 	"github.com/tumbleweedlabs/outpost/internal/search"
 	"github.com/tumbleweedlabs/outpost/internal/settings"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
@@ -26,6 +28,8 @@ import (
 func (i *Instance) startJobsManager(
 	ctx context.Context,
 	store *db.Store,
+	cryptoSvc *crypto.Service,
+	mailerSvc *mailer.Sender,
 	syncSvc *wsync.Service,
 	driveSvc *drive.Service,
 	settingsSvc *settings.Service,
@@ -72,6 +76,19 @@ func (i *Instance) startJobsManager(
 	if err := settingsSvc.RegisterStorageWarningJobs(jobsMgr); err != nil {
 		return nil, fmt.Errorf("app: register storage warning jobs: %w", err)
 	}
+	acctMailer := newAccountMailer(
+		store,
+		cryptoSvc,
+		mailerSvc,
+		jobsMgr,
+		i.clock,
+		i.Config,
+		logging.WithSubsystem(i.logger, "account_mailer"),
+	)
+	if err := acctMailer.registerJobs(); err != nil {
+		return nil, fmt.Errorf("app: register account email jobs: %w", err)
+	}
+	authSvc.SetAccountEmailQueue(acctMailer)
 	// Subscribed after sseHub.PublishChange so SSE fan-out always runs before
 	// storage quota warning checks.
 	syncSvc.Subscribe(settingsSvc.OnWorkspaceChange)

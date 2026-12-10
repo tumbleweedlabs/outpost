@@ -146,11 +146,15 @@ func validateLegacyWorkspaces(ctx context.Context, q *sqlcgen.Queries, users *os
 		}
 		for _, workspace := range batch {
 			after = workspace.WorkspaceID
-			provisioned, err := q.IsDriveProvisioned(ctx, workspace.WorkspaceID)
+			binding, err := q.GetDriveStorageBinding(ctx, workspace.WorkspaceID)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
 			if err != nil {
 				return err
 			}
-			if !provisioned {
+			if binding.LocalRootPath != "" {
+				// Workspaces with a local directory override or S3 storage do not live under users/<slug>.
 				continue
 			}
 			if users == nil {
@@ -216,6 +220,13 @@ func (s *Service) ValidateRoot(ctx context.Context, q *sqlcgen.Queries, path str
 		return err
 	}
 	if err := s.checkOtherStorageRoots(dir, "", rows); err != nil {
+		return err
+	}
+	inviteRows, err := s.listActiveInviteLocalAssignments(ctx, q)
+	if err != nil {
+		return err
+	}
+	if err := checkInviteLocalOverlap(dir, "", inviteRows); err != nil {
 		return err
 	}
 	return validateLegacyWorkspaces(ctx, q, users)

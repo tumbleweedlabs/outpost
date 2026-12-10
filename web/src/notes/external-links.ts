@@ -1,4 +1,4 @@
-import { syntaxTree } from '@codemirror/language';
+import { ensureSyntaxTree, syntaxTree, syntaxTreeAvailable } from '@codemirror/language';
 import { StateField, type EditorState, type Range } from '@codemirror/state';
 import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
@@ -339,9 +339,19 @@ function mergeRanges(ranges: { from: number; to: number }[]): { from: number; to
   return merged;
 }
 
+const SMALL_DOC_PARSE_LIMIT = 100_000;
+const SMALL_DOC_PARSE_TIMEOUT_MS = 500;
+
+function readMarkdownSyntaxTree(state: EditorState) {
+  if (state.doc.length <= SMALL_DOC_PARSE_LIMIT && !syntaxTreeAvailable(state, state.doc.length)) {
+    return ensureSyntaxTree(state, state.doc.length, SMALL_DOC_PARSE_TIMEOUT_MS) ?? syntaxTree(state);
+  }
+  return syntaxTree(state);
+}
+
 export function collectExternalLinkCandidates(state: EditorState): ExternalLinkCandidate[] {
   const start = frontmatterEnd(state);
-  const tree = syntaxTree(state);
+  const tree = readMarkdownSyntaxTree(state);
   const parseEnd = Math.min(state.doc.length, tree.length);
   if (start >= parseEnd) return [];
 
@@ -423,20 +433,25 @@ export function collectExternalLinkCandidates(state: EditorState): ExternalLinkC
     },
   });
 
-  const mergedExcluded = mergeRanges(excluded);
-  let pos = start;
-  for (const gap of mergedExcluded) {
-    if (gap.from > pos) {
-      const segFrom = pos;
-      const segTo = Math.min(gap.from, parseEnd);
-      if (segTo > segFrom) {
-        candidates.push(...findBareExternalLinks(state.sliceDoc(segFrom, segTo), segFrom));
+  // Never scan bare URLs past an incomplete syntax tree: Lezer pads tree.length
+  // to doc.length even when parsing stopped early, which would otherwise match
+  // URLs inside unparsed code fences, HTML comments, or tables until parsing finishes.
+  if (syntaxTreeAvailable(state, parseEnd)) {
+    const mergedExcluded = mergeRanges(excluded);
+    let pos = start;
+    for (const gap of mergedExcluded) {
+      if (gap.from > pos) {
+        const segFrom = pos;
+        const segTo = Math.min(gap.from, parseEnd);
+        if (segTo > segFrom) {
+          candidates.push(...findBareExternalLinks(state.sliceDoc(segFrom, segTo), segFrom));
+        }
       }
+      if (gap.to > pos) pos = gap.to;
     }
-    if (gap.to > pos) pos = gap.to;
-  }
-  if (pos < parseEnd) {
-    candidates.push(...findBareExternalLinks(state.sliceDoc(pos, parseEnd), pos));
+    if (pos < parseEnd) {
+      candidates.push(...findBareExternalLinks(state.sliceDoc(pos, parseEnd), pos));
+    }
   }
 
   candidates.sort((a, b) => a.from - b.from || a.to - b.to);
@@ -575,7 +590,7 @@ export interface RelativeLinkCandidate {
 
 export function collectRelativeLinkCandidates(state: EditorState): RelativeLinkCandidate[] {
   const start = frontmatterEnd(state);
-  const tree = syntaxTree(state);
+  const tree = readMarkdownSyntaxTree(state);
   const parseEnd = Math.min(state.doc.length, tree.length);
   if (start >= parseEnd) return [];
 

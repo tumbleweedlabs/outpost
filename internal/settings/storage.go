@@ -11,6 +11,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/drive"
 )
 
 const (
@@ -129,6 +130,9 @@ func (s *Service) UpdateStorageSettings(ctx context.Context, p *authctx.Principa
 		}
 	} else if s.drive != nil && patch.LocalRoot != nil && current.StorageBackend == "local" && next.LocalStorageRoot() != current.LocalStorageRoot() {
 		if err := s.drive.ValidateRoot(ctx, s.store.Queries(), next.LocalStorageRoot()); err != nil {
+			if errors.Is(err, drive.ErrStorageOverlap) {
+				return StorageSettingsView{}, err
+			}
 			return StorageSettingsView{}, fmt.Errorf("%w: %v", ErrValidation, err)
 		}
 	}
@@ -145,6 +149,13 @@ func (s *Service) UpdateStorageSettings(ctx context.Context, p *authctx.Principa
 			}
 			if err := s.drive.ValidateS3Default(ctx, q, effectiveS3, false); err != nil {
 				return err
+			}
+		} else if s.drive != nil && patch.LocalRoot != nil && current.StorageBackend == "local" && next.LocalStorageRoot() != current.LocalStorageRoot() {
+			if err := s.drive.ValidateRoot(ctx, q, next.LocalStorageRoot()); err != nil {
+				if errors.Is(err, drive.ErrStorageOverlap) {
+					return err
+				}
+				return fmt.Errorf("%w: %v", ErrValidation, err)
 			}
 		}
 		if len(changes) == 0 {

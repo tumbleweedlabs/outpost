@@ -308,15 +308,32 @@ type TransactionalCreationConfig struct {
 	// produces HTTP 503 storage_unavailable.
 	WriteTx func(workspaceID string) WriteTxFunc
 
+	// ReadQueries supplies a read-only sqlcgen.Queries handle used to check for
+	// an existing idempotency replay before running BeforeTx.
+	ReadQueries func() *sqlcgen.Queries
+
+	// BeforeTx runs after reading the request body and strictly before WriteTx
+	// opens, and only when no live idempotency replay matched in ReadQueries.
+	// Returning a non-nil context replaces ctx for WriteTx and the handler.
+	BeforeTx func(ctx context.Context, principal *authctx.Principal, r *http.Request, rawBody []byte) (context.Context, error)
+
 	// AuthorizeReplay runs on a live idempotency hit before verifying the hash
 	// or decrypting the cached response.
 	AuthorizeReplay func(ctx context.Context, q *sqlcgen.Queries, principal *authctx.Principal) error
 
+	// AuthorizeReplayRequest, when set, runs instead of AuthorizeReplay and
+	// receives the HTTP request and raw body (for example, conditional step-up).
+	AuthorizeReplayRequest func(ctx context.Context, q *sqlcgen.Queries, principal *authctx.Principal, r *http.Request, rawBody []byte) error
+
 	// AuthorizeMutation runs before invoking the handler for a new creation.
 	AuthorizeMutation func(ctx context.Context, q *sqlcgen.Queries, principal *authctx.Principal) error
 
-	// MapError translates unexpected non-Problem errors returned from the
-	// transaction (such as authorization or database errors) into a Problem.
+	// AuthorizeMutationRequest, when set, runs instead of AuthorizeMutation and
+	// receives the HTTP request and raw body.
+	AuthorizeMutationRequest func(ctx context.Context, q *sqlcgen.Queries, principal *authctx.Principal, r *http.Request, rawBody []byte) error
+
+	// MapError translates unexpected non-Problem errors returned from BeforeTx or
+	// the transaction (such as authorization or database errors) into a Problem.
 	MapError func(ctx context.Context, err error) *Problem
 
 	// ProtectRequestHash seals the request SHA-256 digest with SealedRequestHashPrefix.
@@ -402,14 +419,81 @@ func TransactionalCreation(cfg TransactionalCreationConfig) func(huma.Context, f
 			Key:         key,
 		}
 
+		writeErr := func(err error) {
+			var problem *Problem
+			switch {
+			case errors.As(err, &problem):
+				WriteProblem(w, r, problem)
+			case cfg.MapError != nil:
+				WriteProblem(w, r, cfg.MapError(ctx, err))
+			default:
+				WriteProblem(w, r, NewProblemWithContext(ctx, http.StatusInternalServerError, "internal_error", "an internal error occurred"))
+			}
+		}
+
+		hasReplayAuth := cfg.AuthorizeReplayRequest != nil || cfg.AuthorizeReplay != nil
+		authorizeReplay := func(ctx context.Context, q *sqlcgen.Queries) error {
+			if cfg.AuthorizeReplayRequest != nil {
+				return cfg.AuthorizeReplayRequest(ctx, q, principal, r, raw)
+			}
+			if cfg.AuthorizeReplay != nil {
+				return cfg.AuthorizeReplay(ctx, q, principal)
+			}
+			return nil
+		}
+		authorizeMutation := func(ctx context.Context, q *sqlcgen.Queries) error {
+			if cfg.AuthorizeMutationRequest != nil {
+				return cfg.AuthorizeMutationRequest(ctx, q, principal, r, raw)
+			}
+			if cfg.AuthorizeMutation != nil {
+				return cfg.AuthorizeMutation(ctx, q, principal)
+			}
+			return nil
+		}
+
+		if cfg.BeforeTx != nil {
+			if key != "" && cfg.ReadQueries != nil {
+				if rq := cfg.ReadQueries(); rq != nil {
+					var beforeVerify func(context.Context) error
+					if hasReplayAuth {
+						beforeVerify = func(ctx context.Context) error {
+							return authorizeReplay(ctx, rq)
+						}
+					}
+					loaded, err := engine.LoadReplay(ctx, rq, ReplayRequest{
+						UserID:       principal.UserID,
+						Key:          cacheKey,
+						RequestHash:  hash,
+						BeforeVerify: beforeVerify,
+					})
+					if err != nil {
+						writeErr(err)
+						return
+					}
+					if loaded != nil {
+						writeCreationResponse(w, loaded.Status, loaded.Headers, loaded.Body)
+						return
+					}
+				}
+			}
+			nextCtx, err := cfg.BeforeTx(ctx, principal, r, raw)
+			if err != nil {
+				writeErr(err)
+				return
+			}
+			if nextCtx != nil {
+				ctx = nextCtx
+			}
+		}
+
 		var response *creationResponse
 		var replay *IdempotencyReplay
 		err = write(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 			if key != "" {
 				var beforeVerify func(context.Context) error
-				if cfg.AuthorizeReplay != nil {
+				if hasReplayAuth {
 					beforeVerify = func(ctx context.Context) error {
-						return cfg.AuthorizeReplay(ctx, q, principal)
+						return authorizeReplay(ctx, q)
 					}
 				}
 				loaded, err := engine.LoadReplay(ctx, q, ReplayRequest{
@@ -426,10 +510,8 @@ func TransactionalCreation(cfg TransactionalCreationConfig) func(huma.Context, f
 					return nil
 				}
 			}
-			if cfg.AuthorizeMutation != nil {
-				if err := cfg.AuthorizeMutation(ctx, q, principal); err != nil {
-					return err
-				}
+			if err := authorizeMutation(ctx, q); err != nil {
+				return err
 			}
 			response = &creationResponse{headers: make(http.Header), status: http.StatusOK}
 			next(humachi.NewContext(hc.Operation(), r.WithContext(WithCreationTx(ctx, q)), response))
@@ -450,16 +532,9 @@ func TransactionalCreation(cfg TransactionalCreationConfig) func(huma.Context, f
 			})
 		})
 
-		var problem *Problem
 		switch {
-		case errors.As(err, &problem):
-			WriteProblem(w, r, problem)
 		case err != nil && !errors.Is(err, errCreationRejected):
-			if cfg.MapError != nil {
-				WriteProblem(w, r, cfg.MapError(ctx, err))
-			} else {
-				WriteProblem(w, r, NewProblemWithContext(ctx, http.StatusInternalServerError, "internal_error", "an internal error occurred"))
-			}
+			writeErr(err)
 		case replay != nil:
 			writeCreationResponse(w, replay.Status, replay.Headers, replay.Body)
 		default:
