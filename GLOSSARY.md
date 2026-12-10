@@ -156,7 +156,7 @@ Putting a Mail conversation or a Task out of the way until a chosen time. A snoo
 _Avoid_: Postpone, defer, reschedule
 
 **Tasks calendar**:
-The read-only calendar in the Calendar sidebar that shows every open Task and Subtask with a due date, plus the ones finished that day, crossed out. Like Birthdays, it is built in and on by default: turning it off in Calendar settings removes it, and while it is on its sidebar checkbox shows or hides it. It has no events of its own and can't be edited, shared or deleted. Every task on it is the same height as an all-day chip, timed or not.
+The read-only calendar in the Calendar sidebar that shows every open Task and Subtask with a due date, plus the ones finished that day, crossed out. Like Birthdays, it is built in and on by default: turning it off in Calendar settings removes it, and while it is on its sidebar checkbox shows or hides it, and it is exposed as a read-only `VEVENT` calendar over CalDAV (`/dav/<handle>/calendars/_tasks/`) unless the User turns off "Show on other devices" in Calendar settings. It has no events of its own and can't be edited, shared or deleted. Every task on it is the same height as an all-day chip, timed or not.
 _Avoid_: Task overlay, due-date calendar, task layer
 
 **Spec Branch**:
