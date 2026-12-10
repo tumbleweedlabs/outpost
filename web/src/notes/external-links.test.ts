@@ -98,7 +98,7 @@ describe('parseSafeExternalURL', () => {
     );
   });
 
-  it('handles angle-bracket Markdown destinations and escaped punctuation', () => {
+  it('handles angle-bracket Markdown destinations, escaped punctuation, and CommonMark entities', () => {
     expect(parseSafeExternalURL('<https://example.com/my docs>', { unescapeMarkdown: true })).toBe(
       'https://example.com/my%20docs',
     );
@@ -108,6 +108,12 @@ describe('parseSafeExternalURL', () => {
     expect(parseSafeExternalURL('  https://example.com/trim  ', { unescapeMarkdown: true })).toBe(
       'https://example.com/trim',
     );
+    expect(parseSafeExternalURL('https://example.com/?a=1&amp;b=2', { unescapeMarkdown: true })).toBe(
+      'https://example.com/?a=1&b=2',
+    );
+    // Entity decoding still blocks control characters and entity-encoded schemes.
+    expect(parseSafeExternalURL('https://example.com/a&#10;b', { unescapeMarkdown: true })).toBeNull();
+    expect(parseSafeExternalURL('&#104;ttps://example.com', { unescapeMarkdown: true })).toBeNull();
   });
 
   it('rejects dangerous schemes and control-char or entity obfuscations', () => {
@@ -198,10 +204,14 @@ describe('findBareExternalLinks and collectExternalLinkCandidates', () => {
       'url: https://frontmatter.example',
       '---',
       '',
-      'See [Outpost](https://outpost.example "Home") and [Mail](mailto:team@outpost.example).',
+      'See [Outpost &amp; Co](https://outpost.example/?a=1&amp;b=2 "Home &amp; Docs") and [Mail](mailto:team@outpost.example).',
       'Auto <https://auto.example> and <mailto:ops@outpost.example>.',
       'Bare **https://bold.example** and > https://quote.example',
       'Skip `https://inline-code.example` and %% https://comment.example %% and [[https://wiki.example]].',
+      'Skip <!-- https://html-comment.example --> and <?xml https://pi.example ?>.',
+      '<!--',
+      'https://multiline-html-comment.example',
+      '-->',
       'Skip ![Pic](https://img.example/a.png) and [![Pic](a.png)](https://wrapped-img.example).',
       'Skip [Item](outpost-item://task/T-01) and [Rel](Other.md) and [Bad](javascript:alert(1)) and [Bad2](data:text/html,hi) and [Bad3](vbscript:msgbox(1)).',
       'Skip [https://nested.example](javascript:alert(1)) and <javascript:alert(1)>.',
@@ -222,14 +232,17 @@ describe('findBareExternalLinks and collectExternalLinkCandidates', () => {
     const found = collectExternalLinkCandidates(state);
 
     expect(found.map((item) => ({ kind: item.kind, label: item.plainLabel, href: item.href }))).toEqual([
-      { kind: 'markdown', label: 'Outpost', href: 'https://outpost.example/' },
+      { kind: 'markdown', label: 'Outpost & Co', href: 'https://outpost.example/?a=1&b=2' },
       { kind: 'markdown', label: 'Mail', href: 'mailto:team@outpost.example' },
       { kind: 'autolink', label: 'https://auto.example', href: 'https://auto.example/' },
       { kind: 'autolink', label: 'mailto:ops@outpost.example', href: 'mailto:ops@outpost.example' },
       { kind: 'bare', label: 'https://bold.example', href: 'https://bold.example/' },
       { kind: 'bare', label: 'https://quote.example', href: 'https://quote.example/' },
     ]);
-    expect(found[0]?.tooltip).toBe('Home — https://outpost.example/');
+    expect(found[0]?.tooltip).toBe('Home & Docs — https://outpost.example/?a=1&b=2');
+    // Bare and angle autolinks expose the normalized canonical href as tooltip (exposing IDN punycode).
+    expect(found[2]?.tooltip).toBe('https://auto.example/');
+    expect(found[4]?.tooltip).toBe('https://bold.example/');
   });
 });
 

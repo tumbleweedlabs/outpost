@@ -38,6 +38,10 @@ const EXCLUDED_SUBTREE_NODES = new Set([
   'Table',
   'ObsidianComment',
   'ObsidianCommentBlock',
+  'Comment',
+  'CommentBlock',
+  'ProcessingInstruction',
+  'ProcessingInstructionBlock',
   'ObsidianWikilink',
   'ObsidianEmbed',
   'Image',
@@ -55,6 +59,35 @@ const SEGMENT_BREAK_NODES = new Set([
   'ListMark',
   'TaskMarker',
 ]);
+
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: '\'',
+  nbsp: '\u00A0',
+};
+
+function decodeHtmlEntities(text: string): string {
+  return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (match, body: string) => {
+    if (body.startsWith('#x') || body.startsWith('#X')) {
+      const code = Number.parseInt(body.slice(2), 16);
+      if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
+        return '\uFFFD';
+      }
+      return String.fromCodePoint(code);
+    }
+    if (body.startsWith('#')) {
+      const code = Number.parseInt(body.slice(1), 10);
+      if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
+        return '\uFFFD';
+      }
+      return String.fromCodePoint(code);
+    }
+    return NAMED_ENTITIES[body.toLowerCase()] ?? match;
+  });
+}
 
 function unescapeMarkdown(text: string): string {
   return text.replace(/\\([!-/:-@[-`{-~])/g, '$1');
@@ -96,6 +129,12 @@ export function parseSafeExternalURL(
   const isHttp = HTTP_SCHEME_RE.test(candidate);
   const isMailto = !isHttp && MAILTO_SCHEME_RE.test(candidate);
   if (!isHttp && !isMailto) return null;
+
+  if (options.unescapeMarkdown && candidate.includes('&')) {
+    candidate = decodeHtmlEntities(candidate);
+    if (!candidate || ASCII_CONTROL_RE.test(candidate)) return null;
+    if (!(HTTP_SCHEME_RE.test(candidate) || MAILTO_SCHEME_RE.test(candidate))) return null;
+  }
 
   let parsed: URL;
   try {
@@ -166,6 +205,7 @@ export function findBareExternalLinks(text: string, baseOffset: number): Externa
       plainLabel: candidateText,
       labelNodes: [{ kind: 'text', text: candidateText }],
       kind: 'bare',
+      tooltip: href,
     });
   }
   return results;
@@ -246,6 +286,10 @@ function buildLabelNodes(
         pushText(escaped.startsWith('\\') && escaped.length > 1 ? escaped.slice(1) : escaped);
         break;
       }
+      case 'Entity': {
+        pushText(decodeHtmlEntities(state.sliceDoc(childFrom, childTo)));
+        break;
+      }
       case 'ObsidianComment': {
         pushText('…');
         break;
@@ -321,7 +365,7 @@ function parseLinkTitle(state: EditorState, node: SyntaxNode): string | undefine
   const unwrapped = (first === '"' && last === '"') || (first === '\'' && last === '\'') || (first === '(' && last === ')')
     ? raw.slice(1, -1)
     : raw;
-  const cleaned = normalizeInlineText(unescapeMarkdown(unwrapped)).trim();
+  const cleaned = normalizeInlineText(decodeHtmlEntities(unescapeMarkdown(unwrapped))).trim();
   return cleaned || undefined;
 }
 
@@ -418,6 +462,7 @@ export function collectExternalLinkCandidates(state: EditorState): ExternalLinkC
           plainLabel: rawUrl,
           labelNodes: [{ kind: 'text', text: rawUrl }],
           kind: 'autolink',
+          tooltip: href,
         });
         return false;
       }
