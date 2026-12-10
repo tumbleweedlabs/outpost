@@ -9,7 +9,7 @@ export function selectionLabel(count: number) {
   return count === 1 ? '1 Contact' : `${count} Contacts`;
 }
 
-export function BulkContactDialog({ action, count, bookName, synced, destinations, moreBooks, close, confirm }: {
+export function BulkContactDialog({ action, count, bookName, synced, destinations, close, confirm }: {
   action: BulkAction;
   count: number;
   /** The Address Book the Contacts are in, named when deleting. */
@@ -17,7 +17,6 @@ export function BulkContactDialog({ action, count, bookName, synced, destination
   /** The source Address Book syncs with a provider, which a move or delete also changes. */
   synced?: boolean;
   destinations: AddressBook[];
-  moreBooks?: { load: () => void; pending: boolean };
   close: () => void;
   confirm: (destination?: AddressBook) => void;
 }) {
@@ -57,9 +56,6 @@ export function BulkContactDialog({ action, count, bookName, synced, destination
             <option value="" disabled>Choose an Address Book</option>
             {destinations.map((book) => <option key={book.id} value={book.id}>{book.name}</option>)}
           </select>
-          {moreBooks && <button type="button" disabled={moreBooks.pending} onClick={moreBooks.load}>
-            More Address Books
-          </button>}
         </>}
         <div className="contact-bulk-dialog-actions">
           <button type="button" onClick={() => dialog.current?.close()}>Cancel</button>

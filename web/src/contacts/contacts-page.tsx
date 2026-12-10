@@ -70,7 +70,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     activeBook,
     readOnlySource,
     readOnlyCard,
-    moreBooks,
+    retryMoreBooks,
     list,
     rows,
     rowsByID,
@@ -316,7 +316,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     <AddressBookSidebar userID={userID} books={addressBooks} activeBook={activeBook} groupID={groupID} busy={busy}
       suppressContextTouch={phone}
       drop={phone ? undefined : drag.dropController}
-      moreBooks={moreBooks}
+      retryMoreBooks={retryMoreBooks}
       select={(id, book) => { setListsOpen(false); selectGroup(id, book); }}
       addMembers={(id) => { setListsOpen(false); selectGroup(''); setAssignmentGroupID(id); }}
       created={(id) => { setListsOpen(false); selectGroup('', id); }}

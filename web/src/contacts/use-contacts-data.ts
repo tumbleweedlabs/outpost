@@ -18,6 +18,8 @@ export interface UseContactsDataOptions {
   onSelectContact: (contact: string) => void;
 }
 
+const maxAutoBookPages = 20;
+
 export function useContactsData({
   userID,
   contactID,
@@ -36,6 +38,18 @@ export function useContactsData({
     })),
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
+  const booksPageCount = books.data?.pages.length ?? 0;
+  const {
+    hasNextPage: hasMoreBooks,
+    isFetching: booksFetching,
+    isError: booksIsError,
+    fetchNextPage: fetchNextBooksPage,
+  } = books;
+  useEffect(() => {
+    if (hasMoreBooks && !booksFetching && !booksIsError && booksPageCount < maxAutoBookPages) {
+      void fetchNextBooksPage({ cancelRefetch: false });
+    }
+  }, [hasMoreBooks, booksFetching, booksIsError, booksPageCount, fetchNextBooksPage]);
   const addressBooks = books.data?.pages.flatMap(({ items }) => items ?? []) ?? [];
 
   const detail = useQuery({
@@ -76,9 +90,7 @@ export function useContactsData({
   const readOnlyCard = cardBook?.writable === false;
   const destinations = addressBooks.filter(({ id, writable }) => writable && id !== activeBook);
   const noDestination = !destinations.length && !books.hasNextPage;
-  const moreBooks = books.hasNextPage
-    ? { pending: books.isFetchingNextPage, load: () => void books.fetchNextPage() }
-    : undefined;
+  const retryMoreBooks = books.isFetchNextPageError ? () => void books.fetchNextPage({ cancelRefetch: false }) : undefined;
 
   const heldDeletes = useHeldDeletes();
   // A link or the browser's back button can point at a Contact being deleted.
@@ -117,7 +129,7 @@ export function useContactsData({
     readOnlyCard,
     destinations,
     noDestination,
-    moreBooks,
+    retryMoreBooks,
     heldDeletes,
     list,
     rows,

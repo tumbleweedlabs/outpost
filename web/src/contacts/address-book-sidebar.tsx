@@ -24,7 +24,7 @@ export function contactCount(n: number) {
 // AddressBookSidebar lists the Address Books with their counts. The open
 // book shows its Groups under it. Each book's ⋯ menu holds the actions that
 // used to sit open in the sidebar: rename, DAV visibility, export, delete.
-export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, suppressContextTouch = false, drop, moreBooks, select, addMembers, created, deleted }: {
+export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, suppressContextTouch = false, drop, retryMoreBooks, select, addMembers, created, deleted }: {
   userID: string;
   books: AddressBook[];
   activeBook: string;
@@ -33,7 +33,7 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, s
   /** Suppresses right-click menus on touch/phone surfaces where ⋯ is always visible. */
   suppressContextTouch?: boolean;
   drop?: ContactDropController;
-  moreBooks?: { load: () => void; pending: boolean };
+  retryMoreBooks?: () => void;
   /** Opens a book, or one of its Groups. */
   select: (groupID: string, bookID: string) => void;
   addMembers: (groupID: string) => void;
@@ -170,7 +170,12 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, s
           </ul>
         </ContextMenu>
       </nav>
-      {moreBooks && <button type="button" className="secondary-button" disabled={moreBooks.pending} onClick={moreBooks.load}>More Address Books</button>}
+      {retryMoreBooks && (
+        <div className="contacts-inline-retry" role="status">
+          <span>Could not load all address books.</span>
+          <button type="button" className="secondary-button contacts-retry-button" onClick={retryMoreBooks}>Try again</button>
+        </div>
+      )}
       {dialog && dialog.kind !== 'delete' && <BookNameDialog userID={userID} book={dialog.kind === 'rename' ? dialog.book : undefined}
         close={() => setDialog(undefined)} saved={(book) => {
           setDialog(undefined);

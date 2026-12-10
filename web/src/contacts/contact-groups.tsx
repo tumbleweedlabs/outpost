@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { apiClient } from '../api/client';
 import { newIdempotencyKey } from '../api/idempotency';
 import { APIError, checkResponse, requireData } from '../api/result';
@@ -42,6 +42,8 @@ export async function refreshContactGroups(cache: ReturnType<typeof useQueryClie
   ]);
 }
 
+const maxAutoGroupPages = 20;
+
 export function useBookGroups(scope: Scope) {
   const query = useInfiniteQuery({
     queryKey: groupKey(scope),
@@ -52,6 +54,13 @@ export function useBookGroups(scope: Scope) {
     })),
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
+  const pageCount = query.data?.pages.length ?? 0;
+  const { hasNextPage, isFetching, isError, fetchNextPage } = query;
+  useEffect(() => {
+    if (hasNextPage && !isFetching && !isError && pageCount < maxAutoGroupPages) {
+      void fetchNextPage({ cancelRefetch: false });
+    }
+  }, [hasNextPage, isFetching, isError, pageCount, fetchNextPage]);
   const groups = query.data?.pages.flatMap(({ items }) => items ?? []) ?? [];
   groups.sort((a, b) => a.name.localeCompare(b.name));
   return { groups, query };
@@ -222,9 +231,14 @@ export function ContactGroupSidebar({ scope, book, groupID, disabled, readOnly, 
           ))}
         </ul>
       </ContextMenu>
-      {query.error && <p role="alert">{query.error.message}</p>}
-      {query.hasNextPage && <button type="button" className="contacts-nav-item" disabled={query.isFetchingNextPage}
-        onClick={() => void query.fetchNextPage()}>More groups</button>}
+      {query.error && !query.isFetchNextPageError && <p role="alert">{query.error.message}</p>}
+      {query.isFetchNextPageError && (
+        <div className="contacts-inline-retry" role="status">
+          <span>Could not load all groups.</span>
+          <button type="button" className="secondary-button contacts-retry-button"
+            onClick={() => void query.fetchNextPage({ cancelRefetch: false })}>Try again</button>
+        </div>
+      )}
       {!readOnly && <button type="button" className="contacts-nav-item contacts-nav-add" disabled={disabled}
         onClick={() => setAction({ kind: 'create' })}><Plus size={16} strokeWidth={1.5} aria-hidden="true" />New group</button>}
       {action && <GroupDialog action={action} scope={scope} synced={synced} close={() => setAction(undefined)} deleted={() => {
@@ -370,10 +384,17 @@ export function GroupAssignment({ scope, contactIDs, existing, bulk, initialGrou
         </select>
         <button type="submit" disabled={pending || !contactIDs.length}>{bulk ? 'Add selected Contacts' : 'Add to Group'}</button>
       </>}
-      {query.hasNextPage && <button type="button" disabled={query.isFetchingNextPage}
-        onClick={() => void query.fetchNextPage()}>More Groups</button>}
+      {query.isFetchNextPageError && (
+        <div className="contacts-inline-retry" role="status">
+          <span>Could not load all groups.</span>
+          <button type="button" className="secondary-button contacts-retry-button"
+            onClick={() => void query.fetchNextPage({ cancelRefetch: false })}>Try again</button>
+        </div>
+      )}
       {bulk && query.isSuccess && !groups.length && <p>Create a Group to assign selected Contacts.</p>}
-      {(mutation.error || query.error) && <p role="alert">{(mutation.error || query.error)?.message}</p>}
+      {(mutation.error || (query.error && !query.isFetchNextPageError)) && (
+        <p role="alert">{(mutation.error || query.error)?.message}</p>
+      )}
     </form>
   );
 }
@@ -428,10 +449,12 @@ export function AddToGroupMenu({ scope, contactIDs, disabled, complete }: {
       {groups.map((group) => (
         <MenuItem key={group.id} className="menu-item" onClick={() => add(group)}>{group.name}</MenuItem>
       ))}
-      {query.hasNextPage && <MenuItem className="menu-item" closeOnClick={false} disabled={query.isFetchingNextPage}
-        onClick={() => void query.fetchNextPage()}>More groups</MenuItem>}
+      {query.isFetchNextPageError && (
+        <MenuItem className="menu-item" closeOnClick={false}
+          onClick={() => void query.fetchNextPage({ cancelRefetch: false })}>Retry loading groups</MenuItem>
+      )}
       {query.isSuccess && !groups.length && <MenuItem className="menu-item" disabled>No groups yet</MenuItem>}
-      {query.isError && <MenuItem className="menu-item" disabled>Could not load groups</MenuItem>}
+      {query.isError && !query.isFetchNextPageError && <MenuItem className="menu-item" disabled>Could not load groups</MenuItem>}
     </Menu>
   );
 }
@@ -449,6 +472,13 @@ export function ContactGroupChips({ scope, contactID, readOnly, assigning, doneA
     })),
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
+  const membershipPages = query.data?.pages.length ?? 0;
+  const { hasNextPage, isFetching, isError, fetchNextPage } = query;
+  useEffect(() => {
+    if (hasNextPage && !isFetching && !isError && membershipPages < maxAutoGroupPages) {
+      void fetchNextPage({ cancelRefetch: false });
+    }
+  }, [hasNextPage, isFetching, isError, membershipPages, fetchNextPage]);
   const mutation = useGroupMutation(scope);
   const memberships = query.data?.pages.flatMap(({ items }) => items ?? []) ?? [];
   const labels = query.data?.pages[0]?.inline_categories ?? [];
@@ -472,9 +502,16 @@ export function ContactGroupChips({ scope, contactID, readOnly, assigning, doneA
         <h3>Imported categories</h3>
         <ul className="contact-group-chips">{labels.map((label) => <li key={label}>{label}</li>)}</ul>
       </div>}
-      {query.hasNextPage && <button type="button" disabled={query.isFetchingNextPage}
-        onClick={() => void query.fetchNextPage()}>More memberships</button>}
-      {(mutation.error || query.error) && <p role="alert">{(mutation.error || query.error)?.message}</p>}
+      {query.isFetchNextPageError && (
+        <div className="contacts-inline-retry" role="status">
+          <span>Could not load all memberships.</span>
+          <button type="button" className="secondary-button contacts-retry-button"
+            onClick={() => void query.fetchNextPage({ cancelRefetch: false })}>Try again</button>
+        </div>
+      )}
+      {(mutation.error || (query.error && !query.isFetchNextPageError)) && (
+        <p role="alert">{(mutation.error || query.error)?.message}</p>
+      )}
       {assigning && !readOnly && <Dialog title="Add to group" testID="contact-group-dialog" variant="account" finalFocus={finalFocus}
         close={() => doneAssigning?.()}>
         {query.isSuccess
