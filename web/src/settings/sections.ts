@@ -81,6 +81,7 @@ export const settingsControls: SettingsControl[] = [
   { id: 'add-mail-account', label: 'Add a mail account', section: 'mail', hash: 'add-mail-account', keywords: ['imap', 'smtp', 'gmail', 'outlook', 'pop3'] },
   { id: 'startup-inbox', label: 'Startup inbox', section: 'mail', hash: 'startup-inbox', keywords: ['startup inbox', 'default inbox', 'default from', 'from address', 'all inboxes'] },
   { id: 'undo-send', label: 'Undo send', section: 'mail', hash: 'undo-send', keywords: ['undo send', 'send delay', 'unsend'] },
+  { id: 'mark-read-on-filing', label: 'Mark as read when filing', section: 'mail', hash: 'mark-read-on-filing', keywords: ['mark as read', 'mark read', 'unread', 'filing', 'trash', 'archive', 'move'] },
   { id: 'remote-images', label: 'Senders whose images always load', section: 'mail', hash: 'remote-images', keywords: ['images', 'remote content', 'pictures'] },
   { id: 'date-time-zone', label: 'Time zone', section: 'date-time', hash: 'date-time-zone', keywords: ['timezone', 'time zone', 'utc', 'calendar', 'clock', 'date'] },
   { id: 'date-time-date-format', label: 'Date format', section: 'date-time', hash: 'date-time-date-format', keywords: ['date format', 'mdy', 'dmy', 'ymd', 'iso', 'mm/dd/yyyy', 'dd/mm/yyyy', 'yyyy-mm-dd', 'date'] },

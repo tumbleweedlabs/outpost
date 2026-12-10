@@ -10450,6 +10450,15 @@
             ],
             "type": "string"
           },
+          "mail_mark_read_on_archive": {
+            "type": "boolean"
+          },
+          "mail_mark_read_on_move": {
+            "type": "boolean"
+          },
+          "mail_mark_read_on_trash": {
+            "type": "boolean"
+          },
           "mail_startup_account_id": {
             "description": "Mail Account ID for startup inbox and default From address. An empty string restores All Inboxes.",
             "maxLength": 64,
@@ -10753,6 +10762,18 @@
             ],
             "type": "string"
           },
+          "mail_mark_read_on_archive": {
+            "description": "Mark unread messages as read when archiving them.",
+            "type": "boolean"
+          },
+          "mail_mark_read_on_move": {
+            "description": "Mark unread messages as read when moving them to another folder.",
+            "type": "boolean"
+          },
+          "mail_mark_read_on_trash": {
+            "description": "Mark unread messages as read when moving them to Trash.",
+            "type": "boolean"
+          },
           "mail_startup_account_id": {
             "description": "Mail Account ID whose Inbox opens on fresh arrival in Email, and whose default identity is used for new messages. Empty means All Inboxes.",
             "type": "string"
@@ -10941,6 +10962,9 @@
           "mail_density",
           "mail_conversation_grouping",
           "mail_mark_read_delay",
+          "mail_mark_read_on_trash",
+          "mail_mark_read_on_archive",
+          "mail_mark_read_on_move",
           "mail_undo_send_seconds",
           "mail_badge_mode",
           "mail_tab_title_count",
