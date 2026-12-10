@@ -1,12 +1,40 @@
 @reference "../styles.css";
 
-/* Settings -> Keyboard shortcuts: the filter box and one compact table per app. */
+/* Settings -> Keyboard shortcuts: header with filter box, General section, and one section per app. */
 @layer components.settings {
-  .shortcut-settings { container-type: inline-size; }
+  .shortcut-settings {
+    @apply grid min-w-0 content-start gap-5;
+    container-type: inline-size;
+  }
+  .shortcut-settings-header {
+    @apply grid min-w-0 max-w-[43rem] content-start gap-3;
+  }
+  .shortcut-settings-header h2 {
+    @apply text-[1.15rem] font-semibold tracking-tight;
+  }
+  .shortcut-settings-header p {
+    overflow-wrap: anywhere;
+  }
+  .shortcut-group-header {
+    @apply flex items-center gap-2;
+  }
+  .shortcut-group-header > svg {
+    @apply shrink-0;
+    color: var(--text-secondary);
+  }
+  .shortcut-group-title {
+    @apply text-base font-semibold tracking-tight;
+  }
+  :root:is([data-surface="hybrid"], [data-surface="flat"]) .shortcut-settings-header + .shortcut-group {
+    padding-block-start: 1.25rem;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+
   .shortcut-filter {
     @apply flex items-center gap-2 rounded-md px-3;
     max-inline-size: 22rem;
     min-block-size: 2.5rem;
+    background: var(--bg-elevated);
     border: 1px solid var(--border-hairline);
     color: var(--text-secondary);
   }
@@ -14,9 +42,9 @@
   .shortcut-filter input { @apply min-w-0 flex-1 bg-transparent text-sm; border: 0; outline: 0; color: var(--text-primary); }
 
   .shortcut-table { @apply w-full text-sm; border-collapse: collapse; }
-  .shortcut-table + .shortcut-table { margin-block-start: 0.5rem; }
-  .shortcut-table caption {
-    @apply pb-1 text-left text-xs font-semibold uppercase;
+  .shortcut-table + .shortcut-table { margin-block-start: 0.75rem; }
+  .shortcut-table caption:not(.sr-only) {
+    @apply pb-1 text-start text-xs font-semibold uppercase;
     letter-spacing: 0.04em;
     color: var(--text-secondary);
   }
