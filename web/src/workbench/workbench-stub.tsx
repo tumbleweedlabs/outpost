@@ -86,6 +86,21 @@ export function WorkbenchToggle({ user, shortcuts }: HeaderSlotProps) {
 }
 
 /**
+ * Resets transient in-memory Workbench overlays after a LazyBoundary crash
+ * without invoking store open/close actions (so persisted `pinned` and
+ * `pinnedOpen` preferences in localStorage are never overwritten).
+ */
+export function resetWorkbenchAfterCrash(): void {
+  useWorkbenchStore.setState({
+    open: false,
+    openTaskRef: null,
+    quickAddRequest: null,
+    phoneQuickAddOpen: false,
+    addToTaskPickerOpen: false,
+  });
+}
+
+/**
  * Mounted once in WorkspaceChrome. Keeps the initial shell bundle lightweight
  * while hydrating persisted width, publishing `--workbench-offset` on `:root`
  * when open on desktop, and lazy-loading `WorkbenchDrawer` on demand.
@@ -184,15 +199,7 @@ export function WorkbenchStub({ userID }: { userID: string }) {
     <LazyBoundary
       label="Workbench"
       resetKey={resetKey}
-      onError={() => {
-        useWorkbenchStore.setState({
-          open: false,
-          openTaskRef: null,
-          quickAddRequest: null,
-          phoneQuickAddOpen: false,
-          addToTaskPickerOpen: false,
-        });
-      }}
+      onError={resetWorkbenchAfterCrash}
     >
       <LazyWorkbenchDrawer userID={userID} viewportWidth={viewportWidth} isPhone={isPhone} />
     </LazyBoundary>

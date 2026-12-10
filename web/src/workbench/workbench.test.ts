@@ -8,6 +8,7 @@ import { preferencesQuery } from '../api/queries';
 import type { Task, TaskColumn } from '../tasks/api/types';
 import { shouldCloseWorkbenchOnEscape } from './workbench-drawer';
 import { deriveScratchpadNoteTitle } from './workbench-scratchpad-panel';
+import { resetWorkbenchAfterCrash } from './workbench-stub';
 import {
   canDockWorkbench,
   clampWorkbenchWidth,
@@ -213,10 +214,10 @@ describe('workbench store & helpers', () => {
     expect(storage.getItem('outpost:workbench-pinned-open:usr_alice')).toBe('0');
     useWorkbenchStore.getState().closePhoneQuickAdd();
 
-    // Direct setState crash fallback (as in LazyBoundary.onError) resets in-memory open only, never mutating storage.
+    // LazyBoundary crash fallback resets in-memory open only, never mutating stored pin preferences.
     useWorkbenchStore.getState().openWorkbench('tasks', { storage });
     expect(storage.getItem('outpost:workbench-pinned-open:usr_alice')).toBe('1');
-    useWorkbenchStore.setState({ open: false });
+    resetWorkbenchAfterCrash();
     expect(useWorkbenchStore.getState().open).toBe(false);
     expect(storage.getItem('outpost:workbench-pinned:usr_alice')).toBe('1');
     expect(storage.getItem('outpost:workbench-pinned-open:usr_alice')).toBe('1');

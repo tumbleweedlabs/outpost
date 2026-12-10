@@ -91,14 +91,15 @@
     gap: 0.125rem;
   }
 
-  .workbench-pin[aria-pressed="true"] {
-    color: var(--accent-text);
-  }
-
   .workbench-pin:hover,
   .workbench-close:hover {
     background: var(--bg-hover);
     color: var(--text-primary);
+  }
+
+  .workbench-pin[aria-pressed="true"],
+  .workbench-pin[aria-pressed="true"]:hover {
+    color: var(--accent-text);
   }
 
   .workbench-content {

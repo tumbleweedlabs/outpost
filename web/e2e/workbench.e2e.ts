@@ -1443,7 +1443,7 @@ test('Workbench pin-to-dock pushes #workspace-main, resizes live, persists acros
   await expect(drawer).toBeVisible();
   await expect(drawer).toHaveAttribute('data-docked', 'true');
 
-  // Unpinning while open transitions smoothly to floating with zero remounting (Scratchpad text preserved).
+  // Unpinning while open transitions smoothly to floating with zero remounting (same DOM node & Scratchpad draft preserved).
   await page.getByTestId('workbench-tab-scratchpad').click();
   const editor = page.getByTestId('workbench-scratchpad-editor').locator('.cm-content');
   await expect(editor).toBeVisible();
@@ -1451,16 +1451,63 @@ test('Workbench pin-to-dock pushes #workspace-main, resizes live, persists acros
   await page.keyboard.insertText('Keep this unsaved scratchpad draft');
   await expect(editor).toContainText('Keep this unsaved scratchpad draft');
 
+  await page.evaluate(() => {
+    const win = window as unknown as { __wbDrawerNode?: Element | null; __wbEditorNode?: Element | null };
+    win.__wbDrawerNode = document.querySelector('[data-testid="workbench-drawer"]');
+    win.__wbEditorNode = document.querySelector('[data-testid="workbench-scratchpad-editor"]');
+  });
+
   await pinBtn.click();
   await expect(pinBtn).toHaveAttribute('aria-pressed', 'false');
   await expect(drawer).not.toHaveAttribute('data-docked', 'true');
   await expect(editor).toContainText('Keep this unsaved scratchpad draft');
+  expect(
+    await page.evaluate(() => {
+      const win = window as unknown as { __wbDrawerNode?: Element | null; __wbEditorNode?: Element | null };
+      return {
+        sameDrawer: win.__wbDrawerNode === document.querySelector('[data-testid="workbench-drawer"]'),
+        sameEditor: win.__wbEditorNode === document.querySelector('[data-testid="workbench-scratchpad-editor"]'),
+      };
+    }),
+  ).toEqual({ sameDrawer: true, sameEditor: true });
   expect(
     await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--workbench-docked-offset').trim()),
   ).toBe('');
   await expect
     .poll(async () => Math.round((await page.locator('#workspace-main').boundingBox())!.width))
     .toBe(Math.round(mainBefore.width));
+
+  // Verify docked drawer styling across all three Surface styles in both Light and Dark modes.
+  await pinBtn.click();
+  await expect(drawer).toHaveAttribute('data-docked', 'true');
+  for (const mode of ['light', 'dark'] as const) {
+    for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+      await setPreferences(context, origin, { mode, surface });
+      await page.reload();
+      await expect(page.locator('html')).toHaveAttribute('data-mode', mode);
+      await expect(page.locator('html')).toHaveAttribute('data-surface', surface);
+      await expect(drawer).toBeVisible();
+      await expect(drawer).toHaveAttribute('data-docked', 'true');
+      const surfaceStyle = await drawer.evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return {
+          boxShadow: cs.boxShadow,
+          borderLeftWidth: cs.borderLeftWidth,
+          borderLeftStyle: cs.borderLeftStyle,
+          zIndex: cs.zIndex,
+        };
+      });
+      expect(surfaceStyle).toEqual({
+        boxShadow: 'none',
+        borderLeftWidth: '1px',
+        borderLeftStyle: 'solid',
+        zIndex: '5',
+      });
+      await expect
+        .poll(async () => Math.round((await page.locator('#workspace-main').boundingBox())!.width))
+        .toBe(Math.round(mainBefore.width - 440));
+    }
+  }
 });
 
 test('Workbench pin-to-dock falls back to floating below 1440px, moves Pin focus to close, and never auto-opens when loaded narrow', async ({
@@ -1513,7 +1560,17 @@ test('Workbench pin-to-dock falls back to floating below 1440px, moves Pin focus
   await expect(drawer).toHaveCount(0);
 
   await page.setViewportSize({ width: 1440, height: 900 });
+  // Wait for the widened layout to settle before confirming Workbench stayed closed.
+  await expect
+    .poll(async () => Math.round((await page.locator('#workspace-main').boundingBox())!.width))
+    .toBe(1440 - railWidthWide);
   await expect(drawer).toHaveCount(0);
+  expect(
+    await page.evaluate(() => ({
+      offset: getComputedStyle(document.documentElement).getPropertyValue('--workbench-offset').trim(),
+      dockedOffset: getComputedStyle(document.documentElement).getPropertyValue('--workbench-docked-offset').trim(),
+    })),
+  ).toEqual({ offset: '', dockedOffset: '' });
 
   // Reopening manually restores docked mode, then shrinking to 1200px + pressing Escape closes and persists pinnedOpen='0'.
   await page.getByTestId('workbench-toggle').click();
