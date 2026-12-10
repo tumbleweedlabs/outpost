@@ -5,8 +5,10 @@
  */
 import type { EditorState, StateCommand } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
-import { Bold, CaseSensitive, Check, Italic, Link2, ListChecks } from 'lucide-react';
+import { Bold, CaseSensitive, Check, Italic, Link2, ListChecks, Smile } from 'lucide-react';
 import { useLayoutEffect, useRef, type RefObject } from 'react';
+import { insertEmojiInCodeMirror } from '../components/emoji/codemirror-emoji';
+import { EmojiPickerPopover } from '../components/emoji/emoji-picker';
 import { IconButton } from '../components/ui/icon-button';
 import { Menu, MenuCheckboxIndicator, MenuCheckboxItem, MenuRadioGroup, MenuRadioIndicator, MenuRadioItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
 import { activeBlockStyle, blockStyles, formatSelection, inlineActive, insertLink, setBlockStyle, type BlockStyle } from './format-commands';
@@ -86,6 +88,25 @@ export function FormatBar({ viewRef, active, disabled }: {
         disabled={disabled} onMouseDown={keepFocus} onClick={() => run(setBlockStyle('checklist'))} />
       <IconButton icon={Link2} label="Link" disabled={disabled}
         onMouseDown={keepFocus} onClick={() => run(insertLink)} />
+      <EmojiPickerPopover
+        label="Insert emoji"
+        side="bottom"
+        align="start"
+        finalFocus={() => viewRef.current?.contentDOM ?? true}
+        onSelect={(emoji) => {
+          const view = viewRef.current;
+          if (!view || disabled) return;
+          insertEmojiInCodeMirror(view, emoji);
+        }}
+        trigger={
+          <IconButton
+            icon={Smile}
+            label="Insert emoji"
+            disabled={disabled}
+            onMouseDown={keepFocus}
+          />
+        }
+      />
     </div>
   );
 }
