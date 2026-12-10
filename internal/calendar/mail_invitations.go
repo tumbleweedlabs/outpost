@@ -731,6 +731,166 @@ func tryInvitationCalendarTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 	return cal, true, nil
 }
 
+// MailInviteEventInput describes the canonical organizer event built when a
+// Mail draft with calendar_invite was queued, plus metadata for the private
+// local email link.
+type MailInviteEventInput struct {
+	WorkspaceID     string
+	UserID          string
+	CalendarID      string
+	RawICal         string
+	MailAccountID   string
+	MessageIDHeader string
+	Subject         string
+	Sender          string
+	SentAt          string
+}
+
+// MailInviteEventResult reports whether the local Calendar event was created
+// (or already existed idempotently) or skipped because no writable local
+// Calendar exists in the Workspace.
+type MailInviteEventResult struct {
+	EventID string
+	Skipped bool
+}
+
+// CreateMailInviteEvent idempotently creates the local Calendar event for a
+// Mail-composer invitation after SMTP has accepted the email, suppressing
+// organizer re-mailing and recording the private calendar_event_email_links
+// entry. It writes under OriginUser(..., InvitationOptions{SendFrom: ""}) so
+// normal organizer versioning applies (which refreshes DTSTAMP at persistence
+// time while preserving the exact emailed UID, ORGANIZER, and SEQUENCE:0). If
+// the target Calendar was deleted or became non-local/read-only before
+// dispatch, it falls back to the Workspace's default local writable Calendar
+// or first local writable Calendar; if none exist, it returns Skipped=true
+// without error.
+func (s *Service) CreateMailInviteEvent(ctx context.Context, in MailInviteEventInput) (MailInviteEventResult, error) {
+	if strings.TrimSpace(in.WorkspaceID) == "" || strings.TrimSpace(in.UserID) == "" || strings.TrimSpace(in.RawICal) == "" {
+		return MailInviteEventResult{}, errors.New("calendar: missing mail invite event input")
+	}
+	payload, err := Create(in.RawICal, "", Fields{}, s.clock.Now())
+	if err != nil {
+		return MailInviteEventResult{}, FieldsError(err)
+	}
+	var out MailInviteEventResult
+	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		existing, err := q.ListCalendarEventsByUID(ctx, sqlcgen.ListCalendarEventsByUIDParams{
+			WorkspaceID: in.WorkspaceID,
+			Uid:         payload.UID,
+		})
+		if err != nil {
+			return err
+		}
+		if len(existing) > 0 {
+			if err := upsertMailInviteEmailLinkTx(ctx, q, s.clock.Now(), in, existing[0].ID); err != nil {
+				return err
+			}
+			out = MailInviteEventResult{EventID: existing[0].ID}
+			return nil
+		}
+		targetCal, found, err := resolveMailInviteCalendarTx(ctx, q, in.WorkspaceID, in.CalendarID)
+		if err != nil {
+			return err
+		}
+		if !found {
+			out = MailInviteEventResult{Skipped: true}
+			return nil
+		}
+		entityID, err := id.New(id.PrefixEvent)
+		if err != nil {
+			return err
+		}
+		origin := OriginUser(in.UserID, InvitationOptions{SendFrom: ""})
+		row, err := s.InsertEventTx(ctx, q, origin, in.WorkspaceID, targetCal.ID, entityID, "", payload)
+		if err != nil {
+			return err
+		}
+		if err := upsertMailInviteEmailLinkTx(ctx, q, s.clock.Now(), in, row.ID); err != nil {
+			return err
+		}
+		out = MailInviteEventResult{EventID: row.ID}
+		return nil
+	})
+	return out, MapError(err)
+}
+
+// resolveMailInviteCalendarTx picks the target local writable Calendar,
+// falling back to calendar_default_id (if local & writable) and then the first
+// local writable Calendar in workspaceID.
+func resolveMailInviteCalendarTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, preferredID string) (sqlcgen.Calendar, bool, error) {
+	if cal, ok, err := tryInvitationCalendarTx(ctx, q, workspaceID, preferredID); err != nil || ok {
+		return cal, ok, err
+	}
+	prefs, err := invitationCalendarPreferencesTx(ctx, q, workspaceID)
+	if err != nil {
+		return sqlcgen.Calendar{}, false, err
+	}
+	if cal, ok, err := tryInvitationCalendarTx(ctx, q, workspaceID, prefs.CalendarDefaultID); err != nil || ok {
+		return cal, ok, err
+	}
+	afterID := ""
+	for {
+		rows, err := q.ListCalendars(ctx, sqlcgen.ListCalendarsParams{
+			WorkspaceID: workspaceID,
+			AfterID:     afterID,
+			PageSize:    100,
+		})
+		if err != nil {
+			return sqlcgen.Calendar{}, false, err
+		}
+		for _, c := range rows {
+			if !c.ReadOnly && !c.SyncConnectionID.Valid {
+				return c, true, nil
+			}
+			afterID = c.ID
+		}
+		if len(rows) < 100 {
+			break
+		}
+	}
+	return sqlcgen.Calendar{}, false, nil
+}
+
+func upsertMailInviteEmailLinkTx(ctx context.Context, q *sqlcgen.Queries, now time.Time, in MailInviteEventInput, eventID string) error {
+	nowStr := now.UTC().Format(time.RFC3339)
+	msgIDHeader := normalizeEmailMessageID(in.MessageIDHeader)
+	messageID := ""
+	mailAccountID := strings.TrimSpace(in.MailAccountID)
+	subject := strings.TrimSpace(in.Subject)
+	sender := strings.TrimSpace(in.Sender)
+	sentAt := strings.TrimSpace(in.SentAt)
+	if msgIDHeader != "" {
+		candidates, err := q.FindCalendarLinkMailMessagesByMessageID(ctx, sqlcgen.FindCalendarLinkMailMessagesByMessageIDParams{
+			WorkspaceID:     in.WorkspaceID,
+			MessageIDHeader: msgIDHeader,
+		})
+		if err != nil {
+			return err
+		}
+		if len(candidates) > 0 {
+			best := pickBestCalendarMailCopy(candidates, mailAccountID)
+			messageID = best.ID
+			mailAccountID = firstNonEmptyString(best.MailAccountID, mailAccountID)
+			msgIDHeader = firstNonEmptyString(normalizeEmailMessageID(best.MessageIDHeader), msgIDHeader)
+			subject = firstNonEmptyString(best.Subject, subject)
+			sender = firstNonEmptyString(emailSenderDisplay(best.FromName, best.FromAddress), sender)
+			sentAt = firstNonEmptyString(best.SentAt, best.ReceivedAt, sentAt)
+		}
+	}
+	return q.UpsertCalendarEventEmailLink(ctx, sqlcgen.UpsertCalendarEventEmailLinkParams{
+		EventID:         eventID,
+		WorkspaceID:     in.WorkspaceID,
+		MessageID:       messageID,
+		MailAccountID:   mailAccountID,
+		MessageIDHeader: msgIDHeader,
+		Subject:         subject,
+		Sender:          sender,
+		SentAt:          sentAt,
+		CreatedAt:       nowStr,
+		UpdatedAt:       nowStr,
+	})
+}
+
 // rememberInvitationTx records which Mail Account and address a local copy was
 // invited as, so answering it in Calendar emails the organizer.
 func (s *Service) rememberInvitationTx(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.CalendarEvent, msg EmailInvitationMessage, address string) error {

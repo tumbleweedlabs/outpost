@@ -458,3 +458,137 @@ func TestHasUpcomingOccurrence(t *testing.T) {
 		t.Fatalf("cancelled context err = %v, want context.Canceled", err)
 	}
 }
+
+func TestBuildOrganizerInviteEvent(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+	t.Run("timed recurring invite with required and optional attendees, conference, and VTIMEZONE", func(t *testing.T) {
+		payload, err := BuildOrganizerInviteEvent(OrganizerInviteInput{
+			UID:           "evt_mail_first_1",
+			Summary:       "Roadmap Review",
+			Start:         "2026-12-15T09:00:00",
+			End:           "2026-12-15T10:00:00",
+			Timezone:      "America/New_York",
+			Location:      "Room 12",
+			Description:   "Agenda:\n- Q1 milestones",
+			ConferenceURL: "https://meet.example.test/roadmap",
+			Recurrence:    &RecurrenceRule{Frequency: "weekly", Interval: 1, Count: 3},
+			Organizer:     Party{Name: "Alice, Host", Address: "alice@example.test"},
+			Attendees: []OrganizerInviteAttendee{
+				{Name: "Alice Self", Address: "alice@EXAMPLE.TEST", Optional: false},
+				{Name: "Bob", Address: "bob@example.org", Optional: false},
+				{Name: "Carol, Ops", Address: "carol@example.org", Optional: true},
+				// Duplicate of Bob in Cc must stay required (To wins over Cc).
+				{Name: "Bob Duplicate", Address: "bob@EXAMPLE.ORG", Optional: true},
+			},
+			Now: now,
+		})
+		if err != nil {
+			t.Fatalf("BuildOrganizerInviteEvent: %v", err)
+		}
+		if payload.UID != "evt_mail_first_1" || payload.Summary != "Roadmap Review" || !payload.Recurring {
+			t.Fatalf("unexpected payload: %+v", payload)
+		}
+		if payload.ConferenceURL != "https://meet.example.test/roadmap" {
+			t.Fatalf("ConferenceURL = %q", payload.ConferenceURL)
+		}
+		unfolded := strings.ReplaceAll(payload.Raw, "\r\n ", "")
+		for _, want := range []string{
+			"UID:evt_mail_first_1",
+			"SEQUENCE:0",
+			`ORGANIZER;CN="Alice, Host":mailto:alice@example.test`,
+			"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE;CN=Bob:mailto:bob@example.org",
+			`ATTENDEE;ROLE=OPT-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE;CN="Carol, Ops":mailto:carol@example.org`,
+			"CONFERENCE;VALUE=URI;FEATURE=VIDEO:https://meet.example.test/roadmap",
+			"LOCATION:Room 12",
+			`DESCRIPTION:Agenda:\n- Q1 milestones`,
+			"RRULE:FREQ=WEEKLY;COUNT=3",
+			"BEGIN:VTIMEZONE",
+			"TZID:America/New_York",
+		} {
+			if !strings.Contains(unfolded, want) {
+				t.Errorf("canonical VEVENT missing %q:\n%s", want, unfolded)
+			}
+		}
+		if strings.Count(unfolded, "bob@example.org") != 1 {
+			t.Fatalf("duplicate attendee was not deduplicated:\n%s", unfolded)
+		}
+		if strings.Contains(unfolded, "ATTENDEE") && strings.Contains(unfolded, "mailto:alice@EXAMPLE.TEST") {
+			t.Fatalf("organizer's own address should not be listed as ATTENDEE:\n%s", unfolded)
+		}
+
+		reqBytes, err := BuildRequest(payload.Raw)
+		if err != nil {
+			t.Fatalf("BuildRequest: %v", err)
+		}
+		inv, err := ParseInvitation(reqBytes)
+		if err != nil {
+			t.Fatalf("ParseInvitation: %v", err)
+		}
+		if inv.Method != MethodRequest || inv.UID != "evt_mail_first_1" || inv.Sequence != 0 ||
+			inv.Organizer.Address != "alice@example.test" || inv.Event.ConferenceURL != "https://meet.example.test/roadmap" {
+			t.Fatalf("parsed request = %+v", inv)
+		}
+	})
+
+	t.Run("all-day invite uses VALUE=DATE and blank summary defaults", func(t *testing.T) {
+		payload, err := BuildOrganizerInviteEvent(OrganizerInviteInput{
+			UID:       "evt_mail_allday",
+			Summary:   "   ",
+			Start:     "2026-12-20",
+			End:       "2026-12-21",
+			AllDay:    true,
+			Timezone:  "America/New_York",
+			Organizer: Party{Address: "alice@example.test"},
+			Attendees: []OrganizerInviteAttendee{{Address: "bob@example.org"}},
+			Now:       now,
+		})
+		if err != nil {
+			t.Fatalf("BuildOrganizerInviteEvent(all-day): %v", err)
+		}
+		if payload.Summary != "(No title)" {
+			t.Fatalf("Summary = %q, want (No title)", payload.Summary)
+		}
+		unfolded := strings.ReplaceAll(payload.Raw, "\r\n ", "")
+		if !strings.Contains(unfolded, "DTSTART;VALUE=DATE:20261220") || !strings.Contains(unfolded, "DTEND;VALUE=DATE:20261221") {
+			t.Fatalf("expected DATE values:\n%s", unfolded)
+		}
+	})
+
+	t.Run("rejects invalid inputs", func(t *testing.T) {
+		base := OrganizerInviteInput{
+			UID:       "evt_bad",
+			Summary:   "Sync",
+			Start:     "2026-12-15T10:00:00",
+			End:       "2026-12-15T11:00:00",
+			Timezone:  "UTC",
+			Organizer: Party{Address: "alice@example.test"},
+			Attendees: []OrganizerInviteAttendee{{Address: "bob@example.org"}},
+			Now:       now,
+		}
+		cases := map[string]func(*OrganizerInviteInput){
+			"no attendees": func(in *OrganizerInviteInput) { in.Attendees = nil },
+			"self-only attendee": func(in *OrganizerInviteInput) {
+				in.Attendees = []OrganizerInviteAttendee{{Address: "alice@example.test"}}
+			},
+			"end before start":      func(in *OrganizerInviteInput) { in.End = "2026-12-15T09:00:00" },
+			"end equals start":      func(in *OrganizerInviteInput) { in.End = in.Start },
+			"empty timezone timed":  func(in *OrganizerInviteInput) { in.Timezone = "" },
+			"bad timezone":          func(in *OrganizerInviteInput) { in.Timezone = "Mars/Olympus" },
+			"date-only when timed":  func(in *OrganizerInviteInput) { in.Start = "2026-12-15"; in.End = "2026-12-16" },
+			"time when all-day":     func(in *OrganizerInviteInput) { in.AllDay = true },
+			"conference with creds": func(in *OrganizerInviteInput) { in.ConferenceURL = "https://user:pass@meet.example.test/room" },
+			"conference non-http":   func(in *OrganizerInviteInput) { in.ConferenceURL = "javascript:alert(1)" },
+		}
+		for name, mutate := range cases {
+			t.Run(name, func(t *testing.T) {
+				in := base
+				mutate(&in)
+				if _, err := BuildOrganizerInviteEvent(in); err == nil {
+					t.Fatalf("expected error for %s", name)
+				}
+			})
+		}
+	})
+}
