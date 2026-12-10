@@ -3,7 +3,7 @@ import { Ellipsis, Link2, Mail, MapPin, Pencil, Trash2, X } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { apiClient } from '../api/client';
-import { checkResponse, requireData } from '../api/result';
+import { requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { addDays, eventRange, formatDate, formatMinutes, wallMinutes, type CalendarEvent, type CalendarResource, type TimeFormat } from './dates';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
@@ -28,12 +28,17 @@ import { addAttendees, splitAddresses } from './attendees';
 import { EventUrlText, JoinMeetingButton, LinkedText } from './event-links';
 import { safeHttpURL } from './links';
 import {
+  attendeeStatusLabel,
+  buildEventResponseBody,
   canDeleteEventImmediately,
   canStartEventAction,
   duplicateActionLabel,
   getCalendarEventActionRules,
   getDefaultCalendarID,
   getWritableCalendars,
+  needsRecurringResponseScope,
+  type EventResponseScope,
+  type EventResponseStatus,
   type EventStartAction,
 } from './event-actions';
 import { RecurrenceEditor, type RecurrenceRule } from './recurrence-editor';
@@ -62,7 +67,7 @@ type EventDocument = components['schemas']['CalendarEventDocument'];
 const editorTitles = {
   quick: 'New event', create: 'Event options', edit: 'Edit event', quickEdit: 'Edit event', duplicate: 'Duplicate event', delete: 'Delete event?',
 };
-type Mode = keyof typeof editorTitles | 'details' | 'editScope' | 'invite';
+type Mode = keyof typeof editorTitles | 'details' | 'editScope' | 'respondScope' | 'invite';
 
 /** What the grid's quick create carries into the full editor. */
 export type CreateDetails = CalendarCreateDetails;
@@ -158,8 +163,7 @@ function detailTime(value: string, format: TimeFormat, zone?: string) {
   return [day, formatMinutes(wallMinutes(value), format), zone].filter(Boolean).join(' · ');
 }
 
-type Participation = NonNullable<EventDocument['participation']>;
-type Answer = Exclude<Participation, 'needs_action'>;
+type Answer = EventResponseStatus;
 
 const answers: { status: Answer; label: string }[] = [
   { status: 'accepted', label: 'Accept' },
@@ -167,25 +171,52 @@ const answers: { status: Answer; label: string }[] = [
   { status: 'declined', label: 'Decline' },
 ];
 
+function respondScopeTitle(status?: Answer) {
+  switch (status) {
+    case 'accepted':
+      return 'Accept recurring event';
+    case 'tentative':
+      return 'Answer Maybe to recurring event';
+    case 'declined':
+      return 'Decline recurring event';
+    default:
+      return 'Answer recurring event';
+  }
+}
+
 /**
- * The synced account's answer to an invitation. The provider sends the
- * response to the organizer, as it would from its own app.
+ * The synced account's or email recipient's answer to an invitation.
  */
-function InvitationResponse({ event, pending, respond }: { event: EventDocument; pending: boolean; respond: (status: Answer) => void }) {
+function InvitationResponse({
+  event,
+  recurrenceID,
+  pending,
+  respond,
+  buttonRef,
+}: {
+  event: EventDocument;
+  recurrenceID?: string;
+  pending: boolean;
+  respond: (status: Answer) => void;
+  buttonRef?: (status: Answer, element: HTMLButtonElement | null) => void;
+}) {
   const id = useId();
+  const asksScope = needsRecurringResponseScope(event, recurrenceID);
   return <div className="calendar-event-response">
-    <p id={id}>{event.participation === 'needs_action' ? 'You have not answered this invitation.' : 'Your answer'}
-      {event.recurring && ' · applies to every occurrence'}</p>
-    <div role="group" aria-labelledby={id} className="calendar-event-actions">
-      {answers.map(({ status, label }) => <button key={status} type="button" className="secondary-button"
+    <p id={id} className="calendar-event-response-label">
+      {event.participation === 'needs_action' ? 'You have not answered this invitation.' : 'Your answer'}
+      {event.recurring && !asksScope && ' · applies to every occurrence'}
+    </p>
+    <div role="group" aria-labelledby={id} className="calendar-event-response-actions">
+      {answers.map(({ status, label }) => <button key={status} ref={(element) => buttonRef?.(status, element)} type="button" className="secondary-button"
         aria-pressed={event.participation === status} aria-disabled={pending || undefined}
-        onClick={() => { if (!pending && event.participation !== status) respond(status); }}>{label}</button>)}
+        onClick={() => { if (!pending && (asksScope || event.participation !== status)) respond(status); }}>{label}</button>)}
     </div>
   </div>;
 }
 
 export function EventDialog({ selection, createTime, createDetails, timeChange, anchor, startAction, restoredDraft, seedTitle, seedDescription, seedLinkedEmail, confirmingReplace, addToTasksExtra, userID, calendars, defaultCalendarID, preferencesSettled = true, date, timezone, timeZones,
-  format, pending, error, onClose, onDraftEditorOpenChange, onSaved, onDelete, save, retryKey }: {
+  format, pending, error, onClose, onDraftEditorOpenChange, onSaved, onResponded, onDelete, save, retryKey }: {
   selection: CalendarEvent | 'new';
   /** The event card or row it opened from; its popover sits beside it. */
   anchor?: HTMLElement | null;
@@ -221,6 +252,8 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   onClose: () => void;
   onDraftEditorOpenChange?: (open: boolean) => void;
   onSaved: (event: EventDocument) => void;
+  /** Syncs the open occurrence's ETag/participation after an in-place RSVP. */
+  onResponded?: (event: EventDocument) => void;
   /** Takes the event off the Calendar with an Undo toast; the page sends the delete. */
   onDelete: (item: PendingDelete) => void;
   save: (action: () => Promise<void>, scope?: 'response') => Promise<void>;
@@ -232,9 +265,12 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   const titleInput = useRef<HTMLInputElement>(null);
   const calendarInput = useRef<HTMLSelectElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
+  const thisEventOnlyButton = useRef<HTMLButtonElement>(null);
   const editButton = useRef<HTMLButtonElement>(null);
   const deleteButton = useRef<HTMLButtonElement>(null);
-  const cancelledAction = useRef<'edit' | 'delete' | null>(null);
+  const responseButtons = useRef<Partial<Record<Answer, HTMLButtonElement | null>>>({});
+  const lastRespondedStatus = useRef<Answer | null>(null);
+  const cancelledAction = useRef<'edit' | 'delete' | 'respond' | null>(null);
   const errorMessage = useRef<HTMLParagraphElement>(null);
   const writable = getWritableCalendars(calendars);
   const defaultCalendar = getDefaultCalendarID(calendars, defaultCalendarID);
@@ -269,6 +305,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     restoredDraft && (restoredDraft.mode === 'edit' || restoredDraft.mode === 'quickEdit') ? restoredDraft.baseline : undefined
   ));
   const [scope, setScope] = useState<RecurrenceScope>(() => restoredDraft?.scope ?? 'occurrence');
+  const [pendingResponse, setPendingResponse] = useState<Answer>();
   const [sendStep, setSendStep] = useState<{
     from: SavingMode;
     plan: InvitationPlan;
@@ -277,21 +314,24 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   const [senderID, setSenderID] = useState('');
   const sendButton = useRef<HTMLButtonElement>(null);
   const eventID = selection === 'new' ? '' : selection.id;
+  const recurrenceID = selection === 'new' ? undefined : selection.recurrence_id;
+  const detailsQueryKey = recurrenceID
+    ? (['calendar', userID, 'event', eventID, recurrenceID] as const)
+    : (['calendar', userID, 'event', eventID] as const);
   useReportOpenNotificationTarget(
     selection === 'new' ? null : calendarNotificationTarget(selection.id, selection.recurrence_id),
   );
   const details = useQuery({
-    queryKey: ['calendar', userID, 'event', eventID],
+    queryKey: detailsQueryKey,
     enabled: !!eventID,
     refetchOnMount: 'always',
-    queryFn: ({ signal }) => getCalendarEvent(eventID, signal),
+    queryFn: ({ signal }) => getCalendarEvent(eventID, signal, recurrenceID),
   });
   const event = details.data;
   const recurring = event?.recurring ?? false;
   const followingTaskCount = snapshot?.following_task_count ?? event?.following_task_count ?? 0;
   const occurrence = selection === 'new' ? undefined : selection.occurrence_details;
   const shown = occurrence && selection !== 'new' ? { ...selection, ...occurrence } : event;
-  const recurrenceID = selection === 'new' ? undefined : selection.recurrence_id;
   const scoped = !!snapshot?.recurring && !!recurrenceID;
   const wholeSeries = !!snapshot?.recurring && (!scoped || scope === 'series');
   const askFollowingTasks = mode === 'delete' && followingTaskCount > 0 && (!snapshot?.recurring || wholeSeries);
@@ -332,9 +372,10 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   const title = mode === 'invite' ? 'Email the attendees?' : mode === 'details'
     ? (shown ?? (selection === 'new' ? undefined : selection))?.summary || 'Untitled event'
     : mode === 'editScope' ? 'Edit recurring event'
-      : mode === 'duplicate' ? duplicateActionLabel({ readOnly, recurring: !!snapshot?.recurring }, 'dialog')
-        : mode === 'delete' && scoped ? 'Delete recurring event?'
-          : mode === 'edit' && wholeSeries ? 'Edit series' : editorTitles[mode];
+      : mode === 'respondScope' ? respondScopeTitle(pendingResponse)
+        : mode === 'duplicate' ? duplicateActionLabel({ readOnly, recurring: !!snapshot?.recurring }, 'dialog')
+          : mode === 'delete' && scoped ? 'Delete recurring event?'
+            : mode === 'edit' && wholeSeries ? 'Edit series' : editorTitles[mode];
 
   // Reading and quick edits sit in a popover beside the event; editing modes
   // stay workspace-scoped so the Workspace Header (+ New, Search, Bell) and
@@ -373,12 +414,16 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   }, [inPopover, draftEditor]);
   useLayoutEffect(() => {
     const action = cancelledAction.current === 'delete' ? deleteButton.current
-      : cancelledAction.current === 'edit' ? editButton.current : null;
+      : cancelledAction.current === 'edit' ? editButton.current
+        : cancelledAction.current === 'respond' && lastRespondedStatus.current
+          ? responseButtons.current[lastRespondedStatus.current] ?? null
+          : null;
     const target = mode === 'details' ? (action ?? heading.current)
       : mode === 'editScope' ? heading.current
-        : mode === 'delete' ? cancelButton.current
-        : mode === 'invite' ? sendButton.current
-        : mode === 'duplicate' ? calendarInput.current : titleInput.current;
+        : mode === 'respondScope' ? thisEventOnlyButton.current
+          : mode === 'delete' ? cancelButton.current
+          : mode === 'invite' ? sendButton.current
+          : mode === 'duplicate' ? calendarInput.current : titleInput.current;
     target?.focus();
     cancelledAction.current = null;
   }, [mode]);
@@ -626,12 +671,49 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     if (isCalendarDraftMode(mode)) {
       useCalendarEventDraft.getState().clear(userID);
     }
+    if (mode === 'respondScope') {
+      cancelledAction.current = 'respond';
+      setPendingResponse(undefined);
+      setMode('details');
+      return;
+    }
     // A Delete key press never showed the event, so Cancel closes it.
     if (mode === 'delete' && startAction === 'delete') onClose();
     else if ((mode === 'delete' || mode === 'editScope') && !error && !timeChange) {
       cancelledAction.current = mode === 'delete' ? 'delete' : 'edit';
       setMode('details');
     } else onClose();
+  }
+
+  function submitResponse(status: Answer, responseScope?: EventResponseScope) {
+    if (!event || pending) return;
+    const returnToButton = mode === 'respondScope';
+    let succeeded = false;
+    void save(async () => {
+      const responded = requireData(await apiClient.POST('/api/v1/calendar/events/{id}/response', {
+        params: { path: { id: event.id }, header: { 'If-Match': event.etag } },
+        body: buildEventResponseBody(status, responseScope, recurrenceID),
+      }));
+      onResponded?.(responded);
+      succeeded = true;
+    }, 'response').then(() => {
+      if (succeeded) {
+        if (returnToButton) cancelledAction.current = 'respond';
+        setPendingResponse(undefined);
+        setMode('details');
+      }
+    });
+  }
+
+  function handleRespondClick(status: Answer) {
+    if (!event || pending) return;
+    lastRespondedStatus.current = status;
+    if (needsRecurringResponseScope(event, recurrenceID)) {
+      setPendingResponse(status);
+      setMode('respondScope');
+      return;
+    }
+    submitResponse(status);
   }
 
   function submit(formEvent: FormEvent<HTMLFormElement>) {
@@ -662,7 +744,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       commit(mode);
       return;
     }
-    if (mode === 'details' || mode === 'quickEdit') return;
+    if (mode === 'details' || mode === 'quickEdit' || mode === 'respondScope') return;
     if (mode === 'delete' && askFollowingTasks) return;
     const plan = invitationAsk(mode);
     // Without a sending address the event saves quietly, as the editor's
@@ -855,7 +937,28 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     {shown && <dl className="calendar-event-details">
       {shown.availability === 'free' && <><dt>Availability</dt><dd>Free</dd></>}
       {shown.organizer && <><dt>Organizer</dt><dd><ComposeLink address={shown.organizer} onOpen={onClose} /></dd></>}
-      {!!shown.attendees?.length && <><dt>Attendees</dt><dd><ComposeLinks addresses={shown.attendees} onOpen={onClose} /></dd></>}
+      {event?.attendee_statuses?.length ? (
+        <>
+          <dt>Attendees</dt>
+          <dd>
+            <ul className="calendar-attendee-statuses" aria-label="Attendees" data-testid="calendar-attendee-statuses">
+              {event.attendee_statuses.map((attendee, index) => (
+                <li key={`${attendee.email.toLowerCase()}-${index}`} className="calendar-attendee-status-row" data-status={attendee.status}>
+                  <span className="calendar-attendee-person">
+                    {attendee.name && attendee.name.toLowerCase() !== attendee.email.toLowerCase() && (
+                      <span className="calendar-attendee-name">{attendee.name}</span>
+                    )}
+                    <ComposeLink address={attendee.email} name={attendee.name} onOpen={onClose} />
+                  </span>
+                  <span className="calendar-attendee-badge" data-status={attendee.status}>
+                    {attendeeStatusLabel(attendee.status)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </dd>
+        </>
+      ) : !!shown.attendees?.length && <><dt>Attendees</dt><dd><ComposeLinks addresses={shown.attendees} onOpen={onClose} /></dd></>}
       {!!shown.alarm_offsets?.length && <><dt>Reminders</dt><dd>{shown.alarm_offsets
         .map(({ minutes_before }) => minutes_before === 0 ? 'At start' : minutes_before + ' min before start').join(', ')}</dd></>}
       {recurring && <><dt>Repeats</dt><dd>{event?.recurrence_summary || 'Recurring series'}</dd></>}
@@ -864,12 +967,15 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
         : 'Waiting to send to the provider'}</dd></>}
     </dl>}
     {shown && providerSynced && <p className="text-xs">Edits and deletes here also change this event on the provider.</p>}
-    {event?.participation && !readOnly && !staleSelection && <InvitationResponse event={event} pending={pending}
-      respond={(status) => void save(async () => {
-        checkResponse(await apiClient.POST('/api/v1/calendar/events/{id}/response', {
-          params: { path: { id: event.id }, header: { 'If-Match': event.etag } }, body: { status },
-        }));
-      }, 'response')} />}
+    {event?.participation && !readOnly && !staleSelection && (
+      <InvitationResponse
+        event={event}
+        recurrenceID={recurrenceID}
+        pending={pending}
+        respond={handleRespondClick}
+        buttonRef={(status, element) => { responseButtons.current[status] = element; }}
+      />
+    )}
     {event?.linked_email && (
       <div className="calendar-event-linked-email" data-testid="calendar-event-linked-email">
         <span className="calendar-event-linked-email-heading">Linked email</span>
@@ -1019,6 +1125,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       data-draft-editor={draftEditor ? 'true' : undefined}
       className={full ? 'calendar-event-dialog calendar-event-dialog-full' : 'calendar-event-dialog'}
       aria-labelledby={id}
+      aria-describedby={mode === 'respondScope' ? id + '-respond-desc' : undefined}
       onCancel={(event) => { event.preventDefault(); dismiss(); }}
       onKeyDown={draftEditor ? (event) => {
         if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing) {
@@ -1044,7 +1151,14 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
             </>}
             {(mode === 'editScope' || (mode === 'delete' && scoped)) &&
               <RecurrenceScopeField scope={scope} onChange={setScope} seriesLocked={seriesLocked} />}
-            {mode === 'invite' && sendStep ? <InvitationStep plan={sendStep.plan} senders={senders} failed={sendersFailed}
+            {mode === 'respondScope' ? (
+              <>
+                <p>{shown?.summary || 'Untitled event'}{when ? ` · ${when.day}` : ''}</p>
+                <p id={id + '-respond-desc'}>
+                  Apply your answer to this event only, or to all events in the series?
+                </p>
+              </>
+            ) : mode === 'invite' && sendStep ? <InvitationStep plan={sendStep.plan} senders={senders} failed={sendersFailed}
               senderID={chosenSender} onSender={setSenderID} />
               : mode === 'duplicate' ? calendarField : mode === 'delete' ? <>
               <p>{shown?.summary || 'Untitled event'}</p>
@@ -1131,8 +1245,28 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
                 </>}
               </>
             )}
-            {providerSynced && <small>Saving sends this change to the provider account.</small>}
-            {mode === 'invite' && sendStep ? <div className="calendar-event-actions">
+            {providerSynced && mode !== 'respondScope' && <small>Saving sends this change to the provider account.</small>}
+            {providerSynced && mode === 'respondScope' && <small>Your answer goes to the organizer through the provider account.</small>}
+            {mode === 'respondScope' ? <div className="calendar-event-actions">
+              <button ref={cancelButton} className="secondary-button" type="button" onClick={dismiss}>Cancel</button>
+              <button
+                className="secondary-button"
+                type="button"
+                data-testid="calendar-rsvp-all-events"
+                onClick={() => pendingResponse && submitResponse(pendingResponse, 'series')}
+              >
+                All events
+              </button>
+              <button
+                ref={thisEventOnlyButton}
+                className="primary-button"
+                type="button"
+                data-testid="calendar-rsvp-this-event"
+                onClick={() => pendingResponse && submitResponse(pendingResponse, 'occurrence')}
+              >
+                This event only
+              </button>
+            </div> : mode === 'invite' && sendStep ? <div className="calendar-event-actions">
               <button className="secondary-button" type="button" onClick={dismiss}>Back</button>
               <button className="secondary-button" type="button" onClick={() => commit(sendStep.from, undefined, draft, sendStep.followingTasksAction)}>Don't send</button>
               <button ref={sendButton} className="primary-button" type="submit" disabled={!chosenSender}>Send</button>

@@ -355,3 +355,144 @@ test('uses Default Calendar for email invites, keeps default on one-off picks, a
   expect(body4.invitation.saved?.calendar_id).toBe(personal.id);
   await expect(saveTo4).toHaveCount(0);
 });
+
+test('answers a single-occurrence REQUEST and applies a single-occurrence REPLY guest update in Mail', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setTimezone(context, origin, 'UTC');
+  const work = await post<components['schemas']['CalendarResource']>(context, origin, '/calendars', { name: 'Work' });
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+    smtp_host: fakeMail.smtpHost,
+    smtp_port: fakeMail.smtpPort,
+    smtp_security: 'local_bridge',
+  });
+
+  // 1. Standalone single-occurrence REQUEST (RECURRENCE-ID): enabled Accept/Maybe/Decline + "One occurrence" indicator.
+  const singleOccRequest = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
+    'BEGIN:VEVENT',
+    'UID:single-occ-invite@example.com',
+    'SEQUENCE:0',
+    'DTSTAMP:20291201T120000Z',
+    'RECURRENCE-ID:20300319T150000Z',
+    'DTSTART:20300319T160000Z',
+    'DTEND:20300319T170000Z',
+    'SUMMARY:Design critique',
+    'LOCATION:Studio A',
+    'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
+    'ATTENDEE;CN=Ada Organizer;PARTSTAT=ACCEPTED:mailto:ada@example.com',
+    `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${me}`,
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+
+  await deliver(
+    context,
+    origin,
+    fakeMail,
+    account.id,
+    'Invitation: Design critique (Mar 19)',
+    message('Invitation: Design critique (Mar 19)', 'single-occ-req-1', 'REQUEST', singleOccRequest),
+  );
+
+  await page.goto('/mail');
+  const reqCard = await open(page, 'Invitation: Design critique \\(Mar 19\\)');
+  await expect(reqCard.getByRole('heading', { name: 'Design critique' })).toBeVisible();
+  await expect(reqCard.getByTestId('mail-invite-occurrence-badge')).toHaveText('One occurrence');
+  await expect(reqCard).toContainText('Your answer applies to this occurrence only.');
+  for (const label of ['Accept', 'Maybe', 'Decline']) {
+    await expect(reqCard.getByRole('button', { name: label, exact: true })).not.toHaveAttribute('aria-disabled', 'true');
+  }
+  await reqCard.getByRole('combobox', { name: 'Save to' }).selectOption(work.id);
+  await reqCard.getByRole('button', { name: 'Accept', exact: true }).click();
+  await expect(reqCard.getByRole('button', { name: 'Accept', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(reqCard).toContainText('In your Calendar.');
+
+  await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(1);
+  const [occReply] = await fakeMail.smtpMessages();
+  expect(occReply!.to).toEqual(['ada@example.com']);
+  expect(occReply!.data).toContain('METHOD:REPLY');
+  expect(occReply!.data).toContain('RECURRENCE-ID');
+  expect(occReply!.data).toMatch(/PARTSTAT=(3D)?ACCEPTED/);
+
+  // 2. Single-occurrence REPLY from an attendee: enables "Update guest list" and updates only that occurrence.
+  const hostedSeries = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN',
+    'BEGIN:VEVENT',
+    'UID:hosted-weekly@example.test',
+    'DTSTAMP:20291201T120000Z',
+    'DTSTART:20300315T100000Z',
+    'DTEND:20300315T110000Z',
+    'RRULE:FREQ=WEEKLY;COUNT=3',
+    'SUMMARY:Product sync',
+    `ORGANIZER;CN=Alice:mailto:${me}`,
+    'ATTENDEE;CN=Bob Guest;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bob@example.com',
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+  await post(context, origin, '/calendar/events', { calendar_id: work.id, icalendar: hostedSeries });
+
+  const bobOccReply = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REPLY',
+    'BEGIN:VEVENT',
+    'UID:hosted-weekly@example.test',
+    'SEQUENCE:0',
+    'DTSTAMP:20291202T120000Z',
+    'RECURRENCE-ID:20300322T100000Z',
+    'DTSTART:20300322T100000Z',
+    'DTEND:20300322T110000Z',
+    'SUMMARY:Product sync',
+    `ORGANIZER;CN=Alice:mailto:${me}`,
+    'ATTENDEE;CN=Bob Guest;PARTSTAT=DECLINED:mailto:bob@example.com',
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+
+  const rawReplyMail = [
+    'From: Bob Guest <bob@example.com>',
+    `To: ${me}`,
+    'Subject: Declined: Product sync',
+    'Message-ID: <bob-occ-reply-1@example.com>',
+    'Date: Sun, 02 Dec 2029 12:00:00 +0000',
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/alternative; boundary="alt"',
+    '',
+    '--alt',
+    'Content-Type: text/plain; charset=utf-8',
+    '',
+    'I cannot make March 22.',
+    '--alt',
+    'Content-Type: text/calendar; charset=utf-8; method=REPLY',
+    '',
+    bobOccReply,
+    '--alt--',
+    '',
+  ].join('\r\n');
+
+  await deliver(context, origin, fakeMail, account.id, 'Declined: Product sync', rawReplyMail);
+
+  const replyCard = await open(page, 'Declined: Product sync');
+  await expect(replyCard.getByRole('heading', { name: 'Product sync' })).toBeVisible();
+  await expect(replyCard.getByTestId('mail-invite-occurrence-badge')).toHaveText('One occurrence');
+  await expect(replyCard).toContainText('Bob Guest <bob@example.com> declined one occurrence of this event.');
+  const updateButton = replyCard.getByRole('button', { name: 'Update guest list', exact: true });
+  await expect(updateButton).toBeVisible();
+  await expect(updateButton).not.toHaveAttribute('aria-disabled', 'true');
+  await updateButton.click();
+  await expect(updateButton).toHaveCount(0);
+
+  // Verify Calendar reflects Bob's Declined status on Mar 22 only, while Mar 15 stays Pending.
+  await page.goto('/calendar?view=agenda&date=2030-03-22');
+  await page.getByRole('button', { name: 'Product sync', exact: true }).first().click();
+  await expect(page.getByRole('dialog', { name: 'Product sync' })
+    .getByTestId('calendar-attendee-statuses').getByRole('listitem').filter({ hasText: 'bob@example.com' }))
+    .toContainText('Declined');
+
+  await page.goto('/calendar?view=agenda&date=2030-03-15');
+  await page.getByRole('button', { name: 'Product sync', exact: true }).first().click();
+  await expect(page.getByRole('dialog', { name: 'Product sync' })
+    .getByTestId('calendar-attendee-statuses').getByRole('listitem').filter({ hasText: 'bob@example.com' }))
+    .toContainText('Pending');
+});
