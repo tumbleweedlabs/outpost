@@ -20,7 +20,6 @@ import {
   ArrowUpRight,
   CalendarDays,
   Clock,
-  Command,
   Keyboard,
   ListFilter,
   PanelLeft,
@@ -865,11 +864,9 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
 
 function HeaderSearchOption({ entry }: { entry: SearchEntry }) {
   const Icon = entry.icon;
-  const KindIcon = entry.kind === 'command'
-    ? Command
-    : (entry.kind === 'recent' || entry.kind === 'operator' || entry.kind === 'create')
-      ? null
-      : ArrowUpRight;
+  const KindIcon = (entry.kind === 'command' || entry.kind === 'recent' || entry.kind === 'operator' || entry.kind === 'create')
+    ? null
+    : ArrowUpRight;
   const testID = entry.kind === 'see-all' && entry.pillar
     ? `header-search-see-all-${entry.pillar}`
     : entry.kind === 'create' && entry.createAction
