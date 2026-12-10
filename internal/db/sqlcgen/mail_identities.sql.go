@@ -18,7 +18,7 @@ INSERT INTO mail_identities (
     ?5, ?6, ?7, ?8,
     ?9, 1, ?10, ?11
 )
-RETURNING id, workspace_id, mail_account_id, is_primary, email, display_name, reply_to, signature_html, signature_text, signature_on_replies, version, created_at, updated_at
+RETURNING id, workspace_id, mail_account_id, is_primary, email, display_name, reply_to, signature_html, signature_text, signature_on_replies, version, created_at, updated_at, new_signature_id, reply_signature_id
 `
 
 type CreateMailIdentityParams struct {
@@ -64,6 +64,8 @@ func (q *Queries) CreateMailIdentity(ctx context.Context, arg CreateMailIdentity
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.NewSignatureID,
+		&i.ReplySignatureID,
 	)
 	return i, err
 }
@@ -92,7 +94,7 @@ func (q *Queries) DeleteMailIdentity(ctx context.Context, arg DeleteMailIdentity
 }
 
 const getMailIdentity = `-- name: GetMailIdentity :one
-SELECT id, workspace_id, mail_account_id, is_primary, email, display_name, reply_to, signature_html, signature_text, signature_on_replies, version, created_at, updated_at
+SELECT id, workspace_id, mail_account_id, is_primary, email, display_name, reply_to, signature_html, signature_text, signature_on_replies, version, created_at, updated_at, new_signature_id, reply_signature_id
 FROM mail_identities
 WHERE workspace_id = ?1 AND id = ?2
 `
@@ -119,12 +121,14 @@ func (q *Queries) GetMailIdentity(ctx context.Context, arg GetMailIdentityParams
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.NewSignatureID,
+		&i.ReplySignatureID,
 	)
 	return i, err
 }
 
 const getPrimaryMailIdentity = `-- name: GetPrimaryMailIdentity :one
-SELECT id, workspace_id, mail_account_id, is_primary, email, display_name, reply_to, signature_html, signature_text, signature_on_replies, version, created_at, updated_at
+SELECT id, workspace_id, mail_account_id, is_primary, email, display_name, reply_to, signature_html, signature_text, signature_on_replies, version, created_at, updated_at, new_signature_id, reply_signature_id
 FROM mail_identities
 WHERE workspace_id = ?1
   AND mail_account_id = ?2
@@ -153,12 +157,14 @@ func (q *Queries) GetPrimaryMailIdentity(ctx context.Context, arg GetPrimaryMail
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.NewSignatureID,
+		&i.ReplySignatureID,
 	)
 	return i, err
 }
 
 const listMailIdentities = `-- name: ListMailIdentities :many
-SELECT i.id, i.workspace_id, i.mail_account_id, i.is_primary, i.email, i.display_name, i.reply_to, i.signature_html, i.signature_text, i.signature_on_replies, i.version, i.created_at, i.updated_at
+SELECT i.id, i.workspace_id, i.mail_account_id, i.is_primary, i.email, i.display_name, i.reply_to, i.signature_html, i.signature_text, i.signature_on_replies, i.version, i.created_at, i.updated_at, i.new_signature_id, i.reply_signature_id
 FROM mail_identities i
 JOIN mail_accounts a ON a.workspace_id = i.workspace_id AND a.id = i.mail_account_id
 WHERE i.workspace_id = ?1
@@ -189,6 +195,8 @@ func (q *Queries) ListMailIdentities(ctx context.Context, workspaceID string) ([
 			&i.Version,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.NewSignatureID,
+			&i.ReplySignatureID,
 		); err != nil {
 			return nil, err
 		}
@@ -204,7 +212,7 @@ func (q *Queries) ListMailIdentities(ctx context.Context, workspaceID string) ([
 }
 
 const listMailIdentitiesForAccount = `-- name: ListMailIdentitiesForAccount :many
-SELECT id, workspace_id, mail_account_id, is_primary, email, display_name, reply_to, signature_html, signature_text, signature_on_replies, version, created_at, updated_at
+SELECT id, workspace_id, mail_account_id, is_primary, email, display_name, reply_to, signature_html, signature_text, signature_on_replies, version, created_at, updated_at, new_signature_id, reply_signature_id
 FROM mail_identities
 WHERE workspace_id = ?1
   AND mail_account_id = ?2
@@ -239,6 +247,8 @@ func (q *Queries) ListMailIdentitiesForAccount(ctx context.Context, arg ListMail
 			&i.Version,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.NewSignatureID,
+			&i.ReplySignatureID,
 		); err != nil {
 			return nil, err
 		}
@@ -266,7 +276,7 @@ SET email = ?1,
 WHERE workspace_id = ?8
   AND id = ?9
   AND version = ?10
-RETURNING id, workspace_id, mail_account_id, is_primary, email, display_name, reply_to, signature_html, signature_text, signature_on_replies, version, created_at, updated_at
+RETURNING id, workspace_id, mail_account_id, is_primary, email, display_name, reply_to, signature_html, signature_text, signature_on_replies, version, created_at, updated_at, new_signature_id, reply_signature_id
 `
 
 type UpdateMailIdentityParams struct {
@@ -310,6 +320,8 @@ func (q *Queries) UpdateMailIdentity(ctx context.Context, arg UpdateMailIdentity
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.NewSignatureID,
+		&i.ReplySignatureID,
 	)
 	return i, err
 }
