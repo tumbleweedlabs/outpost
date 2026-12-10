@@ -17,6 +17,7 @@ import { yamlFrontmatter } from '@codemirror/lang-yaml';
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import { tags as t } from '@lezer/highlight';
 import { selectionTouches } from './idle-source';
+import { listIndentKeymap, markdownReturnKeymap } from './list-editing';
 import { obsidianSyntax } from './obsidian-syntax';
 import { styledMarkdown } from './styled-markdown';
 import { formattingKeys, styledActions, type OpenTemplatePicker } from './styled-actions';
@@ -294,10 +295,13 @@ export function createMarkdownEditorState({
       content: markdown({
         base: markdownLanguage,
         extensions: [obsidianSyntax],
+        addKeymap: false,
       }),
     }),
     outpostSyntaxTheme,
     formattingKeys,
+    markdownReturnKeymap,
+    listIndentKeymap,
     keymap.of([
       ...(onToggleMode
         ? [{

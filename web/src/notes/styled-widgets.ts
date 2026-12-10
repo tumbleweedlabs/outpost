@@ -189,6 +189,9 @@ export class CalloutLabel extends WidgetType {
  */
 export const BULLET_MARKER_WIDTH_EM = 1.5;
 export const TASK_MARKER_WIDTH_EM = 1.6;
+/** Per-level visual indent in Styled mode so nested bullets, numbers, and checkboxes step clearly inward beneath parent text. */
+export const LIST_LEVEL_INDENT_EM = 2.0;
+/** Fallback per-column indent for unnested manually indented lines (such as quotes inside lists). */
 export const LIST_INDENT_STEP_EM = 0.75;
 
 /** Width in `em` for an ordered list marker (`1.`, `10.`, `100.`, `1)`). */
