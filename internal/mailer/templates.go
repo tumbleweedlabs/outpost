@@ -44,18 +44,29 @@ func ComposeInviteEmail(instanceName, recipientEmail, inviteURL string, expiresA
 
 // ComposePasswordResetEmail builds a plain-text password reset email containing
 // a single-use #token=... reset URL, its UTC expiry, and an ignore notice.
-func ComposePasswordResetEmail(instanceName, recipientEmail, resetURL string, expiresAt time.Time) Message {
+// When selfService is true, the body reflects a user-initiated forgot-password
+// request instead of an administrator-created link.
+func ComposePasswordResetEmail(instanceName, recipientEmail, resetURL string, expiresAt time.Time, selfService bool) Message {
 	name := normalizeInstanceName(instanceName)
 	expiry := formatExpiryUTC(expiresAt)
+	var intro, ignore string
+	if selfService {
+		intro = fmt.Sprintf("Someone requested a password reset for your %s account.", name)
+		ignore = "If you did not request this reset, you can safely ignore this email — your password has not changed."
+	} else {
+		intro = fmt.Sprintf("An administrator created a password reset link for your %s account.", name)
+		ignore = "If you did not expect this email, you can safely ignore it — your password has not changed."
+	}
 	body := fmt.Sprintf(
-		"An administrator created a password reset link for your %s account.\n\n"+
+		"%s\n\n"+
 			"Open this single-use link to choose a new password:\n\n"+
 			"%s\n\n"+
 			"This link can only be used once and expires on %s.\n\n"+
-			"If you did not expect this email, you can safely ignore it — your password has not changed.\n",
-		name,
+			"%s\n",
+		intro,
 		strings.TrimSpace(resetURL),
 		expiry,
+		ignore,
 	)
 	return Message{
 		To:       []string{recipientEmail},

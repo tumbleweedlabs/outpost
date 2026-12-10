@@ -968,6 +968,9 @@ func TestAccountEmailForgotPasswordCapabilityAndUniformResponse(t *testing.T) {
 		t.Fatalf("unexpected SMTP recipient: %+v", msgs[0].To)
 	}
 	_, emailBody := decodeSMTPBody(t, msgs[0].Data)
+	if !strings.Contains(emailBody, "Someone requested a password reset") || strings.Contains(strings.ToLower(emailBody), "administrator") {
+		t.Fatalf("expected self-service forgot-password body without administrator attribution, got:\n%s", emailBody)
+	}
 	token := extractResetTokenFromEmailBody(t, emailBody, "https://outpost.example.test/reset/password")
 
 	jobID := latestAccountEmailJobID(t, f.ti, app.JobKindSendPasswordResetEmail)

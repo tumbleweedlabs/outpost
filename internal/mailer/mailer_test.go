@@ -268,11 +268,18 @@ func TestComposeAccountEmailTemplatesAndDelivery(t *testing.T) {
 			wantSnips:   []string{"Outpost", wantExpiry, "safely ignore"},
 		},
 		{
-			name:        "password reset email",
-			msg:         mailer.ComposePasswordResetEmail("Northwind Outpost", "alice@example.test", pwResetURL, expiresAt),
+			name:        "admin password reset email",
+			msg:         mailer.ComposePasswordResetEmail("Northwind Outpost", "alice@example.test", pwResetURL, expiresAt, false),
 			wantSubject: "Reset your Northwind Outpost password",
 			wantURL:     pwResetURL,
-			wantSnips:   []string{"Northwind Outpost", wantExpiry, "password", "safely ignore"},
+			wantSnips:   []string{"An administrator created a password reset link", "Northwind Outpost", wantExpiry, "password", "safely ignore"},
+		},
+		{
+			name:        "self-service password reset email",
+			msg:         mailer.ComposePasswordResetEmail("Northwind Outpost", "alice@example.test", pwResetURL, expiresAt, true),
+			wantSubject: "Reset your Northwind Outpost password",
+			wantURL:     pwResetURL,
+			wantSnips:   []string{"Someone requested a password reset", "Northwind Outpost", wantExpiry, "did not request this reset", "safely ignore"},
 		},
 		{
 			name:        "totp reset email",
@@ -320,6 +327,9 @@ func TestComposeAccountEmailTemplatesAndDelivery(t *testing.T) {
 				if !strings.Contains(tc.msg.TextBody, snip) {
 					t.Fatalf("TextBody missing %q:\n%s", snip, tc.msg.TextBody)
 				}
+			}
+			if tc.name == "self-service password reset email" && strings.Contains(strings.ToLower(tc.msg.TextBody), "administrator") {
+				t.Fatalf("self-service password reset email should not mention administrator:\n%s", tc.msg.TextBody)
 			}
 
 			before := len(fake.SMTPMessages())

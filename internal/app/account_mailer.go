@@ -361,7 +361,7 @@ func (m *accountMailer) handleResetLinkEmailJob(ctx context.Context, rc jobs.Run
 
 	var msg mailer.Message
 	if kind == auth.ResetPassword {
-		msg = mailer.ComposePasswordResetEmail(m.instanceName(), payload.RecipientEmail, payload.LinkURL, expiresAt)
+		msg = mailer.ComposePasswordResetEmail(m.instanceName(), payload.RecipientEmail, payload.LinkURL, expiresAt, row.Source == string(auth.ResetSourceSelf))
 	} else {
 		msg = mailer.ComposeTOTPResetEmail(m.instanceName(), payload.RecipientEmail, payload.LinkURL, expiresAt)
 	}
