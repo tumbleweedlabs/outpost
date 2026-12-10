@@ -821,7 +821,7 @@ test('infers date/time, conferencing and fallback links, and labeled location on
   expect((await dialog.getByLabel('Start', { exact: true }).inputValue()).slice(0, 16)).toBe('2026-12-15T07:00');
   expect((await dialog.getByLabel('End', { exact: true }).inputValue()).slice(0, 16)).toBe('2026-12-15T08:30');
   await expect(dialog.getByLabel('Event time zone')).toHaveAttribute('aria-description', 'America/Los_Angeles');
-  await expect(dialog.getByLabel('Meeting URL')).toHaveValue('https://us02web.zoom.us/j/81234567890');
+  await expect(dialog.getByLabel('URL', { exact: true })).toHaveValue('https://us02web.zoom.us/j/81234567890');
   await expect(dialog.getByLabel('Location')).toHaveValue('Building 2, Room 305');
   await expect(dialog.getByLabel('Description')).toHaveValue('');
   await expect(dialog.getByRole('combobox', { name: 'Add attendee' })).toHaveValue('');
@@ -903,7 +903,7 @@ test('infers date/time, conferencing and fallback links, and labeled location on
   await expect(dialog.getByLabel('All day')).toBeChecked();
   await expect(dialog.getByLabel('Start', { exact: true })).toHaveValue('2026-12-20');
   await expect(dialog.getByLabel('End', { exact: true })).toHaveValue('2026-12-21');
-  await expect(dialog.getByLabel('Meeting URL')).toHaveValue('https://events.example.com/2026-summit');
+  await expect(dialog.getByLabel('URL', { exact: true })).toHaveValue('https://events.example.com/2026-summit');
   await expect(dialog.getByLabel('Location')).toHaveValue('');
   await expect(dialog.getByLabel('Description')).toHaveValue('');
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -921,7 +921,7 @@ test('infers date/time, conferencing and fallback links, and labeled location on
   const afterPlain = new Date();
   await expect(dialog.getByTestId('calendar-inferred-hint')).toHaveCount(0);
   await expect(dialog.getByLabel('All day')).not.toBeChecked();
-  await expect(dialog.getByLabel('Meeting URL')).toHaveValue('');
+  await expect(dialog.getByLabel('URL', { exact: true })).toHaveValue('');
   await expect(dialog.getByLabel('Location')).toHaveValue('');
   await expect(dialog.getByLabel('Description')).toHaveValue('');
   const plainStart = await dialog.getByLabel('Start', { exact: true }).inputValue();

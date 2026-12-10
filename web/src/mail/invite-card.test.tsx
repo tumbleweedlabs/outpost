@@ -1,6 +1,13 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { getInviteCardState, InviteCard, type InvitationView } from './invite-card';
+
+function renderCard(node: ReactNode): string {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return renderToStaticMarkup(<QueryClientProvider client={client}>{node}</QueryClientProvider>);
+}
 
 function makeInvitation(overrides: Partial<InvitationView> = {}): InvitationView {
   return {
@@ -39,7 +46,7 @@ describe('Mail InviteCard single-occurrence support', () => {
     expect(state.canAnswer).toBe(true);
     expect(state.responseNote).toBe('Your answer applies to this occurrence only.');
 
-    const html = renderToStaticMarkup(
+    const html = renderCard(
       <InviteCard invitation={invitation} timezone="UTC" calendars={calendars} calendarID="cal-1" />,
     );
     expect(html).toContain('data-occurrence="true"');
@@ -84,7 +91,7 @@ describe('Mail InviteCard single-occurrence support', () => {
     expect(state.applyLabel).toBe('Update guest list');
     expect(state.canAnswer).toBe(false);
 
-    const html = renderToStaticMarkup(<InviteCard invitation={invitation} timezone="UTC" />);
+    const html = renderCard(<InviteCard invitation={invitation} timezone="UTC" />);
     expect(html).toContain('One occurrence');
     expect(html).toContain('Bob Guest &lt;bob@example.com&gt; declined one occurrence of this event.');
     expect(html).toContain('>Update guest list</button>');
@@ -113,7 +120,7 @@ describe('Mail InviteCard counter-proposals and declined proposals', () => {
     expect(state.showCounterButton).toBe(true);
     expect(state.counterBlockedNote).toBeUndefined();
 
-    const html = renderToStaticMarkup(
+    const html = renderCard(
       <InviteCard invitation={invitation} timezone="UTC" calendars={calendars} calendarID="cal-1" />,
     );
     expect(html).toContain('>Propose new time</button>');
@@ -134,7 +141,7 @@ describe('Mail InviteCard counter-proposals and declined proposals', () => {
     expect(state.showCounterButton).toBe(true);
     expect(state.counterBlockedNote).toBe("Proposing a new time isn't available for events on synced calendars.");
 
-    const html = renderToStaticMarkup(<InviteCard invitation={invitation} timezone="UTC" />);
+    const html = renderCard(<InviteCard invitation={invitation} timezone="UTC" />);
     expect(html).toContain('>Propose new time</button>');
     expect(html).toContain('aria-disabled="true"');
     expect(html).toContain('data-blocked="true"');
@@ -177,7 +184,7 @@ describe('Mail InviteCard counter-proposals and declined proposals', () => {
     expect(state.counterDecisionLabel).toBeUndefined();
     expect(state.counterOutdated).toBe(false);
 
-    const html = renderToStaticMarkup(<InviteCard invitation={invitation} timezone="UTC" />);
+    const html = renderCard(<InviteCard invitation={invitation} timezone="UTC" />);
     expect(html).toContain('data-method="counter"');
     expect(html).toContain('New time proposed');
     expect(html).toContain('One occurrence');
@@ -206,7 +213,7 @@ describe('Mail InviteCard counter-proposals and declined proposals', () => {
       can_accept_counter: false,
       can_decline_counter: false,
     });
-    const acceptedHtml = renderToStaticMarkup(<InviteCard invitation={accepted} timezone="UTC" />);
+    const acceptedHtml = renderCard(<InviteCard invitation={accepted} timezone="UTC" />);
     expect(acceptedHtml).toContain('data-decision="accepted"');
     expect(acceptedHtml).toContain('data-superseded="true"');
     expect(acceptedHtml).toContain('Accepted new time');
@@ -222,7 +229,7 @@ describe('Mail InviteCard counter-proposals and declined proposals', () => {
       can_accept_counter: false,
       can_decline_counter: false,
     });
-    const declinedHtml = renderToStaticMarkup(<InviteCard invitation={declined} timezone="UTC" />);
+    const declinedHtml = renderCard(<InviteCard invitation={declined} timezone="UTC" />);
     expect(declinedHtml).toContain('data-decision="declined"');
     expect(declinedHtml).not.toContain('data-superseded="true"');
     expect(declinedHtml).toContain('Declined proposal');
@@ -241,7 +248,7 @@ describe('Mail InviteCard counter-proposals and declined proposals', () => {
       can_accept_counter: false,
       can_decline_counter: false,
     });
-    const outdatedHtml = renderToStaticMarkup(<InviteCard invitation={outdated} timezone="UTC" />);
+    const outdatedHtml = renderCard(<InviteCard invitation={outdated} timezone="UTC" />);
     expect(outdatedHtml).toContain('data-testid="mail-invite-counter-outdated"');
     expect(outdatedHtml).toContain('This event has moved since this time was proposed');
 
@@ -252,7 +259,7 @@ describe('Mail InviteCard counter-proposals and declined proposals', () => {
       trusted: false,
       can_reply: false,
     });
-    const untrustedHtml = renderToStaticMarkup(<InviteCard invitation={untrusted} timezone="UTC" />);
+    const untrustedHtml = renderCard(<InviteCard invitation={untrusted} timezone="UTC" />);
     expect(untrustedHtml).toContain('data-testid="mail-invite-untrusted-warning"');
     expect(untrustedHtml).toContain('guest who proposed the new time');
   });
@@ -273,7 +280,7 @@ describe('Mail InviteCard counter-proposals and declined proposals', () => {
     expect(state.kind).toBe('Time proposal declined');
     expect(state.untrustedWarning).toContain('organizer');
 
-    const html = renderToStaticMarkup(<InviteCard invitation={declined} timezone="UTC" />);
+    const html = renderCard(<InviteCard invitation={declined} timezone="UTC" />);
     expect(html).toContain('data-method="declinecounter"');
     expect(html).toContain('Time proposal declined');
     expect(html).toContain('Organizer note');
@@ -302,7 +309,7 @@ describe('Mail InviteCard automatic apply status', () => {
     expect(state.canApply).toBe(false);
     expect(state.canAnswer).toBe(true);
 
-    const html = renderToStaticMarkup(<InviteCard invitation={invitation} timezone="UTC" />);
+    const html = renderCard(<InviteCard invitation={invitation} timezone="UTC" />);
     expect(html).toContain('data-testid="mail-invite-auto-applied"');
     expect(html).toContain('Updated automatically on your Calendar');
     expect(html).not.toContain('In your Calendar.');
@@ -322,7 +329,7 @@ describe('Mail InviteCard automatic apply status', () => {
       saved: { calendar_id: 'cal-1', event_id: 'evt-1', synced: false },
     });
 
-    const html = renderToStaticMarkup(<InviteCard invitation={invitation} timezone="UTC" />);
+    const html = renderCard(<InviteCard invitation={invitation} timezone="UTC" />);
     expect(html).toContain('Updated automatically on your Calendar');
     expect(html).toContain('Your Calendar has a newer version of this event.');
   });
@@ -341,7 +348,7 @@ describe('Mail InviteCard automatic apply status', () => {
     expect(state.autoAppliedLabel).toBe('Removed automatically from your Calendar');
     expect(state.canApply).toBe(false);
 
-    const html = renderToStaticMarkup(<InviteCard invitation={invitation} timezone="UTC" />);
+    const html = renderCard(<InviteCard invitation={invitation} timezone="UTC" />);
     expect(html).toContain('data-testid="mail-invite-auto-applied"');
     expect(html).toContain('Removed automatically from your Calendar');
     expect(html).not.toContain('>Remove from Calendar</button>');
@@ -363,7 +370,7 @@ describe('Mail InviteCard automatic apply status', () => {
     expect(state.autoAppliedLabel).toBe('Guest list updated automatically');
     expect(state.canApply).toBe(false);
 
-    const html = renderToStaticMarkup(<InviteCard invitation={invitation} timezone="UTC" />);
+    const html = renderCard(<InviteCard invitation={invitation} timezone="UTC" />);
     expect(html).toContain('data-testid="mail-invite-auto-applied"');
     expect(html).toContain('Guest list updated automatically');
     expect(html).not.toContain('>Update guest list</button>');
@@ -395,15 +402,15 @@ describe('Mail InviteCard automatic apply status', () => {
       replier: { name: 'Bob Guest', address: 'bob@example.com', status: 'accepted' },
     });
 
-    const updateHtml = renderToStaticMarkup(<InviteCard invitation={update} timezone="UTC" />);
+    const updateHtml = renderCard(<InviteCard invitation={update} timezone="UTC" />);
     expect(updateHtml).toContain('>Update event</button>');
     expect(updateHtml).not.toContain('data-testid="mail-invite-auto-applied"');
 
-    const cancelHtml = renderToStaticMarkup(<InviteCard invitation={cancel} timezone="UTC" />);
+    const cancelHtml = renderCard(<InviteCard invitation={cancel} timezone="UTC" />);
     expect(cancelHtml).toContain('>Remove from Calendar</button>');
     expect(cancelHtml).not.toContain('data-testid="mail-invite-auto-applied"');
 
-    const replyHtml = renderToStaticMarkup(<InviteCard invitation={reply} timezone="UTC" />);
+    const replyHtml = renderCard(<InviteCard invitation={reply} timezone="UTC" />);
     expect(replyHtml).toContain('>Update guest list</button>');
     expect(replyHtml).not.toContain('data-testid="mail-invite-auto-applied"');
   });
@@ -418,7 +425,7 @@ describe('Mail InviteCard automatic apply status', () => {
       });
       const state = getInviteCardState(invitation);
       expect(state.autoAppliedLabel).toBeUndefined();
-      const html = renderToStaticMarkup(<InviteCard invitation={invitation} timezone="UTC" />);
+      const html = renderCard(<InviteCard invitation={invitation} timezone="UTC" />);
       expect(html).not.toContain('data-testid="mail-invite-auto-applied"');
     }
   });
