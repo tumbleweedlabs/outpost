@@ -1,3 +1,5 @@
+import { listTimeZones, toStrictWallClock } from '../lib/date-time';
+
 /** A time zone as people read it: "Pacific Time — Los Angeles". */
 export type ZoneOption = { zone: string; label: string; search: string };
 
@@ -29,7 +31,7 @@ export function zoneOption(zone: string): ZoneOption {
   let option = cache.get(zone);
   if (!option) {
     const label = zoneLabel(zone);
-    option = { zone, label, search: (label + ' ' + zone.replaceAll('_', ' ')).toLowerCase() };
+    option = { zone, label, search: (label + ' ' + zone + ' ' + zone.replaceAll('_', ' ')).toLowerCase() };
     cache.set(zone, option);
   }
   return option;
@@ -53,24 +55,9 @@ export function matchZones(zones: string[], text: string, limit = 50) {
   return [...starts, ...contains].slice(0, limit);
 }
 
-const wallParts = new Map<string, Intl.DateTimeFormat>();
-
-function wallFormat(zone: string) {
-  let format = wallParts.get(zone);
-  if (!format) {
-    format = new Intl.DateTimeFormat('en-US', {
-      timeZone: zone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit',
-      hour: '2-digit', minute: '2-digit', second: '2-digit',
-    });
-    wallParts.set(zone, format);
-  }
-  return format;
-}
-
-/** The clock time in a zone at an instant, as "2027-03-09T11:15:00". */
+/** The clock time in a zone at an instant, as "2027-03-09T11:15:00". Throws on an invalid zone. */
 export function instantToWall(instant: number, zone: string) {
-  const parts = Object.fromEntries(wallFormat(zone).formatToParts(new Date(instant)).map(({ type, value }) => [type, value]));
-  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}`;
+  return toStrictWallClock(instant, zone);
 }
 
 /** The instant a clock time in a zone names. A time skipped by a clock change moves forward. */
@@ -95,7 +82,5 @@ export function convertWall(wall: string, from: string, to: string) {
 
 /** Sorted IANA time zones including UTC, the browser zone, and any saved choice. */
 export function calendarTimeZones(browserZone: string, ...extra: (string | undefined)[]) {
-  return [...new Set([
-    'UTC', browserZone, ...extra.filter((zone): zone is string => Boolean(zone)), ...Intl.supportedValuesOf('timeZone'),
-  ])].sort();
+  return listTimeZones(browserZone, ...extra);
 }
