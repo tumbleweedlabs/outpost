@@ -165,6 +165,15 @@ export function MailPage({
       for (const id of rowIDs) rowSelection.deselect(id);
     }
   }
+
+  function handleToggleAllDateSections() {
+    if (view.allDateSectionsCollapsed) {
+      view.expandAllDateSections();
+      return;
+    }
+    const { rowIDs } = view.collapseAllDateSections();
+    for (const id of rowIDs) rowSelection.deselect(id);
+  }
   useLayoutEffect(() => {
     const prev = prevOpenSectionRef.current;
     const movedOpenIntoCollapsed =
@@ -253,12 +262,38 @@ export function MailPage({
     onCloseMessage: () => reading.closeReader(),
   });
 
+  // On phones the Mailboxes overlay is its own history entry (`?view=mailboxes`),
+  // so leaving it calls `history.back()`. Defer clearing `?q=` until that pop
+  // settles so the back navigation does not restore the previous query.
+  const pendingClearSearchRef = useRef(false);
+  useEffect(() => {
+    if (!pendingClearSearchRef.current || phoneScreen === 'mailboxes') return;
+    pendingClearSearchRef.current = false;
+    if (filter.trim() !== '') setFilter('');
+  }, [phoneScreen, filter, setFilter]);
+
+  function clearActiveSearch() {
+    if (filter.trim() === '') return;
+    if (phoneScreen === 'mailboxes') {
+      pendingClearSearchRef.current = true;
+      return;
+    }
+    setFilter('');
+  }
+
   function selectView(next: MailSelection) {
+    clearActiveSearch();
     leavePhoneScreen('mailboxes');
     setOutboxOpen(false);
     setSessionMailSelection(userID, next);
     setSelection(next);
     reading.closeReader(true);
+  }
+
+  function selectOutbox() {
+    clearActiveSearch();
+    leavePhoneScreen('mailboxes');
+    setOutboxOpen(true);
   }
 
   const mailboxesButton = (
@@ -284,10 +319,7 @@ export function MailPage({
           selectedRows={selectedRows}
           triage={triage}
           onSelectView={selectView}
-          onSelectOutbox={() => {
-            leavePhoneScreen('mailboxes');
-            setOutboxOpen(true);
-          }}
+          onSelectOutbox={selectOutbox}
           onOpenFolderDialog={setFolderDialog}
         />
       }
@@ -377,6 +409,7 @@ export function MailPage({
                   conversationToggleReadRef={conversationToggleReadRef}
                   onOpenFolderDialog={setFolderDialog}
                   onToggleSection={handleToggleSection}
+                  onToggleAllDateSections={handleToggleAllDateSections}
                   onPrintRow={handlePrintRow}
                 />
               }

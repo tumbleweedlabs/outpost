@@ -86,11 +86,17 @@ export function buildFolderTree(folders: MailFolder[]): FolderNode[] {
   return prune(roots).sort((a, b) => roleRank(a.folder.role) - roleRank(b.folder.role) || byName(a, b));
 }
 
-function ancestorIDs(folders: MailFolder[], id: string | undefined): Set<string> {
+/**
+ * Returns the ancestor folder IDs that must be expanded in the rendered tree to
+ * reveal `id`. Stops whenever `cur.role` is truthy so lifted role folders (and
+ * custom folders nested beneath them) on `INBOX.`-namespace servers never
+ * expand `Inbox`.
+ */
+export function ancestorIDs(folders: MailFolder[], id: string | undefined): Set<string> {
   const byID = new Map(folders.map((f) => [f.id, f]));
   const out = new Set<string>();
   let cur = id ? byID.get(id) : undefined;
-  while (cur?.parent_id && !out.has(cur.parent_id)) {
+  while (cur && !cur.role && cur.parent_id && !out.has(cur.parent_id)) {
     out.add(cur.parent_id);
     cur = byID.get(cur.parent_id);
   }
