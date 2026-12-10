@@ -38,7 +38,7 @@ func (q *Queries) ConsumeInvite(ctx context.Context, arg ConsumeInviteParams) (I
 
 const consumeResetLink = `-- name: ConsumeResetLink :one
 DELETE FROM user_reset_links WHERE token_hash = ? AND kind = ? AND expires_at > ?
-RETURNING id, user_id, kind, token_hash, expires_at
+RETURNING id, user_id, kind, source, token_hash, expires_at
 `
 
 type ConsumeResetLinkParams struct {
@@ -54,6 +54,7 @@ func (q *Queries) ConsumeResetLink(ctx context.Context, arg ConsumeResetLinkPara
 		&i.ID,
 		&i.UserID,
 		&i.Kind,
+		&i.Source,
 		&i.TokenHash,
 		&i.ExpiresAt,
 	)
@@ -277,7 +278,7 @@ func (q *Queries) GetPreferences(ctx context.Context, workspaceID string) (GetPr
 }
 
 const getResetLinkByID = `-- name: GetResetLinkByID :one
-SELECT id, user_id, kind, token_hash, expires_at FROM user_reset_links WHERE id = ?
+SELECT id, user_id, kind, source, token_hash, expires_at FROM user_reset_links WHERE id = ?
 `
 
 func (q *Queries) GetResetLinkByID(ctx context.Context, id string) (UserResetLink, error) {
@@ -287,6 +288,7 @@ func (q *Queries) GetResetLinkByID(ctx context.Context, id string) (UserResetLin
 		&i.ID,
 		&i.UserID,
 		&i.Kind,
+		&i.Source,
 		&i.TokenHash,
 		&i.ExpiresAt,
 	)
@@ -320,6 +322,59 @@ func (q *Queries) GetUsableSession(ctx context.Context, arg GetUsableSessionPara
 	)
 	var i GetUsableSessionRow
 	err := row.Scan(&i.ID, &i.StepUpAt)
+	return i, err
+}
+
+const getUserWithWorkspaceByEmail = `-- name: GetUserWithWorkspaceByEmail :one
+SELECT u.id, u.email, u.username, u.display_name, u.password_hash,
+    u.is_admin, u.status, u.storage_slug, u.totp_enabled,
+    u.totp_secret_encrypted, u.totp_pending_secret_encrypted, u.totp_last_used_step,
+    u.created_at, u.updated_at, u.auth_generation, w.id AS workspace_id
+FROM users u
+JOIN workspaces w ON w.user_id = u.id
+WHERE u.email = ?
+`
+
+type GetUserWithWorkspaceByEmailRow struct {
+	ID                         string         `json:"id"`
+	Email                      string         `json:"email"`
+	Username                   string         `json:"username"`
+	DisplayName                string         `json:"display_name"`
+	PasswordHash               sql.NullString `json:"password_hash"`
+	IsAdmin                    int64          `json:"is_admin"`
+	Status                     string         `json:"status"`
+	StorageSlug                string         `json:"storage_slug"`
+	TotpEnabled                int64          `json:"totp_enabled"`
+	TotpSecretEncrypted        sql.NullString `json:"totp_secret_encrypted"`
+	TotpPendingSecretEncrypted sql.NullString `json:"totp_pending_secret_encrypted"`
+	TotpLastUsedStep           sql.NullInt64  `json:"totp_last_used_step"`
+	CreatedAt                  string         `json:"created_at"`
+	UpdatedAt                  string         `json:"updated_at"`
+	AuthGeneration             int64          `json:"auth_generation"`
+	WorkspaceID                string         `json:"workspace_id"`
+}
+
+func (q *Queries) GetUserWithWorkspaceByEmail(ctx context.Context, email string) (GetUserWithWorkspaceByEmailRow, error) {
+	row := q.db.QueryRowContext(ctx, getUserWithWorkspaceByEmail, email)
+	var i GetUserWithWorkspaceByEmailRow
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.Username,
+		&i.DisplayName,
+		&i.PasswordHash,
+		&i.IsAdmin,
+		&i.Status,
+		&i.StorageSlug,
+		&i.TotpEnabled,
+		&i.TotpSecretEncrypted,
+		&i.TotpPendingSecretEncrypted,
+		&i.TotpLastUsedStep,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.AuthGeneration,
+		&i.WorkspaceID,
+	)
 	return i, err
 }
 
@@ -462,9 +517,9 @@ func (q *Queries) InsertInvite(ctx context.Context, arg InsertInviteParams) (Inv
 }
 
 const insertResetLink = `-- name: InsertResetLink :exec
-INSERT INTO user_reset_links (id, user_id, kind, token_hash, expires_at)
-VALUES (?, ?, ?, ?, ?)
-ON CONFLICT(user_id, kind) DO UPDATE SET
+INSERT INTO user_reset_links (id, user_id, kind, source, token_hash, expires_at)
+VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT(user_id, kind, source) DO UPDATE SET
     id = excluded.id, token_hash = excluded.token_hash, expires_at = excluded.expires_at
 `
 
@@ -472,6 +527,7 @@ type InsertResetLinkParams struct {
 	ID        string `json:"id"`
 	UserID    string `json:"user_id"`
 	Kind      string `json:"kind"`
+	Source    string `json:"source"`
 	TokenHash string `json:"token_hash"`
 	ExpiresAt string `json:"expires_at"`
 }
@@ -481,6 +537,7 @@ func (q *Queries) InsertResetLink(ctx context.Context, arg InsertResetLinkParams
 		arg.ID,
 		arg.UserID,
 		arg.Kind,
+		arg.Source,
 		arg.TokenHash,
 		arg.ExpiresAt,
 	)

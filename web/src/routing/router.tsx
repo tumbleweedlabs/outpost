@@ -118,6 +118,7 @@ const LazyAdminSMTP = lazyPage(() => import('../admin/smtp'), 'AdminSMTP');
 
 const LazyLogin = lazyPage(() => import('../account/auth'), 'Login');
 const LazySetup = lazyPage(() => import('../account/auth'), 'Setup');
+const LazyForgotPassword = lazyPage(() => import('../account/auth'), 'ForgotPassword');
 const LazyRegister = lazyPage(() => import('../account/auth'), 'Register');
 const LazyReset = lazyPage(() => import('../account/auth'), 'Reset');
 
@@ -759,13 +760,27 @@ const login = createRoute({
   path: '/login',
   validateSearch: validateAuthSearch,
   beforeLoad: async ({ context, search }) => {
-    const instance = await context.queryClient.fetchQuery(instanceQuery);
+    const instance = await context.queryClient.fetchQuery({ ...instanceQuery, staleTime: 0 });
     if (!instance.initialized) throw redirect({ to: '/setup', search, replace: true });
   },
   pendingComponent: OpeningPending,
   component: withPreload(function LoginRoute() {
     return <LazyLogin next={login.useSearch().next} />;
   }, LazyLogin),
+});
+
+const forgotPassword = createRoute({
+  getParentRoute: () => root,
+  path: '/forgot-password',
+  validateSearch: validateAuthSearch,
+  beforeLoad: async ({ context, search }) => {
+    const instance = await context.queryClient.fetchQuery({ ...instanceQuery, staleTime: 0 });
+    if (!instance.initialized) throw redirect({ to: '/setup', search, replace: true });
+  },
+  pendingComponent: OpeningPending,
+  component: withPreload(function ForgotPasswordRoute() {
+    return <LazyForgotPassword next={forgotPassword.useSearch().next} />;
+  }, LazyForgotPassword),
 });
 
 const setup = createRoute({
@@ -871,7 +886,7 @@ const routeTree = root.addChildren([
     uiKit.addChildren([uiKitSection]),
     admin.addChildren([adminIndex, adminUsers, adminUser, ...adminRedirectRoutes, adminSystem, adminJobs, adminLogs, adminAudit, adminBackups, adminGeneral, adminSignIn, adminConnectedAccounts, adminStorage, adminEmail]),
   ]),
-  composeWindow, login, setup, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,
+  composeWindow, login, setup, forgotPassword, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,
 ]);
 
 export const router = createRouter({

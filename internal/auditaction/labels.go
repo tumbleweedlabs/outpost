@@ -69,6 +69,7 @@ var labels = map[string]string{
 	"auth.oidc_unlinked":                             "Unlinked a single sign-on account",
 	"auth.password_changed":                          "Changed their password",
 	"auth.password_reset":                            "Reset their password with a link",
+	"auth.password_reset_requested":                  "Requested a password reset",
 	"auth.recovery_code_used":                        "Used a recovery code",
 	"auth.session_revoked":                           "Signed out a device",
 	"auth.setup":                                     "Set up the server",

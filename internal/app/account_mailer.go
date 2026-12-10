@@ -334,6 +334,10 @@ func (m *accountMailer) handleResetLinkEmailJob(ctx context.Context, rc jobs.Run
 	if row.ID != payload.ResetLinkID || row.Kind != string(kind) || !now.Before(expiresAt) {
 		return m.completeNoOp(ctx, rc)
 	}
+	if (payload.Source == auth.ResetEmailSourceSelf && row.Source != string(auth.ResetSourceSelf)) ||
+		(payload.Source == auth.ResetEmailSourceAdmin && row.Source != string(auth.ResetSourceAdmin)) {
+		return m.completeNoOp(ctx, rc)
+	}
 	user, err := m.store.Queries().GetUserWithWorkspaceByID(ctx, row.UserID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m.completeNoOp(ctx, rc)
@@ -343,6 +347,16 @@ func (m *accountMailer) handleResetLinkEmailJob(ctx context.Context, rc jobs.Run
 	}
 	if user.Status != "active" {
 		return m.completeNoOp(ctx, rc)
+	}
+	if row.Source == string(auth.ResetSourceSelf) {
+		if !user.PasswordHash.Valid || user.PasswordHash.String == "" {
+			return m.completeNoOp(ctx, rc)
+		}
+		if m.cfgFn != nil {
+			if cfg := m.cfgFn(); cfg != nil && !cfg.BuiltInLoginEnabled() {
+				return m.completeNoOp(ctx, rc)
+			}
+		}
 	}
 
 	var msg mailer.Message
