@@ -7,10 +7,9 @@ import { profileQuery } from '../api/queries';
 import { useMailAccounts } from './accounts-query';
 
 // A Sending Identity: one From address a Mail Account sends as, with the
-// name, Reply-To and signature that go with it. Every account has a primary
-// identity, its own address, which cannot be removed. An empty display name
-// means the User's own; signature_on_replies adds the signature to replies
-// and forwards too, not only new messages.
+// name, Reply-To and default signatures (for new messages and for replies &
+// forwards) that go with it. Every account has a primary identity, its own
+// address, which cannot be removed. An empty display name means the User's own.
 export type MailIdentity = components['schemas']['MailIdentityResource'];
 
 export const mailIdentitiesKey = (userID: string) => ['mail-identities', userID] as const;
@@ -30,8 +29,8 @@ export interface IdentityFields {
   email?: string;
   display_name: string;
   reply_to: string;
-  signature_html: string;
-  signature_on_replies: boolean;
+  new_signature_id: string;
+  reply_signature_id: string;
 }
 
 export async function createIdentity(accountID: string, fields: IdentityFields & { email: string }): Promise<MailIdentity> {

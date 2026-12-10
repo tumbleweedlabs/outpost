@@ -6,10 +6,8 @@ import { newIdempotencyKey } from '../api/idempotency';
 import { preferencesQuery } from '../api/queries';
 import type { components } from '../api/schema';
 import { calendarsQuery as userCalendarsQuery } from '../calendar/calendars-query';
-import type { TimeFormat, WeekStart } from '../calendar/dates';
 import { getDefaultCalendarID, getWritableCalendars } from '../calendar/event-actions';
 import { CalendarImportDialog } from '../calendar/import-dialog';
-import { calendarTimeZones } from '../calendar/time-zones';
 import { webcalHandlerTemplate } from '../calendar/webcal';
 import { SettingName, SwitchRow, useSavedMarks } from '../components/ui/switch-row';
 import { savePreferences } from './save-preferences';
@@ -19,7 +17,7 @@ import './settings.css';
 
 type CalendarPreferencePatch = Pick<
   components['schemas']['PreferencePatch'],
-  'calendar_week_start' | 'calendar_time_format' | 'calendar_timezone' | 'calendar_birthdays_enabled' | 'calendar_tasks_enabled' | 'calendar_default_id'
+  'calendar_birthdays_enabled' | 'calendar_tasks_enabled' | 'calendar_default_id'
 >;
 
 const WEBCAL_HANDLER_STORAGE_KEY = 'outpost.protocolHandler.webcal';
@@ -188,13 +186,6 @@ export function CalendarSettings({ userID }: { userID: string }) {
     },
   });
 
-  const browserZone = useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone, []);
-  const savedZone = prefs?.calendar_timezone ?? '';
-  const timeZones = useMemo(() => calendarTimeZones(browserZone, savedZone), [browserZone, savedZone]);
-
-  const weekStart: WeekStart = draft.calendar_week_start ?? prefs?.calendar_week_start ?? 'sunday';
-  const timeFormat: TimeFormat = draft.calendar_time_format ?? prefs?.calendar_time_format ?? '12h';
-  const timeZone = draft.calendar_timezone ?? savedZone;
   const birthdaysEnabled = draft.calendar_birthdays_enabled ?? prefs?.calendar_birthdays_enabled ?? true;
   const tasksEnabled = draft.calendar_tasks_enabled ?? prefs?.calendar_tasks_enabled ?? true;
   const [importOpen, setImportOpen] = useState(false);
@@ -216,19 +207,7 @@ export function CalendarSettings({ userID }: { userID: string }) {
     : '';
   const defaultCalendarID = draft.calendar_default_id ?? validSavedDefault;
 
-  const weekStartID = useId();
-  const timeFormatID = useId();
-  const timeZoneID = useId();
   const defaultCalendarFieldID = useId();
-
-  const calendarsSectionError = Boolean(
-    change.error && change.variables && (
-      'calendar_default_id' in change.variables
-      || 'calendar_birthdays_enabled' in change.variables
-      || 'calendar_tasks_enabled' in change.variables
-    ),
-  );
-  const displaySectionError = Boolean(change.error && !calendarsSectionError);
 
   function save(patch: CalendarPreferencePatch) {
     setDraft((current) => ({ ...current, ...patch }));
@@ -237,52 +216,9 @@ export function CalendarSettings({ userID }: { userID: string }) {
 
   return (
     <>
-      <section className="settings-group calendar-settings" data-testid="calendar-settings" aria-labelledby="settings-calendar-display">
-        <h2 id="settings-calendar-display">Display</h2>
-        {isError && <p role="alert">Could not load Calendar preferences.</p>}
-        <div className="calendar-settings-fields">
-          <div id="calendar-week-start" className="account-field">
-            <SettingName htmlFor={weekStartID} saved={marks.count('calendar_week_start')}>Week starts on</SettingName>
-            <select
-              id={weekStartID}
-              value={weekStart}
-              disabled={!prefs}
-              onChange={(event) => save({ calendar_week_start: event.currentTarget.value === 'monday' ? 'monday' : 'sunday' })}
-            >
-              <option value="sunday">Sunday</option>
-              <option value="monday">Monday</option>
-            </select>
-          </div>
-          <div id="calendar-time-format" className="account-field">
-            <SettingName htmlFor={timeFormatID} saved={marks.count('calendar_time_format')}>Time format</SettingName>
-            <select
-              id={timeFormatID}
-              value={timeFormat}
-              disabled={!prefs}
-              onChange={(event) => save({ calendar_time_format: event.currentTarget.value === '24h' ? '24h' : '12h' })}
-            >
-              <option value="12h">12 hour</option>
-              <option value="24h">24 hour</option>
-            </select>
-          </div>
-          <div id="calendar-time-zone" className="account-field calendar-settings-zone">
-            <SettingName htmlFor={timeZoneID} saved={marks.count('calendar_timezone')}>Time zone</SettingName>
-            <select
-              id={timeZoneID}
-              value={timeZone}
-              disabled={!prefs}
-              onChange={(event) => save({ calendar_timezone: event.currentTarget.value })}
-            >
-              <option value="">Browser ({browserZone})</option>
-              {timeZones.map((zone) => <option key={zone} value={zone}>{zone}</option>)}
-            </select>
-          </div>
-        </div>
-        {displaySectionError && change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
-      </section>
-
-      <section className="settings-group" aria-labelledby="settings-calendar-calendars">
+      <section className="settings-group calendar-settings" data-testid="calendar-settings" aria-labelledby="settings-calendar-calendars">
         <h2 id="settings-calendar-calendars">Calendars</h2>
+        {isError && <p role="alert">Could not load Calendar preferences.</p>}
         <div id="calendar-default" className="account-field">
           <SettingName htmlFor={defaultCalendarFieldID} saved={marks.count('calendar_default_id')}>Default calendar</SettingName>
           <select
@@ -324,7 +260,7 @@ export function CalendarSettings({ userID }: { userID: string }) {
             onChange={(on) => save({ calendar_tasks_enabled: on })}
           />
         </div>
-        {calendarsSectionError && change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
+        {change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
       </section>
 
       <section
@@ -363,6 +299,7 @@ export function CalendarSettings({ userID }: { userID: string }) {
       <WebcalHandlerSetting />
 
       <p className="muted settings-help calendar-settings-links">
+        Change time zone, date format, time format, and week start in <Link to="/settings/date-time">Date &amp; time</Link>.
         Manage synced accounts, subscriptions, and CalDAV in <Link to="/settings/calendar-contacts">Calendar &amp; Contacts</Link>,
         and reminder alerts in <Link to="/settings/notifications">Notifications</Link>.
       </p>

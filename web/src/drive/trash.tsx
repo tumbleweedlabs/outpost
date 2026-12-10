@@ -6,6 +6,7 @@ import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { Dialog } from '../components/ui/dialog';
+import { formatDateTime, useDateTimePreferences } from '../lib/date-time';
 import { isIndexing } from './listing';
 import { formatSize } from './views';
 
@@ -16,7 +17,6 @@ type PurgeAction = { kind: 'item'; item: TrashItem } | { kind: 'all' };
 
 const day = 24 * 60 * 60 * 1000;
 const dayFormat = new Intl.NumberFormat(undefined, { style: 'unit', unit: 'day', unitDisplay: 'long' });
-const expiryFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
 function timeRemaining(expires: Date) {
   const remaining = expires.valueOf() - Date.now();
@@ -28,6 +28,7 @@ function timeRemaining(expires: Date) {
 export function DriveTrash({ userID, title, readOnly = false }: {
   userID: string; title: RefObject<HTMLHeadingElement | null>; readOnly?: boolean;
 }) {
+  const dateTimePrefs = useDateTimePreferences(userID);
   const queryClient = useQueryClient();
   const query = useInfiniteQuery<TrashListing, Error, InfiniteData<TrashListing>, QueryKey, string | undefined>({
     queryKey: ['drive', userID, 'trash'],
@@ -125,7 +126,7 @@ export function DriveTrash({ userID, title, readOnly = false }: {
                   <tr key={item.id}>
                     <th scope="row"><span className="drive-item-name"><Icon size={16} aria-label={item.kind} /><bdi>{item.original_path}</bdi></span></th>
                     <td>{formatSize(item.size_bytes)}</td>
-                    <td><time dateTime={item.expires_at} title={expiryFormat.format(expires)}>{timeRemaining(expires)}</time></td>
+                    <td><time dateTime={item.expires_at} title={formatDateTime(item.expires_at, dateTimePrefs, { style: 'medium' }) || item.expires_at}>{timeRemaining(expires)}</time></td>
                     <td><div className="drive-trash-actions">
                       <button type="button" className="secondary-button" disabled={busy}
                         onClick={() => void restore(item)}>Restore</button>

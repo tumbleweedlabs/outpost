@@ -20,6 +20,8 @@ import { listIndentKeymap, markdownReturnKeymap } from './list-editing';
 import { obsidianSyntax } from './obsidian-syntax';
 import { styledMarkdown } from './styled-markdown';
 import { formattingKeys, styledActions, type OpenTemplatePicker } from './styled-actions';
+import { emojiShortcodeExtension } from '../components/emoji/codemirror-emoji';
+import { canCompleteInMarkdown } from './attachment-actions';
 import { attachmentWidgets } from './attachment-widgets';
 import { completeItemLink, notesAutocompletion } from './item-link-autocomplete';
 import { itemLinkWidgets } from './item-links';
@@ -336,6 +338,7 @@ export function createMarkdownEditorState({
     markdownReturnKeymap,
     listIndentKeymap,
     ...(onToggleMode ? [tableToggleModeFacet.of(onToggleMode)] : []),
+    emojiShortcodeExtension({ canComplete: canCompleteInMarkdown }),
     keymap.of([
       ...(onToggleMode
         ? [{

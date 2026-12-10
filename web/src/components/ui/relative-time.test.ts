@@ -1,6 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { resetDateTimePreferencesForTests, setDateTimePreferences } from '../../lib/date-time';
 import { keyChipStrokes, keyChipText } from './key-chips';
-import { formatDayTime, formatRelativeTime } from './relative-time';
+import { formatDayTime, formatExactTime, formatRelativeTime } from './relative-time';
+
+afterEach(() => {
+  resetDateTimePreferencesForTests();
+});
 
 describe('formatRelativeTime', () => {
   const now = new Date(2026, 2, 12, 15, 0, 0); // Thursday 12 March 2026, 15:00
@@ -61,5 +66,43 @@ describe('formatRelativeTime midSentence', () => {
     expect(formatRelativeTime(new Date(2026, 2, 9, 12, 0), now, 'en-US', true)).toBe('yesterday');
     expect(formatRelativeTime(new Date(2026, 1, 1), now, 'en-US', true)).toBe('Feb 1');
     expect(formatRelativeTime(new Date(2026, 2, 10, 11, 59, 50), now, 'en-US')).toBe('Just now');
+  });
+});
+
+describe('relative-time user date/time preferences', () => {
+  it('respects dateFormat, timeFormat, and timezone across formatRelativeTime, formatDayTime, and formatExactTime', () => {
+    // 2026-12-10T02:30:00Z is Dec 9 21:30 in New York (-5) and Dec 10 11:30 in Tokyo (+9).
+    const instant = new Date('2026-12-10T02:30:00Z');
+    const now = new Date('2026-12-10T04:00:00Z'); // Dec 9 23:00 NY, Dec 10 13:00 Tokyo.
+    const earlierInstant = new Date('2026-01-15T14:30:00Z'); // Jan 15 09:30 NY, Jan 15 23:30 Tokyo.
+
+    // Same instant is "Today, 21:30" in NY (24h) and "Today, 11:30 AM" in Tokyo (12h).
+    expect(formatDayTime(instant, now, 'en-US', { timezone: 'America/New_York', timeFormat: '24h' })).toBe('Today, 21:30');
+    expect(formatDayTime(instant, now, 'en-US', { timezone: 'Asia/Tokyo', timeFormat: '12h' })).toBe('Today, 11:30 AM');
+
+    // Cross-midnight day boundary: 2026-12-09T20:00:00Z is Dec 9 15:00 in NY (same day as Dec 9 23:00 -> "Today"),
+    // but Dec 10 05:00 in Tokyo (same day as Dec 10 13:00 -> "Today"); while 2026-12-09T14:00:00Z is
+    // Dec 9 09:00 NY (Today) vs Dec 9 23:00 Tokyo (Yesterday relative to Dec 10 13:00 Tokyo!).
+    const crossMidnight = new Date('2026-12-09T14:00:00Z');
+    expect(formatDayTime(crossMidnight, now, 'en-US', { timezone: 'America/New_York', timeFormat: '24h' })).toBe('Today, 09:00');
+    expect(formatDayTime(crossMidnight, now, 'en-US', { timezone: 'Asia/Tokyo', timeFormat: '24h' })).toBe('Yesterday');
+
+    // Date format (dmy, ymd, mdy) applies to older dates and exact tooltips.
+    expect(formatRelativeTime(earlierInstant, now, 'en-US', false, { timezone: 'UTC', dateFormat: 'dmy' })).toBe('15 Jan');
+    expect(formatRelativeTime(earlierInstant, now, 'en-US', false, { timezone: 'UTC', dateFormat: 'ymd' })).toBe('2026-01-15');
+    expect(formatDayTime(earlierInstant, now, 'en-US', { timezone: 'UTC', dateFormat: 'dmy' })).toBe('15 Jan');
+    expect(formatDayTime(earlierInstant, now, 'en-US', { timezone: 'UTC', dateFormat: 'ymd' })).toBe('2026-01-15');
+
+    expect(formatExactTime(earlierInstant, 'en-US', { timezone: 'Asia/Tokyo', dateFormat: 'dmy', timeFormat: '24h' }))
+      .toBe('Thursday, 15 January 2026, 23:30');
+    expect(formatExactTime(earlierInstant, 'en-US', { timezone: 'UTC', dateFormat: 'ymd', timeFormat: '24h' }))
+      .toBe('Thursday, 2026-01-15, 14:30');
+    expect(formatExactTime(earlierInstant, 'en-US', { timezone: 'UTC', dateFormat: 'mdy', timeFormat: '12h' }))
+      .toBe('Thursday, January 15, 2026, 2:30 PM');
+
+    // Reads the live preference snapshot when explicit prefs are omitted.
+    setDateTimePreferences({ timezone: 'Asia/Tokyo', dateFormat: 'dmy', timeFormat: '24h' });
+    expect(formatDayTime(instant, now, 'en-US')).toBe('Today, 11:30');
+    expect(formatExactTime(earlierInstant, 'en-US')).toBe('Thursday, 15 January 2026, 23:30');
   });
 });

@@ -11,9 +11,15 @@ import {
   SquareCheckBig,
   X,
 } from 'lucide-react';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { LazyBoundary, lazyComponent } from '../components/ui/lazy-boundary';
 import type { Item as DriveItem } from '../drive/listing';
+import {
+  formatShortDate,
+  getDateTimePreferences,
+  subscribeDateTimePreferences,
+  type DateTimePrefsInput,
+} from '../lib/date-time';
 import { useRecentItems } from '../shell/recent-items';
 import { searchWorkspaceLinks } from './api/links';
 import type { TaskLink, TaskLinkKind } from './api/types';
@@ -61,25 +67,15 @@ export function TaskLinkIcon({ kind, size = 14 }: { kind: TaskLinkKind; size?: n
   }
 }
 
-function formatShortDate(iso: string, timeZone?: string): string {
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return iso;
-  try {
-    return new Intl.DateTimeFormat(undefined, {
-      month: 'short',
-      day: 'numeric',
-      ...(timeZone ? { timeZone } : {}),
-    }).format(dt);
-  } catch {
-    return dt.toISOString().slice(0, 10);
-  }
-}
-
-export function formatDeletedEmailSnapshot(link: TaskLink, timeZone?: string): string {
+export function formatDeletedEmailSnapshot(link: TaskLink, timeZone?: string, prefs?: DateTimePrefsInput): string {
   const subject = link.title.trim() || '(No subject)';
   const parts = [subject];
   if (link.sender?.trim()) parts.push(link.sender.trim());
-  if (link.date?.trim()) parts.push(formatShortDate(link.date.trim(), timeZone));
+  if (link.date?.trim()) {
+    const raw = link.date.trim();
+    const formatted = formatShortDate(raw, timeZone ? { ...prefs, timezone: timeZone } : prefs);
+    parts.push(formatted || raw);
+  }
   return parts.join(', ');
 }
 
@@ -104,6 +100,11 @@ export function TaskLinksSection({
   onRemoveLink,
   onOpenLink,
 }: TaskLinksSectionProps) {
+  const dateTimePrefs = useSyncExternalStore(
+    subscribeDateTimePreferences,
+    getDateTimePreferences,
+    getDateTimePreferences,
+  );
   const [pickerOpen, setPickerOpen] = useState(false);
   const [resolvingKey, setResolvingKey] = useState<string | null>(null);
   const addButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -136,7 +137,7 @@ export function TaskLinksSection({
             const isResolving = resolvingKey === key;
             const label =
               isDeleted && link.kind === 'email'
-                ? formatDeletedEmailSnapshot(link, timezone)
+                ? formatDeletedEmailSnapshot(link, timezone, dateTimePrefs)
                 : link.title || (link.kind === 'email' ? '(No subject)' : link.target_id);
             const removeLabel = `Remove link to ${link.title || link.target_id}`;
 
@@ -334,6 +335,11 @@ function TaskLinkPicker({
     [activeKind, isEmptyQuery, linkedKeys, recentItems, taskID],
   );
 
+  const dateTimePrefs = useSyncExternalStore(
+    subscribeDateTimePreferences,
+    getDateTimePreferences,
+    getDateTimePreferences,
+  );
   const searchGroups = useMemo(
     () =>
       !isEmptyQuery && searchQuery.data
@@ -341,9 +347,11 @@ function TaskLinkPicker({
             excludeTaskID: taskID,
             linkedKeys,
             filterKind: activeKind,
+            timezone,
+            dateTimePrefs,
           })
         : [],
-    [activeKind, isEmptyQuery, linkedKeys, searchQuery.data, taskID],
+    [activeKind, dateTimePrefs, isEmptyQuery, linkedKeys, searchQuery.data, taskID, timezone],
   );
 
   const flatOptions = useMemo<LinkCandidate[]>(

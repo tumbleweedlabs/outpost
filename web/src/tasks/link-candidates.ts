@@ -1,3 +1,9 @@
+import {
+  formatShortDate,
+  toDayKey,
+  todayKey,
+  type DateTimePrefsInput,
+} from '../lib/date-time';
 import type { RecentItem } from '../shell/recent-items';
 import type { TaskLinkKind, WorkspaceSearchResults } from './api/types';
 
@@ -50,9 +56,11 @@ export function mapSearchResultsToLinkCandidates(
     excludeTaskID?: string;
     linkedKeys?: ReadonlySet<string>;
     filterKind?: LinkKindFilter;
+    timezone?: string;
+    dateTimePrefs?: DateTimePrefsInput;
   } = {},
 ): LinkCandidateGroup[] {
-  const { excludeTaskID, linkedKeys, filterKind = 'all' } = options;
+  const { excludeTaskID, linkedKeys, filterKind = 'all', timezone, dateTimePrefs } = options;
   const allow = (kind: TaskLinkKind, id: string) => {
     if (filterKind !== 'all' && filterKind !== kind) return false;
     if (kind === 'task' && excludeTaskID && id === excludeTaskID) return false;
@@ -88,16 +96,23 @@ export function mapSearchResultsToLinkCandidates(
   if (files.length > 0) groups.push({ kind: 'file', label: KIND_GROUP_LABELS.file, items: files });
 
   const events: LinkCandidate[] = [];
+  const eventPrefs = timezone ? { ...dateTimePrefs, timezone } : dateTimePrefs;
+  const currentDay = todayKey(eventPrefs);
   for (const hit of results.calendar ?? []) {
     if (!allow('event', hit.id)) continue;
-    const day = hit.start ? hit.start.slice(0, 10) : '';
+    const rawDay = hit.start ? hit.start.slice(0, 10) : '';
+    const hitDay = hit.start ? toDayKey(hit.start, eventPrefs) : '';
+    const sameYear = Boolean(hitDay && currentDay && hitDay.slice(0, 4) === currentDay.slice(0, 4));
+    const displayDay = hit.start
+      ? (formatShortDate(hit.start, eventPrefs, { includeYear: !sameYear }) || rawDay)
+      : '';
     events.push({
       kind: 'event',
       targetID: hit.id,
       title: hit.summary_highlight?.text || 'Untitled event',
-      subtitle: [hit.calendar, day].filter(Boolean).join(' · ') || undefined,
+      subtitle: [hit.calendar, displayDay].filter(Boolean).join(' · ') || undefined,
       ...(hit.recurrence_id ? { recurrenceID: hit.recurrence_id } : {}),
-      ...(day ? { date: day } : {}),
+      ...(rawDay ? { date: rawDay } : {}),
     });
   }
   if (events.length > 0) groups.push({ kind: 'event', label: KIND_GROUP_LABELS.event, items: events });

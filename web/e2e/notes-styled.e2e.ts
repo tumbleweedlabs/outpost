@@ -1111,3 +1111,173 @@ test('collapses secondary Formatting Bar controls cleanly on phone width across 
   await expect.poll(saved).toBe('Mobile note\n\n---\n\n');
   await expect(editor.locator('.cm-styled-divider')).toHaveCount(1);
 });
+
+test('inserts UTF-8 emojis from the FormatBar picker and :shortcode: menu while skipping code blocks and frontmatter', async ({ page, context, origin, dataDir }) => {
+  const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'EmojiTest.md');
+  const initial = [
+    '---',
+    'title: Emoji Demo',
+    '---',
+    'Hello',
+    '',
+    '```',
+    'code',
+    '```',
+    '',
+    'Inline `code ` end',
+    '',
+  ].join('\n');
+  await writeFile(path, initial);
+  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/drive/rescan');
+  await page.goto('/notes');
+  await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^EmojiTest/ }).click();
+
+  const editor = page.getByRole('textbox', { name: 'Note editor' });
+  const bar = page.getByRole('toolbar', { name: 'Formatting', exact: true });
+  const saved = () => readFile(path, 'utf8');
+  await expect(editor).toContainText('Hello');
+
+  // 1. Open EmojiPickerPopover from FormatBar, verify auto-focused search, and Escape returns focus to editor.
+  // Click the body line ("Hello") rather than Ctrl+Home, which jumps into hidden frontmatter.
+  await editor.getByText('Hello').click();
+  await editor.press('End');
+  await bar.getByRole('button', { name: 'Insert emoji' }).click();
+  const picker = page.getByTestId('emoji-picker');
+  await expect(picker).toBeVisible();
+  const search = picker.getByRole('searchbox', { name: 'Search emojis' });
+  await expect(search).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(picker).toHaveCount(0);
+  await expect(editor).toBeFocused();
+
+  // 2. Pick a skin tone, search, navigate with arrow keys, and insert plain UTF-8 emoji in Styled mode.
+  await bar.getByRole('button', { name: 'Insert emoji' }).click();
+  await expect(picker).toBeVisible();
+  await picker.getByRole('radio', { name: 'Medium skin tone' }).click();
+  await search.fill('thumbs');
+  const thumbsCell = picker.getByRole('gridcell', { name: /thumbs up/i }).first();
+  await expect(thumbsCell).toBeVisible();
+  await search.press('ArrowDown');
+  const gridCells = picker.getByRole('gridcell');
+  await expect(gridCells.nth(0)).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(gridCells.nth(1)).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(gridCells.nth(0)).toBeFocused();
+  await thumbsCell.click();
+  await expect(picker).toHaveCount(0);
+  await expect(editor).toBeFocused();
+  await expect.poll(saved).toContain('Hello👍🏽\n');
+
+  // Verify recents persistence in the picker.
+  await bar.getByRole('button', { name: 'Insert emoji' }).click();
+  await expect(picker).toBeVisible();
+  await picker.getByRole('tab', { name: 'Recently used' }).click();
+  await expect(picker.getByRole('gridcell', { name: /thumbs up/i }).first()).toHaveAttribute('data-emoji', '👍🏽');
+  await page.keyboard.press('Escape');
+  await expect(picker).toHaveCount(0);
+  await expect(editor).toBeFocused();
+
+  // 3. :shortcode: inline autocomplete: ArrowDown/ArrowUp, Escape dismisses only menu, Enter/Tab inserts UTF-8.
+  await page.keyboard.type(' :smi');
+  const menu = page.getByTestId('emoji-shortcode-menu');
+  await expect(menu).toBeVisible();
+  const options = menu.getByRole('option');
+  await expect(options.nth(0)).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('ArrowDown');
+  await expect(options.nth(1)).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('ArrowUp');
+  await expect(options.nth(0)).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await expect(editor).toBeFocused();
+
+  // Times (10:30), URLs (https://example.com), and emoticons (:-p) never trigger the menu.
+  await page.keyboard.type(' 10:30');
+  await expect(menu).toHaveCount(0);
+  await page.keyboard.type(' https://example.com');
+  await expect(menu).toHaveCount(0);
+  await page.keyboard.type(' :-p');
+  await expect(menu).toHaveCount(0);
+
+  // Typing a new trigger replaces :rocket: (including optional trailing colon) with 🚀.
+  await page.keyboard.type(' :rocket:');
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole('option').first()).toContainText(':rocket:');
+  await page.keyboard.press('Enter');
+  await expect(menu).toHaveCount(0);
+  await expect.poll(saved).toContain('Hello👍🏽 :smi 10:30 https://example.com :-p 🚀\n');
+
+  // 4. Switch to Raw mode: picker still inserts UTF-8, while frontmatter, fenced code, and inline code skip :shortcode:.
+  await editor.press('ControlOrMeta+e');
+  await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+  // Inside YAML frontmatter (line 2: "title: Emoji Demo").
+  await editor.press('ControlOrMeta+Home');
+  await editor.press('ArrowDown');
+  await editor.press('End');
+  await page.keyboard.type(' :rocket');
+  await expect.poll(saved).toContain('title: Emoji Demo :rocket\n');
+  await expect(menu).toHaveCount(0);
+
+  // Inside fenced code block (line 7: "code").
+  for (let i = 0; i < 5; i++) await editor.press('ArrowDown');
+  await editor.press('End');
+  await page.keyboard.type(' :rocket');
+  await expect.poll(saved).toContain('code :rocket\n');
+  await expect(menu).toHaveCount(0);
+
+  // Inside inline code (line 10: "Inline `code ` end").
+  for (let i = 0; i < 3; i++) await editor.press('ArrowDown');
+  await editor.press('Home');
+  for (let i = 0; i < 13; i++) await editor.press('ArrowRight');
+  await page.keyboard.type(':rocket');
+  await expect.poll(saved).toContain('Inline `code :rocket` end\n');
+  await expect(menu).toHaveCount(0);
+
+  // Picker button also inserts UTF-8 in Raw mode.
+  await editor.press('ControlOrMeta+End');
+  await bar.getByRole('button', { name: 'Insert emoji' }).click();
+  await expect(picker).toBeVisible();
+  await search.fill('fire');
+  await expect(picker.getByRole('gridcell', { name: /fire/i }).first()).toBeVisible();
+  await search.press('Enter');
+  await expect(picker).toHaveCount(0);
+  await expect.poll(saved).toMatch(/🔥$/);
+});
+
+test('Escape closes only the :shortcode: menu inside a Task dialog description without closing the dialog', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  const colsRes = await context.request.get(`${origin}/api/v1/tasks/columns`);
+  await expect(colsRes).toBeOK();
+  const cols = ((await colsRes.json()) as { items: Array<{ id: string; role?: string }> }).items;
+  const inboxID = cols.find((c) => c.role === 'inbox')!.id;
+  const task = (await post(context, origin, '/tasks', {
+    title: 'Emoji Escape Check',
+    column_id: inboxID,
+  })) as { id: string; ref: string };
+
+  await page.goto(`/tasks/${task.ref}`);
+  const dialog = page.getByTestId('task-dialog');
+  await expect(dialog).toBeVisible();
+
+  const description = dialog.getByTestId('task-dialog-description').getByRole('textbox', { name: 'Description' });
+  await description.click();
+  await page.keyboard.type(':rocket');
+  const menu = page.getByTestId('emoji-shortcode-menu');
+  await expect(menu).toBeVisible();
+
+  // First Escape dismisses only the shortcode menu; the Task dialog remains open and description stays focused.
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await expect(dialog).toBeVisible();
+  await expect(description).toBeFocused();
+
+  // Subsequent trigger accepts with Tab and inserts plain UTF-8 emoji.
+  await page.keyboard.type(' :fire');
+  await expect(menu).toBeVisible();
+  await page.keyboard.press('Tab');
+  await expect(menu).toHaveCount(0);
+  await expect(description).toContainText(':rocket 🔥');
+});

@@ -1,11 +1,23 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { apiClient } from '../api/client';
+import {
+  getBrowserTimeZone,
+  resetDateTimePreferencesForTests,
+  setDateTimePreferences,
+} from '../lib/date-time';
 import {
   calendarNotificationTag,
   calendarNotificationTarget,
   closeServiceWorkerNotifications,
   isOpenNotificationTarget,
   registerOpenNotificationTarget,
+  subscribeCurrentBrowser,
 } from './web-push';
+
+afterEach(() => {
+  resetDateTimePreferencesForTests();
+  vi.restoreAllMocks();
+});
 
 describe('calendarNotificationTarget and open target registry', () => {
   it('returns plain event ID for non-recurring events and occurrence-scoped key for recurring events', () => {
@@ -63,6 +75,62 @@ describe('calendarNotificationTarget and open target registry', () => {
       expect(getNotifications).toHaveBeenCalledTimes(1);
       expect(getNotifications).toHaveBeenCalledWith({ tag: 'outpost-calendar-evt_1' });
       expect(closeMatch).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNav });
+    }
+  });
+});
+
+describe('web-push subscription timezone header', () => {
+  it('always records the browser timezone in X-Outpost-Timezone so server calendar_timezone fallback stays accurate per device', async () => {
+    const p256dh = new Uint8Array([1, 2, 3, 4]).buffer;
+    const auth = new Uint8Array([5, 6, 7, 8]).buffer;
+    const subscription = {
+      endpoint: 'https://push.example.test/sub/1',
+      options: { applicationServerKey: null },
+      getKey: (name: string) => (name === 'p256dh' ? p256dh : auth),
+      unsubscribe: vi.fn(async () => true),
+    };
+    const registration = {
+      active: {} as ServiceWorker,
+      pushManager: {
+        getSubscription: vi.fn(async () => subscription),
+        subscribe: vi.fn(async () => subscription),
+      },
+    };
+    const origNav = globalThis.navigator;
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        userAgent: 'Mozilla/5.0 Chrome/130.0.0.0',
+        serviceWorker: {
+          register: vi.fn(async () => registration),
+        },
+      },
+    });
+
+    const getSpy = vi.spyOn(apiClient, 'GET').mockResolvedValue({
+      data: { enabled: true, public_key: 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U' },
+      response: new Response(null, { status: 200 }),
+    } as never);
+    const postSpy = vi.spyOn(apiClient, 'POST').mockResolvedValue({
+      data: { id: 'psb_1', current: true, endpoint_hash: 'abc', device_label: 'Chrome', created_at: '2026-12-09T00:00:00Z' },
+      response: new Response(null, { status: 201 }),
+    } as never);
+
+    try {
+      setDateTimePreferences({ timezone: 'Asia/Tokyo' });
+      await subscribeCurrentBrowser();
+      expect(getSpy).toHaveBeenCalledTimes(1);
+      expect(postSpy).toHaveBeenLastCalledWith('/api/v1/push/subscriptions', expect.objectContaining({
+        headers: { 'X-Outpost-Timezone': getBrowserTimeZone() },
+      }));
+
+      setDateTimePreferences({ timezone: '' });
+      await subscribeCurrentBrowser();
+      expect(postSpy).toHaveBeenLastCalledWith('/api/v1/push/subscriptions', expect.objectContaining({
+        headers: { 'X-Outpost-Timezone': getBrowserTimeZone() },
+      }));
     } finally {
       Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNav });
     }

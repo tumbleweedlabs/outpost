@@ -29,6 +29,7 @@ import { apiClient } from '../api/client';
 import { capabilitiesQuery, preferencesQuery } from '../api/queries';
 import { APIError, requireData } from '../api/result';
 import type { components } from '../api/schema';
+import { emojiShortcodeExtension } from '../components/emoji/codemirror-emoji';
 import { IconButton } from '../components/ui/icon-button';
 import { Popover } from '../components/ui/popover';
 import { useDriveUploads } from '../drive/uploads';
@@ -539,6 +540,7 @@ export function createStandaloneMarkdownState({
     enableItemLinks
       ? notesAutocompletion([completeStandaloneWikilink, completeItemLink])
       : autocompletion({ override: [completeStandaloneWikilink], interactionDelay: 0 }),
+    emojiShortcodeExtension({ canComplete: canCompleteInMarkdown }),
     standaloneWikilinkWidgets,
     keymap.of([
       ...editorDefaultKeymap,

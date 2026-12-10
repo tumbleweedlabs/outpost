@@ -1,0 +1,67 @@
+@reference "../styles.css";
+
+@layer components.settings {
+  .date-time-settings-fields { @apply flex flex-wrap gap-3; }
+  .date-time-settings-fields > .account-field { flex: 1 1 13rem; min-inline-size: 0; }
+  .date-time-settings-fields .setting-name,
+  .date-time-zone .setting-name { @apply text-sm; }
+
+  .date-time-zone .calendar-zone-field { @apply relative grid min-w-0 gap-1; }
+  .date-time-zone .calendar-zone-field > input {
+    @apply min-h-10 w-full min-w-0 rounded-md px-3;
+    background: var(--bg-elevated);
+    border: 1px solid var(--text-muted);
+    color: var(--text-primary);
+  }
+  .date-time-zone .calendar-zone-field > input:disabled {
+    background: var(--bg-subtle);
+    color: var(--text-secondary);
+  }
+  .date-time-zone .calendar-zone-suggestions {
+    @apply grid max-h-56 gap-0.5 overflow-y-auto rounded-md p-1;
+    position: absolute;
+    inset-block-start: calc(100% + 0.25rem);
+    inset-inline: 0;
+    z-index: 3;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-overlay);
+  }
+  .date-time-zone .calendar-zone-suggestions:empty { display: none; }
+  .date-time-zone .calendar-attendee-suggestion {
+    @apply grid min-w-0 cursor-pointer gap-0.5 rounded px-2 py-1.5;
+    overflow-wrap: anywhere;
+  }
+  .date-time-zone .calendar-attendee-suggestion > small { color: var(--text-secondary); }
+  .date-time-zone .calendar-attendee-suggestion[data-highlighted] {
+    background: var(--selection-bg);
+    outline: 1px solid var(--accent-text);
+    outline-offset: -1px;
+  }
+  .date-time-zone-meta {
+    @apply flex flex-wrap items-center justify-between gap-2 text-sm;
+    color: var(--text-secondary);
+  }
+
+  .date-time-preview {
+    @apply grid gap-2 rounded-lg p-3.5 text-sm;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-hairline);
+  }
+  :root[data-surface="flat"] .date-time-preview {
+    @apply rounded-md;
+    background: var(--bg-subtle);
+  }
+  .date-time-preview-title {
+    @apply text-xs font-medium uppercase tracking-wide;
+    color: var(--text-secondary);
+  }
+  .date-time-preview-grid {
+    @apply grid gap-x-6 gap-y-2 sm:grid-cols-2;
+  }
+  .date-time-preview-row {
+    @apply flex items-baseline justify-between gap-2;
+  }
+  .date-time-preview-row dt { color: var(--text-secondary); }
+  .date-time-preview-row dd { @apply font-medium tabular-nums text-end; color: var(--text-primary); }
+}

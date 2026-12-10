@@ -54,8 +54,9 @@ func (b mailDraftBody) params() DraftParams {
 }
 
 type mailReplySeedInput struct {
-	ID   string `path:"id" doc:"Message identifier (msg_...)."`
-	Kind string `query:"kind" required:"true" enum:"reply,reply_all,forward" doc:"Reply to the sender, reply to everyone, or forward."`
+	ID       string `path:"id" doc:"Message identifier (msg_...)."`
+	Kind     string `query:"kind" required:"true" enum:"reply,reply_all,forward" doc:"Reply to the sender, reply to everyone, or forward."`
+	Timezone string `query:"timezone" required:"false" maxLength:"128" doc:"Optional IANA time zone name for the quoted date header. Falls back to the Workspace's saved time zone, then UTC."`
 }
 
 type mailReplySeedOutput struct {
@@ -344,7 +345,7 @@ func registerComposeRoutes(deps RouteDeps) {
 		if err != nil {
 			return nil, err
 		}
-		seed, err := svc.ReplySeed(ctx, principal.WorkspaceID, in.ID, in.Kind)
+		seed, err := svc.ReplySeed(ctx, principal.WorkspaceID, in.ID, in.Kind, in.Timezone)
 		if err != nil {
 			return nil, mapComposeError(ctx, deps, err)
 		}

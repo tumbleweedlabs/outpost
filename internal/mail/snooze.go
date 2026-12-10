@@ -454,6 +454,9 @@ func (r *triageRun) wakeThread(ctx context.Context, threadID, accountID string, 
 		if err := r.resurface(ctx, newest.ID); err != nil {
 			return err
 		}
+		if err := syncThreadDraftBumpTx(ctx, r.q, r.ws, threadID); err != nil {
+			return err
+		}
 	}
 	return r.refreshCounts(ctx)
 }

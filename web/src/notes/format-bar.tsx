@@ -11,8 +11,10 @@
  */
 import type { EditorState, StateCommand } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
-import { AtSign, Bold, CaseSensitive, Check, Italic, Link2, ListChecks, Minus, Plus, Table2, type LucideIcon } from 'lucide-react';
+import { AtSign, Bold, CaseSensitive, Check, Italic, Link2, ListChecks, Minus, Plus, Smile, Table2, type LucideIcon } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { insertEmojiInCodeMirror } from '../components/emoji/codemirror-emoji';
+import { EmojiPickerPopover } from '../components/emoji/emoji-picker';
 import { IconButton } from '../components/ui/icon-button';
 import {
   Menu,
@@ -104,7 +106,7 @@ export interface FormatBarInsertAction {
 
 const menuStyles: BlockStyle[] = ['title', 'heading', 'subheading', 'body', 'bullets', 'numbers', 'quote', 'code'];
 const PHONE_MEDIA_QUERY = '(max-width: 767px)';
-const PRIMARY_CONTROL_COUNT = 5;
+const PRIMARY_CONTROL_COUNT = 6;
 const OVERFLOW_HYSTERESIS_PX = 12;
 
 export function computeExpandedFormatBarWidth(primaryCount: number, insertCount: number, controlWidth = 32): number {
@@ -392,6 +394,25 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
           disabled={blockControlsDisabled} onMouseDown={keepFocus} onClick={() => run(setBlockStyle('checklist'))} />
         <IconButton icon={Link2} label="Link" disabled={disabled}
           onMouseDown={keepFocus} onClick={runLink} />
+        <EmojiPickerPopover
+          label="Insert emoji"
+          side="bottom"
+          align="start"
+          finalFocus={() => viewRef.current?.contentDOM ?? true}
+          onSelect={(emoji) => {
+            const view = viewRef.current;
+            if (!view || disabled || hasActiveTableCell(view) || isSelectionInInteractiveTable(view.state)) return;
+            insertEmojiInCodeMirror(view, emoji);
+          }}
+          trigger={
+            <IconButton
+              icon={Smile}
+              label="Insert emoji"
+              disabled={blockControlsDisabled}
+              onMouseDown={keepFocus}
+            />
+          }
+        />
       </div>
       {insertActions.length > 0 && (
         <>

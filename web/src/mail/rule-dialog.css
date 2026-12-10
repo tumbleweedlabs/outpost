@@ -1,0 +1,167 @@
+@reference "../styles.css";
+
+@layer components.mail {
+  .dialog[data-testid="mail-rule-dialog"] {
+    inline-size: min(42rem, calc(100% - 2rem));
+    max-block-size: 86dvh;
+  }
+
+  .mail-rule-dialog-form {
+    @apply grid min-h-0 gap-4 overflow-y-auto p-4;
+    overscroll-behavior: contain;
+  }
+
+  .mail-rule-dialog-row {
+    @apply grid gap-3 sm:grid-cols-2;
+  }
+
+  .mail-rule-section {
+    @apply grid min-w-0 gap-2.5 rounded-lg p-3;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+  }
+
+  :root[data-surface="flat"] .mail-rule-section {
+    @apply rounded-md;
+    background: var(--bg-canvas);
+  }
+
+  .mail-rule-section-header {
+    @apply flex flex-wrap items-center justify-between gap-2;
+  }
+
+  .mail-rule-section-title {
+    @apply m-0 text-sm font-semibold;
+    color: var(--text-primary);
+  }
+
+  .mail-rule-match-toggle {
+    @apply inline-flex items-center gap-2 text-xs;
+    color: var(--text-secondary);
+  }
+
+  .mail-rule-match-toggle select {
+    @apply min-h-8 rounded-md px-2 py-1 text-xs font-medium;
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    border: 1px solid var(--border-strong);
+  }
+
+  .mail-rule-conditions {
+    @apply grid gap-2;
+  }
+
+  .mail-rule-condition-row {
+    display: grid;
+    grid-template-columns: minmax(7.5rem, 9rem) minmax(8.5rem, 11rem) minmax(0, 1fr) auto;
+    gap: 0.5rem;
+    align-items: center;
+  }
+
+  .mail-rule-condition-row[data-boolean="true"] {
+    grid-template-columns: minmax(7.5rem, 10rem) minmax(0, 1fr) auto;
+  }
+
+  @media (width < 600px) {
+    .mail-rule-condition-row,
+    .mail-rule-condition-row[data-boolean="true"] {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+
+    .mail-rule-condition-row > select:first-child {
+      grid-column: 1;
+    }
+
+    .mail-rule-condition-row > select:nth-child(2),
+    .mail-rule-condition-row > input {
+      grid-column: 1 / -1;
+    }
+
+    .mail-rule-condition-row > button {
+      grid-column: 2;
+      grid-row: 1;
+    }
+  }
+
+  .mail-rule-condition-row :is(select, input) {
+    @apply min-h-9 w-full min-w-0 rounded-md px-2.5 py-1.5 text-sm;
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    border: 1px solid var(--border-strong);
+  }
+
+  .mail-rule-condition-row :is(select, input)[aria-invalid="true"] {
+    border-color: var(--status-err);
+  }
+
+  .mail-rule-actions-grid {
+    @apply grid gap-2;
+  }
+
+  .mail-rule-action-row {
+    @apply grid gap-1.5;
+  }
+
+  .mail-rule-action-check {
+    @apply flex min-h-8 cursor-pointer items-center gap-2 text-sm;
+    color: var(--text-primary);
+  }
+
+  .mail-rule-action-check[data-disabled="true"] {
+    cursor: not-allowed;
+    color: var(--text-secondary);
+    opacity: 0.65;
+  }
+
+  .mail-rule-action-check input[type="checkbox"] {
+    @apply size-4 shrink-0;
+    accent-color: var(--accent);
+  }
+
+  .mail-rule-folder-picker {
+    @apply grid gap-1 ps-6;
+  }
+
+  .mail-rule-folder-picker select {
+    @apply min-h-9 w-full min-w-0 rounded-md px-2.5 py-1.5 text-sm;
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    border: 1px solid var(--border-strong);
+  }
+
+  .mail-rule-folder-picker select:disabled {
+    background: var(--bg-subtle);
+    color: var(--text-secondary);
+  }
+
+  .mail-rule-hint {
+    @apply m-0 text-xs;
+    color: var(--text-secondary);
+  }
+
+  .mail-rule-warning-text {
+    @apply m-0 flex items-center gap-1.5 text-xs font-medium;
+    color: var(--status-warn);
+  }
+
+  .mail-rule-dialog-footer {
+    @apply flex flex-wrap items-center justify-end gap-2 pt-2;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+
+  @media (forced-colors: active) {
+    .mail-rule-section {
+      border: 1px solid CanvasText;
+    }
+
+    .mail-rule-condition-row :is(select, input),
+    .mail-rule-folder-picker select,
+    .mail-rule-match-toggle select {
+      border: 1px solid ButtonText;
+    }
+
+    .mail-rule-warning-text {
+      color: CanvasText;
+    }
+  }
+}

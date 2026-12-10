@@ -60,7 +60,7 @@ export function MailInvitation({ userID, messageID }: { userID: string; messageI
   return (
     <InviteCard
       invitation={view}
-      timezone={preferences.data?.calendar_timezone}
+      userID={userID}
       calendars={choosing ? choices : []}
       calendarID={calendarID}
       onCalendarChange={(nextID) => setPicked({ messageID, calendarID: nextID })}

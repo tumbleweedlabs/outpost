@@ -1,5 +1,11 @@
 import { useInfiniteQuery } from '@tanstack/react-query';
 import type { QueryKey } from '@tanstack/react-query';
+import { useSyncExternalStore } from 'react';
+import {
+  formatDateTime,
+  getDateTimePreferences,
+  subscribeDateTimePreferences,
+} from '../lib/date-time';
 import { ActionError } from './controls';
 
 type Page<Item> = { items: Item[] | null; next_cursor: string | null; has_more: boolean };
@@ -28,8 +34,11 @@ export function ListStatus({ list, empty }: {
   </>;
 }
 
-const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-
 export function DateTime({ value }: { value: string }) {
-  return <time dateTime={value}>{dateTime.format(new Date(value))}</time>;
+  const prefs = useSyncExternalStore(
+    subscribeDateTimePreferences,
+    getDateTimePreferences,
+    getDateTimePreferences,
+  );
+  return <time dateTime={value}>{formatDateTime(value, prefs, { style: 'medium' }) || value}</time>;
 }

@@ -2,6 +2,8 @@ import type { Page } from '@playwright/test';
 import {
   connectSendingAccount,
   expect,
+  hoursAgo,
+  setPreferences,
   test,
   type FakeMailServer,
 } from './instance';
@@ -327,4 +329,116 @@ test.describe('touch multi-select on phone', () => {
     await expect(rowOf('Touch draft three')).toBeVisible();
     await expect(bulkBar).toHaveCount(0);
   });
+});
+
+test('renders halftone/italic draft row and top-of-reader draft card with Resume editing and Discard in flat mode', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  const account = await connectSendingAccount(context, origin, fakeMail);
+  await setPreferences(context, origin, {
+    mail_conversation_grouping: false,
+    mail_mark_read_delay: 'manual',
+  });
+
+  const me = fakeMail.username;
+  await fakeMail.deliverMessage({
+    from: 'Samira Chen <samira@studio.example>',
+    to: [me],
+    subject: 'Flat bumped thread',
+    body: 'Original flat message body.',
+    headers: { 'Message-ID': '<flat-bump-1@studio.example>' },
+    date: hoursAgo(6),
+    flags: ['\\Seen'],
+  });
+  await fakeMail.deliverMessage({
+    from: 'Jordan Lee <jordan@studio.example>',
+    to: [me],
+    subject: 'Flat newer message',
+    body: 'Newer flat message without draft.',
+    headers: { 'Message-ID': '<flat-bump-2@studio.example>' },
+    date: hoursAgo(2),
+    flags: ['\\Seen'],
+  });
+  await fakeMail.deliverMessage({
+    mailbox: 'Drafts',
+    from: me,
+    to: ['Samira Chen <samira@studio.example>'],
+    subject: 'Re: Flat bumped thread',
+    body: 'Flat mode phone draft reply.',
+    headers: {
+      'Message-ID': '<flat-remote-draft@phone.example>',
+      'In-Reply-To': '<flat-bump-1@studio.example>',
+      References: '<flat-bump-1@studio.example>',
+    },
+    date: hoursAgo(0.5),
+    flags: ['\\Draft', '\\Seen'],
+  });
+
+  await triggerSync(page, origin, account.id);
+
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  const readingPane = page.getByTestId('mail-reading-pane');
+
+  const bumpedRow = listPane.getByRole('button', { name: /Flat bumped thread/ });
+  const newerRow = listPane.getByRole('button', { name: /Flat newer message/ });
+  await expect(bumpedRow).toBeVisible();
+  await expect(newerRow).toBeVisible();
+
+  // Flat Inbox shows ONE bumped row with halftone/italic draft styling above the newer message.
+  await expect(bumpedRow).toHaveAttribute('data-has-draft', 'true');
+  await expect(listPane.locator('[data-has-draft="true"]')).toHaveCount(1);
+  await expect(bumpedRow.locator('.mail-row-draft-indicator')).toContainText('Draft');
+  await expect(bumpedRow.locator('.mail-row-snippet')).toContainText('Flat mode phone draft reply.');
+  await expect(async () => {
+    const a = await bumpedRow.boundingBox();
+    const b = await newerRow.boundingBox();
+    expect(a).not.toBeNull();
+    expect(b).not.toBeNull();
+    expect(a!.y).toBeLessThan(b!.y);
+  }).toPass();
+
+  // Opening the message in flat mode renders the in-thread draft card at the top of the reading pane.
+  await bumpedRow.click();
+  const draftCards = readingPane.getByTestId('mail-thread-draft-card');
+  await expect(draftCards).toHaveCount(1);
+  const card = draftCards.first();
+  await expect(card).toContainText('Draft');
+  await expect(card).toContainText('Flat mode phone draft reply.');
+
+  const cardBox = (await card.boundingBox())!;
+  const headerBox = (await readingPane.locator('.mail-message-header').boundingBox())!;
+  expect(cardBox.y).toBeLessThan(headerBox.y);
+
+  // Resume editing promotes/reopens the draft inline and hides the card while editing.
+  await card.getByRole('button', { name: 'Resume editing', exact: true }).click();
+  const inlineSheet = readingPane.getByTestId('compose-sheet');
+  await expect(inlineSheet).toBeVisible();
+  await expect(inlineSheet.getByTestId('compose-body')).toContainText('Flat mode phone draft reply.');
+  await expect(draftCards).toHaveCount(0);
+
+  // Editing and closing updates both the card and the flat Inbox row snippet live.
+  await inlineSheet.getByTestId('compose-body').click();
+  await page.keyboard.type(' Updated in flat mode.');
+  await inlineSheet.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(inlineSheet).toHaveCount(0);
+
+  await expect(draftCards).toHaveCount(1);
+  await expect(draftCards.first()).toContainText('Updated in flat mode.');
+  await expect(bumpedRow.locator('.mail-row-snippet')).toContainText('Updated in flat mode.');
+
+  // Discarding removes the draft card, clears data-has-draft, and un-bumps the row below the newer message.
+  await draftCards.first().getByRole('button', { name: 'Discard', exact: true }).click();
+  await expect(draftCards).toHaveCount(0);
+  await expect(bumpedRow).not.toHaveAttribute('data-has-draft', 'true');
+  await expect(async () => {
+    const a = await bumpedRow.boundingBox();
+    const b = await newerRow.boundingBox();
+    expect(a).not.toBeNull();
+    expect(b).not.toBeNull();
+    expect(b!.y).toBeLessThan(a!.y);
+  }).toPass();
 });
