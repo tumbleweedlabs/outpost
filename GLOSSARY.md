@@ -41,7 +41,7 @@ The collapsible sidebar on the left side of the active Pillar (toggled with `Ctr
 _Avoid_: Left sidebar, folder pane, pillar sidebar
 
 **Workbench**:
-The non-modal, resizable right-edge drawer toggled with `Ctrl+]` that floats over the active Pillar without shifting its layout, holding cross-Pillar day-to-day tools: a mini calendar month view, a grouped Tasks list with account-synced filters, and the Scratchpad. Desktop only.
+The non-modal, resizable right-edge drawer toggled with `Ctrl+]` holding cross-Pillar day-to-day tools: a mini calendar month view, a grouped Tasks list with account-synced filters, and the Scratchpad. Floats over the active Pillar by default without shifting layout, with an optional Pin-to-Dock mode on wide monitors (`≥1440px`) that docks Workbench beside the active Pillar and pushes `#workspace-main` aside (distinct from docked Mail Compose). Desktop only.
 _Avoid_: Companion panel, productivity pane, right rail, sidecar, task drawer
 
 **Scratchpad**:
