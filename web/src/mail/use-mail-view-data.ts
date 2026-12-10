@@ -19,6 +19,7 @@ import {
   isPinnedFirstList,
   shouldGroupMailList,
   visibleRowsFromSections,
+  type MailListSection,
   type MailListSort,
   type MailWeekStart,
 } from './mail-list-groups';
@@ -39,6 +40,74 @@ import {
 } from './unified-nav';
 
 const EMPTY_KEY_SET: ReadonlySet<string> = new Set();
+
+/**
+ * Counts chronological date sections (`section.kind === 'date'`) and reports
+ * whether all of them are currently collapsed, ignoring any `pinned` section.
+ */
+export function summarizeDateSections<
+  T extends Pick<ListRow, 'id' | 'isPinned' | 'sortAt' | 'receivedAt'>,
+>(
+  sections: readonly MailListSection<T>[],
+  collapsedKeys: ReadonlySet<string>,
+): { dateSectionCount: number; allDateSectionsCollapsed: boolean } {
+  let dateSectionCount = 0;
+  let allDateSectionsCollapsed = true;
+  for (const section of sections) {
+    if (section.kind !== 'date') continue;
+    dateSectionCount += 1;
+    if (!collapsedKeys.has(section.key)) {
+      allDateSectionsCollapsed = false;
+    }
+  }
+  return {
+    dateSectionCount,
+    allDateSectionsCollapsed: dateSectionCount > 0 && allDateSectionsCollapsed,
+  };
+}
+
+/**
+ * Adds every chronological date section key (`section.kind === 'date'`) to the
+ * collapsed key set without touching `section.kind === 'pinned'`, returning the
+ * updated key set and all row IDs inside those date sections.
+ */
+export function collapseDateSectionKeys<
+  T extends Pick<ListRow, 'id' | 'isPinned' | 'sortAt' | 'receivedAt'>,
+>(
+  sections: readonly MailListSection<T>[],
+  current: ReadonlySet<string>,
+): { keys: ReadonlySet<string>; rowIDs: string[] } {
+  const next = new Set(current);
+  const rowIDs: string[] = [];
+  for (const section of sections) {
+    if (section.kind !== 'date') continue;
+    next.add(section.key);
+    for (const row of section.rows) rowIDs.push(row.id);
+  }
+  return { keys: next, rowIDs };
+}
+
+/**
+ * Removes all chronological date section keys from the collapsed key set while
+ * leaving any `section.kind === 'pinned'` collapse state untouched.
+ */
+export function expandDateSectionKeys<
+  T extends Pick<ListRow, 'id' | 'isPinned' | 'sortAt' | 'receivedAt'>,
+>(
+  sections: readonly MailListSection<T>[],
+  current: ReadonlySet<string>,
+): ReadonlySet<string> {
+  if (current.size === 0) return current;
+  const pinnedKeys = new Set<string>(['pinned']);
+  for (const section of sections) {
+    if (section.kind === 'pinned') pinnedKeys.add(section.key);
+  }
+  const next = new Set<string>();
+  for (const key of current) {
+    if (pinnedKeys.has(key)) next.add(key);
+  }
+  return next;
+}
 
 interface UseMailViewDataOptions {
   userID: string;
@@ -311,6 +380,27 @@ export function useMailViewData({ userID, pickedSelection, filter, outboxOpen, s
     });
   }
 
+  function collapseAllDateSections(): { rowIDs: string[] } {
+    const current = collapsedState.scopeKey === selectionScopeKey ? collapsedState.keys : EMPTY_KEY_SET;
+    const { keys, rowIDs } = collapseDateSectionKeys(sections, current);
+    setCollapsedState({ scopeKey: selectionScopeKey, keys });
+    return { rowIDs };
+  }
+
+  function expandAllDateSections() {
+    setCollapsedState((prev) => {
+      if (prev.scopeKey !== selectionScopeKey || prev.keys.size === 0) return prev;
+      const next = expandDateSectionKeys(sections, prev.keys);
+      if (next.size === prev.keys.size) return prev;
+      return { scopeKey: selectionScopeKey, keys: next };
+    });
+  }
+
+  const { dateSectionCount, allDateSectionsCollapsed } = useMemo(
+    () => summarizeDateSections(sections, collapsedSectionKeys),
+    [sections, collapsedSectionKeys],
+  );
+
   const visibleRows = useMemo(
     () => (search.active ? searchRows : grouped ? visibleRowsFromSections(sections, collapsedSectionKeys) : allRows),
     [search.active, searchRows, grouped, sections, collapsedSectionKeys, allRows],
@@ -373,11 +463,15 @@ export function useMailViewData({ userID, pickedSelection, filter, outboxOpen, s
     search,
     grouped,
     sections,
+    dateSectionCount,
+    allDateSectionsCollapsed,
     collapsedSectionKeys,
     collapsedRowIDs,
     hasLoadedRows,
     toggleSection,
     expandSection,
+    collapseAllDateSections,
+    expandAllDateSections,
     visibleRows,
     headingLabel,
     listTitle,
