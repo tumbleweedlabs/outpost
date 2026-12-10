@@ -23,6 +23,7 @@ import { formattingKeys, styledActions, type OpenTemplatePicker } from './styled
 import { attachmentWidgets } from './attachment-widgets';
 import { completeItemLink, notesAutocompletion } from './item-link-autocomplete';
 import { itemLinkWidgets } from './item-links';
+import { styledTableEditor, tableToggleModeFacet } from './table-editor';
 import { completeNoteTag } from './tag-autocomplete';
 import { completeWikilink, wikilinkWidgets } from './wikilink-editor';
 import { clampSelectionOffset } from './resume';
@@ -195,6 +196,7 @@ export function createStyledExtension(openTemplate?: OpenTemplatePicker): Extens
   return [
     styledTheme,
     styledMarkdown,
+    styledTableEditor,
     styledActions(openTemplate),
     attachmentWidgets,
     itemLinkWidgets,
@@ -333,6 +335,7 @@ export function createMarkdownEditorState({
     formattingKeys,
     markdownReturnKeymap,
     listIndentKeymap,
+    ...(onToggleMode ? [tableToggleModeFacet.of(onToggleMode)] : []),
     keymap.of([
       ...(onToggleMode
         ? [{

@@ -93,8 +93,9 @@ export function NoteEditorPane({
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { data: capabilities } = useCapabilities(userID);
+  const readOnly = Boolean(capabilities && (capabilities.drive.read_only || !capabilities.features.drive_write));
   const canDelete = Boolean(capabilities?.features.drive_write && capabilities.drive.can_delete);
-  const session = useNoteSession(userID, itemID);
+  const session = useNoteSession(userID, itemID, { readOnly });
   const { doc, problem, working } = session;
   const [mode, setMode] = useState<EditorMode>('styled');
   const [moveOpen, setMoveOpen] = useState(false);
