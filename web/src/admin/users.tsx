@@ -68,6 +68,19 @@ function useStorageTotals(adminID: string) {
   return new Map<string, StorageSummary>((overview.data?.user_storage ?? []).map((row) => [row.user_id, row]));
 }
 
+/** Whether Admin outbound Email delivery is configured, shared with AdminSMTP's query. */
+function useSMTPConfigured(adminID: string) {
+  const smtp = useQuery({
+    queryKey: ['admin', 'smtp', adminID],
+    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/admin/settings/smtp', { signal })),
+  });
+  return {
+    configured: smtp.data?.configured ?? false,
+    loaded: smtp.isSuccess,
+    pending: smtp.isPending,
+  };
+}
+
 function nameOf(user: User) {
   return user.display_name || user.username;
 }
@@ -95,6 +108,7 @@ export function Users({ userID, openUserID }: { userID: string; openUserID?: str
   const users = useUsers(userID);
   const invites = useInvites(userID);
   const storage = useStorageTotals(userID);
+  const smtp = useSMTPConfigured(userID);
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
   const [adding, setAdding] = useState(false);
@@ -144,20 +158,27 @@ export function Users({ userID, openUserID }: { userID: string; openUserID?: str
               {shownUsers.map((user) => (
                 <UserRow key={user.id} user={user} isSelf={user.id === userID} storage={storage.get(user.id)} />
               ))}
-              {shownInvites.map((invite) => <InviteRow key={invite.id} invite={invite} adminID={userID} showLink={setLink} />)}
+              {shownInvites.map((invite) => (
+                <InviteRow key={invite.id} invite={invite} adminID={userID}
+                  smtpConfigured={smtp.configured} smtpLoaded={smtp.loaded} smtpPending={smtp.pending} showLink={setLink} />
+              ))}
             </tbody>
           </table>
         </div>
       )}
       {link && (
         <Dialog variant="account" title="New invite link" testID="invite-link-result" close={() => setLink(undefined)}>
-          <InviteLink invite={link} />
+          <InviteLink invite={link} onNavigate={() => setLink(undefined)} />
           <button type="button" className="secondary-button" onClick={() => setLink(undefined)}>Done</button>
         </Dialog>
       )}
-      {adding && <AddUserDialog adminID={userID} close={() => setAdding(false)} />}
+      {adding && (
+        <AddUserDialog adminID={userID} smtpConfigured={smtp.configured} smtpLoaded={smtp.loaded} smtpPending={smtp.pending}
+          close={() => setAdding(false)} />
+      )}
       {openUserID && openUser && (
-        <UserSheet user={openUser} adminID={userID} users={allUsers} storage={storage.get(openUser.id)}
+        <UserSheet key={openUser.id} user={openUser} adminID={userID} users={allUsers} storage={storage.get(openUser.id)}
+          smtpConfigured={smtp.configured} smtpLoaded={smtp.loaded} smtpPending={smtp.pending}
           close={() => void navigate({ to: '/admin/users' })} />
       )}
       {openUserID && users.isSuccess && !openUser && (
@@ -195,7 +216,10 @@ function UserRow({ user, isSelf, storage }: { user: User; isSelf: boolean; stora
   );
 }
 
-function InviteRow({ invite, adminID, showLink }: { invite: Invite; adminID: string; showLink: (link: CreatedInvite) => void }) {
+function InviteRow({ invite, adminID, smtpConfigured, smtpLoaded, smtpPending, showLink }: {
+  invite: Invite; adminID: string; smtpConfigured: boolean; smtpLoaded: boolean; smtpPending: boolean;
+  showLink: (link: CreatedInvite) => void;
+}) {
   const queryClient = useQueryClient();
   const [revoking, setRevoking] = useState(false);
   const renew = useAction();
@@ -214,13 +238,14 @@ function InviteRow({ invite, adminID, showLink }: { invite: Invite; adminID: str
       <td className="admin-users-storage">—</td>
       <td className="admin-users-actions">
         {/* Outpost keeps only a hash of each link, so a lost link is replaced with a new one. */}
-        <button type="button" className="secondary-button" disabled={renew.pending}
+        <button type="button" className="secondary-button" disabled={renew.pending || smtpPending}
           onClick={() => void renew.run(async () => {
-            const created = requireData(await apiClient.POST('/api/v1/admin/invites', { body: { email: invite.email } }));
-            if (invite.status === 'pending') {
-              checkResponse(await apiClient.DELETE('/api/v1/admin/invites/{id}', { params: { path: { id: invite.id } } }));
-            }
-            showLink(created);
+            const body = smtpConfigured ? { send_email: true } : !smtpLoaded ? { send_email: false } : {};
+            const renewed = requireData(await apiClient.POST('/api/v1/admin/invites/{id}/renew', {
+              params: { path: { id: invite.id } },
+              body,
+            }));
+            showLink(renewed);
             await refresh();
           })}>{renew.pending ? 'Working…' : 'New link'}</button>
         <button type="button" className="secondary-button" onClick={() => setRevoking(true)}>
@@ -242,20 +267,42 @@ function InviteRow({ invite, adminID, showLink }: { invite: Invite; adminID: str
   );
 }
 
-function InviteLink({ invite }: { invite: CreatedInvite }) {
+function InviteLink({ invite, onNavigate }: { invite: CreatedInvite; onNavigate?: () => void }) {
+  const status = invite.email_delivery.status;
+  if (status === 'queued') {
+    return (
+      <>
+        <p>
+          Invite created — email queued for {invite.email}. It works once and expires <DateTime value={invite.expires_at} />.
+        </p>
+        <CopyValue label="Copy invite link" value={invite.url} />
+        <p className="muted admin-users-email-note">
+          If delivery fails, check{' '}
+          <Link to="/admin/jobs" className="admin-users-inline-link" onClick={onNavigate}>Admin → Background jobs</Link>{' '}
+          or share the link above yourself.
+        </p>
+      </>
+    );
+  }
+  const copyIntro = status === 'skipped'
+    ? `No email was sent, so send this link to ${invite.email} yourself.`
+    : `Outpost doesn’t email it yet, so send it to ${invite.email} yourself.`;
   return (
     <>
-      <p>Outpost doesn’t email it, so send it to {invite.email} yourself. It works once and expires <DateTime value={invite.expires_at} />.</p>
-      <CopyValue label="Invite link" value={invite.url} />
+      <p>{copyIntro} It works once and expires <DateTime value={invite.expires_at} />.</p>
+      <CopyValue label="Copy invite link" value={invite.url} />
     </>
   );
 }
 
-function AddUserDialog({ adminID, close }: { adminID: string; close: () => void }) {
+function AddUserDialog({ adminID, smtpConfigured, smtpLoaded, smtpPending, close }: {
+  adminID: string; smtpConfigured: boolean; smtpLoaded: boolean; smtpPending: boolean; close: () => void;
+}) {
   const queryClient = useQueryClient();
   const instance = useQuery(instanceQuery);
   const canInvite = instance.data?.login_modes?.includes('built_in') ?? true;
   const [mode, setMode] = useState<'invite' | 'password'>('invite');
+  const [sendEmail, setSendEmail] = useState(true);
   const [invite, setInvite] = useState<CreatedInvite>();
   const action = useAction();
   const stepUp = useStepUp();
@@ -264,7 +311,7 @@ function AddUserDialog({ adminID, close }: { adminID: string; close: () => void 
   if (invite) {
     return (
       <Dialog variant="account" title="Invite link ready" testID="invite-link-result" close={close}>
-        <InviteLink invite={invite} />
+        <InviteLink invite={invite} onNavigate={close} />
         <button type="button" className="primary-button" onClick={close}>Done</button>
       </Dialog>
     );
@@ -286,11 +333,31 @@ function AddUserDialog({ adminID, close }: { adminID: string; close: () => void 
       {mode === 'invite' ? (
         <form className="account-form" method="post" action="/api/v1/admin/invites" aria-label="Create invite link"
           onSubmit={submit((form) => void action.run(async () => {
-            setInvite(requireData(await apiClient.POST('/api/v1/admin/invites', { body: { email: value(form, 'email').trim() } })));
+            const email = value(form, 'email').trim();
+            const body = smtpConfigured
+              ? { email, send_email: sendEmail }
+              : !smtpLoaded
+                ? { email, send_email: false }
+                : { email };
+            setInvite(requireData(await apiClient.POST('/api/v1/admin/invites', { body })));
             await queryClient.invalidateQueries({ queryKey: ['admin', 'invites', adminID] });
           }))}>
           <Field name="email" label="Their email" type="email" maxLength={254} required autoFocus />
-          <SubmitButton pending={action.pending} disabled={!canInvite}>Create invite link</SubmitButton>
+          {smtpConfigured && (
+            <label className="check-field admin-users-email-check">
+              <input type="checkbox" name="send_email" checked={sendEmail} disabled={action.pending}
+                onChange={(event) => setSendEmail(event.currentTarget.checked)} />
+              <span>Email invite link to user</span>
+            </label>
+          )}
+          {smtpLoaded && !smtpConfigured && (
+            <p className="muted admin-users-email-note" data-testid="invite-email-off-note">
+              Outpost won’t email this link yet. Set up{' '}
+              <Link to="/admin/email" className="admin-users-inline-link" onClick={close}>Email delivery</Link>{' '}
+              to send invites automatically.
+            </p>
+          )}
+          <SubmitButton pending={action.pending} disabled={!canInvite || smtpPending}>Create invite link</SubmitButton>
         </form>
       ) : (
         <form className="account-form" method="post" action="/api/v1/admin/users" aria-label="Create with a password"
@@ -312,14 +379,16 @@ function AddUserDialog({ adminID, close }: { adminID: string; close: () => void 
 
 type Confirming = 'admin' | 'suspend' | 'delete' | 'share-links' | null;
 
-function UserSheet({ user, adminID, users, storage, close }: {
-  user: User; adminID: string; users: User[]; storage?: StorageSummary; close: () => void;
+function UserSheet({ user, adminID, users, storage, smtpConfigured, smtpLoaded, smtpPending, close }: {
+  user: User; adminID: string; users: User[]; storage?: StorageSummary;
+  smtpConfigured: boolean; smtpLoaded: boolean; smtpPending: boolean; close: () => void;
 }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const stepUp = useStepUp();
   const action = useAction();
   const [confirming, setConfirming] = useState<Confirming>(null);
+  const [emailResetLink, setEmailResetLink] = useState(true);
   const [reset, setReset] = useState<ResetLink>();
   const [storageOpen, setStorageOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
@@ -338,7 +407,12 @@ function UserSheet({ user, adminID, users, storage, close }: {
   });
 
   const resetLink = (kind: 'password' | 'totp') => void action.run(() => stepUp(async () => {
-    setReset(requireData(await apiClient.POST('/api/v1/admin/users/{id}/reset-links', { params: { path }, body: { kind } })));
+    const body = smtpConfigured
+      ? { kind, send_email: emailResetLink }
+      : !smtpLoaded
+        ? { kind, send_email: false }
+        : { kind };
+    setReset(requireData(await apiClient.POST('/api/v1/admin/users/{id}/reset-links', { params: { path }, body })));
   }));
 
   return (
@@ -371,9 +445,29 @@ function UserSheet({ user, adminID, users, storage, close }: {
 
         <section className="admin-user-group" aria-labelledby="user-access-title">
           <h3 id="user-access-title">Access</h3>
+          {active && (
+            <div className="admin-user-reset-group">
+              {smtpConfigured && (
+                <label className="check-field admin-users-email-check">
+                  <input type="checkbox" name="send_reset_email" checked={emailResetLink} disabled={action.pending}
+                    onChange={(event) => setEmailResetLink(event.currentTarget.checked)} />
+                  <span>Email link to {user.email}</span>
+                </label>
+              )}
+              <div className="admin-user-actions">
+                <button type="button" className="secondary-button" disabled={action.pending || smtpPending} onClick={() => resetLink('password')}>Password reset link</button>
+                <button type="button" className="secondary-button" disabled={action.pending || smtpPending} onClick={() => resetLink('totp')}>2FA reset link</button>
+              </div>
+              {smtpLoaded && !smtpConfigured && (
+                <p className="muted admin-users-email-note" data-testid="reset-email-off-note">
+                  Reset links stay links you copy until{' '}
+                  <Link to="/admin/email" className="admin-users-inline-link">Email delivery</Link>{' '}
+                  is set up.
+                </p>
+              )}
+            </div>
+          )}
           <div className="admin-user-actions">
-            {active && <button type="button" className="secondary-button" disabled={action.pending} onClick={() => resetLink('password')}>Password reset link</button>}
-            {active && <button type="button" className="secondary-button" disabled={action.pending} onClick={() => resetLink('totp')}>2FA reset link</button>}
             <button type="button" className="secondary-button" disabled={Boolean(user.is_admin && locked)}
               onClick={() => setConfirming('admin')}>{user.is_admin ? 'Revoke admin' : 'Make admin'}</button>
           </div>
@@ -438,11 +532,41 @@ function UserSheet({ user, adminID, users, storage, close }: {
       {reset && (
         <Dialog variant="account" title={reset.kind === 'password' ? 'Password reset link' : '2FA reset link'}
           testID="reset-link-result" close={() => setReset(undefined)}>
-          <p>Send it to {name} yourself. It works once and expires <DateTime value={reset.expires_at} />.</p>
-          <CopyValue label="Reset link" value={reset.url} />
+          <ResetLinkResult reset={reset} name={name} email={user.email} onNavigate={() => setReset(undefined)} />
           <button type="button" className="secondary-button" onClick={() => setReset(undefined)}>Done</button>
         </Dialog>
       )}
     </Sheet>
+  );
+}
+
+function ResetLinkResult({ reset, name, email, onNavigate }: {
+  reset: ResetLink; name: string; email: string; onNavigate?: () => void;
+}) {
+  const status = reset.email_delivery.status;
+  const label = reset.kind === 'password' ? 'Password reset link' : '2FA reset link';
+  if (status === 'queued') {
+    return (
+      <>
+        <p>
+          {label} created — email queued for {email}. It works once and expires <DateTime value={reset.expires_at} />.
+        </p>
+        <CopyValue label="Copy reset link" value={reset.url} />
+        <p className="muted admin-users-email-note">
+          If delivery fails, check{' '}
+          <Link to="/admin/jobs" className="admin-users-inline-link" onClick={onNavigate}>Admin → Background jobs</Link>{' '}
+          or share the link above yourself.
+        </p>
+      </>
+    );
+  }
+  const copyIntro = status === 'skipped'
+    ? `No email was sent, so send this link to ${name} yourself.`
+    : `Send it to ${name} yourself.`;
+  return (
+    <>
+      <p>{copyIntro} It works once and expires <DateTime value={reset.expires_at} />.</p>
+      <CopyValue label="Copy reset link" value={reset.url} />
+    </>
   );
 }
