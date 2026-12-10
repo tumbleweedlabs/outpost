@@ -186,7 +186,7 @@ func (s *Service) RespondToEmailInvitation(ctx context.Context, p *authctx.Princ
 		if Participation(row.Ical, address) == status {
 			return nil
 		}
-		_, err = s.AnswerLocalInvitationTx(ctx, q, OriginInvitation(), p.UserID, row, msg.AccountID, address, status, msg.MessageIDHeader, msg.References)
+		_, err = s.AnswerLocalInvitationTx(ctx, q, OriginInvitation(), p.UserID, row, msg.AccountID, address, status, EventScope{}, msg.MessageIDHeader, msg.References)
 		return err
 	})
 	return remember, err

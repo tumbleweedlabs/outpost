@@ -288,6 +288,131 @@ func TestBuildReply(t *testing.T) {
 	}
 }
 
+func TestBuildOccurrenceReply(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2027, 2, 20, 12, 0, 0, 0, time.UTC)
+
+	// 1. TZID series (without an existing override) preserves TZID and VTIMEZONE.
+	tzSeriesRaw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n" +
+		TimezoneDefinition("America/New_York", time.Date(2027, 3, 1, 14, 0, 0, 0, time.UTC), time.Date(2027, 3, 31, 14, 0, 0, 0, time.UTC), true) +
+		"BEGIN:VEVENT\r\nUID:tz-series@example.test\r\nDTSTAMP:20270201T000000Z\r\nSEQUENCE:2\r\n" +
+		"DTSTART;TZID=America/New_York:20270301T090000\r\nDTEND;TZID=America/New_York:20270301T093000\r\n" +
+		"RRULE:FREQ=DAILY;COUNT=5\r\nSUMMARY:Morning sync\r\n" +
+		"ORGANIZER;CN=Ada:mailto:ada@example.com\r\n" +
+		"ATTENDEE;CN=Alice;PARTSTAT=ACCEPTED:mailto:alice@example.test\r\n" +
+		"END:VEVENT\r\nEND:VCALENDAR\r\n"
+	tzInv, err := SavedInvitation(tzSeriesRaw)
+	if err != nil {
+		t.Fatalf("SavedInvitation(tz): %v", err)
+	}
+	raw, err := BuildOccurrenceReply(tzInv, "2027-03-03T14:00:00Z", Party{Name: "Alice", Address: "alice@example.test"}, ParticipationDeclined, now)
+	if err != nil {
+		t.Fatalf("BuildOccurrenceReply(tz): %v", err)
+	}
+	text := string(raw)
+	for _, want := range []string{
+		"METHOD:REPLY\r\n",
+		"BEGIN:VTIMEZONE\r\n",
+		"TZID:America/New_York\r\n",
+		"RECURRENCE-ID;TZID=America/New_York:20270303T090000\r\n",
+		"DTSTART;TZID=America/New_York:20270303T090000\r\n",
+		"DTEND;TZID=America/New_York:20270303T093000\r\n",
+		"SEQUENCE:2\r\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("tz occurrence reply missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "X-OUTPOST") {
+		t.Fatalf("tz occurrence reply leaked private param:\n%s", text)
+	}
+	parsed, err := ParseInvitation(raw)
+	if err != nil {
+		t.Fatalf("ParseInvitation(tz reply): %v\n%s", err, text)
+	}
+	if parsed.Method != MethodReply || parsed.RecurrenceID != "2027-03-03T14:00:00Z" ||
+		parsed.Event.Start != "2027-03-03T14:00:00Z" || parsed.Event.End != "2027-03-03T14:30:00Z" ||
+		len(parsed.Attendees) != 1 || parsed.Attendees[0].Status != ParticipationDeclined {
+		t.Fatalf("parsed tz reply = %+v", parsed)
+	}
+
+	// 2. All-day series preserves VALUE=DATE.
+	dateSeriesRaw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n" +
+		"BEGIN:VEVENT\r\nUID:date-series@example.test\r\nDTSTAMP:20270201T000000Z\r\n" +
+		"DTSTART;VALUE=DATE:20270301\r\nDTEND;VALUE=DATE:20270302\r\nRRULE:FREQ=DAILY;COUNT=4\r\n" +
+		"SUMMARY:Offsite\r\nORGANIZER:mailto:ada@example.com\r\n" +
+		"ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:alice@example.test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	dateInv, err := SavedInvitation(dateSeriesRaw)
+	if err != nil {
+		t.Fatalf("SavedInvitation(date): %v", err)
+	}
+	dateReply, err := BuildOccurrenceReply(dateInv, "2027-03-03", Party{Address: "alice@example.test"}, ParticipationTentative, now)
+	if err != nil {
+		t.Fatalf("BuildOccurrenceReply(date): %v", err)
+	}
+	if !strings.Contains(string(dateReply), "RECURRENCE-ID;VALUE=DATE:20270303\r\n") ||
+		!strings.Contains(string(dateReply), "DTSTART;VALUE=DATE:20270303\r\n") ||
+		!strings.Contains(string(dateReply), "DTEND;VALUE=DATE:20270304\r\n") {
+		t.Fatalf("date occurrence reply:\n%s", dateReply)
+	}
+	parsedDate, err := ParseInvitation(dateReply)
+	if err != nil || parsedDate.RecurrenceID != "2027-03-03" || parsedDate.Event.Start != "2027-03-03" || parsedDate.Event.End != "2027-03-04" {
+		t.Fatalf("parsed date reply = %+v, err = %v", parsedDate, err)
+	}
+
+	// 3. UTC series with an existing moved override keeps the override's moved DTSTART/DTEND
+	// and falls back to master ORGANIZER when the override omits it.
+	utcInv, err := SavedInvitation(invite)
+	if err != nil {
+		t.Fatalf("SavedInvitation(invite): %v", err)
+	}
+	movedReply, err := BuildOccurrenceReply(utcInv, "2027-03-03T14:00:00Z", Party{Address: "me@example.test"}, ParticipationAccepted, now)
+	if err != nil {
+		t.Fatalf("BuildOccurrenceReply(moved): %v", err)
+	}
+	if !strings.Contains(string(movedReply), "RECURRENCE-ID:20270303T140000Z\r\n") ||
+		!strings.Contains(string(movedReply), "DTSTART:20270303T160000Z\r\n") ||
+		!strings.Contains(string(movedReply), "ORGANIZER:mailto:ann@example.test\r\n") {
+		t.Fatalf("moved occurrence reply:\n%s", movedReply)
+	}
+	parsedMoved, err := ParseInvitation(movedReply)
+	if err != nil || parsedMoved.RecurrenceID != "2027-03-03T14:00:00Z" || parsedMoved.Event.Start != "2027-03-03T16:00:00Z" {
+		t.Fatalf("parsed moved reply = %+v, err = %v", parsedMoved, err)
+	}
+
+	// 3b. Override preceding master still inherits ORGANIZER/SEQUENCE from master.
+	overrideFirstRaw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n" +
+		"BEGIN:VEVENT\r\nUID:series@example.test\r\nDTSTAMP:20270101T000000Z\r\nRECURRENCE-ID:20270303T140000Z\r\n" +
+		"DTSTART:20270303T160000Z\r\nDTEND:20270303T163000Z\r\nSUMMARY:Standup\r\n" +
+		"ATTENDEE:mailto:me@example.test\r\nEND:VEVENT\r\n" +
+		"BEGIN:VEVENT\r\nUID:series@example.test\r\nDTSTAMP:20270101T000000Z\r\nSEQUENCE:3\r\nDTSTART:20270301T140000Z\r\n" +
+		"DTEND:20270301T143000Z\r\nRRULE:FREQ=DAILY;COUNT=5\r\nSUMMARY:Standup\r\n" +
+		"ORGANIZER:mailto:ann@example.test\r\nATTENDEE:mailto:me@example.test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	overrideFirstInv, err := SavedInvitation(overrideFirstRaw)
+	if err != nil {
+		t.Fatalf("SavedInvitation(overrideFirst): %v", err)
+	}
+	overrideFirstReply, err := BuildOccurrenceReply(overrideFirstInv, "2027-03-03T14:00:00Z", Party{Address: "me@example.test"}, ParticipationDeclined, now)
+	if err != nil {
+		t.Fatalf("BuildOccurrenceReply(overrideFirst): %v", err)
+	}
+	if !strings.Contains(string(overrideFirstReply), "ORGANIZER:mailto:ann@example.test\r\n") ||
+		!strings.Contains(string(overrideFirstReply), "SEQUENCE:3\r\n") {
+		t.Fatalf("override-first reply missed master ORGANIZER/SEQUENCE:\n%s", overrideFirstReply)
+	}
+
+	// 4. Reject invalid arguments.
+	if _, err := BuildOccurrenceReply(tzInv, "", Party{Address: "alice@example.test"}, ParticipationAccepted, now); err == nil {
+		t.Fatal("empty recurrenceID should fail")
+	}
+	if _, err := BuildOccurrenceReply(tzInv, "not-a-date", Party{Address: "alice@example.test"}, ParticipationAccepted, now); err == nil {
+		t.Fatal("malformed recurrenceID should fail")
+	}
+	if _, err := BuildOccurrenceReply(tzInv, "2027-03-03T14:00:00Z", Party{Address: "alice@example.test"}, ParticipationNeedsAction, now); err == nil {
+		t.Fatal("needs_action should fail")
+	}
+}
+
 func TestSavedInvitation(t *testing.T) {
 	invitation := parseCorpus(t, "request-timezone.ics")
 	answered, err := Respond(invitation.Stored, "alice@example.test", ParticipationTentative)
