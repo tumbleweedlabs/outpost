@@ -103,7 +103,6 @@ type NoteCreateOptions struct {
 	Template            NoteTemplate
 	Before              func(context.Context, *sqlcgen.Queries) (*NoteDocument, error)
 	Remember            func(context.Context, *sqlcgen.Queries, NoteDocument) error
-	openExisting        bool
 	wikilinkDestination func(context.Context, *sqlcgen.Queries) (string, string, error)
 }
 
@@ -584,7 +583,7 @@ func (s *Service) CreateNote(ctx context.Context, workspaceID, parentID, rawName
 			_ = staging.Close()
 		}
 	}()
-	if !options.openExisting && options.Template.ID == "" {
+	if options.Template.ID == "" {
 		if err := stageContent(); err != nil {
 			return NoteDocument{}, err
 		}
@@ -613,19 +612,11 @@ func (s *Service) CreateNote(ctx context.Context, workspaceID, parentID, rawName
 			return err
 		}
 		folders = registered
-		if options.openExisting {
-			replay, err = s.findDailyNote(ctx, m, destination, name, folders)
-			if err != nil || replay != nil {
-				return err
-			}
-		}
 
 		var template string
 		if options.Template.ID != "" {
 			template, err = m.readNoteTemplate(ctx, options.Template)
-			if options.openExisting && errors.Is(err, ErrNoteTemplateNotFound) {
-				options.Template.ID = ""
-			} else if err != nil {
+			if err != nil {
 				return err
 			}
 		}
@@ -664,16 +655,6 @@ func (s *Service) CreateNote(ctx context.Context, workspaceID, parentID, rawName
 			}
 			if errors.Is(err, ErrPartialMutation) {
 				m.needsScan = true
-			}
-			if options.openExisting && errors.Is(err, ErrNotFound) {
-				return ErrDailyNoteFolderUnavailable
-			}
-			if options.openExisting && errors.Is(err, ErrNameTaken) {
-				var openErr error
-				replay, openErr = s.findDailyNote(ctx, m, destination, name, folders)
-				if openErr != nil || replay != nil {
-					return openErr
-				}
 			}
 			if !errors.Is(err, ErrNameTaken) || !options.AutoNumber {
 				return err

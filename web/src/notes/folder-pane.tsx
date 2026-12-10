@@ -1,5 +1,5 @@
 import { useMutation } from '@tanstack/react-query';
-import { CalendarDays, FolderPlus, Notebook, NotebookPen, Trash2 } from 'lucide-react';
+import { FolderPlus, Notebook, NotebookPen, Trash2 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
@@ -7,12 +7,12 @@ import type { NoteFolder } from './api';
 import { NoteFolderTree, type FolderNavigation } from './navigation';
 
 /**
- * The folders pane: All notes, Today, Scratchpad, the folder tree with note counts,
+ * The folders pane: All notes, Scratchpad, the folder tree with note counts,
  * an inline New folder row, Tags, then Recently deleted. On narrow screens the same pane
  * opens from the folder picker at the top of the note list.
  */
 export function NotesFolderPane({
-  folders, nav, allSelected, totalCount, onAll, scratchpadSelected, onScratchpad, deletedSelected, onDeleted, today, todayPending, newFolderParent, onFolderCreated, tags, status,
+  folders, nav, allSelected, totalCount, onAll, scratchpadSelected, onScratchpad, deletedSelected, onDeleted, newFolderParent, onFolderCreated, tags, status,
 }: {
   folders: readonly NoteFolder[];
   nav: FolderNavigation;
@@ -24,8 +24,6 @@ export function NotesFolderPane({
   deletedSelected: boolean;
   /** Shows Recently deleted; omitted until the Notes folder is known. */
   onDeleted?: () => void;
-  today?: () => void;
-  todayPending: boolean;
   /** Where New folder creates the folder; omitted when the Workspace is read-only. */
   newFolderParent?: NoteFolder;
   onFolderCreated: (folder: NoteFolder) => void;
@@ -45,13 +43,6 @@ export function NotesFolderPane({
               </button>
             </div>
           </li>
-          {today && <li>
-            <div className="notes-tree-row">
-              <button type="button" className="notes-folder-button notes-folder-top" disabled={todayPending} onClick={today}>
-                <CalendarDays size={16} strokeWidth={1.5} aria-hidden="true" /><span>Today</span>
-              </button>
-            </div>
-          </li>}
           <li>
             <div className="notes-tree-row" aria-current={scratchpadSelected ? 'page' : undefined}>
               <button
