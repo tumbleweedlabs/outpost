@@ -91,6 +91,18 @@ type Calendar struct {
 	DavOrder         int64          `json:"dav_order"`
 }
 
+type CalendarCounterDecision struct {
+	WorkspaceID     string `json:"workspace_id"`
+	EventUid        string `json:"event_uid"`
+	RecurrenceID    string `json:"recurrence_id"`
+	AttendeeAddress string `json:"attendee_address"`
+	Stamp           string `json:"stamp"`
+	MessageIDHeader string `json:"message_id_header"`
+	Decision        string `json:"decision"`
+	CreatedAt       string `json:"created_at"`
+	UpdatedAt       string `json:"updated_at"`
+}
+
 type CalendarDavChange struct {
 	CalendarID string         `json:"calendar_id"`
 	Name       string         `json:"name"`

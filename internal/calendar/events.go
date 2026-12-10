@@ -2,9 +2,12 @@ package calendar
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
@@ -34,16 +37,19 @@ type EventSummary struct {
 }
 
 // EventDetail is a full event read including canonical iCalendar, sync upload
-// state, invitation participation status, attendee statuses, active
-// following-task count, and any private Outpost-only linked email.
+// state, invitation participation status, attendee statuses, counter-proposal
+// availability, active following-task count, and any private Outpost-only
+// linked email.
 type EventDetail struct {
-	Row                sqlcgen.CalendarEvent
-	SyncState          string
-	SyncDetail         string
-	Participation      string
-	AttendeeStatuses   []AttendeeStatus
-	FollowingTaskCount int64
-	LinkedEmail        *LinkedEmailResource
+	Row                  sqlcgen.CalendarEvent
+	SyncState            string
+	SyncDetail           string
+	Participation        string
+	AttendeeStatuses     []AttendeeStatus
+	CanCounter           bool
+	CounterBlockedReason string
+	FollowingTaskCount   int64
+	LinkedEmail          *LinkedEmailResource
 }
 
 // EventScope identifies the recurrence scope of an event edit or delete.
@@ -129,6 +135,10 @@ func (s *Service) GetEvent(ctx context.Context, workspaceID, eventID, recurrence
 			return err
 		}
 		out.AttendeeStatuses = AttendeeStatusesForOccurrence(row.Ical, recurrenceID)
+		out.CanCounter, out.CounterBlockedReason, err = eventCounterAvailabilityTx(ctx, q, row, recurrenceID)
+		if err != nil {
+			return err
+		}
 		if hook := s.getEventFollowHook(); hook != nil {
 			out.FollowingTaskCount, err = hook.CountFollowingTasksTx(ctx, q, workspaceID, row)
 			if err != nil {
@@ -260,6 +270,10 @@ func (s *Service) EditEventWithLink(ctx context.Context, p *authctx.Principal, o
 			}
 		}
 		out.Row = result
+		out.CanCounter, out.CounterBlockedReason, err = eventCounterAvailabilityTx(ctx, q, result, scope.RecurrenceID)
+		if err != nil {
+			return err
+		}
 		out.LinkedEmail, err = resolveEventEmailLinkTx(ctx, q, workspace, result.ID)
 		return err
 	})
@@ -449,6 +463,86 @@ func (s *Service) RespondToEvent(ctx context.Context, p *authctx.Principal, orig
 		}
 		out.Participation = ParticipationForOccurrence(result.Ical, address, scope.RecurrenceID)
 		out.AttendeeStatuses = AttendeeStatusesForOccurrence(result.Ical, scope.RecurrenceID)
+		out.CanCounter, out.CounterBlockedReason, err = eventCounterAvailabilityTx(ctx, q, result, scope.RecurrenceID)
+		if err != nil {
+			return err
+		}
+		out.LinkedEmail, err = resolveEventEmailLinkTx(ctx, q, workspace, result.ID)
+		return err
+	})
+	return out, err
+}
+
+// CounterEvent proposes a new time for a local Calendar event saved from an
+// email invitation (whole series or a single occurrence), recording the
+// attendee's PARTSTAT (tentative or declined) at the original time and queuing
+// an immediate METHOD:COUNTER email to the organizer.
+func (s *Service) CounterEvent(ctx context.Context, p *authctx.Principal, origin Origin, eventID, ifMatch string, proposal CounterProposal) (EventDetail, error) {
+	if err := origin.Validate(); err != nil {
+		return EventDetail{}, err
+	}
+	var out EventDetail
+	err := s.writeTx(ctx, p, func(ctx context.Context, q *sqlcgen.Queries, workspace string) error {
+		row, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: workspace, ID: eventID})
+		if err != nil {
+			return err
+		}
+		if !origin.AllowsReadOnlyCalendar() {
+			if err := RequireWritableCalendarTx(ctx, q, workspace, row.CalendarID); err != nil {
+				return err
+			}
+		}
+		if err := CheckETag(ifMatch, CollectionETag(row.ID, row.Version)); err != nil {
+			return err
+		}
+		status, _, err := normalizeCounterStatus(proposal.Status)
+		if err != nil {
+			return FieldsError(err)
+		}
+		proposal.Status = status
+		if rid := strings.TrimSpace(proposal.RecurrenceID); rid != "" {
+			if _, err := recurrenceKeyTime(rid); err != nil {
+				return httpx.NewProblem(422, "invalid_recurrence_scope", "Supply a valid occurrence identity.")
+			}
+			proposal.RecurrenceID = utcInstant(rid)
+		}
+		address, err := AccountAddressTx(ctx, q, workspace, row.CalendarID)
+		if err != nil {
+			return err
+		}
+		if address != "" {
+			return httpx.NewProblem(409, "cannot_counter", "Proposing a new time isn't available for events on synced calendars.")
+		}
+		invited, err := q.GetCalendarEventInvitation(ctx, sqlcgen.GetCalendarEventInvitationParams{
+			WorkspaceID: workspace,
+			EventID:     row.ID,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return httpx.NewProblem(409, "not_invited", "Only invitations received by email can be countered.")
+		}
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(invited.AccountSmtpHost) == "" {
+			return httpx.NewProblem(422, "smtp_not_configured", "Set up sending for "+invited.AccountEmail+" in Mail settings to propose a new time.")
+		}
+		var refs []string
+		_ = json.Unmarshal([]byte(invited.ReferencesJson), &refs)
+		result, err := s.counterLocalInvitationTx(ctx, q, origin, p.UserID, row, invited.MailAccountID, invited.AttendeeAddress, proposal, invited.MessageIDHeader, refs)
+		if err != nil {
+			return err
+		}
+		out.Row = result
+		out.SyncState, out.SyncDetail, err = s.outbox.EventSyncStateTx(ctx, q, workspace, result.ID)
+		if err != nil {
+			return err
+		}
+		out.Participation = ParticipationForOccurrence(result.Ical, invited.AttendeeAddress, proposal.RecurrenceID)
+		out.AttendeeStatuses = AttendeeStatusesForOccurrence(result.Ical, proposal.RecurrenceID)
+		out.CanCounter, out.CounterBlockedReason, err = eventCounterAvailabilityTx(ctx, q, result, proposal.RecurrenceID)
+		if err != nil {
+			return err
+		}
 		out.LinkedEmail, err = resolveEventEmailLinkTx(ctx, q, workspace, result.ID)
 		return err
 	})
@@ -881,4 +975,187 @@ func (s *Service) localInvitationAnswerTx(ctx context.Context, q *sqlcgen.Querie
 	_ = json.Unmarshal([]byte(invited.ReferencesJson), &refs)
 	result, err := s.AnswerLocalInvitationTx(ctx, q, origin, userID, row, invited.MailAccountID, invited.AttendeeAddress, status, scope, invited.MessageIDHeader, refs)
 	return result, invited.AttendeeAddress, true, err
+}
+
+func eventCounterAvailabilityTx(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.CalendarEvent, recurrenceID string) (bool, string, error) {
+	address, err := AccountAddressTx(ctx, q, row.WorkspaceID, row.CalendarID)
+	if err != nil {
+		return false, "", err
+	}
+	if address != "" {
+		if ParticipationForOccurrence(row.Ical, address, recurrenceID) == "" {
+			return false, "", nil
+		}
+		return false, "Proposing a new time isn't available for events on synced calendars.", nil
+	}
+	invited, err := q.GetCalendarEventInvitation(ctx, sqlcgen.GetCalendarEventInvitationParams{
+		WorkspaceID: row.WorkspaceID,
+		EventID:     row.ID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, "", nil
+	}
+	if err != nil {
+		return false, "", err
+	}
+	if ParticipationForOccurrence(row.Ical, invited.AttendeeAddress, recurrenceID) == "" {
+		return false, "", nil
+	}
+	cal, err := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{
+		WorkspaceID: row.WorkspaceID,
+		ID:          row.CalendarID,
+	})
+	if err != nil {
+		return false, "", err
+	}
+	if cal.ReadOnly {
+		return false, "This calendar is read-only.", nil
+	}
+	if _, err := SavedInvitation(row.Ical); err != nil {
+		return false, "This event has no organizer to propose a new time to.", nil
+	}
+	if strings.TrimSpace(invited.AccountSmtpHost) == "" {
+		return false, "Set up sending for " + invited.AccountEmail + " in Mail settings to propose a new time.", nil
+	}
+	return true, "", nil
+}
+
+func accountIdentityForAddressTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, accountID, address string) (string, error) {
+	identities, err := q.ListMailIdentitiesForAccount(ctx, sqlcgen.ListMailIdentitiesForAccountParams{
+		WorkspaceID:   workspaceID,
+		MailAccountID: accountID,
+	})
+	if err != nil {
+		return "", err
+	}
+	var primaryID string
+	for _, identity := range identities {
+		if sameInvitationAddress(identity.Email, address) {
+			return identity.ID, nil
+		}
+		if identity.IsPrimary && primaryID == "" {
+			primaryID = identity.ID
+		}
+	}
+	if primaryID != "" {
+		return primaryID, nil
+	}
+	return "", ErrSenderNotFound
+}
+
+func (s *Service) counterLocalInvitationTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, userID string, row sqlcgen.CalendarEvent, accountID, address string, proposal CounterProposal, inReplyTo string, references []string) (sqlcgen.CalendarEvent, error) {
+	if err := origin.Validate(); err != nil {
+		return row, err
+	}
+	status, _, err := normalizeCounterStatus(proposal.Status)
+	if err != nil {
+		return row, FieldsError(err)
+	}
+	proposal.Status = status
+	var payload Payload
+	if proposal.RecurrenceID != "" {
+		payload, err = respondOccurrence(ctx, row.Ical, address, proposal.RecurrenceID, status)
+	} else {
+		payload, err = Respond(row.Ical, address, status)
+	}
+	if errors.Is(err, ErrNotInvited) {
+		return row, httpx.NewProblem(409, "not_invited", "This address is not invited to the event.")
+	}
+	if err != nil {
+		if proposal.RecurrenceID != "" {
+			return row, OccurrenceError(err)
+		}
+		return row, FieldsError(err)
+	}
+	result, err := s.ReplaceEventTx(ctx, q, origin, row, row.CalendarID, payload)
+	if err != nil {
+		return row, err
+	}
+	saved, err := SavedInvitation(result.Ical)
+	if err != nil {
+		return row, httpx.NewProblem(409, "not_invited", "This event has no organizer to propose a new time to.")
+	}
+	var attendee Party
+	var ok bool
+	if proposal.RecurrenceID != "" {
+		attendee, ok = saved.AttendeeForOccurrence(address, proposal.RecurrenceID)
+	} else {
+		attendee, ok = saved.Attendee(address)
+	}
+	if !ok {
+		attendee = Party{Address: address}
+	}
+	counterICS, err := BuildCounter(saved, attendee, proposal, s.clock.Now())
+	if err != nil {
+		return row, FieldsError(err)
+	}
+	identityID, err := accountIdentityForAddressTx(ctx, q, row.WorkspaceID, accountID, address)
+	if err != nil {
+		return row, organizerSenderError(err)
+	}
+	sender, err := s.mailer.SenderTx(ctx, q, row.WorkspaceID, userID, identityID)
+	if err != nil {
+		return row, organizerSenderError(err)
+	}
+	summary := result.Summary
+	if proposal.RecurrenceID != "" {
+		if occSummary := saved.OccurrenceSummary(proposal.RecurrenceID); occSummary != "" {
+			summary = occSummary
+		}
+	}
+	title := subjectTitle(summary)
+	senderName := sender.From.Name
+	if senderName == "" {
+		senderName = sender.From.Address
+	}
+	intro := senderName + " proposed a new time for " + title + "."
+	if comment := strings.TrimSpace(proposal.Comment); comment != "" {
+		intro += "\n\n" + comment
+	}
+	refs := references
+	if inReplyTo != "" && (len(refs) == 0 || refs[len(refs)-1] != inReplyTo) {
+		refs = append(append([]string{}, refs...), inReplyTo)
+	}
+	err = s.mailer.QueueOrganizerMessageTx(ctx, q, OrganizerMessage{
+		WorkspaceID:    row.WorkspaceID,
+		Sender:         sender,
+		To:             []string{saved.Organizer.Address},
+		Subject:        "New time proposed: " + title,
+		Intro:          intro,
+		Calendar:       counterICS,
+		Method:         "COUNTER",
+		InReplyTo:      inReplyTo,
+		References:     refs,
+		IdempotencyKey: counterOutboxIdempotencyKey(result.ID, saved.Sequence, proposal),
+	})
+	if err != nil {
+		if errors.Is(err, ErrMailUnavailable) {
+			return row, httpx.NewProblem(503, "service_unavailable", "Mail is unavailable.")
+		}
+		var invErr InvalidRecipientError
+		if errors.As(err, &invErr) {
+			return row, httpx.NewProblem(422, "invalid_calendar_event", "The organizer's address can't be emailed: "+invErr.Detail)
+		}
+		return row, err
+	}
+	return result, nil
+}
+
+func counterOutboxIdempotencyKey(eventID string, sequence int, proposal CounterProposal) string {
+	h := sha256.New()
+	for _, part := range []string{
+		eventID,
+		strconv.Itoa(sequence),
+		strings.TrimSpace(proposal.RecurrenceID),
+		strings.TrimSpace(proposal.Start),
+		strings.TrimSpace(proposal.End),
+		strconv.FormatBool(proposal.AllDay),
+		strings.TrimSpace(proposal.Timezone),
+		strings.TrimSpace(proposal.Status),
+		strings.TrimSpace(proposal.Comment),
+	} {
+		h.Write([]byte(part))
+		h.Write([]byte{0})
+	}
+	return OutboxKeyPrefix + "counter:" + eventID + ":" + hex.EncodeToString(h.Sum(nil)[:16])
 }

@@ -1020,3 +1020,238 @@ func TestCalendarInvitationsMailFirstFallbackAndSkippedHTTP(t *testing.T) {
 		t.Fatalf("expected still 1 calendar event after skipped invite")
 	}
 }
+
+// TestCalendarInvitationsCounterSingleOccurrenceRoundTripHTTP exercises
+// single-occurrence counter-proposals on both attendee and organizer sides:
+//   - Attendee proposes a new time for one occurrence of a recurring invite
+//     from Mail and Calendar (materializing a local RECURRENCE-ID override with
+//     PARTSTAT=TENTATIVE at the original time and queuing METHOD:COUNTER with
+//     RECURRENCE-ID).
+//   - Organizer receives a single-occurrence METHOD:COUNTER, accepts it
+//     (materializing the RECURRENCE-ID override at the proposed time, bumping
+//     SEQUENCE, setting proposer ACCEPTED and other attendees NEEDS-ACTION on
+//     that override only while keeping master statuses intact, and sending an
+//     updated series METHOD:REQUEST carrying the override), and declines
+//     another single-occurrence counter (queuing METHOD:DECLINECOUNTER with
+//     RECURRENCE-ID).
+func TestCalendarInvitationsCounterSingleOccurrenceRoundTripHTTP(t *testing.T) {
+	t.Parallel()
+	f := newComposeFixture(t, nil)
+	cal := createCalendarHTTP(t, f.isolationFixture)
+
+	// --- Part 1: Attendee sends single-occurrence counter from Mail and Calendar ---
+	recurringInviteICS := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REQUEST",
+		"BEGIN:VEVENT",
+		"UID:occ-counter-attendee@example.com",
+		"DTSTAMP:20261201T090000Z",
+		"SEQUENCE:0",
+		"DTSTART:20261207T160000Z",
+		"DTEND:20261207T163000Z",
+		"RRULE:FREQ=WEEKLY;COUNT=3",
+		"SUMMARY:Weekly check-in",
+		"ORGANIZER;CN=Ada Organizer:mailto:ada@example.com",
+		"ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:alice@example.test",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	attMsgID := f.deliverInvitation(t, "Ada Organizer <ada@example.com>", "Weekly check-in", "occ-counter-att-req@example.com", "REQUEST", recurringInviteICS)
+
+	beforeAtt := len(f.fake.SMTPMessages())
+	attCounterView := postMailInvitation(t, f.isolationFixture, mailInvitationPath(attMsgID)+"/counter", map[string]any{
+		"start":         "2026-12-14T18:00:00Z",
+		"end":           "2026-12-14T18:30:00Z",
+		"status":        "tentative",
+		"comment":       "Can we shift Dec 14 by 2 hours?",
+		"calendar_id":   cal.ID,
+		"recurrence_id": "2026-12-14T16:00:00Z",
+	}, http.StatusOK, "")
+	if attCounterView == nil || attCounterView.Saved == nil {
+		t.Fatalf("attendee occurrence counter view = %+v", attCounterView)
+	}
+	waitSendAndFollowupSync(t, f.stream)
+
+	// Master stays needs_action; Dec 14 occurrence is tentative at original time.
+	masterDoc := getCalendarEventDoc(t, f.isolationFixture, attCounterView.Saved.EventID, http.StatusOK)
+	if masterDoc.Participation != "needs_action" {
+		t.Fatalf("master participation = %q, want needs_action", masterDoc.Participation)
+	}
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath+"/"+masterDoc.ID+"?recurrence_id=2026-12-14T16:00:00Z", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	occDoc := decodeIsolation[httpapi.CalendarEventDocument](t, body)
+	if occDoc.Participation != "tentative" || !occDoc.CanCounter {
+		t.Fatalf("Dec 14 occurrence doc = %+v, want tentative + can_counter", occDoc)
+	}
+
+	attSent := f.fake.SMTPMessages()[beforeAtt:]
+	_, attCounterPart := sentTo(t, attSent, "COUNTER", "ada@example.com")
+	parsedAttCounter, err := calendar.ParseInvitation([]byte(attCounterPart))
+	if err != nil {
+		t.Fatalf("ParseInvitation(att occ COUNTER): %v", err)
+	}
+	if parsedAttCounter.RecurrenceID != "2026-12-14T16:00:00Z" ||
+		parsedAttCounter.Event.Start != "2026-12-14T18:00:00Z" ||
+		parsedAttCounter.Event.End != "2026-12-14T18:30:00Z" {
+		t.Fatalf("sent occ COUNTER = %+v", parsedAttCounter)
+	}
+
+	// Also counter Dec 21 directly from Calendar endpoint with If-Match.
+	calHeaders := sameOriginHeaders(f.ti)
+	calHeaders["If-Match"] = masterDoc.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, calendarEventsPath+"/"+masterDoc.ID+"/counter", map[string]any{
+		"start":         "2026-12-21T19:00:00Z",
+		"end":           "2026-12-21T19:30:00Z",
+		"status":        "declined",
+		"recurrence_id": "2026-12-21T16:00:00Z",
+	}, f.aliceCookie, calHeaders)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	dec21Doc := decodeIsolation[httpapi.CalendarEventDocument](t, body)
+	if dec21Doc.Participation != "declined" {
+		t.Fatalf("Dec 21 participation = %q, want declined", dec21Doc.Participation)
+	}
+	waitSendAndFollowupSync(t, f.stream)
+
+	// --- Part 2: Organizer receives, accepts & declines single-occurrence counters ---
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/mail/identities", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	aliceIdentityID := decodeIsolation[struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+	}](t, body).Items[0].ID
+
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, eventWithInvitations(calendarEventsPath, aliceIdentityID), map[string]any{
+		"calendar_id": cal.ID,
+		"summary":     "Team standup",
+		"start":       "2026-12-07T16:00:00",
+		"end":         "2026-12-07T16:30:00",
+		"timezone":    "UTC",
+		"recurrence":  map[string]any{"frequency": "weekly", "count": 3},
+		"attendees":   []string{"bob@example.org", "carol@example.org"},
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
+	orgSeries := decodeIsolation[httpapi.CalendarEventDocument](t, body)
+	waitSendAndFollowupSync(t, f.stream)
+
+	orgPayload, err := calendar.Inspect(orgSeries.ICalendar)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Carol accepts the whole series first.
+	carolSeriesReply := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REPLY",
+		"BEGIN:VEVENT",
+		"UID:" + orgPayload.UID,
+		"DTSTAMP:20261202T100000Z",
+		"SEQUENCE:0",
+		"DTSTART:20261207T160000Z",
+		"DTEND:20261207T163000Z",
+		"ORGANIZER:mailto:alice@example.test",
+		"ATTENDEE;CN=Carol;PARTSTAT=ACCEPTED:mailto:carol@example.org",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	carolReplyID := f.deliverInvitation(t, "Carol <carol@example.org>", "Accepted: Team standup", "carol-series-reply@example.org", "REPLY", carolSeriesReply)
+	postMailInvitation(t, f.isolationFixture, mailInvitationPath(carolReplyID)+"/apply", nil, http.StatusOK, "")
+
+	// Bob sends a single-occurrence counter for Dec 14 proposing 17:00..17:30 UTC.
+	bobOccCounterICS := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:COUNTER",
+		"BEGIN:VEVENT",
+		"UID:" + orgPayload.UID,
+		"DTSTAMP:20261202T120000Z",
+		"SEQUENCE:0",
+		"RECURRENCE-ID:20261214T160000Z",
+		"DTSTART:20261214T170000Z",
+		"DTEND:20261214T173000Z",
+		"SUMMARY:Team standup",
+		"ORGANIZER:mailto:alice@example.test",
+		"ATTENDEE;CN=Bob;PARTSTAT=TENTATIVE:mailto:bob@example.org",
+		"COMMENT:Doctor appointment at 4pm on Dec 14.",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	bobOccMsg := f.deliverInvitation(t, "Bob <bob@example.org>", "New time proposed: Team standup Dec 14", "bob-occ-counter-1@example.org", "COUNTER", bobOccCounterICS)
+
+	bobOccView := getMailInvitation(t, f.isolationFixture, bobOccMsg)
+	if bobOccView == nil ||
+		bobOccView.Method != calendar.MethodCounter ||
+		!bobOccView.Occurrence ||
+		bobOccView.RecurrenceID != "2026-12-14T16:00:00Z" ||
+		bobOccView.Start != "2026-12-14T16:00:00Z" ||
+		bobOccView.ProposedStart != "2026-12-14T17:00:00Z" ||
+		!bobOccView.CanAcceptCounter || !bobOccView.CanDeclineCounter {
+		t.Fatalf("bob occ counter view = %+v", bobOccView)
+	}
+
+	// Organizer accepts Bob's single-occurrence counter.
+	beforeAccept := len(f.fake.SMTPMessages())
+	acceptedOcc := postMailInvitation(t, f.isolationFixture, mailInvitationPath(bobOccMsg)+"/counter/accept", nil, http.StatusOK, "")
+	if acceptedOcc == nil || acceptedOcc.CounterDecision != "accepted" {
+		t.Fatalf("accepted occ view = %+v", acceptedOcc)
+	}
+	waitSendAndFollowupSync(t, f.stream)
+
+	// Master keeps Carol ACCEPTED; Dec 14 override has Bob ACCEPTED and Carol NEEDS-ACTION.
+	seriesMasterAfter := getCalendarEventDoc(t, f.isolationFixture, orgSeries.ID, http.StatusOK)
+	masterStatuses := map[string]string{}
+	for _, a := range seriesMasterAfter.AttendeeStatuses {
+		masterStatuses[a.Email] = a.Status
+	}
+	if masterStatuses["carol@example.org"] != "accepted" {
+		t.Fatalf("series master lost Carol accepted: %+v", masterStatuses)
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath+"/"+orgSeries.ID+"?recurrence_id=2026-12-14T16:00:00Z", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	dec14OrgDoc := decodeIsolation[httpapi.CalendarEventDocument](t, body)
+	dec14Statuses := map[string]string{}
+	for _, a := range dec14OrgDoc.AttendeeStatuses {
+		dec14Statuses[a.Email] = a.Status
+	}
+	if dec14Statuses["bob@example.org"] != "accepted" || dec14Statuses["carol@example.org"] != "needs_action" {
+		t.Fatalf("Dec 14 override statuses = %+v, want bob=accepted carol=needs_action", dec14Statuses)
+	}
+
+	// Updated series METHOD:REQUEST sent to Bob & Carol carries the RECURRENCE-ID override and bumped SEQUENCE.
+	acceptSent := f.fake.SMTPMessages()[beforeAccept:]
+	_, updatedSeriesPart := sentTo(t, acceptSent, "REQUEST", "bob@example.org", "carol@example.org")
+	if !strings.Contains(updatedSeriesPart, "RECURRENCE-ID:20261214T160000Z") ||
+		!strings.Contains(updatedSeriesPart, "DTSTART:20261214T170000Z") ||
+		!strings.Contains(updatedSeriesPart, "SEQUENCE:1") {
+		t.Fatalf("updated series REQUEST missing override or bumped SEQUENCE:\n%s", updatedSeriesPart)
+	}
+
+	// Organizer declines Bob's counter for Dec 21.
+	bobDec21ICS := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:COUNTER",
+		"BEGIN:VEVENT",
+		"UID:" + orgPayload.UID,
+		"DTSTAMP:20261202T140000Z",
+		"SEQUENCE:1",
+		"RECURRENCE-ID:20261221T160000Z",
+		"DTSTART:20261221T180000Z",
+		"DTEND:20261221T183000Z",
+		"SUMMARY:Team standup",
+		"ORGANIZER:mailto:alice@example.test",
+		"ATTENDEE;CN=Bob;PARTSTAT=DECLINED:mailto:bob@example.org",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	bobDec21Msg := f.deliverInvitation(t, "Bob <bob@example.org>", "New time proposed: Dec 21", "bob-occ-counter-2@example.org", "COUNTER", bobDec21ICS)
+
+	beforeDec21Decline := len(f.fake.SMTPMessages())
+	declinedDec21 := postMailInvitation(t, f.isolationFixture, mailInvitationPath(bobDec21Msg)+"/counter/decline", map[string]any{
+		"comment": "Holiday week, keeping Dec 21 at 4pm.",
+	}, http.StatusOK, "")
+	if declinedDec21 == nil || declinedDec21.CounterDecision != "declined" {
+		t.Fatalf("declined Dec 21 view = %+v", declinedDec21)
+	}
+	waitSendAndFollowupSync(t, f.stream)
+
+	dec21Sent := f.fake.SMTPMessages()[beforeDec21Decline:]
+	_, dec21Part := sentTo(t, dec21Sent, "DECLINECOUNTER", "bob@example.org")
+	parsedDec21, err := calendar.ParseInvitation([]byte(dec21Part))
+	if err != nil {
+		t.Fatalf("ParseInvitation(occ DECLINECOUNTER): %v", err)
+	}
+	if parsedDec21.RecurrenceID != "2026-12-21T16:00:00Z" || parsedDec21.Comment != "Holiday week, keeping Dec 21 at 4pm." {
+		t.Fatalf("sent occ DECLINECOUNTER = %+v", parsedDec21)
+	}
+}
