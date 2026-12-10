@@ -8756,6 +8756,10 @@
             "minLength": 8,
             "type": "string"
           },
+          "storage": {
+            "$ref": "#/components/schemas/StorageAssignment",
+            "description": "Optional Storage Backend override for the new Workspace. Omit or use backend \"default\" for the Instance default."
+          },
           "username": {
             "maxLength": 64,
             "type": "string"
@@ -13516,6 +13520,30 @@
         ],
         "type": "object"
       },
+      "StorageAssignment": {
+        "additionalProperties": false,
+        "properties": {
+          "backend": {
+            "description": "Storage override mode. Omit to infer from local_root or s3.",
+            "enum": [
+              "default",
+              "local",
+              "s3"
+            ],
+            "type": "string"
+          },
+          "local_root": {
+            "description": "Existing absolute directory on the server. Leave empty to use the Instance default.",
+            "maxLength": 4096,
+            "type": "string"
+          },
+          "s3": {
+            "$ref": "#/components/schemas/StorageS3Assignment",
+            "description": "Dedicated S3-compatible bucket/prefix override with credentials."
+          }
+        },
+        "type": "object"
+      },
       "StorageBackendStatus": {
         "additionalProperties": false,
         "properties": {
@@ -13608,6 +13636,55 @@
         "required": [
           "category",
           "bytes"
+        ],
+        "type": "object"
+      },
+      "StorageS3Assignment": {
+        "additionalProperties": false,
+        "properties": {
+          "access_key_id": {
+            "maxLength": 512,
+            "type": "string",
+            "writeOnly": true
+          },
+          "bucket": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          "delete": {
+            "description": "Allow removals and relocations. Requires write.",
+            "type": "boolean"
+          },
+          "endpoint": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "type": "string"
+          },
+          "path_style": {
+            "type": "boolean"
+          },
+          "prefix": {
+            "maxLength": 1024,
+            "type": "string"
+          },
+          "region": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "secret_access_key": {
+            "maxLength": 4096,
+            "type": "string",
+            "writeOnly": true
+          },
+          "write": {
+            "description": "Allow uploads and edits. Read access is required.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "endpoint",
+          "bucket"
         ],
         "type": "object"
       },
@@ -22422,6 +22499,7 @@
         ]
       },
       "post": {
+        "description": "Requires recent Step-up Re-authentication. Optionally assigns a local directory or dedicated S3-compatible Storage Backend override at creation time. S3 assignments require ListBucket and GetObject at the effective prefix; Write and Delete are optional, and Delete requires Write.",
         "operationId": "createAdminUser",
         "requestBody": {
           "content": {
@@ -22451,7 +22529,7 @@
               }
             }
           },
-          "default": {
+          "409": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -22459,7 +22537,47 @@
                 }
               }
             },
-            "description": "Error"
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "security": [

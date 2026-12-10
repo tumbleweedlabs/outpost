@@ -146,11 +146,15 @@ func validateLegacyWorkspaces(ctx context.Context, q *sqlcgen.Queries, users *os
 		}
 		for _, workspace := range batch {
 			after = workspace.WorkspaceID
-			provisioned, err := q.IsDriveProvisioned(ctx, workspace.WorkspaceID)
+			binding, err := q.GetDriveStorageBinding(ctx, workspace.WorkspaceID)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
 			if err != nil {
 				return err
 			}
-			if !provisioned {
+			if binding.LocalRootPath != "" {
+				// Workspaces with a local directory override or S3 storage do not live under users/<slug>.
 				continue
 			}
 			if users == nil {

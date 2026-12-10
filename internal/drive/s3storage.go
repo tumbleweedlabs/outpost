@@ -190,21 +190,25 @@ func (s *Service) newS3Client(cfg config.S3Settings) *s3Client {
 	return client
 }
 
-func (s *Service) resolveS3Target(workspaceID, slug string) (s3WorkspaceTarget, bool) {
-	if _, managedLocal := s.managedStorage[slug]; managedLocal {
-		if s.managedStorage[slug].Path != "" {
-			return s3WorkspaceTarget{}, false
+// resolveS3TargetCached resolves managed overrides and in-memory Workspace caches.
+// decided is true when a managed override or cached local/S3 override
+// definitively selects the backend; otherwise the caller may fall back to
+// SQLite or the Instance default backend.
+func (s *Service) resolveS3TargetCached(workspaceID, slug string) (target s3WorkspaceTarget, isS3 bool, decided bool) {
+	if managed, managedLocal := s.managedStorage[slug]; managedLocal {
+		if managed.Path != "" {
+			return s3WorkspaceTarget{}, false, true
 		}
 		// Empty path in workspace_local_roots locks the Workspace to the Instance default.
 		if s.defaultBackend == StorageBackendS3 {
 			return s3WorkspaceTarget{
 				cfg:    s.defaultS3,
 				prefix: config.S3WorkspacePrefix(s.defaultS3.Prefix, slug),
-				source: s.managedStorage[slug].Source,
+				source: managed.Source,
 				locked: true,
-			}, true
+			}, true, true
 		}
-		return s3WorkspaceTarget{}, false
+		return s3WorkspaceTarget{}, false, true
 	}
 	if managed, ok := s.managedS3[slug]; ok {
 		return s3WorkspaceTarget{
@@ -212,16 +216,22 @@ func (s *Service) resolveS3Target(workspaceID, slug string) (s3WorkspaceTarget, 
 			prefix: managed.Prefix,
 			source: managed.Source,
 			locked: true,
-		}, true
+		}, true, true
 	}
 	if val, ok := s.workspaceS3.Load(workspaceID); ok {
-		target := val.(s3WorkspaceTarget)
-		return target, true
+		return val.(s3WorkspaceTarget), true, true
 	}
 	if val, ok := s.workspaceRoots.Load(workspaceID); ok {
 		if dir := val.(localDirectory); dir.path != "" {
-			return s3WorkspaceTarget{}, false
+			return s3WorkspaceTarget{}, false, true
 		}
+	}
+	return s3WorkspaceTarget{}, false, false
+}
+
+func (s *Service) resolveS3Target(workspaceID, slug string) (s3WorkspaceTarget, bool) {
+	if target, isS3, decided := s.resolveS3TargetCached(workspaceID, slug); decided {
+		return target, isS3
 	}
 	if s.defaultBackend == StorageBackendS3 {
 		return s3WorkspaceTarget{
@@ -399,20 +409,12 @@ func (s *Service) checkWorkspaceS3ConflictOnInit(ctx context.Context) error {
 	return nil
 }
 
-// UpdateWorkspaceStorageV2 changes a Workspace's Storage Backend override (local, S3, or Instance default).
-func (s *Service) UpdateWorkspaceStorageV2(
-	ctx context.Context,
-	workspaceID string,
-	update WorkspaceStorageUpdate,
-	nextDefaultLocal string,
-	nextDefaultS3 *config.S3Settings,
-	authorize func(context.Context, *sqlcgen.Queries) error,
-) (WorkspaceStorage, error) {
+func normalizeWorkspaceStorageMode(update WorkspaceStorageUpdate) (string, error) {
 	mode := strings.ToLower(strings.TrimSpace(update.Backend))
 	if mode == "" {
 		switch {
 		case update.S3 != nil && update.LocalRoot != "":
-			return WorkspaceStorage{}, ErrStorageS3Config
+			return "", ErrStorageS3Config
 		case update.S3 != nil:
 			mode = StorageBackendS3
 		case update.LocalRoot != "":
@@ -424,18 +426,207 @@ func (s *Service) UpdateWorkspaceStorageV2(
 	switch mode {
 	case "default":
 		if update.LocalRoot != "" || update.S3 != nil {
-			return WorkspaceStorage{}, ErrStorageS3Config
+			return "", ErrStorageS3Config
 		}
-		return s.updateWorkspaceStorageToLocalOrDefault(ctx, workspaceID, "", nextDefaultLocal, authorize)
+		return "default", nil
 	case StorageBackendLocal:
 		if update.S3 != nil || update.LocalRoot == "" {
-			return WorkspaceStorage{}, ErrStoragePath
+			return "", ErrStoragePath
 		}
-		return s.updateWorkspaceStorageToLocalOrDefault(ctx, workspaceID, update.LocalRoot, nextDefaultLocal, authorize)
+		return StorageBackendLocal, nil
 	case StorageBackendS3:
 		if update.S3 == nil || update.LocalRoot != "" {
-			return WorkspaceStorage{}, ErrStorageS3Config
+			return "", ErrStorageS3Config
 		}
+		return StorageBackendS3, nil
+	default:
+		return "", ErrStorageS3Config
+	}
+}
+
+func resolveS3Permissions(base int64, writePtr, deletePtr *bool) (int64, error) {
+	permissions := base
+	if writePtr != nil || deletePtr != nil {
+		write := permissions != s3Read
+		remove := permissions == s3Legacy || permissions == s3Delete
+		if writePtr != nil {
+			write = *writePtr
+			remove = write && remove
+		}
+		if deletePtr != nil {
+			remove = *deletePtr
+		}
+		switch {
+		case remove && !write:
+			return 0, fmt.Errorf("%w: Delete requires Write", ErrStorageS3Config)
+		case remove:
+			permissions = s3Delete
+		case write:
+			permissions = s3Write
+		default:
+			permissions = s3Read
+		}
+	}
+	return permissions, nil
+}
+
+// PrepareNewWorkspaceStorage validates a proposed initial Workspace storage
+// override and runs local directory checks or the live 15s ADR-0021 S3 probe
+// strictly outside WriteTx. Returns (nil, nil) when the request selects the
+// Instance default storage.
+func (s *Service) PrepareNewWorkspaceStorage(
+	ctx context.Context,
+	update WorkspaceStorageUpdate,
+	nextDefaultLocal string,
+	pendingS3 *config.S3Settings,
+) (*PreparedWorkspaceStorage, error) {
+	mode, err := normalizeWorkspaceStorageMode(update)
+	if err != nil {
+		return nil, err
+	}
+	switch mode {
+	case "default":
+		return nil, nil
+	case StorageBackendLocal:
+		dir, err := validateLocalDirectory(update.LocalRoot)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := s.store.Queries().ListWorkspaceStorageOverrides(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.checkStorageOverlap(dir, "", nextDefaultLocal, rows); err != nil {
+			return nil, err
+		}
+		return &PreparedWorkspaceStorage{mode: StorageBackendLocal, localDir: dir}, nil
+	case StorageBackendS3:
+		if s.crypto == nil {
+			return nil, ErrUnavailable
+		}
+		patch := *update.S3
+		pathStyle := true
+		if patch.PathStyle != nil {
+			pathStyle = *patch.PathStyle
+		}
+		proposed := config.S3Settings{
+			Endpoint:  patch.Endpoint,
+			Region:    patch.Region,
+			Bucket:    patch.Bucket,
+			Prefix:    patch.Prefix,
+			PathStyle: pathStyle,
+		}
+		if patch.AccessKeyID != nil {
+			proposed.AccessKeyID = *patch.AccessKeyID
+		}
+		if patch.SecretAccessKey != nil {
+			proposed.SecretAccessKey = *patch.SecretAccessKey
+		}
+		validated, err := config.ValidateS3Settings(proposed, true)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrStorageS3Config, err)
+		}
+		permissions, err := resolveS3Permissions(s3Read, patch.Write, patch.Delete)
+		if err != nil {
+			return nil, err
+		}
+		// Check prefix overlap before making any outbound S3 network request.
+		s3RowsPre, err := s.store.Queries().ListWorkspaceS3Overrides(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.checkS3Overlap(validated, "", pendingS3, s3RowsPre); err != nil {
+			return nil, err
+		}
+		target := s3WorkspaceTarget{
+			cfg:         validated,
+			prefix:      validated.Prefix,
+			source:      config.SourceDB,
+			permissions: permissions,
+		}
+		if err := s.verifyS3Assignment(ctx, target); err != nil {
+			return nil, err
+		}
+		return &PreparedWorkspaceStorage{mode: StorageBackendS3, s3Target: target}, nil
+	default:
+		return nil, ErrStorageS3Config
+	}
+}
+
+func (s *Service) loadWorkspaceS3OverrideFromDB(ctx context.Context, workspaceID string) (s3WorkspaceTarget, bool, error) {
+	if _, err := s.store.Queries().GetWorkspaceS3Override(ctx, workspaceID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return s3WorkspaceTarget{}, false, nil
+		}
+		if s.defaultBackend == StorageBackendLocal && len(s.managedS3) == 0 &&
+			(strings.Contains(err.Error(), "no such table: workspace_s3_overrides") ||
+				strings.Contains(err.Error(), "no such column: w.permissions")) {
+			return s3WorkspaceTarget{}, false, nil
+		}
+		return s3WorkspaceTarget{}, false, err
+	}
+
+	s.storageUpdates.Lock()
+	defer s.storageUpdates.Unlock()
+
+	if val, ok := s.workspaceS3.Load(workspaceID); ok {
+		return val.(s3WorkspaceTarget), true, nil
+	}
+	if val, ok := s.workspaceRoots.Load(workspaceID); ok {
+		if dir := val.(localDirectory); dir.path != "" {
+			return s3WorkspaceTarget{}, false, nil
+		}
+	}
+	row, err := s.store.Queries().GetWorkspaceS3Override(ctx, workspaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return s3WorkspaceTarget{}, false, nil
+	}
+	if err != nil {
+		return s3WorkspaceTarget{}, false, err
+	}
+	cfg, err := decryptWorkspaceS3Row(ctx, s.crypto, sqlcgen.WorkspaceS3Override{
+		WorkspaceID:        row.WorkspaceID,
+		Endpoint:           row.Endpoint,
+		Region:             row.Region,
+		Bucket:             row.Bucket,
+		Prefix:             row.Prefix,
+		PathStyle:          row.PathStyle,
+		AccessKeyIDEnc:     row.AccessKeyIDEnc,
+		SecretAccessKeyEnc: row.SecretAccessKeyEnc,
+		UpdatedAt:          row.UpdatedAt,
+	}, row.UserID)
+	if err != nil {
+		return s3WorkspaceTarget{}, false, err
+	}
+	target := s3WorkspaceTarget{
+		cfg:         cfg,
+		permissions: row.Permissions,
+		prefix:      cfg.Prefix,
+		source:      config.SourceDB,
+	}
+	s.workspaceS3.Store(workspaceID, target)
+	return target, true, nil
+}
+
+// UpdateWorkspaceStorageV2 changes a Workspace's Storage Backend override (local, S3, or Instance default).
+func (s *Service) UpdateWorkspaceStorageV2(
+	ctx context.Context,
+	workspaceID string,
+	update WorkspaceStorageUpdate,
+	nextDefaultLocal string,
+	nextDefaultS3 *config.S3Settings,
+	authorize func(context.Context, *sqlcgen.Queries) error,
+) (WorkspaceStorage, error) {
+	mode, err := normalizeWorkspaceStorageMode(update)
+	if err != nil {
+		return WorkspaceStorage{}, err
+	}
+	switch mode {
+	case "default":
+		return s.updateWorkspaceStorageToLocalOrDefault(ctx, workspaceID, "", nextDefaultLocal, authorize)
+	case StorageBackendLocal:
+		return s.updateWorkspaceStorageToLocalOrDefault(ctx, workspaceID, update.LocalRoot, nextDefaultLocal, authorize)
+	case StorageBackendS3:
 		return s.updateWorkspaceStorageToS3(ctx, workspaceID, *update.S3, nextDefaultS3, authorize)
 	default:
 		return WorkspaceStorage{}, ErrStorageS3Config
@@ -537,30 +728,13 @@ func (s *Service) updateWorkspaceStorageToS3(
 		return WorkspaceStorage{}, err
 	}
 
-	permissions := s3Read
+	basePermissions := s3Read
 	if existing, ok := s.workspaceS3.Load(workspaceID); ok {
-		permissions = existing.(s3WorkspaceTarget).permissions
+		basePermissions = existing.(s3WorkspaceTarget).permissions
 	}
-	if patch.Write != nil || patch.Delete != nil {
-		write := permissions != s3Read
-		remove := permissions == s3Legacy || permissions == s3Delete
-		if patch.Write != nil {
-			write = *patch.Write
-			remove = write && remove
-		}
-		if patch.Delete != nil {
-			remove = *patch.Delete
-		}
-		switch {
-		case remove && !write:
-			return WorkspaceStorage{}, fmt.Errorf("%w: Delete requires Write", ErrStorageS3Config)
-		case remove:
-			permissions = s3Delete
-		case write:
-			permissions = s3Write
-		default:
-			permissions = s3Read
-		}
+	permissions, err := resolveS3Permissions(basePermissions, patch.Write, patch.Delete)
+	if err != nil {
+		return WorkspaceStorage{}, err
 	}
 	target := s3WorkspaceTarget{cfg: validated, prefix: validated.Prefix, source: config.SourceDB, permissions: permissions}
 	if err := s.verifyS3Assignment(ctx, target); err != nil {
