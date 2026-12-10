@@ -1216,6 +1216,8 @@ func (s *Service) commitMessageBatch(
 				BodyFetched:       boolToInt64(m.bodyFetched),
 				AuthDmarcPass:     boolToInt64(m.auth.DMARCPass),
 				AuthBimiSelector:  m.auth.BIMISelector,
+				ListID:            m.parsed.ListID,
+				ListUnsubscribe:   m.parsed.ListUnsubscribe,
 				CreatedAt:         nowStr,
 				UpdatedAt:         nowStr,
 			})

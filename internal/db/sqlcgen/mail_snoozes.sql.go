@@ -347,7 +347,7 @@ SET resurfaced_at = ?1,
     version = version + 1,
     updated_at = ?2
 WHERE workspace_id = ?3 AND id = ?4
-RETURNING id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at, modseq, resurfaced_at, sort_at, pre_move_modseq, move_modseq_json, auth_dmarc_pass, auth_bimi_selector, pinned_at, draft_bumped_at
+RETURNING id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at, modseq, resurfaced_at, sort_at, pre_move_modseq, move_modseq_json, auth_dmarc_pass, auth_bimi_selector, pinned_at, draft_bumped_at, list_id, list_unsubscribe
 `
 
 type SetMailMessageResurfacedParams struct {
@@ -413,6 +413,8 @@ func (q *Queries) SetMailMessageResurfaced(ctx context.Context, arg SetMailMessa
 		&i.AuthBimiSelector,
 		&i.PinnedAt,
 		&i.DraftBumpedAt,
+		&i.ListID,
+		&i.ListUnsubscribe,
 	)
 	return i, err
 }

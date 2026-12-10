@@ -1,0 +1,191 @@
+@reference "../styles.css";
+
+@layer components.settings {
+  .mail-rules-list {
+    @apply m-0 grid list-none gap-2 p-0;
+  }
+
+  .mail-rule-item {
+    @apply relative rounded-lg px-3 py-2.5;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-hairline);
+    transition: opacity 0.12s ease;
+  }
+
+  :root[data-surface="flat"] .mail-rule-item {
+    @apply rounded-md;
+    background: var(--bg-subtle);
+  }
+
+  .mail-rule-item[data-disabled="true"] {
+    opacity: 0.72;
+  }
+
+  .mail-rule-item[data-dragging="true"] {
+    opacity: 0.45;
+  }
+
+  .mail-rule-item[data-drop-position="before"]::before,
+  .mail-rule-item[data-drop-position="after"]::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0.5rem;
+    block-size: 2px;
+    border-radius: 999px;
+    background: var(--accent);
+    pointer-events: none;
+  }
+
+  .mail-rule-item[data-drop-position="before"]::before {
+    inset-block-start: -0.3125rem;
+  }
+
+  .mail-rule-item[data-drop-position="after"]::after {
+    inset-block-end: -0.3125rem;
+  }
+
+  .mail-rule-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: start;
+    gap: 0.75rem;
+  }
+
+  @media (width < 600px) {
+    .mail-rule-row {
+      grid-template-columns: auto minmax(0, 1fr);
+    }
+
+    .mail-rule-controls {
+      grid-column: 1 / -1;
+      justify-content: flex-end;
+    }
+  }
+
+  .mail-rule-order-controls {
+    @apply flex items-center gap-0.5 pt-0.5;
+  }
+
+  .mail-rule-drag-handle {
+    @apply inline-flex size-7 items-center justify-center rounded-md;
+    color: var(--text-secondary);
+    cursor: grab;
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  .mail-rule-drag-handle:hover,
+  .mail-rule-drag-handle:focus-visible {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .mail-rule-drag-handle:active {
+    cursor: grabbing;
+  }
+
+  .mail-rule-drag-handle:disabled {
+    cursor: default;
+    opacity: 0.35;
+  }
+
+  .mail-rule-step-buttons {
+    @apply flex flex-col;
+  }
+
+  .mail-rule-step-button {
+    @apply inline-flex size-6 items-center justify-center rounded;
+    color: var(--text-secondary);
+  }
+
+  .mail-rule-step-button:not(:disabled):hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .mail-rule-step-button:disabled {
+    opacity: 0.3;
+    cursor: not-allowed;
+  }
+
+  .mail-rule-body {
+    @apply grid min-w-0 gap-1 text-sm;
+  }
+
+  .mail-rule-heading {
+    @apply flex flex-wrap items-center gap-2;
+  }
+
+  .mail-rule-name {
+    @apply truncate font-semibold;
+    color: var(--text-primary);
+  }
+
+  .mail-rule-badge {
+    @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium;
+    background: var(--bg-subtle);
+    color: var(--text-secondary);
+    border: 1px solid var(--border-hairline);
+  }
+
+  :root[data-surface="flat"] .mail-rule-badge {
+    background: var(--bg-canvas);
+  }
+
+  .mail-rule-badge-swatch {
+    @apply size-2 shrink-0 rounded-full;
+    background: var(--mail-account-color, var(--accent));
+  }
+
+  .mail-rule-warning {
+    @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium;
+    background: color-mix(in oklab, var(--status-warn) 14%, transparent);
+    color: var(--status-warn);
+    border: 1px solid color-mix(in oklab, var(--status-warn) 40%, transparent);
+  }
+
+  .mail-rule-summary {
+    @apply m-0 text-xs leading-relaxed;
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+  }
+
+  .mail-rule-summary strong {
+    font-weight: 500;
+    color: var(--text-primary);
+  }
+
+  .mail-rule-stats {
+    @apply m-0 text-xs tabular-nums;
+    color: var(--text-muted);
+  }
+
+  .mail-rule-controls {
+    @apply flex shrink-0 flex-wrap items-center gap-2;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .mail-rule-item {
+      transition: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .mail-rule-item,
+    .mail-rule-badge,
+    .mail-rule-warning {
+      border: 1px solid CanvasText;
+    }
+
+    .mail-rule-warning {
+      background: Canvas;
+      color: CanvasText;
+    }
+
+    .mail-rule-item[data-drop-position="before"]::before,
+    .mail-rule-item[data-drop-position="after"]::after {
+      background: Highlight;
+    }
+  }
+}
