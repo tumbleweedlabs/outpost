@@ -249,3 +249,180 @@ test('shows Calendar attendee suggestions across keystrokes without stale Enter 
     await page.unroute('**/api/v1/contacts/search*');
   }
 });
+
+test('answers a recurring email invitation for this event only or all events and shows per-occurrence attendee badges', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  const me = fakeMail.username;
+  await post(context, origin, '/auth/setup', admin);
+  const prefsURL = origin + '/api/v1/me/preferences';
+  const curPrefs = await context.request.get(prefsURL);
+  await expect(curPrefs).toBeOK();
+  await expect(await context.request.patch(prefsURL, {
+    headers: { Origin: origin, 'If-Match': curPrefs.headers().etag ?? '*' },
+    data: { calendar_timezone: 'UTC' },
+  })).toBeOK();
+
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+    smtp_host: fakeMail.smtpHost,
+    smtp_port: fakeMail.smtpPort,
+    smtp_security: 'local_bridge',
+  });
+
+  const recurringInvite = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
+    'BEGIN:VEVENT',
+    'UID:weekly-standup-rsvp@example.com',
+    'SEQUENCE:0',
+    'DTSTAMP:20270101T120000Z',
+    'DTSTART:20270315T100000Z',
+    'DTEND:20270315T110000Z',
+    'RRULE:FREQ=WEEKLY;COUNT=3',
+    'SUMMARY:Weekly standup',
+    'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
+    'ATTENDEE;CN=Ada Organizer;PARTSTAT=ACCEPTED:mailto:ada@example.com',
+    'ATTENDEE;CN=Bob Guest;PARTSTAT=TENTATIVE:mailto:bob@example.com',
+    'ATTENDEE;CN=Cy Guest;PARTSTAT=NEEDS-ACTION:mailto:cy@example.com',
+    `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${me}`,
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+
+  const rawMail = [
+    'From: Ada Organizer <ada@example.com>',
+    `To: ${me}`,
+    'Subject: Invitation: Weekly standup',
+    'Message-ID: <weekly-standup-1@example.com>',
+    'Date: Fri, 01 Jan 2027 12:00:00 +0000',
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/alternative; boundary="alt"',
+    '',
+    '--alt',
+    'Content-Type: text/plain; charset=utf-8',
+    '',
+    'Join the weekly standup.',
+    '--alt',
+    'Content-Type: text/calendar; charset=utf-8; method=REQUEST',
+    '',
+    recurringInvite,
+    '--alt--',
+    '',
+  ].join('\r\n');
+
+  await fakeMail.deliverMessage({ subject: 'Invitation: Weekly standup', body: '', raw: rawMail });
+  await post(context, origin, `/mail/accounts/${account.id}/sync`);
+  await expect.poll(async () => {
+    const resp = await context.request.get(origin + '/api/v1/mail/messages');
+    const body = (await resp.json()) as { items?: { id: string; subject: string }[] };
+    return body.items?.find((m) => m.subject === 'Invitation: Weekly standup')?.id ?? '';
+  }).not.toBe('');
+
+  const listResp = await context.request.get(origin + '/api/v1/mail/messages');
+  const messageID = ((await listResp.json()) as { items: { id: string; subject: string }[] }).items.find(
+    (m) => m.subject === 'Invitation: Weekly standup',
+  )!.id;
+  const calendarsResp = await context.request.get(origin + '/api/v1/calendars');
+  const calendarID = ((await calendarsResp.json()) as { items: { id: string }[] }).items[0]!.id;
+
+  // Accept the whole series once from Mail so it is saved in Calendar as an email invitation.
+  await post(context, origin, `/mail/messages/${messageID}/invitation/response`, {
+    status: 'accepted',
+    calendar_id: calendarID,
+  });
+  await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(1);
+
+  const requestedRecurrenceIDs: string[] = [];
+  const submittedResponses: unknown[] = [];
+  await page.route('**/api/v1/calendar/events/*', async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (req.method() === 'GET' && url.searchParams.has('recurrence_id')) {
+      requestedRecurrenceIDs.push(url.searchParams.get('recurrence_id')!);
+    }
+    await route.continue();
+  });
+  await page.route('**/api/v1/calendar/events/*/response', async (route) => {
+    submittedResponses.push(route.request().postDataJSON());
+    await route.continue();
+  });
+
+  try {
+    await page.goto('/calendar?view=agenda&date=2027-03-15');
+    await page.getByRole('button', { name: 'Weekly standup', exact: true }).first().click();
+
+    const details = page.getByRole('dialog', { name: 'Weekly standup' });
+    const attendees = details.getByTestId('calendar-attendee-statuses');
+    await expect(attendees.getByRole('listitem').filter({ hasText: 'ada@example.com' })).toContainText('Accepted');
+    await expect(attendees.getByRole('listitem').filter({ hasText: 'bob@example.com' })).toContainText('Maybe');
+    await expect(attendees.getByRole('listitem').filter({ hasText: 'cy@example.com' })).toContainText('Pending');
+    await expect(attendees.getByRole('listitem').filter({ hasText: me })).toContainText('Accepted');
+    expect(requestedRecurrenceIDs).toContain('2027-03-15T10:00:00Z');
+
+    const answerGroup = details.getByRole('group', { name: 'Your answer' });
+    await expect(answerGroup.getByRole('button', { name: 'Accept' })).toHaveAttribute('aria-pressed', 'true');
+
+    // Decline just this occurrence: prompt offers only "This event only" and "All events".
+    await answerGroup.getByRole('button', { name: 'Decline' }).click();
+    const prompt = page.getByRole('dialog', { name: 'Decline recurring event' });
+    await expect(prompt.getByRole('button', { name: 'This event only' })).toBeVisible();
+    await expect(prompt.getByRole('button', { name: 'All events' })).toBeVisible();
+    await expect(prompt.getByText(/This and following/i)).toHaveCount(0);
+
+    await prompt.getByRole('button', { name: 'This event only' }).click();
+    await expect(prompt).toBeHidden();
+    await expect(details).toBeVisible();
+    await expect(details.getByRole('group', { name: 'Your answer' }).getByRole('button', { name: 'Decline' }))
+      .toHaveAttribute('aria-pressed', 'true');
+    await expect(details.getByTestId('calendar-attendee-statuses').getByRole('listitem').filter({ hasText: me }))
+      .toContainText('Declined');
+    await expect(details.getByText('This series changed.')).toHaveCount(0);
+
+    expect(submittedResponses[0]).toEqual({
+      status: 'declined',
+      scope: 'occurrence',
+      recurrence_id: '2027-03-15T10:00:00Z',
+    });
+
+    await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(2);
+    const secondReply = (await fakeMail.smtpMessages())[1]!;
+    expect(secondReply.data).toContain('METHOD:REPLY');
+    expect(secondReply.data).toContain('RECURRENCE-ID');
+    expect(secondReply.data).toMatch(/PARTSTAT=(3D)?DECLINED/);
+
+    // Check occurrence 2 (next week): Alice is still Accepted there.
+    await page.goto('/calendar?view=agenda&date=2027-03-22');
+    await page.getByRole('button', { name: 'Weekly standup', exact: true }).first().click();
+    const occ2 = page.getByRole('dialog', { name: 'Weekly standup' });
+    await expect(occ2.getByRole('group', { name: 'Your answer' }).getByRole('button', { name: 'Accept' }))
+      .toHaveAttribute('aria-pressed', 'true');
+    await expect(occ2.getByTestId('calendar-attendee-statuses').getByRole('listitem').filter({ hasText: me }))
+      .toContainText('Accepted');
+
+    // Answer "Maybe" for "All events".
+    await occ2.getByRole('group', { name: 'Your answer' }).getByRole('button', { name: 'Maybe' }).click();
+    const maybePrompt = page.getByRole('dialog', { name: 'Answer Maybe to recurring event' });
+    await maybePrompt.getByRole('button', { name: 'All events' }).click();
+    await expect(maybePrompt).toBeHidden();
+    await expect(occ2.getByRole('group', { name: 'Your answer' }).getByRole('button', { name: 'Maybe' }))
+      .toHaveAttribute('aria-pressed', 'true');
+    await expect(occ2.getByTestId('calendar-attendee-statuses').getByRole('listitem').filter({ hasText: me }))
+      .toContainText('Maybe');
+
+    expect(submittedResponses[1]).toEqual({
+      status: 'tentative',
+      scope: 'series',
+    });
+
+    // Occurrence 1 now reflects the series-wide Maybe answer as well.
+    await page.goto('/calendar?view=agenda&date=2027-03-15');
+    await page.getByRole('button', { name: 'Weekly standup', exact: true }).first().click();
+    await expect(page.getByRole('dialog', { name: 'Weekly standup' })
+      .getByTestId('calendar-attendee-statuses').getByRole('listitem').filter({ hasText: me }))
+      .toContainText('Maybe');
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+  }
+});

@@ -58,10 +58,65 @@ function partyLabel(party: { name?: string; address: string }) {
   return party.name ? `${party.name} <${party.address}>` : party.address;
 }
 
-function applyLabel(invitation: InvitationView) {
-  if (invitation.method === 'cancel') return 'Remove from Calendar';
-  if (invitation.method === 'reply') return 'Update guest list';
-  return 'Update event';
+export interface InviteCardState {
+  kind: string;
+  choosing: boolean;
+  noCalendar: boolean;
+  canAnswer: boolean;
+  canApply: boolean;
+  applyLabel: string;
+  occurrenceIndicator: boolean;
+  responseNote?: string;
+}
+
+/** Derives UI state, action availability, and guidance copy for a Mail invitation card. */
+export function getInviteCardState(
+  invitation: InvitationView,
+  calendars: readonly InviteCalendarChoice[] = [],
+): InviteCardState {
+  const { method } = invitation;
+  const cancelled = method === 'cancel';
+  const choosing = method === 'request' && !invitation.saved && invitation.can_reply;
+  const noCalendar = choosing && calendars.length === 0;
+  const canAnswer = method === 'request' && invitation.can_reply && !noCalendar;
+  const kind = cancelled
+    ? 'Cancelled event'
+    : method === 'reply'
+      ? 'Answer to your invitation'
+      : invitation.state === 'newer' && invitation.saved
+        ? 'Updated invitation'
+        : 'Invitation';
+  const applyLabel = cancelled
+    ? 'Remove from Calendar'
+    : method === 'reply'
+      ? 'Update guest list'
+      : 'Update event';
+
+  let responseNote: string | undefined;
+  if (method === 'request') {
+    if (!invitation.can_reply && invitation.reply_blocked_reason) {
+      responseNote = invitation.reply_blocked_reason;
+    } else if (noCalendar) {
+      responseNote = 'Add a Calendar that isn’t synced or read-only to save email invitations and answer them.';
+    } else if (invitation.saved?.synced && invitation.can_reply) {
+      responseNote = invitation.occurrence
+        ? 'Your answer for this occurrence goes through your synced Calendar.'
+        : 'Your answer goes through your synced Calendar.';
+    } else if (invitation.occurrence && canAnswer) {
+      responseNote = 'Your answer applies to this occurrence only.';
+    }
+  }
+
+  return {
+    kind,
+    choosing,
+    noCalendar,
+    canAnswer,
+    canApply: invitation.can_apply,
+    applyLabel,
+    occurrenceIndicator: invitation.occurrence,
+    responseNote,
+  };
 }
 
 export function InviteCard({
@@ -99,30 +154,34 @@ export function InviteCard({
   const showUrl = Boolean(invitation.url) && (!join || urlHref !== join.href);
   const clashes = invitation.clashes ?? [];
   const changes = invitation.changes ?? [];
-  // A new invitation answered by email is saved in a local Calendar first.
-  const choosing = method === 'request' && !invitation.saved && invitation.can_reply;
-  const noCalendar = choosing && calendars.length === 0;
-  const canAnswer = invitation.can_reply && !noCalendar;
-  const kind = cancelled
-    ? 'Cancelled event'
-    : method === 'reply'
-      ? 'Answer to your invitation'
-      : invitation.state === 'newer' && invitation.saved
-        ? 'Updated invitation'
-        : 'Invitation';
+  const state = getInviteCardState(invitation, calendars);
 
   return (
-    <section className="mail-invite-card" aria-labelledby={id} data-method={method} data-testid="mail-invite-card">
+    <section
+      className="mail-invite-card"
+      aria-labelledby={id}
+      data-method={method}
+      data-occurrence={state.occurrenceIndicator ? 'true' : undefined}
+      data-testid="mail-invite-card"
+    >
       <header className="mail-invite-header">
         {cancelled ? <CalendarX2 size={18} aria-hidden="true" /> : <CalendarDays size={18} aria-hidden="true" />}
         <div className="mail-invite-title">
-          <p className="mail-invite-kind">{kind}</p>
+          <div className="mail-invite-kind-row">
+            <p className="mail-invite-kind">{state.kind}</p>
+            {state.occurrenceIndicator && (
+              <span className="mail-invite-occurrence" data-testid="mail-invite-occurrence-badge">
+                One occurrence
+              </span>
+            )}
+          </div>
           <h3 id={id}>{invitation.summary || '(No title)'}</h3>
         </div>
       </header>
       {invitation.replier && (
         <p className="mail-invite-reply">
-          {partyLabel(invitation.replier)} {replyVerbs[invitation.replier.status ?? ''] ?? 'answered'} this event.
+          {partyLabel(invitation.replier)} {replyVerbs[invitation.replier.status ?? ''] ?? 'answered'}{' '}
+          {invitation.occurrence ? 'one occurrence of this event.' : 'this event.'}
         </p>
       )}
       <dl className="mail-invite-details">
@@ -130,7 +189,6 @@ export function InviteCard({
         <dd>
           <time dateTime={invitation.start}>{when}</time>
           {invitation.recurrence_summary && <span className="muted"> · {invitation.recurrence_summary}</span>}
-          {invitation.occurrence && <span className="muted"> · One occurrence</span>}
         </dd>
         {invitation.location && (
           <>
@@ -212,7 +270,7 @@ export function InviteCard({
           </span>
         </p>
       )}
-      {invitation.can_apply && (
+      {state.canApply && (
         <div className="mail-invite-actions">
           <button
             type="button"
@@ -222,13 +280,13 @@ export function InviteCard({
               if (!pending) onApply?.();
             }}
           >
-            {applyLabel(invitation)}
+            {state.applyLabel}
           </button>
         </div>
       )}
       {method === 'request' && (
         <div className="mail-invite-respond">
-          {choosing && calendars.length > 0 && (
+          {state.choosing && calendars.length > 0 && (
             <label className="mail-invite-calendar">
               <span>Save to</span>
               <select
@@ -251,26 +309,18 @@ export function InviteCard({
                 type="button"
                 className="secondary-button"
                 aria-pressed={invitation.status === status}
-                aria-disabled={pending || !canAnswer || undefined}
+                aria-disabled={pending || !state.canAnswer || undefined}
                 onClick={() => {
-                  if (!pending && canAnswer && invitation.status !== status) onRespond?.(status);
+                  if (!pending && state.canAnswer && (!invitation.saved || invitation.status !== status)) {
+                    onRespond?.(status);
+                  }
                 }}
               >
                 {label}
               </button>
             ))}
           </div>
-          {!invitation.can_reply && invitation.reply_blocked_reason && (
-            <p className="mail-invite-note muted">{invitation.reply_blocked_reason}</p>
-          )}
-          {noCalendar && (
-            <p className="mail-invite-note muted">
-              Add a Calendar that isn’t synced or read-only to save email invitations and answer them.
-            </p>
-          )}
-          {invitation.saved?.synced && invitation.can_reply && (
-            <p className="mail-invite-note muted">Your answer goes through your synced Calendar.</p>
-          )}
+          {state.responseNote && <p className="mail-invite-note muted">{state.responseNote}</p>}
         </div>
       )}
       {error && (

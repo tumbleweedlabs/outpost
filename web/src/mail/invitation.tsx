@@ -34,6 +34,10 @@ export function MailInvitation({ userID, messageID }: { userID: string; messageI
 
   const settle = (next: typeof view) => {
     queryClient.setQueryData(invitationKey(userID, messageID), next ?? null);
+    void queryClient.invalidateQueries({
+      queryKey: ['mail', userID, 'invitation'],
+      predicate: (query) => query.queryKey[3] !== messageID,
+    });
     void queryClient.invalidateQueries({ queryKey: ['calendar', userID] });
     void queryClient.invalidateQueries({ queryKey: preferencesQuery(userID).queryKey });
   };

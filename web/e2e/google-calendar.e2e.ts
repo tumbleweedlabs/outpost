@@ -213,21 +213,166 @@ test('answers an invitation from the event details', async ({ page, context, ori
     const current = await context.request.get(origin + '/api/v1/calendar/events/' + event.id);
     await route.fulfill({ json: { ...await current.json(), participation }, headers: { ETag: event.etag } });
   });
-  await page.goto('/calendar?view=agenda&date=2027-03-09');
-  await page.getByRole('button', { name: event.summary, exact: true }).first().click();
-  const details = page.getByRole('dialog', { name: event.summary });
-  const answer = details.getByRole('group', { name: 'You have not answered this invitation.' });
-  for (const name of ['Accept', 'Maybe', 'Decline']) {
-    await expect(answer.getByRole('button', { name })).toHaveAttribute('aria-pressed', 'false');
+  try {
+    await page.goto('/calendar?view=agenda&date=2027-03-09');
+    await page.getByRole('button', { name: event.summary, exact: true }).first().click();
+    const details = page.getByRole('dialog', { name: event.summary });
+    const answer = details.getByRole('group', { name: 'You have not answered this invitation.' });
+    for (const name of ['Accept', 'Maybe', 'Decline']) {
+      await expect(answer.getByRole('button', { name })).toHaveAttribute('aria-pressed', 'false');
+    }
+    await answer.getByRole('button', { name: 'Maybe' }).click();
+    const answered = details.getByRole('group', { name: 'Your answer' });
+    await expect(answered.getByRole('button', { name: 'Maybe' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(details).toBeVisible();
+    await answered.getByRole('button', { name: 'Decline' }).click();
+    await expect(answered.getByRole('button', { name: 'Decline' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(answered.getByRole('button', { name: 'Maybe' })).toHaveAttribute('aria-pressed', 'false');
+    expect(answers).toEqual([{ status: 'tentative', ifMatch: event.etag }, { status: 'declined', ifMatch: expect.any(String) }]);
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
   }
-  await answer.getByRole('button', { name: 'Maybe' }).click();
-  const answered = details.getByRole('group', { name: 'Your answer' });
-  await expect(answered.getByRole('button', { name: 'Maybe' })).toHaveAttribute('aria-pressed', 'true');
-  await expect(details).toBeVisible();
-  await answered.getByRole('button', { name: 'Decline' }).click();
-  await expect(answered.getByRole('button', { name: 'Decline' })).toHaveAttribute('aria-pressed', 'true');
-  await expect(answered.getByRole('button', { name: 'Maybe' })).toHaveAttribute('aria-pressed', 'false');
-  expect(answers).toEqual([{ status: 'tentative', ifMatch: event.etag }, { status: 'declined', ifMatch: expect.any(String) }]);
+});
+
+test('answers a recurring synced invitation for this event only or all events with occurrence badges', async ({
+  page,
+  context,
+  origin,
+}) => {
+  await post(context, origin, '/auth/setup', {
+    email: 'google-recurring-rsvp@example.test',
+    password: 'outpost Google recurring RSVP password',
+  });
+  const prefsURL = origin + '/api/v1/me/preferences';
+  const curPrefs = await context.request.get(prefsURL);
+  await expect(curPrefs).toBeOK();
+  await expect(await context.request.patch(prefsURL, {
+    headers: { Origin: origin, 'If-Match': curPrefs.headers().etag ?? '*' },
+    data: { calendar_timezone: 'UTC' },
+  })).toBeOK();
+
+  const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
+  const event = await post<{ id: string; etag: string; summary: string }>(context, origin, '/calendar/events', {
+    calendar_id: calendar.id,
+    summary: 'Team sync',
+    start: '2027-03-09T10:00:00',
+    end: '2027-03-09T11:00:00',
+    timezone: 'UTC',
+    recurrence: { frequency: 'weekly', interval: 1, count: 3 },
+    attendees: ['organizer@example.test', 'jane@example.test'],
+  });
+
+  const occ1 = '2027-03-09T10:00:00Z';
+  const occStatus: Record<string, 'accepted' | 'tentative' | 'declined' | 'needs_action'> = {
+    [occ1]: 'needs_action',
+  };
+  let seriesStatus: 'accepted' | 'tentative' | 'declined' | 'needs_action' = 'needs_action';
+  let version = 1;
+  let currentETag = event.etag;
+  const getRecurrenceIDs: (string | null)[] = [];
+  const posted: { body: unknown; ifMatch?: string }[] = [];
+
+  const statusFor = (rid: string | null) => (rid && occStatus[rid]) || seriesStatus;
+  const attendeesFor = (status: 'accepted' | 'tentative' | 'declined' | 'needs_action') => [
+    { email: 'organizer@example.test', name: 'Organizer', role: 'chair', status: 'accepted' as const },
+    { email: 'jane@example.test', name: 'Jane', role: 'required', status },
+  ];
+
+  await page.route((url) => url.pathname === `/api/v1/calendar/events/${event.id}`, async (route) => {
+    const rid = new URL(route.request().url()).searchParams.get('recurrence_id');
+    getRecurrenceIDs.push(rid);
+    const response = await route.fetch();
+    const status = statusFor(rid);
+    await route.fulfill({
+      response,
+      headers: { ...response.headers(), ETag: currentETag },
+      json: {
+        ...await response.json(),
+        etag: currentETag,
+        participation: status,
+        attendee_statuses: attendeesFor(status),
+      },
+    });
+  });
+
+  await page.route(`**/api/v1/calendar/events/${event.id}/response`, async (route) => {
+    const body = route.request().postDataJSON() as {
+      status: 'accepted' | 'tentative' | 'declined';
+      scope?: 'occurrence' | 'series';
+      recurrence_id?: string;
+    };
+    posted.push({ body, ifMatch: route.request().headers()['if-match'] });
+    version += 1;
+    currentETag = `"rsvp-v${version}"`;
+    if (body.scope === 'occurrence' && body.recurrence_id) {
+      occStatus[body.recurrence_id] = body.status;
+    } else {
+      seriesStatus = body.status;
+      occStatus[occ1] = body.status;
+    }
+    const current = await context.request.get(origin + '/api/v1/calendar/events/' + event.id);
+    const status = body.scope === 'occurrence' ? statusFor(body.recurrence_id ?? null) : seriesStatus;
+    await route.fulfill({
+      headers: { ETag: currentETag },
+      json: {
+        ...await current.json(),
+        etag: currentETag,
+        participation: status,
+        attendee_statuses: attendeesFor(status),
+      },
+    });
+  });
+
+  try {
+    await page.goto('/calendar?view=agenda&date=2027-03-09');
+    await page.getByRole('button', { name: event.summary, exact: true }).first().click();
+
+    const details = page.getByRole('dialog', { name: event.summary });
+    await expect(details.getByTestId('calendar-attendee-statuses').getByRole('listitem').filter({ hasText: 'organizer@example.test' }))
+      .toContainText('Accepted');
+    await expect(details.getByTestId('calendar-attendee-statuses').getByRole('listitem').filter({ hasText: 'jane@example.test' }))
+      .toContainText('Pending');
+    expect(getRecurrenceIDs).toContain(occ1);
+
+    const unanswered = details.getByRole('group', { name: 'You have not answered this invitation.' });
+    await unanswered.getByRole('button', { name: 'Decline' }).click();
+    const declinePrompt = page.getByRole('dialog', { name: 'Decline recurring event' });
+    await expect(declinePrompt.getByRole('button', { name: 'This event only' })).toBeVisible();
+    await expect(declinePrompt.getByRole('button', { name: 'All events' })).toBeVisible();
+    await expect(declinePrompt.getByText(/This and following/i)).toHaveCount(0);
+    await declinePrompt.getByRole('button', { name: 'This event only' }).click();
+    await expect(declinePrompt).toBeHidden();
+
+    // Details stay open with updated ETag (no stale-selection warning) and Declined badge.
+    await expect(details.getByRole('group', { name: 'Your answer' }).getByRole('button', { name: 'Decline' }))
+      .toHaveAttribute('aria-pressed', 'true');
+    await expect(details.getByTestId('calendar-attendee-statuses').getByRole('listitem').filter({ hasText: 'jane@example.test' }))
+      .toContainText('Declined');
+    await expect(details.getByText('This series changed.')).toHaveCount(0);
+
+    // Follow up immediately with Accept -> All events using the updated ETag.
+    await details.getByRole('group', { name: 'Your answer' }).getByRole('button', { name: 'Accept' }).click();
+    const acceptPrompt = page.getByRole('dialog', { name: 'Accept recurring event' });
+    await acceptPrompt.getByRole('button', { name: 'All events' }).click();
+    await expect(acceptPrompt).toBeHidden();
+    await expect(details.getByRole('group', { name: 'Your answer' }).getByRole('button', { name: 'Accept' }))
+      .toHaveAttribute('aria-pressed', 'true');
+    await expect(details.getByTestId('calendar-attendee-statuses').getByRole('listitem').filter({ hasText: 'jane@example.test' }))
+      .toContainText('Accepted');
+
+    expect(posted).toEqual([
+      {
+        body: { status: 'declined', scope: 'occurrence', recurrence_id: occ1 },
+        ifMatch: event.etag,
+      },
+      {
+        body: { status: 'accepted', scope: 'series' },
+        ifMatch: '"rsvp-v2"',
+      },
+    ]);
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+  }
 });
 
 // The smoke Instance's public URL is plain HTTP, so the real backend says
