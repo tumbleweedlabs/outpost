@@ -49,7 +49,7 @@ export const settingsGroups: { label: string; sections: SettingsSection[] }[] = 
     sections: [
       { id: 'mail', label: 'Mail', icon: Mail, to: '/settings/mail', keywords: ['email', 'accounts', 'imap', 'smtp'] },
       { id: 'calendar', label: 'Calendar', icon: CalendarDays, to: '/settings/calendar',
-        keywords: ['default calendar', 'week start', 'monday', 'sunday', 'time format', '24 hour', '12 hour', 'time zone', 'timezone', 'birthdays', 'tasks', 'caldav', 'import', 'ics', 'webcal', 'preferences'] },
+        keywords: ['default calendar', 'week start', 'monday', 'sunday', 'time format', '24 hour', '12 hour', 'time zone', 'timezone', 'birthdays', 'tasks', 'caldav', 'invites', 'invitations', 'auto-apply', 'import', 'ics', 'webcal', 'preferences'] },
       { id: 'calendar-contacts', label: 'Calendar & Contacts', title: 'Calendar & contacts accounts', icon: CalendarSync,
         to: '/settings/calendar-contacts', keywords: ['sync', 'dav', 'caldav', 'carddav', 'google', 'icloud'] },
       { id: 'tasks', label: 'Tasks', icon: SquareCheckBig, to: '/settings/tasks',
@@ -87,6 +87,13 @@ export const settingsControls: SettingsControl[] = [
   { id: 'calendar-birthdays-dav', label: 'Birthdays on other devices', section: 'calendar', hash: 'calendar-birthdays-dav', keywords: ['birthdays', 'caldav', 'dav', 'show on other devices', 'other devices', 'apple calendar', 'thunderbird', 'calendar'] },
   { id: 'calendar-tasks', label: 'Show Tasks calendar', section: 'calendar', hash: 'calendar-tasks', keywords: ['tasks', 'due dates', 'calendar'] },
   { id: 'calendar-tasks-dav', label: 'Tasks on other devices', section: 'calendar', hash: 'calendar-tasks-dav', keywords: ['tasks', 'caldav', 'dav', 'show on other devices', 'other devices', 'apple calendar', 'thunderbird', 'calendar'] },
+  {
+    id: 'calendar-auto-apply-trusted-mail-updates',
+    label: 'Automatically apply trusted invite updates',
+    section: 'calendar',
+    hash: 'calendar-auto-apply-trusted-mail-updates',
+    keywords: ['auto-apply', 'auto apply', 'automatic', 'trusted', 'verified', 'invites', 'invitations', 'updates', 'cancellations', 'guest replies', 'rsvp', 'email', 'mail', 'calendar'],
+  },
   { id: 'calendar-import', label: 'Import events', section: 'calendar', hash: 'calendar-import', keywords: ['import', 'ics', 'ical', 'icalendar', 'calendar'] },
   { id: 'webcal-handler', label: 'Calendar link handler', section: 'calendar', hash: 'webcal-handler', keywords: ['default calendar link handler', 'webcal', 'protocol handler', 'calendar links', 'subscription', 'calendar'] },
   { id: 'dav-address', label: 'Use on other devices', section: 'calendar-contacts', hash: 'dav-address', keywords: ['caldav', 'carddav', 'dav', 'server address', 'iphone', 'thunderbird'] },

@@ -109,6 +109,12 @@ test.describe('Settings at desktop size', () => {
         target: () => page.getByRole('switch', { name: 'Show on other devices: Tasks', exact: true }),
       },
       {
+        query: 'auto-apply',
+        option: /Automatically apply trusted invite updates/,
+        hash: 'calendar-auto-apply-trusted-mail-updates',
+        target: () => page.getByRole('switch', { name: 'Automatically apply trusted invite updates', exact: true }),
+      },
+      {
         query: 'import events',
         option: /Import events/,
         hash: 'calendar-import',
@@ -155,6 +161,7 @@ test.describe('Settings at desktop size', () => {
         await expect(parentRow).toBeVisible();
         await expect(nestedRow).toBeVisible();
         await expect(page.locator('#calendar-tasks-dav')).toBeVisible();
+        await expect(page.locator('#calendar-auto-apply-trusted-mail-updates')).toBeVisible();
 
         const metrics = await page.evaluate(() => {
           const group = document.querySelector<HTMLElement>('.calendar-settings')!;
@@ -676,6 +683,47 @@ test.describe('Settings at desktop size', () => {
       'Automatic',
       'Calendar',
     ]);
+  });
+
+  test('Calendar auto-apply trusted invite updates switch defaults Off, persists across reload, and explains scope', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/setup', admin);
+    await page.goto('/settings/calendar');
+
+    const section = page.getByTestId('calendar-invitations-section');
+    await expect(section.getByRole('heading', { name: 'Email invitations', exact: true })).toBeVisible();
+    const toggle = section.getByRole('switch', { name: 'Automatically apply trusted invite updates', exact: true });
+    await expect(toggle).toBeVisible();
+    await expect(toggle).not.toBeChecked();
+    await expect(section).toContainText('verified email updates, cancellations, and guest replies');
+    await expect(section).toContainText('Brand-new invites and time proposals wait for your review.');
+
+    const waitPrefPatch = () =>
+      page.waitForResponse((response) =>
+        response.url().endsWith('/api/v1/me/preferences')
+        && response.request().method() === 'PATCH'
+        && response.ok(),
+      );
+
+    let patch = waitPrefPatch();
+    await toggle.click();
+    await patch;
+    await expect(toggle).toBeChecked();
+    await expect(page.locator('#calendar-auto-apply-trusted-mail-updates .saved-mark-text')).toBeVisible();
+
+    await page.reload();
+    await expect(toggle).toBeChecked();
+    const savedOn = (await (await context.request.get(origin + '/api/v1/me/preferences')).json()) as {
+      calendar_auto_apply_trusted_mail_updates: boolean;
+    };
+    expect(savedOn.calendar_auto_apply_trusted_mail_updates).toBe(true);
+
+    patch = waitPrefPatch();
+    await toggle.click();
+    await patch;
+    await expect(toggle).not.toBeChecked();
+
+    await page.reload();
+    await expect(toggle).not.toBeChecked();
   });
 
   test('Tasks settings configures auto-archive and default reminders with persistence, Ctrl+K, and sidebar link', async ({ page, context, origin }) => {

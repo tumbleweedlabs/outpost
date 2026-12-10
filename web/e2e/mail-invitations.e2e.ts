@@ -825,3 +825,435 @@ test('proposes a new time from Mail and handles incoming counter-proposals and d
   await expect(untrustedDeclineCard).toContainText('Time proposal declined');
   await expect(untrustedDeclineCard.getByTestId('mail-invite-untrusted-warning')).toContainText('organizer');
 });
+
+test('auto-applies verified updates, cancellations, and guest replies when enabled while preserving manual Apply when off or unverified', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setTimezone(context, origin, 'UTC');
+  const work = await post<components['schemas']['CalendarResource']>(context, origin, '/calendars', { name: 'Work' });
+
+  // Connect via hostname "localhost" so the receiving provider authserv-id matcher trusts
+  // "Authentication-Results: localhost; dmarc=pass ..." headers on verified messages.
+  const account = await post<components['schemas']['MailAccountResource']>(context, origin, '/mail/accounts', {
+    name: 'Personal',
+    email: fakeMail.username,
+    color: '#3b82f6',
+    provider: 'generic',
+    imap_host: 'localhost',
+    imap_port: fakeMail.imapPort,
+    imap_security: 'local_bridge',
+    imap_username: fakeMail.username,
+    imap_password: fakeMail.password,
+    smtp_host: fakeMail.smtpHost,
+    smtp_port: fakeMail.smtpPort,
+    smtp_security: 'local_bridge',
+  });
+
+  // Run an initial sync first so INBOX establishes its arrival floor before test messages arrive.
+  await post(context, origin, `/mail/accounts/${account.id}/sync`);
+  await expect
+    .poll(async () => {
+      const resp = await context.request.get(`${origin}/api/v1/mail/folders?account_id=${account.id}`);
+      const body = (await resp.json()) as { items?: { role?: string; last_synced_at?: string | null }[] };
+      const inbox = (body.items ?? []).find((f) => f.role === 'inbox');
+      return Boolean(inbox?.last_synced_at);
+    })
+    .toBe(true);
+
+  const authMessage = (options: {
+    from: string;
+    subject: string;
+    id: string;
+    method: string;
+    calendar: string;
+    authHeader?: string;
+  }) =>
+    [
+      ...(options.authHeader ? [options.authHeader] : []),
+      `From: ${options.from}`,
+      `To: ${me}`,
+      `Subject: ${options.subject}`,
+      `Message-ID: <${options.id}@example.com>`,
+      `Date: ${new Date().toUTCString()}`,
+      'MIME-Version: 1.0',
+      'Content-Type: multipart/alternative; boundary="alt"',
+      '',
+      '--alt',
+      'Content-Type: text/plain; charset=utf-8',
+      '',
+      'Invitation update.',
+      '--alt',
+      `Content-Type: text/calendar; charset=utf-8; method=${options.method}`,
+      '',
+      options.calendar,
+      '--alt--',
+      '',
+    ].join('\r\n');
+
+  const makeEventICS = (options: {
+    uid: string;
+    method: 'REQUEST' | 'CANCEL';
+    sequence: number;
+    start: string;
+    end: string;
+    summary: string;
+    location: string;
+  }) =>
+    [
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', `METHOD:${options.method}`,
+      'BEGIN:VEVENT',
+      `UID:${options.uid}`,
+      `SEQUENCE:${options.sequence}`,
+      `DTSTAMP:2029120${options.sequence + 1}T120000Z`,
+      `DTSTART:${options.start}`,
+      `DTEND:${options.end}`,
+      `SUMMARY:${options.summary}`,
+      `LOCATION:${options.location}`,
+      'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
+      'ATTENDEE;CN=Ada Organizer;PARTSTAT=ACCEPTED:mailto:ada@example.com',
+      `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${me}`,
+      ...(options.method === 'CANCEL' ? ['STATUS:CANCELLED'] : []),
+      'END:VEVENT', 'END:VCALENDAR', '',
+    ].join('\r\n');
+
+  // Seed initial invite and accept it into Work so it exists locally.
+  await deliver(
+    context,
+    origin,
+    fakeMail,
+    account.id,
+    'Auto invite: Trail planning',
+    authMessage({
+      from: 'Ada Organizer <ada@example.com>',
+      subject: 'Auto invite: Trail planning',
+      id: 'auto-init-1',
+      method: 'REQUEST',
+      calendar: makeEventICS({
+        uid: 'auto-trail@example.com',
+        method: 'REQUEST',
+        sequence: 0,
+        start: '20300510T150000Z',
+        end: '20300510T160000Z',
+        summary: 'Trail planning',
+        location: 'Base camp',
+      }),
+      authHeader: 'Authentication-Results: localhost; dmarc=pass header.from=example.com',
+    }),
+  );
+
+  await page.goto('/mail');
+  const initCard = await open(page, 'Auto invite: Trail planning');
+  await initCard.getByRole('combobox', { name: 'Save to' }).selectOption(work.id);
+  const acceptResp = page.waitForResponse((r) => r.url().endsWith('/invitation/response') && r.request().method() === 'POST' && r.ok());
+  await initCard.getByRole('button', { name: 'Accept', exact: true }).click();
+  const acceptedBody = (await (await acceptResp).json()) as { invitation: components['schemas']['MailInvitation'] };
+  const eventID = acceptedBody.invitation.saved!.event_id;
+  await expect(initCard).toContainText('In your Calendar.');
+
+  // 1. With setting OFF (default): verified update, cancellation, and guest reply preserve native manual Apply buttons.
+  await deliver(
+    context,
+    origin,
+    fakeMail,
+    account.id,
+    'Off verified update: Trail planning',
+    authMessage({
+      from: 'Ada Organizer <ada@example.com>',
+      subject: 'Off verified update: Trail planning',
+      id: 'auto-off-req-1',
+      method: 'REQUEST',
+      calendar: makeEventICS({
+        uid: 'auto-trail@example.com',
+        method: 'REQUEST',
+        sequence: 1,
+        start: '20300510T160000Z',
+        end: '20300510T170000Z',
+        summary: 'Trail planning',
+        location: 'North gate',
+      }),
+      authHeader: 'Authentication-Results: localhost; dmarc=pass header.from=example.com',
+    }),
+  );
+  const offUpdateCard = await open(page, 'Off verified update: Trail planning');
+  await expect(offUpdateCard.getByRole('button', { name: 'Update event', exact: true })).toBeVisible();
+  await expect(offUpdateCard.getByTestId('mail-invite-auto-applied')).toHaveCount(0);
+
+  // Create a hosted event for guest reply checks (Off vs On).
+  const hosted = await post<components['schemas']['CalendarEventDocument']>(context, origin, '/calendar/events', {
+    calendar_id: work.id,
+    icalendar: [
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN',
+      'BEGIN:VEVENT',
+      'UID:auto-hosted-reply@example.test',
+      'SEQUENCE:0',
+      'DTSTAMP:20291201T120000Z',
+      'DTSTART:20300512T150000Z',
+      'DTEND:20300512T160000Z',
+      'SUMMARY:Architecture review',
+      `ORGANIZER;CN=Alice:mailto:${me}`,
+      'ATTENDEE;CN=Bob Guest;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bob@example.com',
+      'END:VEVENT', 'END:VCALENDAR', '',
+    ].join('\r\n'),
+  });
+
+  const makeReplyICS = (stamp: string, partstat: 'ACCEPTED' | 'TENTATIVE') =>
+    [
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REPLY',
+      'BEGIN:VEVENT',
+      'UID:auto-hosted-reply@example.test',
+      'SEQUENCE:0',
+      `DTSTAMP:${stamp}`,
+      'DTSTART:20300512T150000Z',
+      'DTEND:20300512T160000Z',
+      'SUMMARY:Architecture review',
+      `ORGANIZER;CN=Alice:mailto:${me}`,
+      `ATTENDEE;CN=Bob Guest;PARTSTAT=${partstat}:mailto:bob@example.com`,
+      'END:VEVENT', 'END:VCALENDAR', '',
+    ].join('\r\n');
+
+  await deliver(
+    context,
+    origin,
+    fakeMail,
+    account.id,
+    'Off verified reply: Architecture review',
+    authMessage({
+      from: 'Bob Guest <bob@example.com>',
+      subject: 'Off verified reply: Architecture review',
+      id: 'auto-off-reply-1',
+      method: 'REPLY',
+      calendar: makeReplyICS('20291202T120000Z', 'TENTATIVE'),
+      authHeader: 'Authentication-Results: localhost; dmarc=pass header.from=example.com',
+    }),
+  );
+  const offReplyCard = await open(page, 'Off verified reply: Architecture review');
+  await expect(offReplyCard.getByRole('button', { name: 'Update guest list', exact: true })).toBeVisible();
+  await expect(offReplyCard.getByTestId('mail-invite-auto-applied')).toHaveCount(0);
+
+  // Also check a second saved event with verified cancel while Off preserves "Remove from Calendar".
+  const offCancelEvent = await post<components['schemas']['CalendarEventDocument']>(context, origin, '/calendar/events', {
+    calendar_id: work.id,
+    icalendar: [
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN',
+      'BEGIN:VEVENT',
+      'UID:auto-off-cancel@example.com',
+      'SEQUENCE:0',
+      'DTSTAMP:20291201T120000Z',
+      'DTSTART:20300514T150000Z',
+      'DTEND:20300514T160000Z',
+      'SUMMARY:Off cancel event',
+      'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
+      `ATTENDEE;CN=Alice;PARTSTAT=ACCEPTED:mailto:${me}`,
+      'END:VEVENT', 'END:VCALENDAR', '',
+    ].join('\r\n'),
+  });
+  await deliver(
+    context,
+    origin,
+    fakeMail,
+    account.id,
+    'Off verified cancel: Off cancel event',
+    authMessage({
+      from: 'Ada Organizer <ada@example.com>',
+      subject: 'Off verified cancel: Off cancel event',
+      id: 'auto-off-cancel-1',
+      method: 'CANCEL',
+      calendar: makeEventICS({
+        uid: 'auto-off-cancel@example.com',
+        method: 'CANCEL',
+        sequence: 1,
+        start: '20300514T150000Z',
+        end: '20300514T160000Z',
+        summary: 'Off cancel event',
+        location: 'Room 1',
+      }),
+      authHeader: 'Authentication-Results: localhost; dmarc=pass header.from=example.com',
+    }),
+  );
+  const offCancelCard = await open(page, 'Off verified cancel: Off cancel event');
+  await expect(offCancelCard.getByRole('button', { name: 'Remove from Calendar', exact: true })).toBeVisible();
+  await expect(offCancelCard.getByTestId('mail-invite-auto-applied')).toHaveCount(0);
+  // Event is still present in Calendar while Off.
+  await expect(await context.request.get(`${origin}/api/v1/calendar/events/${offCancelEvent.id}`)).toBeOK();
+
+  // 2. Turn on "Automatically apply trusted invite updates" in Settings -> Calendar.
+  await page.goto('/settings/calendar');
+  const toggle = page.getByRole('switch', { name: 'Automatically apply trusted invite updates', exact: true });
+  const prefPatch = page.waitForResponse((r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok());
+  await toggle.click();
+  await prefPatch;
+  await expect(toggle).toBeChecked();
+
+  // 3. With setting ON, an UNVERIFIED update keeps manual "Update event" button intact.
+  await deliver(
+    context,
+    origin,
+    fakeMail,
+    account.id,
+    'On unverified update: Trail planning',
+    authMessage({
+      from: 'Ada Organizer <ada@example.com>',
+      subject: 'On unverified update: Trail planning',
+      id: 'auto-on-unver-1',
+      method: 'REQUEST',
+      calendar: makeEventICS({
+        uid: 'auto-trail@example.com',
+        method: 'REQUEST',
+        sequence: 2,
+        start: '20300510T170000Z',
+        end: '20300510T180000Z',
+        summary: 'Trail planning',
+        location: 'East gate',
+      }),
+    }),
+  );
+
+  await page.goto('/mail');
+  const unverifiedCard = await open(page, 'On unverified update: Trail planning');
+  await expect(unverifiedCard.getByRole('button', { name: 'Update event', exact: true })).toBeVisible();
+  await expect(unverifiedCard.getByTestId('mail-invite-auto-applied')).toHaveCount(0);
+
+  // 4. With setting ON, a VERIFIED REQUEST update auto-applies and shows "Updated automatically on your Calendar".
+  await deliver(
+    context,
+    origin,
+    fakeMail,
+    account.id,
+    'On verified update: Trail planning',
+    authMessage({
+      from: 'Ada Organizer <ada@example.com>',
+      subject: 'On verified update: Trail planning',
+      id: 'auto-on-req-1',
+      method: 'REQUEST',
+      calendar: makeEventICS({
+        uid: 'auto-trail@example.com',
+        method: 'REQUEST',
+        sequence: 3,
+        start: '20300510T190000Z',
+        end: '20300510T200000Z',
+        summary: 'Trail planning',
+        location: 'Summit lodge',
+      }),
+      authHeader: 'Authentication-Results: localhost; dmarc=pass header.from=example.com',
+    }),
+  );
+
+  await expect
+    .poll(async () => {
+      const resp = await context.request.get(`${origin}/api/v1/calendar/events/${eventID}`);
+      if (!resp.ok()) return '';
+      const doc = (await resp.json()) as components['schemas']['CalendarEventDocument'];
+      return doc.start;
+    })
+    .toBe('2030-05-10T19:00:00Z');
+
+  const autoUpdateCard = await open(page, 'On verified update: Trail planning');
+  await expect(autoUpdateCard.getByTestId('mail-invite-auto-applied')).toHaveText('Updated automatically on your Calendar');
+  await expect(autoUpdateCard.getByRole('button', { name: 'Update event', exact: true })).toHaveCount(0);
+  await expect(autoUpdateCard.getByRole('button', { name: 'Accept', exact: true })).toBeVisible();
+
+  // Verify the auto-applied InviteCard renders cleanly across all 3 Surface styles in Light and Dark modes.
+  const html = page.locator('html');
+  for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+    for (const mode of ['light', 'dark'] as const) {
+      const res = await context.request.patch(origin + '/api/v1/me/preferences', {
+        headers: { Origin: origin },
+        data: { surface, mode },
+      });
+      expect(res.ok()).toBe(true);
+      await page.reload();
+      await expect(html).toHaveAttribute('data-surface', surface);
+      await expect(html).toHaveAttribute('data-mode', mode);
+      const checkedCard = await open(page, 'On verified update: Trail planning');
+      const badge = checkedCard.getByTestId('mail-invite-auto-applied');
+      await expect(badge).toBeVisible();
+      const metrics = await page.evaluate(() => {
+        const cardEl = document.querySelector<HTMLElement>('[data-testid="mail-invite-card"]')!;
+        const badgeEl = document.querySelector<HTMLElement>('[data-testid="mail-invite-auto-applied"]')!;
+        return {
+          cardRadius: parseFloat(getComputedStyle(cardEl).borderTopLeftRadius),
+          badgeRadius: parseFloat(getComputedStyle(badgeEl).borderTopLeftRadius),
+          overflowX: document.documentElement.scrollWidth - window.innerWidth,
+        };
+      });
+      expect(metrics.overflowX).toBeLessThanOrEqual(0);
+      if (surface === 'inset') {
+        expect(metrics.cardRadius).toBeGreaterThanOrEqual(7.5);
+        expect(metrics.badgeRadius).toBeGreaterThanOrEqual(7.5);
+      } else if (surface === 'hybrid') {
+        expect(metrics.cardRadius).toBeCloseTo(6, 0);
+        expect(metrics.badgeRadius).toBeCloseTo(6, 0);
+      } else {
+        expect(metrics.cardRadius).toBeCloseTo(4, 0);
+        expect(metrics.badgeRadius).toBeCloseTo(4, 0);
+      }
+    }
+  }
+
+  // 5. With setting ON, a VERIFIED CANCEL removes the event and shows "Removed automatically from your Calendar".
+  await deliver(
+    context,
+    origin,
+    fakeMail,
+    account.id,
+    'On verified cancel: Trail planning',
+    authMessage({
+      from: 'Ada Organizer <ada@example.com>',
+      subject: 'On verified cancel: Trail planning',
+      id: 'auto-on-cancel-1',
+      method: 'CANCEL',
+      calendar: makeEventICS({
+        uid: 'auto-trail@example.com',
+        method: 'CANCEL',
+        sequence: 4,
+        start: '20300510T190000Z',
+        end: '20300510T200000Z',
+        summary: 'Trail planning',
+        location: 'Summit lodge',
+      }),
+      authHeader: 'Authentication-Results: localhost; dmarc=pass header.from=example.com',
+    }),
+  );
+
+  await expect
+    .poll(async () => (await context.request.get(`${origin}/api/v1/calendar/events/${eventID}`)).status())
+    .toBe(404);
+
+  const autoCancelCard = await open(page, 'On verified cancel: Trail planning');
+  await expect(autoCancelCard.getByTestId('mail-invite-auto-applied')).toHaveText('Removed automatically from your Calendar');
+  await expect(autoCancelCard.getByRole('button', { name: 'Remove from Calendar', exact: true })).toHaveCount(0);
+
+  // 6. With setting ON, a VERIFIED REPLY updates the guest list and shows "Guest list updated automatically".
+  await deliver(
+    context,
+    origin,
+    fakeMail,
+    account.id,
+    'On verified reply: Architecture review',
+    authMessage({
+      from: 'Bob Guest <bob@example.com>',
+      subject: 'On verified reply: Architecture review',
+      id: 'auto-on-reply-1',
+      method: 'REPLY',
+      calendar: makeReplyICS('20291205T120000Z', 'ACCEPTED'),
+      authHeader: 'Authentication-Results: localhost; dmarc=pass header.from=example.com',
+    }),
+  );
+
+  await expect
+    .poll(async () => {
+      const resp = await context.request.get(`${origin}/api/v1/calendar/events/${hosted.id}`);
+      if (!resp.ok()) return '';
+      const doc = (await resp.json()) as components['schemas']['CalendarEventDocument'];
+      return doc.attendee_statuses?.find((a) => a.email === 'bob@example.com')?.status ?? '';
+    })
+    .toBe('accepted');
+
+  const autoReplyCard = await open(page, 'On verified reply: Architecture review');
+  await expect(autoReplyCard.getByTestId('mail-invite-auto-applied')).toHaveText('Guest list updated automatically');
+  await expect(autoReplyCard.getByRole('button', { name: 'Update guest list', exact: true })).toHaveCount(0);
+});

@@ -285,3 +285,141 @@ describe('Mail InviteCard counter-proposals and declined proposals', () => {
     expect(html).not.toContain('>Accept</button>');
   });
 });
+
+describe('Mail InviteCard automatic apply status', () => {
+  it('shows automatic confirmation copy for auto-applied REQUEST update while keeping RSVP buttons', () => {
+    const invitation = makeInvitation({
+      method: 'request',
+      state: 'current',
+      auto_applied: true,
+      can_apply: false,
+      can_reply: true,
+      saved: { calendar_id: 'cal-1', event_id: 'evt-1', synced: false },
+    });
+
+    const state = getInviteCardState(invitation);
+    expect(state.autoAppliedLabel).toBe('Updated automatically on your Calendar');
+    expect(state.canApply).toBe(false);
+    expect(state.canAnswer).toBe(true);
+
+    const html = renderToStaticMarkup(<InviteCard invitation={invitation} timezone="UTC" />);
+    expect(html).toContain('data-testid="mail-invite-auto-applied"');
+    expect(html).toContain('Updated automatically on your Calendar');
+    expect(html).not.toContain('In your Calendar.');
+    expect(html).not.toContain('>Update event</button>');
+    expect(html).toContain('>Accept</button>');
+    expect(html).toContain('>Maybe</button>');
+    expect(html).toContain('>Decline</button>');
+  });
+
+  it('keeps newer-version notice alongside auto-applied confirmation on an outdated REQUEST', () => {
+    const invitation = makeInvitation({
+      method: 'request',
+      state: 'outdated',
+      auto_applied: true,
+      can_apply: false,
+      can_reply: false,
+      saved: { calendar_id: 'cal-1', event_id: 'evt-1', synced: false },
+    });
+
+    const html = renderToStaticMarkup(<InviteCard invitation={invitation} timezone="UTC" />);
+    expect(html).toContain('Updated automatically on your Calendar');
+    expect(html).toContain('Your Calendar has a newer version of this event.');
+  });
+
+  it('shows automatic confirmation copy for auto-applied CANCEL and hides manual Remove button', () => {
+    const invitation = makeInvitation({
+      method: 'cancel',
+      state: 'new',
+      auto_applied: true,
+      can_apply: false,
+      can_reply: false,
+    });
+
+    const state = getInviteCardState(invitation);
+    expect(state.kind).toBe('Cancelled event');
+    expect(state.autoAppliedLabel).toBe('Removed automatically from your Calendar');
+    expect(state.canApply).toBe(false);
+
+    const html = renderToStaticMarkup(<InviteCard invitation={invitation} timezone="UTC" />);
+    expect(html).toContain('data-testid="mail-invite-auto-applied"');
+    expect(html).toContain('Removed automatically from your Calendar');
+    expect(html).not.toContain('>Remove from Calendar</button>');
+  });
+
+  it('shows automatic confirmation copy for auto-applied REPLY and hides manual Update guest list button', () => {
+    const invitation = makeInvitation({
+      method: 'reply',
+      state: 'current',
+      auto_applied: true,
+      can_apply: false,
+      can_reply: false,
+      saved: { calendar_id: 'cal-1', event_id: 'evt-1', synced: false },
+      replier: { name: 'Bob Guest', address: 'bob@example.com', status: 'accepted' },
+    });
+
+    const state = getInviteCardState(invitation);
+    expect(state.kind).toBe('Answer to your invitation');
+    expect(state.autoAppliedLabel).toBe('Guest list updated automatically');
+    expect(state.canApply).toBe(false);
+
+    const html = renderToStaticMarkup(<InviteCard invitation={invitation} timezone="UTC" />);
+    expect(html).toContain('data-testid="mail-invite-auto-applied"');
+    expect(html).toContain('Guest list updated automatically');
+    expect(html).not.toContain('>Update guest list</button>');
+  });
+
+  it('preserves manual Update event, Remove from Calendar, and Update guest list buttons when auto_applied is false', () => {
+    const update = makeInvitation({
+      method: 'request',
+      state: 'newer',
+      auto_applied: false,
+      can_apply: true,
+      saved: { calendar_id: 'cal-1', event_id: 'evt-1', synced: false },
+    });
+    const cancel = makeInvitation({
+      method: 'cancel',
+      state: 'newer',
+      auto_applied: false,
+      can_apply: true,
+      can_reply: false,
+      saved: { calendar_id: 'cal-1', event_id: 'evt-1', synced: false },
+    });
+    const reply = makeInvitation({
+      method: 'reply',
+      state: 'current',
+      auto_applied: false,
+      can_apply: true,
+      can_reply: false,
+      saved: { calendar_id: 'cal-1', event_id: 'evt-1', synced: false },
+      replier: { name: 'Bob Guest', address: 'bob@example.com', status: 'accepted' },
+    });
+
+    const updateHtml = renderToStaticMarkup(<InviteCard invitation={update} timezone="UTC" />);
+    expect(updateHtml).toContain('>Update event</button>');
+    expect(updateHtml).not.toContain('data-testid="mail-invite-auto-applied"');
+
+    const cancelHtml = renderToStaticMarkup(<InviteCard invitation={cancel} timezone="UTC" />);
+    expect(cancelHtml).toContain('>Remove from Calendar</button>');
+    expect(cancelHtml).not.toContain('data-testid="mail-invite-auto-applied"');
+
+    const replyHtml = renderToStaticMarkup(<InviteCard invitation={reply} timezone="UTC" />);
+    expect(replyHtml).toContain('>Update guest list</button>');
+    expect(replyHtml).not.toContain('data-testid="mail-invite-auto-applied"');
+  });
+
+  it('never renders auto-applied confirmation on counter or declinecounter cards', () => {
+    for (const method of ['counter', 'declinecounter'] as const) {
+      const invitation = makeInvitation({
+        method,
+        auto_applied: true,
+        can_reply: false,
+        can_apply: false,
+      });
+      const state = getInviteCardState(invitation);
+      expect(state.autoAppliedLabel).toBeUndefined();
+      const html = renderToStaticMarkup(<InviteCard invitation={invitation} timezone="UTC" />);
+      expect(html).not.toContain('data-testid="mail-invite-auto-applied"');
+    }
+  });
+});

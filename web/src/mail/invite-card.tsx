@@ -82,6 +82,7 @@ export interface InviteCardState {
   counterBlockedNote?: string;
   canApply: boolean;
   applyLabel: string;
+  autoAppliedLabel?: string;
   canAcceptCounter: boolean;
   canDeclineCounter: boolean;
   counterDecisionLabel?: string;
@@ -120,6 +121,15 @@ export function getInviteCardState(
     : method === 'reply'
       ? 'Update guest list'
       : 'Update event';
+  const autoAppliedLabel = invitation.auto_applied
+    ? cancelled
+      ? 'Removed automatically from your Calendar'
+      : method === 'reply'
+        ? 'Guest list updated automatically'
+        : method === 'request'
+          ? 'Updated automatically on your Calendar'
+          : undefined
+    : undefined;
 
   let responseNote: string | undefined;
   if (method === 'request') {
@@ -190,6 +200,7 @@ export function getInviteCardState(
     counterBlockedNote,
     canApply: invitation.can_apply,
     applyLabel,
+    autoAppliedLabel,
     canAcceptCounter,
     canDeclineCounter,
     counterDecisionLabel,
@@ -478,7 +489,14 @@ export function InviteCard({
         </p>
       )}
 
-      {invitation.saved && method === 'request' && invitation.state !== 'newer' && (
+      {state.autoAppliedLabel && (
+        <p className="mail-invite-auto-applied" data-testid="mail-invite-auto-applied">
+          <Check size={14} aria-hidden="true" />
+          <span>{state.autoAppliedLabel}</span>
+        </p>
+      )}
+
+      {invitation.saved && method === 'request' && invitation.state !== 'newer' && (!state.autoAppliedLabel || invitation.state === 'outdated') && (
         <p className="mail-invite-saved muted">
           <CalendarCheck size={14} aria-hidden="true" />
           <span>
