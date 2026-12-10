@@ -472,6 +472,81 @@ func setAttendeePartstat(componentRaw, address, partstat string) string {
 	return result[len(begin) : len(result)-len(end)]
 }
 
+// setCounterAcceptedAttendees sets the proposing attendee to PARTSTAT=ACCEPTED
+// and resets every other non-organizer attendee to PARTSTAT=NEEDS-ACTION with
+// RSVP=TRUE (clearing stale reply version markers) on every VEVENT in raw.
+func setCounterAcceptedAttendees(raw, proposerAddress, organizerAddress string) string {
+	proposerKey := AttendeeKey(proposerAddress)
+	organizerKey := AttendeeKey(organizerAddress)
+	return rewriteEventLines(raw, false, func(out *strings.Builder, line, name string, delimiter int) bool {
+		if name != ical.PropAttendee {
+			return false
+		}
+		email, ok := attendeeEmail(line[delimiter+1:])
+		if !ok {
+			return false
+		}
+		key := AttendeeKey(email)
+		if organizerKey != "" && key == organizerKey {
+			return false
+		}
+		header := withoutParam(
+			withoutParam(
+				withoutParam(
+					withoutParam(line[:delimiter], ical.ParamParticipationStatus),
+					ical.ParamRSVP,
+				),
+				replySequenceParam,
+			),
+			replyStampParam,
+		)
+		if key == proposerKey {
+			writeContentLine(out, header+";"+ical.ParamParticipationStatus+"=ACCEPTED"+line[delimiter:])
+		} else {
+			writeContentLine(out, header+";"+ical.ParamParticipationStatus+"=NEEDS-ACTION;"+ical.ParamRSVP+"=TRUE"+line[delimiter:])
+		}
+		return true
+	})
+}
+
+// setCounterAcceptedAttendeesForOccurrence sets the proposing attendee to
+// PARTSTAT=ACCEPTED and resets other non-organizer attendees to
+// PARTSTAT=NEEDS-ACTION on the matching RECURRENCE-ID override VEVENT only,
+// leaving the series master and other overrides unchanged.
+func setCounterAcceptedAttendeesForOccurrence(raw, recurrenceID, proposerAddress, organizerAddress string) (string, error) {
+	cal, err := decodeCalendar(raw)
+	if err != nil {
+		return "", ErrInvitation
+	}
+	want := utcInstant(strings.TrimSpace(recurrenceID))
+	clocks := newOccurrenceClocks(cal, maxCalendarWall(cal).AddDate(0, 0, 2))
+	components := calendarComponents(raw, ical.CompEvent)
+	for i, event := range cal.Events() {
+		if i >= len(components) {
+			break
+		}
+		rid := event.Props.Get(ical.PropRecurrenceID)
+		if rid == nil || strings.EqualFold(rid.Params.Get("RANGE"), "THISANDFUTURE") {
+			continue
+		}
+		matched := sameRecurrenceID(rid, want)
+		if !matched {
+			if oid, err := clocks.parse(rid); err == nil && oid.key() == want {
+				matched = true
+			}
+		}
+		if !matched {
+			continue
+		}
+		const begin = "BEGIN:VCALENDAR\r\n"
+		const end = "END:VCALENDAR\r\n"
+		wrapped := setCounterAcceptedAttendees(begin+components[i].raw+end, proposerAddress, organizerAddress)
+		updated := wrapped[len(begin) : len(wrapped)-len(end)]
+		return raw[:components[i].start] + updated + raw[components[i].end:], nil
+	}
+	return "", ErrOccurrenceNotFound
+}
+
 // withoutParam drops one parameter from a property header, keeping quoted
 // values intact.
 func withoutParam(header, param string) string {

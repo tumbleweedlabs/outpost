@@ -15,9 +15,11 @@ import (
 
 // iMIP methods (RFC 6047) Outpost reads from mail.
 const (
-	MethodRequest = "request"
-	MethodCancel  = "cancel"
-	MethodReply   = "reply"
+	MethodRequest        = "request"
+	MethodCancel         = "cancel"
+	MethodReply          = "reply"
+	MethodCounter        = "counter"
+	MethodDeclineCounter = "declinecounter"
 )
 
 const (
@@ -33,8 +35,9 @@ var (
 	// ErrInvitation means the calendar part is not a usable iMIP message.
 	ErrInvitation = errors.New("the calendar invitation could not be read")
 	// ErrInvitationMethod means the part is iCalendar but not a REQUEST,
-	// CANCEL or REPLY, such as a published event or a plain .ics file.
-	ErrInvitationMethod = errors.New("the calendar part is not an invitation, update, cancellation or reply")
+	// CANCEL, REPLY, COUNTER or DECLINECOUNTER, such as a published event or a
+	// plain .ics file.
+	ErrInvitationMethod = errors.New("the calendar part is not an invitation, update, cancellation, reply or counter-proposal")
 )
 
 // Party is an organizer or attendee of an invitation.
@@ -47,7 +50,8 @@ type Party struct {
 }
 
 // Invitation is one iMIP message: an invitation or update (REQUEST), a
-// cancellation (CANCEL) or an attendee's answer (REPLY).
+// cancellation (CANCEL), an attendee's answer (REPLY), a counter-proposal
+// (COUNTER), or a declined counter-proposal (DECLINECOUNTER).
 type Invitation struct {
 	Method   string
 	UID      string
@@ -59,20 +63,25 @@ type Invitation struct {
 	RecurrenceID string
 	Organizer    Party
 	Attendees    []Party
+	// Comment is the optional COMMENT text on a COUNTER or DECLINECOUNTER
+	// message.
+	Comment string
 	// Event shows the invitation: the series, or the first occurrence when
-	// the message covers occurrences only. Instants are in UTC.
+	// the message covers occurrences only. Instants are in UTC. For
+	// DECLINECOUNTER without DTSTART/DTEND, Start and End are empty.
 	Event Payload
 	// Stored is the event as it is saved to a Calendar: the message without
-	// METHOD. It is empty for occurrence-only CANCEL/REPLY messages, which can
-	// only update an event already saved.
+	// METHOD. It is empty for occurrence-only CANCEL/REPLY messages and for
+	// COUNTER/DECLINECOUNTER messages, which are never saved directly as events.
 	Stored string
 
 	cal *ical.Calendar
 }
 
 // ParseInvitation reads a text/calendar part sent by mail. It accepts one
-// VCALENDAR whose METHOD is REQUEST, CANCEL or REPLY, holding VEVENTs that
-// share one UID and name an ORGANIZER, plus their VTIMEZONEs.
+// VCALENDAR whose METHOD is REQUEST, CANCEL, REPLY, COUNTER or DECLINECOUNTER,
+// holding VEVENTs that share one UID and name an ORGANIZER, plus their
+// VTIMEZONEs.
 func ParseInvitation(data []byte) (Invitation, error) {
 	if len(data) > MaxInvitationBytes || !utf8.Valid(data) {
 		return Invitation{}, ErrInvitation
@@ -89,6 +98,10 @@ func ParseInvitation(data []byte) (Invitation, error) {
 		return decodeInvitation(cal, MethodCancel)
 	case "REPLY":
 		return decodeInvitation(cal, MethodReply)
+	case "COUNTER":
+		return decodeInvitation(cal, MethodCounter)
+	case "DECLINECOUNTER":
+		return decodeInvitation(cal, MethodDeclineCounter)
 	default:
 		return Invitation{}, ErrInvitationMethod
 	}
@@ -171,14 +184,26 @@ func decodeInvitation(cal *ical.Calendar, method string) (Invitation, error) {
 		})
 	}
 	inv.Sequence, inv.Stamp = componentVersion(head)
+	inv.Comment = componentComment(head)
 
 	stored, err := storedInvitation(cal)
 	if err != nil {
 		return Invitation{}, ErrInvitation
 	}
 	if master != nil {
-		inv.Stored = stored
-		inv.Event, err = Inspect(stored)
+		switch method {
+		case MethodDeclineCounter:
+			if master.Props.Get(ical.PropDateTimeStart) != nil {
+				inv.Event, err = Inspect(stored)
+			} else {
+				inv.Event = declineCounterPayload(inv.UID, master)
+			}
+		case MethodCounter:
+			inv.Event, err = Inspect(stored)
+		default:
+			inv.Stored = stored
+			inv.Event, err = Inspect(stored)
+		}
 	} else {
 		rid := first.Props.Get(ical.PropRecurrenceID)
 		var zone string
@@ -192,7 +217,14 @@ func decodeInvitation(cal *ical.Calendar, method string) (Invitation, error) {
 			}
 		}
 		if err == nil {
-			inv.Event, err = occurrenceDisplay(cal, first)
+			switch {
+			case method == MethodDeclineCounter && first.Props.Get(ical.PropDateTimeStart) == nil:
+				inv.Event = declineCounterPayload(inv.UID, first)
+			case method == MethodCounter && first.Props.Get(ical.PropDateTimeStart) == nil:
+				err = ErrInvitation
+			default:
+				inv.Event, err = occurrenceDisplay(cal, first)
+			}
 		}
 		if err == nil && method == MethodRequest {
 			if _, inspectErr := Inspect(stored); inspectErr == nil {
@@ -206,6 +238,35 @@ func decodeInvitation(cal *ical.Calendar, method string) (Invitation, error) {
 	inv.Event.Start, inv.Event.End = utcInstant(inv.Event.Start), utcInstant(inv.Event.End)
 	inv.RecurrenceID = utcInstant(inv.RecurrenceID)
 	return inv, nil
+}
+
+func componentComment(event *ical.Component) string {
+	var parts []string
+	for _, prop := range event.Props.Values(ical.PropComment) {
+		var text string
+		if vals, err := prop.TextList(); err == nil && len(vals) > 0 {
+			text = strings.Join(vals, ",")
+		} else if t, err := prop.Text(); err == nil {
+			text = t
+		}
+		if trimmed := strings.TrimSpace(text); trimmed != "" {
+			parts = append(parts, trimmed)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func declineCounterPayload(uid string, event *ical.Component) Payload {
+	summary, _ := event.Props.Text(ical.PropSummary)
+	location, _ := event.Props.Text(ical.PropLocation)
+	return Payload{
+		UID:     uid,
+		Summary: summary,
+		Details: Details{
+			Location:  location,
+			Attendees: []string{},
+		},
+	}
 }
 
 // Attendee finds the attendee with this address.
@@ -1107,4 +1168,460 @@ func paramText(value string) string {
 		}
 		return r
 	}, value))
+}
+
+// CounterProposal describes an attendee's proposed replacement time and
+// availability for a METHOD:COUNTER message.
+type CounterProposal struct {
+	Start        string
+	End          string
+	AllDay       bool
+	Timezone     string
+	Status       string // "tentative" (default) or "declined"
+	Comment      string
+	RecurrenceID string
+}
+
+// normalizeCounterStatus validates and defaults a counter-proposal's attendee
+// PARTSTAT (tentative by default, or declined).
+func normalizeCounterStatus(status string) (string, string, error) {
+	status = strings.TrimSpace(status)
+	if status == "" {
+		status = ParticipationTentative
+	}
+	switch status {
+	case ParticipationTentative, ParticipationDeclined:
+		return status, participationStatus[status], nil
+	default:
+		return "", "", errors.New("choose tentative or declined for a counter-proposal")
+	}
+}
+
+func parseCounterInstantOrWall(val, tz, fallbackTZ string) (wall time.Time, instant time.Time, resolvedTZ string, err error) {
+	if _, dateErr := time.Parse(time.DateOnly, val); dateErr == nil {
+		return time.Time{}, time.Time{}, "", errors.New("set all_day to true for date-only times, or provide a date and time")
+	}
+	if at, rfcErr := time.Parse(time.RFC3339, val); rfcErr == nil {
+		if tz == "" || tz == "UTC" {
+			u := at.UTC()
+			return u, u, "UTC", nil
+		}
+		loc, locErr := time.LoadLocation(tz)
+		if locErr != nil || tz == "Local" {
+			return time.Time{}, time.Time{}, "", errors.New("choose an IANA time zone")
+		}
+		return at.In(loc), at.UTC(), tz, nil
+	}
+	raw := val
+	if len(raw) == len("2006-01-02T15:04") {
+		raw += ":00"
+	}
+	w, wErr := time.Parse("2006-01-02T15:04:05", raw)
+	if wErr != nil {
+		return time.Time{}, time.Time{}, "", errors.New("enter a valid event date and time")
+	}
+	effectiveTZ := tz
+	if effectiveTZ == "" {
+		effectiveTZ = fallbackTZ
+	}
+	if effectiveTZ == "" || effectiveTZ == "UTC" {
+		u := time.Date(w.Year(), w.Month(), w.Day(), w.Hour(), w.Minute(), w.Second(), 0, time.UTC)
+		return u, u, "UTC", nil
+	}
+	if effectiveTZ == "Local" {
+		return time.Time{}, time.Time{}, "", errors.New("choose an IANA time zone")
+	}
+	loc, locErr := time.LoadLocation(effectiveTZ)
+	if locErr != nil {
+		return time.Time{}, time.Time{}, "", errors.New("choose an IANA time zone")
+	}
+	return w, zonedStart(w, loc).UTC(), effectiveTZ, nil
+}
+
+func parseCounterProposalTiming(proposal CounterProposal, fallbackTZ string) (startProp, endProp *ical.Prop, tz string, firstAt, lastAt time.Time, err error) {
+	startStr := strings.TrimSpace(proposal.Start)
+	endStr := strings.TrimSpace(proposal.End)
+	tzStr := strings.TrimSpace(proposal.Timezone)
+	if startStr == "" || endStr == "" {
+		return nil, nil, "", time.Time{}, time.Time{}, errors.New("start and end are required for a counter-proposal")
+	}
+	if proposal.AllDay {
+		startDate, err := time.Parse(time.DateOnly, startStr)
+		if err != nil {
+			return nil, nil, "", time.Time{}, time.Time{}, errors.New("enter a valid all-day start date (YYYY-MM-DD)")
+		}
+		endDate, err := time.Parse(time.DateOnly, endStr)
+		if err != nil {
+			return nil, nil, "", time.Time{}, time.Time{}, errors.New("enter a valid all-day end date (YYYY-MM-DD)")
+		}
+		if !endDate.After(startDate) {
+			return nil, nil, "", time.Time{}, time.Time{}, errors.New("end must follow start")
+		}
+		sp := ical.NewProp(ical.PropDateTimeStart)
+		sp.SetDate(startDate)
+		ep := ical.NewProp(ical.PropDateTimeEnd)
+		ep.SetDate(endDate)
+		return sp, ep, "", time.Time{}, time.Time{}, nil
+	}
+	if tzStr != "" && tzStr != "UTC" {
+		if _, err := time.LoadLocation(tzStr); err != nil || tzStr == "Local" {
+			return nil, nil, "", time.Time{}, time.Time{}, errors.New("choose an IANA time zone")
+		}
+	}
+	startWall, startInstant, startTZ, err := parseCounterInstantOrWall(startStr, tzStr, fallbackTZ)
+	if err != nil {
+		return nil, nil, "", time.Time{}, time.Time{}, err
+	}
+	endWall, endInstant, endTZ, err := parseCounterInstantOrWall(endStr, tzStr, startTZ)
+	if err != nil {
+		return nil, nil, "", time.Time{}, time.Time{}, err
+	}
+	if !endInstant.After(startInstant) {
+		return nil, nil, "", time.Time{}, time.Time{}, errors.New("end must follow start")
+	}
+	makeProp := func(name string, wall time.Time, zone string) *ical.Prop {
+		prop := ical.NewProp(name)
+		prop.Value = wall.Format(icalDateTime)
+		if zone == "UTC" {
+			prop.Value += "Z"
+		} else if zone != "" {
+			prop.Params.Set(ical.ParamTimezoneID, zone)
+		}
+		return prop
+	}
+	return makeProp(ical.PropDateTimeStart, startWall, startTZ), makeProp(ical.PropDateTimeEnd, endWall, endTZ), startTZ, startInstant, endInstant, nil
+}
+
+// BuildCounter writes an RFC 5546 METHOD:COUNTER iCalendar proposing a new
+// time for a whole event/series or a single occurrence (when
+// proposal.RecurrenceID or inv.RecurrenceID is set).
+func BuildCounter(inv Invitation, attendee Party, proposal CounterProposal, now time.Time) ([]byte, error) {
+	_, partstat, err := normalizeCounterStatus(proposal.Status)
+	if err != nil {
+		return nil, err
+	}
+	if !ValidAttendee(attendee.Address) || inv.cal == nil {
+		return nil, errors.New("supply a valid attendee and invitation")
+	}
+	recurrenceID := strings.TrimSpace(proposal.RecurrenceID)
+	if recurrenceID == "" {
+		recurrenceID = strings.TrimSpace(inv.RecurrenceID)
+	}
+
+	var master, exact, first *ical.Component
+	for _, event := range inv.cal.Events() {
+		if first == nil {
+			first = event.Component
+		}
+		if event.Props.Get(ical.PropRecurrenceID) == nil {
+			if master == nil {
+				master = event.Component
+			}
+		}
+	}
+	counterEv := ical.NewComponent(ical.CompEvent)
+	zones := map[string]bool{}
+	recordZones := func(props []ical.Prop) {
+		for _, prop := range props {
+			if zone := prop.Params.Get(ical.ParamTimezoneID); zone != "" {
+				zones[zone] = true
+			}
+		}
+	}
+	var firstAt, lastAt time.Time
+	recordRange := func(at time.Time) {
+		if at.IsZero() {
+			return
+		}
+		if firstAt.IsZero() || at.Before(firstAt) {
+			firstAt = at
+		}
+		if lastAt.IsZero() || at.After(lastAt) {
+			lastAt = at
+		}
+	}
+
+	copyProps := []string{ical.PropUID, ical.PropOrganizer, ical.PropSequence, ical.PropSummary, ical.PropLocation}
+	var source *ical.Component
+
+	if recurrenceID != "" {
+		want := utcInstant(recurrenceID)
+		through, err := recurrenceKeyTime(want)
+		if err != nil {
+			return nil, errors.New("supply a valid occurrence identity")
+		}
+		clocks := newOccurrenceClocks(inv.cal, through.AddDate(0, 0, 2))
+		for _, event := range inv.cal.Events() {
+			rid := event.Props.Get(ical.PropRecurrenceID)
+			if rid == nil {
+				continue
+			}
+			if sameRecurrenceID(rid, want) {
+				exact = event.Component
+				break
+			}
+			if oid, oerr := clocks.parse(rid); oerr == nil && oid.key() == want {
+				exact = event.Component
+				break
+			}
+		}
+		if exact != nil {
+			source = exact
+			for _, name := range copyProps {
+				props := publicProps(exact.Props.Values(name))
+				if len(props) == 0 && master != nil {
+					props = publicProps(master.Props.Values(name))
+				}
+				if len(props) > 0 {
+					counterEv.Props[name] = props
+				}
+			}
+			ridProps := publicProps(exact.Props.Values(ical.PropRecurrenceID))
+			for i := range ridProps {
+				ridProps[i].Params.Del("RANGE")
+			}
+			counterEv.Props[ical.PropRecurrenceID] = ridProps
+			recordZones(ridProps)
+			if rid := counterEv.Props.Get(ical.PropRecurrenceID); rid != nil {
+				if parsed, perr := clocks.parse(rid); perr == nil && parsed.absolute {
+					recordRange(parsed.at)
+				}
+			}
+		} else {
+			if master == nil {
+				return nil, ErrInvitation
+			}
+			source = master
+			startProp := master.Props.Get(ical.PropDateTimeStart)
+			if startProp == nil {
+				return nil, ErrInvitation
+			}
+			masterStart, err := clocks.parse(startProp)
+			if err != nil {
+				return nil, ErrInvitation
+			}
+			clock := clocks.forProperty(startProp)
+			occStart, err := occurrenceDateForKey(want, masterStart, clock)
+			if err != nil {
+				return nil, err
+			}
+			for _, name := range copyProps {
+				if props := publicProps(master.Props.Values(name)); len(props) > 0 {
+					counterEv.Props[name] = props
+				}
+			}
+			ridProp := propFromOccurrenceDate(ical.PropRecurrenceID, occStart)
+			counterEv.Props.Set(ridProp)
+			recordZones([]ical.Prop{*ridProp})
+			if occStart.absolute {
+				recordRange(occStart.at)
+			}
+		}
+	} else {
+		source = master
+		if source == nil {
+			source = first
+		}
+		if source == nil {
+			return nil, ErrInvitation
+		}
+		for _, name := range copyProps {
+			if props := publicProps(source.Props.Values(name)); len(props) > 0 {
+				counterEv.Props[name] = props
+			}
+		}
+	}
+
+	fallbackTZ := inv.Event.Details.Timezone
+	if source != nil {
+		if sp := source.Props.Get(ical.PropDateTimeStart); sp != nil {
+			if tz := sp.Params.Get(ical.ParamTimezoneID); tz != "" {
+				fallbackTZ = tz
+			} else if strings.HasSuffix(sp.Value, "Z") {
+				fallbackTZ = "UTC"
+			}
+		}
+	}
+	startProp, endProp, _, propFirst, propLast, err := parseCounterProposalTiming(proposal, fallbackTZ)
+	if err != nil {
+		return nil, err
+	}
+	counterEv.Props.Set(startProp)
+	counterEv.Props.Set(endProp)
+	recordZones([]ical.Prop{*startProp, *endProp})
+	recordRange(propFirst)
+	recordRange(propLast)
+
+	if counterEv.Props.Get(ical.PropSummary) == nil {
+		counterEv.Props.SetText(ical.PropSummary, "")
+	}
+	if counterEv.Props.Get(ical.PropSequence) == nil {
+		counterEv.Props.SetText(ical.PropSequence, strconv.Itoa(inv.Sequence))
+	}
+	counterEv.Props.SetDateTime(ical.PropDateTimeStamp, now.UTC())
+
+	att := ical.NewProp(ical.PropAttendee)
+	att.Value = mailtoURI(attendee.Address)
+	att.Params.Set(ical.ParamParticipationStatus, partstat)
+	if name := paramText(attendee.Name); name != "" {
+		att.Params.Set(ical.ParamCommonName, name)
+	}
+	counterEv.Props.Set(att)
+
+	if comment := strings.TrimSpace(proposal.Comment); comment != "" {
+		counterEv.Props.SetText(ical.PropComment, comment)
+	}
+
+	out := ical.NewCalendar()
+	out.Props.SetText(ical.PropProductID, "-//Outpost//Calendar//EN")
+	out.Props.SetText(ical.PropVersion, "2.0")
+	out.Props.SetText(ical.PropMethod, "COUNTER")
+	appendRequiredTimezones(out, inv.cal, zones, firstAt, lastAt)
+	out.Children = append(out.Children, counterEv)
+	return encodeMessage(out)
+}
+
+// BuildDeclineCounter writes an RFC 5546 METHOD:DECLINECOUNTER iCalendar from
+// the organizer telling the proposing attendee that their counter-proposal was
+// declined.
+func BuildDeclineCounter(inv Invitation, attendee Party, comment string, now time.Time) ([]byte, error) {
+	if !ValidAttendee(attendee.Address) || strings.TrimSpace(inv.UID) == "" || !ValidAttendee(inv.Organizer.Address) {
+		return nil, errors.New("supply a valid organizer, attendee and event UID")
+	}
+	ev := ical.NewComponent(ical.CompEvent)
+	ev.Props.SetText(ical.PropUID, inv.UID)
+	ev.Props.SetText(ical.PropSequence, strconv.Itoa(inv.Sequence))
+	ev.Props.SetDateTime(ical.PropDateTimeStamp, now.UTC())
+
+	zones := map[string]bool{}
+	var firstAt, lastAt time.Time
+	recordRange := func(at time.Time) {
+		if at.IsZero() {
+			return
+		}
+		if firstAt.IsZero() || at.Before(firstAt) {
+			firstAt = at
+		}
+		if lastAt.IsZero() || at.After(lastAt) {
+			lastAt = at
+		}
+	}
+
+	var orgProps []ical.Prop
+	if inv.cal != nil {
+		for _, event := range inv.cal.Events() {
+			if props := publicProps(event.Props.Values(ical.PropOrganizer)); len(props) > 0 {
+				orgProps = props
+				break
+			}
+		}
+	}
+	if len(orgProps) > 0 {
+		ev.Props[ical.PropOrganizer] = orgProps
+	} else {
+		org := ical.NewProp(ical.PropOrganizer)
+		org.Value = mailtoURI(inv.Organizer.Address)
+		if name := paramText(inv.Organizer.Name); name != "" {
+			org.Params.Set(ical.ParamCommonName, name)
+		}
+		ev.Props.Set(org)
+	}
+
+	if ridKey := strings.TrimSpace(inv.RecurrenceID); ridKey != "" {
+		var copiedRID []ical.Prop
+		if inv.cal != nil {
+			for _, event := range inv.cal.Events() {
+				if props := publicProps(event.Props.Values(ical.PropRecurrenceID)); len(props) > 0 {
+					for i := range props {
+						props[i].Params.Del("RANGE")
+						if zone := props[i].Params.Get(ical.ParamTimezoneID); zone != "" {
+							zones[zone] = true
+						}
+					}
+					copiedRID = props
+					break
+				}
+			}
+		}
+		if len(copiedRID) > 0 {
+			ev.Props[ical.PropRecurrenceID] = copiedRID
+			if inv.cal != nil {
+				if through, err := recurrenceKeyTime(utcInstant(ridKey)); err == nil {
+					clocks := newOccurrenceClocks(inv.cal, through.AddDate(0, 0, 2))
+					if parsed, perr := clocks.parse(&copiedRID[0]); perr == nil && parsed.absolute {
+						recordRange(parsed.at)
+					}
+				}
+			}
+		} else if day, err := time.Parse(time.DateOnly, ridKey); err == nil {
+			ridProp := ical.NewProp(ical.PropRecurrenceID)
+			ridProp.SetDate(day)
+			ev.Props.Set(ridProp)
+		} else if at, err := time.Parse(time.RFC3339, utcInstant(ridKey)); err == nil {
+			ridProp := ical.NewProp(ical.PropRecurrenceID)
+			ridProp.SetDateTime(at.UTC())
+			ev.Props.Set(ridProp)
+		}
+	}
+
+	att := ical.NewProp(ical.PropAttendee)
+	att.Value = mailtoURI(attendee.Address)
+	if name := paramText(attendee.Name); name != "" {
+		att.Params.Set(ical.ParamCommonName, name)
+	}
+	ev.Props.Set(att)
+
+	if trimmed := strings.TrimSpace(comment); trimmed != "" {
+		ev.Props.SetText(ical.PropComment, trimmed)
+	}
+
+	out := ical.NewCalendar()
+	out.Props.SetText(ical.PropProductID, "-//Outpost//Calendar//EN")
+	out.Props.SetText(ical.PropVersion, "2.0")
+	out.Props.SetText(ical.PropMethod, "DECLINECOUNTER")
+	appendRequiredTimezones(out, inv.cal, zones, firstAt, lastAt)
+	out.Children = append(out.Children, ev)
+	return encodeMessage(out)
+}
+
+func appendRequiredTimezones(dst, src *ical.Calendar, zones map[string]bool, firstAt, lastAt time.Time) {
+	if len(zones) == 0 {
+		return
+	}
+	includedZones := map[string]bool{}
+	if src != nil {
+		for _, child := range src.Children {
+			if child.Name != ical.CompTimezone {
+				continue
+			}
+			if tzid, _ := child.Props.Text(ical.PropTimezoneID); zones[tzid] && !includedZones[tzid] {
+				includedZones[tzid] = true
+				dst.Children = append(dst.Children, publicComponent(child))
+			}
+		}
+	}
+	if firstAt.IsZero() {
+		return
+	}
+	if lastAt.IsZero() {
+		lastAt = firstAt
+	}
+	missing := make([]string, 0, len(zones))
+	for zone := range zones {
+		if !includedZones[zone] {
+			missing = append(missing, zone)
+		}
+	}
+	slices.Sort(missing)
+	for _, zone := range missing {
+		if def := TimezoneDefinition(zone, firstAt, lastAt, false); def != "" {
+			if tzCal, err := decodeCalendar("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n" + def + "END:VCALENDAR\r\n"); err == nil {
+				for _, child := range tzCal.Children {
+					if child.Name == ical.CompTimezone {
+						dst.Children = append(dst.Children, publicComponent(child))
+					}
+				}
+			}
+		}
+	}
 }
