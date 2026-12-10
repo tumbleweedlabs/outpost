@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, post, setPreferences, test, type FakeMailServer } from './instance';
+import { addRecipient, admin, connectLocalBridgeMailAccount, connectSendingAccount, expect, hoursAgo, post, setPreferences, test, type FakeMailServer } from './instance';
 
 const subjects = ['Alder report', 'Beech notes', 'Cedar invoice'] as const;
 
@@ -156,4 +156,74 @@ test('undoing a bulk archive in All Inboxes puts each message back in its own ac
     await nav.getByRole('button', { name: /^Archive\b/ }).click();
     await expect(rows).toHaveCount(0);
   }
+});
+
+test('Undo Send on a Mail-first meeting invite restores invite fields with zero orphan Calendar events and removing clears the invite', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await connectSendingAccount(context, origin, fakeMail, { undoSendSeconds: 30 });
+  await setPreferences(context, origin, { calendar_timezone: 'America/New_York' });
+
+  await page.goto('/mail');
+  await page.getByRole('button', { name: 'Compose', exact: true }).click();
+  const sheet = page.getByTestId('compose-sheet');
+  await expect(sheet).toBeVisible();
+
+  await sheet.getByTestId('compose-invite-toggle').click();
+  const strip = sheet.getByTestId('compose-invite-strip');
+  await expect(strip).toBeVisible();
+
+  await addRecipient(sheet, 'samira@studio.example', 'To');
+  await sheet.getByLabel('Subject', { exact: true }).fill('Undoable sync');
+  await strip.getByLabel('Start', { exact: true }).fill('2027-04-12T10:00');
+  await strip.getByLabel('End', { exact: true }).fill('2027-04-12T11:00');
+  await strip.getByLabel('Location', { exact: true }).fill('Studio B');
+  await strip.getByLabel('Video meeting link', { exact: true }).fill('https://meet.google.com/xyz-abcd-efg');
+  await strip.getByRole('combobox', { name: 'Repeat', exact: true }).selectOption('daily');
+
+  await sheet.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+
+  const notice = page.getByTestId('compose-notice');
+  await expect(notice.getByTestId('send-undo')).toBeVisible();
+  await notice.getByTestId('send-undo').click();
+
+  // Composer reopens with every invite field restored.
+  await expect(sheet).toBeVisible();
+  await expect(strip).toBeVisible();
+  await expect(sheet.getByLabel('Subject', { exact: true })).toHaveValue('Undoable sync');
+  await expect(strip.getByLabel('Start', { exact: true })).toHaveValue('2027-04-12T10:00');
+  await expect(strip.getByLabel('End', { exact: true })).toHaveValue('2027-04-12T11:00');
+  await expect(strip.getByLabel('Location', { exact: true })).toHaveValue('Studio B');
+  await expect(strip.getByLabel('Video meeting link', { exact: true })).toHaveValue('https://meet.google.com/xyz-abcd-efg');
+  await expect(strip.getByRole('combobox', { name: 'Repeat', exact: true })).toHaveValue('daily');
+
+  // Zero emails sent and zero orphan Calendar events created.
+  expect(await fakeMail.smtpMessages()).toHaveLength(0);
+  const occRes = await context.request.get(
+    `${origin}/api/v1/calendar/occurrences?start=2027-04-11&end=2027-04-14&timezone=America/New_York`,
+  );
+  await expect(occRes).toBeOK();
+  const occBody = (await occRes.json()) as { items: { summary: string }[] };
+  expect(occBody.items.find((item) => item.summary === 'Undoable sync')).toBeUndefined();
+
+  // Removing the invite sends explicit calendar_invite: null on save so reloading keeps it cleared.
+  await strip.getByTestId('compose-invite-remove').click();
+  const removeWarning = sheet.getByTestId('compose-invite-remove-warning');
+  await expect(removeWarning).toBeVisible();
+  await removeWarning.getByRole('button', { name: 'Remove invite', exact: true }).click();
+  await expect(strip).toHaveCount(0);
+  await sheet.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+
+  await page.reload();
+  const unified = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Unified views' });
+  await unified.getByRole('button', { name: /^Drafts/u }).click();
+  await page.getByTestId('mail-drafts-view').getByRole('button', { name: /Undoable sync/ }).click();
+  await expect(sheet).toBeVisible();
+  await expect(sheet.getByTestId('compose-invite-strip')).toHaveCount(0);
+  await expect(sheet.getByTestId('compose-invite-toggle')).toHaveAttribute('aria-pressed', 'false');
 });

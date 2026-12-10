@@ -321,6 +321,7 @@
   }
 
   .compose-notice[data-state="failed"] { color: var(--status-err); }
+  .compose-notice-warn { flex-shrink: 0; color: var(--status-warn); }
   .compose-notice-text { @apply min-w-0 flex-1; }
 
   @media (prefers-reduced-motion: no-preference) {

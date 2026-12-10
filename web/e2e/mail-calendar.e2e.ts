@@ -1,8 +1,10 @@
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
+  addRecipient,
   admin,
   connectLocalBridgeMailAccount,
+  connectSendingAccount,
   expect,
   hoursAgo,
   post,
@@ -444,4 +446,284 @@ test('preserves dirty Calendar drafts, works from phone More menu, and reports w
   await expect(page).toHaveURL(/\/calendar/);
   await expect(page.getByTestId('toast').filter({ hasText: 'No writable calendar available' })).toBeVisible();
   await expect(page.getByRole('dialog', { name: 'Event options' })).toHaveCount(0);
+});
+
+test('composes a Mail-first meeting invite with autosave across reload, pop-out, validation, Surface styles, SMTP invite.ics, and Calendar Join meeting', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await connectSendingAccount(context, origin, fakeMail);
+  const workCalendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Work' });
+  await setPreferences(context, origin, {
+    calendar_default_id: workCalendar.id,
+    calendar_timezone: 'America/New_York',
+  });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/mail');
+
+  // Open Compose and toggle "Add invite" on.
+  await page.getByRole('button', { name: 'Compose', exact: true }).click();
+  const sheet = page.getByTestId('compose-sheet');
+  await expect(sheet).toBeVisible();
+
+  const inviteToggle = sheet.getByTestId('compose-invite-toggle');
+  await expect(inviteToggle).toHaveAttribute('aria-pressed', 'false');
+  await inviteToggle.click();
+  await expect(inviteToggle).toHaveAttribute('aria-pressed', 'true');
+
+  const strip = sheet.getByTestId('compose-invite-strip');
+  await expect(strip).toBeVisible();
+  // Preselected to calendar_default_id (Work).
+  await expect(strip.getByLabel('Calendar', { exact: true })).toHaveValue(workCalendar.id);
+  await expect(strip.getByLabel('Time zone', { exact: true })).toHaveAttribute('aria-description', 'America/New_York');
+
+  // Start -> End duration auto-shift (set a 90-minute slot, then shift Start).
+  await strip.getByLabel('Start', { exact: true }).fill('2027-02-10T10:00');
+  await strip.getByLabel('End', { exact: true }).fill('2027-02-10T11:30');
+  await strip.getByLabel('Start', { exact: true }).fill('2027-02-10T14:00');
+  await expect(strip.getByLabel('End', { exact: true })).toHaveValue('2027-02-10T15:30');
+
+  // Fill Location, Video meeting link, and Repeat.
+  await strip.getByLabel('Location', { exact: true }).fill('Room 4B');
+  await strip.getByLabel('Video meeting link', { exact: true }).fill('https://meet.google.com/abc-defg-hij');
+  await strip.getByRole('combobox', { name: 'Repeat', exact: true }).selectOption('weekly');
+
+  // Removing filled invite details prompts for confirmation; Keep invite preserves details.
+  await inviteToggle.click();
+  const removeWarning = sheet.getByTestId('compose-invite-remove-warning');
+  await expect(removeWarning).toBeVisible();
+  await removeWarning.getByRole('button', { name: 'Keep invite', exact: true }).click();
+  await expect(removeWarning).toHaveCount(0);
+  await expect(strip.getByLabel('Location', { exact: true })).toHaveValue('Room 4B');
+
+  // Collapse and expand the strip cleanly.
+  const collapseBtn = strip.getByTestId('compose-invite-collapse');
+  await collapseBtn.click();
+  await expect(collapseBtn).toHaveAttribute('aria-expanded', 'false');
+  await expect(strip.getByLabel('Location', { exact: true })).toBeHidden();
+  await collapseBtn.click();
+  await expect(collapseBtn).toHaveAttribute('aria-expanded', 'true');
+  await expect(strip.getByLabel('Location', { exact: true })).toBeVisible();
+
+  // Fill recipients (To = required, Cc = optional, Bcc = private), Subject, and Body.
+  await sheet.getByRole('button', { name: 'Bcc', exact: true }).click();
+  await addRecipient(sheet, 'secret@studio.example', 'Bcc');
+  await sheet.getByLabel('Subject', { exact: true }).fill('Design kickoff');
+  await sheet.getByTestId('compose-body').click();
+  await page.keyboard.type('Agenda: review prototypes.');
+
+  // Validation: Bcc-only cannot send a meeting invite (needs at least one To or Cc).
+  await sheet.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect(sheet.locator('.compose-status')).toContainText('To or Cc');
+
+  // Add To and Cc recipients.
+  await addRecipient(sheet, 'Samira Chen <samira@studio.example>', 'To');
+  await sheet.getByRole('button', { name: 'Cc', exact: true }).click();
+  await addRecipient(sheet, 'Rowan Park <rowan@studio.example>', 'Cc');
+
+  // Verify clean, visually distinct rendering across all 3 Surface styles in Light and Dark modes.
+  const originalAppearance = await page.evaluate(() => ({
+    surface: document.documentElement.dataset.surface ?? '',
+    mode: document.documentElement.dataset.mode ?? '',
+  }));
+  const seenStripStyles: Record<string, { marginLeft: number; borderRadius: number; background: string }> = {};
+  for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+    for (const mode of ['light', 'dark'] as const) {
+      await page.evaluate(({ s, m }) => {
+        document.documentElement.dataset.surface = s;
+        document.documentElement.dataset.mode = m;
+      }, { s: surface, m: mode });
+      const stripBox = await strip.boundingBox();
+      const sheetBox = await sheet.boundingBox();
+      expect(stripBox).not.toBeNull();
+      expect(sheetBox).not.toBeNull();
+      expect(stripBox!.height).toBeGreaterThan(80);
+      expect(stripBox!.x + stripBox!.width).toBeLessThanOrEqual(sheetBox!.x + sheetBox!.width + 1);
+      seenStripStyles[`${surface}:${mode}`] = await strip.evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return {
+          marginLeft: parseFloat(cs.marginLeft),
+          borderRadius: parseFloat(cs.borderTopLeftRadius),
+          background: cs.backgroundColor,
+        };
+      });
+    }
+  }
+  expect(seenStripStyles['inset:light']!.marginLeft).toBeGreaterThan(0);
+  expect(seenStripStyles['inset:light']!.borderRadius).toBeGreaterThan(0);
+  expect(seenStripStyles['flat:light']!.marginLeft).toBe(0);
+  expect(seenStripStyles['flat:light']!.borderRadius).toBe(0);
+  expect(seenStripStyles['inset:light']!.background).not.toBe(seenStripStyles['inset:dark']!.background);
+  await page.evaluate(({ surface, mode }) => {
+    if (surface) document.documentElement.dataset.surface = surface;
+    else delete document.documentElement.dataset.surface;
+    if (mode) document.documentElement.dataset.mode = mode;
+    else delete document.documentElement.dataset.mode;
+  }, originalAppearance);
+
+  // Wait for autosave, reload the page, and reopen the draft from Drafts view.
+  await expect(sheet.locator('.compose-status')).toHaveText('Saved');
+  await page.reload();
+  const unifiedNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Unified views' });
+  await unifiedNav.getByRole('button', { name: /^Drafts/u }).click();
+  await page.getByTestId('mail-drafts-view').getByRole('button', { name: /Design kickoff/ }).click();
+
+  await expect(sheet).toBeVisible();
+  await expect(strip).toBeVisible();
+  await expect(strip.getByLabel('Calendar', { exact: true })).toHaveValue(workCalendar.id);
+  await expect(strip.getByLabel('Start', { exact: true })).toHaveValue('2027-02-10T14:00');
+  await expect(strip.getByLabel('End', { exact: true })).toHaveValue('2027-02-10T15:30');
+  await expect(strip.getByLabel('Location', { exact: true })).toHaveValue('Room 4B');
+  await expect(strip.getByLabel('Video meeting link', { exact: true })).toHaveValue('https://meet.google.com/abc-defg-hij');
+  await expect(strip.getByRole('combobox', { name: 'Repeat', exact: true })).toHaveValue('weekly');
+
+  // Pop out the draft and verify the invite strip restores in the popped-out window too, then send from there.
+  const popupPromise = context.waitForEvent('page');
+  await sheet.getByRole('button', { name: 'Pop out', exact: true }).click();
+  const popup = await popupPromise;
+  await expect(sheet).toHaveCount(0);
+  await expect(popup).toHaveURL(/\/compose\/drf_/u);
+  const popupSheet = popup.getByTestId('compose-sheet');
+  const popupStrip = popupSheet.getByTestId('compose-invite-strip');
+  await expect(popupStrip).toBeVisible();
+  await expect(popupStrip.getByLabel('Location', { exact: true })).toHaveValue('Room 4B');
+  await expect(popupStrip.getByLabel('Video meeting link', { exact: true })).toHaveValue('https://meet.google.com/abc-defg-hij');
+
+  await popupSheet.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect(page.getByTestId('compose-notice')).toContainText('Message sent and added to your Calendar');
+
+  // Verify SMTP payload: text/calendar + invite.ics, To=REQ-PARTICIPANT, Cc=OPT-PARTICIPANT, Bcc private.
+  await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(1);
+  const [sent] = await fakeMail.smtpMessages();
+  expect(sent!.to.sort()).toEqual(['rowan@studio.example', 'samira@studio.example', 'secret@studio.example']);
+  expect(sent!.data).toContain('text/calendar');
+  expect(sent!.data).toContain('invite.ics');
+  expect(sent!.data).toContain('REQ-PARTICIPANT');
+  expect(sent!.data).toContain('samira@studio.example');
+  expect(sent!.data).toContain('OPT-PARTICIPANT');
+  expect(sent!.data).toContain('rowan@studio.example');
+  expect(sent!.data).not.toContain('secret@studio.example');
+
+  // Verify local Calendar event was created on Work calendar with Join meeting button.
+  const occRes = await context.request.get(
+    `${origin}/api/v1/calendar/occurrences?start=2027-02-09&end=2027-02-12&timezone=America/New_York`,
+  );
+  await expect(occRes).toBeOK();
+  const occBody = (await occRes.json()) as { items: { id: string; summary: string; calendar_id: string }[] };
+  const created = occBody.items.find((item) => item.summary === 'Design kickoff');
+  expect(created).toBeDefined();
+  expect(created!.calendar_id).toBe(workCalendar.id);
+
+  await page.goto(`/calendar?event=${encodeURIComponent(created!.id)}`);
+  const popover = page.getByTestId('calendar-event-popover');
+  await expect(popover).toBeVisible();
+  const joinLink = popover.getByRole('link', { name: /Join meeting/i });
+  await expect(joinLink).toBeVisible();
+  await expect(joinLink).toHaveAttribute('href', 'https://meet.google.com/abc-defg-hij');
+});
+
+test('shows inline notice when no local writable calendar exists and surfaces skipped-event notice in SendToast', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+  fakeMail,
+}) => {
+  await connectSendingAccount(context, origin, fakeMail, { undoSendSeconds: 30 });
+  await setPreferences(context, origin, { calendar_timezone: 'America/New_York' });
+
+  await page.goto('/mail');
+  await page.getByRole('button', { name: 'Compose', exact: true }).click();
+  const sheet = page.getByTestId('compose-sheet');
+  await sheet.getByTestId('compose-invite-toggle').click();
+  const strip = sheet.getByTestId('compose-invite-strip');
+  await expect(strip).toBeVisible();
+  await addRecipient(sheet, 'samira@studio.example', 'To');
+  await sheet.getByLabel('Subject', { exact: true }).fill('Orphaned calendar invite');
+  await strip.getByLabel('Start', { exact: true }).fill('2027-03-01T10:00');
+  await strip.getByLabel('End', { exact: true }).fill('2027-03-01T11:00');
+
+  // Queue the send (held in Undo Send window).
+  await sheet.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+  const notice = page.getByTestId('compose-notice');
+  await expect(notice.getByTestId('send-now')).toBeVisible();
+
+  // Make every local calendar read-only before delivery executes, then click Send now.
+  const db = new DatabaseSync(join(dataDir, 'outpost.db'));
+  try {
+    db.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+    db.prepare('UPDATE calendars SET read_only = TRUE').run();
+    db.exec('COMMIT');
+  } finally {
+    db.close();
+  }
+
+  await notice.getByTestId('send-now').click();
+  await expect(notice).toContainText('no calendar event was saved');
+  await expect(notice.locator('[data-calendar-event-state="skipped"]')).toBeVisible();
+  await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(1);
+
+  // Opening Compose -> Add invite now also displays the inline no-local-writable-calendar notice.
+  await page.reload();
+  await page.getByRole('button', { name: 'Compose', exact: true }).click();
+  await sheet.getByTestId('compose-invite-toggle').click();
+  await expect(sheet.getByTestId('compose-invite-no-calendar')).toBeVisible();
+});
+
+test('preserves calendar_invite across inline-to-docked and docked-to-inline reply transitions', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await fakeMail.deliverMessage({
+    from: 'Samira Chen <samira@studio.example>',
+    to: [fakeMail.username],
+    subject: 'Architecture sync',
+    body: 'Can we find a time next week?',
+    headers: { 'Message-ID': '<arch-sync@studio.example>' },
+    date: hoursAgo(1),
+  });
+  await connectSendingAccount(context, origin, fakeMail);
+  await setPreferences(context, origin, { calendar_timezone: 'America/New_York' });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/mail');
+
+  const listPane = page.getByTestId('mail-list-pane');
+  await listPane.locator('.mail-message-row', { hasText: 'Architecture sync' }).click();
+  await expect(page.getByTestId('mail-reading-pane').getByRole('heading', { name: 'Architecture sync' })).toBeVisible();
+
+  await page.keyboard.press('r');
+  const sheet = page.getByTestId('compose-sheet');
+  await expect(sheet).toBeVisible();
+  await expect(sheet).toHaveAttribute('data-view', 'inline');
+
+  await sheet.getByTestId('compose-invite-toggle').click();
+  const strip = sheet.getByTestId('compose-invite-strip');
+  await expect(strip).toBeVisible();
+  await strip.getByLabel('Location', { exact: true }).fill('Atrium');
+  await strip.getByLabel('Video meeting link', { exact: true }).fill('https://meet.google.com/inl-dock-ed1');
+
+  // Leave the conversation (inline -> docked) and verify invite details survive.
+  await page.getByTestId('nav-calendar').click();
+  await expect(page).toHaveURL(/\/calendar/);
+  await expect(sheet).toHaveAttribute('data-view', 'docked');
+  await expect(strip.getByLabel('Location', { exact: true })).toHaveValue('Atrium');
+  await expect(strip.getByLabel('Video meeting link', { exact: true })).toHaveValue('https://meet.google.com/inl-dock-ed1');
+
+  // Return to the conversation (docked -> inline) and verify invite details survive.
+  await page.getByTestId('nav-mail').click();
+  await expect(page).toHaveURL(/\/mail/);
+  await listPane.locator('.mail-message-row', { hasText: 'Architecture sync' }).click();
+  await expect(sheet).toHaveAttribute('data-view', 'inline');
+  await expect(strip.getByLabel('Location', { exact: true })).toHaveValue('Atrium');
+  await expect(strip.getByLabel('Video meeting link', { exact: true })).toHaveValue('https://meet.google.com/inl-dock-ed1');
+
+  await sheet.getByRole('button', { name: 'Discard draft', exact: true }).click();
+  await expect(sheet).toHaveCount(0);
 });
