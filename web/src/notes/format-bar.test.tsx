@@ -118,7 +118,7 @@ describe('FormatBar rendering by surface', () => {
   for (const surface of ['notes', 'drive', 'scratchpad'] as const) {
     it(`renders Horizontal rule inline on desktop ${surface} without aria-pressed`, () => {
       const html = renderBar(surface);
-      expect(html).toContain(`data-surface="${surface}"`);
+      expect(html).toContain(`data-format-surface="${surface}"`);
       expect(html).toContain('data-overflow="expanded"');
       expect(html).toContain('aria-label="Horizontal rule"');
       expect(html).toContain('data-insert-action="horizontal-rule"');
@@ -131,7 +131,7 @@ describe('FormatBar rendering by surface', () => {
 
   it('collapses secondary insert controls into the Insert menu on Workbench', () => {
     const html = renderBar('workbench');
-    expect(html).toContain('data-surface="workbench"');
+    expect(html).toContain('data-format-surface="workbench"');
     expect(html).toContain('data-overflow="compact"');
     expect(html).toContain('data-testid="notes-format-insert-trigger"');
     expect(html).toContain('aria-label="Insert"');
@@ -140,7 +140,7 @@ describe('FormatBar rendering by surface', () => {
 
   it('keeps Task descriptions free of Horizontal rule and Insert menu controls', () => {
     const html = renderBar('task');
-    expect(html).toContain('data-surface="task"');
+    expect(html).toContain('data-format-surface="task"');
     expect(html).toContain('data-overflow="expanded"');
     expect(html).not.toContain('Horizontal rule');
     expect(html).not.toContain('notes-format-insert-trigger');
