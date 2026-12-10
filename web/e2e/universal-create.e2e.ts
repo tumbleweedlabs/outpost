@@ -55,16 +55,16 @@ test.describe('Universal Create (Split + New)', () => {
     const chevron = header.getByTestId('header-new-chevron');
     const menu = page.getByTestId('header-new-menu');
 
-    // 1. Mail: 30-32px split button named Compose; sidebar/toolbar Compose buttons removed.
+    // 1. Mail: 36px split button (--workspace-header-control-size) named Compose; sidebar/toolbar Compose buttons removed.
     await page.goto('/mail');
     await expect(primary).toBeVisible();
     await expect(primary).toHaveAccessibleName('Compose');
     const primaryBox = (await primary.boundingBox())!;
     const chevronBox = (await chevron.boundingBox())!;
-    expect(primaryBox.height).toBeGreaterThanOrEqual(30);
-    expect(primaryBox.height).toBeLessThanOrEqual(32);
-    expect(chevronBox.height).toBeGreaterThanOrEqual(30);
-    expect(chevronBox.height).toBeLessThanOrEqual(32);
+    expect(primaryBox.height).toBeGreaterThanOrEqual(35);
+    expect(primaryBox.height).toBeLessThanOrEqual(37);
+    expect(chevronBox.height).toBeGreaterThanOrEqual(35);
+    expect(chevronBox.height).toBeLessThanOrEqual(37);
     await expect(page.getByTestId('mail-sidebar').getByRole('button', { name: 'Compose' })).toHaveCount(0);
     await expect(page.getByTestId('mail-list-pane').getByRole('button', { name: 'Compose' })).toHaveCount(0);
 
@@ -72,6 +72,28 @@ test.describe('Universal Create (Split + New)', () => {
     await expect(page.getByTestId('compose-sheet')).toBeVisible();
     await page.getByTestId('compose-sheet').getByRole('button', { name: 'Discard draft' }).click();
     await expect(page.getByTestId('compose-sheet')).toHaveCount(0);
+
+    // Mail + New chevron menu offers Meeting invite right below Compose and opens Compose with invite strip active.
+    await chevron.click();
+    await expect(menu).toBeVisible();
+    expect(await menu.getByRole('menuitem').evaluateAll((items) =>
+      items.map((el) => el.getAttribute('aria-label') ?? el.textContent?.trim() ?? ''),
+    )).toEqual([
+      'Compose',
+      'Meeting invite',
+      'New event',
+      'New contact',
+      'New task',
+      'Upload files',
+      'New note',
+    ]);
+    await menu.getByRole('menuitem', { name: 'Meeting invite', exact: true }).click();
+    const inviteSheet = page.getByTestId('compose-sheet');
+    await expect(inviteSheet).toBeVisible();
+    await expect(inviteSheet.getByTestId('compose-invite-strip')).toBeVisible();
+    await expect(inviteSheet.getByTestId('compose-invite-toggle')).toHaveAttribute('aria-pressed', 'true');
+    await inviteSheet.getByRole('button', { name: 'Discard draft' }).click();
+    await expect(inviteSheet).toHaveCount(0);
 
     // 2. Notes: New note left button, right menu has active Pillar actions on top with "New folder"
     //    (never "New Note Folder"), horizontal rule, and unfocused Pillars in Navigation Rail order.

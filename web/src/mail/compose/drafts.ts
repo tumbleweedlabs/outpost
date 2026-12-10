@@ -1,11 +1,14 @@
 import { apiClient } from '../../api/client';
 import { requireData, checkResponse } from '../../api/result';
 import type { components } from '../../api/schema';
+import { validEventDuration } from '../../calendar/event-timing';
+import { safeHttpURL } from '../../calendar/links';
 import type { MailIdentity } from '../identities';
 import { addressOf } from './recipient-field';
 import { withoutSignatureHTML, withoutSignatureText } from './signature';
 
 export type MailDraft = components['schemas']['MailDraftResource'];
+export type MailDraftCalendarInvite = components['schemas']['MailDraftCalendarInvite'];
 export type MailOutboxEntry = components['schemas']['MailOutboxResource'];
 export type MailReplySeed = components['schemas']['MailReplySeed'];
 type MailAddress = components['schemas']['MailAddress'];
@@ -54,6 +57,9 @@ export interface ComposeFields {
   // text/plain only. null until the User picks: the account's default.
   plainText: boolean | null;
   bodyText: string;
+  // Optional meeting invitation attached to the draft ("Outlook flow").
+  // null means no invite; non-null means an invite is attached and sent on Send.
+  calendarInvite: MailDraftCalendarInvite | null;
 }
 
 // The stored draft the sheet is writing to, and the version it last saw.
@@ -91,6 +97,7 @@ export function fieldsFromDraft(draft: MailDraft): ComposeFields {
       .map((file) => ({ url: file.content_url, sizeBytes: file.size_bytes })),
     plainText: draft.plain_text,
     bodyText: draft.body_text ?? '',
+    calendarInvite: draft.calendar_invite ? { ...draft.calendar_invite } : null,
   };
 }
 
@@ -139,7 +146,7 @@ export function isBlank(fields: ComposeFields, signature?: MailIdentity): boolea
     : strippedHTML.replace(/<[^>]*>/gu, '').trim() ||
       (fields.plainText === null ? withoutSignatureText(fields.bodyText, signature).trim() : '');
   return fields.to.length + fields.cc.length + fields.bcc.length === 0 && !fields.subject.trim() && !text &&
-    !fields.quoteHTML && fields.attachments.length === 0 && !/<img\b/u.test(strippedHTML);
+    !fields.quoteHTML && fields.attachments.length === 0 && !fields.calendarInvite && !/<img\b/u.test(strippedHTML);
 }
 
 // Whether a current-session new-message composer is blank (or holds only the
@@ -167,7 +174,68 @@ export function isDiscardableNewDraft({
   return isBlank(fields, signature);
 }
 
-function draftBody(fields: ComposeFields) {
+const isoDateRe = /^\d{4}-\d{2}-\d{2}$/;
+const isoWallRe = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/;
+
+function isValidDraftStart(value: string, allDay: boolean): boolean {
+  return allDay ? isoDateRe.test(value) : isoWallRe.test(value);
+}
+
+function isValidDraftRecurrence(
+  rec: NonNullable<MailDraftCalendarInvite['recurrence']>,
+  start: string,
+): boolean {
+  if (rec.frequency === 'none') return false;
+  if (rec.interval !== undefined && (!Number.isInteger(rec.interval) || rec.interval < 1 || rec.interval > 999)) {
+    return false;
+  }
+  if (rec.count !== undefined && (!Number.isInteger(rec.count) || rec.count < 1 || rec.count > 10000)) {
+    return false;
+  }
+  if (rec.until) {
+    if (!isoDateRe.test(rec.until)) return false;
+    if (start.length >= 10 && rec.until < start.slice(0, 10)) return false;
+  }
+  return true;
+}
+
+/**
+ * Sanitizes a draft's calendar invite for persistence. Unfinished or invalid
+ * sub-fields (e.g. a half-typed video URL or end <= start while editing) are
+ * omitted on draft save so autosave never fails and blocks saving the email's
+ * subject, recipients, or body. Send validation still checks the raw invite.
+ */
+export function cleanDraftCalendarInvite(invite: MailDraftCalendarInvite): MailDraftCalendarInvite {
+  const allDay = Boolean(invite.all_day);
+  const calendarID = invite.calendar_id?.trim() ?? '';
+  const rawStart = invite.start?.trim() ?? '';
+  const rawEnd = invite.end?.trim() ?? '';
+  const start = rawStart && isValidDraftStart(rawStart, allDay) ? rawStart : '';
+  const end =
+    rawEnd && isValidDraftStart(rawEnd, allDay) && (!start || validEventDuration(start, rawEnd, allDay) !== undefined)
+      ? rawEnd
+      : '';
+  const timezone = allDay ? '' : (invite.timezone?.trim() ?? '');
+  const location = invite.location?.trim() ?? '';
+  const rawURL = invite.conference_url?.trim() ?? '';
+  const conferenceURL = rawURL && rawURL.length <= 2048 ? (safeHttpURL(rawURL) ?? '') : '';
+  const recurrence =
+    invite.recurrence && isValidDraftRecurrence(invite.recurrence, start)
+      ? invite.recurrence
+      : undefined;
+  return {
+    ...(calendarID ? { calendar_id: calendarID } : {}),
+    ...(start ? { start } : {}),
+    ...(end ? { end } : {}),
+    all_day: allDay,
+    ...(timezone ? { timezone } : {}),
+    ...(location ? { location } : {}),
+    ...(conferenceURL ? { conference_url: conferenceURL } : {}),
+    ...(recurrence ? { recurrence } : {}),
+  };
+}
+
+export function draftBody(fields: ComposeFields) {
   return {
     account_id: fields.accountID,
     identity_id: fields.identityID,
@@ -184,6 +252,9 @@ function draftBody(fields: ComposeFields) {
     attachments: fields.attachments.map((file) => (file.id ? { id: file.id } : { source_part_id: file.sourcePartID })),
     // Read when the draft is created, so the server can thread the reply.
     ...(fields.source ? { source_message_id: fields.source.messageID, source_kind: fields.source.kind } : {}),
+    // Tri-state API contract: explicit null clears an existing invite on PUT;
+    // sending the invite object creates/updates it.
+    calendar_invite: fields.calendarInvite ? cleanDraftCalendarInvite(fields.calendarInvite) : null,
   };
 }
 
