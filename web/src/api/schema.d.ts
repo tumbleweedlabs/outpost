@@ -1190,7 +1190,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Answer an invitation as the synced Calendar's account, or by email for one received by email, for the whole series */
+        /** Answer an invitation as the synced Calendar's account, or by email for one received by email, for the whole series or a single occurrence */
         post: operations["respondToCalendarEvent"];
         delete?: never;
         options?: never;
@@ -5632,6 +5632,14 @@ export interface components {
             /** @description Drive file identifier (itm_...) in the authenticated Workspace. */
             item_id: string;
         };
+        AttendeeStatus: {
+            email: string;
+            name?: string;
+            /** @enum {string} */
+            role?: "required" | "optional" | "chair" | "non_participant";
+            /** @enum {string} */
+            status: "accepted" | "tentative" | "declined" | "needs_action";
+        };
         AudioCoverArt: {
             /** @description Base64-encoded embedded raster artwork, up to 512 KiB. */
             data: string;
@@ -5723,6 +5731,8 @@ export interface components {
         };
         CalendarEventDocument: {
             alarm_offsets: components["schemas"]["AlarmOffset"][] | null;
+            /** @description Attendee participation statuses for the event or the requested recurrence_id occurrence. */
+            attendee_statuses?: components["schemas"]["AttendeeStatus"][] | null;
             attendees: string[] | null;
             /** @enum {string} */
             availability: "busy" | "free";
@@ -5756,7 +5766,7 @@ export interface components {
              */
             other_alarms: number;
             /**
-             * @description On a synced Calendar whose account is invited: that account's response to the invitation.
+             * @description For an invitation on a synced Calendar or received by email: the account's response to the event or occurrence.
              * @enum {string}
              */
             participation?: "accepted" | "tentative" | "declined" | "needs_action";
@@ -5793,6 +5803,11 @@ export interface components {
             etag: string;
             id: string;
             occurrence_details?: components["schemas"]["Details"];
+            /**
+             * @description For an invitation on a synced Calendar or received by email: the account's response to the event or occurrence.
+             * @enum {string}
+             */
+            participation?: "accepted" | "tentative" | "declined" | "needs_action";
             /** @description Original instance start in the occurrence feed, even for moved exceptions. */
             recurrence_id?: string;
             recurring: boolean;
@@ -9220,8 +9235,15 @@ export interface components {
             link: components["schemas"]["TaskLinkResource"];
         };
         RespondToCalendarEventRequest: {
+            /** @description Original occurrence identity from the occurrence list. Required when scope is occurrence. */
+            recurrence_id?: string;
             /**
-             * @description The account's answer. It applies to every occurrence, and the provider tells the organizer.
+             * @description Whether the answer applies to the whole series (default) or a single occurrence.
+             * @enum {string}
+             */
+            scope?: "series" | "occurrence";
+            /**
+             * @description The account's answer.
              * @enum {string}
              */
             status: "accepted" | "tentative" | "declined";
@@ -16065,7 +16087,10 @@ export interface operations {
     };
     getCalendarEvent: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional occurrence identity. When supplied, participation and attendee_statuses reflect that occurrence. */
+                recurrence_id?: string;
+            };
             header?: never;
             path: {
                 id: string;

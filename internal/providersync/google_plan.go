@@ -428,6 +428,43 @@ func copyMap(m map[string]any) map[string]any {
 	return out
 }
 
+// googleSelfPartstatOnly reports whether local differs from base only in the
+// synced account's own participation status (no added/removed attendees or
+// role changes). Google Calendar allows non-organizer guests to PATCH only
+// attendees on a single occurrence and rejects start/end or organizer-only
+// fields.
+func googleSelfPartstatOnly(base, local []googlePlanAttendee, raw []map[string]any, account string) bool {
+	if len(base) != len(local) {
+		return false
+	}
+	selfKeys := map[string]bool{}
+	if validAddress(account) {
+		selfKeys[calendar.AttendeeKey(account)] = true
+	}
+	for _, entry := range raw {
+		if self, _ := entry["self"].(bool); self {
+			if email, _ := entry["email"].(string); validAddress(email) {
+				selfKeys[calendar.AttendeeKey(email)] = true
+			}
+		}
+	}
+	before := make(map[string]googlePlanAttendee, len(base))
+	for _, a := range base {
+		before[a.key] = a
+	}
+	selfChanged := false
+	for _, a := range local {
+		was, ok := before[a.key]
+		if !ok || a.optional != was.optional {
+			return false
+		}
+		if a.partstat != was.partstat && selfKeys[a.key] {
+			selfChanged = true
+		}
+	}
+	return selfChanged
+}
+
 func googleTimeBody(t GoogleTime) map[string]any {
 	if t.Date != "" {
 		return map[string]any{"date": t.Date}
@@ -654,9 +691,16 @@ func PlanGoogleWrite(pieces []GoogleEvent, href, local string, deleting bool, de
 			continue
 		}
 		base := occurrenceBase(*have.master, *wanted.original)
-		body := googleChanges(base, wanted, googleRawAttendees(master), account)
-		body["start"], body["end"] = googleTimeBody(wanted.start), googleTimeBody(wanted.end)
+		rawAttendees := googleRawAttendees(master)
+		body := googleChanges(base, wanted, rawAttendees, account)
+		restoring := false
 		if piece, ok := byOccurrence[key]; ok && piece.Cancelled() {
+			restoring = true
+		}
+		if restoring || len(body) != 1 || body["attendees"] == nil || !googleSelfPartstatOnly(base.attendees, wanted.attendees, rawAttendees, account) {
+			body["start"], body["end"] = googleTimeBody(wanted.start), googleTimeBody(wanted.end)
+		}
+		if restoring {
 			body["status"] = "confirmed"
 		}
 		steps = append(steps, instanceStep(GooglePatch, key, *wanted.original, body))

@@ -1533,7 +1533,7 @@ func TestOverwriteRemoteConflictAtomicity(t *testing.T) {
 	if err := env.svc.OverwriteRemoteConflict(env.ctx, env.principal, eventConflict.ID, eventConflict.ETag); err == nil || !strings.Contains(err.Error(), "injected dav_pushes failure") {
 		t.Fatalf("expected injected trigger failure on event overwrite, got %v", err)
 	}
-	gotEv, err := env.cal.GetEvent(env.ctx, env.workspaceID, ev.ID)
+	gotEv, err := env.cal.GetEvent(env.ctx, env.workspaceID, ev.ID, "")
 	if err != nil {
 		t.Fatalf("get event after rollback: %v", err)
 	}
@@ -1574,7 +1574,7 @@ func TestOverwriteRemoteConflictAtomicity(t *testing.T) {
 	if err := env.svc.OverwriteRemoteConflict(env.ctx, env.principal, eventConflict.ID, eventConflict.ETag); err != nil {
 		t.Fatalf("overwrite event conflict: %v", err)
 	}
-	gotEv, err = env.cal.GetEvent(env.ctx, env.workspaceID, ev.ID)
+	gotEv, err = env.cal.GetEvent(env.ctx, env.workspaceID, ev.ID, "")
 	if err != nil {
 		t.Fatalf("get event after overwrite: %v", err)
 	}

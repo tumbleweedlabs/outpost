@@ -305,3 +305,81 @@ func TestCalendarSplitSeriesAdvancedClockEditHTTP(t *testing.T) {
 		"2027-03-07T10:00:00Z/2027-03-07T10:00:00Z/Later",
 	})
 }
+
+func TestCalendarOccurrenceRSVPValidationAndStatusesHTTP(t *testing.T) {
+	t.Parallel()
+	f := newCalendarFixture(t)
+	cal := createCalendarHTTP(t, f)
+	event := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "icalendar": scopedCalendarFixture(
+		"UID:rsvp-scope@example.test",
+		"DTSTART:20270301T140000Z", "DTEND:20270301T143000Z",
+		"RRULE:FREQ=DAILY;COUNT=4", "SUMMARY:Standup",
+		"ORGANIZER;CN=Ada:mailto:ada@example.test",
+		"ATTENDEE;CN=Ada;ROLE=CHAIR;PARTSTAT=ACCEPTED:mailto:ada@example.test",
+		"ATTENDEE;CN=Alice;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:alice@example.test",
+		"ATTENDEE;CN=Bob;ROLE=OPT-PARTICIPANT;PARTSTAT=TENTATIVE:mailto:bob@example.test",
+		"END:VEVENT", "BEGIN:VEVENT",
+		"UID:rsvp-scope@example.test", "DTSTAMP:20260101T000000Z",
+		"RECURRENCE-ID:20270303T140000Z",
+		"DTSTART:20270303T140000Z", "DTEND:20270303T143000Z", "SUMMARY:Standup",
+		"ORGANIZER;CN=Ada:mailto:ada@example.test",
+		"ATTENDEE;CN=Ada;ROLE=CHAIR;PARTSTAT=ACCEPTED:mailto:ada@example.test",
+		"ATTENDEE;CN=Alice;ROLE=REQ-PARTICIPANT;PARTSTAT=DECLINED:mailto:alice@example.test",
+	)}, "")
+
+	// GET without recurrence_id returns master attendee_statuses; with
+	// recurrence_id returns the matching override's attendee_statuses (or falls
+	// back to master when that date has no override).
+	masterDoc := readScopedEvent(t, f, event.ID)
+	if len(masterDoc.AttendeeStatuses) != 3 ||
+		masterDoc.AttendeeStatuses[1].Email != "alice@example.test" ||
+		masterDoc.AttendeeStatuses[1].Status != "accepted" ||
+		masterDoc.AttendeeStatuses[2].Role != "optional" ||
+		masterDoc.AttendeeStatuses[2].Status != "tentative" {
+		t.Fatalf("master attendee_statuses = %+v", masterDoc.AttendeeStatuses)
+	}
+
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet,
+		calendarEventsPath+"/"+event.ID+"?recurrence_id="+url.QueryEscape("2027-03-03T14:00:00Z"),
+		nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	occDoc := apiclient.Decode[httpapi.CalendarEventDocument](t, body)
+	if len(occDoc.AttendeeStatuses) != 2 ||
+		occDoc.AttendeeStatuses[1].Email != "alice@example.test" ||
+		occDoc.AttendeeStatuses[1].Status != "declined" {
+		t.Fatalf("override attendee_statuses = %+v", occDoc.AttendeeStatuses)
+	}
+
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodGet,
+		calendarEventsPath+"/"+event.ID+"?recurrence_id="+url.QueryEscape("2027-03-02T14:00:00Z"),
+		nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	fallbackDoc := apiclient.Decode[httpapi.CalendarEventDocument](t, body)
+	if len(fallbackDoc.AttendeeStatuses) != 3 || fallbackDoc.AttendeeStatuses[1].Status != "accepted" {
+		t.Fatalf("fallback attendee_statuses = %+v", fallbackDoc.AttendeeStatuses)
+	}
+
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodGet,
+		calendarEventsPath+"/"+event.ID+"?recurrence_id=not-a-date",
+		nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, http.StatusUnprocessableEntity, "invalid_recurrence_scope")
+
+	// Scope validation on POST /api/v1/calendar/events/{id}/response.
+	headers := apiclient.SameOriginHeaders(f.TI)
+	headers["If-Match"] = event.ETag
+	for _, tc := range []struct {
+		name    string
+		payload map[string]string
+		code    string
+	}{
+		{"following scope rejected", map[string]string{"status": "accepted", "scope": "following", "recurrence_id": "2027-03-02T14:00:00Z"}, ""},
+		{"occurrence without recurrence_id", map[string]string{"status": "accepted", "scope": "occurrence"}, "invalid_recurrence_scope"},
+		{"occurrence with invalid recurrence_id", map[string]string{"status": "accepted", "scope": "occurrence", "recurrence_id": "not-a-date"}, "invalid_recurrence_scope"},
+		{"series with recurrence_id", map[string]string{"status": "accepted", "scope": "series", "recurrence_id": "2027-03-02T14:00:00Z"}, "invalid_recurrence_scope"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, body := apiclient.DoJSON(t, f.TI, http.MethodPost, calendarEventsPath+"/"+event.ID+"/response", tc.payload, f.AliceCookie, headers)
+			apiclient.AssertStatus(t, resp, body, http.StatusUnprocessableEntity, tc.code)
+		})
+	}
+}
