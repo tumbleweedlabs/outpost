@@ -1,6 +1,7 @@
 package crypto_test
 
 import (
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -209,5 +210,128 @@ func TestResetUnreadablePurgesAccountEmailJobs(t *testing.T) {
 		if count != 1 {
 			t.Fatalf("expected job %s to remain after recovery, found %d", id, count)
 		}
+	}
+}
+
+func TestResetUnreadablePurgesInviteS3AssignmentsAndRevokesPendingS3Invites(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := openTestDB(t)
+	lock, err := db.LockDataDir(filepath.Dir(store.DBPath()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+
+	newService := func(keyRing string) *crypto.Service {
+		t.Helper()
+		ring, err := crypto.ParseKeyRing(keyRing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc, err := crypto.NewService(store, ring, nil)
+		if err != nil {
+			ring.Zeroize()
+			t.Fatal(err)
+		}
+		t.Cleanup(svc.Close)
+		return svc
+	}
+
+	old := newService("lost:" + randomKeyBase64(t))
+	now := time.Now().UTC()
+	nowStr := db.FormatTime(now)
+	futureStr := db.FormatTime(now.Add(72 * time.Hour))
+	pastStr := db.FormatTime(now.Add(-24 * time.Hour))
+
+	seedInvite := func(inviteID, email, tokenHash, expiresAt, storageBackend string) {
+		t.Helper()
+		if _, err := store.WriteQueries().InsertInvite(ctx, sqlcgen.InsertInviteParams{
+			ID: inviteID, Email: email, TokenHash: tokenHash,
+			CreatedAt: nowStr, ExpiresAt: expiresAt, StorageBackend: storageBackend,
+		}); err != nil {
+			t.Fatalf("insert invite %s: %v", inviteID, err)
+		}
+	}
+
+	// 1. Pending S3 invite -> assignment deleted AND invite revoked.
+	seedInvite("inv_pending_s3", "pending-s3@example.test", "hash-pending-s3", futureStr, "s3")
+	ak1, err := old.EncryptForInstance(ctx, "inv_pending_s3", "invite_s3_access_key_id", []byte("AKIA1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sk1, err := old.EncryptForInstance(ctx, "inv_pending_s3", "invite_s3_secret_access_key", []byte("SECRET1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteQueries().UpsertInviteStorageAssignment(ctx, sqlcgen.UpsertInviteStorageAssignmentParams{
+		InviteID: "inv_pending_s3", Backend: "s3", S3Endpoint: "https://s3.example.test",
+		S3Region: "us-east-1", S3Bucket: "b1", S3Prefix: "p1", S3PathStyle: 1, S3Permissions: 3,
+		S3AccessKeyIDEnc: []byte(ak1), S3SecretAccessKeyEnc: []byte(sk1), UpdatedAt: now.Unix(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Expired S3 invite -> assignment deleted, invite remains expired (not revoked).
+	seedInvite("inv_expired_s3", "expired-s3@example.test", "hash-expired-s3", pastStr, "s3")
+	ak2, err := old.EncryptForInstance(ctx, "inv_expired_s3", "invite_s3_access_key_id", []byte("AKIA2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sk2, err := old.EncryptForInstance(ctx, "inv_expired_s3", "invite_s3_secret_access_key", []byte("SECRET2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteQueries().UpsertInviteStorageAssignment(ctx, sqlcgen.UpsertInviteStorageAssignmentParams{
+		InviteID: "inv_expired_s3", Backend: "s3", S3Endpoint: "https://s3.example.test",
+		S3Region: "us-east-1", S3Bucket: "b2", S3Prefix: "p2", S3PathStyle: 1, S3Permissions: 1,
+		S3AccessKeyIDEnc: []byte(ak2), S3SecretAccessKeyEnc: []byte(sk2), UpdatedAt: now.Unix(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Pending local invite -> NO ciphertext, must remain intact and pending.
+	seedInvite("inv_pending_local", "pending-local@example.test", "hash-pending-local", futureStr, "local")
+	if err := store.WriteQueries().UpsertInviteStorageAssignment(ctx, sqlcgen.UpsertInviteStorageAssignmentParams{
+		InviteID: "inv_pending_local", Backend: "local", LocalRoot: "/srv/local-invite", UpdatedAt: now.Unix(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Pending default invite -> must remain pending.
+	seedInvite("inv_pending_default", "pending-default@example.test", "hash-pending-default", futureStr, "default")
+
+	recovered := newService("lost:" + randomKeyBase64(t))
+	result, err := crypto.ResetUnreadableOffline(ctx, store, recovered.Ring())
+	if err != nil {
+		t.Fatalf("ResetUnreadableOffline: %v", err)
+	}
+	if result.InviteS3Assignments != 2 {
+		t.Fatalf("InviteS3Assignments purged = %d, want 2 (result=%+v)", result.InviteS3Assignments, result)
+	}
+
+	for _, id := range []string{"inv_pending_s3", "inv_expired_s3"} {
+		if _, err := store.Queries().GetInviteStorageAssignment(ctx, id); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("expected S3 invite_storage_assignments row for %s to be deleted, got err=%v", id, err)
+		}
+	}
+	pendingS3, err := store.Queries().GetInviteByID(ctx, "inv_pending_s3")
+	if err != nil || !pendingS3.RevokedAt.Valid {
+		t.Fatalf("expected pending S3 invite to be revoked, got %+v err=%v", pendingS3, err)
+	}
+	expiredS3, err := store.Queries().GetInviteByID(ctx, "inv_expired_s3")
+	if err != nil || expiredS3.RevokedAt.Valid {
+		t.Fatalf("expected expired S3 invite to stay un-revoked, got %+v err=%v", expiredS3, err)
+	}
+	pendingLocal, err := store.Queries().GetInviteByID(ctx, "inv_pending_local")
+	if err != nil || pendingLocal.RevokedAt.Valid {
+		t.Fatalf("expected pending local invite to remain pending, got %+v err=%v", pendingLocal, err)
+	}
+	if row, err := store.Queries().GetInviteStorageAssignment(ctx, "inv_pending_local"); err != nil || row.LocalRoot != "/srv/local-invite" {
+		t.Fatalf("expected local invite storage assignment to remain intact, got %+v err=%v", row, err)
+	}
+	pendingDefault, err := store.Queries().GetInviteByID(ctx, "inv_pending_default")
+	if err != nil || pendingDefault.RevokedAt.Valid {
+		t.Fatalf("expected pending default invite to remain pending, got %+v err=%v", pendingDefault, err)
 	}
 }

@@ -42,8 +42,8 @@ DELETE FROM idempotency_keys WHERE workspace_id = ? AND method = ? AND path = ? 
 DELETE FROM idempotency_keys WHERE workspace_id = ?;
 
 -- name: InsertInvite :one
-INSERT INTO invites (id, email, token_hash, created_at, expires_at)
-VALUES (?, ?, ?, ?, ?) RETURNING *;
+INSERT INTO invites (id, email, token_hash, created_at, expires_at, storage_backend)
+VALUES (?, ?, ?, ?, ?, ?) RETURNING *;
 
 -- name: GetInviteByID :one
 SELECT * FROM invites WHERE id = ?;
@@ -53,9 +53,22 @@ SELECT count(*) FROM invites
 WHERE email = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?;
 
 -- name: ListInvites :many
-SELECT * FROM invites
-WHERE (created_at, id) < (sqlc.arg(before_time), sqlc.arg(before_id))
-ORDER BY created_at DESC, id DESC LIMIT sqlc.arg(page_size);
+SELECT
+    i.id, i.email, i.token_hash, i.created_at, i.expires_at, i.used_at, i.revoked_at, i.storage_backend,
+    COALESCE(a.backend, '') AS assignment_backend,
+    COALESCE(a.local_root, '') AS assignment_local_root,
+    COALESCE(a.s3_endpoint, '') AS assignment_s3_endpoint,
+    COALESCE(a.s3_region, '') AS assignment_s3_region,
+    COALESCE(a.s3_bucket, '') AS assignment_s3_bucket,
+    COALESCE(a.s3_prefix, '') AS assignment_s3_prefix,
+    COALESCE(a.s3_path_style, 0) AS assignment_s3_path_style,
+    COALESCE(a.s3_permissions, 0) AS assignment_s3_permissions,
+    CAST(CASE WHEN a.s3_access_key_id_enc IS NOT NULL AND length(a.s3_access_key_id_enc) > 0 THEN 1 ELSE 0 END AS INTEGER) AS assignment_s3_ak_set,
+    CAST(CASE WHEN a.s3_secret_access_key_enc IS NOT NULL AND length(a.s3_secret_access_key_enc) > 0 THEN 1 ELSE 0 END AS INTEGER) AS assignment_s3_sk_set
+FROM invites AS i
+LEFT JOIN invite_storage_assignments AS a ON a.invite_id = i.id
+WHERE (i.created_at, i.id) < (sqlc.arg(before_time), sqlc.arg(before_id))
+ORDER BY i.created_at DESC, i.id DESC LIMIT sqlc.arg(page_size);
 
 -- name: RevokeInvite :execrows
 UPDATE invites SET revoked_at = ? WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL;
@@ -63,6 +76,43 @@ UPDATE invites SET revoked_at = ? WHERE id = ? AND used_at IS NULL AND revoked_a
 -- name: ConsumeInvite :one
 UPDATE invites SET used_at = ? WHERE token_hash = ? AND expires_at > sqlc.arg(now)
 AND used_at IS NULL AND revoked_at IS NULL RETURNING *;
+
+-- name: UpsertInviteStorageAssignment :exec
+INSERT INTO invite_storage_assignments (
+    invite_id, backend, local_root, s3_endpoint, s3_region, s3_bucket, s3_prefix,
+    s3_path_style, s3_permissions, s3_access_key_id_enc, s3_secret_access_key_enc, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (invite_id) DO UPDATE SET
+    backend = excluded.backend,
+    local_root = excluded.local_root,
+    s3_endpoint = excluded.s3_endpoint,
+    s3_region = excluded.s3_region,
+    s3_bucket = excluded.s3_bucket,
+    s3_prefix = excluded.s3_prefix,
+    s3_path_style = excluded.s3_path_style,
+    s3_permissions = excluded.s3_permissions,
+    s3_access_key_id_enc = excluded.s3_access_key_id_enc,
+    s3_secret_access_key_enc = excluded.s3_secret_access_key_enc,
+    updated_at = excluded.updated_at;
+
+-- name: GetInviteStorageAssignment :one
+SELECT * FROM invite_storage_assignments WHERE invite_id = ?;
+
+-- name: DeleteInviteStorageAssignment :exec
+DELETE FROM invite_storage_assignments WHERE invite_id = ?;
+
+-- name: DeleteUserInviteStorageAssignments :exec
+DELETE FROM invite_storage_assignments
+WHERE invite_id IN (SELECT id FROM invites WHERE email = ?);
+
+-- name: DeleteExpiredInviteStorageAssignments :execrows
+DELETE FROM invite_storage_assignments
+WHERE invite_id IN (
+    SELECT id FROM invites
+    WHERE used_at IS NOT NULL
+       OR revoked_at IS NOT NULL
+       OR expires_at <= sqlc.arg(expired_before)
+);
 
 -- name: ListAdminUsers :many
 SELECT u.id, u.email, u.username, u.display_name, u.is_admin, u.status, u.totp_enabled,
@@ -137,6 +187,10 @@ AND idle_expires_at > sqlc.arg(now) AND absolute_expires_at > sqlc.arg(now);
 
 -- name: HasBootstrapRecord :one
 SELECT count(*) FROM instance_bootstrap WHERE id = 1;
+
+-- name: GetUsableInviteByTokenHash :one
+SELECT * FROM invites WHERE token_hash = ? AND expires_at > ?
+AND used_at IS NULL AND revoked_at IS NULL;
 
 -- name: HasUsableInvite :one
 SELECT count(*) FROM invites WHERE token_hash = ? AND expires_at > ?

@@ -12,7 +12,7 @@ import (
 
 const consumeInvite = `-- name: ConsumeInvite :one
 UPDATE invites SET used_at = ? WHERE token_hash = ? AND expires_at > ?3
-AND used_at IS NULL AND revoked_at IS NULL RETURNING id, email, token_hash, created_at, expires_at, used_at, revoked_at
+AND used_at IS NULL AND revoked_at IS NULL RETURNING id, email, token_hash, created_at, expires_at, used_at, revoked_at, storage_backend
 `
 
 type ConsumeInviteParams struct {
@@ -32,6 +32,7 @@ func (q *Queries) ConsumeInvite(ctx context.Context, arg ConsumeInviteParams) (I
 		&i.ExpiresAt,
 		&i.UsedAt,
 		&i.RevokedAt,
+		&i.StorageBackend,
 	)
 	return i, err
 }
@@ -121,6 +122,24 @@ func (q *Queries) DeleteExpiredIdempotencyKey(ctx context.Context, arg DeleteExp
 	return err
 }
 
+const deleteExpiredInviteStorageAssignments = `-- name: DeleteExpiredInviteStorageAssignments :execrows
+DELETE FROM invite_storage_assignments
+WHERE invite_id IN (
+    SELECT id FROM invites
+    WHERE used_at IS NOT NULL
+       OR revoked_at IS NOT NULL
+       OR expires_at <= ?1
+)
+`
+
+func (q *Queries) DeleteExpiredInviteStorageAssignments(ctx context.Context, expiredBefore string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteExpiredInviteStorageAssignments, expiredBefore)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteExpiredResetLinks = `-- name: DeleteExpiredResetLinks :execrows
 DELETE FROM user_reset_links WHERE expires_at <= ?
 `
@@ -133,12 +152,31 @@ func (q *Queries) DeleteExpiredResetLinks(ctx context.Context, expiresAt string)
 	return result.RowsAffected()
 }
 
+const deleteInviteStorageAssignment = `-- name: DeleteInviteStorageAssignment :exec
+DELETE FROM invite_storage_assignments WHERE invite_id = ?
+`
+
+func (q *Queries) DeleteInviteStorageAssignment(ctx context.Context, inviteID string) error {
+	_, err := q.db.ExecContext(ctx, deleteInviteStorageAssignment, inviteID)
+	return err
+}
+
 const deleteUserAppPasswords = `-- name: DeleteUserAppPasswords :exec
 DELETE FROM app_passwords WHERE user_id = ?
 `
 
 func (q *Queries) DeleteUserAppPasswords(ctx context.Context, userID string) error {
 	_, err := q.db.ExecContext(ctx, deleteUserAppPasswords, userID)
+	return err
+}
+
+const deleteUserInviteStorageAssignments = `-- name: DeleteUserInviteStorageAssignments :exec
+DELETE FROM invite_storage_assignments
+WHERE invite_id IN (SELECT id FROM invites WHERE email = ?)
+`
+
+func (q *Queries) DeleteUserInviteStorageAssignments(ctx context.Context, email string) error {
+	_, err := q.db.ExecContext(ctx, deleteUserInviteStorageAssignments, email)
 	return err
 }
 
@@ -242,7 +280,7 @@ func (q *Queries) GetDAVCredential(ctx context.Context, arg GetDAVCredentialPara
 }
 
 const getInviteByID = `-- name: GetInviteByID :one
-SELECT id, email, token_hash, created_at, expires_at, used_at, revoked_at FROM invites WHERE id = ?
+SELECT id, email, token_hash, created_at, expires_at, used_at, revoked_at, storage_backend FROM invites WHERE id = ?
 `
 
 func (q *Queries) GetInviteByID(ctx context.Context, id string) (Invite, error) {
@@ -256,6 +294,31 @@ func (q *Queries) GetInviteByID(ctx context.Context, id string) (Invite, error) 
 		&i.ExpiresAt,
 		&i.UsedAt,
 		&i.RevokedAt,
+		&i.StorageBackend,
+	)
+	return i, err
+}
+
+const getInviteStorageAssignment = `-- name: GetInviteStorageAssignment :one
+SELECT invite_id, backend, local_root, s3_endpoint, s3_region, s3_bucket, s3_prefix, s3_path_style, s3_permissions, s3_access_key_id_enc, s3_secret_access_key_enc, updated_at FROM invite_storage_assignments WHERE invite_id = ?
+`
+
+func (q *Queries) GetInviteStorageAssignment(ctx context.Context, inviteID string) (InviteStorageAssignment, error) {
+	row := q.db.QueryRowContext(ctx, getInviteStorageAssignment, inviteID)
+	var i InviteStorageAssignment
+	err := row.Scan(
+		&i.InviteID,
+		&i.Backend,
+		&i.LocalRoot,
+		&i.S3Endpoint,
+		&i.S3Region,
+		&i.S3Bucket,
+		&i.S3Prefix,
+		&i.S3PathStyle,
+		&i.S3Permissions,
+		&i.S3AccessKeyIDEnc,
+		&i.S3SecretAccessKeyEnc,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -291,6 +354,32 @@ func (q *Queries) GetResetLinkByID(ctx context.Context, id string) (UserResetLin
 		&i.Source,
 		&i.TokenHash,
 		&i.ExpiresAt,
+	)
+	return i, err
+}
+
+const getUsableInviteByTokenHash = `-- name: GetUsableInviteByTokenHash :one
+SELECT id, email, token_hash, created_at, expires_at, used_at, revoked_at, storage_backend FROM invites WHERE token_hash = ? AND expires_at > ?
+AND used_at IS NULL AND revoked_at IS NULL
+`
+
+type GetUsableInviteByTokenHashParams struct {
+	TokenHash string `json:"token_hash"`
+	ExpiresAt string `json:"expires_at"`
+}
+
+func (q *Queries) GetUsableInviteByTokenHash(ctx context.Context, arg GetUsableInviteByTokenHashParams) (Invite, error) {
+	row := q.db.QueryRowContext(ctx, getUsableInviteByTokenHash, arg.TokenHash, arg.ExpiresAt)
+	var i Invite
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.TokenHash,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.UsedAt,
+		&i.RevokedAt,
+		&i.StorageBackend,
 	)
 	return i, err
 }
@@ -483,16 +572,17 @@ func (q *Queries) InsertAppPassword(ctx context.Context, arg InsertAppPasswordPa
 }
 
 const insertInvite = `-- name: InsertInvite :one
-INSERT INTO invites (id, email, token_hash, created_at, expires_at)
-VALUES (?, ?, ?, ?, ?) RETURNING id, email, token_hash, created_at, expires_at, used_at, revoked_at
+INSERT INTO invites (id, email, token_hash, created_at, expires_at, storage_backend)
+VALUES (?, ?, ?, ?, ?, ?) RETURNING id, email, token_hash, created_at, expires_at, used_at, revoked_at, storage_backend
 `
 
 type InsertInviteParams struct {
-	ID        string `json:"id"`
-	Email     string `json:"email"`
-	TokenHash string `json:"token_hash"`
-	CreatedAt string `json:"created_at"`
-	ExpiresAt string `json:"expires_at"`
+	ID             string `json:"id"`
+	Email          string `json:"email"`
+	TokenHash      string `json:"token_hash"`
+	CreatedAt      string `json:"created_at"`
+	ExpiresAt      string `json:"expires_at"`
+	StorageBackend string `json:"storage_backend"`
 }
 
 func (q *Queries) InsertInvite(ctx context.Context, arg InsertInviteParams) (Invite, error) {
@@ -502,6 +592,7 @@ func (q *Queries) InsertInvite(ctx context.Context, arg InsertInviteParams) (Inv
 		arg.TokenHash,
 		arg.CreatedAt,
 		arg.ExpiresAt,
+		arg.StorageBackend,
 	)
 	var i Invite
 	err := row.Scan(
@@ -512,6 +603,7 @@ func (q *Queries) InsertInvite(ctx context.Context, arg InsertInviteParams) (Inv
 		&i.ExpiresAt,
 		&i.UsedAt,
 		&i.RevokedAt,
+		&i.StorageBackend,
 	)
 	return i, err
 }
@@ -669,9 +761,22 @@ func (q *Queries) ListAppPasswords(ctx context.Context, arg ListAppPasswordsPara
 }
 
 const listInvites = `-- name: ListInvites :many
-SELECT id, email, token_hash, created_at, expires_at, used_at, revoked_at FROM invites
-WHERE (created_at, id) < (?1, ?2)
-ORDER BY created_at DESC, id DESC LIMIT ?3
+SELECT
+    i.id, i.email, i.token_hash, i.created_at, i.expires_at, i.used_at, i.revoked_at, i.storage_backend,
+    COALESCE(a.backend, '') AS assignment_backend,
+    COALESCE(a.local_root, '') AS assignment_local_root,
+    COALESCE(a.s3_endpoint, '') AS assignment_s3_endpoint,
+    COALESCE(a.s3_region, '') AS assignment_s3_region,
+    COALESCE(a.s3_bucket, '') AS assignment_s3_bucket,
+    COALESCE(a.s3_prefix, '') AS assignment_s3_prefix,
+    COALESCE(a.s3_path_style, 0) AS assignment_s3_path_style,
+    COALESCE(a.s3_permissions, 0) AS assignment_s3_permissions,
+    CAST(CASE WHEN a.s3_access_key_id_enc IS NOT NULL AND length(a.s3_access_key_id_enc) > 0 THEN 1 ELSE 0 END AS INTEGER) AS assignment_s3_ak_set,
+    CAST(CASE WHEN a.s3_secret_access_key_enc IS NOT NULL AND length(a.s3_secret_access_key_enc) > 0 THEN 1 ELSE 0 END AS INTEGER) AS assignment_s3_sk_set
+FROM invites AS i
+LEFT JOIN invite_storage_assignments AS a ON a.invite_id = i.id
+WHERE (i.created_at, i.id) < (?1, ?2)
+ORDER BY i.created_at DESC, i.id DESC LIMIT ?3
 `
 
 type ListInvitesParams struct {
@@ -680,15 +785,36 @@ type ListInvitesParams struct {
 	PageSize   int64  `json:"page_size"`
 }
 
-func (q *Queries) ListInvites(ctx context.Context, arg ListInvitesParams) ([]Invite, error) {
+type ListInvitesRow struct {
+	ID                      string         `json:"id"`
+	Email                   string         `json:"email"`
+	TokenHash               string         `json:"token_hash"`
+	CreatedAt               string         `json:"created_at"`
+	ExpiresAt               string         `json:"expires_at"`
+	UsedAt                  sql.NullString `json:"used_at"`
+	RevokedAt               sql.NullString `json:"revoked_at"`
+	StorageBackend          string         `json:"storage_backend"`
+	AssignmentBackend       string         `json:"assignment_backend"`
+	AssignmentLocalRoot     string         `json:"assignment_local_root"`
+	AssignmentS3Endpoint    string         `json:"assignment_s3_endpoint"`
+	AssignmentS3Region      string         `json:"assignment_s3_region"`
+	AssignmentS3Bucket      string         `json:"assignment_s3_bucket"`
+	AssignmentS3Prefix      string         `json:"assignment_s3_prefix"`
+	AssignmentS3PathStyle   int64          `json:"assignment_s3_path_style"`
+	AssignmentS3Permissions int64          `json:"assignment_s3_permissions"`
+	AssignmentS3AkSet       int64          `json:"assignment_s3_ak_set"`
+	AssignmentS3SkSet       int64          `json:"assignment_s3_sk_set"`
+}
+
+func (q *Queries) ListInvites(ctx context.Context, arg ListInvitesParams) ([]ListInvitesRow, error) {
 	rows, err := q.db.QueryContext(ctx, listInvites, arg.BeforeTime, arg.BeforeID, arg.PageSize)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Invite{}
+	items := []ListInvitesRow{}
 	for rows.Next() {
-		var i Invite
+		var i ListInvitesRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.Email,
@@ -697,6 +823,17 @@ func (q *Queries) ListInvites(ctx context.Context, arg ListInvitesParams) ([]Inv
 			&i.ExpiresAt,
 			&i.UsedAt,
 			&i.RevokedAt,
+			&i.StorageBackend,
+			&i.AssignmentBackend,
+			&i.AssignmentLocalRoot,
+			&i.AssignmentS3Endpoint,
+			&i.AssignmentS3Region,
+			&i.AssignmentS3Bucket,
+			&i.AssignmentS3Prefix,
+			&i.AssignmentS3PathStyle,
+			&i.AssignmentS3Permissions,
+			&i.AssignmentS3AkSet,
+			&i.AssignmentS3SkSet,
 		); err != nil {
 			return nil, err
 		}
@@ -843,5 +980,57 @@ type UpdateUserDisplayNameParams struct {
 
 func (q *Queries) UpdateUserDisplayName(ctx context.Context, arg UpdateUserDisplayNameParams) error {
 	_, err := q.db.ExecContext(ctx, updateUserDisplayName, arg.DisplayName, arg.UpdatedAt, arg.ID)
+	return err
+}
+
+const upsertInviteStorageAssignment = `-- name: UpsertInviteStorageAssignment :exec
+INSERT INTO invite_storage_assignments (
+    invite_id, backend, local_root, s3_endpoint, s3_region, s3_bucket, s3_prefix,
+    s3_path_style, s3_permissions, s3_access_key_id_enc, s3_secret_access_key_enc, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (invite_id) DO UPDATE SET
+    backend = excluded.backend,
+    local_root = excluded.local_root,
+    s3_endpoint = excluded.s3_endpoint,
+    s3_region = excluded.s3_region,
+    s3_bucket = excluded.s3_bucket,
+    s3_prefix = excluded.s3_prefix,
+    s3_path_style = excluded.s3_path_style,
+    s3_permissions = excluded.s3_permissions,
+    s3_access_key_id_enc = excluded.s3_access_key_id_enc,
+    s3_secret_access_key_enc = excluded.s3_secret_access_key_enc,
+    updated_at = excluded.updated_at
+`
+
+type UpsertInviteStorageAssignmentParams struct {
+	InviteID             string `json:"invite_id"`
+	Backend              string `json:"backend"`
+	LocalRoot            string `json:"local_root"`
+	S3Endpoint           string `json:"s3_endpoint"`
+	S3Region             string `json:"s3_region"`
+	S3Bucket             string `json:"s3_bucket"`
+	S3Prefix             string `json:"s3_prefix"`
+	S3PathStyle          int64  `json:"s3_path_style"`
+	S3Permissions        int64  `json:"s3_permissions"`
+	S3AccessKeyIDEnc     []byte `json:"s3_access_key_id_enc"`
+	S3SecretAccessKeyEnc []byte `json:"s3_secret_access_key_enc"`
+	UpdatedAt            int64  `json:"updated_at"`
+}
+
+func (q *Queries) UpsertInviteStorageAssignment(ctx context.Context, arg UpsertInviteStorageAssignmentParams) error {
+	_, err := q.db.ExecContext(ctx, upsertInviteStorageAssignment,
+		arg.InviteID,
+		arg.Backend,
+		arg.LocalRoot,
+		arg.S3Endpoint,
+		arg.S3Region,
+		arg.S3Bucket,
+		arg.S3Prefix,
+		arg.S3PathStyle,
+		arg.S3Permissions,
+		arg.S3AccessKeyIDEnc,
+		arg.S3SecretAccessKeyEnc,
+		arg.UpdatedAt,
+	)
 	return err
 }
