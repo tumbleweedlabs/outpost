@@ -27,6 +27,42 @@ WHERE r.workspace_id = sqlc.arg(workspace_id)
   AND m.thread_id <> ''
 LIMIT 1;
 
+-- name: FindMailMessageAndThreadByMessageIDHeader :many
+-- Finds a non-draft message matching a normalized Message-ID header for linking
+-- a draft to its parent message and conversation. Compares raw column values so
+-- idx_mail_messages_account_msgid is used.
+SELECT m.id, m.thread_id
+FROM mail_messages m
+JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
+WHERE m.workspace_id = sqlc.arg(workspace_id)
+  AND m.mail_account_id = sqlc.arg(mail_account_id)
+  AND m.message_id_header IN (sqlc.arg(ref), '<' || sqlc.arg(ref) || '>')
+  AND m.id <> sqlc.arg(exclude_message_id)
+  AND m.thread_id <> ''
+  AND m.is_draft = 0
+  AND f.role <> 'drafts'
+ORDER BY CASE WHEN f.role IN ('trash', 'spam') THEN 1 ELSE 0 END ASC,
+         m.received_at DESC, m.id DESC
+LIMIT 1;
+
+-- name: FindMailMessageAndThreadByRef :many
+-- Finds a non-draft message linked through ref for resolving a draft's
+-- conversation when the direct parent message is not stored.
+SELECT m.id, m.thread_id
+FROM mail_message_refs r
+JOIN mail_messages m ON m.id = r.message_id AND m.workspace_id = r.workspace_id
+JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
+WHERE r.workspace_id = sqlc.arg(workspace_id)
+  AND r.mail_account_id = sqlc.arg(mail_account_id)
+  AND r.ref = sqlc.arg(ref)
+  AND m.id <> sqlc.arg(exclude_message_id)
+  AND m.thread_id <> ''
+  AND m.is_draft = 0
+  AND f.role <> 'drafts'
+ORDER BY CASE WHEN f.role IN ('trash', 'spam') THEN 1 ELSE 0 END ASC,
+         m.received_at DESC, m.id DESC
+LIMIT 1;
+
 -- name: ListMailThreadingRowsByIDs :many
 SELECT id, thread_id, message_id_header, in_reply_to, references_json, received_at
 FROM mail_messages
@@ -138,25 +174,30 @@ ORDER BY m.sort_at DESC, m.id DESC
 LIMIT sqlc.arg(page_size);
 
 -- name: ListMailConversationMessages :many
--- Every stored copy of every message in the given conversations, newest first.
--- Copies in Trash or Spam are left out unless include_hidden is set (when the
--- User is looking at Trash or Spam itself).
+-- Every stored non-draft copy of every message in the given conversations,
+-- newest first. Drafts are excluded here and returned separately in
+-- GetConversation.drafts. Copies in Trash or Spam are left out unless
+-- include_hidden is set (when the User is looking at Trash or Spam itself).
 SELECT sqlc.embed(m), f.role AS folder_role
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = sqlc.arg(workspace_id)
   AND m.thread_id IN (sqlc.slice(thread_ids))
+  AND m.is_draft = 0
+  AND f.role <> 'drafts'
   AND (sqlc.arg(include_hidden) = 1 OR f.role NOT IN ('trash', 'spam'))
 ORDER BY m.received_at DESC, m.id DESC;
 
 -- name: ListMailConversationStats :many
--- The few columns a conversation row needs from each message, oldest first,
--- with the same Trash and Spam rule as ListMailConversationMessages.
+-- The few columns a conversation row needs from each non-draft message, oldest
+-- first, with the same Drafts, Trash and Spam rule as ListMailConversationMessages.
 SELECT m.id, m.thread_id, m.message_id_header, m.subject, m.from_name, m.from_address,
        m.is_read, m.is_flagged, m.has_attachments, m.received_at, m.pinned_at
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = sqlc.arg(workspace_id)
   AND m.thread_id IN (sqlc.slice(thread_ids))
+  AND m.is_draft = 0
+  AND f.role <> 'drafts'
   AND (sqlc.arg(include_hidden) = 1 OR f.role NOT IN ('trash', 'spam'))
 ORDER BY m.received_at ASC, m.id ASC;

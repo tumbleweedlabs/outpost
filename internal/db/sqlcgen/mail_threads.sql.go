@@ -58,6 +58,124 @@ func (q *Queries) DeleteMailThreadBackfill(ctx context.Context, arg DeleteMailTh
 	return err
 }
 
+const findMailMessageAndThreadByMessageIDHeader = `-- name: FindMailMessageAndThreadByMessageIDHeader :many
+SELECT m.id, m.thread_id
+FROM mail_messages m
+JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
+WHERE m.workspace_id = ?1
+  AND m.mail_account_id = ?2
+  AND m.message_id_header IN (?3, '<' || ?3 || '>')
+  AND m.id <> ?4
+  AND m.thread_id <> ''
+  AND m.is_draft = 0
+  AND f.role <> 'drafts'
+ORDER BY CASE WHEN f.role IN ('trash', 'spam') THEN 1 ELSE 0 END ASC,
+         m.received_at DESC, m.id DESC
+LIMIT 1
+`
+
+type FindMailMessageAndThreadByMessageIDHeaderParams struct {
+	WorkspaceID      string `json:"workspace_id"`
+	MailAccountID    string `json:"mail_account_id"`
+	Ref              string `json:"ref"`
+	ExcludeMessageID string `json:"exclude_message_id"`
+}
+
+type FindMailMessageAndThreadByMessageIDHeaderRow struct {
+	ID       string `json:"id"`
+	ThreadID string `json:"thread_id"`
+}
+
+// Finds a non-draft message matching a normalized Message-ID header for linking
+// a draft to its parent message and conversation. Compares raw column values so
+// idx_mail_messages_account_msgid is used.
+func (q *Queries) FindMailMessageAndThreadByMessageIDHeader(ctx context.Context, arg FindMailMessageAndThreadByMessageIDHeaderParams) ([]FindMailMessageAndThreadByMessageIDHeaderRow, error) {
+	rows, err := q.db.QueryContext(ctx, findMailMessageAndThreadByMessageIDHeader,
+		arg.WorkspaceID,
+		arg.MailAccountID,
+		arg.Ref,
+		arg.ExcludeMessageID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []FindMailMessageAndThreadByMessageIDHeaderRow{}
+	for rows.Next() {
+		var i FindMailMessageAndThreadByMessageIDHeaderRow
+		if err := rows.Scan(&i.ID, &i.ThreadID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const findMailMessageAndThreadByRef = `-- name: FindMailMessageAndThreadByRef :many
+SELECT m.id, m.thread_id
+FROM mail_message_refs r
+JOIN mail_messages m ON m.id = r.message_id AND m.workspace_id = r.workspace_id
+JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
+WHERE r.workspace_id = ?1
+  AND r.mail_account_id = ?2
+  AND r.ref = ?3
+  AND m.id <> ?4
+  AND m.thread_id <> ''
+  AND m.is_draft = 0
+  AND f.role <> 'drafts'
+ORDER BY CASE WHEN f.role IN ('trash', 'spam') THEN 1 ELSE 0 END ASC,
+         m.received_at DESC, m.id DESC
+LIMIT 1
+`
+
+type FindMailMessageAndThreadByRefParams struct {
+	WorkspaceID      string `json:"workspace_id"`
+	MailAccountID    string `json:"mail_account_id"`
+	Ref              string `json:"ref"`
+	ExcludeMessageID string `json:"exclude_message_id"`
+}
+
+type FindMailMessageAndThreadByRefRow struct {
+	ID       string `json:"id"`
+	ThreadID string `json:"thread_id"`
+}
+
+// Finds a non-draft message linked through ref for resolving a draft's
+// conversation when the direct parent message is not stored.
+func (q *Queries) FindMailMessageAndThreadByRef(ctx context.Context, arg FindMailMessageAndThreadByRefParams) ([]FindMailMessageAndThreadByRefRow, error) {
+	rows, err := q.db.QueryContext(ctx, findMailMessageAndThreadByRef,
+		arg.WorkspaceID,
+		arg.MailAccountID,
+		arg.Ref,
+		arg.ExcludeMessageID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []FindMailMessageAndThreadByRefRow{}
+	for rows.Next() {
+		var i FindMailMessageAndThreadByRefRow
+		if err := rows.Scan(&i.ID, &i.ThreadID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const findMailThreadByRef = `-- name: FindMailThreadByRef :many
 SELECT m.thread_id
 FROM mail_message_refs r
@@ -278,6 +396,8 @@ FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = ?1
   AND m.thread_id IN (/*SLICE:thread_ids*/?)
+  AND m.is_draft = 0
+  AND f.role <> 'drafts'
   AND (?3 = 1 OR f.role NOT IN ('trash', 'spam'))
 ORDER BY m.received_at DESC, m.id DESC
 `
@@ -293,9 +413,10 @@ type ListMailConversationMessagesRow struct {
 	FolderRole  string      `json:"folder_role"`
 }
 
-// Every stored copy of every message in the given conversations, newest first.
-// Copies in Trash or Spam are left out unless include_hidden is set (when the
-// User is looking at Trash or Spam itself).
+// Every stored non-draft copy of every message in the given conversations,
+// newest first. Drafts are excluded here and returned separately in
+// GetConversation.drafts. Copies in Trash or Spam are left out unless
+// include_hidden is set (when the User is looking at Trash or Spam itself).
 func (q *Queries) ListMailConversationMessages(ctx context.Context, arg ListMailConversationMessagesParams) ([]ListMailConversationMessagesRow, error) {
 	query := listMailConversationMessages
 	var queryParams []interface{}
@@ -385,6 +506,8 @@ FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = ?1
   AND m.thread_id IN (/*SLICE:thread_ids*/?)
+  AND m.is_draft = 0
+  AND f.role <> 'drafts'
   AND (?3 = 1 OR f.role NOT IN ('trash', 'spam'))
 ORDER BY m.received_at ASC, m.id ASC
 `
@@ -409,8 +532,8 @@ type ListMailConversationStatsRow struct {
 	PinnedAt        string `json:"pinned_at"`
 }
 
-// The few columns a conversation row needs from each message, oldest first,
-// with the same Trash and Spam rule as ListMailConversationMessages.
+// The few columns a conversation row needs from each non-draft message, oldest
+// first, with the same Drafts, Trash and Spam rule as ListMailConversationMessages.
 func (q *Queries) ListMailConversationStats(ctx context.Context, arg ListMailConversationStatsParams) ([]ListMailConversationStatsRow, error) {
 	query := listMailConversationStats
 	var queryParams []interface{}
