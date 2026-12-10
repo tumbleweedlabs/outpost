@@ -222,5 +222,12 @@ func (s *Service) ValidateRoot(ctx context.Context, q *sqlcgen.Queries, path str
 	if err := s.checkOtherStorageRoots(dir, "", rows); err != nil {
 		return err
 	}
+	inviteRows, err := s.listActiveInviteLocalAssignments(ctx, q)
+	if err != nil {
+		return err
+	}
+	if err := checkInviteLocalOverlap(dir, "", inviteRows); err != nil {
+		return err
+	}
 	return validateLegacyWorkspaces(ctx, q, users)
 }

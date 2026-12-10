@@ -64,23 +64,32 @@ func registerAdminWorkspaceStorage(adminAPI, stepUpAPI huma.API, deps Dependenci
 }
 
 func mapWorkspaceStorageError(ctx context.Context, deps Dependencies, err error) error {
+	return mapWorkspaceStorageProblem(ctx, deps, err)
+}
+
+func mapWorkspaceStorageProblem(ctx context.Context, deps Dependencies, err error) *Problem {
 	var problem *Problem
 	var permissionError drive.S3PermissionError
 	switch {
 	case errors.Is(err, drive.ErrNotFound):
-		return mapSettingsError(ctx, deps.Logger, settings.ErrNotFound)
+		return mapSettingsError(ctx, deps.Logger, settings.ErrNotFound).(*Problem)
 	case errors.Is(err, drive.ErrUnavailable), errors.Is(err, drive.ErrStorageBusy):
-		return mapDriveError(ctx, deps, err)
+		return mapDriveError(ctx, deps, err).(*Problem)
 	case errors.Is(err, drive.ErrStoragePath), errors.Is(err, drive.ErrStorageS3Config):
 		problem = NewProblem(http.StatusUnprocessableEntity, "validation_failed", err.Error())
 	case errors.Is(err, drive.ErrStorageOverlap):
 		problem = NewProblem(http.StatusConflict, "workspace_storage_overlap", err.Error())
+	case errors.Is(err, drive.ErrInviteStorageCredsGone):
+		problem = NewProblem(http.StatusConflict, "invite_storage_purged", "This invite's storage assignment was purged and cannot be renewed. Create a new invite instead.")
 	case errors.As(err, &permissionError):
 		problem = NewProblem(http.StatusBadGateway, "storage_connection_failed", permissionError.Error())
 	case errors.Is(err, drive.ErrStorageS3Connect):
 		problem = NewProblem(http.StatusBadGateway, "storage_connection_failed", "Could not connect to S3-compatible storage with those settings.")
 	default:
-		return mapSettingsError(ctx, deps.Logger, err)
+		if p, ok := mapSettingsError(ctx, deps.Logger, err).(*Problem); ok {
+			return p
+		}
+		return mapAuthError(ctx, deps.Logger, err)
 	}
 	problem.RequestID = logging.RequestIDFromContext(ctx)
 	return problem

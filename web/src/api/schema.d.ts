@@ -264,7 +264,10 @@ export interface paths {
         /** List invites */
         get: operations["listAdminInvites"];
         put?: never;
-        /** Create a single-use invite */
+        /**
+         * Create a single-use invite
+         * @description Optionally assigns a local directory or dedicated S3-compatible Storage Backend override to the invite. Plain default-storage invites do not require Step-up Re-authentication; local or S3 assignments require a recent web-session Step-up Re-authentication (including Idempotency-Key replays).
+         */
         post: operations["createAdminInvite"];
         delete?: never;
         options?: never;
@@ -298,7 +301,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Renew a pending or expired invite */
+        /**
+         * Renew a pending or expired invite
+         * @description Preserves any pre-assigned local or S3 storage on the invite (re-verifying storage outside the database transaction when renewing an expired invite). Renewing a custom-storage invite requires recent Step-up Re-authentication.
+         */
         post: operations["renewAdminInvite"];
         delete?: never;
         options?: never;
@@ -6336,6 +6342,8 @@ export interface components {
             email: string;
             /** @description Whether to email the invite link when outbound SMTP is configured. Defaults to true when SMTP is configured. */
             send_email?: boolean;
+            /** @description Optional Storage Backend override for the invited User. Requires recent Step-up Re-authentication when assigning local or S3 storage. Omit or use backend "default" for the Instance default. */
+            storage?: components["schemas"]["StorageAssignment"];
         };
         CreateMailAccountInputBody: {
             /** @description Display color as #rrggbb. */
@@ -7001,6 +7009,7 @@ export interface components {
             revoked_at: string | null;
             /** @enum {string} */
             status: "pending" | "expired" | "used" | "revoked";
+            storage: components["schemas"]["InviteStorageView"];
             url: string;
             /** Format: date-time */
             used_at: string | null;
@@ -7017,8 +7026,20 @@ export interface components {
             revoked_at: string | null;
             /** @enum {string} */
             status: "pending" | "expired" | "used" | "revoked";
+            storage: components["schemas"]["InviteStorageView"];
             /** Format: date-time */
             used_at: string | null;
+        };
+        InviteStorageView: {
+            /**
+             * @description Pre-assigned Storage Backend for the invited User.
+             * @enum {string}
+             */
+            backend: "default" | "local" | "s3";
+            /** @description Pre-assigned absolute local directory path, when backend is "local". */
+            local_root?: string;
+            /** @description Non-secret pre-assigned S3 storage metadata, when backend is "s3". */
+            s3?: components["schemas"]["WorkspaceS3View"];
         };
         Item: {
             /** @description Whether a folder directly contains at least one subfolder, counted with the listing's hidden-file setting. Present on folders in Drive listings only. */
@@ -13035,8 +13056,44 @@ export interface operations {
                     "application/json": components["schemas"]["InviteCreatedOutputBody"];
                 };
             };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description Conflict */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13113,6 +13170,15 @@ export interface operations {
                     "application/json": components["schemas"]["InviteCreatedOutputBody"];
                 };
             };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description Not Found */
             404: {
                 headers: {
@@ -13124,6 +13190,33 @@ export interface operations {
             };
             /** @description Conflict */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15805,6 +15898,15 @@ export interface operations {
             };
             /** @description Internal Server Error */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

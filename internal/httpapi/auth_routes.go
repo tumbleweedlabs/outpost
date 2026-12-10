@@ -892,6 +892,10 @@ func mapAuthError(ctx context.Context, logger *slog.Logger, err error) *Problem 
 		p = NewProblem(http.StatusUnprocessableEntity, "invalid_account_link", err.Error())
 	case errors.Is(err, auth.ErrInviteNotRenewable):
 		p = NewProblem(http.StatusConflict, "invite_not_renewable", err.Error())
+	case errors.Is(err, auth.ErrInviteStoragePurged):
+		p = NewProblem(http.StatusConflict, "invite_storage_purged", "This invite's storage assignment was purged and cannot be renewed. Create a new invite instead.")
+	case errors.Is(err, auth.ErrInviteStorageUnavailable):
+		p = NewProblem(http.StatusServiceUnavailable, "storage_unavailable", "Your workspace storage could not be prepared. Ask your administrator for help.")
 	case errors.Is(err, auth.ErrAlreadyInitialized):
 		p = NewProblem(http.StatusConflict, "already_initialized", err.Error())
 	case errors.Is(err, auth.ErrInvalidCredentials):

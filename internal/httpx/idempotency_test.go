@@ -651,3 +651,193 @@ func TestTransactionalCreationMiddleware(t *testing.T) {
 		})
 	}
 }
+
+func TestTransactionalCreationPreTxHookAndReplay(t *testing.T) {
+	t.Parallel()
+	httpx.ConfigureHumaErrors()
+
+	fx := newIdempotencyFixture(t)
+	principal := &authctx.Principal{
+		UserID:      fx.userID,
+		WorkspaceID: fx.wsID,
+		AuthKind:    authctx.AuthKindSession,
+	}
+
+	type preparedKey struct{}
+	type preTxInput struct {
+		IdempotencyKey string `header:"Idempotency-Key" required:"false"`
+		Body           struct {
+			Name          string `json:"name" minLength:"1"`
+			RequireStepUp bool   `json:"require_step_up,omitempty"`
+			FailPreTx     bool   `json:"fail_pre_tx,omitempty"`
+		}
+	}
+	type preTxOutput struct {
+		Body struct {
+			Seq      int64  `json:"seq"`
+			Name     string `json:"name"`
+			Prepared string `json:"prepared"`
+		}
+	}
+
+	var preTxCount atomic.Int64
+	var writeTxCount atomic.Int64
+	var inWriteTx atomic.Bool
+	var stepUpActive atomic.Bool
+	stepUpActive.Store(true)
+
+	root := chi.NewRouter()
+	root.Use(logging.RequestIDMiddleware(nil, nil))
+	cfg := huma.DefaultConfig("Test", "1.0.0")
+	cfg.CreateHooks = nil
+	cfg.Transformers = nil
+	api := humachi.New(root, cfg)
+
+	errStepUp := errors.New("step up required")
+	errPreTx := errors.New("pre-tx probe failed")
+
+	needsStepUp := func(raw []byte) bool {
+		var b struct {
+			RequireStepUp bool `json:"require_step_up"`
+		}
+		return json.Unmarshal(raw, &b) == nil && b.RequireStepUp
+	}
+
+	op := httpx.AuthenticatedOperation("createPreTxThing", http.MethodPost, "/api/v1/pretx", "Create with pre-tx hook", "Things")
+	op.DefaultStatus = http.StatusCreated
+	op.Middlewares = huma.Middlewares{
+		func(hc huma.Context, next func(huma.Context)) {
+			next(huma.WithContext(hc, authctx.WithPrincipal(hc.Context(), principal)))
+		},
+		httpx.TransactionalCreation(httpx.TransactionalCreationConfig{
+			Cipher:      func() httpx.IdempotencyCipher { return fx.crypto },
+			Clock:       fx.clock,
+			ReadQueries: func() *sqlcgen.Queries { return fx.store.Queries() },
+			WriteTx: func(_ string) httpx.WriteTxFunc {
+				return func(ctx context.Context, fn func(context.Context, *sqlcgen.Queries) error) error {
+					writeTxCount.Add(1)
+					inWriteTx.Store(true)
+					defer inWriteTx.Store(false)
+					return fx.store.WriteTx(ctx, fn)
+				}
+			},
+			BeforeTx: func(ctx context.Context, _ *authctx.Principal, _ *http.Request, rawBody []byte) (context.Context, error) {
+				if inWriteTx.Load() {
+					t.Error("BeforeTx ran while WriteTx was open")
+				}
+				preTxCount.Add(1)
+				var b struct {
+					Name          string `json:"name"`
+					RequireStepUp bool   `json:"require_step_up"`
+					FailPreTx     bool   `json:"fail_pre_tx"`
+				}
+				if err := json.Unmarshal(rawBody, &b); err != nil {
+					return ctx, nil
+				}
+				if b.RequireStepUp && !stepUpActive.Load() {
+					return nil, errStepUp
+				}
+				if b.FailPreTx {
+					return nil, errPreTx
+				}
+				return context.WithValue(ctx, preparedKey{}, "prep:"+b.Name), nil
+			},
+			AuthorizeReplayRequest: func(_ context.Context, _ *sqlcgen.Queries, _ *authctx.Principal, _ *http.Request, rawBody []byte) error {
+				if needsStepUp(rawBody) && !stepUpActive.Load() {
+					return errStepUp
+				}
+				return nil
+			},
+			AuthorizeMutationRequest: func(_ context.Context, _ *sqlcgen.Queries, _ *authctx.Principal, _ *http.Request, rawBody []byte) error {
+				if needsStepUp(rawBody) && !stepUpActive.Load() {
+					return errStepUp
+				}
+				return nil
+			},
+			MapError: func(ctx context.Context, err error) *httpx.Problem {
+				switch {
+				case errors.Is(err, errStepUp):
+					return httpx.NewProblemWithContext(ctx, http.StatusForbidden, "step_up_required", err.Error())
+				case errors.Is(err, errPreTx):
+					return httpx.NewProblemWithContext(ctx, http.StatusBadGateway, "probe_failed", err.Error())
+				default:
+					return httpx.NewProblemWithContext(ctx, http.StatusInternalServerError, "internal_error", err.Error())
+				}
+			},
+			ProtectRequestHash: true,
+		}),
+	}
+
+	var seq atomic.Int64
+	huma.Register(api, op, func(ctx context.Context, in *preTxInput) (*preTxOutput, error) {
+		if _, err := httpx.CreationTx(ctx, nil); err != nil {
+			return nil, err
+		}
+		out := &preTxOutput{}
+		out.Body.Seq = seq.Add(1)
+		out.Body.Name = in.Body.Name
+		if v, ok := ctx.Value(preparedKey{}).(string); ok {
+			out.Body.Prepared = v
+		}
+		return out, nil
+	})
+
+	doPost := func(key, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/pretx", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if key != "" {
+			req.Header.Set("Idempotency-Key", key)
+		}
+		rec := httptest.NewRecorder()
+		root.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. BeforeTx failure aborts before WriteTx opens and maps error cleanly.
+	recFail := doPost("44444444-4444-4444-8444-444444444441", `{"name":"bad","fail_pre_tx":true}`)
+	if recFail.Code != http.StatusBadGateway {
+		t.Fatalf("pre-tx failure status = %d, want 502 (body=%s)", recFail.Code, recFail.Body.String())
+	}
+	if preTxCount.Load() != 1 || writeTxCount.Load() != 0 {
+		t.Fatalf("preTx=%d writeTx=%d, want 1 and 0", preTxCount.Load(), writeTxCount.Load())
+	}
+
+	// 2. Successful creation runs BeforeTx before WriteTx and propagates context.
+	idemKey := "44444444-4444-4444-8444-444444444442"
+	bodyStepUp := `{"name":"custom","require_step_up":true}`
+	rec1 := doPost(idemKey, bodyStepUp)
+	if rec1.Code != http.StatusCreated || !strings.Contains(rec1.Body.String(), `"prepared":"prep:custom"`) {
+		t.Fatalf("create status=%d body=%s", rec1.Code, rec1.Body.String())
+	}
+	if preTxCount.Load() != 2 || writeTxCount.Load() != 1 {
+		t.Fatalf("after create: preTx=%d writeTx=%d, want 2 and 1", preTxCount.Load(), writeTxCount.Load())
+	}
+
+	// 3. Replay with valid step-up returns cached response WITHOUT running BeforeTx or opening WriteTx.
+	rec2 := doPost(idemKey, bodyStepUp)
+	if rec2.Code != http.StatusCreated || rec2.Body.String() != rec1.Body.String() {
+		t.Fatalf("replay mismatch: status=%d body=%s vs %s", rec2.Code, rec2.Body.String(), rec1.Body.String())
+	}
+	if preTxCount.Load() != 2 || writeTxCount.Load() != 1 {
+		t.Fatalf("replay unexpectedly ran BeforeTx or WriteTx: preTx=%d writeTx=%d", preTxCount.Load(), writeTxCount.Load())
+	}
+
+	// 4. Replay when step-up expired is rejected with 403 step_up_required and never returns cached body.
+	stepUpActive.Store(false)
+	recNoStepUp := doPost(idemKey, bodyStepUp)
+	if recNoStepUp.Code != http.StatusForbidden || !strings.Contains(recNoStepUp.Body.String(), `"step_up_required"`) {
+		t.Fatalf("replay without step-up: status=%d body=%s", recNoStepUp.Code, recNoStepUp.Body.String())
+	}
+	if strings.Contains(recNoStepUp.Body.String(), `"prep:custom"`) {
+		t.Fatalf("replay without step-up leaked cached body: %s", recNoStepUp.Body.String())
+	}
+	if preTxCount.Load() != 2 || writeTxCount.Load() != 1 {
+		t.Fatalf("rejected replay unexpectedly ran BeforeTx or WriteTx: preTx=%d writeTx=%d", preTxCount.Load(), writeTxCount.Load())
+	}
+
+	// 5. Non-step-up request still works without step-up.
+	recDefault := doPost("44444444-4444-4444-8444-444444444443", `{"name":"plain"}`)
+	if recDefault.Code != http.StatusCreated || !strings.Contains(recDefault.Body.String(), `"prepared":"prep:plain"`) {
+		t.Fatalf("plain create without step-up: status=%d body=%s", recDefault.Code, recDefault.Body.String())
+	}
+}

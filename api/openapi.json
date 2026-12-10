@@ -3163,6 +3163,10 @@
           "send_email": {
             "description": "Whether to email the invite link when outbound SMTP is configured. Defaults to true when SMTP is configured.",
             "type": "boolean"
+          },
+          "storage": {
+            "$ref": "#/components/schemas/StorageAssignment",
+            "description": "Optional Storage Backend override for the invited User. Requires recent Step-up Re-authentication when assigning local or S3 storage. Omit or use backend \"default\" for the Instance default."
           }
         },
         "required": [
@@ -5178,6 +5182,9 @@
             ],
             "type": "string"
           },
+          "storage": {
+            "$ref": "#/components/schemas/InviteStorageView"
+          },
           "url": {
             "type": "string"
           },
@@ -5196,6 +5203,7 @@
           "id",
           "email",
           "status",
+          "storage",
           "created_at",
           "expires_at",
           "used_at",
@@ -5239,6 +5247,9 @@
             ],
             "type": "string"
           },
+          "storage": {
+            "$ref": "#/components/schemas/InviteStorageView"
+          },
           "used_at": {
             "format": "date-time",
             "type": [
@@ -5252,10 +5263,37 @@
           "id",
           "email",
           "status",
+          "storage",
           "created_at",
           "expires_at",
           "used_at",
           "revoked_at"
+        ],
+        "type": "object"
+      },
+      "InviteStorageView": {
+        "additionalProperties": false,
+        "properties": {
+          "backend": {
+            "description": "Pre-assigned Storage Backend for the invited User.",
+            "enum": [
+              "default",
+              "local",
+              "s3"
+            ],
+            "type": "string"
+          },
+          "local_root": {
+            "description": "Pre-assigned absolute local directory path, when backend is \"local\".",
+            "type": "string"
+          },
+          "s3": {
+            "$ref": "#/components/schemas/WorkspaceS3View",
+            "description": "Non-secret pre-assigned S3 storage metadata, when backend is \"s3\"."
+          }
+        },
+        "required": [
+          "backend"
         ],
         "type": "object"
       },
@@ -19706,6 +19744,7 @@
         ]
       },
       "post": {
+        "description": "Optionally assigns a local directory or dedicated S3-compatible Storage Backend override to the invite. Plain default-storage invites do not require Step-up Re-authentication; local or S3 assignments require a recent web-session Step-up Re-authentication (including Idempotency-Key replays).",
         "operationId": "createAdminInvite",
         "parameters": [
           {
@@ -19751,6 +19790,16 @@
               }
             }
           },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
           "409": {
             "content": {
               "application/problem+json": {
@@ -19760,6 +19809,36 @@
               }
             },
             "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           },
           "default": {
             "content": {
@@ -19830,6 +19909,7 @@
     },
     "/api/v1/admin/invites/{id}/renew": {
       "post": {
+        "description": "Preserves any pre-assigned local or S3 storage on the invite (re-verifying storage outside the database transaction when renewing an expired invite). Renewing a custom-storage invite requires recent Step-up Re-authentication.",
         "operationId": "renewAdminInvite",
         "parameters": [
           {
@@ -19882,6 +19962,16 @@
               }
             }
           },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
           "404": {
             "content": {
               "application/problem+json": {
@@ -19901,6 +19991,36 @@
               }
             },
             "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           },
           "default": {
             "content": {
@@ -23929,6 +24049,16 @@
               }
             },
             "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "summary": "Register or redeem an invite",

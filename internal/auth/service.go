@@ -117,12 +117,35 @@ func (a StorageAssignment) IsDefault() bool {
 // Workspace storage assignment prepared outside WriteTx.
 type PreparedStorageAssignment any
 
+type preparedInviteStorageContextKey struct{}
+
+// WithPreparedInviteStorage attaches a pre-verified invite storage assignment
+// to ctx for handoff from the pre-tx middleware hook into the write transaction.
+func WithPreparedInviteStorage(ctx context.Context, prepared PreparedStorageAssignment) context.Context {
+	return context.WithValue(ctx, preparedInviteStorageContextKey{}, prepared)
+}
+
+// PreparedInviteStorageFromContext retrieves the prepared invite storage
+// assignment attached by WithPreparedInviteStorage, if any.
+func PreparedInviteStorageFromContext(ctx context.Context) PreparedStorageAssignment {
+	if ctx == nil {
+		return nil
+	}
+	return ctx.Value(preparedInviteStorageContextKey{})
+}
+
 // WorkspaceStorageLifecycle is the narrow Drive seam authentication uses when
-// creating or deleting a Workspace.
+// creating or deleting a Workspace or assigning storage to an Invite.
 type WorkspaceStorageLifecycle interface {
 	AllocateSlug(ctx context.Context, q *sqlcgen.Queries, username string) (string, error)
 	ProvisionNewTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, slug string) error
 	PrepareStorageAssignment(ctx context.Context, assignment StorageAssignment) (PreparedStorageAssignment, error)
+	PrepareInviteRenewalStorage(ctx context.Context, row sqlcgen.InviteStorageAssignment, reverify bool) (PreparedStorageAssignment, error)
+	PrepareInviteRedemptionStorage(ctx context.Context, row sqlcgen.InviteStorageAssignment) (PreparedStorageAssignment, error)
+	PreparedStorageBackend(prepared PreparedStorageAssignment) string
+	PreparedStorageVerified(prepared PreparedStorageAssignment) bool
+	WithInviteStorageLock(fn func() error) error
+	PersistInviteStorageTx(ctx context.Context, q *sqlcgen.Queries, inviteID string, prepared PreparedStorageAssignment) (config.InviteStorageView, error)
 	WithStorageProvisioningLock(workspaceID string, fn func() error) error
 	ProvisionNewWithStorageTx(ctx context.Context, q *sqlcgen.Queries, userID, workspaceID, slug string, prepared PreparedStorageAssignment) (func(), error)
 	RequireIdleS3StorageTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) error
@@ -325,6 +348,15 @@ func (s *Service) withSettingsLock(fn func() error) error {
 	return s.settingsLock.WithOperationalSettingsLock(fn)
 }
 
+// WithInviteStorageLock serializes invite storage writes with Workspace and
+// Instance storage updates while preserving the settingsMu -> storageUpdates lock order.
+func (s *Service) WithInviteStorageLock(fn func() error) error {
+	if s.drive != nil {
+		return s.drive.WithInviteStorageLock(fn)
+	}
+	return s.withSettingsLock(fn)
+}
+
 // Authenticate accepts either an explicit OAuth Bearer credential or a web session.
 func (s *Service) Authenticate(ctx context.Context, r *http.Request) (*authctx.Principal, error) {
 	if values := r.Header.Values("Authorization"); len(values) != 0 {
@@ -428,7 +460,12 @@ func (s *Service) PruneExpiredAuthState(ctx context.Context) (int64, error) {
 			total += n
 		}
 		n, err := q.ClearOAuthRetryEnvelopes(ctx, nullStr(db.FormatTime(s.clock.Now().Add(-refreshGrace))))
+		if err != nil {
+			return err
+		}
 		total += n
+		nInviteStorage, err := q.DeleteExpiredInviteStorageAssignments(ctx, db.FormatTime(s.clock.Now().Add(-inviteStoragePruneGrace)))
+		total += nInviteStorage
 		return err
 	})
 	return total, err

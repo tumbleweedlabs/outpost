@@ -386,6 +386,13 @@ func (s *Service) ProvisionNewWithStorageTx(
 		if err := s.checkStorageOverlap(dir, workspaceID, nextDefaultLocal, rows); err != nil {
 			return nil, err
 		}
+		inviteRows, err := s.listActiveInviteLocalAssignments(ctx, q)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkInviteLocalOverlap(dir, prepared.excludeInviteID, inviteRows); err != nil {
+			return nil, err
+		}
 		if err := q.SetWorkspaceStorageOverride(ctx, sqlcgen.SetWorkspaceStorageOverrideParams{
 			ID:                workspaceID,
 			LocalRootOverride: dir.path,
@@ -415,6 +422,13 @@ func (s *Service) ProvisionNewWithStorageTx(
 			return nil, err
 		}
 		if err := s.checkS3Overlap(target.cfg, workspaceID, pendingS3, s3Rows); err != nil {
+			return nil, err
+		}
+		inviteS3Rows, err := s.listActiveInviteS3Assignments(ctx, q)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkInviteS3Overlap(target.cfg.Endpoint, target.cfg.Bucket, target.cfg.Prefix, prepared.excludeInviteID, inviteS3Rows); err != nil {
 			return nil, err
 		}
 		akEnc, err := s.crypto.EncryptWithUserDEKTx(ctx, q, userID, workspaceID, s3WorkspaceAKPurpose, []byte(target.cfg.AccessKeyID))
