@@ -639,6 +639,7 @@ export function NoteEditorPane({
 
         <Suspense fallback={<p className="notes-editor-status" role="status">Loading editor…</p>}>
           <MarkdownEditor
+            surface={surface}
             note={doc}
             userID={userID}
             docKey={`${doc.id}:${session.source.revision}`}

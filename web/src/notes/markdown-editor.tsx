@@ -557,6 +557,8 @@ function editorPosition(view: EditorView, source: string, position: number) {
 
 export interface NoteMarkdownEditorProps {
   standalone?: false;
+  /** Identifies whether this note is hosted inside Notes or standalone Drive Markdown. */
+  surface?: 'notes' | 'drive';
   /** Changing docKey replaces the source and its history inside the open editor. */
   docKey: string;
   userID: string;
@@ -841,9 +843,9 @@ function StandaloneMarkdownEditor({
   }, [readOnly]);
 
   const formatBar = formatSlot
-    ? createPortal(<FormatBar viewRef={viewRef} active={formatState} disabled={readOnly} />, formatSlot)
+    ? createPortal(<FormatBar viewRef={viewRef} active={formatState} surface={surface} disabled={readOnly} />, formatSlot)
     : showFormatBar
-      ? <FormatBar viewRef={viewRef} active={formatState} disabled={readOnly} />
+      ? <FormatBar viewRef={viewRef} active={formatState} surface={surface} disabled={readOnly} />
       : null;
 
   return (
@@ -861,6 +863,7 @@ function StandaloneMarkdownEditor({
 }
 
 function NoteMarkdownEditor({
+  surface = 'notes',
   docKey,
   userID,
   note,
@@ -1115,8 +1118,8 @@ function NoteMarkdownEditor({
       )}
       {linkNotice && <p className="notes-editor-status drive-error" role="status">{linkNotice}</p>}
       {attachments.notice && <p className="notes-editor-status drive-error" role="status">{attachments.notice}</p>}
-      {formatSlot ? createPortal(<FormatBar viewRef={viewRef} active={formatState} />, formatSlot)
-        : <FormatBar viewRef={viewRef} active={formatState} />}
+      {formatSlot ? createPortal(<FormatBar viewRef={viewRef} active={formatState} surface={surface} />, formatSlot)
+        : <FormatBar viewRef={viewRef} active={formatState} surface={surface} />}
       <div ref={hostRef} className="notes-editor-host" data-testid="markdown-editor" data-mode={mode} />
       {attachments.picker && (
         <AttachmentPicker userID={userID} initialQuery={attachments.picker.query}

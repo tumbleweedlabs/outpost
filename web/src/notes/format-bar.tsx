@@ -1,16 +1,41 @@
 /*
- * The formatting bar above the note: an `Aa` menu of block styles, then Bold,
- * Italic, Checklist and Link. Every control writes plain Markdown through the
- * same commands as the keyboard, so it works in Styled and Raw mode alike.
+ * The formatting bar above the note: an `Aa` menu of block styles, inline
+ * formatting (Bold, Italic, Checklist, Link), and surface-scoped insert actions
+ * (starting with Horizontal rule, with room for @ Item Links and Tables).
+ *
+ * Every control writes plain Markdown through the same commands as the
+ * keyboard, so it works in Styled and Raw mode alike. On phone widths, inside
+ * the narrow Workbench drawer, or whenever the host slot is too narrow to fit
+ * every inline control without clipping, secondary insert actions collapse
+ * cleanly into an accessible `Insert` menu.
  */
 import type { EditorState, StateCommand } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
-import { Bold, CaseSensitive, Check, Italic, Link2, ListChecks } from 'lucide-react';
-import { useLayoutEffect, useRef, type RefObject } from 'react';
+import { Bold, CaseSensitive, Check, Italic, Link2, ListChecks, Minus, Plus, type LucideIcon } from 'lucide-react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { IconButton } from '../components/ui/icon-button';
-import { Menu, MenuCheckboxIndicator, MenuCheckboxItem, MenuRadioGroup, MenuRadioIndicator, MenuRadioItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
-import { activeBlockStyle, blockStyles, formatSelection, inlineActive, insertLink, setBlockStyle, type BlockStyle } from './format-commands';
-import { installToolbarNavigation } from './styled-actions';
+import {
+  Menu,
+  MenuCheckboxIndicator,
+  MenuCheckboxItem,
+  MenuItem,
+  MenuRadioGroup,
+  MenuRadioIndicator,
+  MenuRadioItem,
+  MenuSeparator,
+  MenuTrigger,
+} from '../components/ui/menu';
+import {
+  activeBlockStyle,
+  blockStyles,
+  formatSelection,
+  inlineActive,
+  insertHorizontalRule,
+  insertLink,
+  setBlockStyle,
+  type BlockStyle,
+} from './format-commands';
+import { installToolbarNavigation, syncToolbarTabStops } from './styled-actions';
 
 export interface FormatState {
   bold: boolean;
@@ -29,20 +54,172 @@ export function sameFormatState(a: FormatState, b: FormatState) {
   return a.bold === b.bold && a.italic === b.italic && a.strike === b.strike && a.block === b.block;
 }
 
-const menuStyles: BlockStyle[] = ['title', 'heading', 'subheading', 'body', 'bullets', 'numbers', 'quote', 'code'];
+export type FormatBarSurface = 'notes' | 'drive' | 'scratchpad' | 'workbench' | 'task';
 
-export function FormatBar({ viewRef, active, disabled }: {
+export interface FormatBarCapabilities {
+  /** Exposes block-insert controls (Horizontal rule, and upcoming @ / Table). */
+  insertHorizontalRule: boolean;
+  /** Prefer collapsing secondary insert controls into the Insert menu on narrow surfaces. */
+  compactInsert: boolean;
+}
+
+export function formatBarCapabilities(surface: FormatBarSurface): FormatBarCapabilities {
+  switch (surface) {
+    case 'task':
+      return { insertHorizontalRule: false, compactInsert: false };
+    case 'workbench':
+      return { insertHorizontalRule: true, compactInsert: true };
+    case 'notes':
+    case 'drive':
+    case 'scratchpad':
+      return { insertHorizontalRule: true, compactInsert: false };
+  }
+}
+
+export interface FormatBarInsertAction {
+  id: string;
+  label: string;
+  icon: LucideIcon;
+  run: () => void;
+}
+
+const menuStyles: BlockStyle[] = ['title', 'heading', 'subheading', 'body', 'bullets', 'numbers', 'quote', 'code'];
+const PHONE_MEDIA_QUERY = '(max-width: 767px)';
+const PRIMARY_CONTROL_COUNT = 5;
+const OVERFLOW_HYSTERESIS_PX = 12;
+
+export function computeExpandedFormatBarWidth(primaryCount: number, insertCount: number, controlWidth = 32): number {
+  return (primaryCount + insertCount) * controlWidth + 44;
+}
+
+export function shouldCollapseFormatBarInsert({
+  insertCount,
+  compactInsert,
+  isPhone,
+  containerWidth,
+  requiredWidth,
+  currentlyCollapsed,
+}: {
+  insertCount: number;
+  compactInsert: boolean;
+  isPhone: boolean;
+  containerWidth: number;
+  requiredWidth: number;
+  currentlyCollapsed: boolean;
+}): boolean {
+  if (insertCount <= 0) return false;
+  if (compactInsert || isPhone) return true;
+  if (containerWidth <= 0) return currentlyCollapsed;
+  return currentlyCollapsed
+    ? containerWidth < requiredWidth + OVERFLOW_HYSTERESIS_PX
+    : containerWidth < requiredWidth;
+}
+
+function matchesPhoneViewport() {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia(PHONE_MEDIA_QUERY).matches
+    : false;
+}
+
+export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraInsertActions }: {
   viewRef: RefObject<EditorView | null>;
   active: FormatState;
   disabled?: boolean;
+  surface?: FormatBarSurface;
+  /** Additional secondary insert actions (e.g. @ Item Link, Table) that share the responsive Insert/overflow rules. */
+  extraInsertActions?: readonly FormatBarInsertAction[];
 }) {
   const barRef = useRef<HTMLDivElement | null>(null);
   const editorFocus = useRef<HTMLElement | null>(null);
+  const expandedWidthRef = useRef(0);
+
+  const capabilities = formatBarCapabilities(surface);
+  const [isPhone, setIsPhone] = useState(matchesPhoneViewport);
+  const [containerOverflow, setContainerOverflow] = useState(false);
+
+  const insertActions = useMemo<FormatBarInsertAction[]>(() => {
+    const actions: FormatBarInsertAction[] = [];
+    if (capabilities.insertHorizontalRule) {
+      actions.push({
+        id: 'horizontal-rule',
+        label: 'Horizontal rule',
+        icon: Minus,
+        run: () => {
+          const view = viewRef.current;
+          if (!view || disabled) return;
+          insertHorizontalRule(view);
+          view.focus();
+        },
+      });
+    }
+    if (extraInsertActions?.length) {
+      actions.push(...extraInsertActions);
+    }
+    return actions;
+  }, [capabilities.insertHorizontalRule, disabled, extraInsertActions, viewRef]);
+
+  const useInsertMenu = insertActions.length > 0 && (capabilities.compactInsert || isPhone || containerOverflow);
+  const useInsertMenuRef = useRef(useInsertMenu);
+  useInsertMenuRef.current = useInsertMenu;
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const media = window.matchMedia(PHONE_MEDIA_QUERY);
+    const update = () => setIsPhone(media.matches);
+    update();
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
+
+  useLayoutEffect(() => {
+    expandedWidthRef.current = 0;
+  }, [insertActions.length, surface]);
+
+  useLayoutEffect(() => {
+    if (insertActions.length === 0 || capabilities.compactInsert || isPhone) {
+      setContainerOverflow(false);
+      return;
+    }
+    const bar = barRef.current;
+    const container = bar?.parentElement;
+    if (!bar || !container) return;
+
+    const measure = () => {
+      const containerWidth = container.clientWidth;
+      if (containerWidth <= 0) return;
+      const firstButton = bar.querySelector<HTMLButtonElement>('button');
+      const controlWidth = firstButton && firstButton.offsetWidth > 0 ? firstButton.offsetWidth : 32;
+      const estimatedExpanded = computeExpandedFormatBarWidth(PRIMARY_CONTROL_COUNT, insertActions.length, controlWidth);
+      if (!useInsertMenuRef.current && bar.scrollWidth > 0) {
+        expandedWidthRef.current = Math.max(bar.scrollWidth, estimatedExpanded);
+      }
+      const requiredWidth = Math.max(estimatedExpanded, expandedWidthRef.current);
+      setContainerOverflow((current) => shouldCollapseFormatBarInsert({
+        insertCount: insertActions.length,
+        compactInsert: false,
+        isPhone: false,
+        containerWidth,
+        requiredWidth,
+        currentlyCollapsed: current,
+      }));
+    };
+
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [capabilities.compactInsert, insertActions.length, isPhone]);
 
   useLayoutEffect(() => {
     const bar = barRef.current;
-    if (bar && !('focusGroup' in bar)) installToolbarNavigation(bar);
+    if (bar && !('focusGroup' in bar)) return installToolbarNavigation(bar);
   }, []);
+
+  useLayoutEffect(() => {
+    const bar = barRef.current;
+    if (bar && !('focusGroup' in bar)) syncToolbarTabStops(bar);
+  }, [disabled, insertActions.length, useInsertMenu]);
 
   function run(command: StateCommand) {
     const view = viewRef.current;
@@ -53,14 +230,29 @@ export function FormatBar({ viewRef, active, disabled }: {
 
   // Keep the caret in the note: a click on a button must not take focus from the editor.
   const keepFocus = (event: React.MouseEvent) => { if (event.button === 0) event.preventDefault(); };
-  editorFocus.current = viewRef.current?.contentDOM ?? null;
+  const syncEditorFocus = () => { editorFocus.current = viewRef.current?.contentDOM ?? null; };
+  syncEditorFocus();
 
   return (
-    <div ref={barRef} role="toolbar" aria-label="Formatting" className="notes-format-bar"
-      {...{ focusgroup: 'toolbar wrap' }} data-testid="notes-format-bar">
-      <Menu side="bottom" align="start" label="Text style" finalFocus={editorFocus}
+    <div
+      ref={barRef}
+      role="toolbar"
+      aria-label="Formatting"
+      className="notes-format-bar"
+      {...{ focusgroup: 'toolbar wrap' }}
+      data-testid="notes-format-bar"
+      data-surface={surface}
+      data-overflow={useInsertMenu ? 'compact' : 'expanded'}
+    >
+      <Menu
+        side="bottom"
+        align="start"
+        label="Text style"
+        finalFocus={editorFocus}
+        onOpenChange={syncEditorFocus}
         trigger={<MenuTrigger render={<IconButton icon={CaseSensitive} label="Text style"
-          disabled={disabled} onMouseDown={keepFocus} />} />}>
+          disabled={disabled} onMouseDown={keepFocus} />} />}
+      >
         <MenuRadioGroup value={menuStyles.includes(active.block) ? active.block : 'body'}>
           {menuStyles.map((style) => (
             <MenuRadioItem key={style} value={style} className="menu-item notes-style-item" data-style={style}
@@ -78,14 +270,74 @@ export function FormatBar({ viewRef, active, disabled }: {
         </MenuCheckboxItem>
       </Menu>
       <span role="separator" aria-orientation="vertical" className="notes-format-separator" />
-      <IconButton icon={Bold} label="Bold" shortcut="mod+b" aria-pressed={active.bold} disabled={disabled}
-        onMouseDown={keepFocus} onClick={() => run(formatSelection('bold'))} />
-      <IconButton icon={Italic} label="Italic" shortcut="mod+i" aria-pressed={active.italic} disabled={disabled}
-        onMouseDown={keepFocus} onClick={() => run(formatSelection('italic'))} />
-      <IconButton icon={ListChecks} label="Checklist" shortcut="mod+shift+l" aria-pressed={active.block === 'checklist'}
-        disabled={disabled} onMouseDown={keepFocus} onClick={() => run(setBlockStyle('checklist'))} />
-      <IconButton icon={Link2} label="Link" disabled={disabled}
-        onMouseDown={keepFocus} onClick={() => run(insertLink)} />
+      <div role="group" aria-label="Inline formatting" className="notes-format-group">
+        <IconButton icon={Bold} label="Bold" shortcut="mod+b" aria-pressed={active.bold} disabled={disabled}
+          onMouseDown={keepFocus} onClick={() => run(formatSelection('bold'))} />
+        <IconButton icon={Italic} label="Italic" shortcut="mod+i" aria-pressed={active.italic} disabled={disabled}
+          onMouseDown={keepFocus} onClick={() => run(formatSelection('italic'))} />
+        <IconButton icon={ListChecks} label="Checklist" shortcut="mod+shift+l" aria-pressed={active.block === 'checklist'}
+          disabled={disabled} onMouseDown={keepFocus} onClick={() => run(setBlockStyle('checklist'))} />
+        <IconButton icon={Link2} label="Link" disabled={disabled}
+          onMouseDown={keepFocus} onClick={() => run(insertLink)} />
+      </div>
+      {insertActions.length > 0 && (
+        <>
+          <span role="separator" aria-orientation="vertical" className="notes-format-separator" />
+          {useInsertMenu ? (
+            <Menu
+              side="bottom"
+              align="end"
+              label="Insert"
+              finalFocus={editorFocus}
+              onOpenChange={syncEditorFocus}
+              popupProps={{ 'data-testid': 'notes-format-insert-menu' }}
+              trigger={
+                <MenuTrigger
+                  render={
+                    <IconButton
+                      icon={Plus}
+                      label="Insert"
+                      disabled={disabled}
+                      onMouseDown={keepFocus}
+                      data-testid="notes-format-insert-trigger"
+                    />
+                  }
+                />
+              }
+            >
+              {insertActions.map((action) => {
+                const ActionIcon = action.icon;
+                return (
+                  <MenuItem
+                    key={action.id}
+                    className="menu-item notes-format-menu-item"
+                    data-insert-action={action.id}
+                    closeOnClick
+                    onClick={action.run}
+                  >
+                    <ActionIcon size={14} strokeWidth={1.75} aria-hidden="true" />
+                    <span>{action.label}</span>
+                  </MenuItem>
+                );
+              })}
+            </Menu>
+          ) : (
+            <div role="group" aria-label="Insert" className="notes-format-group">
+              {insertActions.map((action) => (
+                <IconButton
+                  key={action.id}
+                  icon={action.icon}
+                  label={action.label}
+                  disabled={disabled}
+                  onMouseDown={keepFocus}
+                  onClick={action.run}
+                  data-insert-action={action.id}
+                />
+              ))}
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }
