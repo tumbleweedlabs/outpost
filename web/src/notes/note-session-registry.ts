@@ -40,10 +40,13 @@ export interface NoteSessionLease {
 
 export interface NoteSessionRegistry {
   getOrCreate: (userID: string, itemID: string) => SharedNoteSessionEntry;
+  peek: (userID: string, itemID: string) => SharedNoteSessionEntry | undefined;
   retain: (entry: SharedNoteSessionEntry, consumer?: NoteSessionConsumer) => NoteSessionLease;
   acquire: (userID: string, itemID: string, consumer?: NoteSessionConsumer) => NoteSessionLease;
   refCount: (userID: string, itemID: string) => number;
   has: (userID: string, itemID: string) => boolean;
+  evict: (userID: string, itemID: string) => void;
+  evictMatching: (userID: string, predicate: (entry: SharedNoteSessionEntry) => boolean) => void;
   clear: () => void;
 }
 
@@ -104,9 +107,12 @@ interface InternalEntry extends SharedNoteSessionEntry {
   lastOnListsChanged?: () => void;
   refCount: number;
   drainToken: number;
+  evicted: boolean;
 }
 
 const MAX_STAGING_ENTRIES = 8;
+const MAX_WARM_ENTRIES = 6;
+const MAX_WARM_DOC_CHARS = 1024 * 1024;
 
 export function createNoteSessionRegistry(
   factory: (userID: string, itemID: string, hooks: NoteSessionRegistryHooks) => NoteSession,
@@ -116,6 +122,36 @@ export function createNoteSessionRegistry(
   // Bounded staging cache for entries created during render before retain() commits,
   // so aborted renders never leak unboundedly or show up in has().
   const staging = new Map<string, InternalEntry>();
+  // Bounded LRU of cleanly loaded, paused sessions kept warm in memory after
+  // their last consumer unmounts so switching back to an active note renders
+  // immediately without flashing "Opening note..." while still revalidating.
+  const warm = new Map<string, InternalEntry>();
+
+  function parkWarm(entry: InternalEntry) {
+    if (entry.evicted) {
+      warm.delete(entry.key);
+      return;
+    }
+    const snap = entry.session.getSnapshot();
+    if (
+      !snap.doc
+      || snap.loading !== 'ready'
+      || snap.problem
+      || entry.session.dirty()
+      || entry.session.pending()
+      || snap.draftContent.length > MAX_WARM_DOC_CHARS
+    ) {
+      warm.delete(entry.key);
+      return;
+    }
+    warm.delete(entry.key);
+    warm.set(entry.key, entry);
+    while (warm.size > MAX_WARM_ENTRIES) {
+      const oldestKey = warm.keys().next().value;
+      if (oldestKey === undefined) break;
+      warm.delete(oldestKey);
+    }
+  }
 
   function syncConsumers(entry: InternalEntry) {
     let nextDispatcher: WorkspaceEventDispatcher | null = null;
@@ -157,6 +193,9 @@ export function createNoteSessionRegistry(
     const active = entries.get(key);
     if (active) return active;
 
+    const cached = warm.get(key);
+    if (cached) return cached;
+
     const staged = staging.get(key);
     if (staged) return staged;
 
@@ -170,6 +209,7 @@ export function createNoteSessionRegistry(
       refreshBridge,
       refCount: 0,
       drainToken: 0,
+      evicted: false,
     };
 
     const session = factory(userID, itemID, {
@@ -186,10 +226,20 @@ export function createNoteSessionRegistry(
     return internal;
   }
 
+  function peek(userID: string, itemID: string): SharedNoteSessionEntry | undefined {
+    const key = noteSessionKey(userID, itemID);
+    const active = entries.get(key);
+    if (active && !active.evicted) return active;
+    return warm.get(key);
+  }
+
   function retain(entry: SharedNoteSessionEntry, consumer: NoteSessionConsumer = {}): NoteSessionLease {
     const internal = entry as InternalEntry;
     if (staging.get(internal.key) === internal) {
       staging.delete(internal.key);
+    }
+    if (warm.get(internal.key) === internal) {
+      warm.delete(internal.key);
     }
     if (!entries.has(internal.key)) {
       entries.set(internal.key, internal);
@@ -257,6 +307,7 @@ export function createNoteSessionRegistry(
                 if (entries.get(internal.key) === internal) {
                   entries.delete(internal.key);
                 }
+                parkWarm(internal);
               }
             });
           return;
@@ -266,6 +317,7 @@ export function createNoteSessionRegistry(
         if (entries.get(internal.key) === internal) {
           entries.delete(internal.key);
         }
+        parkWarm(internal);
       },
     };
   }
@@ -282,6 +334,32 @@ export function createNoteSessionRegistry(
     return entries.has(noteSessionKey(userID, itemID));
   }
 
+  function evict(userID: string, itemID: string) {
+    const key = noteSessionKey(userID, itemID);
+    const active = entries.get(key);
+    if (active) active.evicted = true;
+    warm.delete(key);
+    staging.delete(key);
+  }
+
+  function evictMatching(userID: string, predicate: (entry: SharedNoteSessionEntry) => boolean) {
+    for (const entry of entries.values()) {
+      if (entry.userID === userID && predicate(entry)) {
+        entry.evicted = true;
+      }
+    }
+    for (const [key, entry] of warm.entries()) {
+      if (entry.userID === userID && predicate(entry)) {
+        warm.delete(key);
+      }
+    }
+    for (const [key, entry] of staging.entries()) {
+      if (entry.userID === userID && predicate(entry)) {
+        staging.delete(key);
+      }
+    }
+  }
+
   function clear() {
     for (const entry of entries.values()) {
       entry.drainToken += 1;
@@ -292,14 +370,18 @@ export function createNoteSessionRegistry(
     }
     entries.clear();
     staging.clear();
+    warm.clear();
   }
 
   return {
     getOrCreate,
+    peek,
     retain,
     acquire,
     refCount,
     has,
+    evict,
+    evictMatching,
     clear,
   };
 }

@@ -183,7 +183,7 @@ function InvitationResponse({ event, pending, respond }: { event: EventDocument;
   </div>;
 }
 
-export function EventDialog({ selection, createTime, createDetails, timeChange, anchor, startAction, restoredDraft, seedTitle, seedDescription, seedLinkedEmail, confirmingReplace, addToTasksExtra, userID, calendars, defaultCalendarID, preferencesSettled = true, date, timezone, timeZones,
+export function EventDialog({ selection, createTime, createDetails, timeChange, anchor, startAction, restoredDraft, seedTitle, seedDescription, seedLinkedEmail, seedAllDay, seedTimezone, seedUrl, seedLocation, seedInferred, confirmingReplace, addToTasksExtra, userID, calendars, defaultCalendarID, preferencesSettled = true, date, timezone, timeZones,
   format, pending, error, onClose, onDraftEditorOpenChange, onSaved, onDelete, save, retryKey }: {
   selection: CalendarEvent | 'new';
   /** The event card or row it opened from; its popover sits beside it. */
@@ -201,6 +201,16 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   seedDescription?: string;
   /** Optional private Outpost-only Linked Email seeded from Mail "Add to calendar". */
   seedLinkedEmail?: LinkedEmailSeed;
+  /** Optional inferred all-day flag seeded from Mail "Add to calendar". */
+  seedAllDay?: boolean;
+  /** Optional inferred IANA timezone seeded from Mail "Add to calendar". */
+  seedTimezone?: string;
+  /** Optional inferred meeting/body URL seeded from Mail "Add to calendar". */
+  seedUrl?: string;
+  /** Optional inferred location seeded from Mail "Add to calendar". */
+  seedLocation?: string;
+  /** True when one or more fields were automatically inferred from an email. */
+  seedInferred?: boolean;
   /** True while the parent page is confirming whether to replace the current draft. */
   confirmingReplace?: boolean;
   /** Optional extension slot for #602's event-following "Shows" lead-time chip & follow payload. */
@@ -241,6 +251,8 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     restoredDraft?.baseline ?? {
       ...initialDraft(date, defaultCalendar, timezone),
       ...createTime,
+      ...(seedAllDay ? { allDay: true } : {}),
+      ...(seedTimezone && !seedAllDay ? { timezone: seedTimezone } : {}),
       ...(createDetails ? { calendar_id: createDetails.calendar_id || defaultCalendar, allDay: createDetails.allDay } : {}),
     }
   ));
@@ -249,7 +261,9 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   const [mode, setMode] = useState<Mode>(() => (
     restoredDraft && restoredDraft.mode !== 'quickCreate'
       ? restoredDraft.mode
-      : selection === 'new' ? (createDetails || seedDescription || seedLinkedEmail ? 'create' : 'quick') : timeChange ? 'editScope' : 'details'
+      : selection === 'new'
+        ? (createDetails || seedDescription || seedLinkedEmail || seedUrl || seedLocation || seedInferred ? 'create' : 'quick')
+        : timeChange ? 'editScope' : 'details'
   ));
   const [confirmReplaceDraft, setConfirmReplaceDraft] = useState(false);
   const [draft, setDraft] = useState<Draft>(() => (
@@ -259,6 +273,8 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       ...(seedTitle ? { summary: seedTitle } : {}),
       ...(seedDescription ? { description: seedDescription } : {}),
       ...(seedLinkedEmail ? { linkedEmail: seedLinkedEmail } : {}),
+      ...(seedUrl ? { url: seedUrl } : {}),
+      ...(seedLocation ? { location: seedLocation } : {}),
     }
   ));
   const [snapshot, setSnapshot] = useState<EventDocument | undefined>(() => restoredDraft?.snapshot);
@@ -758,8 +774,8 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   const join = actionRules?.meetingLink;
   const urlHref = safeHttpURL(shown?.url);
   const showUrl = Boolean(shown?.url) && (!join || urlHref !== join.href);
-  const importedZone = snapshot?.timezone;
-  const zoneOptions = importedZone && !timeZones.includes(importedZone) ? [importedZone, ...timeZones] : timeZones;
+  const extraZone = snapshot?.timezone || (selection === 'new' ? draft.timezone : undefined);
+  const zoneOptions = extraZone && !timeZones.includes(extraZone) ? [extraZone, ...timeZones] : timeZones;
 
   const range = viewerRange();
   const when = range ? eventRange(range.start, range.end, format) : undefined;
@@ -1026,7 +1042,15 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
         }
       } : undefined}
     >
-      <h2 id={id} ref={heading} tabIndex={-1}>{title}</h2>
+      <div className="calendar-event-dialog-head">
+        <h2 id={id} ref={heading} tabIndex={-1}>{title}</h2>
+        {selection === 'new' && seedInferred && (mode === 'create' || mode === 'quick') && (
+          <p className="calendar-event-inferred-hint" data-testid="calendar-inferred-hint">
+            <Mail size={13} strokeWidth={1.75} aria-hidden="true" />
+            <span>Suggested from email</span>
+          </p>
+        )}
+      </div>
       {error && <p role="alert" tabIndex={-1} ref={errorMessage}>{error}</p>}
       {(
         <form onSubmit={submit} aria-busy={pending}>

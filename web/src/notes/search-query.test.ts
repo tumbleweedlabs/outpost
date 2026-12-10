@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   isNoteSearchActive,
+  isVirtualInView,
   MAX_NOTE_SEARCH_TAGS,
   toggleNoteSearchTag,
   validateNoteSearch,
@@ -40,6 +41,25 @@ describe('validateNoteSearch', () => {
     expect(validateNoteSearch({ view: 'scratchpad' })).toEqual({ view: 'scratchpad' });
     expect(validateNoteSearch({ view: 'folders' })).toEqual({ view: 'folders' });
     expect(validateNoteSearch({ view: 'unknown' })).toEqual({});
+  });
+
+  it('preserves virtual in views while keeping them out of folder search scope', () => {
+    expect(validateNoteSearch({ in: 'pinned' })).toEqual({ in: 'pinned' });
+    expect(validateNoteSearch({ in: 'all', folder: 'pinned' })).toEqual({ in: 'all' });
+    expect(validateNoteSearch({ folder: 'all' })).toEqual({});
+    expect(validateNoteSearch({ folder: 'deleted' })).toEqual({});
+    expect(validateNoteSearch({ folder: 'itm_folder1' })).toEqual({ folder: 'itm_folder1' });
+  });
+});
+
+describe('isVirtualInView', () => {
+  it('recognizes virtual views and rejects folder IDs or empty values', () => {
+    expect(isVirtualInView('all')).toBe(true);
+    expect(isVirtualInView('pinned')).toBe(true);
+    expect(isVirtualInView('deleted')).toBe(true);
+    expect(isVirtualInView('itm_abc123')).toBe(false);
+    expect(isVirtualInView('')).toBe(false);
+    expect(isVirtualInView(undefined)).toBe(false);
   });
 });
 

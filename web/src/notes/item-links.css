@@ -1,0 +1,381 @@
+@reference "../styles.css";
+
+@layer components.notes {
+  .outpost-cm-styled .cm-styled-item-link {
+    position: relative;
+    display: inline;
+  }
+
+  .outpost-cm-styled .cm-styled-item-link-trigger {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.3em;
+    max-inline-size: 100%;
+    padding: 0.04em 0.42em 0.04em 0.34em;
+    border-radius: 0.3125rem;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-subtle);
+    color: var(--text-primary);
+    font: inherit;
+    font-weight: 500;
+    line-height: 1.35;
+    text-align: start;
+    vertical-align: baseline;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  }
+
+  :root[data-surface="inset"] .outpost-cm-styled .cm-styled-item-link-trigger {
+    background: var(--bg-elevated);
+    box-shadow: 0 1px 1px color-mix(in oklab, var(--text-primary) 5%, transparent);
+  }
+
+  :root[data-surface="flat"] .outpost-cm-styled .cm-styled-item-link-trigger {
+    border-radius: 0.25rem;
+    background: color-mix(in oklab, var(--bg-subtle) 85%, transparent);
+    border-color: var(--border-strong);
+  }
+
+  .outpost-cm-styled .cm-styled-item-link-trigger:hover {
+    background: var(--accent-soft);
+    border-color: var(--selection-border);
+    color: var(--accent-text);
+  }
+
+  .outpost-cm-styled .cm-styled-item-link-trigger:active {
+    background: var(--bg-active);
+  }
+
+  .outpost-cm-styled .cm-styled-item-link-trigger:focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 2px;
+  }
+
+  .outpost-cm-styled .cm-styled-item-link-trigger[data-resolving="true"] {
+    opacity: 0.7;
+    cursor: progress;
+  }
+
+  .outpost-cm-styled .cm-styled-item-link-icon {
+    display: inline-block;
+    flex: none;
+    inline-size: 0.92em;
+    block-size: 0.92em;
+    color: var(--accent-text);
+    vertical-align: -0.14em;
+    pointer-events: none;
+  }
+
+  .outpost-cm-styled .cm-styled-item-link-trigger:hover .cm-styled-item-link-icon {
+    color: currentColor;
+  }
+
+  .outpost-cm-styled .cm-styled-item-link-label {
+    min-inline-size: 0;
+  }
+
+  .outpost-cm-styled .cm-styled-item-link-edit {
+    position: absolute;
+    inset-block-end: calc(100% + 2px);
+    inset-inline-end: 0;
+    z-index: 4;
+    padding: 0.1rem 0.35rem;
+    border: 1px solid var(--border-hairline);
+    border-radius: 0.3125rem;
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-sheet);
+    font-size: 0.72rem;
+    line-height: 1.25;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    opacity: 0;
+    pointer-events: none;
+    cursor: pointer;
+  }
+
+  .outpost-cm-styled .cm-styled-item-link-edit::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    inset-block-start: 100%;
+    block-size: 0.5rem;
+  }
+
+  :root[data-surface="hybrid"] .outpost-cm-styled .cm-styled-item-link-edit {
+    background: var(--bg-subtle);
+    box-shadow: none;
+  }
+
+  :root[data-surface="flat"] .outpost-cm-styled .cm-styled-item-link-edit {
+    border-radius: 0;
+    background: var(--bg-canvas);
+    border-color: var(--border-strong);
+    box-shadow: none;
+  }
+
+  .outpost-cm-styled .cm-styled-item-link:is(:hover, :focus-within) .cm-styled-item-link-edit {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .outpost-cm-styled .cm-styled-item-link-edit:hover {
+    color: var(--text-primary);
+    background: var(--bg-hover);
+  }
+
+  .outpost-cm-styled .cm-styled-item-link-edit:active {
+    background: var(--bg-active);
+  }
+
+  .outpost-cm-styled .cm-styled-item-link-edit:focus-visible {
+    opacity: 1;
+    pointer-events: auto;
+    outline: 2px solid var(--accent-text);
+    outline-offset: 1px;
+  }
+
+  @media (hover: none) {
+    .outpost-cm-styled .cm-styled-item-link-edit {
+      position: static;
+      padding-inline: 0.25em;
+      margin-inline-start: 0.2em;
+      border: 0;
+      background: transparent;
+      box-shadow: none;
+      opacity: 1;
+      pointer-events: auto;
+      vertical-align: baseline;
+    }
+
+    .outpost-cm-styled .cm-styled-item-link-edit::after {
+      display: none;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .outpost-cm-styled .cm-styled-item-link-trigger {
+      transition: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .outpost-cm-styled .cm-styled-item-link-trigger {
+      border: 1px solid ButtonBorder;
+      background: ButtonFace;
+      color: LinkText;
+      box-shadow: none;
+    }
+
+    .outpost-cm-styled .cm-styled-item-link-icon {
+      color: currentColor;
+    }
+
+    .outpost-cm-styled .cm-styled-item-link-trigger:focus-visible,
+    .outpost-cm-styled .cm-styled-item-link-edit:focus-visible {
+      outline: 2px solid Highlight;
+    }
+  }
+}
+
+/* CodeMirror's base autocomplete styles sit outside CSS layers, so item-link
+   autocomplete layout and surface refinements also sit unlayered here, scoped
+   strictly to menus showing `@` item-link options (including the body-mounted
+   table-cell picker) so /, [[, ![[, and # stay unchanged. */
+.cm-tooltip-autocomplete.cm-table-cell-item-picker {
+  position: fixed;
+  z-index: 60;
+  margin: 0;
+  min-inline-size: 16rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-sheet);
+  color: var(--text-primary);
+}
+
+:root[data-surface="hybrid"] .cm-tooltip-autocomplete.cm-table-cell-item-picker {
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-sheet);
+}
+
+.cm-tooltip-autocomplete.cm-table-cell-item-picker > ul {
+  list-style: none;
+  margin: 0;
+  padding: 0.2rem;
+  font: 0.875rem/1.5 var(--font-sans);
+}
+
+.cm-tooltip-autocomplete.cm-table-cell-item-picker > ul > li[role="option"] {
+  border-radius: 0.25rem;
+  cursor: pointer;
+}
+
+.cm-tooltip-autocomplete.cm-table-cell-item-picker > ul > li[aria-selected="true"] {
+  background: var(--selection-bg);
+  color: var(--accent-text);
+}
+
+:is(.notes-editor-host .cm-editor .cm-tooltip-autocomplete, .cm-tooltip-autocomplete.cm-table-cell-item-picker):has(> ul > li.cm-item-link-option) {
+  max-inline-size: min(26rem, calc(100vw - 1.5rem));
+}
+
+:root[data-surface="flat"] :is(.notes-editor-host .cm-editor .cm-tooltip-autocomplete, .cm-tooltip-autocomplete.cm-table-cell-item-picker):has(> ul > li.cm-item-link-option) {
+  border-radius: 0.25rem;
+  border-color: var(--border-strong);
+  box-shadow: none;
+}
+
+:is(.notes-editor-host .cm-editor .cm-tooltip-autocomplete, .cm-tooltip-autocomplete.cm-table-cell-item-picker):has(> ul > li.cm-item-link-option) > ul {
+  max-block-size: min(20rem, 45dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+:is(.notes-editor-host .cm-editor .cm-tooltip-autocomplete, .cm-tooltip-autocomplete.cm-table-cell-item-picker):has(> ul > li.cm-item-link-option) > ul > completion-section {
+  display: block;
+  padding: 0.35rem 0.55rem 0.15rem;
+  border: 0;
+  color: var(--text-muted);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1.3;
+  text-transform: uppercase;
+  opacity: 1;
+}
+
+:is(.notes-editor-host .cm-editor .cm-tooltip-autocomplete, .cm-tooltip-autocomplete.cm-table-cell-item-picker):has(> ul > li.cm-item-link-option) > ul > li + completion-section {
+  margin-block-start: 0.2rem;
+  padding-block-start: 0.4rem;
+  border-block-start: 1px solid var(--border-hairline);
+}
+
+:is(.notes-editor-host .cm-editor .cm-tooltip-autocomplete, .cm-tooltip-autocomplete.cm-table-cell-item-picker) > ul > li.cm-item-link-option[role="option"] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  column-gap: 0.5rem;
+  row-gap: 0.0625rem;
+  align-items: center;
+  min-block-size: 2rem;
+  padding: 0.35rem 0.55rem;
+}
+
+:is(.notes-editor-host .cm-editor .cm-tooltip-autocomplete, .cm-tooltip-autocomplete.cm-table-cell-item-picker) > ul > li.cm-item-link-option .cm-completionIcon {
+  display: none;
+}
+
+:is(.notes-editor-host .cm-editor .cm-tooltip-autocomplete, .cm-tooltip-autocomplete.cm-table-cell-item-picker) > ul > li.cm-item-link-option .cm-item-link-option-icon {
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 1rem;
+  block-size: 1rem;
+  color: var(--text-secondary);
+}
+
+:is(.notes-editor-host .cm-editor .cm-tooltip-autocomplete, .cm-tooltip-autocomplete.cm-table-cell-item-picker) > ul > li.cm-item-link-option[aria-selected="true"] .cm-item-link-option-icon {
+  color: var(--accent-text);
+}
+
+:is(.notes-editor-host .cm-editor .cm-tooltip-autocomplete, .cm-tooltip-autocomplete.cm-table-cell-item-picker) > ul > li.cm-item-link-option .cm-item-link-option-svg {
+  display: block;
+  inline-size: 0.9375rem;
+  block-size: 0.9375rem;
+}
+
+:is(.notes-editor-host .cm-editor .cm-tooltip-autocomplete, .cm-tooltip-autocomplete.cm-table-cell-item-picker) > ul > li.cm-item-link-option .cm-completionLabel {
+  grid-column: 2;
+  grid-row: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+:is(.notes-editor-host .cm-editor .cm-tooltip-autocomplete, .cm-tooltip-autocomplete.cm-table-cell-item-picker) > ul > li.cm-item-link-option .cm-item-link-option-badge {
+  grid-column: 3;
+  grid-row: 1;
+  padding: 0.0625rem 0.375rem;
+  border-radius: 0.25rem;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+:root[data-surface="inset"] :is(.notes-editor-host .cm-editor .cm-tooltip-autocomplete, .cm-tooltip-autocomplete.cm-table-cell-item-picker) > ul > li.cm-item-link-option .cm-item-link-option-badge {
+  background: var(--bg-surface);
+}
+
+:root[data-surface="flat"] :is(.notes-editor-host .cm-editor .cm-tooltip-autocomplete, .cm-tooltip-autocomplete.cm-table-cell-item-picker) > ul > li.cm-item-link-option .cm-item-link-option-badge {
+  border-radius: 0.1875rem;
+  border-color: var(--border-strong);
+  background: transparent;
+}
+
+:is(.notes-editor-host .cm-editor .cm-tooltip-autocomplete, .cm-tooltip-autocomplete.cm-table-cell-item-picker) > ul > li.cm-item-link-option[aria-selected="true"] .cm-item-link-option-badge {
+  border-color: var(--selection-border);
+  background: color-mix(in oklab, var(--accent-soft) 75%, transparent);
+  color: var(--accent-text);
+}
+
+:is(.notes-editor-host .cm-editor .cm-tooltip-autocomplete, .cm-tooltip-autocomplete.cm-table-cell-item-picker) > ul > li.cm-item-link-option .cm-item-link-option-sub {
+  grid-column: 2 / 4;
+  grid-row: 2;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  line-height: 1.35;
+}
+
+:is(.notes-editor-host .cm-editor .cm-tooltip-autocomplete, .cm-tooltip-autocomplete.cm-table-cell-item-picker) > ul > li.cm-item-link-option[aria-selected="true"] .cm-item-link-option-sub {
+  color: var(--text-secondary);
+}
+
+:is(.notes-editor-host .cm-editor .cm-tooltip-autocomplete, .cm-tooltip-autocomplete.cm-table-cell-item-picker) > ul > li.cm-item-link-hint[role="option"] {
+  grid-template-columns: minmax(0, 1fr);
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+  cursor: default;
+}
+
+:is(.notes-editor-host .cm-editor .cm-tooltip-autocomplete, .cm-tooltip-autocomplete.cm-table-cell-item-picker) > ul > li.cm-item-link-hint .cm-completionLabel {
+  grid-column: 1;
+  font-weight: 400;
+}
+
+@media (forced-colors: active) {
+  :is(.notes-editor-host .cm-editor .cm-tooltip-autocomplete, .cm-tooltip-autocomplete.cm-table-cell-item-picker):has(> ul > li.cm-item-link-option) {
+    border: 1px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
+    box-shadow: none;
+  }
+
+  :is(.notes-editor-host .cm-editor .cm-tooltip-autocomplete, .cm-tooltip-autocomplete.cm-table-cell-item-picker) > ul > li.cm-item-link-option .cm-item-link-option-badge {
+    border: 1px solid ButtonBorder;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+
+  :is(.notes-editor-host .cm-editor .cm-tooltip-autocomplete, .cm-tooltip-autocomplete.cm-table-cell-item-picker) > ul > li.cm-item-link-option[aria-selected="true"] {
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  :is(.notes-editor-host .cm-editor .cm-tooltip-autocomplete, .cm-tooltip-autocomplete.cm-table-cell-item-picker) > ul > li.cm-item-link-option[aria-selected="true"] :is(.cm-item-link-option-icon, .cm-item-link-option-sub, .cm-item-link-option-badge) {
+    color: HighlightText;
+    border-color: HighlightText;
+    background: transparent;
+  }
+}

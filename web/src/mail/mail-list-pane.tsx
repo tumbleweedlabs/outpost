@@ -1,11 +1,22 @@
 import { Link } from '@tanstack/react-router';
-import { AlertTriangle, ChevronDown, ChevronRight, Paperclip, Pin, RefreshCw, Star } from 'lucide-react';
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Paperclip,
+  Pin,
+  RefreshCw,
+  Star,
+} from 'lucide-react';
 import { Fragment, useMemo, useRef, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import type { SelectionController } from '../components/selection';
 import { ContextMenu, ContextMenuActionList } from '../components/ui/context-menu';
 import { IconButton } from '../components/ui/icon-button';
 import { showToast } from '../components/ui/toast';
 import { PillarBar, PillarBarLead } from '../shell/pillar-frame';
+import { useDateTimePreferences } from '../lib/date-time';
 import type { useAddToTasksController } from '../tasks/add-to-tasks';
 import { useAddMailToCalendar } from './add-to-calendar';
 import { openReply } from './compose/reply';
@@ -16,6 +27,7 @@ import { MailListEnd } from './list-end';
 import type { MailListSectionKind } from './mail-list-groups';
 import type { ListRow } from './mail-list-rows';
 import { MailDensityMenu, MailLayoutPicker, type useMailDensity, type useMailLayout } from './reading-layout';
+import type { CreateRuleFromMessageRequest } from './rule-prefill';
 import { useRowGestures } from './row-gestures';
 import { MailFilterButton, MailSearchResults } from './search';
 import { MailSenderAvatar, resolveSenderPhoto, useMailSenderPhotos } from './sender-avatar';
@@ -44,6 +56,8 @@ interface MailListPaneProps {
   conversationToggleReadRef: RefObject<(() => void) | null>;
   onOpenFolderDialog: (state: FolderDialogState) => void;
   onToggleSection: (sectionKey: string) => void;
+  onToggleAllDateSections: () => void;
+  onCreateRule: (request: CreateRuleFromMessageRequest) => void;
   onPrintRow: (row: ListRow) => void;
 }
 
@@ -66,6 +80,8 @@ export function MailListPane({
   conversationToggleReadRef,
   onOpenFolderDialog,
   onToggleSection,
+  onToggleAllDateSections,
+  onCreateRule,
   onPrintRow,
 }: MailListPaneProps) {
   const {
@@ -84,6 +100,8 @@ export function MailListPane({
     listQuery,
     grouped,
     sections,
+    dateSectionCount,
+    allDateSectionsCollapsed,
     collapsedSectionKeys,
     hasLoadedRows,
     visibleRows,
@@ -93,12 +111,20 @@ export function MailListPane({
     zone,
   } = view;
   const density = rowDensity.density;
+  const dateTimePrefs = useDateTimePreferences(userID);
   const selectedRows = rowSelection.selectedItems;
   const skipContextFinalFocusRef = useRef(false);
 
   const senderPhotoTargets = useMemo(
     () => visibleRows.map((row) => ({ email: row.primarySender?.address, messageID: row.messageID })),
     [visibleRows],
+  );
+  // Pause automatic pagination while every date section is collapsed so
+  // shrinking the list never pulls `MailListEnd` into view and triggers
+  // background page loads of older mail.
+  const pagedList = useMemo(
+    () => (allDateSectionsCollapsed ? { ...listQuery, hasNextPage: false } : listQuery),
+    [allDateSectionsCollapsed, listQuery],
   );
   const senderPhotos = useMailSenderPhotos(
     userID,
@@ -142,8 +168,8 @@ export function MailListPane({
       canReply: isNonDraftSingle,
       canAddToTasks: isNonDraftSingle,
       canAddToCalendar: isNonDraftSingle,
+      canCreateRule: isNonDraftSingle,
       canPrint: isSingle,
-      canViewSource: isSingle,
       allPinned: rows.every((entry) => entry.isPinned),
       allFlagged: rows.every((entry) => entry.isFlagged),
       anyUnread: rows.some((entry) => !entry.isRead),
@@ -154,6 +180,7 @@ export function MailListPane({
       onReplyAll: () => startContextReply(row, 'reply_all'),
       onForward: () => startContextReply(row, 'forward'),
       onArchive: () => triage.runAction('archive', rows, allowed),
+      onMoveToInbox: () => triage.runAction('move_to_inbox', rows, allowed),
       onPin: () => triage.runAction(rows.every((entry) => entry.isPinned) ? 'unpin' : 'pin', rows, allowed),
       onFlag: () => triage.runAction(rows.every((entry) => entry.isFlagged) ? 'unflag' : 'flag', rows, allowed),
       onToggleRead: () => {
@@ -190,12 +217,16 @@ export function MailListPane({
           received_at: row.receivedAt,
         });
       },
+      onCreateRule: () => {
+        skipContextFinalFocusRef.current = true;
+        onCreateRule({
+          messageID: row.messageID,
+          accountID: row.accountID,
+          from: row.primarySender,
+        });
+      },
       onPrint: () => {
         onPrintRow(row);
-      },
-      onViewSource: () => {
-        skipContextFinalFocusRef.current = true;
-        reading.openSource({ messageID: row.messageID, subject: row.subject });
       },
       onSpam: () => triage.runAction(allowed.has('not_spam') ? 'not_spam' : 'spam', rows, allowed),
       onTrash: () => triage.runAction('trash', rows, allowed),
@@ -231,6 +262,14 @@ export function MailListPane({
           }}
         />
         <MailDensityMenu prefs={rowDensity} />
+        {dateSectionCount >= 2 && (
+          <IconButton
+            icon={allDateSectionsCollapsed ? ChevronsUpDown : ChevronsDownUp}
+            label={allDateSectionsCollapsed ? 'Expand all date sections' : 'Collapse all date sections'}
+            data-testid="mail-toggle-all-date-sections"
+            onClick={onToggleAllDateSections}
+          />
+        )}
         <IconButton
           icon={RefreshCw}
           label="Sync now"
@@ -380,13 +419,29 @@ export function MailListPane({
                     phone &&
                     !rowSelection.touchMode &&
                     availableActions(row.folderRole ?? triage.actionScopeRole).has('archive');
+                  const draftTimeMs = row.draftUpdatedAt ? Date.parse(row.draftUpdatedAt) : Number.NaN;
+                  const receivedTimeMs = Date.parse(row.receivedAt);
+                  const draftIsNewer =
+                    row.hasDraft &&
+                    Boolean(row.draftUpdatedAt) &&
+                    (Number.isFinite(draftTimeMs) && Number.isFinite(receivedTimeMs)
+                      ? draftTimeMs > receivedTimeMs
+                      : (row.draftUpdatedAt ?? '') > row.receivedAt);
+                  const displayTime = draftIsNewer ? row.draftUpdatedAt! : row.receivedAt;
+                  const hasDraftSnippet = Boolean(row.hasDraft && row.draftSnippet);
+                  const displaySnippet = hasDraftSnippet ? row.draftSnippet : row.snippet;
+                  const draftIndicator = row.hasDraft ? (
+                    <span className="mail-row-draft-indicator">
+                      , {row.draftCount && row.draftCount > 1 ? `Draft (${row.draftCount})` : 'Draft'}
+                    </span>
+                  ) : null;
                   const rowMeta = (
                     <span className="mail-row-meta">
                       {row.isPinned && <Pin size={13} strokeWidth={1.75} className="mail-pin-icon" aria-label="Pinned" />}
                       {row.isFlagged && <Star size={13} strokeWidth={1.75} className="mail-flag-icon" aria-label="Starred" />}
                       {row.hasAttachments && <Paperclip size={13} strokeWidth={1.75} aria-label="Has attachment" />}
                       {row.snoozedUntil && <SnoozedUntil at={row.snoozedUntil} zone={zone} />}
-                      <time dateTime={row.receivedAt}>{formatShortDate(row.receivedAt)}</time>
+                      <time dateTime={displayTime}>{formatShortDate(displayTime, dateTimePrefs)}</time>
                     </span>
                   );
                   const rowCount = row.count > 1 && (
@@ -419,6 +474,7 @@ export function MailListPane({
                         data-conversation-id={grouping ? row.id : undefined}
                         data-unread={row.isRead ? 'false' : 'true'}
                         data-pinned={row.isPinned ? 'true' : undefined}
+                        data-has-draft={row.hasDraft ? 'true' : undefined}
                         aria-current={isCurrent ? 'true' : undefined}
                         onClick={() => {
                           // Mouse and touch clicks are handled in capture by rowSelection.getItemProps;
@@ -446,26 +502,40 @@ export function MailListPane({
                             <span className="mail-row-body">
                               <span className="mail-row-top">
                                 <span className="mail-row-sender">
-                                  <span className="mail-row-senders">{row.senders}</span>
+                                  <span className="mail-row-sender-group">
+                                    <span className="mail-row-senders">{row.senders}</span>
+                                    {draftIndicator}
+                                  </span>
                                   {rowCount}
                                 </span>
                                 {rowMeta}
                               </span>
                               <span className="mail-row-subject">{row.subject || '(No subject)'}</span>
-                              {row.snippet && <span className="mail-row-snippet">{row.snippet}</span>}
+                              {displaySnippet && (
+                                <span className="mail-row-snippet" data-draft-snippet={hasDraftSnippet ? 'true' : undefined}>
+                                  {displaySnippet}
+                                </span>
+                              )}
                             </span>
                           </>
                         ) : (
                           <>
                             <span className="mail-row-top">
                               <span className="mail-row-sender">
-                                <span className="mail-row-senders">{row.senders}</span>
+                                <span className="mail-row-sender-group">
+                                  <span className="mail-row-senders">{row.senders}</span>
+                                  {draftIndicator}
+                                </span>
                                 {rowCount}
                               </span>
                               {rowMeta}
                             </span>
                             <span className="mail-row-subject">{row.subject || '(No subject)'}</span>
-                            {row.snippet && <span className="mail-row-snippet">{row.snippet}</span>}
+                            {displaySnippet && (
+                              <span className="mail-row-snippet" data-draft-snippet={hasDraftSnippet ? 'true' : undefined}>
+                                {displaySnippet}
+                              </span>
+                            )}
                           </>
                         )}
                       </button>
@@ -514,9 +584,9 @@ export function MailListPane({
               })()}
             </ul>
             <MailListEnd
-              list={listQuery}
+              list={pagedList}
               loading="Loading older mail…"
-              end={(listQuery.data?.pages.length ?? 0) > 1 ? 'No more mail' : undefined}
+              end={!allDateSectionsCollapsed && (listQuery.data?.pages.length ?? 0) > 1 ? 'No more mail' : undefined}
             />
           </div>
         )}

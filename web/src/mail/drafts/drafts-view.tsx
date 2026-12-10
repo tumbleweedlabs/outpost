@@ -5,6 +5,7 @@ import { SelectionCount, useSelectionController } from '../../components/selecti
 import { ConfirmDialog } from '../../components/ui/confirm-dialog';
 import { ContextMenu, ContextMenuActionList, defineContextMenuActions } from '../../components/ui/context-menu';
 import { IconButton } from '../../components/ui/icon-button';
+import { useDateTimePreferences, type DateTimePrefsInput } from '../../lib/date-time';
 import { PillarBar } from '../../shell/pillar-frame';
 import { configuredShortcuts, type ShortcutActionId } from '../../shortcuts/registry';
 import { useShortcuts } from '../../shortcuts/use-shortcuts';
@@ -82,6 +83,7 @@ function DraftRow({
   item,
   account,
   showAccount,
+  dateTimePrefs,
   opening,
   error,
   touchMode,
@@ -92,6 +94,7 @@ function DraftRow({
   item: DraftsViewItem;
   account?: MailAccount;
   showAccount: boolean;
+  dateTimePrefs: DateTimePrefsInput;
   opening: boolean;
   error?: string;
   touchMode: boolean;
@@ -125,7 +128,7 @@ function DraftRow({
             <span className="mail-account-dot" style={{ background: account.color }} title={account.name} aria-hidden="true" />
           )}
           <span className="drafts-row-to">{to ? `To ${to}` : 'No recipients'}</span>
-          <time className="drafts-row-date" dateTime={item.date}>{formatShortDate(item.date)}</time>
+          <time className="drafts-row-date" dateTime={item.date}>{formatShortDate(item.date, dateTimePrefs)}</time>
         </span>
         <span className="drafts-row-subject">{item.subject || '(no subject)'}</span>
         {(error || item.snippet) && (
@@ -183,6 +186,7 @@ export function DraftsView({
   const [confirmEmpty, setConfirmEmpty] = useState(false);
 
   const queryClient = useQueryClient();
+  const dateTimePrefs = useDateTimePreferences(userID);
   const query = useDraftsView(userID, accountID);
   const discard = useDiscardMailDrafts(userID);
   const pages = query.data?.pages ?? [];
@@ -572,6 +576,7 @@ export function DraftsView({
                 item={item}
                 account={byID.get(item.account_id)}
                 showAccount={!accountID && accounts.length > 1}
+                dateTimePrefs={dateTimePrefs}
                 opening={openingID === item.id}
                 error={rowErrors[item.id]}
                 touchMode={selection.touchMode}

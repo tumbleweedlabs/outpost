@@ -218,6 +218,7 @@ export function TaskDialogBody({
             <Suspense fallback={<div className="task-dialog-description-loading" aria-busy="true" />}>
               <DialogMarkdownEditor
                 standalone
+                surface="task"
                 docKey={`${task.id}:${autosave.reloadSeq}`}
                 userID={userID}
                 initialContent={task.description}

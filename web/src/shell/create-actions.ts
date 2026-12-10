@@ -44,7 +44,6 @@ export type CreateActionId =
   | 'drive.newFolder'
   | 'notes.newNote'
   | 'notes.newFolder'
-  | 'notes.today'
   | 'notes.fromTemplate';
 
 export interface CreateActionDefinition {
@@ -90,6 +89,13 @@ export interface CreateActionSeed {
   title?: string;
   description?: string;
   linkedEmail?: LinkedEmailSeed;
+  start?: string;
+  end?: string;
+  allDay?: boolean;
+  timezone?: string;
+  url?: string;
+  location?: string;
+  inferred?: boolean;
 }
 
 export interface ParsedCreateQuery {
@@ -175,16 +181,6 @@ export const createActions: readonly CreateActionDefinition[] = [
     keywords: ['notes', 'folder', 'subfolder'],
     primaryTokens: ['folder', 'subfolder'],
     seedLabel: 'Name',
-  },
-  {
-    id: 'notes.today',
-    pillar: 'notes',
-    primary: false,
-    label: "Today's note",
-    path: '/notes',
-    keywords: ['notes', 'today', 'daily', 'journal'],
-    primaryTokens: ['today', 'daily', 'journal'],
-    multiWordAliases: ['todays note'],
   },
   {
     id: 'notes.fromTemplate',

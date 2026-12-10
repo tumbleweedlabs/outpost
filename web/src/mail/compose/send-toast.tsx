@@ -1,11 +1,11 @@
 import { CalendarClock, CheckCircle2, CircleAlert, Loader2, X } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { preferencesQuery } from '../../api/queries';
 import { APIError } from '../../api/result';
+import { useDateTimePreferences } from '../../lib/date-time';
 import { sendNow, undoAndReopen } from '../outbox/outbox';
 import { scheduledKey } from '../scheduled/scheduled';
-import { formatScheduledTime, userTimeZone } from '../time-presets';
+import { formatScheduledTime } from '../time-presets';
 import { getOutboxEntry } from './drafts';
 import { openCompose, placementFor, requestUndo, useCompose, type ReplyOrigin, type SendNotice } from './store';
 
@@ -138,8 +138,7 @@ function ScheduledToastBody({
 }) {
   const setSending = useCompose((s) => s.setSending);
   const queryClient = useQueryClient();
-  const prefs = useQuery(preferencesQuery(userID)).data;
-  const zone = userTimeZone(prefs?.calendar_timezone);
+  const dateTimePrefs = useDateTimePreferences(userID);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -149,7 +148,7 @@ function ScheduledToastBody({
     return () => window.clearTimeout(timer);
   }, [focused, setSending]);
 
-  const text = actionError ?? `Message scheduled for ${formatScheduledTime(new Date(deliverAt), zone)}`;
+  const text = actionError ?? `Message scheduled for ${formatScheduledTime(new Date(deliverAt), dateTimePrefs.timezone, dateTimePrefs)}`;
   useEffect(() => announce(text), [announce, text]);
 
   const undo = async () => {

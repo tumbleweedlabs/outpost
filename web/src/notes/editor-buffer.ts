@@ -1,4 +1,3 @@
-import { autocompletion } from '@codemirror/autocomplete';
 import { Annotation, Compartment, EditorSelection, EditorState, StateField, Text, Transaction, type Extension } from '@codemirror/state';
 import {
   Decoration,
@@ -17,12 +16,19 @@ import { yamlFrontmatter } from '@codemirror/lang-yaml';
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import { tags as t } from '@lezer/highlight';
 import { selectionTouches } from './idle-source';
+import { listIndentKeymap, markdownReturnKeymap } from './list-editing';
 import { obsidianSyntax } from './obsidian-syntax';
 import { styledMarkdown } from './styled-markdown';
 import { formattingKeys, styledActions, type OpenTemplatePicker } from './styled-actions';
+import { emojiShortcodeExtension } from '../components/emoji/codemirror-emoji';
+import { canCompleteInMarkdown } from './attachment-actions';
 import { attachmentWidgets } from './attachment-widgets';
+import { completeItemLink, notesAutocompletion } from './item-link-autocomplete';
+import { itemLinkWidgets } from './item-links';
+import { styledTableEditor, tableToggleModeFacet } from './table-editor';
 import { completeNoteTag } from './tag-autocomplete';
 import { completeWikilink, wikilinkWidgets } from './wikilink-editor';
+import { clampSelectionOffset } from './resume';
 
 export type EditorMode = 'styled' | 'raw';
 export const propertyEdit = Annotation.define<boolean>();
@@ -192,8 +198,10 @@ export function createStyledExtension(openTemplate?: OpenTemplatePicker): Extens
   return [
     styledTheme,
     styledMarkdown,
+    styledTableEditor,
     styledActions(openTemplate),
     attachmentWidgets,
+    itemLinkWidgets,
     wikilinkWidgets,
     styledFrontmatter,
     protectHiddenFrontmatter,
@@ -254,9 +262,34 @@ export function createRawExtension(): Extension {
   return [
     rawTheme,
     lineNumbers(),
-    autocompletion({ override: [completeWikilink, completeNoteTag], interactionDelay: 0 }),
+    notesAutocompletion([completeWikilink, completeNoteTag, completeItemLink]),
     EditorView.editorAttributes.of({ class: 'outpost-cm-raw' }),
   ];
+}
+
+/**
+ * First document offset strictly after concealed YAML frontmatter in Styled
+ * mode, or 0 when no frontmatter is concealed (Raw mode, no frontmatter, or a
+ * frontmatter-only document with no body line after the closing fence).
+ */
+export function concealedFrontmatterMinPos(doc: Text, mode: EditorMode): number {
+  if (mode !== 'styled') return 0;
+  const yamlEnd = findFrontmatterEndLine(doc);
+  if (yamlEnd <= 0 || yamlEnd >= doc.lines) return 0;
+  return doc.line(yamlEnd + 1).from;
+}
+
+/**
+ * Default initial caret offset for a freshly opened note: skips concealed YAML
+ * frontmatter and a leading `# Title` heading in Styled mode so its markers
+ * stay hidden.
+ */
+export function defaultEditorAnchor(doc: Text, mode: EditorMode): number {
+  const yamlEnd = mode === 'styled' ? findFrontmatterEndLine(doc) : 0;
+  let first = yamlEnd > 0 && yamlEnd < doc.lines ? yamlEnd + 1 : 1;
+  // A leading `# Title` is the note's title: start below it, so its marker stays hidden.
+  if (mode === 'styled' && first < doc.lines && /^ {0,3}#[ \t]/.test(doc.line(first).text)) first++;
+  return doc.line(first).from;
 }
 
 export interface EditorBufferConfig {
@@ -267,6 +300,8 @@ export interface EditorBufferConfig {
   onToggleMode?: () => void;
   onDocChange?: (nextDoc: string) => void;
   openTemplate?: OpenTemplatePicker;
+  /** Optional initial selection (clamped to doc length and skipping concealed frontmatter in Styled mode). */
+  initialSelection?: { anchor: number; head: number };
 }
 
 export function createMarkdownEditorState({
@@ -277,6 +312,7 @@ export function createMarkdownEditorState({
   onToggleMode,
   onDocChange,
   openTemplate,
+  initialSelection,
 }: EditorBufferConfig): EditorState {
   const lineSeparator = detectLineSeparator(doc);
   const extensions: Extension[] = [
@@ -294,10 +330,15 @@ export function createMarkdownEditorState({
       content: markdown({
         base: markdownLanguage,
         extensions: [obsidianSyntax],
+        addKeymap: false,
       }),
     }),
     outpostSyntaxTheme,
     formattingKeys,
+    markdownReturnKeymap,
+    listIndentKeymap,
+    ...(onToggleMode ? [tableToggleModeFacet.of(onToggleMode)] : []),
+    emojiShortcodeExtension({ canComplete: canCompleteInMarkdown }),
     keymap.of([
       ...(onToggleMode
         ? [{
@@ -329,10 +370,12 @@ export function createMarkdownEditorState({
   }
 
   const text = Text.of(doc.split(lineSeparator));
-  const yamlEnd = mode === 'styled' ? findFrontmatterEndLine(text) : 0;
-  let first = yamlEnd > 0 && yamlEnd < text.lines ? yamlEnd + 1 : 1;
-  // A leading `# Title` is the note's title: start below it, so its marker stays hidden.
-  if (mode === 'styled' && first < text.lines && /^ {0,3}#[ \t]/.test(text.line(first).text)) first++;
-  const anchor = text.line(first).from;
-  return EditorState.create({ doc: text, selection: { anchor }, extensions });
+  const minOffset = concealedFrontmatterMinPos(text, mode);
+  const selection = initialSelection
+    ? EditorSelection.single(
+        clampSelectionOffset(initialSelection.anchor, text.length, minOffset),
+        clampSelectionOffset(initialSelection.head, text.length, minOffset),
+      )
+    : EditorSelection.cursor(defaultEditorAnchor(text, mode));
+  return EditorState.create({ doc: text, selection, extensions });
 }
