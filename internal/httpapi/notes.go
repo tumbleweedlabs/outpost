@@ -27,6 +27,7 @@ type noteFoldersOutput struct {
 type listNotesInput struct {
 	Tag      []string `query:"tag,explode" maxItems:"20" required:"false" doc:"Repeatable tag filter with OR semantics; matches notes carrying any specified inline or YAML tag or a nested descendant. Case-insensitive."`
 	ParentID string   `query:"parent_id" doc:"Optional Workspace Notes folder or descendant ID."`
+	Pinned   bool     `query:"pinned" doc:"List only pinned notes."`
 	Preview  bool     `query:"preview" doc:"Include a bounded Markdown prefix for each available note."`
 	Direct   bool     `query:"direct" doc:"List only notes directly in the selected folder."`
 	Sort     string   `query:"sort" default:"modified" enum:"modified,name,created" doc:"Pins always come first. Created sorts by the time Outpost first indexed the file."`
@@ -167,7 +168,7 @@ func registerNotes(api huma.API, deps Dependencies) {
 			return nil, err
 		}
 		listing, err := svc.ListNotes(ctx, principal.WorkspaceID, drive.NoteListOptions{
-			ParentID: input.ParentID, Tags: input.Tag, Direct: input.Direct, Preview: input.Preview, Sort: input.Sort, Cursor: input.Cursor, Limit: input.Limit,
+			ParentID: input.ParentID, Tags: input.Tag, Pinned: input.Pinned, Direct: input.Direct, Preview: input.Preview, Sort: input.Sort, Cursor: input.Cursor, Limit: input.Limit,
 		})
 		if err != nil {
 			return nil, mapNoteError(ctx, deps, err)

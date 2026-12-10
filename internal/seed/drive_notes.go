@@ -9,6 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/drive"
 )
 
 // Minimal valid 1x1 PNG (67 bytes) so image files have real headers without
@@ -244,6 +247,31 @@ func seedNotes(ctx context.Context, workspaceRoot string, count int, seed int64,
 			return err
 		}
 		_ = os.Chtimes(fullPath, created, created)
+	}
+	return nil
+}
+
+const maxSeedPinnedNotes = 3
+
+// seedNotePins pins up to maxSeedPinnedNotes deterministic seeded notes so the
+// Pinned Notes view is immediately populated in dev and demo Workspaces.
+func seedNotePins(ctx context.Context, driveSvc *drive.Service, workspaceID string, count int) error {
+	pinTarget := min(count, maxSeedPinnedNotes)
+	if pinTarget <= 0 {
+		return nil
+	}
+	listed, err := driveSvc.ListNotes(ctx, workspaceID, drive.NoteListOptions{
+		Sort:  "name",
+		Limit: pinTarget,
+	})
+	if err != nil {
+		return err
+	}
+	allowAll := func(context.Context, *sqlcgen.Queries) error { return nil }
+	for _, note := range listed.Items {
+		if err := driveSvc.SetNotePinned(ctx, workspaceID, note.ID, true, allowAll); err != nil {
+			return err
+		}
 	}
 	return nil
 }

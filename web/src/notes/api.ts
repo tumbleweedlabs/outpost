@@ -86,9 +86,17 @@ export function useNoteTags(
   });
 }
 
-export function useNotesList(userID: string, sort: NotesSort, parentID?: string, direct = false, preview = false, enabled = true) {
+export function useNotesList(
+  userID: string,
+  sort: NotesSort,
+  parentID?: string,
+  direct = false,
+  preview = false,
+  enabled = true,
+  pinned = false,
+) {
   return useInfiniteQuery<NoteList, Error, InfiniteData<NoteList>, QueryKey, string | undefined>({
-    queryKey: ['notes', userID, 'list', parentID ?? null, sort, direct, preview],
+    queryKey: ['notes', userID, 'list', parentID ?? null, sort, direct, preview, pinned],
     enabled,
     initialPageParam: undefined,
     retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
@@ -97,7 +105,16 @@ export function useNotesList(userID: string, sort: NotesSort, parentID?: string,
     queryFn: async ({ signal, pageParam }): Promise<NoteList> => requireData(
       await apiClient.GET('/api/v1/notes', {
         signal,
-        params: { query: { parent_id: parentID, sort, direct, preview, cursor: pageParam } },
+        params: {
+          query: {
+            parent_id: parentID,
+            sort,
+            direct,
+            preview,
+            ...(pinned ? { pinned: true } : {}),
+            cursor: pageParam,
+          },
+        },
       }),
     ),
   });

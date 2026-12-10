@@ -52,6 +52,28 @@ func (q *Queries) CountNotesByParent(ctx context.Context, workspaceID string) ([
 	return items, nil
 }
 
+const countPinnedNotes = `-- name: CountPinnedNotes :one
+SELECT COUNT(*) AS pinned_count
+FROM note_pins AS p
+JOIN drive_items AS i ON i.workspace_id = p.workspace_id AND i.id = p.item_id
+WHERE p.workspace_id = ?
+  AND i.kind = 'file' AND i.classification = 'visible' AND i.missing_since = 0
+  AND (i.rel_path < '.trash/' OR i.rel_path >= '.trash0')
+  AND length(i.name) > 3 AND lower(i.name) LIKE '%.md'
+  AND EXISTS (
+      SELECT 1 FROM active_note_folders AS folder
+      WHERE folder.workspace_id = i.workspace_id
+        AND i.rel_path >= folder.rel_path || '/' AND i.rel_path < folder.rel_path || '0'
+  )
+`
+
+func (q *Queries) CountPinnedNotes(ctx context.Context, workspaceID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countPinnedNotes, workspaceID)
+	var pinned_count int64
+	err := row.Scan(&pinned_count)
+	return pinned_count, err
+}
+
 const deleteNoteLinks = `-- name: DeleteNoteLinks :exec
 DELETE FROM note_links WHERE workspace_id = ? AND item_id = ?
 `
@@ -228,17 +250,21 @@ WITH ranked_notes AS (
             AND i.rel_path >= folder.rel_path || '/' AND i.rel_path < folder.rel_path || '0'
       )
       AND (CAST(?10 AS INTEGER) = 0 OR EXISTS (
+          SELECT 1 FROM note_pins AS p
+          WHERE p.workspace_id = i.workspace_id AND p.item_id = i.id
+      ))
+      AND (CAST(?11 AS INTEGER) = 0 OR EXISTS (
           SELECT 1 FROM note_tag_paths AS tag
           JOIN indexed_note_metadata AS meta ON meta.workspace_id = tag.workspace_id AND meta.item_id = tag.item_id
           WHERE tag.workspace_id = i.workspace_id AND tag.item_id = i.id
-            AND tag.path IN (SELECT value FROM json_each(CAST(?11 AS TEXT)))
+            AND tag.path IN (SELECT value FROM json_each(CAST(?12 AS TEXT)))
       ))
       AND (
           CASE
-              WHEN CAST(?12 AS INTEGER) = 1 THEN i.parent_id = ?13
-              WHEN CAST(?14 AS TEXT) = '' THEN 1
-              ELSE i.rel_path >= CAST(?14 AS TEXT)
-                   AND i.rel_path < CAST(?15 AS TEXT)
+              WHEN CAST(?13 AS INTEGER) = 1 THEN i.parent_id = ?14
+              WHEN CAST(?15 AS TEXT) = '' THEN 1
+              ELSE i.rel_path >= CAST(?15 AS TEXT)
+                   AND i.rel_path < CAST(?16 AS TEXT)
           END
       )
 
@@ -270,6 +296,7 @@ type ListNotesInRegisteredFoldersParams struct {
 	AfterID           string `json:"after_id"`
 	PageSize          int64  `json:"page_size"`
 	SortBy            string `json:"sort_by"`
+	PinnedOnly        int64  `json:"pinned_only"`
 	HasTagFilter      int64  `json:"has_tag_filter"`
 	TagPathsJson      string `json:"tag_paths_json"`
 	Direct            int64  `json:"direct"`
@@ -296,6 +323,7 @@ func (q *Queries) ListNotesInRegisteredFolders(ctx context.Context, arg ListNote
 		arg.AfterID,
 		arg.PageSize,
 		arg.SortBy,
+		arg.PinnedOnly,
 		arg.HasTagFilter,
 		arg.TagPathsJson,
 		arg.Direct,

@@ -256,6 +256,11 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		if err := inst.Drive().ScanExisting(ctx); err != nil {
 			return Result{}, fmt.Errorf("seed: scan drive and notes: %w", err)
 		}
+		if opts.Notes > 0 {
+			if err := seedNotePins(ctx, inst.Drive(), user.WorkspaceID, opts.Notes); err != nil {
+				return Result{}, fmt.Errorf("seed: pin notes: %w", err)
+			}
+		}
 		durations["drive_notes_scan"] = time.Since(tScan).Milliseconds()
 		progressf(opts.Progress, "indexed %d files and %d notes (%dms)\n", opts.Files, opts.Notes, durations["drive_notes_scan"])
 		sampleMem()
