@@ -11,6 +11,7 @@ import (
 
 	gomail "github.com/emersion/go-message/mail"
 
+	"github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/settings"
@@ -968,4 +969,471 @@ func TestMailInvitationsDefaultCalendarHTTP(t *testing.T) {
 		t.Fatalf("deleted default fallback = %+v, want last-picked %s", ans6.Saved, otherCal.ID)
 	}
 	waitSendAndFollowupSync(t, f.stream)
+}
+
+// TestMailInvitationCounterSendAndDeclineCounterHTTP exercises attendee-side
+// counter-proposal availability (local SMTP, no-SMTP, synced calendar),
+// sending METHOD:COUNTER from both Mail (unsaved -> saves at original time)
+// and Calendar (If-Match), and receiving trusted vs untrusted
+// METHOD:DECLINECOUNTER responses.
+func TestMailInvitationCounterSendAndDeclineCounterHTTP(t *testing.T) {
+	t.Parallel()
+	f := newComposeFixture(t, nil)
+	f.setUndoDelay(t, 30) // Counter-proposals send immediately, bypassing Undo Send.
+	cal := createCalendarHTTP(t, f.isolationFixture)
+
+	inviteICS := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REQUEST",
+		"BEGIN:VEVENT",
+		"UID:counter-attendee-flow@example.com",
+		"DTSTAMP:20261201T090000Z",
+		"SEQUENCE:1",
+		"DTSTART;TZID=Europe/Oslo:20261210T100000",
+		"DTEND;TZID=Europe/Oslo:20261210T110000",
+		"SUMMARY:Architecture sync",
+		"LOCATION:Room 4",
+		"ORGANIZER;CN=Ada Organizer:mailto:ada@example.com",
+		"ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:alice@example.test",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	msgID := f.deliverInvitation(t, "Ada Organizer <ada@example.com>", "Architecture sync", "counter-req-1@example.com", "REQUEST", inviteICS)
+
+	// 1. Local emailed invite with SMTP configured has can_counter=true.
+	view := getMailInvitation(t, f.isolationFixture, msgID)
+	if view == nil || !view.CanCounter || view.CounterBlocked != "" {
+		t.Fatalf("initial invite view = %+v, want can_counter=true", view)
+	}
+
+	// 2. Propose a new time from Mail while unsaved: saves event at ORIGINAL time,
+	// records local PARTSTAT=tentative (default), and queues METHOD:COUNTER immediately.
+	countered := postMailInvitation(t, f.isolationFixture, mailInvitationPath(msgID)+"/counter", map[string]any{
+		"start":       "2026-12-10T14:00:00",
+		"end":         "2026-12-10T15:00:00",
+		"timezone":    "Europe/Oslo",
+		"comment":     "Could we do 2pm Oslo instead?",
+		"calendar_id": cal.ID,
+	}, http.StatusOK, "")
+	if countered == nil || countered.Saved == nil || countered.Status != "tentative" {
+		t.Fatalf("after mail counter: view = %+v", countered)
+	}
+	waitSendAndFollowupSync(t, f.stream)
+
+	// Verify a duplicate retry of the exact same counter proposal from Mail
+	// does not queue a second Outbox entry or SMTP message.
+	postMailInvitation(t, f.isolationFixture, mailInvitationPath(msgID)+"/counter", map[string]any{
+		"start":       "2026-12-10T14:00:00",
+		"end":         "2026-12-10T15:00:00",
+		"timezone":    "Europe/Oslo",
+		"comment":     "Could we do 2pm Oslo instead?",
+		"calendar_id": cal.ID,
+	}, http.StatusOK, "")
+	if n := countOutbox(t, f.isolationFixture); n != 1 {
+		t.Fatalf("expected 1 outbox entry after duplicate mail counter, got %d", n)
+	}
+
+	// Saved event must stay at the ORIGINAL time (09:00..10:00 UTC = 10:00..11:00 Oslo).
+	savedDoc := getCalendarEventDoc(t, f.isolationFixture, countered.Saved.EventID, http.StatusOK)
+	if savedDoc.Start != "2026-12-10T09:00:00Z" || savedDoc.End != "2026-12-10T10:00:00Z" {
+		t.Fatalf("saved event moved on attendee counter: start=%q end=%q", savedDoc.Start, savedDoc.End)
+	}
+	if savedDoc.Participation != "tentative" || !savedDoc.CanCounter || savedDoc.CounterBlockedReason != "" {
+		t.Fatalf("saved event doc = %+v, want participation=tentative can_counter=true", savedDoc)
+	}
+
+	// Verify the sent METHOD:COUNTER email.
+	sent := f.fake.SMTPMessages()
+	if len(sent) != 1 {
+		t.Fatalf("expected 1 sent SMTP message after duplicate mail counter, got %d", len(sent))
+	}
+	part, ct := sentCalendarPart(t, sent[0].Data)
+	if !strings.Contains(ct, "method=COUNTER") {
+		t.Fatalf("sent Content-Type = %q, want method=COUNTER", ct)
+	}
+	parsedCounter, err := calendar.ParseInvitation([]byte(part))
+	if err != nil {
+		t.Fatalf("ParseInvitation(sent COUNTER): %v", err)
+	}
+	if parsedCounter.Method != calendar.MethodCounter ||
+		parsedCounter.UID != "counter-attendee-flow@example.com" ||
+		parsedCounter.Event.Start != "2026-12-10T13:00:00Z" ||
+		parsedCounter.Event.End != "2026-12-10T14:00:00Z" ||
+		parsedCounter.Comment != "Could we do 2pm Oslo instead?" ||
+		len(parsedCounter.Attendees) != 1 || parsedCounter.Attendees[0].Status != calendar.ParticipationTentative {
+		t.Fatalf("sent COUNTER parsed = %+v", parsedCounter)
+	}
+
+	// 3. Propose another time from Calendar with If-Match and status=declined.
+	staleHeaders := sameOriginHeaders(f.ti)
+	staleHeaders["If-Match"] = `"evt_stale-0"`
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, calendarEventsPath+"/"+savedDoc.ID+"/counter", map[string]any{
+		"start":    "2026-12-11T10:00:00",
+		"end":      "2026-12-11T11:00:00",
+		"timezone": "Europe/Oslo",
+		"status":   "declined",
+	}, f.aliceCookie, staleHeaders)
+	assertAccountStatus(t, resp, body, http.StatusPreconditionFailed, "precondition_failed")
+
+	calHeaders := sameOriginHeaders(f.ti)
+	calHeaders["If-Match"] = savedDoc.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, calendarEventsPath+"/"+savedDoc.ID+"/counter", map[string]any{
+		"start":    "2026-12-11T10:00:00",
+		"end":      "2026-12-11T11:00:00",
+		"timezone": "Europe/Oslo",
+		"status":   "declined",
+		"comment":  "Cannot make Thursday at all, how about Friday?",
+	}, f.aliceCookie, calHeaders)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	afterCalCounter := decodeIsolation[httpapi.CalendarEventDocument](t, body)
+	if afterCalCounter.Start != "2026-12-10T09:00:00Z" || afterCalCounter.Participation != "declined" {
+		t.Fatalf("after calendar counter doc = %+v, want original start and declined", afterCalCounter)
+	}
+	waitSendAndFollowupSync(t, f.stream)
+
+	sent = f.fake.SMTPMessages()
+	if len(sent) != 2 {
+		t.Fatalf("expected 2 sent SMTP messages, got %d", len(sent))
+	}
+	part2, _ := sentCalendarPart(t, sent[1].Data)
+	parsedCounter2, err := calendar.ParseInvitation([]byte(part2))
+	if err != nil {
+		t.Fatalf("ParseInvitation(second COUNTER): %v", err)
+	}
+	if parsedCounter2.Event.Start != "2026-12-11T09:00:00Z" ||
+		len(parsedCounter2.Attendees) != 1 || parsedCounter2.Attendees[0].Status != calendar.ParticipationDeclined {
+		t.Fatalf("second sent COUNTER = %+v", parsedCounter2)
+	}
+
+	// 4. Attendee receives METHOD:DECLINECOUNTER (trusted from organizer, then spoofed).
+	declineICS := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:DECLINECOUNTER",
+		"BEGIN:VEVENT",
+		"UID:counter-attendee-flow@example.com",
+		"DTSTAMP:20261201T120000Z",
+		"SEQUENCE:1",
+		"ORGANIZER;CN=Ada Organizer:mailto:ada@example.com",
+		"ATTENDEE;CN=Alice:mailto:alice@example.test",
+		"COMMENT:Sorry, Thursday morning is the only open slot.",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	declineMsgID := f.deliverInvitation(t, "Ada Organizer <ada@example.com>", "Declined: Architecture sync", "decline-counter-1@example.com", "DECLINECOUNTER", declineICS)
+	declineView := getMailInvitation(t, f.isolationFixture, declineMsgID)
+	if declineView == nil ||
+		declineView.Method != calendar.MethodDeclineCounter ||
+		!declineView.Trusted ||
+		declineView.Comment != "Sorry, Thursday morning is the only open slot." ||
+		declineView.Summary != "Architecture sync" ||
+		declineView.Start != "2026-12-10T09:00:00Z" ||
+		declineView.End != "2026-12-10T10:00:00Z" ||
+		declineView.CanReply || declineView.CanApply || declineView.CanCounter ||
+		declineView.CanAcceptCounter || declineView.CanDeclineCounter {
+		t.Fatalf("trusted declinecounter view = %+v", declineView)
+	}
+
+	spoofedDeclineID := f.deliverInvitation(t, "Eve <eve@example.net>", "Spoofed Decline", "decline-counter-spoof@example.com", "DECLINECOUNTER", declineICS)
+	spoofedView := getMailInvitation(t, f.isolationFixture, spoofedDeclineID)
+	if spoofedView == nil || spoofedView.Method != calendar.MethodDeclineCounter || spoofedView.Trusted {
+		t.Fatalf("spoofed declinecounter view = %+v, want trusted=false", spoofedView)
+	}
+
+	// 5. Removing SMTP disables can_counter with a clear blocked reason on both Mail and Calendar.
+	var origSMTPHost string
+	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT smtp_host FROM mail_accounts WHERE id = ?`, f.account.ID).Scan(&origSMTPHost); err != nil {
+		t.Fatalf("read smtp_host: %v", err)
+	}
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `UPDATE mail_accounts SET smtp_host = '' WHERE id = ?`, f.account.ID); err != nil {
+		t.Fatalf("clear smtp_host: %v", err)
+	}
+	noSMTPMail := getMailInvitation(t, f.isolationFixture, msgID)
+	if noSMTPMail == nil || noSMTPMail.CanCounter || !strings.Contains(noSMTPMail.CounterBlocked, "Set up sending") {
+		t.Fatalf("no-SMTP mail view = %+v", noSMTPMail)
+	}
+	noSMTPCal := getCalendarEventDoc(t, f.isolationFixture, savedDoc.ID, http.StatusOK)
+	if noSMTPCal.CanCounter || !strings.Contains(noSMTPCal.CounterBlockedReason, "Set up sending") {
+		t.Fatalf("no-SMTP calendar doc = %+v", noSMTPCal)
+	}
+
+	// 6. Synced calendar copy disables can_counter with a synced-calendar blocked reason on both Mail and Calendar.
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `UPDATE mail_accounts SET smtp_host = ? WHERE id = ?`, origSMTPHost, f.account.ID); err != nil {
+		t.Fatalf("restore smtp_host: %v", err)
+	}
+	var workspaceID string
+	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT workspace_id FROM calendars WHERE id = ?`, cal.ID).Scan(&workspaceID); err != nil {
+		t.Fatalf("read workspace_id: %v", err)
+	}
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(),
+		`INSERT INTO sync_connections (id, workspace_id, kind, state) VALUES ('syc_counter_synced', ?, 'google', 'ready')`, workspaceID); err != nil {
+		t.Fatalf("insert sync connection: %v", err)
+	}
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(),
+		`INSERT INTO dav_connections (connection_id, provider, account_label, server_url, origin, auth_kind, credential_cipher) VALUES ('syc_counter_synced', 'google', 'alice@example.test', 'https://cal.example.test/', 'https://cal.example.test', 'oauth', '')`); err != nil {
+		t.Fatalf("insert dav connection: %v", err)
+	}
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(),
+		`UPDATE calendars SET sync_connection_id = 'syc_counter_synced' WHERE id = ?`, cal.ID); err != nil {
+		t.Fatalf("mark calendar synced: %v", err)
+	}
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(),
+		`INSERT INTO dav_collections (id, connection_id, workspace_id, pillar, href, remote_name, remote_writable, read_only, calendar_id) VALUES ('dco_counter_synced', 'syc_counter_synced', ?, 'calendar', 'https://cal.example.test/primary/', 'Primary', 1, 0, ?)`, workspaceID, cal.ID); err != nil {
+		t.Fatalf("insert dav collection: %v", err)
+	}
+	syncedMail := getMailInvitation(t, f.isolationFixture, msgID)
+	if syncedMail == nil || syncedMail.CanCounter || !strings.Contains(syncedMail.CounterBlocked, "synced") {
+		t.Fatalf("synced mail view = %+v", syncedMail)
+	}
+	syncedCal := getCalendarEventDoc(t, f.isolationFixture, savedDoc.ID, http.StatusOK)
+	if syncedCal.CanCounter || !strings.Contains(syncedCal.CounterBlockedReason, "synced") {
+		t.Fatalf("synced calendar doc = %+v", syncedCal)
+	}
+	syncHeaders := sameOriginHeaders(f.ti)
+	syncHeaders["If-Match"] = syncedCal.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, calendarEventsPath+"/"+syncedCal.ID+"/counter", map[string]any{
+		"start":    "2026-12-12T10:00:00Z",
+		"end":      "2026-12-12T11:00:00Z",
+		"status":   "tentative",
+	}, f.aliceCookie, syncHeaders)
+	assertAccountStatus(t, resp, body, http.StatusConflict, "cannot_counter")
+}
+
+// TestMailInvitationCounterOrganizerAcceptDeclineAndMoveProofHTTP exercises the
+// organizer side of METHOD:COUNTER: reading proposed times, clashes against the
+// proposed window, time diff (changes), untrusted sender rejection, accepting
+// (moving event, bumping SEQUENCE, setting proposer ACCEPTED and others
+// NEEDS-ACTION, sending updated METHOD:REQUEST), declining (leaving event
+// unchanged and queuing METHOD:DECLINECOUNTER), and move-proof decision
+// persistence across folder moves.
+func TestMailInvitationCounterOrganizerAcceptDeclineAndMoveProofHTTP(t *testing.T) {
+	t.Parallel()
+	f := newComposeFixture(t, nil)
+	cal := createCalendarHTTP(t, f.isolationFixture)
+
+	// Identify Alice's primary Sending Identity so we can send the initial invite.
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/mail/identities", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	identities := decodeIsolation[struct {
+		Items []struct {
+			ID    string `json:"id"`
+			Email string `json:"email"`
+		} `json:"items"`
+	}](t, body).Items
+	if len(identities) == 0 {
+		t.Fatal("expected primary sending identity for Alice")
+	}
+	aliceIdentityID := identities[0].ID
+
+	// 1. Alice organizes a local meeting with Bob and Carol at 10:00..11:00 UTC.
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, eventWithInvitations(calendarEventsPath, aliceIdentityID), map[string]any{
+		"calendar_id": cal.ID,
+		"summary":     "Quarterly roadmap",
+		"start":       "2026-12-15T10:00:00",
+		"end":         "2026-12-15T11:00:00",
+		"timezone":    "UTC",
+		"location":    "Boardroom",
+		"attendees":   []string{"bob@example.org", "carol@example.org"},
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
+	orgEvent := decodeIsolation[httpapi.CalendarEventDocument](t, body)
+	waitSendAndFollowupSync(t, f.stream)
+
+	orgPayload, err := calendar.Inspect(orgEvent.ICalendar)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Mark Carol as ACCEPTED already, so we can verify accepting Bob's counter resets Carol to NEEDS-ACTION.
+	carolReplyICS := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REPLY",
+		"BEGIN:VEVENT",
+		"UID:" + orgPayload.UID,
+		"DTSTAMP:20261202T100000Z",
+		"SEQUENCE:0",
+		"DTSTART:20261215T100000Z",
+		"DTEND:20261215T110000Z",
+		"ORGANIZER:mailto:alice@example.test",
+		"ATTENDEE;CN=Carol;PARTSTAT=ACCEPTED:mailto:carol@example.org",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	carolReplyMsg := f.deliverInvitation(t, "Carol <carol@example.org>", "Accepted: Quarterly roadmap", "carol-reply-1@example.org", "REPLY", carolReplyICS)
+	postMailInvitation(t, f.isolationFixture, mailInvitationPath(carolReplyMsg)+"/apply", nil, http.StatusOK, "")
+
+	// Seed an unrelated busy event at Bob's PROPOSED time (14:00..15:00 UTC) so clashes fire against the proposed slot.
+	createCalendarEventHTTP(t, f.isolationFixture, map[string]any{
+		"calendar_id": cal.ID,
+		"summary":     "Dentist appointment",
+		"start":       "2026-12-15T14:30:00",
+		"end":         "2026-12-15T15:30:00",
+		"timezone":    "UTC",
+	}, "")
+
+	// 2. Deliver Bob's METHOD:COUNTER proposing 14:00..15:00 UTC.
+	bobCounterICS := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:COUNTER",
+		"BEGIN:VEVENT",
+		"UID:" + orgPayload.UID,
+		"DTSTAMP:20261202T110000Z",
+		"SEQUENCE:0",
+		"DTSTART:20261215T140000Z",
+		"DTEND:20261215T150000Z",
+		"SUMMARY:Quarterly roadmap",
+		"LOCATION:Boardroom",
+		"ORGANIZER:mailto:alice@example.test",
+		"ATTENDEE;CN=Bob;PARTSTAT=TENTATIVE:mailto:bob@example.org",
+		"COMMENT:Morning flight lands at noon, 2pm works much better.",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	bobCounterMsg := f.deliverInvitation(t, "Bob <bob@example.org>", "New time proposed: Quarterly roadmap", "bob-counter-1@example.org", "COUNTER", bobCounterICS)
+
+	view := getMailInvitation(t, f.isolationFixture, bobCounterMsg)
+	if view == nil ||
+		view.Method != calendar.MethodCounter ||
+		!view.Trusted ||
+		view.Replier == nil || view.Replier.Address != "bob@example.org" || view.Replier.Status != "tentative" ||
+		view.Start != "2026-12-15T10:00:00Z" || view.End != "2026-12-15T11:00:00Z" ||
+		view.ProposedStart != "2026-12-15T14:00:00Z" || view.ProposedEnd != "2026-12-15T15:00:00Z" || view.ProposedAllDay ||
+		view.Comment != "Morning flight lands at noon, 2pm works much better." ||
+		view.CounterDecision != "" ||
+		!view.CanAcceptCounter || !view.CanDeclineCounter || view.CanApply {
+		t.Fatalf("organizer counter view = %+v", view)
+	}
+	if len(view.Clashes) != 1 || view.Clashes[0].Summary != "Dentist appointment" {
+		t.Fatalf("expected Dentist appointment clash at proposed window, got %+v", view.Clashes)
+	}
+	if len(view.Changes) < 2 {
+		t.Fatalf("expected start/end changes diff, got %+v", view.Changes)
+	}
+
+	// 3. Spoofed counter (From != proposing attendee) is untrusted and rejected with 409.
+	spoofMsg := f.deliverInvitation(t, "Eve <eve@example.net>", "Spoofed counter", "spoof-counter-1@example.net", "COUNTER", bobCounterICS)
+	spoofView := getMailInvitation(t, f.isolationFixture, spoofMsg)
+	if spoofView == nil || spoofView.Trusted || spoofView.CanAcceptCounter || spoofView.CanDeclineCounter {
+		t.Fatalf("spoofed counter view = %+v, want untrusted and non-actionable", spoofView)
+	}
+	postMailInvitation(t, f.isolationFixture, mailInvitationPath(spoofMsg)+"/counter/accept", nil, http.StatusConflict, "untrusted_sender")
+	postMailInvitation(t, f.isolationFixture, mailInvitationPath(spoofMsg)+"/counter/decline", map[string]any{"comment": "no"}, http.StatusConflict, "untrusted_sender")
+
+	// Also deliver a competing SEQUENCE:0 counter from Carol before accepting Bob's.
+	carolStaleICS := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:COUNTER",
+		"BEGIN:VEVENT",
+		"UID:" + orgPayload.UID,
+		"DTSTAMP:20261202T113000Z",
+		"SEQUENCE:0",
+		"DTSTART:20261215T160000Z",
+		"DTEND:20261215T170000Z",
+		"SUMMARY:Quarterly roadmap",
+		"ORGANIZER:mailto:alice@example.test",
+		"ATTENDEE;CN=Carol;PARTSTAT=TENTATIVE:mailto:carol@example.org",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	carolStaleMsg := f.deliverInvitation(t, "Carol <carol@example.org>", "New time proposed: 4pm", "carol-stale-counter@example.org", "COUNTER", carolStaleICS)
+
+	// 4. Organizer accepts Bob's counter-proposal.
+	beforeCount := len(f.fake.SMTPMessages())
+	acceptedView := postMailInvitation(t, f.isolationFixture, mailInvitationPath(bobCounterMsg)+"/counter/accept", nil, http.StatusOK, "")
+	if acceptedView == nil || acceptedView.CounterDecision != "accepted" || acceptedView.CanAcceptCounter || acceptedView.CanDeclineCounter {
+		t.Fatalf("after accept view = %+v", acceptedView)
+	}
+	waitSendAndFollowupSync(t, f.stream)
+
+	// Carol's competing SEQUENCE:0 counter is now outdated and cannot be accepted or declined.
+	staleView := getMailInvitation(t, f.isolationFixture, carolStaleMsg)
+	if staleView == nil || staleView.CanAcceptCounter || staleView.CanDeclineCounter {
+		t.Fatalf("stale competing counter view = %+v, want non-actionable", staleView)
+	}
+	postMailInvitation(t, f.isolationFixture, mailInvitationPath(carolStaleMsg)+"/counter/accept", nil, http.StatusConflict, "counter_outdated")
+	postMailInvitation(t, f.isolationFixture, mailInvitationPath(carolStaleMsg)+"/counter/decline", map[string]any{}, http.StatusConflict, "counter_outdated")
+
+	// Double-handling is rejected with 409 counter_already_handled.
+	postMailInvitation(t, f.isolationFixture, mailInvitationPath(bobCounterMsg)+"/counter/accept", nil, http.StatusConflict, "counter_already_handled")
+	postMailInvitation(t, f.isolationFixture, mailInvitationPath(bobCounterMsg)+"/counter/decline", map[string]any{}, http.StatusConflict, "counter_already_handled")
+
+	// Verify event moved to 14:00..15:00 UTC, SEQUENCE bumped to 1, Bob ACCEPTED, Carol NEEDS-ACTION.
+	movedDoc := getCalendarEventDoc(t, f.isolationFixture, orgEvent.ID, http.StatusOK)
+	if movedDoc.Start != "2026-12-15T14:00:00Z" || movedDoc.End != "2026-12-15T15:00:00Z" {
+		t.Fatalf("event not moved to proposed time: start=%q end=%q", movedDoc.Start, movedDoc.End)
+	}
+	if !strings.Contains(movedDoc.ICalendar, "SEQUENCE:1") {
+		t.Fatalf("expected SEQUENCE:1 after accept:\n%s", movedDoc.ICalendar)
+	}
+	statusByEmail := map[string]string{}
+	for _, a := range movedDoc.AttendeeStatuses {
+		statusByEmail[a.Email] = a.Status
+	}
+	if statusByEmail["bob@example.org"] != "accepted" || statusByEmail["carol@example.org"] != "needs_action" {
+		t.Fatalf("attendee statuses after accept = %+v, want bob=accepted carol=needs_action", statusByEmail)
+	}
+
+	// Verify updated METHOD:REQUEST emailed to BOTH Bob and Carol.
+	sent := f.fake.SMTPMessages()[beforeCount:]
+	_, reqPart := sentTo(t, sent, "REQUEST", "bob@example.org", "carol@example.org")
+	parsedReq, err := calendar.ParseInvitation([]byte(reqPart))
+	if err != nil {
+		t.Fatalf("ParseInvitation(updated REQUEST): %v", err)
+	}
+	if parsedReq.Sequence != 1 || parsedReq.Event.Start != "2026-12-15T14:00:00Z" || parsedReq.Event.End != "2026-12-15T15:00:00Z" {
+		t.Fatalf("updated REQUEST = %+v", parsedReq)
+	}
+
+	// 5. Move-proof check: deliver a copy of Bob's counter email into Archive (new mail_messages.id).
+	if err := f.box.CreateMailbox("Archive"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.box.Deliver("Archive", invitationMessage("Bob <bob@example.org>", "New time proposed: Quarterly roadmap", "bob-counter-1@example.org", "COUNTER", bobCounterICS)); err != nil {
+		t.Fatal(err)
+	}
+	triggerMailSyncAndWaitSSE(t, f.isolationFixture, f.stream, f.aliceCookie, f.account.ID, "succeeded")
+	archiveFolder := listMailFoldersHTTP(t, f.isolationFixture, f.aliceCookie, f.account.ID)["Archive"]
+	archivePage := listMailMessagesHTTP(t, f.isolationFixture, f.aliceCookie, "folder_id="+archiveFolder.ID)
+	if len(archivePage.Items) == 0 {
+		t.Fatal("expected moved counter copy in Archive")
+	}
+	movedView := getMailInvitation(t, f.isolationFixture, archivePage.Items[0].ID)
+	if movedView == nil || movedView.CounterDecision != "accepted" || movedView.CanAcceptCounter || movedView.CanDeclineCounter {
+		t.Fatalf("moved copy lost counter_decision: %+v", movedView)
+	}
+
+	// 6. Carol sends another counter-proposal and Alice declines it with a comment.
+	carolCounterICS := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:COUNTER",
+		"BEGIN:VEVENT",
+		"UID:" + orgPayload.UID,
+		"DTSTAMP:20261202T150000Z",
+		"SEQUENCE:1",
+		"DTSTART:20261216T160000Z",
+		"DTEND:20261216T170000Z",
+		"SUMMARY:Quarterly roadmap",
+		"ORGANIZER:mailto:alice@example.test",
+		"ATTENDEE;CN=Carol;PARTSTAT=DECLINED:mailto:carol@example.org",
+		"COMMENT:Can we move to Wednesday?",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	carolCounterMsg := f.deliverInvitation(t, "Carol <carol@example.org>", "New time proposed: Wednesday", "carol-counter-1@example.org", "COUNTER", carolCounterICS)
+
+	beforeDeclineCount := len(f.fake.SMTPMessages())
+	declinedView := postMailInvitation(t, f.isolationFixture, mailInvitationPath(carolCounterMsg)+"/counter/decline", map[string]any{
+		"comment": "We need to finalize before Wednesday.",
+	}, http.StatusOK, "")
+	if declinedView == nil || declinedView.CounterDecision != "declined" || declinedView.CanAcceptCounter || declinedView.CanDeclineCounter {
+		t.Fatalf("after decline view = %+v", declinedView)
+	}
+	waitSendAndFollowupSync(t, f.stream)
+
+	// Event stays unchanged at 14:00..15:00 UTC with the exact same ETag.
+	afterDeclineDoc := getCalendarEventDoc(t, f.isolationFixture, orgEvent.ID, http.StatusOK)
+	if afterDeclineDoc.ETag != movedDoc.ETag || afterDeclineDoc.Start != "2026-12-15T14:00:00Z" {
+		t.Fatalf("decline mutated event: before=%q after=%q", movedDoc.ETag, afterDeclineDoc.ETag)
+	}
+
+	// Verify METHOD:DECLINECOUNTER sent to Carol with organizer's comment.
+	declineSent := f.fake.SMTPMessages()[beforeDeclineCount:]
+	_, decPart := sentTo(t, declineSent, "DECLINECOUNTER", "carol@example.org")
+	parsedDec, err := calendar.ParseInvitation([]byte(decPart))
+	if err != nil {
+		t.Fatalf("ParseInvitation(sent DECLINECOUNTER): %v", err)
+	}
+	if parsedDec.Method != calendar.MethodDeclineCounter ||
+		parsedDec.UID != orgPayload.UID ||
+		parsedDec.Sequence != 1 ||
+		parsedDec.Comment != "We need to finalize before Wednesday." {
+		t.Fatalf("sent DECLINECOUNTER = %+v", parsedDec)
+	}
 }

@@ -50,14 +50,16 @@ type CalendarEventResource struct {
 
 type CalendarEventDocument struct {
 	CalendarEventResource
-	ICalendar          string                      `json:"icalendar"`
-	Recurrence         *agenda.RecurrenceRule      `json:"recurrence,omitempty"`
-	RecurrenceSummary  string                      `json:"recurrence_summary,omitempty"`
-	SyncState          string                      `json:"sync_state,omitempty" enum:"pending,failed" doc:"On a synced Calendar: the latest local change is waiting to upload, or its last upload failed and will be retried."`
-	SyncDetail         string                      `json:"sync_detail,omitempty" doc:"Why the last upload failed."`
-	AttendeeStatuses   []agenda.AttendeeStatus     `json:"attendee_statuses,omitempty" doc:"Attendee participation statuses for the event or the requested recurrence_id occurrence."`
-	FollowingTaskCount int64                       `json:"following_task_count,omitempty" doc:"Number of active Tasks following this event."`
-	LinkedEmail        *agenda.LinkedEmailResource `json:"linked_email,omitempty" doc:"Optional private Outpost-only link back to a source Mail message. Strictly local to Outpost and never exported or synced externally."`
+	ICalendar            string                      `json:"icalendar"`
+	Recurrence           *agenda.RecurrenceRule      `json:"recurrence,omitempty"`
+	RecurrenceSummary    string                      `json:"recurrence_summary,omitempty"`
+	SyncState            string                      `json:"sync_state,omitempty" enum:"pending,failed" doc:"On a synced Calendar: the latest local change is waiting to upload, or its last upload failed and will be retried."`
+	SyncDetail           string                      `json:"sync_detail,omitempty" doc:"Why the last upload failed."`
+	AttendeeStatuses     []agenda.AttendeeStatus     `json:"attendee_statuses,omitempty" doc:"Attendee participation statuses for the event or the requested recurrence_id occurrence."`
+	CanCounter           bool                        `json:"can_counter" doc:"Whether the User can propose a new time for this invitation."`
+	CounterBlockedReason string                      `json:"counter_blocked_reason,omitempty" doc:"Why proposing a new time is unavailable for this invitation."`
+	FollowingTaskCount   int64                       `json:"following_task_count,omitempty" doc:"Number of active Tasks following this event."`
+	LinkedEmail          *agenda.LinkedEmailResource `json:"linked_email,omitempty" doc:"Optional private Outpost-only link back to a source Mail message. Strictly local to Outpost and never exported or synced externally."`
 	agenda.Details
 }
 
@@ -391,6 +393,8 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 			return nil, calendarError(ctx, deps, err)
 		}
 		out := eventJSON(detail.Row)
+		out.Body.CanCounter = detail.CanCounter
+		out.Body.CounterBlockedReason = detail.CounterBlockedReason
 		out.Body.LinkedEmail = detail.LinkedEmail
 		return out, nil
 	})
@@ -411,6 +415,8 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 		out.Body.SyncDetail = detail.SyncDetail
 		out.Body.Participation = detail.Participation
 		out.Body.AttendeeStatuses = detail.AttendeeStatuses
+		out.Body.CanCounter = detail.CanCounter
+		out.Body.CounterBlockedReason = detail.CounterBlockedReason
 		out.Body.FollowingTaskCount = detail.FollowingTaskCount
 		out.Body.LinkedEmail = detail.LinkedEmail
 		return out, nil
@@ -440,6 +446,8 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 			return nil, calendarError(ctx, deps, err)
 		}
 		out := eventJSON(detail.Row)
+		out.Body.CanCounter = detail.CanCounter
+		out.Body.CounterBlockedReason = detail.CounterBlockedReason
 		out.Body.LinkedEmail = detail.LinkedEmail
 		return out, nil
 	})

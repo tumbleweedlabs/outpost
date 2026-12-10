@@ -74,6 +74,8 @@ func (a mailInvitationAdapter) QueueOrganizerMessageTx(ctx context.Context, q *s
 		Intro:          msg.Intro,
 		Calendar:       msg.Calendar,
 		Method:         msg.Method,
+		InReplyTo:      msg.InReplyTo,
+		References:     msg.References,
 		IdempotencyKey: msg.IdempotencyKey,
 	})
 	if errors.Is(err, mail.ErrInvalidCompose) {

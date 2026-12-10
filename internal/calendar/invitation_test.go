@@ -945,3 +945,241 @@ func TestApplyReplyAndReplyIsNewerOccurrence(t *testing.T) {
 		t.Fatalf("multi-occurrence reply err = %v, want ErrInvitation", err)
 	}
 }
+
+func TestCounterAndDeclineCounterBuildAndParse(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 25, 14, 30, 0, 0, time.UTC)
+
+	// 1. Timed whole-event counter with IANA timezone, comment, default tentative vs explicit declined.
+	baseRaw := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REQUEST",
+		"BEGIN:VEVENT",
+		"UID:counter-unit@example.com",
+		"DTSTAMP:20261120T090000Z",
+		"SEQUENCE:2",
+		"DTSTART;TZID=Europe/Oslo:20261210T100000",
+		"DTEND;TZID=Europe/Oslo:20261210T110000",
+		"SUMMARY:Design review",
+		"LOCATION:Room 4",
+		"ORGANIZER;CN=Ada Organizer:mailto:ada@example.com",
+		"ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:alice@example.test",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	inv, err := ParseInvitation([]byte(baseRaw))
+	if err != nil {
+		t.Fatalf("ParseInvitation(base): %v", err)
+	}
+
+	counterBytes, err := BuildCounter(inv, Party{Name: "Alice", Address: "alice@example.test"}, CounterProposal{
+		Start:    "2026-12-10T14:00:00",
+		End:      "2026-12-10T15:00:00",
+		Timezone: "America/New_York",
+		Comment:  "Can we push this afternoon?",
+	}, now)
+	if err != nil {
+		t.Fatalf("BuildCounter(timed): %v", err)
+	}
+	rawCounter := string(counterBytes)
+	if !strings.Contains(rawCounter, "METHOD:COUNTER") ||
+		!strings.Contains(rawCounter, "BEGIN:VTIMEZONE") ||
+		!strings.Contains(rawCounter, "TZID:America/New_York") ||
+		strings.Contains(rawCounter, privateParamPrefix) {
+		t.Fatalf("unexpected METHOD:COUNTER payload:\n%s", rawCounter)
+	}
+	parsed, err := ParseInvitation(counterBytes)
+	if err != nil {
+		t.Fatalf("ParseInvitation(counter): %v", err)
+	}
+	if parsed.Method != MethodCounter ||
+		parsed.UID != "counter-unit@example.com" ||
+		parsed.Sequence != 2 ||
+		parsed.RecurrenceID != "" ||
+		parsed.Stored != "" ||
+		parsed.Comment != "Can we push this afternoon?" ||
+		parsed.Organizer.Address != "ada@example.com" ||
+		parsed.Event.Summary != "Design review" ||
+		parsed.Event.Location != "Room 4" ||
+		parsed.Event.Start != "2026-12-10T19:00:00Z" ||
+		parsed.Event.End != "2026-12-10T20:00:00Z" ||
+		!parsed.Stamp.Equal(now) {
+		t.Fatalf("parsed counter = %+v", parsed)
+	}
+	if len(parsed.Attendees) != 1 || parsed.Attendees[0].Address != "alice@example.test" || parsed.Attendees[0].Status != ParticipationTentative {
+		t.Fatalf("parsed counter attendees = %+v", parsed.Attendees)
+	}
+
+	// 2. All-day counter with status=declined.
+	allDayBytes, err := BuildCounter(inv, Party{Name: "Alice", Address: "alice@example.test"}, CounterProposal{
+		Start:  "2026-12-15",
+		End:    "2026-12-16",
+		AllDay: true,
+		Status: ParticipationDeclined,
+	}, now)
+	if err != nil {
+		t.Fatalf("BuildCounter(all-day): %v", err)
+	}
+	parsedAllDay, err := ParseInvitation(allDayBytes)
+	if err != nil {
+		t.Fatalf("ParseInvitation(all-day counter): %v", err)
+	}
+	if parsedAllDay.Method != MethodCounter ||
+		parsedAllDay.Event.Start != "2026-12-15" ||
+		parsedAllDay.Event.End != "2026-12-16" ||
+		len(parsedAllDay.Attendees) != 1 ||
+		parsedAllDay.Attendees[0].Status != ParticipationDeclined {
+		t.Fatalf("parsed all-day counter = %+v", parsedAllDay)
+	}
+
+	// 3. Single-occurrence counter from a recurring series preserves RECURRENCE-ID and VTIMEZONE.
+	seriesRaw := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REQUEST",
+		"BEGIN:VEVENT",
+		"UID:counter-series@example.com",
+		"DTSTAMP:20261120T090000Z",
+		"SEQUENCE:1",
+		"DTSTART;TZID=Europe/Oslo:20261207T100000",
+		"DTEND;TZID=Europe/Oslo:20261207T103000",
+		"RRULE:FREQ=WEEKLY;COUNT=3",
+		"SUMMARY:Weekly standup",
+		"ORGANIZER;CN=Ada Organizer:mailto:ada@example.com",
+		"ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:alice@example.test",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	seriesInv, err := ParseInvitation([]byte(seriesRaw))
+	if err != nil {
+		t.Fatalf("ParseInvitation(series): %v", err)
+	}
+	occCounterBytes, err := BuildCounter(seriesInv, Party{Name: "Alice", Address: "alice@example.test"}, CounterProposal{
+		Start:        "2026-12-14T15:00:00",
+		End:          "2026-12-14T15:30:00",
+		Timezone:     "Europe/Oslo",
+		Status:       ParticipationTentative,
+		Comment:      "Conflict on Dec 14 morning",
+		RecurrenceID: "2026-12-14T09:00:00Z",
+	}, now)
+	if err != nil {
+		t.Fatalf("BuildCounter(occurrence): %v", err)
+	}
+	if !strings.Contains(string(occCounterBytes), "RECURRENCE-ID;TZID=Europe/Oslo:20261214T100000") {
+		t.Fatalf("expected TZID RECURRENCE-ID on occurrence counter:\n%s", string(occCounterBytes))
+	}
+	parsedOccCounter, err := ParseInvitation(occCounterBytes)
+	if err != nil {
+		t.Fatalf("ParseInvitation(occurrence counter): %v", err)
+	}
+	if parsedOccCounter.Method != MethodCounter ||
+		parsedOccCounter.RecurrenceID != "2026-12-14T09:00:00Z" ||
+		parsedOccCounter.Event.Start != "2026-12-14T14:00:00Z" ||
+		parsedOccCounter.Event.End != "2026-12-14T14:30:00Z" ||
+		parsedOccCounter.Comment != "Conflict on Dec 14 morning" {
+		t.Fatalf("parsed occurrence counter = %+v", parsedOccCounter)
+	}
+
+	// 4. BuildDeclineCounter & ParseInvitation (series and single-occurrence, without DTSTART/DTEND).
+	declineBytes, err := BuildDeclineCounter(parsed, Party{Name: "Alice", Address: "alice@example.test"}, "Room is only booked in the morning.", now.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("BuildDeclineCounter(series): %v", err)
+	}
+	if strings.Contains(string(declineBytes), "DTSTART") {
+		t.Fatalf("DECLINECOUNTER should omit DTSTART:\n%s", string(declineBytes))
+	}
+	parsedDecline, err := ParseInvitation(declineBytes)
+	if err != nil {
+		t.Fatalf("ParseInvitation(declinecounter): %v", err)
+	}
+	if parsedDecline.Method != MethodDeclineCounter ||
+		parsedDecline.UID != "counter-unit@example.com" ||
+		parsedDecline.Sequence != 2 ||
+		parsedDecline.RecurrenceID != "" ||
+		parsedDecline.Stored != "" ||
+		parsedDecline.Organizer.Address != "ada@example.com" ||
+		parsedDecline.Comment != "Room is only booked in the morning." ||
+		parsedDecline.Event.Start != "" ||
+		parsedDecline.Event.End != "" ||
+		len(parsedDecline.Attendees) != 1 ||
+		parsedDecline.Attendees[0].Address != "alice@example.test" {
+		t.Fatalf("parsed declinecounter = %+v", parsedDecline)
+	}
+
+	occDeclineBytes, err := BuildDeclineCounter(parsedOccCounter, Party{Name: "Alice", Address: "alice@example.test"}, "Keeping Dec 14 at 10:00.", now.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("BuildDeclineCounter(occurrence): %v", err)
+	}
+	parsedOccDecline, err := ParseInvitation(occDeclineBytes)
+	if err != nil {
+		t.Fatalf("ParseInvitation(occ declinecounter): %v", err)
+	}
+	if parsedOccDecline.Method != MethodDeclineCounter ||
+		parsedOccDecline.RecurrenceID != "2026-12-14T09:00:00Z" ||
+		parsedOccDecline.Comment != "Keeping Dec 14 at 10:00." ||
+		parsedOccDecline.Event.Start != "" {
+		t.Fatalf("parsed occ declinecounter = %+v", parsedOccDecline)
+	}
+
+	// 5. Validation failures for BuildCounter and ParseInvitation(COUNTER without DTSTART).
+	if _, err := BuildCounter(inv, Party{Address: "alice@example.test"}, CounterProposal{
+		Start: "2026-12-10T14:00:00Z", End: "2026-12-10T15:00:00Z", Status: ParticipationAccepted,
+	}, now); err == nil {
+		t.Fatal("BuildCounter accepted status=accepted, want error")
+	}
+	if _, err := BuildCounter(inv, Party{Address: "alice@example.test"}, CounterProposal{
+		Start: "2026-12-10T15:00:00Z", End: "2026-12-10T14:00:00Z",
+	}, now); err == nil {
+		t.Fatal("BuildCounter accepted end < start, want error")
+	}
+	if _, err := BuildCounter(inv, Party{Address: "alice@example.test"}, CounterProposal{
+		Start: "2026-12-10", End: "2026-12-11", AllDay: false,
+	}, now); err == nil {
+		t.Fatal("BuildCounter accepted date-only without all_day, want error")
+	}
+	if _, err := BuildCounter(inv, Party{Address: "alice@example.test"}, CounterProposal{
+		Start: "2026-12-10T14:00:00", End: "2026-12-10T15:00:00", Timezone: "Mars/Olympus",
+	}, now); err == nil {
+		t.Fatal("BuildCounter accepted invalid timezone, want error")
+	}
+	noStartCounter := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:COUNTER",
+		"BEGIN:VEVENT",
+		"UID:counter-missing-start@example.com",
+		"DTSTAMP:20261125T143000Z",
+		"RECURRENCE-ID:20261214T090000Z",
+		"ORGANIZER:mailto:ada@example.com",
+		"ATTENDEE;PARTSTAT=TENTATIVE:mailto:alice@example.test",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	if _, err := ParseInvitation([]byte(noStartCounter)); !errors.Is(err, ErrInvitation) {
+		t.Fatalf("ParseInvitation(COUNTER without DTSTART) err = %v, want ErrInvitation", err)
+	}
+
+	// 6. Wall-clock proposal without timezone against a non-IANA fallback TZID must fail (not silently send UTC).
+	outlookRaw := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REQUEST",
+		"BEGIN:VEVENT",
+		"UID:outlook-tz@example.com",
+		"DTSTAMP:20261120T090000Z",
+		"DTSTART;TZID=W. Europe Standard Time:20261210T100000",
+		"DTEND;TZID=W. Europe Standard Time:20261210T110000",
+		"ORGANIZER:mailto:ada@example.com",
+		"ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:alice@example.test",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	outlookInv, err := ParseInvitation([]byte(outlookRaw))
+	if err != nil {
+		t.Fatalf("ParseInvitation(outlook): %v", err)
+	}
+	if _, err := BuildCounter(outlookInv, Party{Address: "alice@example.test"}, CounterProposal{
+		Start: "2026-12-10T14:00:00", End: "2026-12-10T15:00:00",
+	}, now); err == nil {
+		t.Fatal("BuildCounter silently fell back to UTC for non-IANA TZID, want error")
+	}
+	// With an explicit IANA timezone, it succeeds AND emits SUMMARY even when the source VEVENT omitted SUMMARY.
+	outlookCounter, err := BuildCounter(outlookInv, Party{Address: "alice@example.test"}, CounterProposal{
+		Start: "2026-12-10T14:00:00", End: "2026-12-10T15:00:00", Timezone: "Europe/Oslo",
+	}, now)
+	if err != nil {
+		t.Fatalf("BuildCounter(outlook with explicit TZ): %v", err)
+	}
+	if !strings.Contains(string(outlookCounter), "SUMMARY:") {
+		t.Fatalf("BuildCounter omitted required SUMMARY property:\n%s", string(outlookCounter))
+	}
+}

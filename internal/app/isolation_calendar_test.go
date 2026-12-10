@@ -24,6 +24,21 @@ func init() {
 				payload: map[string]string{"status": "accepted", "scope": "occurrence", "recurrence_id": "2027-03-10T23:30:00Z"},
 			}
 		}, allowed: 409},
+		{http.MethodPost, calendarEventsPath + "/{id}/counter"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
+			cal := createCalendarHTTP(t, f)
+			event := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "icalendar": searchSeries}, "")
+			// A local event has no email invitation to counter, so Alice gets 409 while Bob and Admin get 404.
+			return isolationTarget{
+				id:      event.ID,
+				headers: map[string]string{"If-Match": event.ETag},
+				payload: map[string]any{
+					"start":         "2027-03-11T10:00:00Z",
+					"end":           "2027-03-11T11:00:00Z",
+					"status":        "tentative",
+					"recurrence_id": "2027-03-10T23:30:00Z",
+				},
+			}
+		}, allowed: http.StatusConflict},
 		{http.MethodPost, calendarImportsPath + "/preview"}:       {target: calendarImportIsolationTarget, allowed: http.StatusOK},
 		{http.MethodPost, calendarImportsPath}:                    {target: calendarImportIsolationTarget, allowed: http.StatusAccepted},
 		{http.MethodGet, calendarsPath + "/{id}/export"}:          {target: calendarIsolationTarget, allowed: http.StatusOK},
