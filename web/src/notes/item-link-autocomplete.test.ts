@@ -89,6 +89,12 @@ function createFakeView(initialState: EditorState) {
   };
 }
 
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 6; i++) {
+    await Promise.resolve();
+  }
+}
+
 function applyCompletionOption(
   view: EditorView,
   result: CompletionResult,
@@ -467,9 +473,8 @@ describe('insertion formatting and async canonical URI resolution', () => {
     const emailOption = result.options.find((o) => o.label === 'Q4 [Roadmap]')!;
     const emailView = createFakeView(state);
     applyCompletionOption(emailView.view, result, emailOption);
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(resolveCanonicalURI).toHaveBeenNthCalledWith(1, { kind: 'email', targetID: 'msg_1' });
+    await flushMicrotasks();
+    expect(resolveCanonicalURI).toHaveBeenNthCalledWith(1, { kind: 'email', targetID: 'msg_1' }, expect.any(AbortSignal));
     expect(emailView.getState().doc.toString()).toBe(
       'See [Q4 \\[Roadmap\\]](outpost-item://email/msg_1?mid=roadmap-1%40example.test)',
     );
@@ -478,14 +483,17 @@ describe('insertion formatting and async canonical URI resolution', () => {
     const eventOption = result.options.find((o) => o.label === 'Weekly Standup')!;
     const eventView = createFakeView(state);
     applyCompletionOption(eventView.view, result, eventOption);
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(resolveCanonicalURI).toHaveBeenNthCalledWith(2, {
-      kind: 'event',
-      targetID: 'evt_9',
-      recurrenceID: '2026-12-14T09:00:00Z',
-      date: '2026-12-14',
-    });
+    await flushMicrotasks();
+    expect(resolveCanonicalURI).toHaveBeenNthCalledWith(
+      2,
+      {
+        kind: 'event',
+        targetID: 'evt_9',
+        recurrenceID: '2026-12-14T09:00:00Z',
+        date: '2026-12-14',
+      },
+      expect.any(AbortSignal),
+    );
     expect(eventView.getState().doc.toString()).toBe(
       'See [Weekly Standup](outpost-item://event/evt_9?uid=standup%40example.test&occ=2026-12-14T09%3A00%3A00Z&date=2026-12-14)',
     );
@@ -493,8 +501,7 @@ describe('insertion formatting and async canonical URI resolution', () => {
     // 3. Lookup failure falls back cleanly to outpost-item://<kind>/<id>.
     const fallbackView = createFakeView(state);
     applyCompletionOption(fallbackView.view, result, emailOption);
-    await Promise.resolve();
-    await Promise.resolve();
+    await flushMicrotasks();
     expect(fallbackView.getState().doc.toString()).toBe(
       'See [Q4 \\[Roadmap\\]](outpost-item://email/msg_1)',
     );
@@ -525,8 +532,7 @@ describe('insertion formatting and async canonical URI resolution', () => {
       title: 'Roadmap',
       canonical_uri: 'outpost-item://email/msg_1?mid=m1',
     });
-    await Promise.resolve();
-    await Promise.resolve();
+    await flushMicrotasks();
     expect(viewA.getState().doc.toString()).toBe('See @extra');
 
     // Case B: Cursor moves while request is in flight.
@@ -542,8 +548,7 @@ describe('insertion formatting and async canonical URI resolution', () => {
       title: 'Roadmap',
       canonical_uri: 'outpost-item://email/msg_1?mid=m1',
     });
-    await Promise.resolve();
-    await Promise.resolve();
+    await flushMicrotasks();
     expect(viewB.getState().doc.toString()).toBe('See @');
 
     // Case C: View unmounts while request is in flight.
@@ -559,16 +564,79 @@ describe('insertion formatting and async canonical URI resolution', () => {
       title: 'Roadmap',
       canonical_uri: 'outpost-item://email/msg_1?mid=m1',
     });
-    await Promise.resolve();
-    await Promise.resolve();
+    await flushMicrotasks();
     expect(viewC.getState().doc.toString()).toBe('See @');
+
+    // Case D: Fast typist presses Enter or space right after accepting while lookup is in flight (L3).
+    const stateD = makeNoteState('See @', 5, { scope });
+    const resultD = (await completeItemLink(new CompletionContext(stateD, 5, false)))!;
+    const viewD = createFakeView(stateD);
+    applyCompletionOption(viewD.view, resultD, resultD.options[0]!);
+    viewD.view.dispatch({ changes: { from: 5, insert: ' next' }, selection: EditorSelection.cursor(10) });
+    resolvePending({
+      status: 'live',
+      kind: 'email',
+      target_id: 'msg_1',
+      title: 'Roadmap',
+      canonical_uri: 'outpost-item://email/msg_1?mid=m1',
+    });
+    await flushMicrotasks();
+    expect(viewD.getState().doc.toString()).toBe('See [Roadmap](outpost-item://email/msg_1?mid=m1) next');
+    expect(viewD.getState().selection.main.head).toBe('See [Roadmap](outpost-item://email/msg_1?mid=m1) next'.length);
+  });
+  it('uses outpost-item://note/<id> when host does not support wikilinks (Drive .md) and resolves unambiguous server wikilinks when supported', async () => {
+    // Drive Markdown outside Notes/: supportsNoteWikilinks=false inserts a clickable outpost-item://note/ link.
+    const driveScope = makeScope({
+      supportsNoteWikilinks: false,
+      getRecentItems: () => [
+        { kind: 'note', id: 'itm_n1', title: 'Destination', subtitle: 'Notes/Destination.md', openedAt: 10 },
+      ],
+    });
+    const driveState = makeNoteState('See @', 5, { scope: driveScope });
+    const driveResult = (await completeItemLink(new CompletionContext(driveState, 5, false)))!;
+    const driveView = createFakeView(driveState);
+    applyCompletionOption(driveView.view, driveResult, driveResult.options[0]!);
+    expect(driveView.getState().doc.toString()).toBe('See [Destination](outpost-item://note/itm_n1)');
+
+    // Notes folder / Scratchpad with server-side wikilink disambiguation (M2):
+    const resolveNoteWikilinkTarget = vi
+      .fn<NonNullable<ItemLinkAutocompleteScope['resolveNoteWikilinkTarget']>>()
+      .mockResolvedValueOnce('Work/Plan')
+      .mockRejectedValueOnce(new Error('offline'));
+    const noteScope = makeScope({
+      supportsNoteWikilinks: true,
+      getRecentItems: () => [
+        { kind: 'note', id: 'itm_plan', title: 'Plan', subtitle: 'Notes/Work/Plan.md', openedAt: 10 },
+      ],
+      resolveNoteWikilinkTarget,
+    });
+    const noteState = makeNoteState('See @', 5, { scope: noteScope });
+    const noteResult = (await completeItemLink(new CompletionContext(noteState, 5, false)))!;
+    const noteView = createFakeView(noteState);
+    applyCompletionOption(noteView.view, noteResult, noteResult.options[0]!);
+    await flushMicrotasks();
+    expect(resolveNoteWikilinkTarget).toHaveBeenCalledTimes(1);
+    expect(noteView.getState().doc.toString()).toBe('See [[Work/Plan]]');
+
+    // Fallback when server lookup fails:
+    const fallbackView = createFakeView(noteState);
+    applyCompletionOption(fallbackView.view, noteResult, noteResult.options[0]!);
+    await flushMicrotasks();
+    expect(fallbackView.getState().doc.toString()).toBe('See [[Plan]]');
   });
 });
 
 describe('insertItemLinkTrigger command', () => {
   it('inserts @ cleanly at line start, after whitespace/opening punctuation, auto-spaces mid-word, and avoids duplicate @@', () => {
-    const runCommand = (doc: string, pos: number, readOnly = false) => {
-      const fake = createFakeView(makeNoteState(doc, pos, { readOnly }));
+    const runCommand = (doc: string, anchor: number, head = anchor, readOnly = false) => {
+      const state = createMarkdownEditorState({
+        doc,
+        mode: 'styled',
+        modeCompartment: new Compartment(),
+        initialSelection: { anchor, head },
+        resourceExtensions: readOnly ? [EditorState.readOnly.of(true)] : [],
+      });
+      const fake = createFakeView(state);
       const ok = insertItemLinkTrigger(fake.view);
       return { ok, doc: fake.getState().doc.toString(), head: fake.getState().selection.main.head };
     };
@@ -580,7 +648,36 @@ describe('insertItemLinkTrigger command', () => {
     // Already right after a valid bare `@`: do not double-insert `@@`.
     expect(runCommand('See @', 5)).toEqual({ ok: true, doc: 'See @', head: 5 });
     // Read-only returns false and leaves doc untouched.
-    expect(runCommand('Hello', 5, true)).toEqual({ ok: false, doc: 'Hello', head: 5 });
+    expect(runCommand('Hello', 5, 5, true)).toEqual({ ok: false, doc: 'Hello', head: 5 });
+
+    // Non-empty single-line selection turns into `@<selection>` instead of deleting text (L1).
+    expect(runCommand('Ping Nora today', 5, 9)).toEqual({ ok: true, doc: 'Ping @Nora today', head: 10 });
+    expect(runCommand('PingNora', 4, 8)).toEqual({ ok: true, doc: 'Ping @Nora', head: 10 });
+    // Multi-line selection preserves text and appends ` @` at end instead of deleting.
+    expect(runCommand('Line 1\nLine 2', 0, 13)).toEqual({ ok: true, doc: 'Line 1\nLine 2 @', head: 15 });
+  });
+
+  it('refuses to insert a stray @ inside code blocks, inline code, frontmatter, Obsidian comments, or unclosed [[ (L2)', () => {
+    const checkRefused = (doc: string, pos: number, mode: 'styled' | 'raw' = 'styled') => {
+      const fake = createFakeView(makeNoteState(doc, pos, { mode }));
+      expect(insertItemLinkTrigger(fake.view), doc).toBe(false);
+      expect(fake.getState().doc.toString(), doc).toBe(doc);
+    };
+
+    const fenced = '```ts\nconst x = 1;\n```';
+    checkRefused(fenced, fenced.indexOf('const'));
+
+    const inlineCode = 'Run `cmd` now';
+    checkRefused(inlineCode, inlineCode.indexOf('cmd') + 3);
+
+    const frontmatter = '---\nowner: alice\n---\n\nBody';
+    checkRefused(frontmatter, frontmatter.indexOf('alice') + 5, 'raw');
+
+    const comment = 'Text %% note %% end';
+    checkRefused(comment, comment.indexOf('note') + 4);
+
+    checkRefused('Link [[Some Note', 'Link [[Some Note'.length);
+    checkRefused('See [label](', 'See [label]('.length);
   });
 });
 
