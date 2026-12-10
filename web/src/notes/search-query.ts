@@ -35,12 +35,19 @@ export function normalizeNoteSearchTag(raw: string): string | null {
   return caseFold(value).normalize('NFC');
 }
 
+export type VirtualNoteView = 'all' | 'pinned' | 'deleted';
+
+/** Reports whether a Notes `in` query param names a virtual view rather than a folder ID. */
+export function isVirtualInView(value: string | undefined): value is VirtualNoteView {
+  return value === 'all' || value === 'pinned' || value === 'deleted';
+}
+
 export interface NoteSearchParams {
   q?: string;
   tags?: string[];
   folder?: string;
   sort?: NoteSearchSort;
-  /** What the note list shows: `all`, or a folder ID. Not part of the search itself. */
+  /** What the note list shows: a virtual view (`all`, `pinned`, `deleted`), or a folder ID. Not part of the search itself. */
   in?: string;
   /** On a phone, the folders screen in front of the list; or `scratchpad` for the private Scratchpad. */
   view?: 'folders' | 'scratchpad';
@@ -64,7 +71,7 @@ export function validateNoteSearch(search: Record<string, unknown>): NoteSearchP
     }
   }
   if (tags.length > 0) out.tags = tags;
-  if (typeof search.folder === 'string' && search.folder) out.folder = search.folder;
+  if (typeof search.folder === 'string' && search.folder && !isVirtualInView(search.folder)) out.folder = search.folder;
   if (search.sort === 'relevance' || search.sort === 'newest' || search.sort === 'oldest' || search.sort === 'name') {
     out.sort = search.sort;
   }
