@@ -185,6 +185,7 @@ export function NewTaskDialogBody({
             <Suspense fallback={<div className="task-dialog-description-loading" aria-busy="true" />}>
               <DialogMarkdownEditor
                 standalone
+                surface="task"
                 docKey={`draft-${columnID}`}
                 userID={userID}
                 initialContent=""
