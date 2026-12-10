@@ -454,8 +454,18 @@ func TestInteropRadicaleTaskEventFollowing(t *testing.T) {
 		created.Follow == nil || created.Follow.Kind != "event" || created.FollowEventDeleted {
 		t.Fatalf("initial Radicale following task = %+v", created)
 	}
+	// Outpost's virtual _tasks CalDAV collection exposes the following task immediately.
+	davClient := newDAVFixtureClientFor(t, f.isolationFixture, f.aliceCookie, "")
+	tasksPath := davClient.home + "_tasks/"
+	taskHref := tasksPath + created.ID + ".ics"
+	taskSync := davClient.sync(t, tasksPath, "", "")
+	if len(taskSync.Responses) != 1 || taskSync.Responses[0].Href != taskHref {
+		t.Fatalf("following task missing from Outpost _tasks sync: %+v", taskSync)
+	}
+	_, initialTaskICS := davClient.call(t, http.MethodGet, taskHref, "", nil, http.StatusOK)
+	assertContains(t, initialTaskICS, "DTSTART;VALUE=DATE:20270615", "DTEND;VALUE=DATE:20270616", "SUMMARY:Pack offsite gear")
 
-	// 1. External CalDAV date move on Radicale -> sync updates task due_date & start_date.
+	// 1. External CalDAV date move on Radicale -> sync updates task due_date & start_date AND Outpost _tasks CalDAV.
 	server.Put(t, "alice", "/alice/home/offsite.ics", providerEvent(eventUID, "Team Offsite", "20270622"))
 	f.syncNow(t, "succeeded")
 	afterMove := getTaskHTTP(t, f.isolationFixture, f.aliceCookie, created.ID)
@@ -463,8 +473,14 @@ func TestInteropRadicaleTaskEventFollowing(t *testing.T) {
 		afterMove.Follow == nil || afterMove.FollowEventDeleted {
 		t.Fatalf("following task after Radicale date move = %+v, want due 2027-06-22 start 2027-06-19", afterMove)
 	}
+	taskDeltaMove := davClient.sync(t, tasksPath, taskSync.Token, "")
+	if len(taskDeltaMove.Responses) != 1 || taskDeltaMove.Responses[0].Href != taskHref || taskDeltaMove.Responses[0].Status != "" {
+		t.Fatalf("Radicale date move did not emit _tasks delta update: %+v", taskDeltaMove)
+	}
+	_, movedTaskICS := davClient.call(t, http.MethodGet, taskHref, "", nil, http.StatusOK)
+	assertContains(t, movedTaskICS, "DTSTART;VALUE=DATE:20270622", "DTEND;VALUE=DATE:20270623")
 
-	// 2. External cross-calendar move on Radicale (Home -> Work, same UID, new date) -> heals & updates due_date.
+	// 2. External cross-calendar move on Radicale (Home -> Work, same UID, new date) -> heals & updates due_date + _tasks.
 	server.Put(t, "alice", "/alice/work/offsite.ics", providerEvent(eventUID, "Team Offsite (Work)", "20270629"))
 	server.Delete(t, "alice", "/alice/home/offsite.ics")
 	f.syncNow(t, "succeeded")
@@ -478,6 +494,12 @@ func TestInteropRadicaleTaskEventFollowing(t *testing.T) {
 		strPtrVal(afterCross.DueDate) != "2027-06-29" || strPtrVal(afterCross.StartDate) != "2027-06-26" {
 		t.Fatalf("following task after Radicale cross-calendar move = %+v, want healed -> %s due 2027-06-29", afterCross, movedEvt.ID)
 	}
+	taskDeltaCross := davClient.sync(t, tasksPath, taskDeltaMove.Token, "")
+	if len(taskDeltaCross.Responses) != 1 || taskDeltaCross.Responses[0].Href != taskHref || taskDeltaCross.Responses[0].Status != "" {
+		t.Fatalf("Radicale cross-calendar move did not emit _tasks delta update: %+v", taskDeltaCross)
+	}
+	_, crossTaskICS := davClient.call(t, http.MethodGet, taskHref, "", nil, http.StatusOK)
+	assertContains(t, crossTaskICS, "DTSTART;VALUE=DATE:20270629", "DTEND;VALUE=DATE:20270630")
 
 	// 3. External delete on Radicale -> detaches, keeps last due_date (2027-06-29), sets follow_event_deleted = true.
 	server.Delete(t, "alice", "/alice/work/offsite.ics")

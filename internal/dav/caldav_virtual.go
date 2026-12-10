@@ -12,6 +12,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/tasks"
 	"github.com/tumbleweedlabs/outpost/internal/virtualdav"
 )
 
@@ -20,6 +21,11 @@ const (
 	BirthdaysDisplayName = "Birthdays"
 	// BirthdaysColor is the CalDAV apple:calendar-color base hex for Birthdays.
 	BirthdaysColor = "#a855f7"
+
+	// TasksDisplayName is the CalDAV displayname of the built-in Tasks collection.
+	TasksDisplayName = "Tasks"
+	// TasksColor is the CalDAV apple:calendar-color base hex for Tasks.
+	TasksColor = "#0891b2"
 )
 
 // VirtualCalendarPreferences describes which built-in read-only virtual
@@ -29,6 +35,7 @@ type VirtualCalendarPreferences struct {
 	BirthdaysDAVExposed bool
 	TasksEnabled        bool
 	TasksDAVExposed     bool
+	CalendarTimezone    string
 }
 
 // VirtualCalendarPreferencesFunc loads a Workspace's virtual calendar
@@ -42,6 +49,7 @@ type virtualCalendar struct {
 	color       string
 	order       int64
 	state       virtualdav.State
+	calendarTZ  string
 }
 
 type virtualEvent struct {
@@ -52,11 +60,31 @@ type virtualEvent struct {
 }
 
 func isVirtualCalendarSlug(slug string) bool {
-	return slug == virtualdav.SlugBirthdays
+	return slug == virtualdav.SlugBirthdays || slug == virtualdav.SlugTasks
 }
 
 func (d calDAVRequest) isVirtualCalendar() bool {
 	return d.target.kind >= davCalendarResource && isVirtualCalendarSlug(d.target.slug)
+}
+
+func (d calDAVRequest) ensureTasksRollover(ctx context.Context) error {
+	if d.handler.tasks == nil || d.handler.virtualPrefs == nil {
+		return nil
+	}
+	prefs, err := d.handler.virtualPrefs(ctx, d.handler.store.Queries(), d.caller.workspaceID)
+	if err != nil {
+		return err
+	}
+	if !prefs.TasksEnabled || !prefs.TasksDAVExposed {
+		return nil
+	}
+	return d.handler.tasks.EnsureTasksDAVRollover(ctx, d.caller.workspaceID, prefs.CalendarTimezone, func(txCtx context.Context, q *sqlcgen.Queries) (string, error) {
+		txPrefs, pErr := d.virtualPrefsTx(txCtx, q)
+		if pErr != nil {
+			return "", pErr
+		}
+		return txPrefs.CalendarTimezone, nil
+	})
 }
 
 func (d calDAVRequest) virtualPrefsTx(ctx context.Context, q *sqlcgen.Queries) (VirtualCalendarPreferences, error) {
@@ -86,38 +114,93 @@ func (d calDAVRequest) exposedVirtualCalendarsTx(ctx context.Context, q *sqlcgen
 			state:       state,
 		})
 	}
+	if d.handler.tasks != nil && prefs.TasksEnabled && prefs.TasksDAVExposed {
+		state, err := virtualdav.ReadStateTx(ctx, q, d.caller.workspaceID, virtualdav.KindTasks)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, virtualCalendar{
+			kind:        virtualdav.KindTasks,
+			slug:        virtualdav.SlugTasks,
+			displayName: TasksDisplayName,
+			color:       TasksColor,
+			order:       1,
+			state:       state,
+			calendarTZ:  prefs.CalendarTimezone,
+		})
+	}
 	return out, nil
 }
 
 func (d calDAVRequest) virtualCalendarTx(ctx context.Context, q *sqlcgen.Queries, slug string) (virtualCalendar, error) {
-	if slug != virtualdav.SlugBirthdays {
+	switch slug {
+	case virtualdav.SlugBirthdays:
+		prefs, err := d.virtualPrefsTx(ctx, q)
+		if err != nil {
+			return virtualCalendar{}, err
+		}
+		if !prefs.BirthdaysEnabled || !prefs.BirthdaysDAVExposed {
+			return virtualCalendar{}, sql.ErrNoRows
+		}
+		state, err := virtualdav.ReadStateTx(ctx, q, d.caller.workspaceID, virtualdav.KindBirthdays)
+		if err != nil {
+			return virtualCalendar{}, err
+		}
+		return virtualCalendar{
+			kind:        virtualdav.KindBirthdays,
+			slug:        virtualdav.SlugBirthdays,
+			displayName: BirthdaysDisplayName,
+			color:       BirthdaysColor,
+			order:       0,
+			state:       state,
+		}, nil
+	case virtualdav.SlugTasks:
+		if d.handler.tasks == nil {
+			return virtualCalendar{}, sql.ErrNoRows
+		}
+		prefs, err := d.virtualPrefsTx(ctx, q)
+		if err != nil {
+			return virtualCalendar{}, err
+		}
+		if !prefs.TasksEnabled || !prefs.TasksDAVExposed {
+			return virtualCalendar{}, sql.ErrNoRows
+		}
+		state, err := virtualdav.ReadStateTx(ctx, q, d.caller.workspaceID, virtualdav.KindTasks)
+		if err != nil {
+			return virtualCalendar{}, err
+		}
+		return virtualCalendar{
+			kind:        virtualdav.KindTasks,
+			slug:        virtualdav.SlugTasks,
+			displayName: TasksDisplayName,
+			color:       TasksColor,
+			order:       1,
+			state:       state,
+			calendarTZ:  prefs.CalendarTimezone,
+		}, nil
+	default:
 		return virtualCalendar{}, sql.ErrNoRows
 	}
-	prefs, err := d.virtualPrefsTx(ctx, q)
-	if err != nil {
-		return virtualCalendar{}, err
-	}
-	if !prefs.BirthdaysEnabled || !prefs.BirthdaysDAVExposed {
-		return virtualCalendar{}, sql.ErrNoRows
-	}
-	state, err := virtualdav.ReadStateTx(ctx, q, d.caller.workspaceID, virtualdav.KindBirthdays)
-	if err != nil {
-		return virtualCalendar{}, err
-	}
-	return virtualCalendar{
-		kind:        virtualdav.KindBirthdays,
-		slug:        virtualdav.SlugBirthdays,
-		displayName: BirthdaysDisplayName,
-		color:       BirthdaysColor,
-		order:       0,
-		state:       state,
-	}, nil
 }
 
 func (d calDAVRequest) virtualEventTx(ctx context.Context, q *sqlcgen.Queries, vcal virtualCalendar, name string) (virtualEvent, error) {
 	switch vcal.kind {
 	case virtualdav.KindBirthdays:
 		member, err := contacts.BirthdayDAVMemberTx(ctx, q, d.caller.workspaceID, name)
+		if err != nil {
+			return virtualEvent{}, err
+		}
+		return virtualEvent{
+			name:       member.Name,
+			etag:       member.ETag,
+			byteLength: int64(len(member.ICal)),
+			ical:       member.ICal,
+		}, nil
+	case virtualdav.KindTasks:
+		if d.handler.tasks == nil {
+			return virtualEvent{}, sql.ErrNoRows
+		}
+		member, err := tasks.TaskDAVMemberTx(ctx, q, d.caller.workspaceID, name, vcal.calendarTZ, d.handler.tasks.Clock().Now())
 		if err != nil {
 			return virtualEvent{}, err
 		}
@@ -136,6 +219,18 @@ func (d calDAVRequest) walkVirtualEventsTx(ctx context.Context, q *sqlcgen.Queri
 	switch vcal.kind {
 	case virtualdav.KindBirthdays:
 		return contacts.WalkBirthdayDAVMembersTx(ctx, q, d.caller.workspaceID, func(member contacts.BirthdayDAVMember) error {
+			return fn(virtualEvent{
+				name:       member.Name,
+				etag:       member.ETag,
+				byteLength: int64(len(member.ICal)),
+				ical:       member.ICal,
+			})
+		})
+	case virtualdav.KindTasks:
+		if d.handler.tasks == nil {
+			return sql.ErrNoRows
+		}
+		return tasks.WalkTaskDAVMembersTx(ctx, q, d.caller.workspaceID, vcal.calendarTZ, d.handler.tasks.Clock().Now(), func(member tasks.TaskDAVMember) error {
 			return fn(virtualEvent{
 				name:       member.Name,
 				etag:       member.ETag,
@@ -164,6 +259,11 @@ func (d calDAVRequest) checkVirtualVisible(ctx context.Context) error {
 }
 
 func (d calDAVRequest) readVirtualEvent(w http.ResponseWriter, r *http.Request) error {
+	if d.target.slug == virtualdav.SlugTasks {
+		if err := d.ensureTasksRollover(r.Context()); err != nil {
+			return err
+		}
+	}
 	var ev virtualEvent
 	err := d.handler.store.ReadTx(r.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
 		vcal, err := d.virtualCalendarTx(ctx, q, d.target.slug)
@@ -220,6 +320,11 @@ func (d calDAVRequest) reportVirtual(w http.ResponseWriter, r *http.Request, doc
 	}
 	if handler == nil {
 		return davFailure{status: http.StatusForbidden, condition: Property("supported-report")}
+	}
+	if d.target.slug == virtualdav.SlugTasks {
+		if err := d.ensureTasksRollover(r.Context()); err != nil {
+			return err
+		}
 	}
 	var response MultiStatus
 	if err := d.handler.store.ReadTx(r.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {

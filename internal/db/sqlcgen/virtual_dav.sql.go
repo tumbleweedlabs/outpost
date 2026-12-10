@@ -7,6 +7,7 @@ package sqlcgen
 
 import (
 	"context"
+	"database/sql"
 )
 
 const bumpVirtualDAVCollectionRevision = `-- name: BumpVirtualDAVCollectionRevision :one
@@ -191,6 +192,140 @@ func (q *Queries) ListActiveVirtualDAVBirthdayContacts(ctx context.Context, arg 
 	return items, nil
 }
 
+const listActiveVirtualDAVChangeNames = `-- name: ListActiveVirtualDAVChangeNames :many
+SELECT name
+FROM virtual_dav_changes
+WHERE workspace_id = ?
+  AND kind = ?
+  AND NOT deleted
+ORDER BY name
+`
+
+type ListActiveVirtualDAVChangeNamesParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	Kind        string `json:"kind"`
+}
+
+func (q *Queries) ListActiveVirtualDAVChangeNames(ctx context.Context, arg ListActiveVirtualDAVChangeNamesParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listActiveVirtualDAVChangeNames, arg.WorkspaceID, arg.Kind)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listActiveVirtualDAVTasks = `-- name: ListActiveVirtualDAVTasks :many
+SELECT
+    t.id,
+    t.workspace_id,
+    t.task_number,
+    t.parent_id,
+    t.title,
+    t.description,
+    t.due_date,
+    t.due_time,
+    t.return_date,
+    t.completed_at,
+    t.archived_at,
+    t.deleted_at,
+    p.completed_at AS parent_completed_at,
+    p.return_date AS parent_return_date
+FROM virtual_dav_changes v
+JOIN tasks t
+  ON t.id = substr(v.name, 1, length(v.name) - 4)
+ AND t.workspace_id = v.workspace_id
+ AND t.id || '.ics' = v.name
+LEFT JOIN tasks p ON p.workspace_id = t.workspace_id AND p.id = t.parent_id
+WHERE v.workspace_id = ?1
+  AND v.kind = ?2
+  AND NOT v.deleted
+  AND t.id > ?3
+ORDER BY t.id
+LIMIT ?4
+`
+
+type ListActiveVirtualDAVTasksParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	Kind        string `json:"kind"`
+	AfterID     string `json:"after_id"`
+	ScanLimit   int64  `json:"scan_limit"`
+}
+
+type ListActiveVirtualDAVTasksRow struct {
+	ID                string         `json:"id"`
+	WorkspaceID       string         `json:"workspace_id"`
+	TaskNumber        int64          `json:"task_number"`
+	ParentID          sql.NullString `json:"parent_id"`
+	Title             string         `json:"title"`
+	Description       string         `json:"description"`
+	DueDate           sql.NullString `json:"due_date"`
+	DueTime           sql.NullString `json:"due_time"`
+	ReturnDate        sql.NullString `json:"return_date"`
+	CompletedAt       sql.NullString `json:"completed_at"`
+	ArchivedAt        sql.NullString `json:"archived_at"`
+	DeletedAt         sql.NullString `json:"deleted_at"`
+	ParentCompletedAt sql.NullString `json:"parent_completed_at"`
+	ParentReturnDate  sql.NullString `json:"parent_return_date"`
+}
+
+func (q *Queries) ListActiveVirtualDAVTasks(ctx context.Context, arg ListActiveVirtualDAVTasksParams) ([]ListActiveVirtualDAVTasksRow, error) {
+	rows, err := q.db.QueryContext(ctx, listActiveVirtualDAVTasks,
+		arg.WorkspaceID,
+		arg.Kind,
+		arg.AfterID,
+		arg.ScanLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListActiveVirtualDAVTasksRow{}
+	for rows.Next() {
+		var i ListActiveVirtualDAVTasksRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.TaskNumber,
+			&i.ParentID,
+			&i.Title,
+			&i.Description,
+			&i.DueDate,
+			&i.DueTime,
+			&i.ReturnDate,
+			&i.CompletedAt,
+			&i.ArchivedAt,
+			&i.DeletedAt,
+			&i.ParentCompletedAt,
+			&i.ParentReturnDate,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAddressBookContacts = `-- name: ListAddressBookContacts :many
 SELECT id, workspace_id, address_book_id, first_name, last_name, organization, card, version, uid, dav_name, sort_first, sort_last FROM contacts
 WHERE workspace_id = ? AND address_book_id = ?
@@ -224,6 +359,184 @@ func (q *Queries) ListAddressBookContacts(ctx context.Context, arg ListAddressBo
 			&i.DavName,
 			&i.SortFirst,
 			&i.SortLast,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDatedActiveTasksForDAV = `-- name: ListDatedActiveTasksForDAV :many
+SELECT
+    t.id,
+    t.workspace_id,
+    t.task_number,
+    t.parent_id,
+    t.title,
+    t.description,
+    t.due_date,
+    t.due_time,
+    t.return_date,
+    t.completed_at,
+    t.archived_at,
+    t.deleted_at,
+    p.completed_at AS parent_completed_at,
+    p.return_date AS parent_return_date
+FROM tasks t
+LEFT JOIN tasks p ON p.workspace_id = t.workspace_id AND p.id = t.parent_id
+WHERE t.workspace_id = ?1
+  AND t.archived_at IS NULL
+  AND t.deleted_at IS NULL
+  AND t.due_date IS NOT NULL
+  AND t.id > ?2
+ORDER BY t.id
+LIMIT ?3
+`
+
+type ListDatedActiveTasksForDAVParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	AfterID     string `json:"after_id"`
+	ScanLimit   int64  `json:"scan_limit"`
+}
+
+type ListDatedActiveTasksForDAVRow struct {
+	ID                string         `json:"id"`
+	WorkspaceID       string         `json:"workspace_id"`
+	TaskNumber        int64          `json:"task_number"`
+	ParentID          sql.NullString `json:"parent_id"`
+	Title             string         `json:"title"`
+	Description       string         `json:"description"`
+	DueDate           sql.NullString `json:"due_date"`
+	DueTime           sql.NullString `json:"due_time"`
+	ReturnDate        sql.NullString `json:"return_date"`
+	CompletedAt       sql.NullString `json:"completed_at"`
+	ArchivedAt        sql.NullString `json:"archived_at"`
+	DeletedAt         sql.NullString `json:"deleted_at"`
+	ParentCompletedAt sql.NullString `json:"parent_completed_at"`
+	ParentReturnDate  sql.NullString `json:"parent_return_date"`
+}
+
+func (q *Queries) ListDatedActiveTasksForDAV(ctx context.Context, arg ListDatedActiveTasksForDAVParams) ([]ListDatedActiveTasksForDAVRow, error) {
+	rows, err := q.db.QueryContext(ctx, listDatedActiveTasksForDAV, arg.WorkspaceID, arg.AfterID, arg.ScanLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListDatedActiveTasksForDAVRow{}
+	for rows.Next() {
+		var i ListDatedActiveTasksForDAVRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.TaskNumber,
+			&i.ParentID,
+			&i.Title,
+			&i.Description,
+			&i.DueDate,
+			&i.DueTime,
+			&i.ReturnDate,
+			&i.CompletedAt,
+			&i.ArchivedAt,
+			&i.DeletedAt,
+			&i.ParentCompletedAt,
+			&i.ParentReturnDate,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listReturnedVirtualDAVTaskCandidates = `-- name: ListReturnedVirtualDAVTaskCandidates :many
+SELECT
+    t.id,
+    t.workspace_id,
+    t.task_number,
+    t.parent_id,
+    t.title,
+    t.description,
+    t.due_date,
+    t.due_time,
+    t.return_date,
+    t.completed_at,
+    t.archived_at,
+    t.deleted_at,
+    p.completed_at AS parent_completed_at,
+    p.return_date AS parent_return_date
+FROM tasks t
+LEFT JOIN tasks p ON p.workspace_id = t.workspace_id AND p.id = t.parent_id
+WHERE t.workspace_id = ?1
+  AND t.archived_at IS NULL
+  AND t.deleted_at IS NULL
+  AND t.due_date IS NOT NULL
+  AND (
+      (t.completed_at IS NOT NULL AND t.return_date IS NOT NULL AND t.return_date <= ?2)
+      OR
+      (p.id IS NOT NULL AND p.completed_at IS NOT NULL AND p.return_date IS NOT NULL AND p.return_date <= ?2)
+  )
+ORDER BY t.id
+`
+
+type ListReturnedVirtualDAVTaskCandidatesParams struct {
+	WorkspaceID string         `json:"workspace_id"`
+	Today       sql.NullString `json:"today"`
+}
+
+type ListReturnedVirtualDAVTaskCandidatesRow struct {
+	ID                string         `json:"id"`
+	WorkspaceID       string         `json:"workspace_id"`
+	TaskNumber        int64          `json:"task_number"`
+	ParentID          sql.NullString `json:"parent_id"`
+	Title             string         `json:"title"`
+	Description       string         `json:"description"`
+	DueDate           sql.NullString `json:"due_date"`
+	DueTime           sql.NullString `json:"due_time"`
+	ReturnDate        sql.NullString `json:"return_date"`
+	CompletedAt       sql.NullString `json:"completed_at"`
+	ArchivedAt        sql.NullString `json:"archived_at"`
+	DeletedAt         sql.NullString `json:"deleted_at"`
+	ParentCompletedAt sql.NullString `json:"parent_completed_at"`
+	ParentReturnDate  sql.NullString `json:"parent_return_date"`
+}
+
+func (q *Queries) ListReturnedVirtualDAVTaskCandidates(ctx context.Context, arg ListReturnedVirtualDAVTaskCandidatesParams) ([]ListReturnedVirtualDAVTaskCandidatesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listReturnedVirtualDAVTaskCandidates, arg.WorkspaceID, arg.Today)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListReturnedVirtualDAVTaskCandidatesRow{}
+	for rows.Next() {
+		var i ListReturnedVirtualDAVTaskCandidatesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.TaskNumber,
+			&i.ParentID,
+			&i.Title,
+			&i.Description,
+			&i.DueDate,
+			&i.DueTime,
+			&i.ReturnDate,
+			&i.CompletedAt,
+			&i.ArchivedAt,
+			&i.DeletedAt,
+			&i.ParentCompletedAt,
+			&i.ParentReturnDate,
 		); err != nil {
 			return nil, err
 		}
@@ -298,6 +611,101 @@ func (q *Queries) ListVirtualDAVChanges(ctx context.Context, arg ListVirtualDAVC
 	return items, nil
 }
 
+const listVirtualDAVTasksNeedingRolloverCheck = `-- name: ListVirtualDAVTasksNeedingRolloverCheck :many
+SELECT
+    v.name,
+    t.id AS task_id,
+    t.task_number,
+    t.parent_id,
+    t.title,
+    t.description,
+    t.due_date,
+    t.due_time,
+    t.return_date,
+    t.completed_at,
+    t.archived_at,
+    t.deleted_at,
+    p.completed_at AS parent_completed_at,
+    p.return_date AS parent_return_date
+FROM virtual_dav_changes v
+LEFT JOIN tasks t
+  ON t.id = substr(v.name, 1, length(v.name) - 4)
+ AND t.workspace_id = v.workspace_id
+ AND t.id || '.ics' = v.name
+LEFT JOIN tasks p ON p.workspace_id = t.workspace_id AND p.id = t.parent_id
+WHERE v.workspace_id = ?1
+  AND v.kind = ?2
+  AND NOT v.deleted
+  AND (
+      t.id IS NULL
+      OR t.archived_at IS NOT NULL
+      OR t.deleted_at IS NOT NULL
+      OR t.due_date IS NULL
+      OR t.completed_at IS NOT NULL
+  )
+ORDER BY v.name
+`
+
+type ListVirtualDAVTasksNeedingRolloverCheckParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	Kind        string `json:"kind"`
+}
+
+type ListVirtualDAVTasksNeedingRolloverCheckRow struct {
+	Name              string         `json:"name"`
+	TaskID            sql.NullString `json:"task_id"`
+	TaskNumber        sql.NullInt64  `json:"task_number"`
+	ParentID          sql.NullString `json:"parent_id"`
+	Title             sql.NullString `json:"title"`
+	Description       sql.NullString `json:"description"`
+	DueDate           sql.NullString `json:"due_date"`
+	DueTime           sql.NullString `json:"due_time"`
+	ReturnDate        sql.NullString `json:"return_date"`
+	CompletedAt       sql.NullString `json:"completed_at"`
+	ArchivedAt        sql.NullString `json:"archived_at"`
+	DeletedAt         sql.NullString `json:"deleted_at"`
+	ParentCompletedAt sql.NullString `json:"parent_completed_at"`
+	ParentReturnDate  sql.NullString `json:"parent_return_date"`
+}
+
+func (q *Queries) ListVirtualDAVTasksNeedingRolloverCheck(ctx context.Context, arg ListVirtualDAVTasksNeedingRolloverCheckParams) ([]ListVirtualDAVTasksNeedingRolloverCheckRow, error) {
+	rows, err := q.db.QueryContext(ctx, listVirtualDAVTasksNeedingRolloverCheck, arg.WorkspaceID, arg.Kind)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListVirtualDAVTasksNeedingRolloverCheckRow{}
+	for rows.Next() {
+		var i ListVirtualDAVTasksNeedingRolloverCheckRow
+		if err := rows.Scan(
+			&i.Name,
+			&i.TaskID,
+			&i.TaskNumber,
+			&i.ParentID,
+			&i.Title,
+			&i.Description,
+			&i.DueDate,
+			&i.DueTime,
+			&i.ReturnDate,
+			&i.CompletedAt,
+			&i.ArchivedAt,
+			&i.DeletedAt,
+			&i.ParentCompletedAt,
+			&i.ParentReturnDate,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWorkspacesNeedingVirtualDAVBirthdaysBackfill = `-- name: ListWorkspacesNeedingVirtualDAVBirthdaysBackfill :many
 SELECT w.id
 FROM workspaces w
@@ -334,12 +742,49 @@ func (q *Queries) ListWorkspacesNeedingVirtualDAVBirthdaysBackfill(ctx context.C
 	return items, nil
 }
 
+const listWorkspacesNeedingVirtualDAVTasksBackfill = `-- name: ListWorkspacesNeedingVirtualDAVTasksBackfill :many
+SELECT w.id
+FROM workspaces w
+WHERE NOT EXISTS (
+    SELECT 1 FROM virtual_dav_collections v
+    WHERE v.workspace_id = w.id AND v.kind = ?1
+)
+AND EXISTS (
+    SELECT 1 FROM tasks t WHERE t.workspace_id = w.id
+)
+ORDER BY w.id
+`
+
+func (q *Queries) ListWorkspacesNeedingVirtualDAVTasksBackfill(ctx context.Context, kind string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listWorkspacesNeedingVirtualDAVTasksBackfill, kind)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const rotateVirtualDAVTokenEpoch = `-- name: RotateVirtualDAVTokenEpoch :one
 INSERT INTO virtual_dav_collections (workspace_id, kind, revision, token_epoch, last_date, updated_at)
 VALUES (?1, ?2, 1, 2, '', ?3)
 ON CONFLICT (workspace_id, kind) DO UPDATE SET
     token_epoch = virtual_dav_collections.token_epoch + 1,
     revision = virtual_dav_collections.revision + 1,
+    last_date = '',
     updated_at = excluded.updated_at
 RETURNING workspace_id, kind, revision, token_epoch, last_date, updated_at
 `

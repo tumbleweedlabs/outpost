@@ -232,6 +232,7 @@ type Manager struct {
 	onJobUpdated       func(Job)
 	onAdminJobUpdated  func(Job)
 	onAdminJobsCleared func(Job, int64, time.Time)
+	onTasksDAVSyncTx   func(ctx context.Context, q *sqlcgen.Queries, workspaceID string, taskIDs ...string) error
 	runningCancelFlags map[string]*runningCancelFlag
 	started            bool
 	pools              map[Pool]*poolState
@@ -284,15 +285,15 @@ func NewManager(opts Options) (*Manager, error) {
 	}
 
 	return &Manager{
-		store:             opts.Store,
-		clock:             clk,
-		logger:            logger,
-		leaseDuration:     leaseDur,
-		baseBackoff:       baseBackoff,
-		maxBackoff:        maxBackoff,
-		ownerPrefix:       ownerPrefix,
-		handlers:          make(map[string]handlerEntry),
-		onFailed:          make(map[string]OnFailedFunc),
+		store:              opts.Store,
+		clock:              clk,
+		logger:             logger,
+		leaseDuration:      leaseDur,
+		baseBackoff:        baseBackoff,
+		maxBackoff:         maxBackoff,
+		ownerPrefix:        ownerPrefix,
+		handlers:           make(map[string]handlerEntry),
+		onFailed:           make(map[string]OnFailedFunc),
 		periodicsByDedupe:  make(map[string]PeriodicSpec),
 		runningCancelFlags: make(map[string]*runningCancelFlag),
 		pools: map[Pool]*poolState{

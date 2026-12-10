@@ -21,6 +21,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
+	"github.com/tumbleweedlabs/outpost/internal/tasks"
 )
 
 const (
@@ -61,24 +62,27 @@ type Authenticator interface {
 }
 
 // Options configures the embedded CalDAV and CardDAV Handler. All collaborators
-// except Logger (which defaults to slog.Default) and VirtualCalendarPreferences
-// (optional; nil leaves virtual calendars hidden) are required.
+// except Logger (which defaults to slog.Default), Tasks (optional; nil leaves
+// _tasks hidden), and VirtualCalendarPreferences (optional; nil leaves virtual
+// calendars hidden) are required.
 type Options struct {
 	Store                      *db.Store
 	Auth                       Authenticator
 	Calendar                   *calendar.Service
 	Contacts                   *contacts.Service
+	Tasks                      *tasks.Service
 	VirtualCalendarPreferences VirtualCalendarPreferencesFunc
 	Logger                     *slog.Logger
 }
 
 // Handler serves the embedded CalDAV and CardDAV HTTP protocol surface on top
-// of Calendar, Contacts, and a narrow Authenticator.
+// of Calendar, Contacts, Tasks, and a narrow Authenticator.
 type Handler struct {
 	store        *db.Store
 	auth         Authenticator
 	calendar     *calendar.Service
 	contacts     *contacts.Service
+	tasks        *tasks.Service
 	virtualPrefs VirtualCalendarPreferencesFunc
 	logger       *slog.Logger
 }
@@ -107,6 +111,7 @@ func NewHandler(opts Options) (*Handler, error) {
 		auth:         opts.Auth,
 		calendar:     opts.Calendar,
 		contacts:     opts.Contacts,
+		tasks:        opts.Tasks,
 		virtualPrefs: opts.VirtualCalendarPreferences,
 		logger:       logger,
 	}, nil

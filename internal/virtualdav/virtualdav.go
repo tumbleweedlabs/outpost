@@ -248,3 +248,8 @@ func ParseSyncToken(value, scheme, kind, workspaceID string, currentEpoch, curre
 func CollectionETag(kind, workspaceID string, epoch, revision int64) string {
 	return fmt.Sprintf(`"virtual-%s-%s-%d-%d"`, kind, workspaceID, epoch, revision)
 }
+
+// MemberName returns the canonical CalDAV member filename for a resource ID.
+func MemberName(resourceID string) string {
+	return resourceID + ".ics"
+}

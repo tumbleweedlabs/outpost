@@ -179,6 +179,13 @@ func registerDAVSetup(api huma.API, deps Dependencies) {
 						URL:  publicURL + dav.CalendarPath(handle, virtualdav.SlugBirthdays),
 					})
 				}
+				if prefs.CalendarTasksEnabled && prefs.CalendarTasksDAVExposed {
+					virtualCalendars = append(virtualCalendars, DAVVirtualCalendar{
+						Kind: virtualdav.KindTasks,
+						Name: dav.TasksDisplayName,
+						URL:  publicURL + dav.CalendarPath(handle, virtualdav.SlugTasks),
+					})
+				}
 			}
 		}
 		out := &davSetupOutput{CacheControl: "private, no-store"}
