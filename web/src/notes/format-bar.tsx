@@ -12,7 +12,7 @@
 import type { EditorState, StateCommand } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { AtSign, Bold, CaseSensitive, Check, Italic, Link2, ListChecks, Minus, Plus, Table2, type LucideIcon } from 'lucide-react';
-import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { IconButton } from '../components/ui/icon-button';
 import {
   Menu,
@@ -38,7 +38,14 @@ import {
 } from './format-commands';
 import { openItemLinkPicker } from './item-link-autocomplete';
 import { installToolbarNavigation, syncToolbarTabStops } from './styled-actions';
-import { flushActiveTableEditor, interactiveTableEditorEnabled } from './table-editor';
+import {
+  applyInlineFormatToActiveTableCell,
+  flushActiveTableEditor,
+  hasActiveTableCell,
+  interactiveTableEditorEnabled,
+  isSelectionInInteractiveTable,
+  subscribeActiveTableCell,
+} from './table-editor';
 import { useMediaQuery } from './use-media-query';
 
 export interface FormatState {
@@ -88,6 +95,7 @@ export interface FormatBarInsertAction {
   id: string;
   label: string;
   icon: LucideIcon;
+  disabled?: boolean;
   run: () => void;
 }
 
@@ -157,6 +165,19 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
   const capabilities = formatBarCapabilities(surface);
   const isPhone = useMediaQuery(PHONE_MEDIA_QUERY);
   const [containerOverflow, setContainerOverflow] = useState(false);
+  const [inTableCell, setInTableCell] = useState(() => hasActiveTableCell(viewRef.current));
+  const [insertMenuInTable, setInsertMenuInTable] = useState(false);
+
+  useEffect(() => {
+    setInTableCell(hasActiveTableCell(viewRef.current));
+    return subscribeActiveTableCell((changedView, activeCell) => {
+      if (changedView === viewRef.current) {
+        setInTableCell(activeCell);
+      }
+    });
+  }, [viewRef]);
+
+  const blockControlsDisabled = Boolean(disabled || inTableCell);
 
   const insertActions = useMemo<FormatBarInsertAction[]>(() => {
     const actions: FormatBarInsertAction[] = [];
@@ -165,9 +186,10 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
         id: 'item-link',
         label: 'Link Outpost item',
         icon: AtSign,
+        disabled: inTableCell || insertMenuInTable,
         run: () => {
           const view = viewRef.current;
-          if (!view || disabled) return;
+          if (!view || disabled || hasActiveTableCell(view) || isSelectionInInteractiveTable(view.state)) return;
           openItemLinkPicker(view);
         },
       });
@@ -202,6 +224,7 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
         run: () => {
           const view = viewRef.current;
           if (!view || disabled) return;
+          flushActiveTableEditor(view);
           insertHorizontalRule(view);
           view.focus();
         },
@@ -211,7 +234,7 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
       actions.push(...extraInsertActions);
     }
     return actions;
-  }, [capabilities.insertHorizontalRule, capabilities.insertItemLink, capabilities.insertTable, disabled, extraInsertActions, viewRef]);
+  }, [capabilities.insertHorizontalRule, capabilities.insertItemLink, capabilities.insertTable, disabled, extraInsertActions, inTableCell, insertMenuInTable, viewRef]);
 
   const useInsertMenu = insertActions.length > 0 && (capabilities.compactInsert || isPhone || containerOverflow);
   const useInsertMenuRef = useRef(useInsertMenu);
@@ -269,13 +292,40 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
   useLayoutEffect(() => {
     const bar = barRef.current;
     if (bar && !('focusGroup' in bar)) syncToolbarTabStops(bar);
-  }, [disabled, insertActions.length, useInsertMenu]);
+  }, [disabled, inTableCell, insertActions.length, useInsertMenu]);
 
   function run(command: StateCommand) {
     const view = viewRef.current;
+    if (!view || disabled || hasActiveTableCell(view)) return;
+    if (command(view)) {
+      view.focus();
+    }
+  }
+
+  function runInline(format: 'bold' | 'italic') {
+    const view = viewRef.current;
     if (!view || disabled) return;
-    command(view);
-    view.focus();
+    if (hasActiveTableCell(view)) {
+      applyInlineFormatToActiveTableCell(view, format);
+      return;
+    }
+    if (isSelectionInInteractiveTable(view.state)) return;
+    if (formatSelection(format)(view)) {
+      view.focus();
+    }
+  }
+
+  function runLink() {
+    const view = viewRef.current;
+    if (!view || disabled) return;
+    if (hasActiveTableCell(view)) {
+      applyInlineFormatToActiveTableCell(view, 'link');
+      return;
+    }
+    if (isSelectionInInteractiveTable(view.state)) return;
+    if (insertLink(view)) {
+      view.focus();
+    }
   }
 
   // Keep the caret in the note: a click on a button must not take focus from the editor.
@@ -301,7 +351,7 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
         finalFocus={editorFocus}
         onOpenChange={syncEditorFocus}
         trigger={<MenuTrigger render={<IconButton icon={CaseSensitive} label="Text style"
-          disabled={disabled} onMouseDown={keepFocus} />} />}
+          disabled={blockControlsDisabled} onMouseDown={keepFocus} />} />}
       >
         <MenuRadioGroup value={menuStyles.includes(active.block) ? active.block : 'body'}>
           {menuStyles.map((style) => (
@@ -321,14 +371,14 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
       </Menu>
       <span role="separator" aria-orientation="vertical" className="notes-format-separator" />
       <div role="group" aria-label="Inline formatting" className="notes-format-group">
-        <IconButton icon={Bold} label="Bold" shortcut="mod+b" aria-pressed={active.bold} disabled={disabled}
-          onMouseDown={keepFocus} onClick={() => run(formatSelection('bold'))} />
-        <IconButton icon={Italic} label="Italic" shortcut="mod+i" aria-pressed={active.italic} disabled={disabled}
-          onMouseDown={keepFocus} onClick={() => run(formatSelection('italic'))} />
-        <IconButton icon={ListChecks} label="Checklist" shortcut="mod+shift+l" aria-pressed={active.block === 'checklist'}
-          disabled={disabled} onMouseDown={keepFocus} onClick={() => run(setBlockStyle('checklist'))} />
+        <IconButton icon={Bold} label="Bold" shortcut="mod+b" aria-pressed={inTableCell ? false : active.bold} disabled={disabled}
+          onMouseDown={keepFocus} onClick={() => runInline('bold')} />
+        <IconButton icon={Italic} label="Italic" shortcut="mod+i" aria-pressed={inTableCell ? false : active.italic} disabled={disabled}
+          onMouseDown={keepFocus} onClick={() => runInline('italic')} />
+        <IconButton icon={ListChecks} label="Checklist" shortcut="mod+shift+l" aria-pressed={inTableCell ? false : active.block === 'checklist'}
+          disabled={blockControlsDisabled} onMouseDown={keepFocus} onClick={() => run(setBlockStyle('checklist'))} />
         <IconButton icon={Link2} label="Link" disabled={disabled}
-          onMouseDown={keepFocus} onClick={() => run(insertLink)} />
+          onMouseDown={keepFocus} onClick={runLink} />
       </div>
       {insertActions.length > 0 && (
         <>
@@ -346,7 +396,13 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
                 return editorFocus.current;
               }}
               onOpenChange={(open) => {
-                if (open) skipInsertFinalFocusRef.current = false;
+                if (open) {
+                  skipInsertFinalFocusRef.current = false;
+                  const view = viewRef.current;
+                  setInsertMenuInTable(Boolean(inTableCell || (view && (hasActiveTableCell(view) || isSelectionInInteractiveTable(view.state)))));
+                } else {
+                  setInsertMenuInTable(false);
+                }
                 syncEditorFocus();
               }}
               popupProps={{ 'data-testid': 'notes-format-insert-menu' }}
@@ -371,6 +427,7 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
                     key={action.id}
                     className="menu-item notes-format-menu-item"
                     data-insert-action={action.id}
+                    disabled={disabled || action.disabled}
                     closeOnClick
                     onClick={action.run}
                   >
@@ -387,7 +444,7 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
                   key={action.id}
                   icon={action.icon}
                   label={action.label}
-                  disabled={disabled}
+                  disabled={disabled || action.disabled}
                   onMouseDown={keepFocus}
                   onClick={action.run}
                   data-insert-action={action.id}

@@ -36,9 +36,7 @@ func init() {
 				t.Helper()
 				assertAccountStatus(t, resp, body, http.StatusOK, "")
 				got := decodeIsolation[tasks.ItemLinkResolution](t, body)
-				if got.Status != tasks.ItemLinkStatusDeleted || got.Title != "" || got.RelPath != "" || got.ParentID != "" || got.InNoteFolder {
-					t.Fatalf("cross-Workspace resolve-item-link leaked target metadata: %+v", got)
-				}
+				assertDeletedItemLinkNoMetadataLeak(t, "cross-Workspace resolve-item-link", got, "note", got.TargetID, "outpost-item://note/"+got.TargetID)
 			},
 		},
 		{http.MethodGet, notesSearchPath}: {
@@ -274,6 +272,24 @@ func TestNotesScratchpadWorkspaceIsolation(t *testing.T) {
 	}
 }
 
+func assertDeletedItemLinkNoMetadataLeak(
+	t *testing.T,
+	label string,
+	got tasks.ItemLinkResolution,
+	wantKind, wantTargetID, wantCanonicalURI string,
+) {
+	t.Helper()
+	want := tasks.ItemLinkResolution{
+		Status:       tasks.ItemLinkStatusDeleted,
+		Kind:         wantKind,
+		TargetID:     wantTargetID,
+		CanonicalURI: wantCanonicalURI,
+	}
+	if got != want {
+		t.Fatalf("%s leaked metadata:\n got: %+v\nwant: %+v", label, got, want)
+	}
+}
+
 func TestNotesResolveItemLinkCrossWorkspaceIsolation(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
@@ -337,11 +353,14 @@ func TestNotesResolveItemLinkCrossWorkspaceIsolation(t *testing.T) {
 				"kind":      ft.kind,
 				"target_id": ft.id,
 			})
-			if got.Status != tasks.ItemLinkStatusDeleted || got.Title != "" ||
-				got.ParentID != "" || got.RelPath != "" || got.ThreadID != "" ||
-				got.CalendarID != "" || got.Ref != "" {
-				t.Fatalf("%s probing Alice %s leaked metadata: %+v", name, ft.kind, got)
-			}
+			assertDeletedItemLinkNoMetadataLeak(
+				t,
+				name+" probing Alice "+ft.kind,
+				got,
+				ft.kind,
+				ft.id,
+				"outpost-item://"+ft.kind+"/"+ft.id,
+			)
 		}
 	}
 

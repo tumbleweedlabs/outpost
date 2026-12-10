@@ -3,6 +3,7 @@ import type { SyntaxNode } from '@lezer/common';
 import { findBareExternalLinks, parseSafeExternalURL } from './external-links';
 import { parseItemLinkURI, type ItemLinkKind, type ParsedItemLinkURI } from './item-link-uri';
 import { createItemKindIcon } from './item-links';
+import { decodeHtmlEntities, parseLinkTitle } from './markdown-text';
 import { obsidianSyntax } from './obsidian-syntax';
 
 export type TableCellInlineNode =
@@ -45,53 +46,6 @@ const KIND_LABELS: Record<ItemLinkKind, string> = {
   file: 'Drive item',
   note: 'Note',
 };
-
-const NAMED_ENTITIES: Record<string, string> = {
-  amp: '&',
-  lt: '<',
-  gt: '>',
-  quot: '"',
-  apos: '\'',
-  nbsp: '\u00A0',
-};
-
-function decodeHtmlEntities(text: string): string {
-  return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (match, body: string) => {
-    if (body.startsWith('#x') || body.startsWith('#X')) {
-      const code = Number.parseInt(body.slice(2), 16);
-      if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
-        return '\uFFFD';
-      }
-      return String.fromCodePoint(code);
-    }
-    if (body.startsWith('#')) {
-      const code = Number.parseInt(body.slice(1), 10);
-      if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
-        return '\uFFFD';
-      }
-      return String.fromCodePoint(code);
-    }
-    return NAMED_ENTITIES[body.toLowerCase()] ?? match;
-  });
-}
-
-function unescapeMarkdown(text: string): string {
-  return text.replace(/\\([!-/:-@[-`{-~])/g, '$1');
-}
-
-function parseLinkTitle(docText: string, node: SyntaxNode): string | undefined {
-  const titleNode = node.getChild('LinkTitle');
-  if (!titleNode) return undefined;
-  const raw = docText.slice(titleNode.from, titleNode.to).trim();
-  if (raw.length < 2) return undefined;
-  const first = raw[0];
-  const last = raw[raw.length - 1];
-  const unwrapped = (first === '"' && last === '"') || (first === '\'' && last === '\'') || (first === '(' && last === ')')
-    ? raw.slice(1, -1)
-    : raw;
-  const cleaned = decodeHtmlEntities(unescapeMarkdown(unwrapped)).trim();
-  return cleaned || undefined;
-}
 
 function flattenInlineText(nodes: readonly TableCellInlineNode[]): string {
   let out = '';

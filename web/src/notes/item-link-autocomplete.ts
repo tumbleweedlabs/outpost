@@ -39,6 +39,7 @@ import {
 } from './item-link-uri';
 import { createItemKindIcon } from './item-links';
 import { frontmatterEnd } from './obsidian-syntax';
+import { hasActiveTableCell, isSelectionInInteractiveTable } from './table-editor';
 
 export const ALL_ITEM_LINK_KINDS: readonly ItemLinkKind[] = [
   'note',
@@ -692,7 +693,7 @@ function isReusableSelectionQuery(selected: string): boolean {
  * frontmatter, Obsidian comments, or unclosed `[[` wikilinks).
  */
 export const insertItemLinkTrigger: StateCommand = ({ state, dispatch }) => {
-  if (state.readOnly) return false;
+  if (state.readOnly || isSelectionInInteractiveTable(state)) return false;
   const range = state.selection.main;
 
   if (range.empty) {
@@ -757,7 +758,7 @@ export const insertItemLinkTrigger: StateCommand = ({ state, dispatch }) => {
  * cleanly at the cursor, focuses the editor, and opens the Item Link picker.
  */
 export function openItemLinkPicker(view: EditorView): boolean {
-  if (view.state.readOnly) return false;
+  if (view.state.readOnly || hasActiveTableCell(view) || isSelectionInInteractiveTable(view.state)) return false;
   if (!insertItemLinkTrigger(view)) return false;
 
   const targetDoc = view.state.doc;

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"path"
 	"strings"
 	"time"
 
@@ -125,22 +124,22 @@ func validateCivilDate(raw string) string {
 	return raw
 }
 
-func formatItemLinkCanonicalURI(kind, targetID, fallbackKey, recurrenceID, date string) string {
-	base := itemLinkScheme + kind + "/" + url.PathEscape(targetID)
+func formatItemLinkCanonicalURI(params ResolveItemLinkParams) string {
+	base := itemLinkScheme + params.Kind + "/" + url.PathEscape(params.TargetID)
 	var parts []string
-	switch kind {
+	switch params.Kind {
 	case LinkKindEmail:
-		if mid := normalizeMessageID(fallbackKey); mid != "" {
+		if mid := normalizeMessageID(params.FallbackKey); mid != "" {
 			parts = append(parts, "mid="+url.QueryEscape(mid))
 		}
 	case LinkKindEvent:
-		if uid := strings.TrimSpace(fallbackKey); uid != "" {
+		if uid := strings.TrimSpace(params.FallbackKey); uid != "" {
 			parts = append(parts, "uid="+url.QueryEscape(uid))
 		}
-		if occ := strings.TrimSpace(recurrenceID); occ != "" {
+		if occ := strings.TrimSpace(params.RecurrenceID); occ != "" {
 			parts = append(parts, "occ="+url.QueryEscape(occ))
 		}
-		if d := validateCivilDate(strings.TrimSpace(date)); d != "" {
+		if d := validateCivilDate(strings.TrimSpace(params.Date)); d != "" {
 			parts = append(parts, "date="+url.QueryEscape(d))
 		}
 	}
@@ -150,12 +149,23 @@ func formatItemLinkCanonicalURI(kind, targetID, fallbackKey, recurrenceID, date 
 	return base + "?" + strings.Join(parts, "&")
 }
 
+func deletedItemLinkResolution(params ResolveItemLinkParams) ItemLinkResolution {
+	return ItemLinkResolution{
+		Status:       ItemLinkStatusDeleted,
+		Kind:         params.Kind,
+		TargetID:     params.TargetID,
+		Title:        "",
+		CanonicalURI: formatItemLinkCanonicalURI(params),
+	}
+}
+
 func resolveItemLinkEmailTx(
 	ctx context.Context,
 	q *sqlcgen.Queries,
 	workspaceID, targetID, fallbackKey string,
 ) (ItemLinkResolution, error) {
-	if strings.HasPrefix(targetID, "drf_") {
+	isDraftPrefix := strings.HasPrefix(targetID, "drf_")
+	if isDraftPrefix {
 		draft, err := q.GetItemLinkMailDraftByID(ctx, sqlcgen.GetItemLinkMailDraftByIDParams{
 			WorkspaceID: workspaceID,
 			ID:          targetID,
@@ -166,7 +176,7 @@ func resolveItemLinkEmailTx(
 				Kind:         LinkKindEmail,
 				TargetID:     draft.ID,
 				Title:        strings.TrimSpace(draft.Subject),
-				CanonicalURI: formatItemLinkCanonicalURI(LinkKindEmail, draft.ID, "", "", ""),
+				CanonicalURI: formatItemLinkCanonicalURI(ResolveItemLinkParams{Kind: LinkKindEmail, TargetID: draft.ID}),
 				IsDraft:      true,
 				AccountID:    draft.MailAccountID,
 			}, nil
@@ -175,119 +185,44 @@ func resolveItemLinkEmailTx(
 			return ItemLinkResolution{}, err
 		}
 		// Draft was sent or deleted: fall through to Message-ID healing if fallbackKey was supplied.
-	} else {
-		msg, err := q.GetTaskLinkMailMessageByID(ctx, sqlcgen.GetTaskLinkMailMessageByIDParams{
-			WorkspaceID: workspaceID,
-			ID:          targetID,
-		})
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return ItemLinkResolution{}, err
-		}
-		if err == nil && msg.FolderRole != "trash" {
-			return itemLinkFromMailMessage(
-				msg.ID, msg.MailAccountID, msg.FolderID, msg.ThreadID,
-				msg.MessageIDHeader, msg.Subject, msg.FolderRole,
-				ItemLinkStatusLive, fallbackKey,
-			), nil
-		}
-
-		storedFoundInTrash := err == nil
-		msgID := normalizeMessageID(fallbackKey)
-		if storedFoundInTrash && msgID == "" {
-			msgID = normalizeMessageID(msg.MessageIDHeader)
-		}
-		if msgID != "" {
-			candidates, fErr := q.FindTaskLinkMailMessagesByMessageID(ctx, sqlcgen.FindTaskLinkMailMessagesByMessageIDParams{
-				WorkspaceID:     workspaceID,
-				MessageIDHeader: msgID,
-			})
-			if fErr != nil {
-				return ItemLinkResolution{}, fErr
-			}
-			if len(candidates) > 0 {
-				best := pickBestMailCopy(candidates, "")
-				status := ItemLinkStatusLive
-				if best.FolderRole == "trash" {
-					status = ItemLinkStatusTrashed
-					if storedFoundInTrash {
-						return itemLinkFromMailMessage(
-							msg.ID, msg.MailAccountID, msg.FolderID, msg.ThreadID,
-							msg.MessageIDHeader, msg.Subject, msg.FolderRole,
-							ItemLinkStatusTrashed, msgID,
-						), nil
-					}
-				}
-				return itemLinkFromMailMessage(
-					best.ID, best.MailAccountID, best.FolderID, best.ThreadID,
-					best.MessageIDHeader, best.Subject, best.FolderRole,
-					status, msgID,
-				), nil
-			}
-		}
-
-		if storedFoundInTrash {
-			return itemLinkFromMailMessage(
-				msg.ID, msg.MailAccountID, msg.FolderID, msg.ThreadID,
-				msg.MessageIDHeader, msg.Subject, msg.FolderRole,
-				ItemLinkStatusTrashed, fallbackKey,
-			), nil
-		}
-
-		return ItemLinkResolution{
-			Status:       ItemLinkStatusDeleted,
-			Kind:         LinkKindEmail,
-			TargetID:     targetID,
-			Title:        "",
-			CanonicalURI: formatItemLinkCanonicalURI(LinkKindEmail, targetID, fallbackKey, "", ""),
-		}, nil
 	}
 
-	if msgID := normalizeMessageID(fallbackKey); msgID != "" {
-		candidates, fErr := q.FindTaskLinkMailMessagesByMessageID(ctx, sqlcgen.FindTaskLinkMailMessagesByMessageIDParams{
-			WorkspaceID:     workspaceID,
-			MessageIDHeader: msgID,
-		})
-		if fErr != nil {
-			return ItemLinkResolution{}, fErr
-		}
-		if len(candidates) > 0 {
-			best := pickBestMailCopy(candidates, "")
-			status := ItemLinkStatusLive
-			if best.FolderRole == "trash" {
-				status = ItemLinkStatusTrashed
-			}
-			return itemLinkFromMailMessage(
-				best.ID, best.MailAccountID, best.FolderID, best.ThreadID,
-				best.MessageIDHeader, best.Subject, best.FolderRole,
-				status, msgID,
-			), nil
-		}
+	resolved, err := resolveMailTargetTx(ctx, q, workspaceID, targetID, fallbackKey, "", isDraftPrefix)
+	if err != nil {
+		return ItemLinkResolution{}, err
+	}
+	if !resolved.Found {
+		return deletedItemLinkResolution(ResolveItemLinkParams{
+			Kind:        LinkKindEmail,
+			TargetID:    targetID,
+			FallbackKey: fallbackKey,
+		}), nil
 	}
 
-	return ItemLinkResolution{
-		Status:       ItemLinkStatusDeleted,
-		Kind:         LinkKindEmail,
-		TargetID:     targetID,
-		Title:        "",
-		CanonicalURI: formatItemLinkCanonicalURI(LinkKindEmail, targetID, fallbackKey, "", ""),
-	}, nil
+	status := ItemLinkStatusLive
+	if resolved.InTrash {
+		status = ItemLinkStatusTrashed
+	}
+	return itemLinkFromMailMessage(resolved, status, fallbackKey), nil
 }
 
-func itemLinkFromMailMessage(
-	id, accountID, folderID, threadID, msgIDHeader, subject, folderRole, status, fallbackMsgID string,
-) ItemLinkResolution {
-	normMsgID := firstNonEmpty(normalizeMessageID(msgIDHeader), normalizeMessageID(fallbackMsgID))
+func itemLinkFromMailMessage(msg resolvedMailTarget, status, fallbackMsgID string) ItemLinkResolution {
+	normMsgID := firstNonEmpty(normalizeMessageID(msg.MessageID), normalizeMessageID(fallbackMsgID))
 	return ItemLinkResolution{
-		Status:       status,
-		Kind:         LinkKindEmail,
-		TargetID:     id,
-		Title:        strings.TrimSpace(subject),
-		CanonicalURI: formatItemLinkCanonicalURI(LinkKindEmail, id, normMsgID, "", ""),
-		ThreadID:     threadID,
-		IsDraft:      folderRole == "drafts",
-		MessageID:    normMsgID,
-		AccountID:    accountID,
-		FolderID:     folderID,
+		Status:   status,
+		Kind:     LinkKindEmail,
+		TargetID: msg.ID,
+		Title:    strings.TrimSpace(msg.Subject),
+		CanonicalURI: formatItemLinkCanonicalURI(ResolveItemLinkParams{
+			Kind:        LinkKindEmail,
+			TargetID:    msg.ID,
+			FallbackKey: normMsgID,
+		}),
+		ThreadID:  msg.ThreadID,
+		IsDraft:   msg.FolderRole == "drafts",
+		MessageID: normMsgID,
+		AccountID: msg.AccountID,
+		FolderID:  msg.FolderID,
 	}
 }
 
@@ -296,54 +231,26 @@ func resolveItemLinkEventTx(
 	q *sqlcgen.Queries,
 	workspaceID, targetID, fallbackKey, recurrenceID, reqDate string,
 ) (ItemLinkResolution, error) {
-	evt, err := q.GetTaskLinkCalendarEventByID(ctx, sqlcgen.GetTaskLinkCalendarEventByIDParams{
-		WorkspaceID: workspaceID,
-		ID:          targetID,
-	})
-	if err == nil {
-		return itemLinkFromCalendarEvent(
-			evt.ID, evt.CalendarID, evt.Uid, evt.Summary, evt.StartsAt, evt.Recurring,
-			fallbackKey, recurrenceID, reqDate,
-		), nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
+	resolved, err := resolveEventTargetTx(ctx, q, workspaceID, targetID, fallbackKey)
+	if err != nil {
 		return ItemLinkResolution{}, err
 	}
-
-	if uid := strings.TrimSpace(fallbackKey); uid != "" {
-		candidates, fErr := q.FindTaskLinkCalendarEventsByUID(ctx, sqlcgen.FindTaskLinkCalendarEventsByUIDParams{
-			WorkspaceID: workspaceID,
-			Uid:         uid,
-		})
-		if fErr != nil {
-			return ItemLinkResolution{}, fErr
-		}
-		if len(candidates) > 0 {
-			best := candidates[0]
-			return itemLinkFromCalendarEvent(
-				best.ID, best.CalendarID, best.Uid, best.Summary, best.StartsAt, best.Recurring,
-				uid, recurrenceID, reqDate,
-			), nil
-		}
+	if !resolved.Found {
+		return deletedItemLinkResolution(ResolveItemLinkParams{
+			Kind:         LinkKindEvent,
+			TargetID:     targetID,
+			FallbackKey:  fallbackKey,
+			RecurrenceID: recurrenceID,
+			Date:         reqDate,
+		}), nil
 	}
-
-	return ItemLinkResolution{
-		Status:       ItemLinkStatusDeleted,
-		Kind:         LinkKindEvent,
-		TargetID:     targetID,
-		Title:        "",
-		CanonicalURI: formatItemLinkCanonicalURI(LinkKindEvent, targetID, fallbackKey, recurrenceID, reqDate),
-	}, nil
+	return itemLinkFromCalendarEvent(resolved, fallbackKey, recurrenceID, reqDate), nil
 }
 
-func itemLinkFromCalendarEvent(
-	id, calendarID, eventUID, summary, startsAt string,
-	recurring bool,
-	fallbackUID, recurrenceID, reqDate string,
-) ItemLinkResolution {
-	uid := firstNonEmpty(eventUID, fallbackUID)
+func itemLinkFromCalendarEvent(evt resolvedEventTarget, fallbackUID, recurrenceID, reqDate string) ItemLinkResolution {
+	uid := firstNonEmpty(evt.UID, fallbackUID)
 	effectiveRecID := ""
-	if recurring && recurrenceID != "" {
+	if evt.Recurring && recurrenceID != "" {
 		effectiveRecID = recurrenceID
 	}
 	var effectiveDate string
@@ -353,23 +260,29 @@ func itemLinkFromCalendarEvent(
 		if effectiveDate == "" && len(effectiveRecID) >= 10 {
 			effectiveDate = validateCivilDate(effectiveRecID[:10])
 		}
-		if effectiveDate == "" && len(startsAt) >= 10 {
-			effectiveDate = validateCivilDate(startsAt[:10])
+		if effectiveDate == "" && len(evt.StartsAt) >= 10 {
+			effectiveDate = validateCivilDate(evt.StartsAt[:10])
 		}
 		canonicalDate = effectiveDate
-	} else if len(startsAt) >= 10 {
+	} else if len(evt.StartsAt) >= 10 {
 		// Non-recurring events (and series-level links without an occurrence) always
 		// resolve to the event's current start day and omit date= from canonical_uri
 		// so rescheduling the event never strands stored links on an old date.
-		effectiveDate = validateCivilDate(startsAt[:10])
+		effectiveDate = validateCivilDate(evt.StartsAt[:10])
 	}
 	return ItemLinkResolution{
-		Status:       ItemLinkStatusLive,
-		Kind:         LinkKindEvent,
-		TargetID:     id,
-		Title:        strings.TrimSpace(summary),
-		CanonicalURI: formatItemLinkCanonicalURI(LinkKindEvent, id, uid, effectiveRecID, canonicalDate),
-		CalendarID:   calendarID,
+		Status:   ItemLinkStatusLive,
+		Kind:     LinkKindEvent,
+		TargetID: evt.ID,
+		Title:    strings.TrimSpace(evt.Summary),
+		CanonicalURI: formatItemLinkCanonicalURI(ResolveItemLinkParams{
+			Kind:         LinkKindEvent,
+			TargetID:     evt.ID,
+			FallbackKey:  uid,
+			RecurrenceID: effectiveRecID,
+			Date:         canonicalDate,
+		}),
+		CalendarID:   evt.CalendarID,
 		UID:          uid,
 		Date:         effectiveDate,
 		RecurrenceID: effectiveRecID,
@@ -381,39 +294,24 @@ func resolveItemLinkDriveTx(
 	q *sqlcgen.Queries,
 	workspaceID, kind, targetID string,
 ) (ItemLinkResolution, error) {
-	item, err := q.GetTaskLinkDriveItemByID(ctx, sqlcgen.GetTaskLinkDriveItemByIDParams{
-		WorkspaceID: workspaceID,
-		ID:          targetID,
-	})
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && (item.MissingSince > 0 || item.RelPath == ".trash")) {
-		return ItemLinkResolution{
-			Status:       ItemLinkStatusDeleted,
-			Kind:         kind,
-			TargetID:     targetID,
-			Title:        "",
-			CanonicalURI: formatItemLinkCanonicalURI(kind, targetID, "", "", ""),
-		}, nil
-	}
+	resolved, err := resolveDriveTargetTx(ctx, q, workspaceID, targetID)
 	if err != nil {
 		return ItemLinkResolution{}, err
 	}
+	if !resolved.Found || resolved.Item.RelPath == ".trash" {
+		return deletedItemLinkResolution(ResolveItemLinkParams{Kind: kind, TargetID: targetID}), nil
+	}
 
+	item := resolved.Item
 	isFolder := item.Kind == "folder"
 	inNoteFolder := item.IsEligibleNote != 0
 
-	if isDriveItemTrashed(item.RelPath, item.InDriveTrash) {
+	if resolved.Trashed {
+		orig := trashedDriveItemBaseName(kind, item.TrashOriginalPath)
 		var title string
 		if kind == LinkKindNote {
-			orig := ""
-			if item.TrashOriginalPath != "" {
-				orig = stripMarkdownExt(path.Base(item.TrashOriginalPath))
-			}
 			title = firstNonEmpty(orig, stripMarkdownExt(item.Name), item.Name)
 		} else {
-			orig := ""
-			if item.TrashOriginalPath != "" {
-				orig = path.Base(item.TrashOriginalPath)
-			}
 			title = firstNonEmpty(orig, item.Name)
 		}
 		return ItemLinkResolution{
@@ -421,7 +319,7 @@ func resolveItemLinkDriveTx(
 			Kind:         kind,
 			TargetID:     item.ID,
 			Title:        title,
-			CanonicalURI: formatItemLinkCanonicalURI(kind, item.ID, "", "", ""),
+			CanonicalURI: formatItemLinkCanonicalURI(ResolveItemLinkParams{Kind: kind, TargetID: item.ID}),
 			IsFolder:     isFolder,
 			InNoteFolder: inNoteFolder || kind == LinkKindNote,
 		}, nil
@@ -440,7 +338,7 @@ func resolveItemLinkDriveTx(
 		Kind:         kind,
 		TargetID:     item.ID,
 		Title:        title,
-		CanonicalURI: formatItemLinkCanonicalURI(kind, item.ID, "", "", ""),
+		CanonicalURI: formatItemLinkCanonicalURI(ResolveItemLinkParams{Kind: kind, TargetID: item.ID}),
 		ParentID:     item.ParentID,
 		Hidden:       hidden,
 		IsFolder:     isFolder,
@@ -454,28 +352,19 @@ func resolveItemLinkContactTx(
 	q *sqlcgen.Queries,
 	workspaceID, targetID string,
 ) (ItemLinkResolution, error) {
-	contact, err := q.GetTaskLinkContactByID(ctx, sqlcgen.GetTaskLinkContactByIDParams{
-		WorkspaceID: workspaceID,
-		ID:          targetID,
-	})
-	if errors.Is(err, sql.ErrNoRows) {
-		return ItemLinkResolution{
-			Status:       ItemLinkStatusDeleted,
-			Kind:         LinkKindContact,
-			TargetID:     targetID,
-			Title:        "",
-			CanonicalURI: formatItemLinkCanonicalURI(LinkKindContact, targetID, "", "", ""),
-		}, nil
-	}
+	resolved, err := resolveContactTargetTx(ctx, q, workspaceID, targetID)
 	if err != nil {
 		return ItemLinkResolution{}, err
+	}
+	if !resolved.Found {
+		return deletedItemLinkResolution(ResolveItemLinkParams{Kind: LinkKindContact, TargetID: targetID}), nil
 	}
 	return ItemLinkResolution{
 		Status:       ItemLinkStatusLive,
 		Kind:         LinkKindContact,
-		TargetID:     contact.ID,
-		Title:        contactDisplayTitle(contact.FirstName, contact.LastName, contact.Organization, contact.Card),
-		CanonicalURI: formatItemLinkCanonicalURI(LinkKindContact, contact.ID, "", "", ""),
+		TargetID:     resolved.ID,
+		Title:        resolved.Title,
+		CanonicalURI: formatItemLinkCanonicalURI(ResolveItemLinkParams{Kind: LinkKindContact, TargetID: resolved.ID}),
 	}, nil
 }
 
@@ -484,43 +373,26 @@ func resolveItemLinkTaskTx(
 	q *sqlcgen.Queries,
 	workspaceID, targetID string,
 ) (ItemLinkResolution, error) {
-	target, err := resolveTaskTx(ctx, q, workspaceID, targetID)
-	if errors.Is(err, ErrNotFound) {
-		return ItemLinkResolution{
-			Status:       ItemLinkStatusDeleted,
-			Kind:         LinkKindTask,
-			TargetID:     targetID,
-			Title:        "",
-			CanonicalURI: formatItemLinkCanonicalURI(LinkKindTask, targetID, "", "", ""),
-		}, nil
-	}
+	resolved, err := resolveTaskTargetTx(ctx, q, workspaceID, targetID, true)
 	if err != nil {
 		return ItemLinkResolution{}, err
 	}
-
-	ref := FormatRef(target.TaskNumber)
-	var parentRef string
-	if target.ParentID.Valid && target.ParentID.String != "" {
-		if parent, pErr := q.GetTaskByID(ctx, sqlcgen.GetTaskByIDParams{
-			WorkspaceID: workspaceID,
-			ID:          target.ParentID.String,
-		}); pErr == nil {
-			parentRef = FormatRef(parent.TaskNumber)
-		}
+	if !resolved.Found {
+		return deletedItemLinkResolution(ResolveItemLinkParams{Kind: LinkKindTask, TargetID: targetID}), nil
 	}
 
 	status := ItemLinkStatusLive
-	if target.DeletedAt.Valid {
+	if resolved.Trashed {
 		status = ItemLinkStatusTrashed
 	}
 	return ItemLinkResolution{
 		Status:       status,
 		Kind:         LinkKindTask,
-		TargetID:     target.ID,
-		Title:        strings.TrimSpace(target.Title),
-		CanonicalURI: formatItemLinkCanonicalURI(LinkKindTask, ref, "", "", ""),
-		Ref:          ref,
-		ParentRef:    parentRef,
-		Archived:     target.ArchivedAt.Valid,
+		TargetID:     resolved.ID,
+		Title:        strings.TrimSpace(resolved.Title),
+		CanonicalURI: formatItemLinkCanonicalURI(ResolveItemLinkParams{Kind: LinkKindTask, TargetID: resolved.Ref}),
+		Ref:          resolved.Ref,
+		ParentRef:    resolved.ParentRef,
+		Archived:     resolved.Archived,
 	}, nil
 }
