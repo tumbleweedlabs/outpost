@@ -529,7 +529,7 @@
     position: fixed;
     inset-block: var(--workspace-header-size) 0;
     inset-inline-start: 3.5rem;
-    inset-inline-end: 0;
+    inset-inline-end: var(--workbench-docked-offset, 0px);
     z-index: 21;
     display: grid;
     place-items: center;

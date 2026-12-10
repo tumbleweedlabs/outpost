@@ -1594,3 +1594,119 @@ test('Workbench pin-to-dock falls back to floating below 1440px, moves Pin focus
   await expect(drawer).toHaveAttribute('data-docked', 'true');
   await expect(pinBtn).toHaveAttribute('aria-pressed', 'true');
 });
+
+test('docked Workbench isolates Escape from Calendar search and frames Calendar event-draft backdrop', async ({
+  page,
+  context,
+  origin,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, { calendar_timezone: 'UTC' });
+
+  const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Work' });
+  const icalendar = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Test//EN',
+    'BEGIN:VEVENT',
+    'UID:wb-docked-cal@example.test',
+    'DTSTAMP:20261206T000000Z',
+    'DTSTART:20261215T170000Z',
+    'DTEND:20261215T180000Z',
+    'SUMMARY:Roadmap Review',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
+  ].join('\r\n');
+  await post(context, origin, '/calendar/events', {
+    calendar_id: calendar.id,
+    icalendar,
+  });
+
+  await page.goto('/calendar?view=agenda&date=2026-12-15&q=Roadmap');
+  const searchResults = page.locator('#calendar-search-results');
+  await expect(searchResults).toBeVisible();
+  await expect(searchResults).toContainText('Roadmap Review');
+
+  await page.getByTestId('workbench-toggle').click();
+  const drawer = page.getByTestId('workbench-drawer');
+  const pinBtn = page.getByTestId('workbench-pin');
+  await pinBtn.click();
+  await expect(drawer).toHaveAttribute('data-docked', 'true');
+
+  // Unhandled Escape inside docked Workbench stays swallowed: neither Workbench nor Calendar search closes.
+  await page.getByTestId('workbench-tab-tasks').focus();
+  await page.keyboard.press('Escape');
+  await expect(drawer).toBeVisible();
+  await expect(searchResults).toBeVisible();
+  await expect(page).toHaveURL(/q=Roadmap/);
+
+  // Opening Workbench's Filter popover and pressing Escape closes only the popover;
+  // Workbench and Calendar search both stay open.
+  await page.getByTestId('workbench-tasks-filter-trigger').click();
+  const filterPopover = page.getByTestId('workbench-tasks-filter-popover');
+  await expect(filterPopover).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(filterPopover).toHaveCount(0);
+  await expect(drawer).toBeVisible();
+  await expect(searchResults).toBeVisible();
+  await expect(page).toHaveURL(/q=Roadmap/);
+
+  // Calendar event-draft backdrop stops cleanly at docked Workbench's left edge (1440 - 360 = 1080).
+  await page.getByRole('button', { name: 'New event', exact: true }).click();
+  const quickDialog = page.getByRole('dialog', { name: 'New event' });
+  await expect(quickDialog).toBeVisible();
+  await quickDialog.getByRole('button', { name: 'More options' }).click();
+
+  const backdrop = page.locator('.calendar-event-dialog-backdrop');
+  await expect(backdrop).toBeVisible();
+  const drawerBox = (await drawer.boundingBox())!;
+  await expect
+    .poll(async () => {
+      const box = await backdrop.boundingBox();
+      return box ? Math.round(box.x + box.width) : 0;
+    })
+    .toBe(Math.round(drawerBox.x));
+  expect(Math.round(drawerBox.x)).toBe(1080);
+
+  // Unpinning Workbench lets the draft backdrop span back to the full viewport width.
+  await pinBtn.click();
+  await expect(drawer).not.toHaveAttribute('data-docked', 'true');
+  await expect
+    .poll(async () => {
+      const box = await backdrop.boundingBox();
+      return box ? Math.round(box.x + box.width) : 0;
+    })
+    .toBe(1440);
+});
+
+test('docked Workbench folds Notes folder sidebar via #workspace-main container width and restores it on unpin', async ({
+  page,
+  context,
+  origin,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+  await page.goto('/notes');
+
+  const foldersPane = page.getByTestId('notes-folders-pane');
+  const folderPickerTrigger = page.getByRole('button', { name: /^Folders:/ });
+  await expect(foldersPane).toBeVisible();
+  await expect(folderPickerTrigger).toHaveCount(0);
+
+  // Docking Workbench shrinks #workspace-main to 1024px (<1044px), folding the folder sidebar into the picker.
+  await page.getByTestId('workbench-toggle').click();
+  const drawer = page.getByTestId('workbench-drawer');
+  const pinBtn = page.getByTestId('workbench-pin');
+  await pinBtn.click();
+  await expect(drawer).toHaveAttribute('data-docked', 'true');
+  await expect(foldersPane).toHaveCount(0);
+  await expect(folderPickerTrigger).toBeVisible();
+
+  // Unpinning restores #workspace-main to 1384px (>=1044px), bringing the folder sidebar back.
+  await pinBtn.click();
+  await expect(drawer).not.toHaveAttribute('data-docked', 'true');
+  await expect(foldersPane).toBeVisible();
+  await expect(folderPickerTrigger).toHaveCount(0);
+});
