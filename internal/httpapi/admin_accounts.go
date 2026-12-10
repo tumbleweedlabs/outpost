@@ -150,7 +150,9 @@ func registerAdminUsers(adminAPI, stepUpAPI huma.API, deps Dependencies) {
 	})
 
 	create := accountOperation("createAdminUser", http.MethodPost, path, "Create a User directly", adminTag)
+	create.Description = "Requires recent Step-up Re-authentication. Optionally assigns a local directory or dedicated S3-compatible Storage Backend override at creation time. S3 assignments require ListBucket and GetObject at the effective prefix; Write and Delete are optional, and Delete requires Write."
 	create.DefaultStatus = http.StatusCreated
+	create.Errors = []int{http.StatusConflict, http.StatusUnprocessableEntity, http.StatusBadGateway, http.StatusServiceUnavailable}
 	huma.Register(stepUpAPI, create, func(ctx context.Context, input *adminUserInput) (*adminUserOutput, error) {
 		svc, p, err := accountService(ctx, deps)
 		if err != nil {
@@ -158,7 +160,7 @@ func registerAdminUsers(adminAPI, stepUpAPI huma.API, deps Dependencies) {
 		}
 		user, err := svc.CreateUser(ctx, p, input.Body, ClientInfoFromContext(ctx).IP)
 		if err != nil {
-			return nil, mapAuthError(ctx, deps.Logger, err)
+			return nil, mapWorkspaceStorageError(ctx, deps, err)
 		}
 		return adminUserResponse(user), nil
 	})

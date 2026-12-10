@@ -225,6 +225,46 @@ func (s *Service) checkOtherStorageRoots(dir localDirectory, workspaceID string,
 	return nil
 }
 
+// PreparedWorkspaceStorage holds a validated and pre-verified initial storage
+// override ready to be persisted during Workspace provisioning.
+type PreparedWorkspaceStorage struct {
+	mode     string
+	localDir localDirectory
+	s3Target s3WorkspaceTarget
+}
+
+func validateLocalDirectory(path string) (localDirectory, error) {
+	if !filepath.IsAbs(path) || strings.ContainsRune(path, 0) {
+		return localDirectory{}, ErrStoragePath
+	}
+	dir, err := inspectDirectory(path)
+	if err != nil {
+		return localDirectory{}, ErrStoragePath
+	}
+	if err := unix.Faccessat(unix.AT_FDCWD, dir.path, unix.R_OK|unix.W_OK|unix.X_OK, unix.AT_EACCESS); err != nil {
+		return localDirectory{}, ErrStoragePath
+	}
+	root, err := dir.open()
+	if err != nil {
+		return localDirectory{}, ErrStoragePath
+	}
+	root.Close()
+	// SQLite stores the canonical path. Redirecting the original
+	// symlink later does not redirect a saved attachment.
+	dir.configuredPath = dir.path
+	return dir, nil
+}
+
+// WithStorageUpdateLock serializes Workspace storage provisioning and cache
+// publication with concurrent storage updates and scans for workspaceID.
+func (s *Service) WithStorageUpdateLock(workspaceID string, fn func() error) error {
+	unlock := s.lockWorkspace(workspaceID)
+	defer unlock()
+	s.storageUpdates.Lock()
+	defer s.storageUpdates.Unlock()
+	return fn()
+}
+
 func (s *Service) WorkspaceStorage(ctx context.Context, workspaceID string) (WorkspaceStorage, error) {
 	row, err := s.store.Queries().GetWorkspaceStorage(ctx, workspaceID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -237,6 +277,16 @@ func (s *Service) WorkspaceStorage(ctx context.Context, workspaceID string) (Wor
 	if val, ok := s.workspaceS3.Load(workspaceID); ok {
 		t := val.(s3WorkspaceTarget)
 		dbS3 = &t
+	} else if row.LocalRootOverride == "" {
+		if _, managedLocal := s.managedStorage[row.StorageSlug]; !managedLocal {
+			if _, managedS3 := s.managedS3[row.StorageSlug]; !managedS3 {
+				if t, ok, err := s.loadWorkspaceS3OverrideFromDB(ctx, workspaceID); err != nil {
+					return WorkspaceStorage{}, err
+				} else if ok {
+					dbS3 = &t
+				}
+			}
+		}
 	}
 	return s.storageViewForWorkspace(workspaceID, row.StorageSlug, row.LocalRootOverride, dbS3), nil
 }
@@ -337,21 +387,10 @@ func (s *Service) updateWorkspaceStorageToLocalOrDefault(ctx context.Context, wo
 			return config.ErrSettingLocked
 		}
 		if path != "" {
-			if !filepath.IsAbs(path) || strings.ContainsRune(path, 0) {
-				return ErrStoragePath
-			}
-			dir, err = inspectDirectory(path)
+			dir, err = validateLocalDirectory(path)
 			if err != nil {
-				return ErrStoragePath
+				return err
 			}
-			if err := unix.Faccessat(unix.AT_FDCWD, dir.path, unix.R_OK|unix.W_OK|unix.X_OK, unix.AT_EACCESS); err != nil {
-				return ErrStoragePath
-			}
-			root, err := dir.open()
-			if err != nil {
-				return ErrStoragePath
-			}
-			root.Close()
 			rows, err := q.ListWorkspaceStorageOverrides(ctx)
 			if err != nil {
 				return err
@@ -359,9 +398,6 @@ func (s *Service) updateWorkspaceStorageToLocalOrDefault(ctx context.Context, wo
 			if err := s.checkStorageOverlap(dir, workspaceID, nextDefault, rows); err != nil {
 				return err
 			}
-			// SQLite stores the canonical path. Redirecting the original
-			// symlink later does not redirect a saved attachment.
-			dir.configuredPath = dir.path
 		}
 
 		queueScan = s.markIndexing(workspaceID)

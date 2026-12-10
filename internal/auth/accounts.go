@@ -24,10 +24,11 @@ var (
 )
 
 type NewAccount struct {
-	Email       string `json:"email" format:"email" maxLength:"254"`
-	Username    string `json:"username,omitempty" maxLength:"64"`
-	DisplayName string `json:"display_name,omitempty" maxLength:"128"`
-	Password    string `json:"password" minLength:"8" maxLength:"1024"`
+	Email       string             `json:"email" format:"email" maxLength:"254"`
+	Username    string             `json:"username,omitempty" maxLength:"64"`
+	DisplayName string             `json:"display_name,omitempty" maxLength:"128"`
+	Password    string             `json:"password" minLength:"8" maxLength:"1024"`
+	Storage     *StorageAssignment `json:"storage,omitempty" doc:"Optional Storage Backend override for the new Workspace. Omit or use backend \"default\" for the Instance default."`
 }
 
 type preparedAccount struct {
@@ -64,12 +65,17 @@ func (s *Service) prepareAccount(input NewAccount) (preparedAccount, error) {
 }
 
 func (s *Service) insertAccount(ctx context.Context, q *sqlcgen.Queries, input preparedAccount, now string) (User, error) {
+	user, _, err := s.insertAccountWithStorage(ctx, q, "", input, nil, now)
+	return user, err
+}
+
+func (s *Service) insertAccountWithStorage(ctx context.Context, q *sqlcgen.Queries, wsID string, input preparedAccount, preparedStorage PreparedStorageAssignment, now string) (User, func(), error) {
 	var user User
 	if input.username == "" {
 		var err error
 		input.username, err = normalizeAndValidateUsername(deriveUsernameFromEmail(input.email))
 		if err != nil {
-			return user, err
+			return user, nil, err
 		}
 	}
 	if input.displayName == "" {
@@ -77,55 +83,68 @@ func (s *Service) insertAccount(ctx context.Context, q *sqlcgen.Queries, input p
 	}
 	userID, err := id.New(id.PrefixUser)
 	if err != nil {
-		return user, err
+		return user, nil, err
 	}
-	wsID, err := newInternalID("wsp")
-	if err != nil {
-		return user, err
+	if wsID == "" {
+		wsID, err = newInternalID("wsp")
+		if err != nil {
+			return user, nil, err
+		}
 	}
-	user, err = s.provisionAccount(ctx, q, wsID, sqlcgen.InsertUserParams{
+	user, postCommit, err := s.provisionAccountWithStorage(ctx, q, wsID, sqlcgen.InsertUserParams{
 		ID: userID, Email: input.email, Username: input.username, DisplayName: input.displayName,
 		PasswordHash: nullStr(input.passwordHash), Status: "active", StorageSlug: buildStorageSlug(input.username, userID),
 		CreatedAt: now, UpdatedAt: now,
-	})
+	}, preparedStorage)
 	if errors.Is(mapSetupWriteErr(err), ErrAlreadyInitialized) {
-		return User{}, ErrAlreadyExists
+		return User{}, nil, ErrAlreadyExists
 	}
-	return user, err
+	return user, postCommit, err
 }
 
 func (s *Service) provisionAccount(ctx context.Context, q *sqlcgen.Queries, workspaceID string, input sqlcgen.InsertUserParams) (User, error) {
+	user, _, err := s.provisionAccountWithStorage(ctx, q, workspaceID, input, nil)
+	return user, err
+}
+
+func (s *Service) provisionAccountWithStorage(ctx context.Context, q *sqlcgen.Queries, workspaceID string, input sqlcgen.InsertUserParams, preparedStorage PreparedStorageAssignment) (User, func(), error) {
 	if s.drive != nil {
 		slug, err := s.drive.AllocateSlug(ctx, q, input.Username)
 		if err != nil {
-			return User{}, err
+			return User{}, nil, err
 		}
 		input.StorageSlug = slug
 	}
 	row, err := q.InsertUser(ctx, input)
 	if err != nil {
-		return User{}, err
+		return User{}, nil, err
 	}
 	workspace, err := q.InsertWorkspace(ctx, sqlcgen.InsertWorkspaceParams{
 		ID: workspaceID, UserID: input.ID, CreatedAt: input.CreatedAt,
 	})
 	if err != nil {
-		return User{}, err
+		return User{}, nil, err
 	}
 	if err := s.crypto.EnsureUserDEKTx(ctx, q, input.ID); err != nil {
-		return User{}, err
+		return User{}, nil, err
 	}
+	var postCommit func()
 	if s.drive != nil {
-		if err := s.drive.ProvisionNewTx(ctx, q, workspace.ID, input.StorageSlug); err != nil {
-			return User{}, err
+		if preparedStorage != nil {
+			postCommit, err = s.drive.ProvisionNewWithStorageTx(ctx, q, input.ID, workspace.ID, input.StorageSlug, preparedStorage)
+			if err != nil {
+				return User{}, nil, err
+			}
+		} else if err := s.drive.ProvisionNewTx(ctx, q, workspace.ID, input.StorageSlug); err != nil {
+			return User{}, nil, err
 		}
 	}
 	for _, provision := range s.provisioners {
 		if err := provision(ctx, q, workspace.ID); err != nil {
-			return User{}, err
+			return User{}, nil, err
 		}
 	}
-	return userFromInsertRow(row, workspace.ID), nil
+	return userFromInsertRow(row, workspace.ID), postCommit, nil
 }
 
 func (s *Service) CreateUser(ctx context.Context, p *authctx.Principal, input NewAccount, clientIP string) (User, error) {
@@ -137,17 +156,85 @@ func (s *Service) CreateUser(ctx context.Context, p *authctx.Principal, input Ne
 	if err != nil {
 		return user, err
 	}
-	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		if err := s.AuthorizeMutation(ctx, q, p, true, true); err != nil {
+	var preparedStorage PreparedStorageAssignment
+	if input.Storage != nil {
+		// Authorize Admin + step-up before any local directory or outbound S3 probe.
+		if err := s.AuthorizeMutation(ctx, s.store.Queries(), p, true, true); err != nil {
+			return user, err
+		}
+		// Reject duplicate email or username before running a 15s S3 probe.
+		// InsertUser inside WriteTx remains the authoritative uniqueness guard.
+		checkUsername := prepared.username
+		if checkUsername == "" {
+			checkUsername, err = normalizeAndValidateUsername(deriveUsernameFromEmail(prepared.email))
+			if err != nil {
+				return user, err
+			}
+		}
+		if _, lookupErr := s.store.Queries().GetUserWithWorkspaceByIdentifier(ctx, sqlcgen.GetUserWithWorkspaceByIdentifierParams{
+			Email: prepared.email, Username: checkUsername,
+		}); lookupErr == nil {
+			return user, ErrAlreadyExists
+		} else if !errors.Is(lookupErr, sql.ErrNoRows) {
+			return user, lookupErr
+		}
+		if s.drive == nil {
+			if !input.Storage.IsDefault() {
+				return user, fmt.Errorf("%w: Workspace storage overrides require Drive", ErrValidation)
+			}
+		} else {
+			preparedStorage, err = s.drive.PrepareStorageAssignment(ctx, *input.Storage)
+			if err != nil {
+				return user, err
+			}
+		}
+	}
+	wsID, err := newInternalID("wsp")
+	if err != nil {
+		return user, err
+	}
+	runCreate := func() error {
+		var postCommit func()
+		if err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			if err := s.AuthorizeMutation(ctx, q, p, true, true); err != nil {
+				return err
+			}
+			now := db.FormatTime(s.clock.Now())
+			var err error
+			user, postCommit, err = s.insertAccountWithStorage(ctx, q, wsID, prepared, preparedStorage, now)
+			if err != nil {
+				return err
+			}
+			if err := insertAuditLog(ctx, q, now, userAudit(p.UserID, user, "admin.user_created", clientIP)); err != nil {
+				return err
+			}
+			if preparedStorage != nil {
+				if err := insertAuditLog(ctx, q, now, auditEntry{
+					ActorType:  "user",
+					ActorID:    p.UserID,
+					Action:     "admin.workspace_storage_updated",
+					TargetType: "workspace",
+					TargetID:   user.WorkspaceID,
+					ClientIP:   clientIP,
+					Metadata:   map[string]any{"backend": input.Storage.EffectiveBackend()},
+				}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
 			return err
 		}
-		now := db.FormatTime(s.clock.Now())
-		user, err = s.insertAccount(ctx, q, prepared, now)
-		if err != nil {
-			return err
+		if postCommit != nil {
+			postCommit()
 		}
-		return insertAuditLog(ctx, q, now, userAudit(p.UserID, user, "admin.user_created", clientIP))
-	})
+		return nil
+	}
+	if preparedStorage != nil {
+		err = s.drive.WithStorageProvisioningLock(wsID, runCreate)
+	} else {
+		err = runCreate()
+	}
 	return user, err
 }
 
