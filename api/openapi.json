@@ -2989,6 +2989,10 @@
           "calendar_id": {
             "type": "string"
           },
+          "conference_url": {
+            "description": "HTTP or HTTPS video meeting link stored as RFC 7986 CONFERENCE.",
+            "type": "string"
+          },
           "description": {
             "type": "string"
           },
@@ -3024,7 +3028,7 @@
             "type": "string"
           },
           "url": {
-            "description": "HTTP or HTTPS meeting URL.",
+            "description": "HTTP or HTTPS event URL (generic link, separate from conference_url).",
             "type": "string"
           }
         },
@@ -4453,6 +4457,10 @@
             "description": "Move the event to this local Calendar.",
             "type": "string"
           },
+          "conference_url": {
+            "description": "HTTP or HTTPS video meeting link stored as RFC 7986 CONFERENCE.",
+            "type": "string"
+          },
           "description": {
             "type": "string"
           },
@@ -4488,7 +4496,7 @@
             "type": "string"
           },
           "url": {
-            "description": "HTTP or HTTPS meeting URL.",
+            "description": "HTTP or HTTPS event URL (generic link, separate from conference_url).",
             "type": "string"
           }
         },

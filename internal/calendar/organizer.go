@@ -331,7 +331,7 @@ func addressKeys(addresses []string) map[string]bool {
 // significantProperties are what attendees are told about when they change.
 var significantProperties = []string{
 	ical.PropSummary, ical.PropDateTimeStart, ical.PropDateTimeEnd, ical.PropDuration, ical.PropLocation,
-	ical.PropURL, ical.PropRecurrenceRule, ical.PropRecurrenceDates, ical.PropExceptionDates, ical.PropStatus,
+	ical.PropURL, "CONFERENCE", "X-GOOGLE-CONFERENCE", ical.PropRecurrenceRule, ical.PropRecurrenceDates, ical.PropExceptionDates, ical.PropStatus,
 	ical.PropRecurrenceID,
 }
 
