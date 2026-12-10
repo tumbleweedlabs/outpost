@@ -7462,6 +7462,8 @@ export interface components {
             body_html?: string;
             /** @description The body in plain-text mode. */
             body_text?: string;
+            /** @description Optional meeting invite to send with this draft. Omit to keep the existing invite on update; send null to remove it. */
+            calendar_invite?: components["schemas"]["MailDraftCalendarInvite"] | null;
             cc?: components["schemas"]["MailAddress"][] | null;
             /** @description The Sending Identity on account_id to send as (sid_...). Leave it out to send as the account's own address. */
             identity_id?: string;
@@ -7479,6 +7481,24 @@ export interface components {
             subject?: string;
             to?: components["schemas"]["MailAddress"][] | null;
         };
+        MailDraftCalendarInvite: {
+            /** @description Whether this is an all-day event (date-only start and exclusive end). */
+            all_day?: boolean;
+            /** @description Target local, writable Calendar ID (cal_...) where the event will be saved after sending. */
+            calendar_id?: string;
+            /** @description Optional HTTP or HTTPS video meeting link stored as RFC 7986 CONFERENCE. */
+            conference_url?: string;
+            /** @description Exclusive event end date (YYYY-MM-DD when all_day is true) or local wall time (YYYY-MM-DDTHH:MM or YYYY-MM-DDTHH:MM:SS). */
+            end?: string;
+            /** @description Optional event location. */
+            location?: string;
+            /** @description Optional recurrence schedule for repeating invitations. */
+            recurrence?: components["schemas"]["RecurrenceRule"];
+            /** @description Event start date (YYYY-MM-DD when all_day is true) or local wall time (YYYY-MM-DDTHH:MM or YYYY-MM-DDTHH:MM:SS). */
+            start?: string;
+            /** @description IANA time zone for timed events. Ignored for all-day events. */
+            timezone?: string;
+        };
         MailDraftListOutputBody: {
             items: components["schemas"]["MailDraftResource"][] | null;
         };
@@ -7492,6 +7512,8 @@ export interface components {
             body_html: string;
             /** @description The plain-text body. Set only when plain_text is true. */
             body_text?: string;
+            /** @description Optional meeting invitation attached to this draft. */
+            calendar_invite?: components["schemas"]["MailDraftCalendarInvite"];
             cc: components["schemas"]["MailAddress"][] | null;
             created_at: string;
             etag: string;
@@ -7844,6 +7866,11 @@ export interface components {
             attempts: number;
             /** @description True for a Calendar invitation, update, cancellation or reply. It has no draft, so it can't go back to one. */
             calendar?: boolean;
+            /**
+             * @description State of the local Calendar event created from a Mail-composer meeting invite.
+             * @enum {string}
+             */
+            calendar_event_state: "none" | "pending" | "created" | "skipped";
             created_at: string;
             deliver_at: string;
             /** @description The draft this message was sent from. The draft itself is gone. */

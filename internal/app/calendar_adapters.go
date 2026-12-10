@@ -113,6 +113,40 @@ func (a mailInvitationAdapter) QueueInvitationReplyTx(ctx context.Context, q *sq
 	return err
 }
 
+// calendarInviteAdapter bridges mail.CalendarEventCreator onto calendar.Service
+// using a late-bound lookup since startMail runs before startCalendar.
+type calendarInviteAdapter struct {
+	calendarFn func() *calendar.Service
+}
+
+func (a calendarInviteAdapter) CreateInviteEvent(ctx context.Context, in mail.CreateInviteEventInput) (mail.CreateInviteEventResult, error) {
+	var svc *calendar.Service
+	if a.calendarFn != nil {
+		svc = a.calendarFn()
+	}
+	if svc == nil {
+		return mail.CreateInviteEventResult{}, errors.New("app: calendar service unavailable")
+	}
+	res, err := svc.CreateMailInviteEvent(ctx, calendar.MailInviteEventInput{
+		WorkspaceID:     in.WorkspaceID,
+		UserID:          in.UserID,
+		CalendarID:      in.CalendarID,
+		RawICal:         in.RawICal,
+		MailAccountID:   in.MailAccountID,
+		MessageIDHeader: in.MessageIDHeader,
+		Subject:         in.Subject,
+		Sender:          in.Sender,
+		SentAt:          in.SentAt,
+	})
+	if err != nil {
+		return mail.CreateInviteEventResult{}, err
+	}
+	return mail.CreateInviteEventResult{
+		EventID: res.EventID,
+		Skipped: res.Skipped,
+	}, nil
+}
+
 // providerFeedFetcher adapts providersync.FetchFeed to calendar.FeedFetcher so
 // internal/calendar never imports internal/providersync.
 type providerFeedFetcher struct{}

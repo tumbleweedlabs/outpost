@@ -139,7 +139,8 @@ func (s *Service) queueAtOnceTx(ctx context.Context, q *sqlcgen.Queries, workspa
 		IdempotencyKey: idempotencyKey, MessageIDHeader: built.MessageID,
 		Subject: cleanHeaderText(subject), EnvelopeFrom: envelopeFrom,
 		RecipientsJson: string(rcptJSON), RawMessage: built.Raw, DraftJson: "{}",
-		DeliverAt: nowStr, CreatedAt: nowStr, UpdatedAt: nowStr,
+		DeliverAt: nowStr, CalendarEventState: CalendarEventStateNone, CalendarEventIcal: "",
+		CreatedAt: nowStr, UpdatedAt: nowStr,
 	})
 	if err != nil {
 		return sqlcgen.MailOutbox{}, err

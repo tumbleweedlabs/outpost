@@ -6576,6 +6576,17 @@
             "description": "The body in plain-text mode.",
             "type": "string"
           },
+          "calendar_invite": {
+            "description": "Optional meeting invite to send with this draft. Omit to keep the existing invite on update; send null to remove it.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MailDraftCalendarInvite"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "cc": {
             "items": {
               "$ref": "#/components/schemas/MailAddress"
@@ -6633,6 +6644,50 @@
         ],
         "type": "object"
       },
+      "MailDraftCalendarInvite": {
+        "additionalProperties": false,
+        "properties": {
+          "all_day": {
+            "description": "Whether this is an all-day event (date-only start and exclusive end).",
+            "type": "boolean"
+          },
+          "calendar_id": {
+            "description": "Target local, writable Calendar ID (cal_...) where the event will be saved after sending.",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "conference_url": {
+            "description": "Optional HTTP or HTTPS video meeting link stored as RFC 7986 CONFERENCE.",
+            "maxLength": 2048,
+            "type": "string"
+          },
+          "end": {
+            "description": "Exclusive event end date (YYYY-MM-DD when all_day is true) or local wall time (YYYY-MM-DDTHH:MM or YYYY-MM-DDTHH:MM:SS).",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "location": {
+            "description": "Optional event location.",
+            "maxLength": 512,
+            "type": "string"
+          },
+          "recurrence": {
+            "$ref": "#/components/schemas/RecurrenceRule",
+            "description": "Optional recurrence schedule for repeating invitations."
+          },
+          "start": {
+            "description": "Event start date (YYYY-MM-DD when all_day is true) or local wall time (YYYY-MM-DDTHH:MM or YYYY-MM-DDTHH:MM:SS).",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "timezone": {
+            "description": "IANA time zone for timed events. Ignored for all-day events.",
+            "maxLength": 128,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "MailDraftListOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -6681,6 +6736,10 @@
           "body_text": {
             "description": "The plain-text body. Set only when plain_text is true.",
             "type": "string"
+          },
+          "calendar_invite": {
+            "$ref": "#/components/schemas/MailDraftCalendarInvite",
+            "description": "Optional meeting invitation attached to this draft."
           },
           "cc": {
             "items": {
@@ -7878,6 +7937,16 @@
             "description": "True for a Calendar invitation, update, cancellation or reply. It has no draft, so it can't go back to one.",
             "type": "boolean"
           },
+          "calendar_event_state": {
+            "description": "State of the local Calendar event created from a Mail-composer meeting invite.",
+            "enum": [
+              "none",
+              "pending",
+              "created",
+              "skipped"
+            ],
+            "type": "string"
+          },
           "created_at": {
             "type": "string"
           },
@@ -7960,6 +8029,7 @@
           "status",
           "attempts",
           "deliver_at",
+          "calendar_event_state",
           "sent_copy",
           "etag",
           "created_at",

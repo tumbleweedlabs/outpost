@@ -458,6 +458,235 @@ func OrganizerAddress(raw string) string {
 	return eventOrganizer(cal)
 }
 
+// OrganizerInviteAttendee is one invited guest in a Mail-first invitation.
+type OrganizerInviteAttendee struct {
+	Name     string
+	Address  string
+	Optional bool
+}
+
+// OrganizerInviteInput holds the fields for building a canonical organizer
+// VEVENT once at queue time (shared between SMTP iMIP delivery and local
+// Calendar storage).
+type OrganizerInviteInput struct {
+	UID           string
+	Summary       string
+	Start         string
+	End           string
+	AllDay        bool
+	Timezone      string
+	Location      string
+	Description   string
+	ConferenceURL string
+	Recurrence    *RecurrenceRule
+	Organizer     Party
+	Attendees     []OrganizerInviteAttendee
+	Now           time.Time
+}
+
+// ValidateOrganizerInviteTiming validates the start, end, all_day, and timezone
+// fields of a Mail-first invitation. Empty start or end values are allowed when
+// requireBoth is false (for draft autosaves); both are required when
+// requireBoth is true (for sending).
+func ValidateOrganizerInviteTiming(start, end string, allDay bool, timezone string, requireBoth bool) error {
+	start = strings.TrimSpace(start)
+	end = strings.TrimSpace(end)
+	timezone = strings.TrimSpace(timezone)
+	if requireBoth && (start == "" || end == "") {
+		return errors.New("start and end are required for a calendar invite")
+	}
+	if allDay {
+		var startDate, endDate time.Time
+		if start != "" {
+			d, err := time.Parse(time.DateOnly, start)
+			if err != nil {
+				return errors.New("enter a valid all-day start date (YYYY-MM-DD)")
+			}
+			startDate = d
+		}
+		if end != "" {
+			d, err := time.Parse(time.DateOnly, end)
+			if err != nil {
+				return errors.New("enter a valid all-day end date (YYYY-MM-DD)")
+			}
+			endDate = d
+		}
+		if start != "" && end != "" && !endDate.After(startDate) {
+			return errors.New("end must follow start")
+		}
+		return nil
+	}
+	if timezone == "" {
+		if requireBoth {
+			return errors.New("choose an IANA time zone for timed invites")
+		}
+	} else {
+		if _, err := time.LoadLocation(timezone); err != nil || timezone == "Local" {
+			return errors.New("choose an IANA time zone")
+		}
+	}
+	parseWall := func(val string) (*ical.Prop, error) {
+		if _, err := time.Parse(time.DateOnly, val); err == nil {
+			return nil, errors.New("enter a valid event date and time")
+		}
+		prop, _, err := editorDate(ical.PropDateTimeStart, val, timezone)
+		if err != nil {
+			return nil, err
+		}
+		return prop, nil
+	}
+	var startProp, endProp *ical.Prop
+	if start != "" {
+		p, err := parseWall(start)
+		if err != nil {
+			return err
+		}
+		startProp = p
+	}
+	if end != "" {
+		p, err := parseWall(end)
+		if err != nil {
+			return err
+		}
+		endProp = p
+	}
+	if startProp != nil && endProp != nil {
+		startVal, startZone, startErr := projectDateTime(startProp)
+		endVal, endZone, endErr := projectDateTime(endProp)
+		if startErr != nil || endErr != nil || startProp.ValueType() != endProp.ValueType() ||
+			startZone != endZone || strings.HasSuffix(startVal, "Z") != strings.HasSuffix(endVal, "Z") || endVal <= startVal {
+			return errors.New("end must follow start using compatible date and time values")
+		}
+	}
+	return nil
+}
+
+// BuildOrganizerInviteEvent builds one canonical VCALENDAR/VEVENT (UID,
+// ORGANIZER, SEQUENCE:0, DTSTAMP, ATTENDEEs with ROLE/PARTSTAT/RSVP,
+// DESCRIPTION, CONFERENCE, VTIMEZONEs) suitable for both local Calendar
+// storage and generating the emailed iMIP payload via BuildRequest.
+func BuildOrganizerInviteEvent(in OrganizerInviteInput) (Payload, error) {
+	uid := strings.TrimSpace(in.UID)
+	if uid == "" || strings.ContainsAny(uid, "\r\n") {
+		return Payload{}, errors.New("invalid event UID")
+	}
+	if !ValidAttendee(strings.TrimSpace(in.Organizer.Address)) {
+		return Payload{}, errors.New("an invitation needs a valid organizer address")
+	}
+	organizer := Party{
+		Name:    strings.TrimSpace(in.Organizer.Name),
+		Address: strings.TrimSpace(in.Organizer.Address),
+	}
+	start := strings.TrimSpace(in.Start)
+	end := strings.TrimSpace(in.End)
+	tz := strings.TrimSpace(in.Timezone)
+	if in.AllDay {
+		tz = ""
+	}
+	if err := ValidateOrganizerInviteTiming(start, end, in.AllDay, tz, true); err != nil {
+		return Payload{}, err
+	}
+
+	// Deduplicate attendees by AttendeeKey, letting required (To) take
+	// precedence over optional (Cc) if the same address appears in both, and
+	// skipping the organizer's own address so they are never asked to RSVP to
+	// their own meeting.
+	organizerKey := AttendeeKey(organizer.Address)
+	ordered := make([]OrganizerInviteAttendee, 0, len(in.Attendees))
+	indexByKey := make(map[string]int, len(in.Attendees))
+	for _, a := range in.Attendees {
+		addr := strings.TrimSpace(a.Address)
+		if !ValidAttendee(addr) {
+			return Payload{}, fmt.Errorf("invalid attendee %q", a.Address)
+		}
+		key := AttendeeKey(addr)
+		if key == organizerKey {
+			continue
+		}
+		if idx, exists := indexByKey[key]; exists {
+			if ordered[idx].Optional && !a.Optional {
+				ordered[idx].Optional = false
+			}
+			if ordered[idx].Name == "" && strings.TrimSpace(a.Name) != "" {
+				ordered[idx].Name = strings.TrimSpace(a.Name)
+			}
+			continue
+		}
+		indexByKey[key] = len(ordered)
+		ordered = append(ordered, OrganizerInviteAttendee{
+			Name:     strings.TrimSpace(a.Name),
+			Address:  addr,
+			Optional: a.Optional,
+		})
+	}
+	if len(ordered) == 0 {
+		return Payload{}, errors.New("add at least one To or Cc recipient other than yourself for a calendar invite")
+	}
+
+	summary := strings.TrimSpace(in.Summary)
+	if summary == "" {
+		summary = "(No title)"
+	}
+	fields := Fields{
+		Summary:  &summary,
+		Start:    &start,
+		End:      &end,
+		Timezone: &tz,
+	}
+	if loc := strings.TrimSpace(in.Location); loc != "" {
+		fields.Location = &loc
+	}
+	if desc := strings.TrimSpace(in.Description); desc != "" {
+		fields.Description = &desc
+	}
+	if conf := strings.TrimSpace(in.ConferenceURL); conf != "" {
+		fields.ConferenceURL = &conf
+	}
+	if in.Recurrence != nil && strings.TrimSpace(in.Recurrence.Frequency) != "" && !strings.EqualFold(in.Recurrence.Frequency, "none") {
+		rule := *in.Recurrence
+		fields.Recurrence = &rule
+	}
+
+	now := in.Now.UTC()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	created, err := Create("", uid, fields, now)
+	if err != nil {
+		return Payload{}, err
+	}
+	_, master, _, err := decode(created.Raw)
+	if err != nil {
+		return Payload{}, err
+	}
+	attendeeLines := make([]string, len(ordered))
+	for i, a := range ordered {
+		attendeeLines[i] = attendeeInviteLine(a)
+	}
+	edits := map[string]contentEdit{
+		ical.PropSequence:  {lines: []string{ical.PropSequence + ":0"}},
+		ical.PropOrganizer: {lines: []string{organizerLine(organizer)}},
+		ical.PropAttendee:  {lines: attendeeLines},
+	}
+	raw := applyContentEdits(master, created.Raw, edits)
+	return Inspect(raw)
+}
+
+func attendeeInviteLine(a OrganizerInviteAttendee) string {
+	role := "REQ-PARTICIPANT"
+	if a.Optional {
+		role = "OPT-PARTICIPANT"
+	}
+	line := ical.PropAttendee + ";ROLE=" + role + ";" + ical.ParamParticipationStatus + "=NEEDS-ACTION;" + ical.ParamRSVP + "=TRUE"
+	if name := paramText(a.Name); name != "" {
+		if strings.ContainsAny(name, ":;,") {
+			name = `"` + name + `"`
+		}
+		line += ";" + ical.ParamCommonName + "=" + name
+	}
+	return line + ":" + mailtoURI(a.Address)
+}
+
 // HasGuests reports whether raw names at least one attendee other than its
 // organizer. Unreadable payloads return false.
 func HasGuests(raw string) bool {

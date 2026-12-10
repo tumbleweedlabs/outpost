@@ -41,6 +41,9 @@ type Options struct {
 	Shares          *shares.Service
 	ProviderOAuth   *provideroauth.Service
 	ProviderNetwork outbound.Network
+	// CalendarInvites creates local Calendar events for Mail-composer meeting
+	// invites after SMTP acceptance.
+	CalendarInvites CalendarEventCreator
 	// RemoteImageTimeout bounds one image proxy fetch. Zero means
 	// imageproxy.DefaultTimeout.
 	RemoteImageTimeout time.Duration
@@ -81,6 +84,7 @@ type Service struct {
 	shares          *shares.Service
 	providerOAuth   *provideroauth.Service
 	providerNetwork outbound.Network
+	calendarInvites CalendarEventCreator
 	// remoteImageTimeout bounds one image proxy fetch.
 	remoteImageTimeout time.Duration
 	// imageSlots caps how many proxied images the Instance holds in memory
@@ -159,6 +163,7 @@ func NewService(opts Options) (*Service, error) {
 		shares:             opts.Shares,
 		providerOAuth:      providerOAuthSvc,
 		providerNetwork:    opts.ProviderNetwork,
+		calendarInvites:    opts.CalendarInvites,
 		remoteImageTimeout: opts.RemoteImageTimeout,
 		imageSlots:         make(chan struct{}, remoteImageSlots),
 		onSyncActivity:     opts.OnSyncActivity,
