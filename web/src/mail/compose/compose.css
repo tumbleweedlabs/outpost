@@ -213,9 +213,23 @@
 
   .compose-tool[aria-pressed="true"],
   .compose-tool[aria-expanded="true"],
-  .compose-footer .icon-button[aria-expanded="true"] {
+  .compose-footer .icon-button[aria-expanded="true"],
+  .compose-footer .ui-icon-button[aria-expanded="true"] {
     background: var(--bg-active);
     color: var(--text-primary);
+  }
+
+  /* Floating :shortcode: autocomplete listbox host (top-layer manual popover). */
+  .compose-emoji-shortcode-host {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    overflow: visible;
+    z-index: 40;
   }
 
   .compose-toolbar-sep {

@@ -1,9 +1,11 @@
-import { ExternalLink, Maximize2, Minimize2, Minus, Trash2, X } from 'lucide-react';
+import { ExternalLink, Maximize2, Minimize2, Minus, Smile, Trash2, X } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { apiClient } from '../../api/client';
 import { preferencesQuery, useCapabilities } from '../../api/queries';
 import { requireData } from '../../api/result';
+import { EmojiPickerPopover } from '../../components/emoji';
+import { IconButton } from '../../components/ui/icon-button';
 import type { Item } from '../../drive/listing';
 import type { ShareLink } from '../../drive/shares';
 import { formatSize } from '../../drive/views';
@@ -15,10 +17,11 @@ import { attachFromDrive, attachmentFromDraft, isBlank, isDiscardableNewDraft, s
 import { ComposeDriveActions } from './drive-attach';
 import { SaveConflict, SaveStatus, useAutosave, useDraft } from './autosave';
 import { ComposeEditor, SignatureMenu } from './editor';
+import { resolveEmojiPickerFinalFocus } from './compose-emoji';
 import { chosenIdentity, defaultFromAccountID, FromPicker, type FromChoice } from './from-picker';
 import { cannotSendReason, useMailIdentities, useOwnName } from '../identities';
 import { pinCursor } from './inline-image';
-import { hasFormatting, htmlToPlainText, plainTextToHTML, PlainTextBody, PlainTextSwitch, PlainTextWarning } from './plain-text';
+import { hasFormatting, htmlToPlainText, plainTextToHTML, PlainTextBody, PlainTextSwitch, PlainTextWarning, type PlainTextBodyHandle } from './plain-text';
 import type { Editor } from '@tiptap/react';
 import { QuotedOriginal } from './quoted-original';
 import {
@@ -133,6 +136,7 @@ export function ComposeSheet({
   const closingNow = useRef(false);
   const closeFailed = useRef(false);
   const editorRef = useRef<Editor | null>(null);
+  const plainBodyRef = useRef<PlainTextBodyHandle | null>(null);
   const [uploads, setUploads] = useState<PendingUpload[]>([]);
   const uploadsCountRef = useRef(0);
   uploadsCountRef.current = uploads.length;
@@ -958,7 +962,7 @@ export function ComposeSheet({
           onCancel={() => setPlainWarning(null)} />
       )}
       {plain ? (
-        <PlainTextBody value={fields.bodyText} labelledBy={bodyLabelID}
+        <PlainTextBody ref={plainBodyRef} value={fields.bodyText} labelledBy={bodyLabelID}
           autoFocus={replyKind !== undefined && fields.to.length > 0}
           onChange={(bodyText) => update(latest.current.plainText === null && latest.current.bodyHTML !== ''
             ? { bodyText, bodyHTML: '' }
@@ -1009,6 +1013,30 @@ export function ComposeSheet({
             onAttachDriveItem={attachDriveItem}
             onInsertShareLink={insertShareLink}
           />
+          {plain && (
+            <EmojiPickerPopover
+              label="Insert emoji"
+              side="top"
+              align="start"
+              finalFocus={() => resolveEmojiPickerFinalFocus(plainBodyRef.current?.getElement() ?? null)}
+              onOpenChange={(open) => {
+                if (open) plainBodyRef.current?.closeShortcodeMenu();
+              }}
+              onSelect={(emoji) => plainBodyRef.current?.insertText(emoji)}
+              trigger={
+                <IconButton
+                  icon={Smile}
+                  label="Insert emoji"
+                  size={15}
+                  disabled={busy}
+                  data-testid="compose-insert-emoji"
+                  onMouseDown={(event) => {
+                    if (event.button === 0) event.preventDefault();
+                  }}
+                />
+              }
+            />
+          )}
           {plain && signatureMenu}
         </div>
         <PlainTextSwitch checked={plain} onChange={(next) => setPlainText(next)} disabled={busy} />
