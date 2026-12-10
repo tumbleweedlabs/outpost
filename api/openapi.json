@@ -3327,18 +3327,20 @@
             "minLength": 1,
             "type": "string"
           },
+          "new_signature_id": {
+            "description": "Default signature for new messages (sig_...), or empty for none.",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "reply_signature_id": {
+            "description": "Default signature for replies and forwards (sig_...), or empty for none.",
+            "maxLength": 64,
+            "type": "string"
+          },
           "reply_to": {
             "description": "The Reply-To address, or empty for none.",
             "maxLength": 320,
             "type": "string"
-          },
-          "signature_html": {
-            "description": "The signature as HTML. It is cleaned like a composed body.",
-            "type": "string"
-          },
-          "signature_on_replies": {
-            "description": "Also add the signature to replies and forwards. Defaults to true.",
-            "type": "boolean"
           }
         },
         "required": [
@@ -7034,20 +7036,32 @@
             "description": "The account's own address. It can't be removed and its email can't change.",
             "type": "boolean"
           },
+          "new_signature_html": {
+            "description": "Resolved HTML of the default signature for new messages, or empty.",
+            "type": "string"
+          },
+          "new_signature_id": {
+            "description": "Default signature for new messages (sig_...), or empty for none.",
+            "type": "string"
+          },
+          "new_signature_text": {
+            "description": "Resolved plain text of the default signature for new messages, or empty.",
+            "type": "string"
+          },
+          "reply_signature_html": {
+            "description": "Resolved HTML of the default signature for replies and forwards, or empty.",
+            "type": "string"
+          },
+          "reply_signature_id": {
+            "description": "Default signature for replies and forwards (sig_...), or empty for none.",
+            "type": "string"
+          },
+          "reply_signature_text": {
+            "description": "Resolved plain text of the default signature for replies and forwards, or empty.",
+            "type": "string"
+          },
           "reply_to": {
             "description": "The Reply-To address, or empty for none.",
-            "type": "string"
-          },
-          "signature_html": {
-            "description": "The signature, cleaned like a composed body.",
-            "type": "string"
-          },
-          "signature_on_replies": {
-            "description": "Also add the signature to replies and forwards, not only new messages.",
-            "type": "boolean"
-          },
-          "signature_text": {
-            "description": "The signature as plain text, for plain-text messages.",
             "type": "string"
           },
           "updated_at": {
@@ -7060,9 +7074,12 @@
           "email",
           "display_name",
           "reply_to",
-          "signature_html",
-          "signature_text",
-          "signature_on_replies",
+          "new_signature_id",
+          "reply_signature_id",
+          "new_signature_html",
+          "new_signature_text",
+          "reply_signature_html",
+          "reply_signature_text",
           "is_primary",
           "etag",
           "created_at",
@@ -8075,11 +8092,11 @@
             "type": "array"
           },
           "body_html": {
-            "description": "What the reply's body starts with in HTML: the identity's signature in a div marked data-signature, or empty.",
+            "description": "What the reply's body starts with in HTML: the identity's reply signature in a div marked data-signature, or empty.",
             "type": "string"
           },
           "body_text": {
-            "description": "What the reply's body starts with in plain text: the signature after a \"-- \" line, or empty.",
+            "description": "What the reply's body starts with in plain text: the reply signature after a \"-- \" line, or empty.",
             "type": "string"
           },
           "cc": {
@@ -8097,6 +8114,10 @@
           },
           "quote_html": {
             "description": "The original message, cleaned down to plain formatting, to quote below the reply. It has no images, styles or scripts.",
+            "type": "string"
+          },
+          "reply_signature_id": {
+            "description": "The default signature seeded for this reply or forward (sig_...), or empty.",
             "type": "string"
           },
           "source_kind": {
@@ -8134,6 +8155,7 @@
           "source_message_id",
           "source_kind",
           "attachments",
+          "reply_signature_id",
           "body_html",
           "body_text"
         ],
@@ -16648,17 +16670,20 @@
             "maxLength": 320,
             "type": "string"
           },
+          "new_signature_id": {
+            "description": "Default signature for new messages (sig_...). An empty value clears it.",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "reply_signature_id": {
+            "description": "Default signature for replies and forwards (sig_...). An empty value clears it.",
+            "maxLength": 64,
+            "type": "string"
+          },
           "reply_to": {
             "description": "An empty value removes the Reply-To.",
             "maxLength": 320,
             "type": "string"
-          },
-          "signature_html": {
-            "description": "An empty value removes the signature.",
-            "type": "string"
-          },
-          "signature_on_replies": {
-            "type": "boolean"
           }
         },
         "type": "object"

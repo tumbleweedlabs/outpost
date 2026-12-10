@@ -492,3 +492,39 @@ func TestReplySeedLocalizedHeader(t *testing.T) {
 		t.Errorf("unknown enum prefs quote = %q, want %q", seed.QuoteHTML, want)
 	}
 }
+
+func TestReplySeedUsesReplySignature(t *testing.T) {
+	t.Parallel()
+	newSig := sqlcgen.ListMailIdentitiesWithSignaturesRow{
+		ID:                 "sid_1",
+		NewSignatureID:     "sig_new",
+		NewSignatureHtml:   "<p>Formal New</p>",
+		NewSignatureText:   "Formal New",
+		ReplySignatureID:   "sig_reply",
+		ReplySignatureHtml: "<p>Quick Reply</p>",
+		ReplySignatureText: "Quick Reply",
+	}
+	sigID, html, text := replySignature(newSig)
+	if sigID != "sig_reply" || html != `<p></p><div data-signature=""><p>Quick Reply</p></div>` || text != "\n\n-- \nQuick Reply" {
+		t.Fatalf("replySignature(with reply) = (%q, %q, %q)", sigID, html, text)
+	}
+
+	// Only new_signature_id set: replies and forwards get no signature.
+	onlyNew := newSig
+	onlyNew.ReplySignatureID = ""
+	onlyNew.ReplySignatureHtml = ""
+	onlyNew.ReplySignatureText = ""
+	sigID, html, text = replySignature(onlyNew)
+	if sigID != "" || html != "" || text != "" {
+		t.Fatalf("replySignature(new only) = (%q, %q, %q), want all empty", sigID, html, text)
+	}
+
+	// Reply signature with an empty body produces no empty signature block.
+	emptyBody := newSig
+	emptyBody.ReplySignatureHtml = ""
+	emptyBody.ReplySignatureText = ""
+	sigID, html, text = replySignature(emptyBody)
+	if sigID != "" || html != "" || text != "" {
+		t.Fatalf("replySignature(empty body) = (%q, %q, %q), want all empty", sigID, html, text)
+	}
+}

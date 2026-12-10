@@ -6400,12 +6400,12 @@ export interface components {
             display_name?: string;
             /** @description The From address. The account's mail server must let it send as this address. */
             email: string;
+            /** @description Default signature for new messages (sig_...), or empty for none. */
+            new_signature_id?: string;
+            /** @description Default signature for replies and forwards (sig_...), or empty for none. */
+            reply_signature_id?: string;
             /** @description The Reply-To address, or empty for none. */
             reply_to?: string;
-            /** @description The signature as HTML. It is cleaned like a composed body. */
-            signature_html?: string;
-            /** @description Also add the signature to replies and forwards. Defaults to true. */
-            signature_on_replies?: boolean;
         };
         CreateMailSignatureBody: {
             /** @description The signature as HTML. It is cleaned like a composed body. */
@@ -7661,14 +7661,20 @@ export interface components {
             id: string;
             /** @description The account's own address. It can't be removed and its email can't change. */
             is_primary: boolean;
+            /** @description Resolved HTML of the default signature for new messages, or empty. */
+            new_signature_html: string;
+            /** @description Default signature for new messages (sig_...), or empty for none. */
+            new_signature_id: string;
+            /** @description Resolved plain text of the default signature for new messages, or empty. */
+            new_signature_text: string;
+            /** @description Resolved HTML of the default signature for replies and forwards, or empty. */
+            reply_signature_html: string;
+            /** @description Default signature for replies and forwards (sig_...), or empty for none. */
+            reply_signature_id: string;
+            /** @description Resolved plain text of the default signature for replies and forwards, or empty. */
+            reply_signature_text: string;
             /** @description The Reply-To address, or empty for none. */
             reply_to: string;
-            /** @description The signature, cleaned like a composed body. */
-            signature_html: string;
-            /** @description Also add the signature to replies and forwards, not only new messages. */
-            signature_on_replies: boolean;
-            /** @description The signature as plain text, for plain-text messages. */
-            signature_text: string;
             updated_at: string;
         };
         MailInlineImageRef: {
@@ -7982,15 +7988,17 @@ export interface components {
             account_id: string;
             /** @description Forward: the original's files, to list by part_id as source_part_id in the draft's attachments. Empty for a reply. */
             attachments: components["schemas"]["MailAttachmentMeta"][];
-            /** @description What the reply's body starts with in HTML: the identity's signature in a div marked data-signature, or empty. */
+            /** @description What the reply's body starts with in HTML: the identity's reply signature in a div marked data-signature, or empty. */
             body_html: string;
-            /** @description What the reply's body starts with in plain text: the signature after a "-- " line, or empty. */
+            /** @description What the reply's body starts with in plain text: the reply signature after a "-- " line, or empty. */
             body_text: string;
             cc: components["schemas"]["MailAddress"][] | null;
             /** @description The Sending Identity the reply starts from (sid_...): the address the message was sent to, else the account's own. */
             identity_id: string;
             /** @description The original message, cleaned down to plain formatting, to quote below the reply. It has no images, styles or scripts. */
             quote_html: string;
+            /** @description The default signature seeded for this reply or forward (sig_...), or empty. */
+            reply_signature_id: string;
             /** @enum {string} */
             source_kind: "reply" | "reply_all" | "forward";
             /** @description The message being answered (msg_...). Pass it with source_kind when creating the draft. */
@@ -11153,11 +11161,12 @@ export interface components {
             display_name?: string;
             /** @description The From address. The primary identity's address can't change. */
             email?: string;
+            /** @description Default signature for new messages (sig_...). An empty value clears it. */
+            new_signature_id?: string;
+            /** @description Default signature for replies and forwards (sig_...). An empty value clears it. */
+            reply_signature_id?: string;
             /** @description An empty value removes the Reply-To. */
             reply_to?: string;
-            /** @description An empty value removes the signature. */
-            signature_html?: string;
-            signature_on_replies?: boolean;
         };
         UpdateMailMessageInputBody: {
             /** @description Set to true to mark read (\Seen) or false to mark unread. */

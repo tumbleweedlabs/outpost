@@ -2,9 +2,8 @@ import { apiClient } from '../../api/client';
 import { requireData, checkResponse } from '../../api/result';
 import type { components } from '../../api/schema';
 import { resolveDateTimePrefs } from '../../lib/date-time';
-import type { MailIdentity } from '../identities';
 import { addressOf } from './recipient-field';
-import { withoutSignatureHTML, withoutSignatureText } from './signature';
+import { withoutSignatureHTML, withoutSignatureText, type SignatureContent } from './signature';
 
 export type MailDraft = components['schemas']['MailDraftResource'];
 export type MailOutboxEntry = components['schemas']['MailOutboxResource'];
@@ -133,7 +132,7 @@ export function keptFiles(fields: ComposeFields, stored: MailDraft | null): Comp
 
 // An editor with nothing typed still holds an empty paragraph, and a new
 // message holds its identity's signature (signature, while untouched).
-export function isBlank(fields: ComposeFields, signature?: MailIdentity): boolean {
+export function isBlank(fields: ComposeFields, signature?: SignatureContent): boolean {
   const strippedHTML = fields.plainText ? '' : withoutSignatureHTML(fields.bodyHTML, signature);
   const text = fields.plainText
     ? withoutSignatureText(fields.bodyText, signature).trim()
@@ -159,7 +158,7 @@ export function isDiscardableNewDraft({
   isReopenedDraft: boolean;
   isReplyOrForward: boolean;
   fields: ComposeFields;
-  signature?: MailIdentity;
+  signature?: SignatureContent;
   hasUncommittedRecipients: boolean;
   hasUploads: boolean;
 }): boolean {

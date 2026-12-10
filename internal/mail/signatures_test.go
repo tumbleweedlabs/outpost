@@ -228,14 +228,14 @@ func TestSignatureDeleteClearsIdentityRefs(t *testing.T) {
 		}
 		if _, err := q.CreateMailIdentity(ctx, sqlcgen.CreateMailIdentityParams{
 			ID: aliasMixedID, WorkspaceID: workspaceID, MailAccountID: acctID,
-			Email: "mixed@example.test", DisplayName: "Mixed", SignatureOnReplies: true,
+			Email: "mixed@example.test", DisplayName: "Mixed",
 			CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
 			return err
 		}
 		if _, err := q.CreateMailIdentity(ctx, sqlcgen.CreateMailIdentityParams{
 			ID: aliasOtherID, WorkspaceID: workspaceID, MailAccountID: acctID,
-			Email: "other@example.test", DisplayName: "Other", SignatureOnReplies: true,
+			Email: "other@example.test", DisplayName: "Other",
 			CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
 			return err

@@ -774,6 +774,13 @@ test('discards blank signature-only new drafts on Escape, Close, flush, and pop-
   });
   const account = await connectSendingAccount(context, origin, fakeMail);
 
+  const sigResp = await context.request.post(`${origin}/api/v1/mail/signatures`, {
+    headers: { Origin: origin },
+    data: { name: 'Alice Default', body_html: '<p>Best,<br>Alice</p>' },
+  });
+  await expect(sigResp).toBeOK();
+  const createdSig = (await sigResp.json()) as { id: string };
+
   const identitiesResp = await context.request.get(`${origin}/api/v1/mail/identities`);
   await expect(identitiesResp).toBeOK();
   const primary = ((await identitiesResp.json()) as { items: { id: string; account_id: string; etag: string }[] }).items
@@ -781,8 +788,8 @@ test('discards blank signature-only new drafts on Escape, Close, flush, and pop-
   const sigPatch = await context.request.patch(`${origin}/api/v1/mail/identities/${primary.id}`, {
     headers: { Origin: origin, 'If-Match': primary.etag },
     data: {
-      signature_html: '<p>Best,<br>Alice</p>',
-      signature_on_replies: true,
+      new_signature_id: createdSig.id,
+      reply_signature_id: createdSig.id,
     },
   });
   await expect(sigPatch).toBeOK();
