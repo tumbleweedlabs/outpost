@@ -1908,12 +1908,12 @@ test.describe('Drive', () => {
     expect(barBox.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height - 1);
     expect(Math.abs(barBox.y - frameBox.y)).toBeLessThanOrEqual(1);
 
-    // Desktop toolbar buttons use compact 30–32px heights.
+    // Workspace Header Upload/+ New uses the uniform 36px header control size; Drive Pillar bar buttons stay compact 30–32px.
+    const headerNewBox = (await page.getByTestId('header-new-primary').boundingBox())!;
+    expect(Math.round(headerNewBox.height)).toBe(36);
     const controls = page.getByRole('group', { name: 'Drive controls' });
     for (const button of [
       page.getByTestId('sidebar-toggle'),
-      page.getByRole('button', { name: 'Upload', exact: true }),
-      page.getByRole('button', { name: 'New', exact: true }),
       controls.getByRole('button', { name: 'View', exact: true }),
       controls.getByRole('button', { name: 'Details', exact: true }),
       controls.getByRole('button', { name: 'More', exact: true }),

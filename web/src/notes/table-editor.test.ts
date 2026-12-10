@@ -1,5 +1,5 @@
 import { redo, undo } from '@codemirror/commands';
-import { syntaxTree } from '@codemirror/language';
+import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { Compartment, EditorSelection, EditorState, Transaction } from '@codemirror/state';
 import { Decoration } from '@codemirror/view';
 import { describe, expect, it } from 'vitest';
@@ -80,10 +80,15 @@ function hasReadOnlyTableWidget(state: EditorState): boolean {
   return found && !state.facet(interactiveTableEditorEnabled);
 }
 
+function finishParse(state: EditorState): EditorState {
+  ensureSyntaxTree(state, state.doc.length, 10_000);
+  return state.update({}).state;
+}
+
 function makeNotesState(doc: string, options: { mode?: 'styled' | 'raw'; readOnly?: boolean; onToggleMode?: () => void } = {}) {
   const modeCompartment = new Compartment();
   const readOnlyCompartment = new Compartment();
-  const state = createMarkdownEditorState({
+  const state = finishParse(createMarkdownEditorState({
     doc,
     mode: options.mode ?? 'styled',
     modeCompartment,
@@ -91,7 +96,7 @@ function makeNotesState(doc: string, options: { mode?: 'styled' | 'raw'; readOnl
     resourceExtensions: readOnlyCompartment.of([
       EditorState.readOnly.of(Boolean(options.readOnly)),
     ]),
-  });
+  }));
   return { state, modeCompartment, readOnlyCompartment };
 }
 
@@ -129,24 +134,24 @@ describe('table-editor: surface scoping and StateField behavior', () => {
   });
 
   it('activates interactive TableEditorWidget in Scratchpad and Workbench, while Task descriptions keep TableWidget', () => {
-    const scratchpad = createStandaloneMarkdownState({
+    const scratchpad = finishParse(createStandaloneMarkdownState({
       doc: SAMPLE_TABLE,
       surface: 'scratchpad',
-    });
+    }));
     expect(scratchpad.facet(interactiveTableEditorEnabled)).toBe(true);
     expect(collectTableEditorWidgets(scratchpad)).toHaveLength(1);
 
-    const workbench = createStandaloneMarkdownState({
+    const workbench = finishParse(createStandaloneMarkdownState({
       doc: SAMPLE_TABLE,
       surface: 'workbench',
-    });
+    }));
     expect(workbench.facet(interactiveTableEditorEnabled)).toBe(true);
     expect(collectTableEditorWidgets(workbench)).toHaveLength(1);
 
-    const task = createStandaloneMarkdownState({
+    const task = finishParse(createStandaloneMarkdownState({
       doc: SAMPLE_TABLE,
       surface: 'task',
-    });
+    }));
     expect(task.facet(interactiveTableEditorEnabled)).toBe(false);
     expect(collectTableEditorWidgets(task)).toHaveLength(0);
     expect(hasReadOnlyTableWidget(task)).toBe(true);
