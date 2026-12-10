@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/testutil/davinterop"
 )
 
@@ -121,6 +122,17 @@ func (v vdirsyncer) collection(t *testing.T) string {
 	return dirs[0]
 }
 
+// collectionNamed returns the synced local folder for one named collection.
+func (v vdirsyncer) collectionNamed(t *testing.T, name string) string {
+	t.Helper()
+	dir := filepath.Join(v.files, name)
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		dirs, _ := filepath.Glob(filepath.Join(v.files, "*"))
+		t.Fatalf("expected synced collection %q (found %v): %v", name, dirs, err)
+	}
+	return dir
+}
+
 // writeFile replaces a file through a rename, so vdirsyncer sees a new version
 // however coarse the file system's timestamps are.
 func writeFile(t *testing.T, path, content string) {
@@ -144,25 +156,27 @@ func assertQuietSync(t *testing.T, out string) {
 }
 
 // TestInteropVdirsyncerCalDAV checks Outpost's CalDAV server with vdirsyncer:
-// discovery, the first download, changes in both directions and a quiet
-// repeat sync. It syncs the Calendar a new Workspace starts with, which is the
-// only collection vdirsyncer finds.
+// discovery (both the starting writable Calendar and the built-in read-only
+// _birthdays collection), the first download, changes in both directions,
+// Birthdays projection/tombstone sync, and a quiet repeat sync.
 func TestInteropVdirsyncerCalDAV(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
 	api := twoWayFixture{davConnectFixture: davConnectFixture{isolationFixture: f}}
-	cal, _ := requireStartingCollections(t, f.ti, f.aliceCookie)
+	cal, book := requireStartingCollections(t, f.ti, f.aliceCookie)
 	made := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "icalendar": scopedCalendarFixture(
 		"UID:outpost-made@example.test", "DTSTART;VALUE=DATE:20270401", "SUMMARY:Made in Outpost",
 	)}, "")
 	v := newVdirsyncer(t, f, "caldav", ".ics")
 	v.sync(t)
+	calDir := v.collectionNamed(t, cal.Slug)
+	_ = v.collectionNamed(t, "_birthdays")
 	path, content := v.file(t, "UID:outpost-made@example.test")
 	assertContains(t, content, "SUMMARY:Made in Outpost")
 
 	// Local files reach Outpost.
 	writeFile(t, path, strings.Replace(content, "SUMMARY:Made in Outpost", "SUMMARY:Edited in vdirsyncer", 1))
-	writeFile(t, filepath.Join(v.collection(t), "local-made.ics"), providerEvent("local-made@example.test", "Made in vdirsyncer", "20270402"))
+	writeFile(t, filepath.Join(calDir, "local-made.ics"), providerEvent("local-made@example.test", "Made in vdirsyncer", "20270402"))
 	v.sync(t)
 	events := subscriptionEvents(t, f)
 	local := events["Made in vdirsyncer"]
@@ -193,6 +207,40 @@ func TestInteropVdirsyncerCalDAV(t *testing.T) {
 	if events := subscriptionEvents(t, f); len(events) != 1 || events["Second from Outpost"].ID == "" {
 		t.Fatalf("Outpost should keep only the event whose file is left: %+v", events)
 	}
+	assertQuietSync(t, v.sync(t))
+
+	// Contact birthdays flow into the read-only _birthdays collection and
+	// disappear when a Contact is deleted. Keep a second birthday Contact so
+	// deleting Ada (2 -> 1) does not trip vdirsyncer's empty-storage guard.
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, addressBooksPath+"/"+book.ID+"/contacts", map[string]any{
+		"first_name": "Ada",
+		"details":    []contacts.Detail{{Kind: "BDAY", Line: -1, Value: "1996-03-14"}},
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
+	ada := decodeIsolation[struct{ ID string }](t, body)
+	adaETag := resp.Header.Get("ETag")
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, addressBooksPath+"/"+book.ID+"/contacts", map[string]any{
+		"first_name": "Grace",
+		"details":    []contacts.Detail{{Kind: "BDAY", Line: -1, Value: "--1209"}},
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
+	grace := decodeIsolation[struct{ ID string }](t, body)
+	v.sync(t)
+	bdayPath, bdayContent := v.file(t, "UID:outpost-birthday-"+ada.ID+"@outpost.local")
+	if filepath.Dir(bdayPath) != v.collectionNamed(t, "_birthdays") {
+		t.Fatalf("birthday synced into unexpected folder: %s", bdayPath)
+	}
+	assertContains(t, bdayContent, "DTSTART;VALUE=DATE:19960314", "DTEND;VALUE=DATE:19960315", "RRULE:FREQ=YEARLY", "SUMMARY:Ada’s birthday")
+	_, graceContent := v.file(t, "UID:outpost-birthday-"+grace.ID+"@outpost.local")
+	assertContains(t, graceContent, "DTSTART;VALUE=DATE:20001209", "DTEND;VALUE=DATE:20001210", "RRULE:FREQ=YEARLY", "SUMMARY:Grace’s birthday")
+	assertQuietSync(t, v.sync(t))
+
+	api.change(t, http.MethodDelete, contactsPath+"/"+ada.ID, adaETag, nil, 204, "")
+	v.sync(t)
+	if _, err := os.Stat(bdayPath); !os.IsNotExist(err) {
+		t.Fatalf("deleted Contact birthday still present locally: %s (%v)", bdayPath, err)
+	}
+	v.file(t, "UID:outpost-birthday-"+grace.ID+"@outpost.local")
 	assertQuietSync(t, v.sync(t))
 }
 

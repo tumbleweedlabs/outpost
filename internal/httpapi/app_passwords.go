@@ -10,6 +10,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/dav"
 	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
+	"github.com/tumbleweedlabs/outpost/internal/virtualdav"
 )
 
 type createAppPasswordInput struct {
@@ -132,13 +133,22 @@ func registerAppPasswords(authedAPI huma.API, deps Dependencies) {
 	})
 }
 
+// DAVVirtualCalendar describes one built-in read-only virtual CalDAV collection
+// currently exposed for the authenticated User.
+type DAVVirtualCalendar struct {
+	Kind string `json:"kind" enum:"birthdays,tasks" doc:"Built-in read-only virtual Calendar identifier."`
+	Name string `json:"name" doc:"Display name of the virtual Calendar."`
+	URL  string `json:"url" format:"uri" doc:"Stable CalDAV collection URL for this virtual Calendar."`
+}
+
 type davSetupOutput struct {
 	CacheControl string `header:"Cache-Control"`
 	Body         struct {
-		ServerURL       string `json:"server_url" format:"uri" doc:"Stable DAV principal URL on the configured public origin. CalDAV and CardDAV clients discover Calendars and Address Books from it."`
-		Username        string `json:"username" doc:"Stable username for CalDAV and CardDAV Basic authentication with an App Password."`
-		CalendarHomeURL string `json:"calendar_home_url" format:"uri" doc:"Stable URL of the CalDAV collection that holds every Calendar exposed over DAV."`
-		ContactsHomeURL string `json:"contacts_home_url" format:"uri" doc:"Stable URL of the CardDAV collection that holds every Address Book."`
+		ServerURL        string               `json:"server_url" format:"uri" doc:"Stable DAV principal URL on the configured public origin. CalDAV and CardDAV clients discover Calendars and Address Books from it."`
+		Username         string               `json:"username" doc:"Stable username for CalDAV and CardDAV Basic authentication with an App Password."`
+		CalendarHomeURL  string               `json:"calendar_home_url" format:"uri" doc:"Stable URL of the CalDAV collection that holds every Calendar exposed over DAV."`
+		ContactsHomeURL  string               `json:"contacts_home_url" format:"uri" doc:"Stable URL of the CardDAV collection that holds every Address Book."`
+		VirtualCalendars []DAVVirtualCalendar `json:"virtual_calendars" nullable:"false" doc:"Built-in read-only virtual Calendars currently exposed over CalDAV."`
 	}
 }
 
@@ -154,11 +164,29 @@ func registerDAVSetup(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, mapAuthError(ctx, deps.Logger, err)
 		}
+		publicURL := deps.Config().PublicURL
+		virtualCalendars := []DAVVirtualCalendar{}
+		if deps.Settings != nil {
+			if settingsSvc := deps.Settings(); settingsSvc != nil {
+				prefs, err := settingsSvc.Preferences(ctx, principal.WorkspaceID)
+				if err != nil {
+					return nil, mapSettingsError(ctx, deps.Logger, err)
+				}
+				if prefs.CalendarBirthdaysEnabled && prefs.CalendarBirthdaysDAVExposed {
+					virtualCalendars = append(virtualCalendars, DAVVirtualCalendar{
+						Kind: virtualdav.KindBirthdays,
+						Name: dav.BirthdaysDisplayName,
+						URL:  publicURL + dav.CalendarPath(handle, virtualdav.SlugBirthdays),
+					})
+				}
+			}
+		}
 		out := &davSetupOutput{CacheControl: "private, no-store"}
-		out.Body.ServerURL = deps.Config().PublicURL + dav.PrincipalPath(handle)
+		out.Body.ServerURL = publicURL + dav.PrincipalPath(handle)
 		out.Body.Username = handle
-		out.Body.CalendarHomeURL = deps.Config().PublicURL + dav.CalendarHomePath(handle)
-		out.Body.ContactsHomeURL = deps.Config().PublicURL + dav.ContactsHomePath(handle)
+		out.Body.CalendarHomeURL = publicURL + dav.CalendarHomePath(handle)
+		out.Body.ContactsHomeURL = publicURL + dav.ContactsHomePath(handle)
+		out.Body.VirtualCalendars = virtualCalendars
 		return out, nil
 	})
 }

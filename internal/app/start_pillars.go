@@ -10,6 +10,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/dav"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
@@ -318,13 +319,26 @@ func (i *Instance) startDAV(
 	authSvc *auth.Service,
 	calendarSvc *calendar.Service,
 	contactsSvc *contacts.Service,
+	settingsSvc *settings.Service,
 ) (*dav.Handler, error) {
 	davHandler, err := dav.NewHandler(dav.Options{
 		Store:    store,
 		Auth:     davAuthAdapter{auth: authSvc},
 		Calendar: calendarSvc,
 		Contacts: contactsSvc,
-		Logger:   logging.WithSubsystem(i.logger, "dav"),
+		VirtualCalendarPreferences: func(prefCtx context.Context, q *sqlcgen.Queries, workspaceID string) (dav.VirtualCalendarPreferences, error) {
+			prefs, perr := settingsSvc.PreferencesTx(prefCtx, q, workspaceID)
+			if perr != nil {
+				return dav.VirtualCalendarPreferences{}, perr
+			}
+			return dav.VirtualCalendarPreferences{
+				BirthdaysEnabled:    prefs.CalendarBirthdaysEnabled,
+				BirthdaysDAVExposed: prefs.CalendarBirthdaysDAVExposed,
+				TasksEnabled:        prefs.CalendarTasksEnabled,
+				TasksDAVExposed:     prefs.CalendarTasksDAVExposed,
+			}, nil
+		},
+		Logger: logging.WithSubsystem(i.logger, "dav"),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("app: init DAV handler: %w", err)
