@@ -127,7 +127,7 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
   const scratchpadPanelId = useId();
 
   const drawerRef = useRef<HTMLElement>(null);
-  const pinButtonRef = useRef<HTMLButtonElement>(null);
+  const pinHadFocusRef = useRef(false);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const tasksTabRef = useRef<HTMLButtonElement>(null);
   const scratchpadTabRef = useRef<HTMLButtonElement>(null);
@@ -152,17 +152,15 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
 
   // If the Pin button holds focus when the viewport narrows below 1440px and
   // the button unmounts, move focus to the close button so focus never drops to <body>.
-  const shouldRestoreFocusToClose =
-    !canDock
-    && pinButtonRef.current !== null
-    && typeof document !== 'undefined'
-    && document.activeElement === pinButtonRef.current;
-
   useLayoutEffect(() => {
-    if (shouldRestoreFocusToClose && showDrawer) {
-      closeButtonRef.current?.focus({ preventScroll: true });
+    if (!canDock && showDrawer && pinHadFocusRef.current) {
+      pinHadFocusRef.current = false;
+      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      if (active === null || active === document.body) {
+        closeButtonRef.current?.focus({ preventScroll: true });
+      }
     }
-  }, [shouldRestoreFocusToClose, showDrawer]);
+  }, [canDock, showDrawer]);
 
   const tasksTimezone = useTasksTimezone(userID);
   const today = useLocalToday(userID, tasksTimezone);
@@ -395,12 +393,19 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
                   label={pinned ? 'Unpin Workbench (float over page)' : 'Pin Workbench (dock beside page)'}
                 >
                   <button
-                    ref={pinButtonRef}
                     type="button"
                     className="icon-button workbench-pin"
                     data-testid="workbench-pin"
                     aria-label="Pin Workbench"
                     aria-pressed={pinned}
+                    onFocus={() => {
+                      pinHadFocusRef.current = true;
+                    }}
+                    onBlur={(event) => {
+                      if (event.currentTarget.isConnected) {
+                        pinHadFocusRef.current = false;
+                      }
+                    }}
                     onClick={() => togglePinned()}
                   >
                     {pinned ? (
