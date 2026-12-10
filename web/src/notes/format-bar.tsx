@@ -11,7 +11,7 @@
  */
 import type { EditorState, StateCommand } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
-import { Bold, CaseSensitive, Check, Italic, Link2, ListChecks, Minus, Plus, type LucideIcon } from 'lucide-react';
+import { AtSign, Bold, CaseSensitive, Check, Italic, Link2, ListChecks, Minus, Plus, type LucideIcon } from 'lucide-react';
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { IconButton } from '../components/ui/icon-button';
 import {
@@ -35,6 +35,7 @@ import {
   setBlockStyle,
   type BlockStyle,
 } from './format-commands';
+import { openItemLinkPicker } from './item-link-autocomplete';
 import { installToolbarNavigation, syncToolbarTabStops } from './styled-actions';
 import { useMediaQuery } from './use-media-query';
 
@@ -58,7 +59,9 @@ export function sameFormatState(a: FormatState, b: FormatState) {
 export type FormatBarSurface = 'notes' | 'drive' | 'scratchpad' | 'workbench' | 'task';
 
 export interface FormatBarCapabilities {
-  /** Exposes block-insert controls (Horizontal rule, and upcoming @ / Table). */
+  /** Exposes the @ ("Link Outpost item") insert control. */
+  insertItemLink: boolean;
+  /** Exposes block-insert controls (Horizontal rule, and upcoming Table). */
   insertHorizontalRule: boolean;
   /** Prefer collapsing secondary insert controls into the Insert menu on narrow surfaces. */
   compactInsert: boolean;
@@ -67,13 +70,13 @@ export interface FormatBarCapabilities {
 export function formatBarCapabilities(surface: FormatBarSurface): FormatBarCapabilities {
   switch (surface) {
     case 'task':
-      return { insertHorizontalRule: false, compactInsert: false };
+      return { insertItemLink: false, insertHorizontalRule: false, compactInsert: false };
     case 'workbench':
-      return { insertHorizontalRule: true, compactInsert: true };
+      return { insertItemLink: true, insertHorizontalRule: true, compactInsert: true };
     case 'notes':
     case 'drive':
     case 'scratchpad':
-      return { insertHorizontalRule: true, compactInsert: false };
+      return { insertItemLink: true, insertHorizontalRule: true, compactInsert: false };
   }
 }
 
@@ -152,6 +155,18 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
 
   const insertActions = useMemo<FormatBarInsertAction[]>(() => {
     const actions: FormatBarInsertAction[] = [];
+    if (capabilities.insertItemLink) {
+      actions.push({
+        id: 'item-link',
+        label: 'Link Outpost item',
+        icon: AtSign,
+        run: () => {
+          const view = viewRef.current;
+          if (!view || disabled) return;
+          openItemLinkPicker(view);
+        },
+      });
+    }
     if (capabilities.insertHorizontalRule) {
       actions.push({
         id: 'horizontal-rule',
@@ -169,7 +184,7 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
       actions.push(...extraInsertActions);
     }
     return actions;
-  }, [capabilities.insertHorizontalRule, disabled, extraInsertActions, viewRef]);
+  }, [capabilities.insertHorizontalRule, capabilities.insertItemLink, disabled, extraInsertActions, viewRef]);
 
   const useInsertMenu = insertActions.length > 0 && (capabilities.compactInsert || isPhone || containerOverflow);
   const useInsertMenuRef = useRef(useInsertMenu);

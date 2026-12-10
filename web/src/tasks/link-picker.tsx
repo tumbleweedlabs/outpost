@@ -31,6 +31,8 @@ export interface LinkCandidate {
   title: string;
   subtitle?: string;
   taskRef?: string;
+  recurrenceID?: string;
+  date?: string;
 }
 
 export interface LinkCandidateGroup {
@@ -155,6 +157,8 @@ export function mapSearchResultsToLinkCandidates(
       targetID: hit.id,
       title: hit.summary_highlight?.text || 'Untitled event',
       subtitle: [hit.calendar, day].filter(Boolean).join(' · ') || undefined,
+      ...(hit.recurrence_id ? { recurrenceID: hit.recurrence_id } : {}),
+      ...(day ? { date: day } : {}),
     });
   }
   if (events.length > 0) groups.push({ kind: 'event', label: KIND_GROUP_LABELS.event, items: events });

@@ -145,7 +145,7 @@ for (const mode of ['Styled', 'Raw'] as const) {
     await editor.press('ControlOrMeta+End');
     await page.keyboard.type('Shop');
     for (let count = 0; count < 4; count++) await editor.press('Shift+ArrowLeft');
-    await bar.getByRole('button', { name: 'Link' }).click();
+    await bar.getByRole('button', { name: 'Link', exact: true }).click();
     await page.keyboard.type('https://shop.example');
     await expect.poll(saved).toBe('## Plan\n\n- [ ] Milk **fresh** and *cheap*\n[Shop](https://shop.example)');
 
@@ -944,11 +944,16 @@ test('inserts horizontal rules from the Formatting Bar in Notes, Scratchpad, and
 
   // Keyboard toolbar navigation moves across primary and insert buttons cleanly.
   const textStyleBtn = bar.getByRole('button', { name: 'Text style' });
+  const itemLinkBtn = bar.getByRole('button', { name: 'Link Outpost item' });
   await textStyleBtn.focus();
   await page.keyboard.press('End');
   await expect(hrButton).toBeFocused();
   await page.keyboard.press('ArrowLeft');
-  await expect(bar.getByRole('button', { name: 'Link' })).toBeFocused();
+  await expect(itemLinkBtn).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(bar.getByRole('button', { name: 'Link', exact: true })).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(itemLinkBtn).toBeFocused();
   await page.keyboard.press('ArrowRight');
   await expect(hrButton).toBeFocused();
   await page.keyboard.press('ArrowRight');

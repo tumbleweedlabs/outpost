@@ -1,5 +1,5 @@
 import type { EditorView } from '@codemirror/view';
-import { AtSign, Table2 } from 'lucide-react';
+import { Table2 } from 'lucide-react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { TooltipProvider } from '../components/ui/icon-button';
@@ -29,12 +29,12 @@ function renderBar(surface: FormatBarSurface, extraInsertActions?: readonly Form
 }
 
 describe('formatBarCapabilities', () => {
-  it('enables horizontal rule on Notes, Drive, Scratchpad, and Workbench while excluding Task descriptions', () => {
-    expect(formatBarCapabilities('notes')).toEqual({ insertHorizontalRule: true, compactInsert: false });
-    expect(formatBarCapabilities('drive')).toEqual({ insertHorizontalRule: true, compactInsert: false });
-    expect(formatBarCapabilities('scratchpad')).toEqual({ insertHorizontalRule: true, compactInsert: false });
-    expect(formatBarCapabilities('workbench')).toEqual({ insertHorizontalRule: true, compactInsert: true });
-    expect(formatBarCapabilities('task')).toEqual({ insertHorizontalRule: false, compactInsert: false });
+  it('enables @ item link and horizontal rule on Notes, Drive, Scratchpad, and Workbench while excluding Task descriptions', () => {
+    expect(formatBarCapabilities('notes')).toEqual({ insertItemLink: true, insertHorizontalRule: true, compactInsert: false });
+    expect(formatBarCapabilities('drive')).toEqual({ insertItemLink: true, insertHorizontalRule: true, compactInsert: false });
+    expect(formatBarCapabilities('scratchpad')).toEqual({ insertItemLink: true, insertHorizontalRule: true, compactInsert: false });
+    expect(formatBarCapabilities('workbench')).toEqual({ insertItemLink: true, insertHorizontalRule: true, compactInsert: true });
+    expect(formatBarCapabilities('task')).toEqual({ insertItemLink: false, insertHorizontalRule: false, compactInsert: false });
   });
 });
 
@@ -116,15 +116,19 @@ describe('shouldCollapseFormatBarInsert', () => {
 
 describe('FormatBar rendering by surface', () => {
   for (const surface of ['notes', 'drive', 'scratchpad'] as const) {
-    it(`renders Horizontal rule inline on desktop ${surface} without aria-pressed`, () => {
+    it(`renders @ Link Outpost item and Horizontal rule inline on desktop ${surface} without aria-pressed`, () => {
       const html = renderBar(surface);
       expect(html).toContain(`data-format-surface="${surface}"`);
       expect(html).toContain('data-overflow="expanded"');
+      expect(html).toContain('aria-label="Link Outpost item"');
+      expect(html).toContain('data-insert-action="item-link"');
       expect(html).toContain('aria-label="Horizontal rule"');
       expect(html).toContain('data-insert-action="horizontal-rule"');
       expect(html).not.toContain('data-testid="notes-format-insert-trigger"');
-      // Action button must not carry aria-pressed.
+      // Action buttons must not carry aria-pressed.
+      const itemLinkButton = /<button[^>]*data-insert-action="item-link"[^>]*>/.exec(html)?.[0] ?? '';
       const hrButton = /<button[^>]*data-insert-action="horizontal-rule"[^>]*>/.exec(html)?.[0] ?? '';
+      expect(itemLinkButton).not.toContain('aria-pressed');
       expect(hrButton).not.toContain('aria-pressed');
     });
   }
@@ -135,26 +139,27 @@ describe('FormatBar rendering by surface', () => {
     expect(html).toContain('data-overflow="compact"');
     expect(html).toContain('data-testid="notes-format-insert-trigger"');
     expect(html).toContain('aria-label="Insert"');
+    expect(html).not.toContain('data-insert-action="item-link"');
     expect(html).not.toContain('data-insert-action="horizontal-rule"');
   });
 
-  it('keeps Task descriptions free of Horizontal rule and Insert menu controls', () => {
+  it('keeps Task descriptions free of @ item link, Horizontal rule, and Insert menu controls', () => {
     const html = renderBar('task');
     expect(html).toContain('data-format-surface="task"');
     expect(html).toContain('data-overflow="expanded"');
+    expect(html).not.toContain('Link Outpost item');
     expect(html).not.toContain('Horizontal rule');
     expect(html).not.toContain('notes-format-insert-trigger');
   });
 
-  it('integrates extraInsertActions (upcoming @ and Table buttons) into the same inline/compact Insert group', () => {
+  it('integrates extraInsertActions (upcoming Table button) alongside @ and Horizontal rule in the same inline/compact Insert group', () => {
     const futureActions: FormatBarInsertAction[] = [
-      { id: 'item-link', label: 'Link Outpost item', icon: AtSign, run: () => {} },
       { id: 'table', label: 'Insert table', icon: Table2, run: () => {} },
     ];
 
     const notesHtml = renderBar('notes', futureActions);
-    expect(notesHtml).toContain('data-insert-action="horizontal-rule"');
     expect(notesHtml).toContain('data-insert-action="item-link"');
+    expect(notesHtml).toContain('data-insert-action="horizontal-rule"');
     expect(notesHtml).toContain('data-insert-action="table"');
 
     const workbenchHtml = renderBar('workbench', futureActions);
