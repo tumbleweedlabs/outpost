@@ -29,12 +29,12 @@ function renderBar(surface: FormatBarSurface, extraInsertActions?: readonly Form
 }
 
 describe('formatBarCapabilities', () => {
-  it('enables @ item link and horizontal rule on Notes, Drive, Scratchpad, and Workbench while excluding Task descriptions', () => {
-    expect(formatBarCapabilities('notes')).toEqual({ insertItemLink: true, insertHorizontalRule: true, compactInsert: false });
-    expect(formatBarCapabilities('drive')).toEqual({ insertItemLink: true, insertHorizontalRule: true, compactInsert: false });
-    expect(formatBarCapabilities('scratchpad')).toEqual({ insertItemLink: true, insertHorizontalRule: true, compactInsert: false });
-    expect(formatBarCapabilities('workbench')).toEqual({ insertItemLink: true, insertHorizontalRule: true, compactInsert: true });
-    expect(formatBarCapabilities('task')).toEqual({ insertItemLink: false, insertHorizontalRule: false, compactInsert: false });
+  it('enables @ item link, Table, and Horizontal rule on Notes, Drive, Scratchpad, and Workbench while excluding Task descriptions', () => {
+    expect(formatBarCapabilities('notes')).toEqual({ insertItemLink: true, insertTable: true, insertHorizontalRule: true, compactInsert: false });
+    expect(formatBarCapabilities('drive')).toEqual({ insertItemLink: true, insertTable: true, insertHorizontalRule: true, compactInsert: false });
+    expect(formatBarCapabilities('scratchpad')).toEqual({ insertItemLink: true, insertTable: true, insertHorizontalRule: true, compactInsert: false });
+    expect(formatBarCapabilities('workbench')).toEqual({ insertItemLink: true, insertTable: true, insertHorizontalRule: true, compactInsert: true });
+    expect(formatBarCapabilities('task')).toEqual({ insertItemLink: false, insertTable: false, insertHorizontalRule: false, compactInsert: false });
   });
 });
 
@@ -116,56 +116,64 @@ describe('shouldCollapseFormatBarInsert', () => {
 
 describe('FormatBar rendering by surface', () => {
   for (const surface of ['notes', 'drive', 'scratchpad'] as const) {
-    it(`renders @ Link Outpost item and Horizontal rule inline on desktop ${surface} without aria-pressed`, () => {
+    it(`renders @ Link Outpost item, Table, and Horizontal rule inline on desktop ${surface} without aria-pressed`, () => {
       const html = renderBar(surface);
       expect(html).toContain(`data-format-surface="${surface}"`);
       expect(html).toContain('data-overflow="expanded"');
       expect(html).toContain('aria-label="Link Outpost item"');
       expect(html).toContain('data-insert-action="item-link"');
+      expect(html).toContain('aria-label="Table"');
+      expect(html).toContain('data-insert-action="table"');
       expect(html).toContain('aria-label="Horizontal rule"');
       expect(html).toContain('data-insert-action="horizontal-rule"');
       expect(html).not.toContain('data-testid="notes-format-insert-trigger"');
       // Action buttons must not carry aria-pressed.
       const itemLinkButton = /<button[^>]*data-insert-action="item-link"[^>]*>/.exec(html)?.[0] ?? '';
+      const tableButton = /<button[^>]*data-insert-action="table"[^>]*>/.exec(html)?.[0] ?? '';
       const hrButton = /<button[^>]*data-insert-action="horizontal-rule"[^>]*>/.exec(html)?.[0] ?? '';
       expect(itemLinkButton).not.toContain('aria-pressed');
+      expect(tableButton).not.toContain('aria-pressed');
       expect(hrButton).not.toContain('aria-pressed');
     });
   }
 
-  it('collapses secondary insert controls into the Insert menu on Workbench', () => {
+  it('collapses secondary insert controls (@, Table, Horizontal rule) into the Insert menu on Workbench', () => {
     const html = renderBar('workbench');
     expect(html).toContain('data-format-surface="workbench"');
     expect(html).toContain('data-overflow="compact"');
     expect(html).toContain('data-testid="notes-format-insert-trigger"');
     expect(html).toContain('aria-label="Insert"');
     expect(html).not.toContain('data-insert-action="item-link"');
+    expect(html).not.toContain('data-insert-action="table"');
     expect(html).not.toContain('data-insert-action="horizontal-rule"');
   });
 
-  it('keeps Task descriptions free of @ item link, Horizontal rule, and Insert menu controls', () => {
+  it('keeps Task descriptions free of @ item link, Table, Horizontal rule, and Insert menu controls', () => {
     const html = renderBar('task');
     expect(html).toContain('data-format-surface="task"');
     expect(html).toContain('data-overflow="expanded"');
     expect(html).not.toContain('Link Outpost item');
+    expect(html).not.toContain('data-insert-action="table"');
     expect(html).not.toContain('Horizontal rule');
     expect(html).not.toContain('notes-format-insert-trigger');
   });
 
-  it('integrates extraInsertActions (upcoming Table button) alongside @ and Horizontal rule in the same inline/compact Insert group', () => {
-    const futureActions: FormatBarInsertAction[] = [
-      { id: 'table', label: 'Insert table', icon: Table2, run: () => {} },
+  it('integrates extraInsertActions alongside @, Table, and Horizontal rule in the same inline/compact Insert group', () => {
+    const extraActions: FormatBarInsertAction[] = [
+      { id: 'custom-insert', label: 'Custom insert', icon: Table2, run: () => {} },
     ];
 
-    const notesHtml = renderBar('notes', futureActions);
+    const notesHtml = renderBar('notes', extraActions);
     expect(notesHtml).toContain('data-insert-action="item-link"');
-    expect(notesHtml).toContain('data-insert-action="horizontal-rule"');
     expect(notesHtml).toContain('data-insert-action="table"');
+    expect(notesHtml).toContain('data-insert-action="horizontal-rule"');
+    expect(notesHtml).toContain('data-insert-action="custom-insert"');
 
-    const workbenchHtml = renderBar('workbench', futureActions);
+    const workbenchHtml = renderBar('workbench', extraActions);
     expect(workbenchHtml).toContain('data-overflow="compact"');
     expect(workbenchHtml).toContain('data-testid="notes-format-insert-trigger"');
     expect(workbenchHtml).not.toContain('data-insert-action="item-link"');
     expect(workbenchHtml).not.toContain('data-insert-action="table"');
+    expect(workbenchHtml).not.toContain('data-insert-action="custom-insert"');
   });
 });

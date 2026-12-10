@@ -2,13 +2,20 @@ import { describe, expect, it } from 'vitest';
 import {
   alignmentToCssTextAlign,
   appendTableRow,
+  deleteTableColumn,
+  deleteTableRow,
   escapeTableCellText,
   getCellMarkdownOffset,
   getTableCellText,
   getTableColumnAlignment,
+  insertTableColumnLeft,
+  insertTableColumnRight,
+  insertTableRowAbove,
+  insertTableRowBelow,
   parseGfmTable,
   sanitizeTableCellText,
   serializeGfmTable,
+  setTableColumnAlignment,
   tableColumnCount,
   tableRowCount,
   unescapeTableCellText,
@@ -152,5 +159,166 @@ describe('table-model: pipe escaping and newline sanitization', () => {
     expect(source.slice(header1, header1 + 5)).toBe('Value');
     expect(source.slice(body0, body0 + 3)).toBe('eol');
     expect(source.slice(body1, body1 + 4)).toBe('crlf');
+  });
+});
+
+describe('table-model: structural row, column, and alignment mutations', () => {
+  it('inserts rows above and below body rows (and below header) while preserving untouched rows and CRLF byte-for-byte', () => {
+    const source = [
+      '| Key   | Value |',
+      '| :---- | ----: |',
+      '| one   | 1     |',
+      '| two   | 2     |',
+    ].join('\r\n');
+    const model = parseGfmTable(source)!;
+
+    // Cannot insert above the header row (row 0).
+    expect(insertTableRowAbove(model, 0)).toBe(model);
+    expect(insertTableRowAbove(model, 3)).toBe(model);
+
+    // Insert above body row 2 ("two").
+    const aboveTwo = insertTableRowAbove(model, 2);
+    expect(serializeGfmTable(aboveTwo)).toBe([
+      '| Key   | Value |',
+      '| :---- | ----: |',
+      '| one   | 1     |',
+      '|  |  |',
+      '| two   | 2     |',
+    ].join('\r\n'));
+
+    // Insert below header row (row 0 -> new first body row).
+    const belowHeader = insertTableRowBelow(model, 0);
+    expect(serializeGfmTable(belowHeader)).toBe([
+      '| Key   | Value |',
+      '| :---- | ----: |',
+      '|  |  |',
+      '| one   | 1     |',
+      '| two   | 2     |',
+    ].join('\r\n'));
+
+    // Insert below body row 1 ("one").
+    const belowOne = insertTableRowBelow(model, 1);
+    expect(serializeGfmTable(belowOne)).toBe([
+      '| Key   | Value |',
+      '| :---- | ----: |',
+      '| one   | 1     |',
+      '|  |  |',
+      '| two   | 2     |',
+    ].join('\r\n'));
+  });
+
+  it('deletes body rows without touching remaining rows and blocks deleting the header row', () => {
+    const source = '| Key   | Value |\n| :---- | ----: |\n| one   | 1     |\n| two   | 2     |';
+    const model = parseGfmTable(source)!;
+
+    expect(deleteTableRow(model, 0)).toBe(model);
+    expect(deleteTableRow(model, 3)).toBe(model);
+
+    const afterFirst = deleteTableRow(model, 1);
+    expect(serializeGfmTable(afterFirst)).toBe('| Key   | Value |\n| :---- | ----: |\n| two   | 2     |');
+
+    const headerOnly = deleteTableRow(afterFirst, 1);
+    expect(tableRowCount(headerOnly)).toBe(1);
+    expect(serializeGfmTable(headerOnly)).toBe('| Key   | Value |\n| :---- | ----: |');
+  });
+
+  it('inserts columns left and right preserving untouched cells and delimiter markers byte-for-byte', () => {
+    const source = '| Key   | Value |\r\n| :---- | ----: |\r\n| one   | 1     |';
+    const model = parseGfmTable(source)!;
+
+    const leftOfZero = insertTableColumnLeft(model, 0);
+    expect(tableColumnCount(leftOfZero)).toBe(3);
+    expect(serializeGfmTable(leftOfZero)).toBe(
+      '|  | Key   | Value |\r\n| --- | :---- | ----: |\r\n|  | one   | 1     |',
+    );
+    expect(parseGfmTable(serializeGfmTable(leftOfZero))).not.toBeNull();
+
+    const rightOfZero = insertTableColumnRight(model, 0);
+    expect(serializeGfmTable(rightOfZero)).toBe(
+      '| Key   |  | Value |\r\n| :---- | --- | ----: |\r\n| one   |  | 1     |',
+    );
+
+    const rightOfLast = insertTableColumnRight(model, 1);
+    expect(serializeGfmTable(rightOfLast)).toBe(
+      '| Key   | Value |  |\r\n| :---- | ----: | --- |\r\n| one   | 1     |  |',
+    );
+  });
+
+  it('keeps borderless pipe tables valid GFM when inserting edge columns or deleting down to 1 column', () => {
+    const borderless = 'Col A | Col B\n:--- | ---:\none | two';
+    const model = parseGfmTable(borderless)!;
+
+    const insertedLeft = insertTableColumnLeft(model, 0);
+    const leftMd = serializeGfmTable(insertedLeft);
+    const reparsedLeft = parseGfmTable(leftMd)!;
+    expect(reparsedLeft).not.toBeNull();
+    expect(tableColumnCount(reparsedLeft)).toBe(3);
+    expect(getTableCellText(reparsedLeft, 0, 0)).toBe('');
+    expect(getTableCellText(reparsedLeft, 0, 1)).toBe('Col A');
+    expect(getTableCellText(reparsedLeft, 0, 2)).toBe('Col B');
+
+    const insertedRight = insertTableColumnRight(model, 1);
+    const rightMd = serializeGfmTable(insertedRight);
+    const reparsedRight = parseGfmTable(rightMd)!;
+    expect(reparsedRight).not.toBeNull();
+    expect(tableColumnCount(reparsedRight)).toBe(3);
+    expect(getTableCellText(reparsedRight, 0, 0)).toBe('Col A');
+    expect(getTableCellText(reparsedRight, 0, 1)).toBe('Col B');
+    expect(getTableCellText(reparsedRight, 0, 2)).toBe('');
+
+    const deletedToOne = deleteTableColumn(model, 1);
+    const oneColMd = serializeGfmTable(deletedToOne);
+    const reparsedOne = parseGfmTable(oneColMd)!;
+    expect(reparsedOne).not.toBeNull();
+    expect(tableColumnCount(reparsedOne)).toBe(1);
+    expect(getTableCellText(reparsedOne, 0, 0)).toBe('Col A');
+    expect(getTableCellText(reparsedOne, 1, 0)).toBe('one');
+  });
+
+  it('deletes columns when columnCount > 1, preserves untouched cells, and blocks deleting the last column', () => {
+    const source = '| A   | B     | C   |\n| :--- | :---: | ---: |\n| 1   | 2     | 3   |';
+    const model = parseGfmTable(source)!;
+
+    const withoutMiddle = deleteTableColumn(model, 1);
+    expect(serializeGfmTable(withoutMiddle)).toBe('| A   | C   |\n| :--- | ---: |\n| 1   | 3   |');
+
+    const oneCol = deleteTableColumn(withoutMiddle, 0);
+    expect(serializeGfmTable(oneCol)).toBe('| C   |\n| ---: |\n| 3   |');
+
+    // Deleting the sole remaining column is a no-op.
+    expect(deleteTableColumn(oneCol, 0)).toBe(oneCol);
+  });
+
+  it('updates only the target column delimiter cell for left/center/right alignment and leaves rows byte-for-byte intact', () => {
+    const source = [
+      '| Key   | Value | Notes     |',
+      '| ----- | ----- | --------: |',
+      '| eol   | crlf  | untouched |',
+    ].join('\r\n');
+    const model = parseGfmTable(source)!;
+
+    const centered = setTableColumnAlignment(model, 1, 'center');
+    expect(serializeGfmTable(centered)).toBe([
+      '| Key   | Value | Notes     |',
+      '| ----- | :---: | --------: |',
+      '| eol   | crlf  | untouched |',
+    ].join('\r\n'));
+
+    const leftAligned = setTableColumnAlignment(centered, 0, 'left');
+    expect(serializeGfmTable(leftAligned)).toBe([
+      '| Key   | Value | Notes     |',
+      '| :--- | :---: | --------: |',
+      '| eol   | crlf  | untouched |',
+    ].join('\r\n'));
+
+    const rightAligned = setTableColumnAlignment(leftAligned, 1, 'right');
+    expect(serializeGfmTable(rightAligned)).toBe([
+      '| Key   | Value | Notes     |',
+      '| :--- | ---: | --------: |',
+      '| eol   | crlf  | untouched |',
+    ].join('\r\n'));
+
+    // Setting the same alignment again is a reference-preserving no-op.
+    expect(setTableColumnAlignment(rightAligned, 1, 'right')).toBe(rightAligned);
   });
 });

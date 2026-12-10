@@ -14,7 +14,15 @@ import { TableWidget } from './styled-widgets';
 import {
   buildAppendRowTransactionSpec,
   buildCellEditTransactionSpec,
+  buildDeleteColumnTransactionSpec,
+  buildDeleteRowTransactionSpec,
+  buildDeleteTableTransactionSpec,
   buildExitTableTransactionSpec,
+  buildInsertColumnLeftTransactionSpec,
+  buildInsertColumnRightTransactionSpec,
+  buildInsertRowAboveTransactionSpec,
+  buildInsertRowBelowTransactionSpec,
+  buildSetColumnAlignmentTransactionSpec,
   interactiveTableEditorEnabled,
   isInteractiveTableNode,
   resolveTableKeyAction,
@@ -23,6 +31,7 @@ import {
   tableToggleModeFacet,
   type TableEntry,
 } from './table-editor';
+import { hasFormattedInlinePreview, parseTableCellInline } from './table-cell-markdown';
 import { getTableCellText } from './table-model';
 
 const SAMPLE_TABLE = [
@@ -446,5 +455,205 @@ describe('table-editor: Undo/Redo history, CRLF preservation, Raw parity, and ex
     expect(widget.eq(widget)).toBe(true);
     expect(widget.eq(new TableEditorWidget(widget.tableID, widget.from, widget.to, widget.source, widget.model, true))).toBe(false);
     expect(widget.eq(new TableEditorWidget(widget.tableID + 1, widget.from, widget.to, widget.source, widget.model, false))).toBe(false);
+  });
+});
+
+describe('table-editor: structural row/column/alignment/delete TransactionSpecs & atomic Undo/Redo', () => {
+  it('commits row insert/delete, column insert/delete, and column alignment as atomic Undo/Redo steps preserving untouched rows and CRLF', () => {
+    const crlfDoc = '# Spec\r\n\r\n| Key   | Value |\r\n| :---- | ----: |\r\n| eol   | crlf  |';
+    let { state } = makeNotesState(crlfDoc);
+    const entry = (): TableEntry => state.field(tableEditorField).tables[0]!;
+
+    // 1. Insert row below header (row 0) -> lands at row 1.
+    const rBelow = buildInsertRowBelowTransactionSpec(state, entry(), 0, 1)!;
+    expect(rBelow.targetRow).toBe(1);
+    expect(rBelow.targetCol).toBe(1);
+    state = state.update(rBelow.spec).state;
+    const afterInsertBelow = serializeEditorDoc(state);
+    expect(afterInsertBelow).toBe(
+      '# Spec\r\n\r\n| Key   | Value |\r\n| :---- | ----: |\r\n|  |  |\r\n| eol   | crlf  |',
+    );
+
+    // 2. Insert row above body row 2 -> lands at row 2.
+    const rAbove = buildInsertRowAboveTransactionSpec(state, entry(), 2, 0)!;
+    expect(rAbove.targetRow).toBe(2);
+    state = state.update(rAbove.spec).state;
+    expect(serializeEditorDoc(state)).toBe(
+      '# Spec\r\n\r\n| Key   | Value |\r\n| :---- | ----: |\r\n|  |  |\r\n|  |  |\r\n| eol   | crlf  |',
+    );
+
+    // Header row cannot insert above or delete.
+    expect(buildInsertRowAboveTransactionSpec(state, entry(), 0, 0)).toBeNull();
+    expect(buildDeleteRowTransactionSpec(state, entry(), 0, 0)).toBeNull();
+
+    // 3. Delete body row 2 -> returns to 2 body rows.
+    const rDel = buildDeleteRowTransactionSpec(state, entry(), 2, 0)!;
+    expect(rDel.targetRow).toBe(2);
+    state = state.update(rDel.spec).state;
+    expect(serializeEditorDoc(state)).toBe(afterInsertBelow);
+
+    // 4. Insert column right of col 0 -> new middle column at col 1.
+    const cRight = buildInsertColumnRightTransactionSpec(state, entry(), 0, 0)!;
+    expect(cRight.targetCol).toBe(1);
+    state = state.update(cRight.spec).state;
+    expect(serializeEditorDoc(state)).toBe(
+      '# Spec\r\n\r\n| Key   |  | Value |\r\n| :---- | --- | ----: |\r\n|  |  |  |\r\n| eol   |  | crlf  |',
+    );
+
+    // 5. Set middle column alignment to center -> only delimiter col 1 changes.
+    const alignCenter = buildSetColumnAlignmentTransactionSpec(state, entry(), 0, 1, 'center')!;
+    state = state.update(alignCenter.spec).state;
+    expect(serializeEditorDoc(state)).toBe(
+      '# Spec\r\n\r\n| Key   |  | Value |\r\n| :---- | :---: | ----: |\r\n|  |  |  |\r\n| eol   |  | crlf  |',
+    );
+
+    // 6. Insert column left of col 0.
+    const cLeft = buildInsertColumnLeftTransactionSpec(state, entry(), 1, 0)!;
+    expect(cLeft.targetCol).toBe(0);
+    state = state.update(cLeft.spec).state;
+    expect(serializeEditorDoc(state)).toBe(
+      '# Spec\r\n\r\n|  | Key   |  | Value |\r\n| --- | :---- | :---: | ----: |\r\n|  |  |  |  |\r\n|  | eol   |  | crlf  |',
+    );
+
+    // 7. Delete col 0 -> restores 3-column table.
+    const cDel = buildDeleteColumnTransactionSpec(state, entry(), 1, 0)!;
+    expect(cDel.targetCol).toBe(0);
+    state = state.update(cDel.spec).state;
+    expect(serializeEditorDoc(state)).toBe(
+      '# Spec\r\n\r\n| Key   |  | Value |\r\n| :---- | :---: | ----: |\r\n|  |  |  |\r\n| eol   |  | crlf  |',
+    );
+
+    // Undo all 7 structural steps one by one back to original CRLF bytes.
+    for (let i = 0; i < 7; i++) {
+      state = runHistoryCommand(state, undo);
+    }
+    expect(serializeEditorDoc(state)).toBe(crlfDoc);
+
+    // Redo restores the first step cleanly.
+    state = runHistoryCommand(state, redo);
+    expect(serializeEditorDoc(state)).toBe(afterInsertBelow);
+  });
+
+  it('blocks deleting the last column and blocks all structural mutations in readOnly mode', () => {
+    const oneCol = '| Only |\n| --- |\n| val |';
+    const { state: writableOne } = makeNotesState(oneCol);
+    const oneEntry = writableOne.field(tableEditorField).tables[0]!;
+    expect(buildDeleteColumnTransactionSpec(writableOne, oneEntry, 0, 0)).toBeNull();
+
+    const { state: roState } = makeNotesState(SAMPLE_TABLE, { readOnly: true });
+    const roEntry = roState.field(tableEditorField).tables[0]!;
+    expect(buildInsertRowAboveTransactionSpec(roState, roEntry, 1, 0)).toBeNull();
+    expect(buildInsertRowBelowTransactionSpec(roState, roEntry, 0, 0)).toBeNull();
+    expect(buildDeleteRowTransactionSpec(roState, roEntry, 1, 0)).toBeNull();
+    expect(buildInsertColumnLeftTransactionSpec(roState, roEntry, 0, 0)).toBeNull();
+    expect(buildInsertColumnRightTransactionSpec(roState, roEntry, 0, 0)).toBeNull();
+    expect(buildDeleteColumnTransactionSpec(roState, roEntry, 0, 0)).toBeNull();
+    expect(buildSetColumnAlignmentTransactionSpec(roState, roEntry, 0, 0, 'center')).toBeNull();
+    expect(buildDeleteTableTransactionSpec(roState, roEntry.from, roEntry.to)).toBeNull();
+  });
+
+  it('deletes the entire table cleanly across surrounding prose, frontmatter, and EOF with single-step Undo', () => {
+    // Between prose with blank lines -> collapses cleanly to a single blank line.
+    const between = `Above\n\n${SAMPLE_TABLE}\n\nBelow`;
+    let { state } = makeNotesState(between);
+    let table = state.field(tableEditorField).tables[0]!;
+    state = state.update(buildDeleteTableTransactionSpec(state, table.from, table.to)!).state;
+    expect(serializeEditorDoc(state)).toBe('Above\n\nBelow');
+    expect(state.field(tableEditorField).tables).toHaveLength(0);
+    state = runHistoryCommand(state, undo);
+    expect(serializeEditorDoc(state)).toBe(between);
+
+    // Table directly after YAML frontmatter -> frontmatter stays untouched.
+    const afterFm = `---\ntitle: Keep\n---\n${SAMPLE_TABLE}`;
+    let { state: fmState } = makeNotesState(afterFm);
+    table = fmState.field(tableEditorField).tables[0]!;
+    fmState = fmState.update(buildDeleteTableTransactionSpec(fmState, table.from, table.to)!).state;
+    expect(serializeEditorDoc(fmState)).toBe('---\ntitle: Keep\n---\n');
+    fmState = runHistoryCommand(fmState, undo);
+    expect(serializeEditorDoc(fmState)).toBe(afterFm);
+
+    // Table at EOF after prose -> removes trailing blank line cleanly.
+    const atEof = `Above\n\n${SAMPLE_TABLE}`;
+    let { state: eofState } = makeNotesState(atEof);
+    table = eofState.field(tableEditorField).tables[0]!;
+    eofState = eofState.update(buildDeleteTableTransactionSpec(eofState, table.from, table.to)!).state;
+    expect(serializeEditorDoc(eofState)).toBe('Above');
+  });
+});
+
+describe('table-cell-markdown: inline preview AST and dangerous scheme rejection', () => {
+  it('parses bold, italic, strikethrough, highlight, inline code, and nested inline styles', () => {
+    const nodes = parseTableCellInline('**bold** *italic* ~~strike~~ ==mark== `code` ***both***');
+    expect(nodes.map((n) => n.kind)).toEqual([
+      'bold', 'text', 'italic', 'text', 'strike', 'text', 'highlight', 'text', 'code', 'text', 'italic',
+    ]);
+    expect(hasFormattedInlinePreview('**bold**', parseTableCellInline('**bold**'))).toBe(true);
+    expect(hasFormattedInlinePreview('plain text', parseTableCellInline('plain text'))).toBe(false);
+    expect(hasFormattedInlinePreview('', parseTableCellInline(''))).toBe(false);
+  });
+
+  it('parses external links, autolinks, bare URLs, wikilinks, and outpost-item:// Item Links', () => {
+    const ext = parseTableCellInline('See [Docs](https://example.com/a "Guide") and https://bare.example and mailto:hi@example.com');
+    const links = ext.filter((n) => n.kind === 'external-link');
+    expect(links).toHaveLength(3);
+    expect(links[0]).toMatchObject({
+      kind: 'external-link',
+      href: 'https://example.com/a',
+      plainLabel: 'Docs',
+      linkKind: 'markdown',
+      tooltip: 'Guide — https://example.com/a',
+    });
+    expect(links[1]).toMatchObject({
+      kind: 'external-link',
+      href: 'https://bare.example/',
+      plainLabel: 'https://bare.example',
+      linkKind: 'bare',
+    });
+    expect(links[2]).toMatchObject({
+      kind: 'external-link',
+      href: 'mailto:hi@example.com',
+      linkKind: 'bare',
+    });
+
+    const wiki = parseTableCellInline('Ref [[Project Plan|Plan]]');
+    expect(wiki).toEqual([
+      { kind: 'text', text: 'Ref ' },
+      { kind: 'wikilink', target: 'Project Plan|Plan', label: 'Plan' },
+    ]);
+
+    const item = parseTableCellInline('Owner [Alice](outpost-item://contact/c-42)');
+    expect(item).toEqual([
+      { kind: 'text', text: 'Owner ' },
+      {
+        kind: 'item-link',
+        parsed: {
+          kind: 'contact',
+          targetID: 'c-42',
+          rawURI: 'outpost-item://contact/c-42',
+        },
+        plainLabel: 'Alice',
+        children: [{ kind: 'text', text: 'Alice' }],
+      },
+    ]);
+  });
+
+  it('rejects dangerous URI schemes (javascript:, data:, vbscript:) and prevents block-level syntax inside cells', () => {
+    const dangerous = [
+      '[click](javascript:alert(1))',
+      '[data](data:text/html,<script>alert(1)</script>)',
+      '[vb](vbscript:msgbox(1))',
+      '<javascript:alert(1)>',
+      '[mcp](outpost://notes/123)',
+    ];
+    for (const sample of dangerous) {
+      const nodes = parseTableCellInline(sample);
+      expect(nodes.some((n) => n.kind === 'external-link' || n.kind === 'item-link')).toBe(false);
+    }
+
+    // Block-level markers at start of cell remain inline text, never headings/lists/quotes.
+    expect(parseTableCellInline('# Not a heading')).toEqual([{ kind: 'text', text: '# Not a heading' }]);
+    expect(parseTableCellInline('- Not a list')).toEqual([{ kind: 'text', text: '- Not a list' }]);
+    expect(parseTableCellInline('> Not a quote')).toEqual([{ kind: 'text', text: '> Not a quote' }]);
+    expect(parseTableCellInline('---')).toEqual([{ kind: 'text', text: '---' }]);
   });
 });
