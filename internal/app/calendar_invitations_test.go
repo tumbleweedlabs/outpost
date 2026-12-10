@@ -346,3 +346,173 @@ func TestCalendarInvitationsGoOnlyToWhoTheUserSawHTTP(t *testing.T) {
 	_, update := sentTo(t, sent[1:], "REQUEST", "bob@example.org")
 	assertICal(t, "Bob's update", update, "SUMMARY:Daily standup", "ORGANIZER;CN=Alice's Events:mailto:events@example.test")
 }
+
+// TestCalendarInvitationsSingleOccurrenceRSVPHTTP answers one date of a
+// recurring local email invitation, checks per-occurrence participation and
+// attendee_statuses across GET /events/{id}, GET /occurrences, and the queued
+// RFC 5546 single-occurrence METHOD:REPLY, then confirms a subsequent whole-
+// series answer updates both the master and the overridden date.
+func TestCalendarInvitationsSingleOccurrenceRSVPHTTP(t *testing.T) {
+	t.Parallel()
+	f := newComposeFixture(t, nil)
+	cal := createCalendarHTTP(t, f.isolationFixture)
+
+	recurringInvite := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REQUEST",
+		"BEGIN:VTIMEZONE",
+		"TZID:America/New_York",
+		"BEGIN:STANDARD",
+		"DTSTART:20261101T020000",
+		"TZOFFSETFROM:-0400",
+		"TZOFFSETTO:-0500",
+		"END:STANDARD",
+		"BEGIN:DAYLIGHT",
+		"DTSTART:20270314T020000",
+		"TZOFFSETFROM:-0500",
+		"TZOFFSETTO:-0400",
+		"END:DAYLIGHT",
+		"END:VTIMEZONE",
+		"BEGIN:VEVENT",
+		"UID:weekly-sync-occ@example.org",
+		"DTSTAMP:20261120T120000Z",
+		"SEQUENCE:0",
+		"DTSTART;TZID=America/New_York:20270301T090000",
+		"DTEND;TZID=America/New_York:20270301T093000",
+		"RRULE:FREQ=DAILY;COUNT=4",
+		"SUMMARY:Morning sync",
+		"ORGANIZER;CN=Ada Organizer:mailto:ada@example.org",
+		"ATTENDEE;CN=Ada Organizer;ROLE=CHAIR;PARTSTAT=ACCEPTED:mailto:ada@example.org",
+		"ATTENDEE;CN=Alice;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:alice@example.test",
+		"ATTENDEE;CN=Bob;ROLE=OPT-PARTICIPANT;PARTSTAT=TENTATIVE:mailto:bob@example.org",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+
+	msgID := f.deliverInvitation(t, "Ada Organizer <ada@example.org>", "Invitation: Morning sync", "weekly-sync-occ@example.org", "REQUEST", recurringInvite)
+	answered := postMailInvitation(t, f.isolationFixture, mailInvitationPath(msgID)+"/response", map[string]any{
+		"status": "accepted", "calendar_id": cal.ID,
+	}, http.StatusOK, "")
+	if answered == nil || answered.Saved == nil || answered.Status != "accepted" {
+		t.Fatalf("series accept = %+v", answered)
+	}
+	waitSendAndFollowupSync(t, f.stream)
+	eventID := answered.Saved.EventID
+
+	listOccurrences := func() []httpapi.CalendarEventResource {
+		t.Helper()
+		resp, body := doJSONReq(t, f.ti, http.MethodGet,
+			"/api/v1/calendar/occurrences?start=2027-03-01&end=2027-03-06&timezone=America/New_York",
+			nil, f.aliceCookie, nil)
+		assertAccountStatus(t, resp, body, http.StatusOK, "")
+		return decodeIsolation[httpapi.CalendarOccurrencePage](t, body).Items
+	}
+
+	// All four occurrences start accepted.
+	items := listOccurrences()
+	if len(items) != 4 {
+		t.Fatalf("occurrences = %d, want 4", len(items))
+	}
+	for _, item := range items {
+		if item.Participation != "accepted" {
+			t.Fatalf("occurrence %s participation = %q, want accepted", item.RecurrenceID, item.Participation)
+		}
+	}
+
+	// Decline only the March 3 occurrence.
+	doc := readScopedEvent(t, f.isolationFixture, eventID)
+	headers := sameOriginHeaders(f.ti)
+	headers["If-Match"] = doc.ETag
+	mar3 := "2027-03-03T14:00:00Z"
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, calendarEventsPath+"/"+eventID+"/response", map[string]any{
+		"status": "declined", "scope": "occurrence", "recurrence_id": mar3,
+	}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	declinedDoc := decodeIsolation[httpapi.CalendarEventDocument](t, body)
+	if declinedDoc.Participation != "declined" {
+		t.Fatalf("response participation = %q, want declined", declinedDoc.Participation)
+	}
+	if len(declinedDoc.AttendeeStatuses) != 3 || declinedDoc.AttendeeStatuses[1].Status != "declined" {
+		t.Fatalf("response attendee_statuses = %+v", declinedDoc.AttendeeStatuses)
+	}
+	waitSendAndFollowupSync(t, f.stream)
+
+	// Verify the emailed single-occurrence METHOD:REPLY preserves TZID and VTIMEZONE.
+	sent := f.fake.SMTPMessages()
+	if len(sent) != 2 {
+		t.Fatalf("SMTP got %d messages, want 2 (series accept + occurrence decline)", len(sent))
+	}
+	_, occReply := sentTo(t, sent[1:], "REPLY", "ada@example.org")
+	assertICal(t, "occurrence reply", occReply,
+		"METHOD:REPLY",
+		"BEGIN:VTIMEZONE",
+		"TZID:America/New_York",
+		"RECURRENCE-ID;TZID=America/New_York:20270303T090000",
+		"DTSTART;TZID=America/New_York:20270303T090000",
+		"DTEND;TZID=America/New_York:20270303T093000",
+		"ATTENDEE;CN=Alice;PARTSTAT=DECLINED:mailto:alice@example.test",
+	)
+	if strings.Contains(occReply, "X-OUTPOST") {
+		t.Fatalf("occurrence reply leaked private params:\n%s", occReply)
+	}
+
+	// GET /events/{id} without recurrence_id stays accepted; with ?recurrence_id=mar3 is declined.
+	masterDoc := readScopedEvent(t, f.isolationFixture, eventID)
+	if masterDoc.Participation != "accepted" || len(masterDoc.AttendeeStatuses) != 3 || masterDoc.AttendeeStatuses[1].Status != "accepted" {
+		t.Fatalf("master doc after occurrence decline = participation:%q statuses:%+v", masterDoc.Participation, masterDoc.AttendeeStatuses)
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodGet,
+		calendarEventsPath+"/"+eventID+"?recurrence_id="+url.QueryEscape(mar3),
+		nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	occDoc := decodeIsolation[httpapi.CalendarEventDocument](t, body)
+	if occDoc.Participation != "declined" || len(occDoc.AttendeeStatuses) != 3 || occDoc.AttendeeStatuses[1].Status != "declined" {
+		t.Fatalf("occurrence doc = participation:%q statuses:%+v", occDoc.Participation, occDoc.AttendeeStatuses)
+	}
+
+	// GET /occurrences shows declined only on Mar 3 and accepted on the other three dates.
+	for _, item := range listOccurrences() {
+		want := "accepted"
+		if item.RecurrenceID == mar3 {
+			want = "declined"
+		}
+		if item.Participation != want {
+			t.Fatalf("occurrence %s participation = %q, want %q", item.RecurrenceID, item.Participation, want)
+		}
+	}
+
+	// Repeating the same single-occurrence decline is a no-op (no duplicate email).
+	headers["If-Match"] = masterDoc.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, calendarEventsPath+"/"+eventID+"/response", map[string]any{
+		"status": "declined", "scope": "occurrence", "recurrence_id": mar3,
+	}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	if n := countOutbox(t, f.isolationFixture); n != 2 {
+		t.Fatalf("redundant occurrence decline queued extra email: outbox=%d", n)
+	}
+
+	// Answering a non-existent occurrence returns 404 occurrence_not_found.
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, calendarEventsPath+"/"+eventID+"/response", map[string]any{
+		"status": "declined", "scope": "occurrence", "recurrence_id": "2027-03-10T14:00:00Z",
+	}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, http.StatusNotFound, "occurrence_not_found")
+
+	// Accepting the whole series afterwards must NOT short-circuit because Mar 3
+	// was declined; it resets Mar 3 back to accepted and emails a series REPLY.
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, calendarEventsPath+"/"+eventID+"/response", map[string]any{
+		"status": "accepted", "scope": "series",
+	}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	waitSendAndFollowupSync(t, f.stream)
+	sent = f.fake.SMTPMessages()
+	if len(sent) != 3 {
+		t.Fatalf("series accept after occurrence decline sent %d total messages, want 3", len(sent))
+	}
+	_, seriesReply := sentTo(t, sent[2:], "REPLY", "ada@example.org")
+	if strings.Contains(seriesReply, "RECURRENCE-ID") {
+		t.Fatalf("series reply unexpectedly carried RECURRENCE-ID:\n%s", seriesReply)
+	}
+	for _, item := range listOccurrences() {
+		if item.Participation != "accepted" {
+			t.Fatalf("after series accept, occurrence %s participation = %q, want accepted", item.RecurrenceID, item.Participation)
+		}
+	}
+}

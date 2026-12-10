@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/tumbleweedlabs/outpost/internal/calendar"
 )
 
 const planAccount = "me@example.test"
@@ -165,5 +167,54 @@ func TestGoogleEventDataKeepsUnknownFields(t *testing.T) {
 	}
 	if !strings.Contains(string(data), `"extendedProperties":{"private":{"app":"kept"}}`) || !strings.Contains(string(data), `"iCalUID":"other@google.com"`) {
 		t.Fatalf("data = %s", data)
+	}
+}
+
+func TestPlanGoogleWriteGuestOnlyOccurrenceRSVP(t *testing.T) {
+	t.Parallel()
+	pieces := planPieces(t, planMaster, planOverride)
+	base := planBase(t, pieces, "series@google.com")
+
+	// 1. Guest responds to an unmodified occurrence: materialized RECURRENCE-ID
+	// override changes only the guest's PARTSTAT, so Google receives ONLY
+	// attendees (omitting start/end and organizer-only fields).
+	answered, err := calendar.RespondOccurrence(base, planAccount, "2027-03-05T14:00:00Z", calendar.ParticipationDeclined)
+	if err != nil {
+		t.Fatalf("RespondOccurrence(unmodified): %v", err)
+	}
+	steps := plan(t, pieces, "series@google.com", answered.Raw)
+	if len(steps) != 1 {
+		t.Fatalf("steps = %+v, want 1 patch step", steps)
+	}
+	step := steps[0]
+	if step.Op != GooglePatch || step.EventID != "" || step.Series != "series" ||
+		step.Original == nil || step.Original.DateTime != "2027-03-05T09:00:00-05:00" {
+		t.Fatalf("guest occurrence RSVP step = %+v", step)
+	}
+	if len(step.Body) != 1 || step.Body["attendees"] == nil {
+		t.Fatalf("guest-only occurrence PATCH must send only attendees, got %+v", step.Body)
+	}
+	for _, forbidden := range []string{"start", "end", "summary", "description", "location", "reminders", "transparency", "status", "visibility"} {
+		if _, sent := step.Body[forbidden]; sent {
+			t.Fatalf("guest-only occurrence PATCH must omit %s: %+v", forbidden, step.Body)
+		}
+	}
+	attendeesJSON, _ := json.Marshal(step.Body["attendees"])
+	wantAttendees := `[{"email":"me@example.test","responseStatus":"declined","self":true},{"comment":"see you","email":"ann@example.test","responseStatus":"accepted"}]`
+	if string(attendeesJSON) != wantAttendees {
+		t.Fatalf("attendees = %s, want %s", attendeesJSON, wantAttendees)
+	}
+
+	// 2. Guest responds to an already-existing moved override: also sends ONLY attendees.
+	movedAnswered, err := calendar.RespondOccurrence(base, planAccount, "2027-03-03T14:00:00Z", calendar.ParticipationTentative)
+	if err != nil {
+		t.Fatalf("RespondOccurrence(existing override): %v", err)
+	}
+	steps = plan(t, pieces, "series@google.com", movedAnswered.Raw)
+	if len(steps) != 1 || steps[0].Op != GooglePatch || steps[0].EventID != "series_20270303T140000Z" || steps[0].ETag != `"8"` {
+		t.Fatalf("existing override RSVP step = %+v", steps)
+	}
+	if len(steps[0].Body) != 1 || steps[0].Body["attendees"] == nil {
+		t.Fatalf("existing override guest-only PATCH must send only attendees, got %+v", steps[0].Body)
 	}
 }

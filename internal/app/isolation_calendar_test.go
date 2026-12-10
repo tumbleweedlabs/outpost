@@ -14,10 +14,15 @@ import (
 func init() {
 	registerIsolationCases(map[isolationOperation]idIsolationCase{
 		{http.MethodPost, calendarEventsPath + "/{id}/response"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
-			target := calendarEventIsolationTarget(t, f)
-			// A local event has no invitation to answer, so Alice gets 409.
-			target.payload = map[string]string{"status": "accepted"}
-			return target
+			cal := createCalendarHTTP(t, f)
+			event := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "icalendar": searchSeries}, "")
+			// A local event has no invitation to answer, so Alice gets 409 while
+			// Bob and Admin get 404.
+			return isolationTarget{
+				id:      event.ID,
+				headers: map[string]string{"If-Match": event.ETag},
+				payload: map[string]string{"status": "accepted", "scope": "occurrence", "recurrence_id": "2027-03-10T23:30:00Z"},
+			}
 		}, allowed: 409},
 		{http.MethodPost, calendarImportsPath + "/preview"}:       {target: calendarImportIsolationTarget, allowed: http.StatusOK},
 		{http.MethodPost, calendarImportsPath}:                    {target: calendarImportIsolationTarget, allowed: http.StatusAccepted},
@@ -26,7 +31,14 @@ func init() {
 		{http.MethodGet, calendarsPath + "/{id}"}:                 {target: calendarIsolationTarget, allowed: http.StatusOK},
 		{http.MethodPatch, calendarsPath + "/{id}"}:               {target: renameCalendarIsolationTarget, allowed: http.StatusOK},
 		{http.MethodPost, calendarEventsPath}:                     {target: calendarEventCreateIsolationTarget, allowed: http.StatusCreated},
-		{http.MethodGet, calendarEventsPath + "/{id}"}:            {target: calendarEventIsolationTarget, allowed: http.StatusOK},
+		{http.MethodGet, calendarEventsPath + "/{id}"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
+			cal := createCalendarHTTP(t, f)
+			event := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "icalendar": searchSeries}, "")
+			return isolationTarget{
+				id:    event.ID,
+				query: url.Values{"recurrence_id": {"2027-03-10T23:30:00Z"}},
+			}
+		}, allowed: http.StatusOK},
 		{http.MethodPatch, calendarEventsPath + "/{id}"}:          {target: editCalendarEventIsolationTarget, allowed: http.StatusOK},
 		{http.MethodPost, calendarEventsPath + "/{id}/duplicate"}: {target: duplicateCalendarEventIsolationTarget, allowed: http.StatusCreated},
 		{http.MethodDelete, calendarEventsPath + "/{id}"}:         {target: calendarEventIsolationTarget, allowed: http.StatusNoContent},
