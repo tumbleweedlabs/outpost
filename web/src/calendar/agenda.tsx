@@ -7,6 +7,7 @@ import { preferencesQuery } from '../api/queries';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import type { components } from '../api/schema';
+import { getBrowserTimeZone, useDateTimePreferences, type DateFormat } from '../lib/date-time';
 import { accountKinds } from '../settings/sync-accounts';
 import { useSyncConnections } from '../settings/sync-dav';
 import { registerCreateHandlers, useCreateRegistry, type CreateActionSeed, type LinkedEmailSeed } from '../shell/create-actions';
@@ -100,14 +101,14 @@ function swipeIgnored(target: EventTarget) {
 
 // The period as the toolbar names it: "December 2026", or "Nov 29 – Dec 5"
 // when the days span two months.
-function periodTitle(date: string, view: CalendarView, days: string[]) {
-  if (view === 'day') return formatDate(date, { month: 'long', day: 'numeric', year: 'numeric' });
+function periodTitle(date: string, view: CalendarView, days: string[], dateFormat: DateFormat) {
+  if (view === 'day') return formatDate(date, { month: 'long', day: 'numeric', year: 'numeric' }, dateFormat);
   const first = view === 'month' ? date : days[0]!;
   const last = view === 'month' ? date : days.at(-1)!;
-  if (first.slice(0, 7) === last.slice(0, 7)) return formatDate(first, { month: 'long', year: 'numeric' });
+  if (first.slice(0, 7) === last.slice(0, 7)) return formatDate(first, { month: 'long', year: 'numeric' }, dateFormat);
   const compact = { month: 'short', day: 'numeric' } as const;
-  if (first.slice(0, 4) === last.slice(0, 4)) return formatDate(first, compact) + ' – ' + formatDate(last, compact);
-  return formatDate(first, { ...compact, year: 'numeric' }) + ' – ' + formatDate(last, { ...compact, year: 'numeric' });
+  if (first.slice(0, 4) === last.slice(0, 4)) return formatDate(first, compact, dateFormat) + ' – ' + formatDate(last, compact, dateFormat);
+  return formatDate(first, { ...compact, year: 'numeric' }, dateFormat) + ' – ' + formatDate(last, { ...compact, year: 'numeric' }, dateFormat);
 }
 
 // A zone's short name, such as "PST", or its offset where it has none.
@@ -120,11 +121,11 @@ function zoneAbbreviation(zone: string) {
   }
 }
 
-function rangeLabel(date: string, view: CalendarView, days: string[]) {
-  if (view === 'day') return formatDate(date, { dateStyle: 'full' });
-  if (view === 'month') return formatDate(date, { month: 'long', year: 'numeric' });
+function rangeLabel(date: string, view: CalendarView, days: string[], dateFormat: DateFormat) {
+  if (view === 'day') return formatDate(date, { dateStyle: 'full' }, dateFormat);
+  if (view === 'month') return formatDate(date, { month: 'long', year: 'numeric' }, dateFormat);
   const compact = { month: 'short', day: 'numeric' } as const;
-  return formatDate(days[0]!, compact) + ' – ' + formatDate(days.at(-1)!, { ...compact, year: 'numeric' });
+  return formatDate(days[0]!, compact, dateFormat) + ' – ' + formatDate(days.at(-1)!, { ...compact, year: 'numeric' }, dateFormat);
 }
 
 // The search panel floats over the grid on a wide screen. When a picked
@@ -190,8 +191,9 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const view: CalendarView = narrow
     ? (search.view === 'week' || search.view === 'work-week' ? '3day' : search.view ?? 'agenda')
     : (search.view === '3day' ? 'week' : search.view ?? 'week');
-  const browserZone = useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone, []);
-  const clock = useMemo(() => preferredCalendarClock(prefs?.calendar_timezone, browserZone), [prefs?.calendar_timezone, browserZone]);
+  const browserZone = useMemo(() => getBrowserTimeZone(), []);
+  const dateTimePrefs = useDateTimePreferences(userID);
+  const clock = useMemo(() => preferredCalendarClock(dateTimePrefs.configuredTimezone, browserZone), [dateTimePrefs.configuredTimezone, browserZone]);
   const [instant, setInstant] = useState(() => new Date());
   useEffect(() => {
     const interval = window.setInterval(() => setInstant(new Date()), 30_000);
@@ -205,8 +207,9 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const now = clock.wallClock(instant);
   const today = now.slice(0, 10);
   const date = search.date ?? today;
-  const weekStart = prefs?.calendar_week_start ?? 'sunday';
-  const format = prefs?.calendar_time_format ?? '12h';
+  const weekStart = dateTimePrefs.weekStart;
+  const format = dateTimePrefs.timeFormat;
+  const dateFormat = dateTimePrefs.dateFormat;
   const days = useMemo(() => visibleDays(date, view, weekStart), [date, view, weekStart]);
   const calendars = useQuery(calendarsQuery(userID));
   const subscriptions = useSyncConnections(userID);
@@ -1437,11 +1440,11 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
 
   const bar = narrow ? (
     <div className="pillar-bar-context calendar-toolbar calendar-phone-toolbar">
-      <h2 id="calendar-view-heading" className="sr-only" aria-label={periodTitle(date, view, days) + ', ' + viewNames[view]}>{periodTitle(date, view, days)}</h2>
+      <h2 id="calendar-view-heading" className="sr-only" aria-label={periodTitle(date, view, days, dateFormat) + ', ' + viewNames[view]}>{periodTitle(date, view, days, dateFormat)}</h2>
       <button type="button" className="calendar-month-button" ref={monthButton} aria-haspopup="dialog"
-        aria-label={formatDate(date, { month: 'long', year: 'numeric' }) + ', show month and calendars'}
+        aria-label={formatDate(date, { month: 'long', year: 'numeric' }, dateFormat) + ', show month and calendars'}
         onClick={() => setCalendarsSheet(true)}>
-        {formatDate(date, { month: 'short', year: 'numeric' })}<ChevronDown size={16} strokeWidth={1.5} aria-hidden="true" />
+        {formatDate(date, { month: 'short', year: 'numeric' }, dateFormat)}<ChevronDown size={16} strokeWidth={1.5} aria-hidden="true" />
       </button>
       <div className="calendar-period" role="group" aria-label="Calendar period">
         <IconButton icon={ChevronLeft} label="Previous period" onClick={() => goToDate(stepDate(date, view, -1))} />
@@ -1463,7 +1466,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     <div className="pillar-bar-context calendar-toolbar">
       <span className="heading-divider" aria-hidden="true" />
       <div className="calendar-title">
-        <h2 id="calendar-view-heading" aria-label={periodTitle(date, view, days) + ', ' + viewNames[view]}>{periodTitle(date, view, days)}</h2>
+        <h2 id="calendar-view-heading" aria-label={periodTitle(date, view, days, dateFormat) + ', ' + viewNames[view]}>{periodTitle(date, view, days, dateFormat)}</h2>
         {/* Times follow the browser's zone unless the User chose another. */}
         {clock.zone !== browserZone && <span className="calendar-zone-badge" title={zoneLabel(clock.zone)}>
           <span className="sr-only">Times in {zoneLabel(clock.zone)}: </span><span aria-hidden="true">{zoneAbbreviation(clock.zone)}</span>
@@ -1520,7 +1523,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
           {narrow && !canCreate && calendars.isSuccess && (
             <button type="button" className="secondary-button" disabled={pending} onClick={() => openCalendar('new')}>Create calendar</button>
           )}
-          <p className="sr-only" aria-live="polite">{rangeLabel(date, view, days)}</p>
+          <p className="sr-only" aria-live="polite">{rangeLabel(date, view, days, dateFormat)}</p>
           {(calendars.isError || events.isError) && <p role="alert">Could not load Calendar.</p>}
           {events.data?.incomplete && <p role="status">Some imported series may be incomplete or show approximate times in this period.</p>}
           {(calendars.isPending || events.isPending) && <p role="status">Loading Calendar…</p>}
@@ -1587,7 +1590,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
                 : view === 'month' ? <>
                   <MonthGrid {...schedule} {...{ date }} onDay={narrow ? pickMonthDay : onDay} picked={narrow ? date : undefined} />
                   {/* On a phone the picked day's events show below the month, with full titles. */}
-                  {narrow && <section ref={monthAgenda} className="calendar-month-agenda" aria-label={'Events on ' + formatDate(date, { dateStyle: 'full' })}>
+                  {narrow && <section ref={monthAgenda} className="calendar-month-agenda" aria-label={'Events on ' + formatDate(date, { dateStyle: 'full' }, dateFormat)}>
                     <AgendaList {...schedule} days={[date]} empty="No events on this day." />
                   </section>}
                 </>

@@ -30,6 +30,7 @@ function makePreferences(overrides: Partial<Preferences> = {}): Preferences {
     calendar_week_start: 'sunday',
     calendar_time_format: '12h',
     calendar_timezone: '',
+    date_format: 'auto',
     calendar_birthdays_enabled: true,
     calendar_birthdays_visible: true,
     calendar_tasks_enabled: true,

@@ -1,48 +1,69 @@
 import { Combobox } from '@base-ui/react/combobox';
-import { useId, useState } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { matchZones, zoneOption } from './time-zones';
 
-const floating = 'floating';
-const floatingLabel = 'Floating (same clock time everywhere)';
-
-function labelFor(zone: string) {
-  return zone === floating || !zone ? floatingLabel : zoneOption(zone).label;
-}
+const emptyToken = 'floating';
+const defaultEmptyLabel = 'Floating (same clock time everywhere)';
+const defaultEmptyKeywords = 'floating local wall time';
 
 /**
  * A searchable time zone: typing "tok" finds "Japan Standard Time — Tokyo".
- * The value is an IANA zone ID, or empty for a floating time.
+ * The value is an IANA zone ID, or empty for the default/floating option.
  */
-export function TimeZoneField({ label = 'Time zone', value, zones, disabled, onChange }: {
+export function TimeZoneField({
+  id: explicitID,
+  label = 'Time zone',
+  labelNode,
+  emptyLabel = defaultEmptyLabel,
+  emptySublabel,
+  emptyKeywords = defaultEmptyKeywords,
+  showEmptyOnClear = false,
+  inputTestID,
+  value,
+  zones,
+  disabled,
+  onChange,
+}: {
+  id?: string;
   label?: string;
+  labelNode?: (htmlFor: string) => ReactNode;
+  emptyLabel?: string;
+  emptySublabel?: string;
+  emptyKeywords?: string;
+  showEmptyOnClear?: boolean;
+  inputTestID?: string;
   value: string;
   zones: string[];
   disabled?: boolean;
   onChange: (zone: string) => void;
 }) {
-  const id = useId();
+  const generatedID = useId();
+  const id = explicitID ?? generatedID;
   // Undefined shows the chosen zone; typing searches.
   const [text, setText] = useState<string>();
+  const labelFor = (zone: string) => (zone === emptyToken || !zone ? emptyLabel : zoneOption(zone).label);
   const query = text?.trim().toLowerCase() ?? '';
+  const emptySearch = `${emptySublabel ?? ''} ${emptyKeywords}`.toLowerCase();
+  const emptyMatches = query ? emptySearch.includes(query) : showEmptyOnClear;
   const matches = text === undefined ? [] : [
-    ...(query && 'floating local wall time'.includes(query) ? [floating] : []),
+    ...(emptyMatches ? [emptyToken] : []),
     ...matchZones(value && !zones.includes(value) ? [value, ...zones] : zones, text).map(({ zone }) => zone),
   ];
   return (
     <div className="calendar-zone-field">
-      <label htmlFor={id}>{label}</label>
+      {labelNode ? labelNode(id) : <label htmlFor={id}>{label}</label>}
       <Combobox.Root items={matches} filter={null} inline autoHighlight
-        value={value || floating} itemToStringLabel={labelFor}
+        value={value || emptyToken} itemToStringLabel={labelFor}
         onValueChange={(zone: string | null) => {
           if (zone === null) return;
-          onChange(zone === floating ? '' : zone);
+          onChange(zone === emptyToken ? '' : zone);
           setText(undefined);
         }}
         inputValue={text ?? labelFor(value)} onInputValueChange={(next, details) => {
           if (details.reason === 'input-change' || details.reason === 'input-clear') setText(next);
         }}>
-        <Combobox.Input id={id} disabled={disabled} spellCheck={false} autoComplete="off"
-          aria-description={value || undefined}
+        <Combobox.Input id={id} data-testid={inputTestID} disabled={disabled} spellCheck={false} autoComplete="off"
+          aria-description={value || emptySublabel || undefined}
           onFocus={(event) => event.currentTarget.select()}
           onBlur={(event) => {
             if (!(event.relatedTarget instanceof Element && event.relatedTarget.closest('.calendar-zone-suggestions'))) setText(undefined);
@@ -59,7 +80,9 @@ export function TimeZoneField({ label = 'Time zone', value, zones, disabled, onC
           {(zone: string) => (
             <Combobox.Item key={zone} value={zone} className="calendar-attendee-suggestion">
               <bdi>{labelFor(zone)}</bdi>
-              {zone !== floating && <small><bdi>{zone}</bdi></small>}
+              {zone === emptyToken
+                ? (emptySublabel && <small><bdi>{emptySublabel}</bdi></small>)
+                : <small><bdi>{zone}</bdi></small>}
             </Combobox.Item>
           )}
         </Combobox.List>
