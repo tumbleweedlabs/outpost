@@ -221,6 +221,9 @@ func TestAdminInvitesRegistrationAndResetLinks(t *testing.T) {
 	headers["Idempotency-Key"] = "3679f08f-0f82-4d52-9e5b-573cc10781c1"
 	res, first := doJSONReq(t, ti, http.MethodPost, invites, map[string]string{"email": "invitee@example.test"}, admin, headers)
 	assertAccountStatus(t, res, first, http.StatusCreated, "")
+	if !bytes.Contains(first, []byte(`"email_delivery":{"status":"not_configured"}`)) {
+		t.Fatalf("expected email_delivery not_configured when SMTP is off, body %s", first)
+	}
 	res, retry := doJSONReq(t, ti, http.MethodPost, invites, map[string]string{"email": "invitee@example.test"}, admin, headers)
 	if res.StatusCode != http.StatusCreated || !bytes.Equal(first, retry) {
 		t.Fatalf("invite retry failed, status %d", res.StatusCode)
@@ -259,6 +262,9 @@ func TestAdminInvitesRegistrationAndResetLinks(t *testing.T) {
 	reset := "/api/v1/admin/users/" + target.ID + "/reset-links"
 	res, body = doJSONReq(t, ti, http.MethodPost, reset, map[string]string{"kind": "password"}, admin, headers)
 	assertAccountStatus(t, res, body, http.StatusCreated, "")
+	if !bytes.Contains(body, []byte(`"email_delivery":{"status":"not_configured"}`)) {
+		t.Fatalf("expected reset email_delivery not_configured when SMTP is off, body %s", body)
+	}
 	expired = linkToken(t, body, "http://outpost.example.test:8123/reset/password")
 	ti.Clock.Advance(time.Hour)
 	const redeem = "/api/v1/auth/reset/password"

@@ -3159,6 +3159,10 @@
             "format": "email",
             "maxLength": 254,
             "type": "string"
+          },
+          "send_email": {
+            "description": "Whether to email the invite link when outbound SMTP is configured. Defaults to true when SMTP is configured.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -3426,6 +3430,10 @@
               "totp"
             ],
             "type": "string"
+          },
+          "send_email": {
+            "description": "Whether to email the reset link when outbound SMTP is configured. Defaults to true when SMTP is configured.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -4494,6 +4502,24 @@
         },
         "type": "object"
       },
+      "EmailDelivery": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "description": "Whether Outpost queued an email for this link.",
+            "enum": [
+              "queued",
+              "skipped",
+              "not_configured"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
       "EmptyMailFolderResult": {
         "additionalProperties": false,
         "properties": {
@@ -5123,6 +5149,9 @@
           "email": {
             "type": "string"
           },
+          "email_delivery": {
+            "$ref": "#/components/schemas/EmailDelivery"
+          },
           "etag": {
             "type": "string"
           },
@@ -5162,6 +5191,7 @@
         },
         "required": [
           "url",
+          "email_delivery",
           "etag",
           "id",
           "email",
@@ -11884,6 +11914,16 @@
         ],
         "type": "object"
       },
+      "RenewInviteInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "send_email": {
+            "description": "Whether to email the renewed invite link when outbound SMTP is configured. Defaults to true when SMTP is configured.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "ReorderMailAccountsInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -11937,6 +11977,9 @@
       "ResetLink": {
         "additionalProperties": false,
         "properties": {
+          "email_delivery": {
+            "$ref": "#/components/schemas/EmailDelivery"
+          },
           "expires_at": {
             "format": "date-time",
             "type": "string"
@@ -11959,7 +12002,8 @@
           "id",
           "kind",
           "url",
-          "expires_at"
+          "expires_at",
+          "email_delivery"
         ],
         "type": "object"
       },
@@ -19669,6 +19713,105 @@
           }
         ],
         "summary": "Revoke a pending invite",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/invites/{id}/renew": {
+      "post": {
+        "operationId": "renewAdminInvite",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional retry key, retained for 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "description": "Optional retry key, retained for 24 hours.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenewInviteInputBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InviteCreatedOutputBody"
+                }
+              }
+            },
+            "description": "Created",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Renew a pending or expired invite",
         "tags": [
           "Administration"
         ]

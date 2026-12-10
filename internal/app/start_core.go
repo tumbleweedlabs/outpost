@@ -38,7 +38,7 @@ func (i *Instance) startCoreServices(
 	syncSvc *wsync.Service,
 	sseHub *sse.Hub,
 	adminStream *adminstream.Hub,
-) (*settings.Service, *auth.Service, *provideroauth.Service, error) {
+) (*mailer.Sender, *settings.Service, *auth.Service, *provideroauth.Service, error) {
 	mailerSvc := mailer.New(mailer.Options{
 		Config:          i.Config,
 		Store:           store,
@@ -60,7 +60,7 @@ func (i *Instance) startCoreServices(
 		Mailer:            mailerSvc,
 	})
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("app: init settings service: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("app: init settings service: %w", err)
 	}
 	driveSvc.SetNoteAutoUpdateLinks(func(ctx context.Context, workspaceID string) (bool, error) {
 		prefs, err := settingsSvc.Preferences(ctx, workspaceID)
@@ -104,7 +104,7 @@ func (i *Instance) startCoreServices(
 		OnWorkspaceChange: syncSvc.NotifyChange,
 	})
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("app: init auth service: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("app: init auth service: %w", err)
 	}
 	providerOAuthSvc, err := provideroauth.NewService(provideroauth.Options{
 		Store:             store,
@@ -116,7 +116,7 @@ func (i *Instance) startCoreServices(
 		AuthorizeMutation: i.authorizeMutation,
 	})
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("app: init provider oauth service: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("app: init provider oauth service: %w", err)
 	}
-	return settingsSvc, authSvc, providerOAuthSvc, nil
+	return mailerSvc, settingsSvc, authSvc, providerOAuthSvc, nil
 }
