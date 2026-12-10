@@ -200,6 +200,100 @@ func (q *Queries) ListAddressBooks(ctx context.Context, arg ListAddressBooksPara
 	return items, nil
 }
 
+const listContactIndexFirstName = `-- name: ListContactIndexFirstName :many
+SELECT id,
+CAST(coalesce(sort_first, '') AS TEXT) AS first_key,
+CAST(coalesce(sort_last, '') AS TEXT) AS last_key
+FROM contacts
+WHERE workspace_id = ?1 AND address_book_id = ?2
+AND (?3 = '' OR EXISTS (
+    SELECT 1 FROM contact_group_members m WHERE m.group_id = ?3 AND m.member_uid = contacts.uid
+))
+ORDER BY sort_first, sort_last, id
+`
+
+type ListContactIndexFirstNameParams struct {
+	WorkspaceID   string      `json:"workspace_id"`
+	AddressBookID string      `json:"address_book_id"`
+	GroupID       interface{} `json:"group_id"`
+}
+
+type ListContactIndexFirstNameRow struct {
+	ID       string `json:"id"`
+	FirstKey string `json:"first_key"`
+	LastKey  string `json:"last_key"`
+}
+
+func (q *Queries) ListContactIndexFirstName(ctx context.Context, arg ListContactIndexFirstNameParams) ([]ListContactIndexFirstNameRow, error) {
+	rows, err := q.db.QueryContext(ctx, listContactIndexFirstName, arg.WorkspaceID, arg.AddressBookID, arg.GroupID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListContactIndexFirstNameRow{}
+	for rows.Next() {
+		var i ListContactIndexFirstNameRow
+		if err := rows.Scan(&i.ID, &i.FirstKey, &i.LastKey); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listContactIndexLastName = `-- name: ListContactIndexLastName :many
+SELECT id,
+CAST(coalesce(sort_first, '') AS TEXT) AS first_key,
+CAST(coalesce(sort_last, '') AS TEXT) AS last_key
+FROM contacts
+WHERE workspace_id = ?1 AND address_book_id = ?2
+AND (?3 = '' OR EXISTS (
+    SELECT 1 FROM contact_group_members m WHERE m.group_id = ?3 AND m.member_uid = contacts.uid
+))
+ORDER BY sort_last, sort_first, id
+`
+
+type ListContactIndexLastNameParams struct {
+	WorkspaceID   string      `json:"workspace_id"`
+	AddressBookID string      `json:"address_book_id"`
+	GroupID       interface{} `json:"group_id"`
+}
+
+type ListContactIndexLastNameRow struct {
+	ID       string `json:"id"`
+	FirstKey string `json:"first_key"`
+	LastKey  string `json:"last_key"`
+}
+
+func (q *Queries) ListContactIndexLastName(ctx context.Context, arg ListContactIndexLastNameParams) ([]ListContactIndexLastNameRow, error) {
+	rows, err := q.db.QueryContext(ctx, listContactIndexLastName, arg.WorkspaceID, arg.AddressBookID, arg.GroupID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListContactIndexLastNameRow{}
+	for rows.Next() {
+		var i ListContactIndexLastNameRow
+		if err := rows.Scan(&i.ID, &i.FirstKey, &i.LastKey); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listContactsFirstName = `-- name: ListContactsFirstName :many
 SELECT id, version, first_name, last_name, organization,
 CAST(coalesce(sort_first, '') AS TEXT) AS first_key, CAST(coalesce(sort_last, '') AS TEXT) AS last_key,
@@ -279,6 +373,162 @@ func (q *Queries) ListContactsFirstName(ctx context.Context, arg ListContactsFir
 	return items, nil
 }
 
+const listContactsFirstNameBefore = `-- name: ListContactsFirstNameBefore :many
+SELECT id, version, first_name, last_name, organization,
+CAST(coalesce(sort_first, '') AS TEXT) AS first_key, CAST(coalesce(sort_last, '') AS TEXT) AS last_key,
+CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header,
+CASE WHEN card NOT GLOB '*[Pp][Hh][Oo][Tt][Oo]*' THEN 0
+     WHEN outpost_contact_has_embedded_photo(card) THEN version ELSE 0 END AS photo_version
+FROM contacts
+WHERE workspace_id = ?1 AND address_book_id = ?2
+AND (?3 = '' OR EXISTS (
+    SELECT 1 FROM contact_group_members m WHERE m.group_id = ?3 AND m.member_uid = contacts.uid
+))
+AND (sort_first, sort_last, id) < (CAST(?4 AS TEXT), CAST(?5 AS TEXT), CAST(?6 AS TEXT))
+ORDER BY sort_first DESC, sort_last DESC, id DESC LIMIT ?7
+`
+
+type ListContactsFirstNameBeforeParams struct {
+	WorkspaceID   string      `json:"workspace_id"`
+	AddressBookID string      `json:"address_book_id"`
+	GroupID       interface{} `json:"group_id"`
+	FirstCursor   string      `json:"first_cursor"`
+	LastCursor    string      `json:"last_cursor"`
+	IDCursor      string      `json:"id_cursor"`
+	PageLimit     int64       `json:"page_limit"`
+}
+
+type ListContactsFirstNameBeforeRow struct {
+	ID           string `json:"id"`
+	Version      int64  `json:"version"`
+	FirstName    string `json:"first_name"`
+	LastName     string `json:"last_name"`
+	Organization string `json:"organization"`
+	FirstKey     string `json:"first_key"`
+	LastKey      string `json:"last_key"`
+	CardHeader   string `json:"card_header"`
+	PhotoVersion int64  `json:"photo_version"`
+}
+
+func (q *Queries) ListContactsFirstNameBefore(ctx context.Context, arg ListContactsFirstNameBeforeParams) ([]ListContactsFirstNameBeforeRow, error) {
+	rows, err := q.db.QueryContext(ctx, listContactsFirstNameBefore,
+		arg.WorkspaceID,
+		arg.AddressBookID,
+		arg.GroupID,
+		arg.FirstCursor,
+		arg.LastCursor,
+		arg.IDCursor,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListContactsFirstNameBeforeRow{}
+	for rows.Next() {
+		var i ListContactsFirstNameBeforeRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Version,
+			&i.FirstName,
+			&i.LastName,
+			&i.Organization,
+			&i.FirstKey,
+			&i.LastKey,
+			&i.CardHeader,
+			&i.PhotoVersion,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listContactsFirstNameFrom = `-- name: ListContactsFirstNameFrom :many
+SELECT id, version, first_name, last_name, organization,
+CAST(coalesce(sort_first, '') AS TEXT) AS first_key, CAST(coalesce(sort_last, '') AS TEXT) AS last_key,
+CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header,
+CASE WHEN card NOT GLOB '*[Pp][Hh][Oo][Tt][Oo]*' THEN 0
+     WHEN outpost_contact_has_embedded_photo(card) THEN version ELSE 0 END AS photo_version
+FROM contacts
+WHERE workspace_id = ?1 AND address_book_id = ?2
+AND (?3 = '' OR EXISTS (
+    SELECT 1 FROM contact_group_members m WHERE m.group_id = ?3 AND m.member_uid = contacts.uid
+))
+AND (sort_first, sort_last, id) >= (CAST(?4 AS TEXT), CAST(?5 AS TEXT), CAST(?6 AS TEXT))
+ORDER BY sort_first, sort_last, id LIMIT ?7
+`
+
+type ListContactsFirstNameFromParams struct {
+	WorkspaceID   string      `json:"workspace_id"`
+	AddressBookID string      `json:"address_book_id"`
+	GroupID       interface{} `json:"group_id"`
+	FirstCursor   string      `json:"first_cursor"`
+	LastCursor    string      `json:"last_cursor"`
+	IDCursor      string      `json:"id_cursor"`
+	PageLimit     int64       `json:"page_limit"`
+}
+
+type ListContactsFirstNameFromRow struct {
+	ID           string `json:"id"`
+	Version      int64  `json:"version"`
+	FirstName    string `json:"first_name"`
+	LastName     string `json:"last_name"`
+	Organization string `json:"organization"`
+	FirstKey     string `json:"first_key"`
+	LastKey      string `json:"last_key"`
+	CardHeader   string `json:"card_header"`
+	PhotoVersion int64  `json:"photo_version"`
+}
+
+func (q *Queries) ListContactsFirstNameFrom(ctx context.Context, arg ListContactsFirstNameFromParams) ([]ListContactsFirstNameFromRow, error) {
+	rows, err := q.db.QueryContext(ctx, listContactsFirstNameFrom,
+		arg.WorkspaceID,
+		arg.AddressBookID,
+		arg.GroupID,
+		arg.FirstCursor,
+		arg.LastCursor,
+		arg.IDCursor,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListContactsFirstNameFromRow{}
+	for rows.Next() {
+		var i ListContactsFirstNameFromRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Version,
+			&i.FirstName,
+			&i.LastName,
+			&i.Organization,
+			&i.FirstKey,
+			&i.LastKey,
+			&i.CardHeader,
+			&i.PhotoVersion,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listContactsLastName = `-- name: ListContactsLastName :many
 SELECT id, version, first_name, last_name, organization,
 CAST(coalesce(sort_first, '') AS TEXT) AS first_key, CAST(coalesce(sort_last, '') AS TEXT) AS last_key,
@@ -333,6 +583,162 @@ func (q *Queries) ListContactsLastName(ctx context.Context, arg ListContactsLast
 	items := []ListContactsLastNameRow{}
 	for rows.Next() {
 		var i ListContactsLastNameRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Version,
+			&i.FirstName,
+			&i.LastName,
+			&i.Organization,
+			&i.FirstKey,
+			&i.LastKey,
+			&i.CardHeader,
+			&i.PhotoVersion,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listContactsLastNameBefore = `-- name: ListContactsLastNameBefore :many
+SELECT id, version, first_name, last_name, organization,
+CAST(coalesce(sort_first, '') AS TEXT) AS first_key, CAST(coalesce(sort_last, '') AS TEXT) AS last_key,
+CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header,
+CASE WHEN card NOT GLOB '*[Pp][Hh][Oo][Tt][Oo]*' THEN 0
+     WHEN outpost_contact_has_embedded_photo(card) THEN version ELSE 0 END AS photo_version
+FROM contacts
+WHERE workspace_id = ?1 AND address_book_id = ?2
+AND (?3 = '' OR EXISTS (
+    SELECT 1 FROM contact_group_members m WHERE m.group_id = ?3 AND m.member_uid = contacts.uid
+))
+AND (sort_last, sort_first, id) < (CAST(?4 AS TEXT), CAST(?5 AS TEXT), CAST(?6 AS TEXT))
+ORDER BY sort_last DESC, sort_first DESC, id DESC LIMIT ?7
+`
+
+type ListContactsLastNameBeforeParams struct {
+	WorkspaceID   string      `json:"workspace_id"`
+	AddressBookID string      `json:"address_book_id"`
+	GroupID       interface{} `json:"group_id"`
+	LastCursor    string      `json:"last_cursor"`
+	FirstCursor   string      `json:"first_cursor"`
+	IDCursor      string      `json:"id_cursor"`
+	PageLimit     int64       `json:"page_limit"`
+}
+
+type ListContactsLastNameBeforeRow struct {
+	ID           string `json:"id"`
+	Version      int64  `json:"version"`
+	FirstName    string `json:"first_name"`
+	LastName     string `json:"last_name"`
+	Organization string `json:"organization"`
+	FirstKey     string `json:"first_key"`
+	LastKey      string `json:"last_key"`
+	CardHeader   string `json:"card_header"`
+	PhotoVersion int64  `json:"photo_version"`
+}
+
+func (q *Queries) ListContactsLastNameBefore(ctx context.Context, arg ListContactsLastNameBeforeParams) ([]ListContactsLastNameBeforeRow, error) {
+	rows, err := q.db.QueryContext(ctx, listContactsLastNameBefore,
+		arg.WorkspaceID,
+		arg.AddressBookID,
+		arg.GroupID,
+		arg.LastCursor,
+		arg.FirstCursor,
+		arg.IDCursor,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListContactsLastNameBeforeRow{}
+	for rows.Next() {
+		var i ListContactsLastNameBeforeRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Version,
+			&i.FirstName,
+			&i.LastName,
+			&i.Organization,
+			&i.FirstKey,
+			&i.LastKey,
+			&i.CardHeader,
+			&i.PhotoVersion,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listContactsLastNameFrom = `-- name: ListContactsLastNameFrom :many
+SELECT id, version, first_name, last_name, organization,
+CAST(coalesce(sort_first, '') AS TEXT) AS first_key, CAST(coalesce(sort_last, '') AS TEXT) AS last_key,
+CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header,
+CASE WHEN card NOT GLOB '*[Pp][Hh][Oo][Tt][Oo]*' THEN 0
+     WHEN outpost_contact_has_embedded_photo(card) THEN version ELSE 0 END AS photo_version
+FROM contacts
+WHERE workspace_id = ?1 AND address_book_id = ?2
+AND (?3 = '' OR EXISTS (
+    SELECT 1 FROM contact_group_members m WHERE m.group_id = ?3 AND m.member_uid = contacts.uid
+))
+AND (sort_last, sort_first, id) >= (CAST(?4 AS TEXT), CAST(?5 AS TEXT), CAST(?6 AS TEXT))
+ORDER BY sort_last, sort_first, id LIMIT ?7
+`
+
+type ListContactsLastNameFromParams struct {
+	WorkspaceID   string      `json:"workspace_id"`
+	AddressBookID string      `json:"address_book_id"`
+	GroupID       interface{} `json:"group_id"`
+	LastCursor    string      `json:"last_cursor"`
+	FirstCursor   string      `json:"first_cursor"`
+	IDCursor      string      `json:"id_cursor"`
+	PageLimit     int64       `json:"page_limit"`
+}
+
+type ListContactsLastNameFromRow struct {
+	ID           string `json:"id"`
+	Version      int64  `json:"version"`
+	FirstName    string `json:"first_name"`
+	LastName     string `json:"last_name"`
+	Organization string `json:"organization"`
+	FirstKey     string `json:"first_key"`
+	LastKey      string `json:"last_key"`
+	CardHeader   string `json:"card_header"`
+	PhotoVersion int64  `json:"photo_version"`
+}
+
+func (q *Queries) ListContactsLastNameFrom(ctx context.Context, arg ListContactsLastNameFromParams) ([]ListContactsLastNameFromRow, error) {
+	rows, err := q.db.QueryContext(ctx, listContactsLastNameFrom,
+		arg.WorkspaceID,
+		arg.AddressBookID,
+		arg.GroupID,
+		arg.LastCursor,
+		arg.FirstCursor,
+		arg.IDCursor,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListContactsLastNameFromRow{}
+	for rows.Next() {
+		var i ListContactsLastNameFromRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.Version,
