@@ -85,6 +85,7 @@ type EmailInvitationView struct {
 	CanReply          bool
 	ReplyBlocked      string
 	CanApply          bool
+	AutoApplied       bool
 	CanCounter        bool
 	CounterBlocked    string
 	CounterDecision   string
@@ -267,6 +268,70 @@ func (s *Service) ApplyEmailInvitation(ctx context.Context, p *authctx.Principal
 		_, err = s.ReplaceEventTx(ctx, q, OriginInvitation(), local.row, local.row.CalendarID, payload)
 		return err
 	})
+}
+
+// AutoApplyEmailInvitation automatically applies a verified email REQUEST
+// update, CANCEL, or REPLY to an already-saved local writable Calendar event
+// without requiring an HTTP Principal. It never creates new events for unknown
+// UIDs, never auto-applies COUNTER or DECLINECOUNTER messages, and never
+// mutates synced external or read-only calendars. On organizer cancellation it
+// deletes the event directly (skipping Trash, matching manual removal) and
+// records a cancellation tombstone. When applied, it records a move-proof entry
+// in calendar_auto_applied_invitations and returns applied=true.
+func (s *Service) AutoApplyEmailInvitation(ctx context.Context, workspaceID string, msg EmailInvitationMessage, inv Invitation) (bool, error) {
+	if strings.TrimSpace(workspaceID) == "" {
+		return false, nil
+	}
+	if inv.Method != MethodRequest && inv.Method != MethodCancel && inv.Method != MethodReply {
+		return false, nil
+	}
+	applied := false
+	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		applied = false
+		view, err := invitationViewTx(ctx, q, workspaceID, msg, inv)
+		if err != nil {
+			return err
+		}
+		if !view.CanApply {
+			return nil
+		}
+		_, local, err := invitationCopiesTx(ctx, q, workspaceID, inv, msg.AccountEmail)
+		if err != nil || local == nil {
+			return err
+		}
+		if inv.Method == MethodReply {
+			payload, _, err := ApplyReply(local.row.Ical, inv)
+			if err != nil {
+				return nil
+			}
+			if _, err := s.ReplaceEventTx(ctx, q, OriginInvitation(), local.row, local.row.CalendarID, payload); err != nil {
+				return err
+			}
+		} else {
+			payload, deleted, err := ApplyInvitation(local.row.Ical, inv)
+			if err != nil {
+				return nil
+			}
+			if deleted {
+				if err := s.DeleteEventTx(ctx, q, OriginInvitation(), local.row); err != nil {
+					return err
+				}
+				if err := s.rememberCancellationTx(ctx, q, workspaceID, inv); err != nil {
+					return err
+				}
+			} else {
+				if _, err := s.ReplaceEventTx(ctx, q, OriginInvitation(), local.row, local.row.CalendarID, payload); err != nil {
+					return err
+				}
+			}
+		}
+		if err := s.recordAutoAppliedInvitationTx(ctx, q, workspaceID, inv, msg.From, msg.MessageIDHeader); err != nil {
+			return err
+		}
+		applied = true
+		return nil
+	})
+	return applied, MapError(err)
 }
 
 // CounterEmailInvitation saves the event at its original time if unsaved,
@@ -745,6 +810,11 @@ func invitationViewTx(ctx context.Context, q *sqlcgen.Queries, workspaceID strin
 	view.CanReply, view.ReplyBlocked = canReplyEmailInvitation(ctx, view, inv, msg, synced, local)
 	view.CanCounter, view.CounterBlocked = canCounterEmailInvitation(ctx, view, inv, msg, synced, local)
 	view.CanApply = canApplyEmailInvitation(view, inv, local)
+	if view.Trusted && (inv.Method == MethodRequest || inv.Method == MethodCancel || inv.Method == MethodReply) {
+		if view.AutoApplied, err = autoAppliedTx(ctx, q, workspaceID, inv, msg.From, msg.MessageIDHeader); err != nil {
+			return view, err
+		}
+	}
 	view.CanAcceptCounter, view.CanDeclineCounter = canDecideCounterProposal(ctx, view, inv, local)
 	return view, nil
 }
@@ -1167,6 +1237,62 @@ func (s *Service) recordCounterDecisionTx(ctx context.Context, q *sqlcgen.Querie
 		Stamp:           counterStampKey(inv.Stamp, messageIDHeader),
 		MessageIDHeader: messageIDHeader,
 		Decision:        decision,
+		Now:             db.FormatTime(s.clock.Now()),
+	})
+}
+
+func autoAppliedTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, inv Invitation, senderAddress, messageIDHeader string) (bool, error) {
+	normSender := AttendeeKey(strings.TrimSpace(senderAddress))
+	normMsgID := normalizeEmailMessageID(messageIDHeader)
+	if normSender != "" {
+		_, err := q.GetCalendarAutoAppliedInvitation(ctx, sqlcgen.GetCalendarAutoAppliedInvitationParams{
+			WorkspaceID:   workspaceID,
+			EventUid:      inv.UID,
+			RecurrenceID:  inv.RecurrenceID,
+			Method:        inv.Method,
+			SenderAddress: normSender,
+			Sequence:      int64(inv.Sequence),
+			Stamp:         counterStampKey(inv.Stamp, normMsgID),
+		})
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return false, err
+		}
+	}
+	if normMsgID == "" || normSender == "" {
+		return false, nil
+	}
+	_, err := q.GetCalendarAutoAppliedInvitationByMessageID(ctx, sqlcgen.GetCalendarAutoAppliedInvitationByMessageIDParams{
+		WorkspaceID:     workspaceID,
+		MessageIDHeader: normMsgID,
+		EventUid:        inv.UID,
+		RecurrenceID:    inv.RecurrenceID,
+		Method:          inv.Method,
+		SenderAddress:   normSender,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *Service) recordAutoAppliedInvitationTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, inv Invitation, senderAddress, messageIDHeader string) error {
+	normSender := AttendeeKey(strings.TrimSpace(senderAddress))
+	normMsgID := normalizeEmailMessageID(messageIDHeader)
+	return q.UpsertCalendarAutoAppliedInvitation(ctx, sqlcgen.UpsertCalendarAutoAppliedInvitationParams{
+		WorkspaceID:     workspaceID,
+		EventUid:        inv.UID,
+		RecurrenceID:    inv.RecurrenceID,
+		Method:          inv.Method,
+		SenderAddress:   normSender,
+		Sequence:        int64(inv.Sequence),
+		Stamp:           counterStampKey(inv.Stamp, normMsgID),
+		MessageIDHeader: normMsgID,
 		Now:             db.FormatTime(s.clock.Now()),
 	})
 }

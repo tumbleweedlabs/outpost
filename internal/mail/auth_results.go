@@ -31,10 +31,11 @@ var authAddressParser = netmail.AddressParser{
 // TrustedAuthResult holds the authentication outcomes extracted from the
 // receiving mail provider's own Authentication-Results header at ingestion
 // time. Unmatched or sender-injected Authentication-Results headers are
-// ignored so a sender cannot forge DMARC or BIMI status.
+// ignored so a sender cannot forge DMARC, BIMI, or verified-sender status.
 type TrustedAuthResult struct {
-	DMARCPass    bool
-	BIMISelector string
+	DMARCPass      bool
+	BIMISelector   string
+	SenderVerified bool
 }
 
 // AuthservMatcher matches RFC 8601 Authentication-Results authserv-id values
@@ -202,8 +203,11 @@ func ParseTrustedAuthResults(raw []byte, trusted AuthservMatcher) TrustedAuthRes
 	}
 
 	foundDMARC, dmarcPass := evaluateDMARC(parsed.results, fromDomain)
+	senderVerified := evaluateSenderVerified(parsed.results, fromDomain, foundDMARC && dmarcPass)
 	if !foundDMARC || !dmarcPass {
-		return TrustedAuthResult{}
+		return TrustedAuthResult{
+			SenderVerified: senderVerified,
+		}
 	}
 
 	seenBIMI, bimiSelector := evaluateBIMI(parsed.results, fromDomain)
@@ -221,9 +225,145 @@ func ParseTrustedAuthResults(raw []byte, trusted AuthservMatcher) TrustedAuthRes
 	}
 
 	return TrustedAuthResult{
-		DMARCPass:    true,
-		BIMISelector: bimiSelector,
+		DMARCPass:      true,
+		BIMISelector:   bimiSelector,
+		SenderVerified: true,
 	}
+}
+
+// evaluateSenderVerified reports whether the single topmost trusted
+// Authentication-Results header cryptographically authenticates the From
+// domain: either DMARC passed, or there are zero fail verdicts across
+// dmarc/dkim/spf and at least one relaxed-aligned dkim=pass or relaxed-aligned
+// spf=pass (from smtp.mailfrom only, never header.from).
+func evaluateSenderVerified(results []authResEntry, fromDomain string, dmarcPass bool) bool {
+	if dmarcPass {
+		return true
+	}
+	hasAlignedPass := false
+	for _, r := range results {
+		switch r.method {
+		case "dmarc":
+			// Any explicit DMARC failure, or a dmarc=pass that evaluateDMARC
+			// rejected (for example mismatched or duplicate header.from),
+			// disqualifies fallback verification.
+			if isFailVerdict(r.result) || r.result == "pass" {
+				return false
+			}
+		case "dkim":
+			if isFailVerdict(r.result) {
+				return false
+			}
+			if r.result == "pass" && dkimEntryAligns(r.props, fromDomain) {
+				hasAlignedPass = true
+			}
+		case "spf":
+			if isFailVerdict(r.result) {
+				return false
+			}
+			if r.result == "pass" && spfEntryAligns(r.props, fromDomain) {
+				hasAlignedPass = true
+			}
+		}
+	}
+	return hasAlignedPass
+}
+
+func isFailVerdict(result string) bool {
+	return result == "fail" || result == "hardfail"
+}
+
+func dkimEntryAligns(props []authResProp, fromDomain string) bool {
+	var (
+		dCount int
+		dVal   string
+		iCount int
+		iVal   string
+	)
+	for _, p := range props {
+		if p.ptype != "header" {
+			continue
+		}
+		switch p.property {
+		case "d":
+			dCount++
+			dVal = p.value
+		case "i":
+			iCount++
+			iVal = p.value
+		}
+	}
+	if dCount > 0 {
+		if dCount > 1 {
+			return false
+		}
+		return domainsRelaxedAligned(dVal, fromDomain)
+	}
+	// Providers such as Gmail emit dkim=pass with header.i=@domain and omit
+	// header.d. RFC 6376 §3.5 guarantees the i= domain is equal to or a
+	// subdomain of d=, so relaxed alignment on i= implies relaxed alignment on d=.
+	if iCount != 1 {
+		return false
+	}
+	at := strings.LastIndexByte(iVal, '@')
+	if at < 0 || at >= len(iVal)-1 {
+		return false
+	}
+	return domainsRelaxedAligned(iVal[at+1:], fromDomain)
+}
+
+func spfEntryAligns(props []authResProp, fromDomain string) bool {
+	var (
+		mailfromCount int
+		mailfromVal   string
+	)
+	for _, p := range props {
+		if p.ptype == "smtp" && p.property == "mailfrom" {
+			mailfromCount++
+			mailfromVal = p.value
+		}
+	}
+	if mailfromCount != 1 {
+		return false
+	}
+	domain, ok := extractMailfromDomain(mailfromVal)
+	if !ok {
+		return false
+	}
+	return domainsRelaxedAligned(domain, fromDomain)
+}
+
+func extractMailfromDomain(val string) (string, bool) {
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return "", false
+	}
+	if at := strings.LastIndexByte(val, '@'); at >= 0 {
+		if at == 0 || at >= len(val)-1 {
+			return "", false
+		}
+		return normalizeDomain(val[at+1:])
+	}
+	return normalizeDomain(val)
+}
+
+// domainsRelaxedAligned reports whether candidate and fromDomain are valid
+// domains sharing the same registrable organizational domain (eTLD+1).
+func domainsRelaxedAligned(candidate, fromDomain string) bool {
+	c, ok := normalizeDomain(candidate)
+	if !ok {
+		return false
+	}
+	f, ok := normalizeDomain(fromDomain)
+	if !ok {
+		return false
+	}
+	regC, errC := publicsuffix.EffectiveTLDPlusOne(c)
+	regF, errF := publicsuffix.EffectiveTLDPlusOne(f)
+	if errC != nil || errF != nil || regC == "" || regF == "" {
+		return false
+	}
+	return regC == regF
 }
 
 func evaluateDMARC(results []authResEntry, fromDomain string) (found bool, pass bool) {

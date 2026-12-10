@@ -91,6 +91,18 @@ type Calendar struct {
 	DavOrder         int64          `json:"dav_order"`
 }
 
+type CalendarAutoAppliedInvitation struct {
+	WorkspaceID     string `json:"workspace_id"`
+	EventUid        string `json:"event_uid"`
+	RecurrenceID    string `json:"recurrence_id"`
+	Method          string `json:"method"`
+	SenderAddress   string `json:"sender_address"`
+	Sequence        int64  `json:"sequence"`
+	Stamp           string `json:"stamp"`
+	MessageIDHeader string `json:"message_id_header"`
+	AppliedAt       string `json:"applied_at"`
+}
+
 type CalendarCounterDecision struct {
 	WorkspaceID     string `json:"workspace_id"`
 	EventUid        string `json:"event_uid"`
@@ -762,51 +774,52 @@ type MailIdentity struct {
 }
 
 type MailMessage struct {
-	ID                string `json:"id"`
-	WorkspaceID       string `json:"workspace_id"`
-	MailAccountID     string `json:"mail_account_id"`
-	FolderID          string `json:"folder_id"`
-	Uidvalidity       int64  `json:"uidvalidity"`
-	Uid               int64  `json:"uid"`
-	ThreadID          string `json:"thread_id"`
-	MessageIDHeader   string `json:"message_id_header"`
-	InReplyTo         string `json:"in_reply_to"`
-	ReferencesJson    string `json:"references_json"`
-	Subject           string `json:"subject"`
-	FromName          string `json:"from_name"`
-	FromAddress       string `json:"from_address"`
-	FromJson          string `json:"from_json"`
-	ToJson            string `json:"to_json"`
-	CcJson            string `json:"cc_json"`
-	BccJson           string `json:"bcc_json"`
-	ReplyToJson       string `json:"reply_to_json"`
-	SentAt            string `json:"sent_at"`
-	ReceivedAt        string `json:"received_at"`
-	SizeBytes         int64  `json:"size_bytes"`
-	FlagsJson         string `json:"flags_json"`
-	IsRead            int64  `json:"is_read"`
-	IsFlagged         int64  `json:"is_flagged"`
-	IsAnswered        int64  `json:"is_answered"`
-	IsDraft           int64  `json:"is_draft"`
-	HasAttachments    int64  `json:"has_attachments"`
-	BodyStructureJson string `json:"body_structure_json"`
-	AttachmentsJson   string `json:"attachments_json"`
-	Snippet           string `json:"snippet"`
-	TextBody          string `json:"text_body"`
-	HasHtml           int64  `json:"has_html"`
-	RawBlobSha256     string `json:"raw_blob_sha256"`
-	BodyFetched       int64  `json:"body_fetched"`
-	Version           int64  `json:"version"`
-	CreatedAt         string `json:"created_at"`
-	UpdatedAt         string `json:"updated_at"`
-	Modseq            int64  `json:"modseq"`
-	ResurfacedAt      string `json:"resurfaced_at"`
-	SortAt            string `json:"sort_at"`
-	PreMoveModseq     int64  `json:"pre_move_modseq"`
-	MoveModseqJson    string `json:"move_modseq_json"`
-	AuthDmarcPass     int64  `json:"auth_dmarc_pass"`
-	AuthBimiSelector  string `json:"auth_bimi_selector"`
-	PinnedAt          string `json:"pinned_at"`
+	ID                 string `json:"id"`
+	WorkspaceID        string `json:"workspace_id"`
+	MailAccountID      string `json:"mail_account_id"`
+	FolderID           string `json:"folder_id"`
+	Uidvalidity        int64  `json:"uidvalidity"`
+	Uid                int64  `json:"uid"`
+	ThreadID           string `json:"thread_id"`
+	MessageIDHeader    string `json:"message_id_header"`
+	InReplyTo          string `json:"in_reply_to"`
+	ReferencesJson     string `json:"references_json"`
+	Subject            string `json:"subject"`
+	FromName           string `json:"from_name"`
+	FromAddress        string `json:"from_address"`
+	FromJson           string `json:"from_json"`
+	ToJson             string `json:"to_json"`
+	CcJson             string `json:"cc_json"`
+	BccJson            string `json:"bcc_json"`
+	ReplyToJson        string `json:"reply_to_json"`
+	SentAt             string `json:"sent_at"`
+	ReceivedAt         string `json:"received_at"`
+	SizeBytes          int64  `json:"size_bytes"`
+	FlagsJson          string `json:"flags_json"`
+	IsRead             int64  `json:"is_read"`
+	IsFlagged          int64  `json:"is_flagged"`
+	IsAnswered         int64  `json:"is_answered"`
+	IsDraft            int64  `json:"is_draft"`
+	HasAttachments     int64  `json:"has_attachments"`
+	BodyStructureJson  string `json:"body_structure_json"`
+	AttachmentsJson    string `json:"attachments_json"`
+	Snippet            string `json:"snippet"`
+	TextBody           string `json:"text_body"`
+	HasHtml            int64  `json:"has_html"`
+	RawBlobSha256      string `json:"raw_blob_sha256"`
+	BodyFetched        int64  `json:"body_fetched"`
+	Version            int64  `json:"version"`
+	CreatedAt          string `json:"created_at"`
+	UpdatedAt          string `json:"updated_at"`
+	Modseq             int64  `json:"modseq"`
+	ResurfacedAt       string `json:"resurfaced_at"`
+	SortAt             string `json:"sort_at"`
+	PreMoveModseq      int64  `json:"pre_move_modseq"`
+	MoveModseqJson     string `json:"move_modseq_json"`
+	AuthDmarcPass      int64  `json:"auth_dmarc_pass"`
+	AuthBimiSelector   string `json:"auth_bimi_selector"`
+	PinnedAt           string `json:"pinned_at"`
+	AuthSenderVerified int64  `json:"auth_sender_verified"`
 }
 
 type MailMessageRef struct {

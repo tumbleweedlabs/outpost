@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -8,14 +9,20 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/emersion/go-imap/v2"
 	gomail "github.com/emersion/go-message/mail"
 
 	"github.com/tumbleweedlabs/outpost/internal/calendar"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
+	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
+	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
 	"github.com/tumbleweedlabs/outpost/internal/settings"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
+	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
 func mailInvitationPath(messageID string) string {
@@ -1187,9 +1194,9 @@ func TestMailInvitationCounterSendAndDeclineCounterHTTP(t *testing.T) {
 	syncHeaders := sameOriginHeaders(f.ti)
 	syncHeaders["If-Match"] = syncedCal.ETag
 	resp, body = doJSONReq(t, f.ti, http.MethodPost, calendarEventsPath+"/"+syncedCal.ID+"/counter", map[string]any{
-		"start":    "2026-12-12T10:00:00Z",
-		"end":      "2026-12-12T11:00:00Z",
-		"status":   "tentative",
+		"start":  "2026-12-12T10:00:00Z",
+		"end":    "2026-12-12T11:00:00Z",
+		"status": "tentative",
 	}, f.aliceCookie, syncHeaders)
 	assertAccountStatus(t, resp, body, http.StatusConflict, "cannot_counter")
 }
@@ -1435,5 +1442,471 @@ func TestMailInvitationCounterOrganizerAcceptDeclineAndMoveProofHTTP(t *testing.
 		parsedDec.Sequence != 1 ||
 		parsedDec.Comment != "We need to finalize before Wednesday." {
 		t.Fatalf("sent DECLINECOUNTER = %+v", parsedDec)
+	}
+}
+
+func invitationMessageWithHeaders(from, subject, messageID, method, ics string, extraHeaders ...string) []byte {
+	lines := append([]string{}, extraHeaders...)
+	lines = append(lines,
+		"From: "+from,
+		"To: Alice <alice@example.test>",
+		"Subject: "+subject,
+		"Date: Fri, 20 Nov 2026 12:00:00 +0000",
+		"Message-ID: <"+messageID+">",
+		"MIME-Version: 1.0",
+		`Content-Type: multipart/alternative; boundary="alt"`,
+		"",
+		"--alt",
+		"Content-Type: text/plain; charset=utf-8",
+		"",
+		"You have been invited.",
+		"--alt",
+		"Content-Type: text/calendar; charset=utf-8; method="+method,
+		"",
+		ics,
+		"--alt--",
+		"",
+	)
+	return []byte(strings.Join(lines, "\r\n"))
+}
+
+func countAutoApplyJobs(t *testing.T, f isolationFixture) int {
+	t.Helper()
+	var n int
+	if err := f.ti.DB.Reader().QueryRowContext(t.Context(),
+		`SELECT COUNT(*) FROM jobs WHERE kind = ?`, mail.KindAutoApplyCalendarInvite,
+	).Scan(&n); err != nil {
+		t.Fatalf("count auto-apply jobs: %v", err)
+	}
+	return n
+}
+
+func triggerMailSyncAndWaitAutoApply(t *testing.T, f isolationFixture, stream *mailSSEStream, cookie *http.Cookie, accountID string) {
+	t.Helper()
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, mailAccountsPath+"/"+accountID+"/sync", nil, cookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusAccepted, "")
+	var synced, applied bool
+	for !synced || !applied {
+		select {
+		case <-t.Context().Done():
+			t.Fatalf("test context ended waiting for sync+auto-apply (synced=%v applied=%v): %v", synced, applied, t.Context().Err())
+		case err := <-stream.errCh:
+			t.Fatalf("SSE stream error waiting for sync+auto-apply: %v", err)
+		case frame, ok := <-stream.events:
+			if !ok {
+				t.Fatalf("SSE stream closed waiting for sync+auto-apply (synced=%v applied=%v)", synced, applied)
+			}
+			if frame.Event != sse.EventJobUpdated {
+				continue
+			}
+			var ev sse.JobUpdatedEvent
+			if err := json.Unmarshal([]byte(frame.Data), &ev); err != nil {
+				continue
+			}
+			switch ev.Status {
+			case "succeeded", "failed", "cancelled":
+				if ev.Kind != mail.KindSyncAccount && ev.Kind != mail.KindAutoApplyCalendarInvite {
+					continue
+				}
+				if ev.Status != "succeeded" {
+					t.Fatalf("job %s (%s) finished with status %q, want succeeded (err=%s)", ev.JobID, ev.Kind, ev.Status, jobError(ev.LastError))
+				}
+				if ev.Kind == mail.KindSyncAccount {
+					synced = true
+				} else {
+					applied = true
+				}
+			}
+		}
+	}
+}
+
+func findMessageInFolderBySubject(t *testing.T, f isolationFixture, accountID, folderName, subject string) string {
+	t.Helper()
+	folder := listMailFoldersHTTP(t, f, f.aliceCookie, accountID)[folderName]
+	page := listMailMessagesHTTP(t, f, f.aliceCookie, "folder_id="+folder.ID)
+	for _, m := range page.Items {
+		if m.Subject == subject {
+			return m.ID
+		}
+	}
+	t.Fatalf("%q not found in %s: %+v", subject, folderName, page.Items)
+	return ""
+}
+
+func setAutoApplyPreferenceHTTP(t *testing.T, f isolationFixture, enabled bool) settings.Preferences {
+	t.Helper()
+	resp, body := doJSONReq(t, f.ti, http.MethodPatch, "/api/v1/me/preferences", map[string]any{
+		"calendar_auto_apply_trusted_mail_updates": enabled,
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	return decodeIsolation[settings.Preferences](t, body)
+}
+
+func TestMailInvitationAutoApplyEndToEnd(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	f := newComposeFixtureWith(t, fakemail.Options{DisableIdle: true}, nil, testutil.WithStartTime(now))
+	cal := createCalendarHTTP(t, f.isolationFixture)
+
+	// Ensure Junk, Trash, and Archive mailboxes exist and are synced before incremental tests.
+	for _, mb := range []struct {
+		name string
+		attr imap.MailboxAttr
+	}{
+		{"Junk", imap.MailboxAttrJunk},
+		{"Trash", imap.MailboxAttrTrash},
+		{"Archive", imap.MailboxAttrArchive},
+	} {
+		if err := f.box.CreateMailbox(mb.name, mb.attr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	triggerMailSyncAndWaitSSE(t, f.isolationFixture, f.stream, f.aliceCookie, f.account.ID, "succeeded")
+
+	// Default preference is false.
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/me/preferences", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	if prefs := decodeIsolation[settings.Preferences](t, body); prefs.CalendarAutoApplyTrustedMailUpdates {
+		t.Fatalf("default calendar_auto_apply_trusted_mail_updates = true, want false")
+	}
+
+	// Seed an initial invitation and accept it so it is saved in Alice's local Calendar.
+	req0 := imipFixture(t, "request-timezone.ics")
+	if _, err := f.box.Deliver("INBOX", invitationMessageWithHeaders(
+		"Ada Organizer <ada@example.com>", "Initial design review", "auto-init-0@example.com", "REQUEST", req0,
+		"Authentication-Results: mx.example.test; dmarc=pass header.from=example.com",
+	), fakemail.WithInternalDate(now)); err != nil {
+		t.Fatal(err)
+	}
+	triggerMailSyncAndWaitSSE(t, f.isolationFixture, f.stream, f.aliceCookie, f.account.ID, "succeeded")
+	initMsgID := findMessageInFolderBySubject(t, f.isolationFixture, f.account.ID, "INBOX", "Initial design review")
+	answered := postMailInvitation(t, f.isolationFixture, mailInvitationPath(initMsgID)+"/response", map[string]string{
+		"status": "accepted", "calendar_id": cal.ID,
+	}, http.StatusOK, "")
+	if answered == nil || answered.Saved == nil {
+		t.Fatalf("accepting initial invite = %+v", answered)
+	}
+	eventID := answered.Saved.EventID
+	waitSendAndFollowupSync(t, f.stream)
+
+	// 1. With setting OFF (default), a verified update does NOT enqueue a job and preserves manual Apply.
+	req1 := imipFixture(t, "request-update.ics")
+	if _, err := f.box.Deliver("INBOX", invitationMessageWithHeaders(
+		"Ada Organizer <ada@example.com>", "Update while off", "auto-off-1@example.com", "REQUEST", req1,
+		"Authentication-Results: mx.example.test; dmarc=pass header.from=example.com",
+	), fakemail.WithInternalDate(now.Add(time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	triggerMailSyncAndWaitSSE(t, f.isolationFixture, f.stream, f.aliceCookie, f.account.ID, "succeeded")
+	if n := countAutoApplyJobs(t, f.isolationFixture); n != 0 {
+		t.Fatalf("auto-apply jobs while Off = %d, want 0", n)
+	}
+	offMsgID := findMessageInFolderBySubject(t, f.isolationFixture, f.account.ID, "INBOX", "Update while off")
+	offView := getMailInvitation(t, f.isolationFixture, offMsgID)
+	if offView == nil || !offView.CanApply || offView.AutoApplied {
+		t.Fatalf("view while Off = %+v, want can_apply=true auto_applied=false", offView)
+	}
+
+	// Enable calendar_auto_apply_trusted_mail_updates.
+	if updated := setAutoApplyPreferenceHTTP(t, f.isolationFixture, true); !updated.CalendarAutoApplyTrustedMailUpdates {
+		t.Fatalf("updated preference = %+v, want true", updated)
+	}
+
+	// 2. Unverified sender (SPF header.from only, untrusted authserv-id, dmarc=fail, misaligned DKIM)
+	//    never enqueues a job and preserves manual Apply.
+	for i, tc := range []struct {
+		name   string
+		header string
+	}{
+		{"SPF header.from only", "Authentication-Results: mx.example.test; spf=pass header.from=example.com"},
+		{"Untrusted authserv-id", "Authentication-Results: evil.example; dmarc=pass header.from=example.com"},
+		{"DMARC fail", "Authentication-Results: mx.example.test; dmarc=fail header.from=example.com; dkim=pass header.d=example.com"},
+		{"Misaligned DKIM", "Authentication-Results: mx.example.test; dkim=pass header.d=other.example"},
+	} {
+		if _, err := f.box.Deliver("INBOX", invitationMessageWithHeaders(
+			"Ada Organizer <ada@example.com>", tc.name, "auto-unver-"+string(rune('a'+i))+"@example.com", "REQUEST", req1,
+			tc.header,
+		), fakemail.WithInternalDate(now.Add(time.Duration(i+2)*time.Minute))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	triggerMailSyncAndWaitSSE(t, f.isolationFixture, f.stream, f.aliceCookie, f.account.ID, "succeeded")
+	if n := countAutoApplyJobs(t, f.isolationFixture); n != 0 {
+		t.Fatalf("unverified messages enqueued %d auto-apply jobs, want 0", n)
+	}
+	unverMsgID := findMessageInFolderBySubject(t, f.isolationFixture, f.account.ID, "INBOX", "SPF header.from only")
+	unverView := getMailInvitation(t, f.isolationFixture, unverMsgID)
+	if unverView == nil || !unverView.CanApply || unverView.AutoApplied {
+		t.Fatalf("unverified view = %+v, want can_apply=true auto_applied=false", unverView)
+	}
+
+	// 3. Spam, Trash, and older-than-arrival-floor (backfill) messages never enqueue jobs.
+	if _, err := f.box.Deliver("Junk", invitationMessageWithHeaders(
+		"Ada Organizer <ada@example.com>", "Verified in spam", "auto-spam-1@example.com", "REQUEST", req1,
+		"Authentication-Results: mx.example.test; dmarc=pass header.from=example.com",
+	), fakemail.WithInternalDate(now.Add(10*time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.box.Deliver("Trash", invitationMessageWithHeaders(
+		"Ada Organizer <ada@example.com>", "Verified in trash", "auto-trash-1@example.com", "REQUEST", req1,
+		"Authentication-Results: mx.example.test; dmarc=pass header.from=example.com",
+	), fakemail.WithInternalDate(now.Add(10*time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.box.Deliver("INBOX", invitationMessageWithHeaders(
+		"Ada Organizer <ada@example.com>", "Verified backfill old", "auto-old-1@example.com", "REQUEST", req1,
+		"Authentication-Results: mx.example.test; dmarc=pass header.from=example.com",
+	), fakemail.WithInternalDate(now.Add(-2*time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	triggerMailSyncAndWaitSSE(t, f.isolationFixture, f.stream, f.aliceCookie, f.account.ID, "succeeded")
+	if n := countAutoApplyJobs(t, f.isolationFixture); n != 0 {
+		t.Fatalf("spam/trash/backfill enqueued %d auto-apply jobs, want 0", n)
+	}
+	// Event is still at SEQUENCE:0 (17:00 UTC).
+	docBefore := getCalendarEventDoc(t, f.isolationFixture, eventID, http.StatusOK)
+	if docBefore.Start != "2026-12-03T17:00:00Z" || !strings.Contains(docBefore.ICalendar, "SEQUENCE:0") {
+		t.Fatalf("event unexpectedly changed before verified arrival: start=%q ical=\n%s", docBefore.Start, docBefore.ICalendar)
+	}
+
+	// 4. Verified update (relaxed-aligned DKIM without DMARC) arrives -> auto-applied!
+	if _, err := f.box.Deliver("INBOX", invitationMessageWithHeaders(
+		"Ada Organizer <ada@example.com>", "Verified DKIM update", "auto-apply-req1@example.com", "REQUEST", req1,
+		"Authentication-Results: mx.example.test; dmarc=none; dkim=pass header.d=mail.example.com",
+	), fakemail.WithInternalDate(now.Add(15*time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	triggerMailSyncAndWaitAutoApply(t, f.isolationFixture, f.stream, f.aliceCookie, f.account.ID)
+
+	docAfter := getCalendarEventDoc(t, f.isolationFixture, eventID, http.StatusOK)
+	if docAfter.Start != "2026-12-03T19:00:00Z" || !strings.Contains(docAfter.ICalendar, "SEQUENCE:1") {
+		t.Fatalf("event not auto-updated: start=%q ical=\n%s", docAfter.Start, docAfter.ICalendar)
+	}
+	req1MsgID := findMessageInFolderBySubject(t, f.isolationFixture, f.account.ID, "INBOX", "Verified DKIM update")
+	req1View := getMailInvitation(t, f.isolationFixture, req1MsgID)
+	if req1View == nil || !req1View.AutoApplied || req1View.CanApply || req1View.State != "current" {
+		t.Fatalf("after auto-apply view = %+v", req1View)
+	}
+
+	// 5. Move-proof check: copy into Archive (new mail_messages.id) keeps auto_applied=true
+	//    and does not enqueue a stray auto-apply job.
+	jobsBeforeArchive := countAutoApplyJobs(t, f.isolationFixture)
+	if _, err := f.box.Deliver("Archive", invitationMessageWithHeaders(
+		"Ada Organizer <ada@example.com>", "Verified DKIM update moved", "auto-apply-req1@example.com", "REQUEST", req1,
+		"Authentication-Results: mx.example.test; dmarc=none; dkim=pass header.d=mail.example.com",
+	), fakemail.WithInternalDate(now.Add(16*time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	// Also verify that an old message moved into a previously empty non-Inbox folder
+	// (older than Archive's last_synced_at) does not enqueue an auto-apply job (M2).
+	if _, err := f.box.Deliver("Archive", invitationMessageWithHeaders(
+		"Ada Organizer <ada@example.com>", "Old archived invite", "auto-old-archive@example.com", "REQUEST", req1,
+		"Authentication-Results: mx.example.test; dmarc=pass header.from=example.com",
+	), fakemail.WithInternalDate(now.Add(-2*time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	triggerMailSyncAndWaitSSE(t, f.isolationFixture, f.stream, f.aliceCookie, f.account.ID, "succeeded")
+	if n := countAutoApplyJobs(t, f.isolationFixture); n != jobsBeforeArchive {
+		t.Fatalf("Archive copies enqueued stray auto-apply jobs: got %d, want %d", n, jobsBeforeArchive)
+	}
+	movedID := findMessageInFolderBySubject(t, f.isolationFixture, f.account.ID, "Archive", "Verified DKIM update moved")
+	movedView := getMailInvitation(t, f.isolationFixture, movedID)
+	if movedView == nil || !movedView.AutoApplied {
+		t.Fatalf("moved copy lost auto_applied: %+v", movedView)
+	}
+
+	// 6. Unknown UID verified REQUEST never creates a new event.
+	unknownICS := strings.Replace(req0, "UID:design-review-1@example.com", "UID:unknown-brand-new@example.com", 1)
+	if _, err := f.box.Deliver("INBOX", invitationMessageWithHeaders(
+		"Ada Organizer <ada@example.com>", "Unknown UID invite", "auto-unknown@example.com", "REQUEST", unknownICS,
+		"Authentication-Results: mx.example.test; dmarc=pass header.from=example.com",
+	), fakemail.WithInternalDate(now.Add(17*time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	triggerMailSyncAndWaitAutoApply(t, f.isolationFixture, f.stream, f.aliceCookie, f.account.ID)
+	var unknownCount int
+	if err := f.ti.DB.Reader().QueryRowContext(t.Context(),
+		`SELECT COUNT(*) FROM calendar_events WHERE uid = ?`, "unknown-brand-new@example.com",
+	).Scan(&unknownCount); err != nil || unknownCount != 0 {
+		t.Fatalf("unknown UID created event(s): count=%d err=%v", unknownCount, err)
+	}
+	unknownMsgID := findMessageInFolderBySubject(t, f.isolationFixture, f.account.ID, "INBOX", "Unknown UID invite")
+	unknownView := getMailInvitation(t, f.isolationFixture, unknownMsgID)
+	if unknownView == nil || unknownView.AutoApplied || unknownView.Saved != nil || unknownView.State != "new" {
+		t.Fatalf("unknown UID view = %+v", unknownView)
+	}
+
+	// 7. COUNTER and DECLINECOUNTER are never auto-applied.
+	counterICS := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:COUNTER",
+		"BEGIN:VEVENT",
+		"UID:design-review-1@example.com",
+		"DTSTAMP:20261202T120000Z",
+		"SEQUENCE:1",
+		"DTSTART:20261203T210000Z",
+		"DTEND:20261203T220000Z",
+		"SUMMARY:Design review",
+		"ORGANIZER:mailto:ada@example.com",
+		"ATTENDEE;PARTSTAT=TENTATIVE:mailto:alice@example.test",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	if _, err := f.box.Deliver("INBOX", invitationMessageWithHeaders(
+		"Ada Organizer <ada@example.com>", "Verified counter", "auto-counter@example.com", "COUNTER", counterICS,
+		"Authentication-Results: mx.example.test; dmarc=pass header.from=example.com",
+	), fakemail.WithInternalDate(now.Add(18*time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	triggerMailSyncAndWaitAutoApply(t, f.isolationFixture, f.stream, f.aliceCookie, f.account.ID)
+	docAfterCounter := getCalendarEventDoc(t, f.isolationFixture, eventID, http.StatusOK)
+	if docAfterCounter.ETag != docAfter.ETag {
+		t.Fatalf("COUNTER mutated event: etag %q -> %q", docAfter.ETag, docAfterCounter.ETag)
+	}
+	counterMsgID := findMessageInFolderBySubject(t, f.isolationFixture, f.account.ID, "INBOX", "Verified counter")
+	if v := getMailInvitation(t, f.isolationFixture, counterMsgID); v == nil || v.AutoApplied {
+		t.Fatalf("COUNTER view = %+v, want auto_applied=false", v)
+	}
+
+	// 8. Verified CANCEL (via SPF smtp.mailfrom) removes the event directly (skipping Trash) and sets auto_applied.
+	cancelICS := imipFixture(t, "cancel.ics")
+	if _, err := f.box.Deliver("INBOX", invitationMessageWithHeaders(
+		"Ada Organizer <ada@example.com>", "Verified cancel", "auto-cancel-2@example.com", "CANCEL", cancelICS,
+		"Authentication-Results: mx.example.test; spf=pass smtp.mailfrom=bounce@sub.example.com",
+	), fakemail.WithInternalDate(now.Add(19*time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	triggerMailSyncAndWaitAutoApply(t, f.isolationFixture, f.stream, f.aliceCookie, f.account.ID)
+	getCalendarEventDoc(t, f.isolationFixture, eventID, http.StatusNotFound)
+	cancelMsgID := findMessageInFolderBySubject(t, f.isolationFixture, f.account.ID, "INBOX", "Verified cancel")
+	cancelView := getMailInvitation(t, f.isolationFixture, cancelMsgID)
+	if cancelView == nil || !cancelView.AutoApplied || cancelView.CanApply {
+		t.Fatalf("after auto-cancel view = %+v", cancelView)
+	}
+
+	// 9. POP3 arrival: verified update arrives after initial sync and auto-applies!
+	popFake, err := fakemail.Start(fakemail.Options{
+		Hostnames:   []string{"pop.example.test"},
+		DisableIdle: true,
+	})
+	if err != nil {
+		t.Fatalf("fakemail.Start(pop3): %v", err)
+	}
+	t.Cleanup(func() { _ = popFake.Close() })
+	popMailBox, err := popFake.AddAccount("alice-pop@example.test", "pop-pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	popFixture := newIsolationFixture(t,
+		testutil.WithStartTime(now),
+		testutil.WithProviderNetwork(popFake.ProviderNetwork(true, "pop.example.test")),
+	)
+	popCal := createCalendarHTTP(t, popFixture)
+	setAutoApplyPreferenceHTTP(t, popFixture, true)
+	popStream := openMailSSE(t, popFixture, popFixture.aliceCookie)
+	popAcct := createMailAccountHTTP(t, popFixture, popFixture.aliceCookie, map[string]any{
+		"name":          "POP3",
+		"email":         "alice-pop@example.test",
+		"provider":      mail.ProviderPOP3,
+		"imap_host":     "pop.example.test",
+		"imap_port":     995,
+		"imap_security": "tls",
+		"imap_username": "alice-pop@example.test",
+		"imap_password": "pop-pw",
+	})
+	// Initial POP3 sync completes backfill (sets inbox.last_synced_at).
+	triggerMailSyncAndWaitSSE(t, popFixture, popStream, popFixture.aliceCookie, popAcct.ID, "succeeded")
+
+	// Save initial local event for POP3 test.
+	popReq0 := strings.Replace(req0, "UID:design-review-1@example.com", "UID:pop3-auto-uid@example.com", 1)
+	popReq0 = strings.ReplaceAll(popReq0, "mailto:alice@example.test", "mailto:alice-pop@example.test")
+	popReq1 := strings.Replace(req1, "UID:design-review-1@example.com", "UID:pop3-auto-uid@example.com", 1)
+	popReq1 = strings.ReplaceAll(popReq1, "mailto:alice@example.test", "mailto:alice-pop@example.test")
+	parsedPop0, err := calendar.ParseInvitation([]byte(popReq0))
+	if err != nil {
+		t.Fatalf("ParseInvitation(popReq0): %v", err)
+	}
+	popPayload, err := calendar.Inspect(parsedPop0.Stored)
+	if err != nil {
+		t.Fatalf("Inspect(popReq0): %v", err)
+	}
+	var popEventID string
+	if err := popFixture.ti.DB.WriteTx(t.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+		row, err := popFixture.ti.Instance.Calendar().InsertEventTx(ctx, q, calendar.OriginInvitation(), popFixture.alice.WorkspaceID, popCal.ID, id.MustNew(id.PrefixEvent), "", popPayload)
+		if err != nil {
+			return err
+		}
+		popEventID = row.ID
+		return nil
+	}); err != nil {
+		t.Fatalf("seed pop3 event: %v", err)
+	}
+
+	// Deliver verified update to POP3 maildrop -> incremental POP3 sync enqueues & auto-applies!
+	popMailBox.DeliverPOP3(invitationMessageWithHeaders(
+		"Ada Organizer <ada@example.com>", "POP3 verified update", "pop3-update-1@example.com", "REQUEST", popReq1,
+		"Authentication-Results: pop.example.test; dmarc=pass header.from=example.com",
+	))
+	triggerMailSyncAndWaitAutoApply(t, popFixture, popStream, popFixture.aliceCookie, popAcct.ID)
+	popDoc := getCalendarEventDoc(t, popFixture, popEventID, http.StatusOK)
+	if popDoc.Start != "2026-12-03T19:00:00Z" || !strings.Contains(popDoc.ICalendar, "SEQUENCE:1") {
+		t.Fatalf("POP3 event not auto-updated: start=%q ical=\n%s", popDoc.Start, popDoc.ICalendar)
+	}
+	popMsgID := findMessageInFolderBySubject(t, popFixture, popAcct.ID, "INBOX", "POP3 verified update")
+	if v := getMailInvitation(t, popFixture, popMsgID); v == nil || !v.AutoApplied || v.CanApply {
+		t.Fatalf("POP3 auto-applied view = %+v", v)
+	}
+}
+
+func TestMailInvitationAutoApplyMigrationBackfill(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	fake, fakeAcct := seedFolderAccount(t, fakemail.Options{DisableIdle: true})
+	deliverRaw(t, fakeAcct, "INBOX", rawAuthMessageHTTP(
+		"Brand <hello@brand.example>", "alice@example.test", "DMARC pass before migration", "Body.", now,
+		"Authentication-Results: mx.example.test; dmarc=pass header.from=brand.example",
+	), now)
+	deliverRaw(t, fakeAcct, "INBOX", rawAuthMessageHTTP(
+		"Brand <hello@brand.example>", "alice@example.test", "Unverified before migration", "Body.", now,
+		"Authentication-Results: evil.example; dmarc=pass header.from=brand.example",
+	), now)
+
+	network := testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test"))
+	dataDir := t.TempDir()
+	older := testutil.NewTestInstance(t,
+		testutil.WithDataDir(dataDir),
+		testutil.WithStartTime(now),
+		testutil.WithMigrationsFS(testutil.MigrationsBefore(t, "calendar_auto_apply_mail_invites")),
+		network,
+	)
+	_, cookie := setupAdminHTTP(t, older, "auto-mig@example.test", "auto-mig", isolationPassword)
+	before := isolationFixture{ti: older, aliceCookie: cookie}
+	stream := openMailSSE(t, before, cookie)
+	acct := createLocalCopyAccount(t, before)
+	triggerMailSyncAndWaitSSE(t, before, stream, cookie, acct.ID, "succeeded")
+	if err := older.Instance.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithStartTime(now), network)
+	rows, err := upgraded.DB.Reader().QueryContext(t.Context(),
+		`SELECT subject, auth_dmarc_pass, auth_sender_verified FROM mail_messages WHERE mail_account_id = ?`, acct.ID)
+	if err != nil {
+		t.Fatalf("query upgraded mail_messages: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+	got := map[string][2]int64{}
+	for rows.Next() {
+		var subj string
+		var dmarc, verified int64
+		if err := rows.Scan(&subj, &dmarc, &verified); err != nil {
+			t.Fatal(err)
+		}
+		got[subj] = [2]int64{dmarc, verified}
+	}
+	if got["DMARC pass before migration"] != [2]int64{1, 1} {
+		t.Fatalf("backfill for DMARC pass row = %v, want [1 1]", got["DMARC pass before migration"])
+	}
+	if got["Unverified before migration"] != [2]int64{0, 0} {
+		t.Fatalf("backfill for unverified row = %v, want [0 0]", got["Unverified before migration"])
 	}
 }

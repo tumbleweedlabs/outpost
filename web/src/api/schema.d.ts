@@ -7777,6 +7777,8 @@ export interface components {
         };
         MailInvitation: {
             all_day: boolean;
+            /** @description Whether Outpost automatically applied this verified update, cancellation, or reply to your saved Calendar event. */
+            auto_applied?: boolean;
             /** @description For a counter-proposal: whether the organizer can accept the proposed time. */
             can_accept_counter: boolean;
             /** @description The update, cancellation or reply can be applied to the saved copy. */
@@ -8784,6 +8786,7 @@ export interface components {
             next_cursor: string | null;
         };
         PreferencePatch: {
+            calendar_auto_apply_trusted_mail_updates?: boolean;
             calendar_birthdays_dav_exposed?: boolean;
             calendar_birthdays_enabled?: boolean;
             calendar_birthdays_visible?: boolean;
@@ -8869,6 +8872,8 @@ export interface components {
             workbench_task_tags?: string[];
         };
         Preferences: {
+            /** @description Automatically apply verified email updates, cancellations, and guest replies to already-saved local Calendar events. */
+            calendar_auto_apply_trusted_mail_updates: boolean;
             /** @description Expose the read-only Birthdays Calendar over CalDAV when enabled. */
             calendar_birthdays_dav_exposed: boolean;
             /** @description Enable the local read-only Birthdays Calendar in Settings. */
