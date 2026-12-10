@@ -45,6 +45,7 @@ import {
   captureActiveTableCellTarget,
   flushActiveTableEditor,
   hasActiveTableCell,
+  insertTextInActiveTableCell,
   interactiveTableEditorEnabled,
   isSelectionInInteractiveTable,
   openItemLinkInActiveTableCell,
@@ -166,6 +167,8 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
   const editorFocus = useRef<HTMLElement | null>(null);
   const skipInsertFinalFocusRef = useRef(false);
   const capturedTableCellRef = useRef<ActiveTableCellTarget | null>(null);
+  const skipEmojiFinalFocusRef = useRef(false);
+  const emojiTableCellRef = useRef<ActiveTableCellTarget | null>(null);
   const expandedWidthRef = useRef(0);
 
   const capabilities = formatBarCapabilities(surface);
@@ -398,18 +401,45 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
           label="Insert emoji"
           side="bottom"
           align="start"
-          finalFocus={() => viewRef.current?.contentDOM ?? true}
+          finalFocus={() => {
+            if (skipEmojiFinalFocusRef.current) {
+              skipEmojiFinalFocusRef.current = false;
+              return false;
+            }
+            return viewRef.current?.contentDOM ?? true;
+          }}
+          onOpenChange={(open) => {
+            if (open) {
+              skipEmojiFinalFocusRef.current = false;
+              emojiTableCellRef.current = captureActiveTableCellTarget(viewRef.current) ?? emojiTableCellRef.current;
+            } else {
+              emojiTableCellRef.current = null;
+            }
+          }}
           onSelect={(emoji) => {
             const view = viewRef.current;
-            if (!view || disabled || hasActiveTableCell(view) || isSelectionInInteractiveTable(view.state)) return;
+            if (!view || disabled) return;
+            const captured = emojiTableCellRef.current;
+            emojiTableCellRef.current = null;
+            if (hasActiveTableCell(view) || captured) {
+              skipEmojiFinalFocusRef.current = true;
+              if (insertTextInActiveTableCell(view, emoji, captured)) return;
+            }
+            if (isSelectionInInteractiveTable(view.state)) return;
             insertEmojiInCodeMirror(view, emoji);
           }}
           trigger={
             <IconButton
               icon={Smile}
               label="Insert emoji"
-              disabled={blockControlsDisabled}
-              onMouseDown={keepFocus}
+              disabled={disabled}
+              onMouseDown={(event) => {
+                keepFocus(event);
+                emojiTableCellRef.current = captureActiveTableCellTarget(viewRef.current);
+              }}
+              onKeyDown={() => {
+                emojiTableCellRef.current = captureActiveTableCellTarget(viewRef.current);
+              }}
             />
           }
         />
