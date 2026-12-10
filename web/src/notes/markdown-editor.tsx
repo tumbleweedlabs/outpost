@@ -63,7 +63,6 @@ import { obsidianSyntax } from './obsidian-syntax';
 import { NoteLinkedTasks, RelatedNotes } from './related-notes';
 import {
   clampEditorSelection,
-  clampSelectionOffset,
   editorPositionKey,
   readEditorPosition,
   resolveInitialEditorPosition,
@@ -841,7 +840,10 @@ function StandaloneMarkdownEditor({
       : null;
     positionControllerRef.current = controller;
     if (controller && remembered) {
-      controller.restore(remembered.scrollTop, remembered.scrollLeft);
+      const anchor = remembered.topPos !== undefined
+        ? { topPos: remembered.topPos, topOffset: remembered.topOffset ?? 0 }
+        : undefined;
+      controller.restore(remembered.scrollTop, remembered.scrollLeft, anchor);
     }
 
     if (trackFormatBarRef.current) {
@@ -886,7 +888,10 @@ function StandaloneMarkdownEditor({
         );
         view.setState(state);
         if (positionControllerRef.current && remembered) {
-          positionControllerRef.current.restore(remembered.scrollTop, remembered.scrollLeft);
+          const anchor = remembered.topPos !== undefined
+            ? { topPos: remembered.topPos, topOffset: remembered.topOffset ?? 0 }
+            : undefined;
+          positionControllerRef.current.restore(remembered.scrollTop, remembered.scrollLeft, anchor);
         } else {
           writeEditorScroll(view, 0, 0);
         }
@@ -1107,7 +1112,10 @@ function NoteMarkdownEditor({
     });
     positionControllerRef.current = controller;
     if (plan.kind === 'remembered') {
-      controller.restore(plan.scrollTop, plan.scrollLeft);
+      const anchor = plan.topPos !== undefined
+        ? { topPos: plan.topPos, topOffset: plan.topOffset ?? 0 }
+        : undefined;
+      controller.restore(plan.scrollTop, plan.scrollLeft, anchor);
     }
 
     return () => {
@@ -1131,9 +1139,8 @@ function NoteMarkdownEditor({
 
       if (sameDocument) {
         const state = buildState(initialContent, initialModeRef.current, compartment);
-        const minOffset = concealedFrontmatterMinPos(state.doc, initialModeRef.current);
         const previous = view.state.selection;
-        const clamp = (position: number) => clampSelectionOffset(position, state.doc.length, minOffset);
+        const clamp = (position: number) => Math.min(position, state.doc.length);
         const selection = EditorSelection.create(
           previous.ranges.map(({ anchor, head }) => EditorSelection.range(clamp(anchor), clamp(head))),
           previous.mainIndex,
@@ -1152,7 +1159,10 @@ function NoteMarkdownEditor({
         const state = buildState(initialContent, initialModeRef.current, compartment, initialSelection);
         view.setState(state);
         if (plan.kind === 'remembered') {
-          positionControllerRef.current?.restore(plan.scrollTop, plan.scrollLeft);
+          const anchor = plan.topPos !== undefined
+            ? { topPos: plan.topPos, topOffset: plan.topOffset ?? 0 }
+            : undefined;
+          positionControllerRef.current?.restore(plan.scrollTop, plan.scrollLeft, anchor);
         } else {
           writeEditorScroll(view, 0, 0);
         }

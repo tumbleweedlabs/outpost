@@ -425,16 +425,18 @@ describe('selection clamping, frontmatter skipping, and opening precedence', () 
       scrollLeft: 12,
     });
 
-    // 3. Remembered beats default, and clamps past concealed frontmatter and doc length.
+    // 3. Remembered beats default, and clamps past concealed frontmatter and doc length (including topPos).
     expect(resolveInitialEditorPosition({
       ...base,
-      remembered: { anchor: 4, head: 9999, scrollTop: 420, scrollLeft: 0 },
+      remembered: { anchor: 4, head: 9999, scrollTop: 420, scrollLeft: 0, topPos: 2, topOffset: 9 },
     })).toEqual({
       kind: 'remembered',
       anchor: minOffset,
       head: text.length,
       scrollTop: 420,
       scrollLeft: 0,
+      topPos: minOffset,
+      topOffset: 9,
     });
 
     // 4. Default Styled initial caret skips frontmatter and leading `# Title`.
@@ -541,17 +543,20 @@ describe('editor position persistence controller', () => {
     controller.dispose();
   });
 
-  it('preserves existing saved position when opened with autoFocusTitle until the user interacts or explicitly jumps', () => {
+  it('preserves existing saved position when opened with autoFocusTitle even if programmatic scroll events fire', () => {
     const key = editorPositionKey('notes', 'note-rename');
     saveEditorPosition('u1', key, { anchor: 500, head: 500, scrollTop: 1100, scrollLeft: 0 });
 
-    const fake = createFakeEditorView({ anchor: 0, head: 0, scrollTop: 0 });
+    const fake = createFakeEditorView({ anchor: 0, head: 0, scrollTop: 0, phonePageScroll: true });
     const controller = createEditorPositionController(fake.view, {
       userID: 'u1',
       itemKey: key,
       suppressSaveUntilInteraction: true,
     });
-    // Closing without interacting with the editor body keeps the previously saved spot intact.
+    // Programmatic scroll (e.g. phone router scrolling window to 0 after Rename) must NOT lift suppression.
+    fake.fakeWin.scrollTo(0, 0);
+    fake.winTarget.dispatch('scroll');
+    vi.advanceTimersByTime(SAVE_POSITION_DEBOUNCE_MS);
     controller.dispose();
     expect(readEditorPosition('u1', key)).toEqual({ anchor: 500, head: 500, scrollTop: 1100, scrollLeft: 0 });
 
@@ -572,6 +577,66 @@ describe('editor position persistence controller', () => {
     } as unknown as ViewUpdate);
     controller2.dispose();
     expect(readEditorPosition('u1', key)).toEqual({ anchor: 120, head: 120, scrollTop: 320, scrollLeft: 0 });
+  });
+
+  it('does not cancel an active restore on non-editing keydown (e.g. modifier keys or shortcuts)', () => {
+    const key = editorPositionKey('notes', 'note-keydown');
+    const fake = createFakeEditorView({ anchor: 800, head: 800, scrollTop: 0, scrollHeight: 1000, clientHeight: 600 });
+    const controller = createEditorPositionController(fake.view, { userID: 'u1', itemKey: key });
+
+    controller.restore(1600, 0);
+    expect(fake.scrollDOM.scrollTop).toBe(400);
+
+    // Modifier/shortcut keydown on editor DOM must not stop the restore loop.
+    fake.domTarget.dispatch('keydown');
+    fake.scrollDOM.scrollHeight = 3000;
+    fake.flushFrames();
+    expect(fake.scrollDOM.scrollTop).toBe(1600);
+    controller.dispose();
+  });
+
+  it('saves and restores document-anchored topPos + topOffset across height changes', () => {
+    const key = editorPositionKey('notes', 'note-anchored');
+    saveEditorPosition('u1', key, { anchor: 900, head: 900, scrollTop: 1500, scrollLeft: 12, topPos: 820, topOffset: 14 });
+    expect(readEditorPosition('u1', key)).toEqual({
+      anchor: 900,
+      head: 900,
+      scrollTop: 1500,
+      scrollLeft: 12,
+      topPos: 820,
+      topOffset: 14,
+    });
+
+    const dispatched: unknown[] = [];
+    const fake = createFakeEditorView({ anchor: 900, head: 900, scrollTop: 0, scrollHeight: 3000, clientHeight: 600 });
+    const viewWithAnchor = fake.view as unknown as {
+      state: { doc: { length: number }; selection: EditorSelection };
+      dispatch: (spec: unknown) => void;
+      lineBlockAt: (pos: number) => { from: number; top: number };
+      lineBlockAtHeight: (height: number) => { from: number; top: number };
+      documentPadding: { top: number };
+    };
+    viewWithAnchor.state.doc = { length: 2000 };
+    viewWithAnchor.documentPadding = { top: 4 };
+    viewWithAnchor.lineBlockAt = (pos: number) => ({ from: pos, top: pos * 2 });
+    viewWithAnchor.lineBlockAtHeight = (height: number) => ({ from: Math.floor(height / 2), top: Math.floor(height / 2) * 2 });
+    viewWithAnchor.dispatch = (spec: unknown) => {
+      dispatched.push(spec);
+      fake.scrollDOM.scrollTop = 1654;
+    };
+
+    const controller = createEditorPositionController(fake.view, { userID: 'u1', itemKey: key });
+    controller.restore(1500, 0, { topPos: 820, topOffset: 14 });
+    fake.flushFrames();
+    expect(dispatched.length).toBeGreaterThanOrEqual(1);
+    expect(fake.scrollDOM.scrollTop).toBe(1654);
+
+    // Dispose records updated topPos/topOffset alongside scrollTop.
+    controller.dispose();
+    const saved = readEditorPosition('u1', key);
+    expect(saved?.scrollTop).toBe(1654);
+    expect(saved?.topPos).toBe(825);
+    expect(saved?.topOffset).toBe(0);
   });
 
   it('flushes the previous document before switching targets and tracks window scroll on phone note screens', () => {

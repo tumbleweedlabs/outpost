@@ -265,22 +265,25 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     window.addEventListener('scroll', remember, { passive: true });
     return () => window.removeEventListener('scroll', remember);
   }, [phoneScreen]);
+  const phoneScrollContextRef = useRef({ noteID, scratchpadView, openingLine, focusTitleID, userID });
+  phoneScrollContextRef.current = { noteID, scratchpadView, openingLine, focusTitleID, userID };
   useLayoutEffect(() => {
     const was = shownScreen.current;
     shownScreen.current = phoneScreen;
     if (!was || was === phoneScreen) return;
     if (phoneScreen === 'note') {
-      const rememberedKey = noteID
-        ? editorPositionKey('notes', noteID)
-        : scratchpadView
+      const ctx = phoneScrollContextRef.current;
+      const rememberedKey = ctx.noteID
+        ? editorPositionKey('notes', ctx.noteID)
+        : ctx.scratchpadView
           ? editorPositionKey('scratchpad')
           : undefined;
-      const isAutoFocusTitle = Boolean(noteID && focusTitleID === noteID);
+      const isAutoFocusTitle = Boolean(ctx.noteID && ctx.focusTitleID === ctx.noteID);
       const keepEditorScroll =
         !isAutoFocusTitle &&
-        (Boolean(openingLine) ||
+        (Boolean(ctx.openingLine) ||
           (rememberedKey !== undefined &&
-            (readEditorPosition(userID, rememberedKey)?.scrollTop ?? 0) > 0));
+            (readEditorPosition(ctx.userID, rememberedKey)?.scrollTop ?? 0) > 0));
       if (keepEditorScroll) return;
     }
     const top = phoneScreen === 'list' ? listScrollY.current : 0;
@@ -289,7 +292,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     // back once that is done.
     const frame = requestAnimationFrame(() => window.scrollTo(0, top));
     return () => cancelAnimationFrame(frame);
-  }, [phoneScreen, noteID, scratchpadView, openingLine, focusTitleID, userID]);
+  }, [phoneScreen]);
 
   async function refresh() {
     await Promise.all([

@@ -17,6 +17,10 @@ export interface EditorPosition {
   head: number;
   scrollTop: number;
   scrollLeft: number;
+  /** Document offset of the top visible line block when saved (for height-independent restore). */
+  topPos?: number;
+  /** Pixel offset into the top visible line block when saved. */
+  topOffset?: number;
 }
 
 export type EditorPositionSurface = 'notes' | 'drive' | 'scratchpad' | 'workbench';
@@ -68,7 +72,14 @@ function parseEntry(raw: unknown): StoredEditorPositionEntry | null {
   const scrollTop = normalizeScroll(candidate.scrollTop);
   const scrollLeft = normalizeScroll(candidate.scrollLeft);
   if (anchor === null || head === null || scrollTop === null || scrollLeft === null) return null;
-  return { key: candidate.key, anchor, head, scrollTop, scrollLeft };
+  const entry: StoredEditorPositionEntry = { key: candidate.key, anchor, head, scrollTop, scrollLeft };
+  const topPos = normalizeOffset(candidate.topPos);
+  const topOffset = normalizeScroll(candidate.topOffset);
+  if (topPos !== null) {
+    entry.topPos = topPos;
+    if (topOffset !== null) entry.topOffset = topOffset;
+  }
+  return entry;
 }
 
 function readPositionEntries(userID: string): StoredEditorPositionEntry[] {
@@ -103,12 +114,15 @@ export function readEditorPosition(userID: string, itemKey: string): EditorPosit
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i]!;
     if (entry.key === itemKey) {
-      return {
+      const result: EditorPosition = {
         anchor: entry.anchor,
         head: entry.head,
         scrollTop: entry.scrollTop,
         scrollLeft: entry.scrollLeft,
       };
+      if (entry.topPos !== undefined) result.topPos = entry.topPos;
+      if (entry.topOffset !== undefined) result.topOffset = entry.topOffset;
+      return result;
     }
   }
   return undefined;
@@ -126,8 +140,15 @@ export function saveEditorPosition(
   const head = normalizeOffset(position.head) ?? anchor;
   const scrollTop = normalizeScroll(position.scrollTop) ?? 0;
   const scrollLeft = normalizeScroll(position.scrollLeft) ?? 0;
+  const nextEntry: StoredEditorPositionEntry = { key: itemKey, anchor, head, scrollTop, scrollLeft };
+  const topPos = normalizeOffset(position.topPos);
+  const topOffset = normalizeScroll(position.topOffset);
+  if (topPos !== null) {
+    nextEntry.topPos = topPos;
+    if (topOffset !== null) nextEntry.topOffset = topOffset;
+  }
   const entries = readPositionEntries(userID).filter((entry) => entry.key !== itemKey);
-  entries.push({ key: itemKey, anchor, head, scrollTop, scrollLeft });
+  entries.push(nextEntry);
   const bounded = entries.length > cap ? entries.slice(entries.length - cap) : entries;
   const payload: StoredEditorPositionsPayload = { v: 1, entries: bounded };
   try {
@@ -171,7 +192,15 @@ export interface ResolveInitialPositionOptions {
 export type ResolvedInitialPosition =
   | { kind: 'title' }
   | { kind: 'jump'; anchor: number; head: number }
-  | { kind: 'remembered'; anchor: number; head: number; scrollTop: number; scrollLeft: number }
+  | {
+      kind: 'remembered';
+      anchor: number;
+      head: number;
+      scrollTop: number;
+      scrollLeft: number;
+      topPos?: number;
+      topOffset?: number;
+    }
   | { kind: 'default'; anchor: number; head: number };
 
 /**
@@ -200,13 +229,18 @@ export function resolveInitialEditorPosition({
   }
   if (remembered) {
     const clamped = clampEditorSelection(remembered, docLength, minOffset);
-    return {
+    const resolved: Extract<ResolvedInitialPosition, { kind: 'remembered' }> = {
       kind: 'remembered',
       anchor: clamped.anchor,
       head: clamped.head,
       scrollTop: normalizeScroll(remembered.scrollTop) ?? 0,
       scrollLeft: normalizeScroll(remembered.scrollLeft) ?? 0,
     };
+    if (remembered.topPos !== undefined && Number.isFinite(remembered.topPos)) {
+      resolved.topPos = clampSelectionOffset(remembered.topPos, docLength, minOffset);
+      resolved.topOffset = normalizeScroll(remembered.topOffset) ?? 0;
+    }
+    return resolved;
   }
   const anchor = clampSelectionOffset(defaultAnchor, docLength, minOffset);
   return { kind: 'default', anchor, head: anchor };
