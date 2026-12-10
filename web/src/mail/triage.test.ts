@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { resolveContextMenuEntries } from '../components/ui/context-menu-rules';
+import { buildMailRuleDraftFromMessage } from './rule-prefill';
 import { availableActions, mailMessageContextActions, type MailContextMenuActions } from './triage';
 import { movedNotice } from './undo';
 
@@ -9,6 +10,7 @@ function makeTarget(overrides: Partial<MailContextMenuActions> = {}): MailContex
     canReply: true,
     canAddToTasks: true,
     canAddToCalendar: true,
+    canCreateRule: true,
     canPrint: true,
     allPinned: false,
     allFlagged: false,
@@ -29,6 +31,7 @@ function makeTarget(overrides: Partial<MailContextMenuActions> = {}): MailContex
     onAddToTasksNew: vi.fn(),
     onAddToTasksExisting: vi.fn(),
     onAddToCalendar: vi.fn(),
+    onCreateRule: vi.fn(),
     onPrint: vi.fn(),
     onSpam: vi.fn(),
     onTrash: vi.fn(),
@@ -73,6 +76,7 @@ describe('mailMessageContextActions', () => {
       'Add to Tasks: New task',
       'Add to a task…',
       'Add to calendar',
+      'Create rule…',
       'Print',
       'Spam',
       'Trash',
@@ -110,6 +114,7 @@ describe('mailMessageContextActions', () => {
       'Add to Tasks: New task',
       'Add to a task…',
       'Add to calendar',
+      'Create rule…',
       'Print',
       'Spam',
       'Delete forever',
@@ -142,6 +147,7 @@ describe('mailMessageContextActions', () => {
         canReply: false,
         canAddToTasks: false,
         canAddToCalendar: false,
+        canCreateRule: false,
         canSnooze: false,
       }),
       count: 1,
@@ -167,5 +173,48 @@ describe('mailMessageContextActions', () => {
   it('formats the Move to Inbox Undo toast notice', () => {
     expect(movedNotice('move_to_inbox', 1, 'message')).toBe('Moved 1 message to Inbox');
     expect(movedNotice('move_to_inbox', 3, 'conversation')).toBe('Moved 3 conversations to Inbox');
+  });
+});
+
+describe('buildMailRuleDraftFromMessage', () => {
+  it('pre-fills a mailing_list contains condition and label name when list_id is present', () => {
+    expect(
+      buildMailRuleDraftFromMessage({
+        accountID: 'mac_123',
+        from: { name: 'News Bot', address: 'news@lists.example.test' },
+        listID: 'Engineering Updates <eng-updates.lists.example.test>',
+      }),
+    ).toEqual({
+      name: 'Engineering Updates',
+      mail_account_id: 'mac_123',
+      match_mode: 'all',
+      conditions: [
+        {
+          field: 'mailing_list',
+          operator: 'contains',
+          value: 'eng-updates.lists.example.test',
+        },
+      ],
+    });
+  });
+
+  it('pre-fills a from contains condition with sender address when list_id is absent', () => {
+    expect(
+      buildMailRuleDraftFromMessage({
+        accountID: 'mac_123',
+        from: { name: 'Acme Billing', address: 'billing@acme.test' },
+      }),
+    ).toEqual({
+      name: 'Acme Billing',
+      mail_account_id: 'mac_123',
+      match_mode: 'all',
+      conditions: [
+        {
+          field: 'from',
+          operator: 'contains',
+          value: 'billing@acme.test',
+        },
+      ],
+    });
   });
 });

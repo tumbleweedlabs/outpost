@@ -27,6 +27,7 @@ import { MailListEnd } from './list-end';
 import type { MailListSectionKind } from './mail-list-groups';
 import type { ListRow } from './mail-list-rows';
 import { MailDensityMenu, MailLayoutPicker, type useMailDensity, type useMailLayout } from './reading-layout';
+import type { CreateRuleFromMessageRequest } from './rule-prefill';
 import { useRowGestures } from './row-gestures';
 import { MailFilterButton, MailSearchResults } from './search';
 import { MailSenderAvatar, resolveSenderPhoto, useMailSenderPhotos } from './sender-avatar';
@@ -56,6 +57,7 @@ interface MailListPaneProps {
   onOpenFolderDialog: (state: FolderDialogState) => void;
   onToggleSection: (sectionKey: string) => void;
   onToggleAllDateSections: () => void;
+  onCreateRule: (request: CreateRuleFromMessageRequest) => void;
   onPrintRow: (row: ListRow) => void;
 }
 
@@ -79,6 +81,7 @@ export function MailListPane({
   onOpenFolderDialog,
   onToggleSection,
   onToggleAllDateSections,
+  onCreateRule,
   onPrintRow,
 }: MailListPaneProps) {
   const {
@@ -165,6 +168,7 @@ export function MailListPane({
       canReply: isNonDraftSingle,
       canAddToTasks: isNonDraftSingle,
       canAddToCalendar: isNonDraftSingle,
+      canCreateRule: isNonDraftSingle,
       canPrint: isSingle,
       allPinned: rows.every((entry) => entry.isPinned),
       allFlagged: rows.every((entry) => entry.isFlagged),
@@ -211,6 +215,14 @@ export function MailListPane({
           subject: row.subject,
           from: row.primarySender,
           received_at: row.receivedAt,
+        });
+      },
+      onCreateRule: () => {
+        skipContextFinalFocusRef.current = true;
+        onCreateRule({
+          messageID: row.messageID,
+          accountID: row.accountID,
+          from: row.primarySender,
         });
       },
       onPrint: () => {

@@ -3029,6 +3029,23 @@ export interface paths {
         patch: operations["updateMailRule"];
         trace?: never;
     };
+    "/api/v1/mail/rules/{id}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview or apply a single Mail Rule against current Inbox messages (up to 2,000 per run) */
+        post: operations["runMailRule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mail/scheduled": {
         parameters: {
             query?: never;
@@ -7896,6 +7913,8 @@ export interface components {
             is_flagged: boolean;
             is_pinned: boolean;
             is_read: boolean;
+            /** @description Normalized RFC 2919 List-Id header when present on the message. */
+            list_id?: string;
             message_id?: string;
             /** @description When the message was pinned inside Outpost (empty when not pinned). */
             pinned_at?: string;
@@ -9546,6 +9565,29 @@ export interface components {
         };
         RevealSharePasswordOutputBody: {
             password: string;
+        };
+        RunMailRuleInputBody: {
+            /** @description When true, counts matching Inbox messages without modifying messages or rule statistics. */
+            dry_run?: boolean;
+        };
+        RunMailRuleResult: {
+            /**
+             * Format: int64
+             * @description Number of matching messages the rule was applied to (0 when dry_run is true).
+             */
+            applied_count: number;
+            /**
+             * Format: int64
+             * @description Number of scanned Inbox messages that matched the rule.
+             */
+            matched_count: number;
+            /**
+             * Format: int64
+             * @description Number of matching messages skipped because they were mid-move or had an unresolvable destination folder.
+             */
+            skipped_count: number;
+            /** @description True when more than 2,000 Inbox messages exist and only the newest 2,000 were scanned. */
+            truncated: boolean;
         };
         S3JobActivity: {
             /** Format: int64 */
@@ -31146,6 +31188,124 @@ export interface operations {
             };
             /** @description Precondition Required */
             428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    runMailRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Mail Rule identifier (mrl_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunMailRuleInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunMailRuleResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
