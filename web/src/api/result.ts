@@ -1,6 +1,8 @@
 const messages: Record<string, string> = {
   already_initialized: 'Outpost has already been set up. Sign in to continue.',
   cannot_remove_last_admin: 'Outpost must have at least one active Admin. Make another active User an Admin first.',
+  counter_already_handled: 'You already responded to this time proposal.',
+  counter_outdated: 'This event has moved since this time was proposed, so this proposal can no longer be accepted or declined.',
   invalid_account_link: 'This link is invalid, expired, or already used. Ask an Admin for a new link.',
   invalid_credentials: 'The credentials you entered did not match.',
   invalid_mfa_challenge: 'This sign-in challenge has expired. Start again to get a new challenge.',
