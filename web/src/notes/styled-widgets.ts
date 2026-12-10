@@ -33,10 +33,14 @@ export class TaskWidget extends WidgetType {
   }
 
   toDOM(view: EditorView) {
-    const input = view.dom.ownerDocument.createElement('input');
+    const doc = view.dom.ownerDocument;
+    const box = doc.createElement('span');
+    box.className = 'cm-styled-task-box';
+    const input = doc.createElement('input');
     input.type = 'checkbox';
     input.className = 'cm-styled-task';
-    this.updateDOM(input, view);
+    box.append(input);
+    this.updateDOM(box, view);
     input.addEventListener('mousedown', keepSelection);
     input.addEventListener('change', () => {
       const from = Number(input.dataset.taskPosition);
@@ -51,10 +55,12 @@ export class TaskWidget extends WidgetType {
         annotations: isolateHistory.of('full'),
       });
     });
-    return input;
+    return box;
   }
 
-  updateDOM(input: HTMLInputElement, view: EditorView) {
+  updateDOM(dom: HTMLElement, view: EditorView) {
+    const input = dom.querySelector<HTMLInputElement>('input.cm-styled-task');
+    if (!input) return false;
     input.dataset.taskPosition = String(this.position);
     input.checked = this.checked;
     input.disabled = view.state.readOnly;
