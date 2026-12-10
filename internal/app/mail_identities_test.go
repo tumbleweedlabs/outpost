@@ -97,38 +97,57 @@ func TestMailIdentitiesHTTP(t *testing.T) {
 		t.Fatalf("identities = %+v, want the account's own", list)
 	}
 	primary := list[0]
-	if !primary.IsPrimary || primary.AccountID != f.account.ID || primary.Email != "alice@example.test" || !id.IsValid(id.PrefixSendingIdentity, primary.ID) || !primary.SignatureOnReplies {
+	if !primary.IsPrimary || primary.AccountID != f.account.ID || primary.Email != "alice@example.test" || !id.IsValid(id.PrefixSendingIdentity, primary.ID) ||
+		primary.NewSignatureID != "" || primary.ReplySignatureID != "" || primary.NewSignatureHTML != "" || primary.ReplySignatureHTML != "" {
 		t.Fatalf("primary identity = %+v", primary)
 	}
 
-	alias := createIdentityHTTP(t, f.isolationFixture, f.aliceCookie, map[string]any{
-		"account_id":   f.account.ID,
-		"email":        " hello@example.test ",
-		"display_name": "Hello\r\nBcc: victim@example.test",
-		"reply_to":     "support@example.test",
-		"signature_html": `<p>Thanks,<br><b>Alice</b></p><script>alert(1)</script>` +
+	newSig := createSignatureHTTP(t, f.isolationFixture, f.aliceCookie, map[string]any{
+		"name": "Formal",
+		"body_html": `<p>Thanks,<br><b>Alice</b></p><script>alert(1)</script>` +
 			`<img src="https://tracker.example/p.gif" onerror="alert(2)"><a href="javascript:alert(3)">x</a>` +
 			`<p><a href="https://example.test">Site</a></p>`,
-		"signature_on_replies": false,
 	}, http.StatusCreated, "")
-	if alias.Email != "hello@example.test" || alias.IsPrimary || alias.ReplyTo != "support@example.test" || alias.SignatureOnReplies {
+	replySig := createSignatureHTTP(t, f.isolationFixture, f.aliceCookie, map[string]any{
+		"name":      "Short Reply",
+		"body_html": "<p>Best,<br>Alice</p>",
+	}, http.StatusCreated, "")
+
+	alias := createIdentityHTTP(t, f.isolationFixture, f.aliceCookie, map[string]any{
+		"account_id":         f.account.ID,
+		"email":              " hello@example.test ",
+		"display_name":       "Hello\r\nBcc: victim@example.test",
+		"reply_to":           "support@example.test",
+		"new_signature_id":   newSig.ID,
+		"reply_signature_id": "",
+	}, http.StatusCreated, "")
+	if alias.Email != "hello@example.test" || alias.IsPrimary || alias.ReplyTo != "support@example.test" ||
+		alias.NewSignatureID != newSig.ID || alias.ReplySignatureID != "" || alias.ReplySignatureHTML != "" || alias.ReplySignatureText != "" {
 		t.Fatalf("alias = %+v", alias)
 	}
 	if strings.ContainsAny(alias.DisplayName, "\r\n") || alias.DisplayName != "Hello  Bcc: victim@example.test" {
 		t.Fatalf("display name kept a line break: %q", alias.DisplayName)
 	}
 	for _, bad := range []string{"<script", "alert", "<img", "tracker", "javascript:", "onerror"} {
-		if strings.Contains(alias.SignatureHTML, bad) {
-			t.Fatalf("signature keeps %q: %s", bad, alias.SignatureHTML)
+		if strings.Contains(alias.NewSignatureHTML, bad) {
+			t.Fatalf("signature keeps %q: %s", bad, alias.NewSignatureHTML)
 		}
 	}
-	if !strings.Contains(alias.SignatureHTML, "<strong>Alice</strong>") || !strings.Contains(alias.SignatureHTML, `<a href="https://example.test">Site</a>`) {
-		t.Fatalf("signature lost its formatting: %s", alias.SignatureHTML)
+	if !strings.Contains(alias.NewSignatureHTML, "<strong>Alice</strong>") || !strings.Contains(alias.NewSignatureHTML, `<a href="https://example.test">Site</a>`) {
+		t.Fatalf("signature lost its formatting: %s", alias.NewSignatureHTML)
 	}
-	if !strings.HasPrefix(alias.SignatureText, "Thanks,\nAlice") || !strings.HasSuffix(alias.SignatureText, "Site <https://example.test>") ||
-		strings.Contains(alias.SignatureText, "alert") || strings.Contains(alias.SignatureText, "<strong") {
-		t.Fatalf("signature text = %q", alias.SignatureText)
+	if !strings.HasPrefix(alias.NewSignatureText, "Thanks,\nAlice") || !strings.HasSuffix(alias.NewSignatureText, "Site <https://example.test>") ||
+		strings.Contains(alias.NewSignatureText, "alert") || strings.Contains(alias.NewSignatureText, "<strong") {
+		t.Fatalf("signature text = %q", alias.NewSignatureText)
 	}
+
+	// Unknown or invalid signature IDs return 404.
+	createIdentityHTTP(t, f.isolationFixture, f.aliceCookie, map[string]any{
+		"account_id": f.account.ID, "email": "nosig@example.test", "new_signature_id": "not-a-sig",
+	}, http.StatusNotFound, "not_found")
+	createIdentityHTTP(t, f.isolationFixture, f.aliceCookie, map[string]any{
+		"account_id": f.account.ID, "email": "nosig2@example.test", "reply_signature_id": id.MustNew(id.PrefixMailSignature),
+	}, http.StatusNotFound, "not_found")
 
 	// Addresses that could start a new header line, or are not addresses.
 	for _, payload := range []map[string]any{
@@ -153,11 +172,12 @@ func TestMailIdentitiesHTTP(t *testing.T) {
 	resp, raw = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{"display_name": "Help desk"}, f.aliceCookie, f.headers("If-Match", `"`+alias.ID+`-99"`))
 	assertAccountStatus(t, resp, raw, http.StatusPreconditionFailed, "version_conflict")
 	resp, raw = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
-		"display_name": "Help desk", "signature_html": "", "signature_on_replies": true,
+		"display_name": "Help desk", "new_signature_id": "", "reply_signature_id": replySig.ID,
 	}, f.aliceCookie, f.headers("If-Match", alias.ETag))
 	assertAccountStatus(t, resp, raw, http.StatusOK, "")
 	edited := decodeIsolation[mail.MailIdentityResource](t, raw)
-	if edited.DisplayName != "Help desk" || edited.SignatureHTML != "" || edited.SignatureText != "" || !edited.SignatureOnReplies ||
+	if edited.DisplayName != "Help desk" || edited.NewSignatureID != "" || edited.NewSignatureHTML != "" || edited.NewSignatureText != "" ||
+		edited.ReplySignatureID != replySig.ID || edited.ReplySignatureText != "Best,\nAlice" ||
 		edited.ReplyTo != "support@example.test" || edited.Email != "hello@example.test" || edited.ETag == alias.ETag {
 		t.Fatalf("edited = %+v", edited)
 	}
@@ -168,11 +188,19 @@ func TestMailIdentitiesHTTP(t *testing.T) {
 	resp, raw = doJSONReq(t, f.ti, http.MethodPatch, mailIdentitiesPath+"/"+primary.ID, map[string]any{"email": "other@example.test"}, f.aliceCookie, f.headers("If-Match", primary.ETag))
 	assertAccountStatus(t, resp, raw, http.StatusUnprocessableEntity, "validation_failed")
 	resp, raw = doJSONReq(t, f.ti, http.MethodPatch, mailIdentitiesPath+"/"+primary.ID, map[string]any{
-		"display_name": "Alice A.", "signature_html": "<p>Alice</p>",
+		"display_name": "Alice A.", "new_signature_id": replySig.ID, "reply_signature_id": replySig.ID,
 	}, f.aliceCookie, f.headers("If-Match", primary.ETag))
 	assertAccountStatus(t, resp, raw, http.StatusOK, "")
-	if got := decodeIsolation[mail.MailIdentityResource](t, raw); got.Email != "alice@example.test" || got.DisplayName != "Alice A." || got.SignatureText != "Alice" {
+	if got := decodeIsolation[mail.MailIdentityResource](t, raw); got.Email != "alice@example.test" || got.DisplayName != "Alice A." ||
+		got.NewSignatureID != replySig.ID || got.NewSignatureText != "Best,\nAlice" ||
+		got.ReplySignatureID != replySig.ID || got.ReplySignatureText != "Best,\nAlice" {
 		t.Fatalf("edited primary = %+v", got)
+	}
+	// Listing resolves signatures in one read.
+	listedPrimary := identityByEmail(t, listIdentitiesHTTP(t, f.isolationFixture, f.aliceCookie), "alice@example.test")
+	if listedPrimary.NewSignatureID != replySig.ID || listedPrimary.NewSignatureText != "Best,\nAlice" ||
+		listedPrimary.ReplySignatureID != replySig.ID || listedPrimary.ReplySignatureText != "Best,\nAlice" {
+		t.Fatalf("listed primary = %+v", listedPrimary)
 	}
 	resp, raw = doJSONReq(t, f.ti, http.MethodDelete, mailIdentitiesPath+"/"+primary.ID, nil, f.aliceCookie, f.headers())
 	assertAccountStatus(t, resp, raw, http.StatusConflict, "identity_primary")
@@ -396,14 +424,23 @@ const replyToAliasRaw = "From: Bob <bob@example.test>\r\n" +
 	"Are you open on Friday?\r\n"
 
 // TestMailIdentityReplySignatureHTTP replies to a message sent to an alias:
-// the reply starts from that identity, with its signature above the quote,
-// in HTML and in plain text, and without it when replies are left out.
+// the reply starts from that identity, with its reply signature above the quote,
+// in HTML and in plain text, and without it when reply_signature_id is empty
+// (even when new_signature_id is set).
 func TestMailIdentityReplySignatureHTTP(t *testing.T) {
 	t.Parallel()
 	f := newComposeFixture(t, nil)
+	newSig := createSignatureHTTP(t, f.isolationFixture, f.aliceCookie, map[string]any{
+		"name":      "Hello Formal",
+		"body_html": "<p>Warm regards,<br><b>Hello New Only</b></p>",
+	}, http.StatusCreated, "")
+	replySig := createSignatureHTTP(t, f.isolationFixture, f.aliceCookie, map[string]any{
+		"name":      "Hello Reply",
+		"body_html": "<p>Cheers,<br><b>The Hello Team</b></p>",
+	}, http.StatusCreated, "")
 	alias := createIdentityHTTP(t, f.isolationFixture, f.aliceCookie, map[string]any{
 		"account_id": f.account.ID, "email": "hello@example.test", "display_name": "Hello Team",
-		"signature_html": "<p>Cheers,<br><b>The Hello Team</b></p>", "signature_on_replies": true,
+		"new_signature_id": newSig.ID, "reply_signature_id": replySig.ID,
 	}, http.StatusCreated, "")
 	if _, err := f.box.Deliver("INBOX", []byte(replyToAliasRaw)); err != nil {
 		t.Fatal(err)
@@ -414,10 +451,10 @@ func TestMailIdentityReplySignatureHTTP(t *testing.T) {
 	}
 
 	seed := f.replySeed(t, original.ID, mail.ReplyKindReply)
-	if seed.AccountID != f.account.ID || seed.IdentityID != alias.ID {
-		t.Fatalf("reply seed account %s identity %s, want %s", seed.AccountID, seed.IdentityID, alias.ID)
+	if seed.AccountID != f.account.ID || seed.IdentityID != alias.ID || seed.ReplySignatureID != replySig.ID {
+		t.Fatalf("reply seed account %s identity %s sig %s, want %s / %s", seed.AccountID, seed.IdentityID, seed.ReplySignatureID, alias.ID, replySig.ID)
 	}
-	if !strings.Contains(seed.BodyHTML, "data-signature") || !strings.Contains(seed.BodyHTML, "<strong>The Hello Team</strong>") {
+	if !strings.Contains(seed.BodyHTML, "data-signature") || !strings.Contains(seed.BodyHTML, "<strong>The Hello Team</strong>") || strings.Contains(seed.BodyHTML, "Hello New Only") {
 		t.Fatalf("seed body = %s", seed.BodyHTML)
 	}
 	if seed.BodyText != "\n\n-- \nCheers,\nThe Hello Team" {
@@ -464,10 +501,10 @@ func TestMailIdentityReplySignatureHTTP(t *testing.T) {
 		t.Fatalf("plain-text reply:\n%s", text)
 	}
 
-	// With the signature left off replies, the reply starts empty.
-	resp, rawResp := doJSONReq(t, f.ti, http.MethodPatch, mailIdentitiesPath+"/"+alias.ID, map[string]any{"signature_on_replies": false}, f.aliceCookie, f.headers("If-Match", alias.ETag))
+	// With reply_signature_id cleared, replies/forwards start empty even though new_signature_id stays set.
+	resp, rawResp := doJSONReq(t, f.ti, http.MethodPatch, mailIdentitiesPath+"/"+alias.ID, map[string]any{"reply_signature_id": ""}, f.aliceCookie, f.headers("If-Match", alias.ETag))
 	assertAccountStatus(t, resp, rawResp, http.StatusOK, "")
-	if seed := f.replySeed(t, original.ID, mail.ReplyKindForward); seed.IdentityID != alias.ID || seed.BodyHTML != "" || seed.BodyText != "" {
+	if seed := f.replySeed(t, original.ID, mail.ReplyKindForward); seed.IdentityID != alias.ID || seed.ReplySignatureID != "" || seed.BodyHTML != "" || seed.BodyText != "" {
 		t.Fatalf("forward seed without reply signature = %+v", seed)
 	}
 }

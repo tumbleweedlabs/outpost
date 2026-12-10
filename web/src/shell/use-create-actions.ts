@@ -21,7 +21,7 @@ import {
   UserPlus,
   type LucideIcon,
 } from 'lucide-react';
-import { useCallback, useContext, useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import { useDriveUploads } from '../drive/uploads';
 import { openCompose } from '../mail/compose/store';
 import { requestWorkbenchQuickAdd } from '../workbench/workbench-store';
@@ -35,7 +35,6 @@ import {
   type CreateActionId,
   type CreateActionSeed,
 } from './create-actions';
-import { ShellToday } from './shortcut-actions';
 
 export const createActionIcons: Record<CreateActionId, LucideIcon> = {
   'mail.compose': SquarePen,
@@ -45,7 +44,6 @@ export const createActionIcons: Record<CreateActionId, LucideIcon> = {
   'drive.newFolder': FolderPlus,
   'notes.newNote': FilePlus2,
   'notes.newFolder': FolderPlus,
-  'notes.today': CalendarDays,
   'notes.fromTemplate': LayoutTemplate,
   'calendar.newEvent': CalendarPlus,
   'calendar.newCalendar': CalendarDays,
@@ -56,7 +54,6 @@ export const createActionIcons: Record<CreateActionId, LucideIcon> = {
 
 export function useCreateActions(path: string) {
   const navigate = useNavigate();
-  const todayAction = useContext(ShellToday);
   const { canWrite, limit, readOnly } = useDriveUploads();
   const activePillar = createPillarForPath(path);
   const availabilityByPillar = useCreateRegistry((s) => s.availabilityByPillar);
@@ -103,17 +100,13 @@ export function useCreateActions(path: string) {
       });
       return;
     }
-    if (action.id === 'notes.today') {
-      todayAction?.open();
-      return;
-    }
     if (action.id === 'tasks.newTask') {
       requestWorkbenchQuickAdd(normalizedSeed);
       return;
     }
     queuePendingCreate(action.id, normalizedSeed);
     void navigate({ to: action.path });
-  }, [activePillar, availability, navigate, queuePendingCreate, todayAction]);
+  }, [activePillar, availability, navigate, queuePendingCreate]);
 
   return { activePillar, availability, triggerAction };
 }

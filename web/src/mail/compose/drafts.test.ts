@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MailIdentity } from '../identities';
 import { cleanDraftCalendarInvite, draftBody, fieldsFromDraft, isBlank, isDiscardableNewDraft, type ComposeFields, type MailDraft } from './drafts';
-import { withoutSignatureHTML } from './signature';
+import { withoutSignatureHTML, type SignatureContent } from './signature';
 
 const VOID_TAGS = new Set(['BR', 'HR', 'IMG']);
 
@@ -148,26 +148,16 @@ function emptyFields(patch: Partial<ComposeFields> = {}): ComposeFields {
   };
 }
 
-const signature: MailIdentity = {
-  id: 'id-1',
-  account_id: 'acc-1',
-  email: 'alice@example.test',
-  display_name: 'Alice',
-  reply_to: '',
-  is_primary: true,
-  signature_html: '<p>Best,<br>Alice</p>',
-  signature_text: 'Best,\nAlice',
-  signature_on_replies: false,
-  etag: 'etag-1',
-  created_at: '2026-01-01T00:00:00Z',
-  updated_at: '2026-01-01T00:00:00Z',
+const signature: SignatureContent = {
+  id: 'sig_1',
+  html: '<p>Best,<br>Alice</p>',
+  text: 'Best,\nAlice',
 };
 
-const imageSignature: MailIdentity = {
-  ...signature,
-  id: 'id-2',
-  signature_html: '<p><img src="https://example.test/logo.png" alt="Logo"><br>Alice</p>',
-  signature_text: 'Alice',
+const imageSignature: SignatureContent = {
+  id: 'sig_2',
+  html: '<p><img src="https://example.test/logo.png" alt="Logo"><br>Alice</p>',
+  text: 'Alice',
 };
 
 beforeEach(() => {
@@ -197,9 +187,9 @@ describe('isBlank and withoutSignatureHTML', () => {
     });
     expect(isBlank(fields, signature)).toBe(true);
 
-    const formattedSig: MailIdentity = {
+    const formattedSig: SignatureContent = {
       ...signature,
-      signature_html: '<p><strong>Best,</strong></p><p><a href="https://alice.test">Alice</a></p>',
+      html: '<p><strong>Best,</strong></p><p><a href="https://alice.test">Alice</a></p>',
     };
     const withInlineTrailingBreak = emptyFields({
       bodyHTML:

@@ -2,26 +2,27 @@
 INSERT INTO mail_drafts (
     id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html,
     body_text, snippet, in_reply_to, references_json, source_message_id, source_kind, quote_html,
-    plain_text, identity_id, calendar_invite_json, version, created_at, updated_at
+    plain_text, identity_id, thread_id, calendar_invite_json, version, created_at, updated_at
 ) VALUES (
     sqlc.arg(id), sqlc.arg(workspace_id), sqlc.arg(mail_account_id),
     sqlc.arg(to_json), sqlc.arg(cc_json), sqlc.arg(bcc_json), sqlc.arg(subject), sqlc.arg(body_html),
     sqlc.arg(body_text), sqlc.arg(snippet), sqlc.arg(in_reply_to), sqlc.arg(references_json),
     sqlc.arg(source_message_id), sqlc.arg(source_kind), sqlc.arg(quote_html), sqlc.arg(plain_text),
-    sqlc.arg(identity_id), sqlc.arg(calendar_invite_json), 1, sqlc.arg(created_at), sqlc.arg(updated_at)
+    sqlc.arg(identity_id), sqlc.arg(thread_id), sqlc.arg(calendar_invite_json), 1, sqlc.arg(created_at), sqlc.arg(updated_at)
 )
 RETURNING *;
 
 -- name: CreateMailDraftFromRemote :one
 INSERT INTO mail_drafts (
     id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html,
-    body_text, snippet, in_reply_to, references_json,
+    body_text, snippet, in_reply_to, references_json, source_message_id, source_kind, thread_id,
     synced_version, remote_account_id, remote_folder_name, remote_uidvalidity, remote_uid, remote_message_id,
     version, created_at, updated_at
 ) VALUES (
     sqlc.arg(id), sqlc.arg(workspace_id), sqlc.arg(mail_account_id),
     sqlc.arg(to_json), sqlc.arg(cc_json), sqlc.arg(bcc_json), sqlc.arg(subject), sqlc.arg(body_html),
     sqlc.arg(body_text), sqlc.arg(snippet), sqlc.arg(in_reply_to), sqlc.arg(references_json),
+    sqlc.arg(source_message_id), sqlc.arg(source_kind), sqlc.arg(thread_id),
     1, sqlc.arg(remote_account_id), sqlc.arg(remote_folder_name), sqlc.arg(remote_uidvalidity), sqlc.arg(remote_uid), sqlc.arg(remote_message_id),
     1, sqlc.arg(created_at), sqlc.arg(updated_at)
 )
@@ -35,7 +36,7 @@ INSERT INTO mail_drafts (
     id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html,
     body_text, snippet, in_reply_to, references_json, source_message_id, source_kind, quote_html,
     synced_version, remote_account_id, remote_folder_name, remote_uidvalidity, remote_uid, remote_message_id,
-    pending_sync_message_id, plain_text, identity_id, calendar_invite_json, version, created_at, updated_at
+    pending_sync_message_id, plain_text, identity_id, thread_id, calendar_invite_json, version, created_at, updated_at
 ) VALUES (
     sqlc.arg(id), sqlc.arg(workspace_id), sqlc.arg(mail_account_id),
     sqlc.arg(to_json), sqlc.arg(cc_json), sqlc.arg(bcc_json), sqlc.arg(subject), sqlc.arg(body_html),
@@ -43,9 +44,16 @@ INSERT INTO mail_drafts (
     sqlc.arg(source_message_id), sqlc.arg(source_kind), sqlc.arg(quote_html),
     sqlc.arg(synced_version), sqlc.arg(remote_account_id), sqlc.arg(remote_folder_name),
     sqlc.arg(remote_uidvalidity), sqlc.arg(remote_uid), sqlc.arg(remote_message_id),
-    sqlc.arg(pending_sync_message_id), sqlc.arg(plain_text), sqlc.arg(identity_id), sqlc.arg(calendar_invite_json), sqlc.arg(version), sqlc.arg(created_at), sqlc.arg(updated_at)
+    sqlc.arg(pending_sync_message_id), sqlc.arg(plain_text), sqlc.arg(identity_id), sqlc.arg(thread_id), sqlc.arg(calendar_invite_json), sqlc.arg(version), sqlc.arg(created_at), sqlc.arg(updated_at)
 )
 RETURNING *;
+
+-- name: RepointMailDraftThreads :exec
+-- Drafts linked to a conversation that merged into another follow it.
+UPDATE mail_drafts
+SET thread_id = sqlc.arg(new_thread_id)
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND thread_id = sqlc.arg(old_thread_id);
 
 -- name: GetMailDraft :one
 SELECT *

@@ -200,11 +200,16 @@ func TestMailScheduleRescheduleAndActionsHTTP(t *testing.T) {
 
 	// Add a custom Sending Identity with signature so we verify it survives
 	// scheduling and turning back into a draft.
+	aliasSig := createSignatureHTTP(t, f.isolationFixture, f.aliceCookie, map[string]any{
+		"name":      "Alice Alias",
+		"body_html": "<p>-- Alice Alias</p>",
+	}, http.StatusCreated, "")
 	alias := createIdentityHTTP(t, f.isolationFixture, f.aliceCookie, map[string]any{
-		"account_id":     f.account.ID,
-		"email":          "alias@example.test",
-		"display_name":   "Alice Alias",
-		"signature_html": "<p>-- Alice Alias</p>",
+		"account_id":         f.account.ID,
+		"email":              "alias@example.test",
+		"display_name":       "Alice Alias",
+		"new_signature_id":   aliasSig.ID,
+		"reply_signature_id": aliasSig.ID,
 	}, http.StatusCreated, "")
 
 	now := f.ti.Clock.Now().UTC()

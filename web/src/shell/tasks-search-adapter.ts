@@ -2,6 +2,7 @@ import { SquareCheckBig } from 'lucide-react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
+import { formatClockTime, formatShortDate } from '../lib/date-time';
 import { validateTasksSearch, type TasksSearch, type TasksView } from '../tasks/search-params';
 import type { PillarSearchAdapter } from './search-adapter';
 import { hasBarePositiveIntegerToken } from './search-operators';
@@ -34,19 +35,9 @@ export async function searchTasksUnscopedRequest(
 
 function formatTaskDueLabel(dueDate: string | undefined, dueTime: string | undefined): string | undefined {
   if (!dueDate) return undefined;
-  const parts = dueDate.split('-').map(Number);
-  let dateLabel = dueDate;
-  if (parts.length === 3 && parts[0] && parts[1] && parts[2]) {
-    const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
-    if (!Number.isNaN(dt.getTime())) {
-      dateLabel = new Intl.DateTimeFormat(undefined, {
-        month: 'short',
-        day: 'numeric',
-        timeZone: 'UTC',
-      }).format(dt);
-    }
-  }
-  return dueTime ? `Due ${dateLabel} ${dueTime}` : `Due ${dateLabel}`;
+  const dateLabel = formatShortDate(dueDate) || dueDate;
+  const timeLabel = dueTime ? (formatClockTime(dueTime) || dueTime) : '';
+  return timeLabel ? `Due ${dateLabel} ${timeLabel}` : `Due ${dateLabel}`;
 }
 
 export interface TasksSearchAdapterDeps {

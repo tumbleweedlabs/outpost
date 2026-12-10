@@ -18,7 +18,6 @@ import { useLocation, useNavigate, useParams } from '@tanstack/react-router';
 import {
   ArrowLeft,
   ArrowUpRight,
-  CalendarDays,
   Clock,
   Command,
   Keyboard,
@@ -42,6 +41,7 @@ import {
 } from 'react';
 import { preferencesQuery, useCapabilities } from '../api/queries';
 import { HighlightedTextView } from '../components/ui/highlighted-text';
+import { getBrowserTimeZone, resolveTimeZone } from '../lib/date-time';
 import { useMailAccounts } from '../mail/accounts-query';
 import { settingsControls, settingsSearchText, settingsSection, settingsSections } from '../settings/sections';
 import { shellNavigationProps } from './chrome';
@@ -76,7 +76,7 @@ import {
   type SearchPillar,
 } from './search-entries';
 import { hasCanonicalOperator, type SearchMailAccount } from './search-operators';
-import { ShellShortcutActions, ShellToday } from './shortcut-actions';
+import { ShellShortcutActions } from './shortcut-actions';
 import { useShellState } from './state';
 import { createActionIcons, useCreateActions } from './use-create-actions';
 import './header-search.css';
@@ -129,7 +129,6 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
   const locationSearch = useLocation({ select: (location) => location.search as Record<string, unknown> });
   const { noteId: routeNoteID } = useParams({ strict: false });
   const runAction = useContext(ShellShortcutActions);
-  const today = useContext(ShellToday);
 
   const sidebarOpen = useShellState((s) => s.sidebarOpen);
   const toggleRail = useShellState((s) => s.toggleRail);
@@ -253,7 +252,8 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
       : []),
     [parsed, ready, searchablePillars],
   );
-  const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const browserTimezone = useMemo(() => getBrowserTimeZone(), []);
+  const effectiveTimezone = resolveTimeZone(prefs?.calendar_timezone, browserTimezone);
 
   const pillarQueryResults = useQueries({
     queries: pillarSearchAdapters.map((adapter) => {
@@ -263,10 +263,10 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
         ? adapter.queryLimit(SEARCH_RESULT_LIMIT, queriedPillars)
         : SEARCH_RESULT_LIMIT;
       return {
-        queryKey: [adapter.pillar, user.id, 'search', 'palette', queryText, limit, scoped],
+        queryKey: [adapter.pillar, user.id, 'search', 'palette', queryText, limit, scoped, effectiveTimezone],
         queryFn: queryText
           ? ({ signal }: { signal: AbortSignal }) => adapter.search(
-            { query: queryText, limit, timezone: browserTimezone, scoped },
+            { query: queryText, limit, timezone: effectiveTimezone, scoped },
             signal,
           )
           : skipToken,
@@ -380,15 +380,6 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
 
   const commandEntries = useMemo<SearchEntry[]>(() => {
     const items: SearchEntry[] = [];
-    if (searchablePillars.includes('notes') && !today.isPending) {
-      items.push({
-        id: 'notes-today',
-        label: 'Today',
-        icon: CalendarDays,
-        kind: 'command',
-        run: () => today.open(),
-      });
-    }
     if (currentPillar) {
       items.push({
         id: 'sidebar',
@@ -416,7 +407,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
       },
     );
     return items;
-  }, [currentPillar, runAction, searchablePillars, setShortcutCardOpen, sidebarOpen, today, toggleRail]);
+  }, [currentPillar, runAction, setShortcutCardOpen, sidebarOpen, toggleRail]);
 
   const makeSeeAllEntry = useCallback((targetPillar: SearchPillar): SearchEntry => ({
     id: 'all-' + targetPillar,

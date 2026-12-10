@@ -440,6 +440,32 @@
     background: color-mix(in oklch, var(--accent) 3.5%, transparent);
   }
 
+  /* Threads with a saved draft get a subtle halftone/muted surface tint so they
+     stand out cleanly in Inbox across all palettes and Surface styles without
+     rendering a duplicate draft row. */
+  .mail-message-list > li.mail-row-item:has(> .mail-message-row[data-has-draft="true"]):not([data-selected="true"]):not([data-menu-target]):not(:hover) {
+    background-color: color-mix(in oklab, var(--bg-subtle) 78%, transparent);
+    background-image: radial-gradient(
+      color-mix(in oklab, var(--text-muted) 11%, transparent) 1px,
+      transparent 1px
+    );
+    background-size: 6px 6px;
+  }
+
+  :where(:root[data-surface="inset"]) .mail-message-list > li.mail-row-item:has(> .mail-message-row[data-has-draft="true"]):not([data-selected="true"]):not([data-menu-target]):not(:hover) {
+    background-color: color-mix(in oklab, var(--bg-subtle) 84%, var(--bg-elevated));
+  }
+
+  :where(:root[data-surface="flat"]) .mail-message-list > li.mail-row-item:has(> .mail-message-row[data-has-draft="true"]):not([data-selected="true"]):not([data-menu-target]):not(:hover) {
+    background-color: color-mix(in oklab, var(--bg-subtle) 70%, transparent);
+  }
+
+  /* Pinned threads with a saved draft keep both the pinned accent tint and the
+     subtle halftone draft texture. */
+  .mail-message-list > li.mail-row-item[data-section-kind="pinned"]:has(> .mail-message-row[data-has-draft="true"]):not([data-selected="true"]):not([data-menu-target]):not(:hover) {
+    background-color: color-mix(in oklab, var(--accent) 5%, var(--bg-subtle));
+  }
+
   .mail-message-list > li[data-section-kind="pinned"] + li.mail-group-header-item[data-section-kind="date"] {
     border-block-start: 1px solid var(--border-strong);
   }
@@ -538,8 +564,19 @@
     color: var(--accent-text);
   }
 
+  .mail-row-sender-group {
+    @apply flex min-w-0 items-baseline;
+  }
+
   .mail-row-senders {
     @apply min-w-0 truncate;
+  }
+
+  .mail-row-draft-indicator {
+    @apply shrink-0;
+    font-style: italic;
+    font-weight: 500;
+    color: var(--accent-text);
   }
 
   /* How many messages a conversation row holds. */
@@ -579,6 +616,10 @@
   .mail-row-snippet {
     @apply truncate text-xs;
     color: var(--text-muted);
+  }
+
+  .mail-row-snippet[data-draft-snippet="true"] {
+    font-style: italic;
   }
 
   /* Comfortable row density: spacious padding and a round sender avatar. */
@@ -659,6 +700,15 @@
 
     .mail-row-avatar {
       border: 1px solid CanvasText;
+    }
+
+    .mail-message-list > li.mail-row-item:has(> .mail-message-row[data-has-draft="true"]) {
+      background-image: none;
+      border-inline-start: 3px dashed Highlight;
+    }
+
+    .mail-row-draft-indicator {
+      color: LinkText;
     }
   }
 

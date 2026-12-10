@@ -80,9 +80,10 @@ Tasks live in their own Pillar ([ADR-0028](0028-tasks-storage-api-and-realtime.m
 ### `[[`, `#` and `@`
 
 - **`[[` in a task's description works as it does in Notes.** `[[Trip plan]]` finds a Note by title, path or alias, with the same autocomplete Notes uses, and `[[T-12]]` opens a task. As [ADR-0028](0028-tasks-storage-api-and-realtime.md) says, these are clickable text, not links of the task.
-- **Note files never get task links in their text.** In Obsidian or any other Markdown app a `[[T-12]]` would show as a link to a missing note ([ADR-0012](0012-notes-editor-ux-and-obsidian-markdown-round-tripping.md)). A Note shows its linked tasks through its side panel instead.
+- **`[[` in Note files stays strictly Notes-only.** In Obsidian or any other Markdown app a `[[T-12]]` would show as a link to a missing note ([ADR-0012](0012-notes-editor-ux-and-obsidian-markdown-round-tripping.md)). A Note shows its database-backed linked tasks through its side panel instead.
+- **Notes, standalone Drive Markdown, and Scratchpad support `@` Item Links (`outpost-item://`).** Typing `@` at a word boundary (or clicking the Formatting Bar `@` button) lets the User search Contacts, Emails, Tasks, Calendar events, Drive files, and Notes from the same Workspace search and recent-items list. Picking a Note inside Notes or Scratchpad inserts a standard `[[Note]]` wikilink so backlinks and auto-rename updates stay native; picking any other item inserts a standard Markdown link `[Label](outpost-item://<kind>/<id>)` (distinct from [ADR-0031](0031-mcp-server-transport-and-permission-model.md)'s MCP `outpost://` URIs) that resolves live through `POST /api/v1/notes/resolve-item-link`, reusing Tasks' Email Message-ID and Calendar-UID healing logic without adding two-way backlinks on the target item.
 - **The Notes editor gets a `#` autocomplete** from the same merged tag list Tasks uses (`GET /api/v1/tags`), so Notes and Tasks suggest the same Tags.
-- **`@` finds only Contacts that already exist,** by name or email, and never creates one. People who aren't saved go in Waiting On as plain text. When a Contact is deleted, its chip stays as a greyed last-known name, as deleted links do.
+- **`@` in Tasks (Task descriptions and Waiting On) stays Contacts-only.** It finds only Contacts that already exist, by name or email, and never creates one. People who aren't saved go in Waiting On as plain text. When a Contact is deleted, its chip stays as a greyed last-known name, as deleted links do.
 
 ## Tried and dropped
 

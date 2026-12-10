@@ -108,13 +108,27 @@ export function addRecentItemEntry(
   ].slice(0, MAX_RECENT_ITEMS);
 }
 
+function normalizeTaskRef(raw: string): string | null {
+  const match = /^t-0*([1-9]\d*)$/i.exec(raw.trim());
+  if (!match) return null;
+  return `T-${match[1]}`;
+}
+
 export function removeRecentItemEntry(
   entries: readonly RecentItem[],
   kind: RecentItemKind,
   id: string,
 ): RecentItem[] {
-  const targetKey = itemKey(kind, id.trim());
-  return entries.filter((entry) => itemKey(entry.kind, entry.id) !== targetKey);
+  const trimmed = id.trim();
+  const targetKey = itemKey(kind, trimmed);
+  const targetTaskRef = kind === 'task' ? normalizeTaskRef(trimmed) : null;
+  return entries.filter((entry) => {
+    if (itemKey(entry.kind, entry.id) === targetKey) return false;
+    if (targetTaskRef && entry.kind === 'task' && entry.taskRef && normalizeTaskRef(entry.taskRef) === targetTaskRef) {
+      return false;
+    }
+    return true;
+  });
 }
 
 const listeners = new Map<string, Set<() => void>>();

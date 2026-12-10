@@ -100,6 +100,20 @@ test('adds an email to Calendar with a private Linked Email (not in Description/
     date: hoursAgo(1),
   });
   await fakeMail.deliverMessage({
+    mailbox: 'Drafts',
+    from: fakeMail.username,
+    to: ['Alice Mercer <alice@grove.example>'],
+    subject: 'Re: Quarterly design review',
+    body: 'Remote draft reply text',
+    flags: ['\\Draft', '\\Seen'],
+    headers: {
+      'Message-ID': '<review-draft@grove.example>',
+      'In-Reply-To': '<review-root@grove.example>',
+      References: '<review-root@grove.example>',
+    },
+    date: hoursAgo(0.5),
+  });
+  await fakeMail.deliverMessage({
     from: 'Rowan Park <rowan@grove.example>',
     to: [fakeMail.username],
     subject: 'Unfinished draft note',
@@ -299,12 +313,13 @@ test('adds an email to Calendar with a private Linked Email (not in Description/
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(dialog).toHaveCount(0);
 
-  // 4. Hidden for draft messages in both toolbar and conversation message header.
+  // 4. Hidden for draft cards in grouped conversations and for draft messages in ungrouped single-message reading mode.
   await page.goto('/mail');
-  await listPane.locator('.mail-message-row', { hasText: 'Unfinished draft note' }).click();
-  await expect(readingPane.getByRole('heading', { name: 'Unfinished draft note' })).toBeVisible();
-  await expect(readingPane.getByTestId('mail-add-to-calendar')).toHaveCount(0);
-  await expect(readingPane.getByRole('button', { name: 'Add to calendar', exact: true })).toHaveCount(0);
+  await listPane.locator('.mail-message-row', { hasText: 'Quarterly design review' }).click();
+  const threadDraftCard = readingPane.getByTestId('mail-thread-draft-card');
+  await expect(threadDraftCard).toBeVisible();
+  await expect(threadDraftCard).toContainText('Remote draft reply text');
+  await expect(threadDraftCard.getByRole('button', { name: 'Add to calendar', exact: true })).toHaveCount(0);
 
   // Also hidden for drafts in ungrouped single-message reading mode.
   await setPreferences(context, origin, { mail_conversation_grouping: false });
@@ -726,4 +741,195 @@ test('preserves calendar_invite across inline-to-docked and docked-to-inline rep
 
   await sheet.getByRole('button', { name: 'Discard draft', exact: true }).click();
   await expect(sheet).toHaveCount(0);
+});
+
+test('infers date/time, conferencing and fallback links, and labeled location on Add to calendar while keeping description empty', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, {
+    calendar_timezone: 'America/Los_Angeles',
+    mail_mark_read_delay: 'manual',
+    mail_conversation_grouping: false,
+  });
+
+  await fakeMail.deliverMessage({
+    from: 'Priya Nair <priya@grove.example>',
+    to: [fakeMail.username],
+    subject: 'Architecture sync',
+    body: [
+      'CONFIDENTIAL-SYNC-NOTES-NEVER-IN-DESCRIPTION',
+      'Let us meet on December 15, 2026 from 10:00am - 11:30am EST.',
+      'Location: Building 2, Room 305',
+      'Agenda: https://docs.example.com/q4-architecture',
+      'Join Zoom: https://us02web.zoom.us/j/81234567890',
+    ].join('\n'),
+    headers: { 'Message-ID': '<arch-sync@grove.example>' },
+    date: hoursAgo(3),
+  });
+
+  await fakeMail.deliverMessage({
+    from: 'Marco Diaz <marco@grove.example>',
+    to: [fakeMail.username],
+    subject: 'Summit keynote',
+    body: [
+      'PRIVATE-KEYNOTE-MEMO',
+      'Save the date: 2026-12-20',
+      'Location: https://events.example.com/2026-summit',
+      'More info: https://events.example.com/2026-summit',
+      '-- ',
+      'Unsubscribe: https://events.example.com/unsubscribe',
+    ].join('\n'),
+    headers: { 'Message-ID': '<summit-keynote@grove.example>' },
+    date: hoursAgo(2),
+  });
+
+  await fakeMail.deliverMessage({
+    from: 'Tess Cho <tess@grove.example>',
+    to: [fakeMail.username],
+    subject: 'Catch up soon',
+    body: 'SECRET-PLAIN-NOTE Let us catch up sometime!',
+    headers: { 'Message-ID': '<catch-up@grove.example>' },
+    date: hoursAgo(1),
+  });
+
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  const readingPane = page.getByTestId('mail-reading-pane');
+
+  // 1. Timed range with timezone conversion, conferencing link priority, and labeled location.
+  await listPane.locator('.mail-message-row', { hasText: 'Architecture sync' }).click();
+  await expect(readingPane.getByRole('heading', { name: 'Architecture sync' })).toBeVisible();
+  await readingPane.getByTestId('mail-add-to-calendar').click();
+
+  await expect(page).toHaveURL(/\/calendar/);
+  const dialog = page.getByRole('dialog', { name: 'Event options' });
+  await expect(dialog).toBeVisible();
+
+  const hint = dialog.getByTestId('calendar-inferred-hint');
+  await expect(hint).toBeVisible();
+  await expect(hint).toContainText('Suggested from email');
+
+  await expect(dialog.getByLabel('Event title')).toHaveValue('Architecture sync');
+  await expect(dialog.getByLabel('All day')).not.toBeChecked();
+  expect((await dialog.getByLabel('Start', { exact: true }).inputValue()).slice(0, 16)).toBe('2026-12-15T07:00');
+  expect((await dialog.getByLabel('End', { exact: true }).inputValue()).slice(0, 16)).toBe('2026-12-15T08:30');
+  await expect(dialog.getByLabel('Event time zone')).toHaveAttribute('aria-description', 'America/Los_Angeles');
+  await expect(dialog.getByLabel('Meeting URL')).toHaveValue('https://us02web.zoom.us/j/81234567890');
+  await expect(dialog.getByLabel('Location')).toHaveValue('Building 2, Room 305');
+  await expect(dialog.getByLabel('Description')).toHaveValue('');
+  await expect(dialog.getByRole('combobox', { name: 'Add attendee' })).toHaveValue('');
+
+  // Verify the hint renders visibly with distinct themed foreground/background colors
+  // across all 3 Surface styles in both light and dark modes.
+  const hintColorsByMode: Record<'light' | 'dark', Set<string>> = { light: new Set(), dark: new Set() };
+  for (const mode of ['light', 'dark'] as const) {
+    for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+      await page.evaluate(
+        ([m, s]) => {
+          document.documentElement.dataset.mode = m;
+          document.documentElement.dataset.surface = s;
+        },
+        [mode, surface] as const,
+      );
+      await expect(hint).toBeVisible();
+      const box = await hint.boundingBox();
+      expect(box && box.width > 50 && box.height > 10 && box.height < 40).toBeTruthy();
+      const colors = await hint.evaluate((el) => {
+        const dialogEl = el.closest('dialog');
+        return {
+          text: getComputedStyle(el).color,
+          bg: dialogEl ? getComputedStyle(dialogEl).backgroundColor : '',
+        };
+      });
+      expect(colors.text).toBeTruthy();
+      expect(colors.bg).toBeTruthy();
+      expect(colors.text).not.toBe(colors.bg);
+      hintColorsByMode[mode].add(colors.text);
+    }
+  }
+  expect([...hintColorsByMode.light]).not.toEqual([...hintColorsByMode.dark]);
+
+  // Save and confirm persisted Calendar event fields and empty description/attendees.
+  await dialog.getByRole('button', { name: 'Save event', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+
+  const occRes = await context.request.get(
+    `${origin}/api/v1/calendar/occurrences?start=2026-12-15&end=2026-12-16&timezone=America/Los_Angeles`,
+  );
+  await expect(occRes).toBeOK();
+  const occBody = (await occRes.json()) as { items: { id: string; summary: string }[] };
+  const created = occBody.items.find((item) => item.summary === 'Architecture sync');
+  expect(created).toBeDefined();
+
+  const detailRes = await context.request.get(`${origin}/api/v1/calendar/events/${created!.id}`);
+  await expect(detailRes).toBeOK();
+  const detail = (await detailRes.json()) as {
+    summary: string;
+    wall_start: string;
+    wall_end?: string;
+    timezone?: string;
+    url?: string;
+    location?: string;
+    description?: string;
+    attendees?: string[] | null;
+    linked_email?: { subject: string; status: string };
+  };
+  expect(detail.summary).toBe('Architecture sync');
+  expect(detail.wall_start).toBe('2026-12-15T07:00:00');
+  expect(detail.wall_end).toBe('2026-12-15T08:30:00');
+  expect(detail.timezone).toBe('America/Los_Angeles');
+  expect(detail.url).toBe('https://us02web.zoom.us/j/81234567890');
+  expect(detail.location).toBe('Building 2, Room 305');
+  expect(detail.description ?? '').toBe('');
+  expect(detail.attendees ?? []).toEqual([]);
+  expect(detail.linked_email?.status).toBe('live');
+
+  // 2. Date-only all-day inference + fallback clean body link + Location repeating URL skipped.
+  await page.goto('/mail');
+  await listPane.locator('.mail-message-row', { hasText: 'Summit keynote' }).click();
+  await expect(readingPane.getByRole('heading', { name: 'Summit keynote' })).toBeVisible();
+  await readingPane.getByTestId('mail-add-to-calendar').click();
+
+  await expect(page).toHaveURL(/\/calendar/);
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByTestId('calendar-inferred-hint')).toBeVisible();
+  await expect(dialog.getByLabel('All day')).toBeChecked();
+  await expect(dialog.getByLabel('Start', { exact: true })).toHaveValue('2026-12-20');
+  await expect(dialog.getByLabel('End', { exact: true })).toHaveValue('2026-12-21');
+  await expect(dialog.getByLabel('Meeting URL')).toHaveValue('https://events.example.com/2026-summit');
+  await expect(dialog.getByLabel('Location')).toHaveValue('');
+  await expect(dialog.getByLabel('Description')).toHaveValue('');
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+
+  // 3. Plain email without inferable fields falls back to next whole hour and hides hint.
+  await page.goto('/mail');
+  await listPane.locator('.mail-message-row', { hasText: 'Catch up soon' }).click();
+  await expect(readingPane.getByRole('heading', { name: 'Catch up soon' })).toBeVisible();
+  const beforePlain = new Date();
+  await readingPane.getByTestId('mail-add-to-calendar').click();
+
+  await expect(page).toHaveURL(/\/calendar/);
+  await expect(dialog).toBeVisible();
+  const afterPlain = new Date();
+  await expect(dialog.getByTestId('calendar-inferred-hint')).toHaveCount(0);
+  await expect(dialog.getByLabel('All day')).not.toBeChecked();
+  await expect(dialog.getByLabel('Meeting URL')).toHaveValue('');
+  await expect(dialog.getByLabel('Location')).toHaveValue('');
+  await expect(dialog.getByLabel('Description')).toHaveValue('');
+  const plainStart = await dialog.getByLabel('Start', { exact: true }).inputValue();
+  const plainEnd = await dialog.getByLabel('End', { exact: true }).inputValue();
+  expect([
+    expectedNextWholeHour(beforePlain, 'America/Los_Angeles'),
+    expectedNextWholeHour(afterPlain, 'America/Los_Angeles'),
+  ]).toContainEqual({ start: plainStart.slice(0, 16), end: plainEnd.slice(0, 16) });
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
 });

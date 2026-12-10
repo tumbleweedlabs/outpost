@@ -1,4 +1,4 @@
-import { CalendarPlus, ExternalLink, Maximize2, Minimize2, Minus, Trash2, X } from 'lucide-react';
+import { CalendarPlus, ExternalLink, Maximize2, Minimize2, Minus, Smile, Trash2, X } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { apiClient } from '../../api/client';
@@ -6,16 +6,20 @@ import { preferencesQuery, useCapabilities } from '../../api/queries';
 import { requireData } from '../../api/result';
 import { calendarsQuery } from '../../calendar/calendars-query';
 import { getInvitationCalendars, resolveInvitationCalendarID } from '../../calendar/event-actions';
+import { EmojiPickerPopover } from '../../components/emoji';
+import { IconButton } from '../../components/ui/icon-button';
 import type { Item } from '../../drive/listing';
 import type { ShareLink } from '../../drive/shares';
 import { formatSize } from '../../drive/views';
 import { useMailAccounts } from '../accounts-query';
+import { useMailSignatures, type MailSignature } from '../api';
 import { undoAndReopen } from '../outbox/outbox';
 import { AttachButton, AttachmentChips, encodedSize, messageLimit, SizeWarning, useFileDrop, type PendingUpload } from './attachments';
 import { attachFromDrive, attachmentFromDraft, isBlank, isDiscardableNewDraft, sendDraft, uploadAttachment, type ComposeFields, type DraftRef, type DriveAttachOutcome, type MailDraftCalendarInvite } from './drafts';
 import { ComposeDriveActions } from './drive-attach';
 import { SaveConflict, SaveStatus, useAutosave, useDraft } from './autosave';
-import { ComposeEditor } from './editor';
+import { ComposeEditor, SignatureMenu } from './editor';
+import { resolveEmojiPickerFinalFocus } from './compose-emoji';
 import { chosenIdentity, defaultFromAccountID, FromPicker, type FromChoice } from './from-picker';
 import { cannotSendReason, useMailIdentities, useOwnName } from '../identities';
 import { pinCursor } from './inline-image';
@@ -27,10 +31,19 @@ import {
   validateCalendarInviteForSend,
   type CalendarsLoadState,
 } from './invite-strip';
-import { hasFormatting, htmlToPlainText, plainTextToHTML, PlainTextBody, PlainTextSwitch, PlainTextWarning } from './plain-text';
+import { hasFormatting, htmlToPlainText, plainTextToHTML, PlainTextBody, PlainTextSwitch, PlainTextWarning, type PlainTextBodyHandle } from './plain-text';
 import type { Editor } from '@tiptap/react';
 import { QuotedOriginal } from './quoted-original';
-import { signatureOf, swapSignatureHTML, swapSignatureText } from './signature';
+import {
+  applySignatureHTML,
+  applySignatureText,
+  matchingSignatureIDHTML,
+  matchingSignatureIDText,
+  signatureContent,
+  signatureOf,
+  swapSignatureHTML,
+  swapSignatureText,
+} from './signature';
 import { isValidRecipient, RecipientField } from './recipient-field';
 import { SendToast } from './send-toast';
 import { ScheduleMenu } from '../scheduled/schedule-menu';
@@ -139,6 +152,7 @@ export function ComposeSheet({
   const closingNow = useRef(false);
   const closeFailed = useRef(false);
   const editorRef = useRef<Editor | null>(null);
+  const plainBodyRef = useRef<PlainTextBodyHandle | null>(null);
   const [uploads, setUploads] = useState<PendingUpload[]>([]);
   const uploadsCountRef = useRef(0);
   uploadsCountRef.current = uploads.length;
@@ -194,6 +208,8 @@ export function ComposeSheet({
   // User picks another one themselves, so a message never goes out from an
   // address they did not pick.
   const identities = useMailIdentities(userID).data;
+  const signatures = useMailSignatures(userID).data ?? [];
+  const [preferredSignatureID, setPreferredSignatureID] = useState<string | undefined>(session.seed.replySignatureID);
   const ownName = useOwnName();
   // A paused account (waiting to be reconnected) cannot send either.
   const cannotSend = (accounts ?? []).find((option) => option.id === fields.accountID && cannotSendReason(option) !== '');
@@ -480,7 +496,10 @@ export function ComposeSheet({
           : {}),
       };
     });
-    if (signature) setEditorKey((key) => key + 1);
+    if (signature) {
+      setPreferredSignatureID(signature.id);
+      setEditorKey((key) => key + 1);
+    }
   }, [identities, accounts, fields.accountID, fields.identityID, prefsSettled, prefs?.mail_startup_account_id]);
 
   // Changing From keeps everything typed and the plain/HTML mode, and swaps
@@ -492,14 +511,52 @@ export function ComposeSheet({
     const before = signatureOf(chosenIdentity(identities, value), reply);
     const after = signatureOf(chosenIdentity(identities, next), reply);
     const patch: Partial<ComposeFields> = { accountID: next.accountID, identityID: next.identityID, plainText: plainRef.current };
+    let swapped = false;
     if (plainRef.current) {
       patch.bodyText = swapSignatureText(value.bodyText, before, after);
+      swapped = patch.bodyText !== value.bodyText;
     } else {
       patch.bodyHTML = swapSignatureHTML(value.bodyHTML, before, after);
-      if (patch.bodyHTML !== value.bodyHTML) setEditorKey((key) => key + 1);
+      swapped = patch.bodyHTML !== value.bodyHTML;
+      if (swapped) setEditorKey((key) => key + 1);
     }
+    if (swapped) setPreferredSignatureID(after?.id);
     update(patch);
   }, [identities, update]);
+
+  // Explicit signature pick from the Insert signature menu: replaces any
+  // existing signature block in place (or inserts above the quote), or removes
+  // it when sig is null ("No signature").
+  const selectSignature = useCallback((sig: MailSignature | null) => {
+    const value = latest.current;
+    const next = sig && sig.body_html ? signatureContent(sig) : null;
+    setPreferredSignatureID(next?.id);
+    if (plainRef.current) {
+      const bodyText = applySignatureText(value.bodyText, next);
+      if (bodyText !== value.bodyText || (value.plainText === null && value.bodyHTML !== '')) {
+        update(value.plainText === null && value.bodyHTML !== ''
+          ? { bodyText, bodyHTML: '' }
+          : { bodyText });
+      }
+      return;
+    }
+    const bodyHTML = applySignatureHTML(value.bodyHTML, next);
+    if (bodyHTML !== value.bodyHTML || (value.plainText === null && value.bodyText !== '')) {
+      const editor = editorRef.current;
+      let storedHTML = bodyHTML;
+      if (bodyHTML !== value.bodyHTML) {
+        if (editor && !editor.isDestroyed) {
+          editor.commands.setContent(bodyHTML, { emitUpdate: false });
+          storedHTML = editor.isEmpty ? '' : editor.getHTML();
+        } else {
+          setEditorKey((key) => key + 1);
+        }
+      }
+      update(value.plainText === null && value.bodyText !== ''
+        ? { bodyHTML: storedHTML, bodyText: '' }
+        : { bodyHTML: storedHTML });
+    }
+  }, [update]);
 
   const send = useCallback(async (deliverAt?: Date) => {
     if (sendingNow.current || draft.state.kind === 'conflict') return;
@@ -943,6 +1000,23 @@ export function ComposeSheet({
     update({ calendarInvite: next });
   }, [update]);
 
+  const matchedSignatureID = useMemo(() => {
+    const preferred = preferredSignatureID ?? activeSignature?.id;
+    return plain
+      ? matchingSignatureIDText(fields.bodyText, signatures, preferred)
+      : matchingSignatureIDHTML(fields.bodyHTML, signatures, preferred);
+  }, [activeSignature?.id, fields.bodyHTML, fields.bodyText, plain, preferredSignatureID, signatures]);
+
+  const signatureMenu = (
+    <SignatureMenu
+      signatures={signatures}
+      activeSignatureID={matchedSignatureID}
+      disabled={busy}
+      variant={plain ? 'footer' : 'toolbar'}
+      onSelect={selectSignature}
+    />
+  );
+
   const replyKind = session.seed.reply?.kind;
   const title = mode === 'inline' && replyKind
     ? replyTitles[replyKind]
@@ -1066,7 +1140,7 @@ export function ComposeSheet({
         />
       )}
       {plain ? (
-        <PlainTextBody value={fields.bodyText} labelledBy={bodyLabelID}
+        <PlainTextBody ref={plainBodyRef} value={fields.bodyText} labelledBy={bodyLabelID}
           autoFocus={replyKind !== undefined && fields.to.length > 0}
           onChange={(bodyText) => update(latest.current.plainText === null && latest.current.bodyHTML !== ''
             ? { bodyText, bodyHTML: '' }
@@ -1078,7 +1152,8 @@ export function ComposeSheet({
             ? { bodyHTML, bodyText: '' }
             : { bodyHTML })} onSubmit={() => void send()}
           onEscape={() => handleEscape(mode === 'inline' ? inlineRef.current : dialogRef.current)}
-          onImages={addImages} onReady={(editor) => { editorRef.current = editor; }} />
+          onImages={addImages} onReady={(editor) => { editorRef.current = editor; }}
+          toolbarTrailing={signatureMenu} />
       )}
       {fields.quoteHTML && (
         <QuotedOriginal html={fields.quoteHTML} forward={replyKind === 'forward'} onQuoteInline={quoteInline}
@@ -1129,6 +1204,31 @@ export function ComposeSheet({
           >
             <CalendarPlus size={15} aria-hidden="true" />
           </button>
+          {plain && (
+            <EmojiPickerPopover
+              label="Insert emoji"
+              side="top"
+              align="start"
+              finalFocus={() => resolveEmojiPickerFinalFocus(plainBodyRef.current?.getElement() ?? null)}
+              onOpenChange={(open) => {
+                if (open) plainBodyRef.current?.closeShortcodeMenu();
+              }}
+              onSelect={(emoji) => plainBodyRef.current?.insertText(emoji)}
+              trigger={
+                <IconButton
+                  icon={Smile}
+                  label="Insert emoji"
+                  size={15}
+                  disabled={busy}
+                  data-testid="compose-insert-emoji"
+                  onMouseDown={(event) => {
+                    if (event.button === 0) event.preventDefault();
+                  }}
+                />
+              }
+            />
+          )}
+          {plain && signatureMenu}
         </div>
         <PlainTextSwitch checked={plain} onChange={(next) => setPlainText(next)} disabled={busy} />
         <span className="compose-status" role="status" data-error={status?.error ? '' : undefined}>

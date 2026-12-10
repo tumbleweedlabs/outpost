@@ -600,7 +600,7 @@ func (s *Service) syncAccountMailbox(
 			return res, err
 		}
 
-		if _, err := s.commitMessageBatch(ctx, acct.WorkspaceID, acct.ID, folder.ID, uidValidityChanged, false, time.Time{}, staged); err != nil {
+		if _, err := s.commitMessageBatch(ctx, acct.WorkspaceID, acct.ID, folder.ID, uidValidityChanged, false, false, time.Time{}, staged); err != nil {
 			return res, err
 		}
 		res.progressMade = true
@@ -646,11 +646,22 @@ func (s *Service) syncAccountMailbox(
 			return err
 		}
 		if uidValidityChanged {
+			staleThreads, err := q.ListMailThreadIDsForOldUIDValidity(ctx, sqlcgen.ListMailThreadIDsForOldUIDValidityParams{
+				WorkspaceID: acct.WorkspaceID,
+				FolderID:    folder.ID,
+				Uidvalidity: uidValidity,
+			})
+			if err != nil {
+				return err
+			}
 			if err := q.DeleteMailMessagesForOldUIDValidity(ctx, sqlcgen.DeleteMailMessagesForOldUIDValidityParams{
 				WorkspaceID: acct.WorkspaceID,
 				FolderID:    folder.ID,
 				Uidvalidity: uidValidity,
 			}); err != nil {
+				return err
+			}
+			if err := syncThreadsDraftBumpTx(ctx, q, acct.WorkspaceID, staleThreads); err != nil {
 				return err
 			}
 		}
@@ -923,16 +934,28 @@ type stagedArrival struct {
 	arrival NewMailArrival
 }
 
+type stagedRuleArrival struct {
+	uid       int64
+	messageID string
+}
+
+type commitBatchResult struct {
+	arrivals       []stagedArrival
+	ruleEligible   []stagedRuleArrival
+	deferredChange wsync.Change
+}
+
 func (s *Service) commitMessageBatch(
 	ctx context.Context,
 	workspaceID, accountID, folderID string,
 	uidValidityChanged bool,
-	notifyArrivals bool,
+	incrementalSync bool,
+	evaluateRules bool,
 	arrivalFloor time.Time,
 	batch []stagedMessage,
-) ([]stagedArrival, error) {
+) (commitBatchResult, error) {
 	if len(batch) == 0 {
-		return nil, nil
+		return commitBatchResult{}, nil
 	}
 	defer releaseStaged(batch)
 	nowStr := db.FormatTime(s.clock.Now().UTC())
@@ -940,12 +963,16 @@ func (s *Service) commitMessageBatch(
 	var changed bool
 	var skipped bool
 	var storedCount int64
+	var deferChangeNotify bool
 	var arrivals []stagedArrival
+	var ruleEligible []stagedRuleArrival
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		skipped = false
 		changed = false
 		storedCount = 0
+		deferChangeNotify = false
 		arrivals = arrivals[:0]
+		ruleEligible = ruleEligible[:0]
 		acct, err := q.GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{
 			WorkspaceID: workspaceID,
 			ID:          accountID,
@@ -979,19 +1006,31 @@ func (s *Service) commitMessageBatch(
 			return err
 		}
 		isDrafts := folder.Role == RoleDrafts
-		emitEligible := notifyArrivals && !uidValidityChanged && folder.Role == RoleInbox && acct.IncludeInAllInboxes
-		autoApplyFolderEligible := notifyArrivals && !uidValidityChanged && isAutoApplyEligibleFolderRole(folder.Role) && !AuthservMatcherForAccount(acct.Provider, acct.ImapHost).IsEmpty()
+		// rulesEligible is explicitly decoupled from notifyArrivals and
+		// IncludeInAllInboxes: automatic Mail Rules run only on genuine
+		// incremental sync arrivals into RoleInbox (never initial sync,
+		// UIDVALIDITY resync, or remote search), regardless of whether the
+		// account participates in All Inboxes, whether the message is already
+		// \Seen, or whether its date predates arrivalFloorSkew.
+		// Gating on evaluateRules avoids holding back UI updates or running
+		// extra arrival lookups when the account has no enabled rules.
+		rulesBatchEligible := incrementalSync && evaluateRules && !uidValidityChanged && folder.Role == RoleInbox
+		notifyBatchEligible := incrementalSync && !uidValidityChanged && folder.Role == RoleInbox && acct.IncludeInAllInboxes
+		autoApplyFolderEligible := incrementalSync && !uidValidityChanged && isAutoApplyEligibleFolderRole(folder.Role) && !AuthservMatcherForAccount(acct.Provider, acct.ImapHost).IsEmpty()
 		autoApplyPrefChecked := false
 		autoApplyPrefEnabled := false
+		deferChangeNotify = rulesBatchEligible
 		var ownAddrs map[string]bool
-		var seenInBatch map[string]bool
+		var seenNotifyInBatch map[string]bool
 		var seenAutoApply map[string]bool
-		if emitEligible {
+		if rulesBatchEligible || notifyBatchEligible {
 			ownAddrs, err = ownAddressesTx(ctx, q, workspaceID, acct.Email)
 			if err != nil {
 				return err
 			}
-			seenInBatch = make(map[string]bool, len(batch))
+		}
+		if notifyBatchEligible {
+			seenNotifyInBatch = make(map[string]bool, len(batch))
 		}
 		if autoApplyFolderEligible {
 			seenAutoApply = make(map[string]bool, len(batch))
@@ -1147,9 +1186,11 @@ func (s *Service) commitMessageBatch(
 				flags = []string{}
 			}
 
+			isRuleEligible := false
 			isNewArrival := false
 			autoApplyCandidate := false
-			wantArrivalCheck := emitEligible && !m.isRead && !m.isDraft && !isOwnSender(fromAddr, ownAddrs) && !isOlderThanArrivalFloor(m.receivedAt, arrivalFloor)
+			notifyCandidate := notifyBatchEligible && !m.isRead && !m.isDraft && !isOwnSender(fromAddr, ownAddrs) && !isOlderThanArrivalFloor(m.receivedAt, arrivalFloor)
+			ruleCandidate := rulesBatchEligible && !m.isDraft && !isOwnSender(fromAddr, ownAddrs)
 			wantAutoApplyCheck := autoApplyFolderEligible && !m.isDraft && m.auth.SenderVerified && !isOlderThanArrivalFloor(m.receivedAt, arrivalFloor) && mayHaveCalendarPartFields(atts, m.bodyStructJSON)
 			if wantAutoApplyCheck {
 				if !autoApplyPrefChecked {
@@ -1163,38 +1204,39 @@ func (s *Service) commitMessageBatch(
 					wantAutoApplyCheck = false
 				}
 			}
-			if wantArrivalCheck || wantAutoApplyCheck {
-				dedupeKey := arrivalDedupeKey(msgIDHeader, m.blob.SHA256)
-				needArrival := wantArrivalCheck && (dedupeKey == "" || !seenInBatch[dedupeKey])
-				needAutoApply := wantAutoApplyCheck && (dedupeKey == "" || !seenAutoApply[dedupeKey])
-				if needArrival || needAutoApply {
-					hasPriorBlobRef := false
-					if msgIDHeader == "" && m.bodyFetched && m.blob.SHA256 != "" {
-						refs, rerr := q.CountMailBlobReferences(ctx, sqlcgen.CountMailBlobReferencesParams{
-							WorkspaceID: workspaceID,
-							Sha256:      m.blob.SHA256,
-						})
-						if rerr != nil {
-							return rerr
-						}
-						hasPriorBlobRef = refs > 0
+			dedupeKey := arrivalDedupeKey(msgIDHeader, m.blob.SHA256)
+			needNotify := notifyCandidate && (dedupeKey == "" || !seenNotifyInBatch[dedupeKey])
+			needAutoApply := wantAutoApplyCheck && (dedupeKey == "" || !seenAutoApply[dedupeKey])
+			if ruleCandidate || needNotify || needAutoApply {
+				hasPriorBlobRef := false
+				if msgIDHeader == "" && m.bodyFetched && m.blob.SHA256 != "" {
+					refs, rerr := q.CountMailBlobReferences(ctx, sqlcgen.CountMailBlobReferencesParams{
+						WorkspaceID: workspaceID,
+						Sha256:      m.blob.SHA256,
+					})
+					if rerr != nil {
+						return rerr
 					}
-					alreadyKnown, aerr := messageAlreadyInAccountTx(ctx, q, workspaceID, accountID, acct.Provider, msgIDHeader, stableID, hasPriorBlobRef)
-					if aerr != nil {
-						return aerr
+					hasPriorBlobRef = refs > 0
+				}
+				alreadyKnown, aerr := messageAlreadyInAccountTx(ctx, q, workspaceID, accountID, acct.Provider, msgIDHeader, stableID, hasPriorBlobRef)
+				if aerr != nil {
+					return aerr
+				}
+				if !alreadyKnown {
+					if ruleCandidate {
+						isRuleEligible = true
 					}
-					if !alreadyKnown {
-						if needArrival {
-							isNewArrival = true
-							if dedupeKey != "" {
-								seenInBatch[dedupeKey] = true
-							}
+					if needNotify {
+						isNewArrival = true
+						if dedupeKey != "" {
+							seenNotifyInBatch[dedupeKey] = true
 						}
-						if needAutoApply {
-							autoApplyCandidate = true
-							if dedupeKey != "" {
-								seenAutoApply[dedupeKey] = true
-							}
+					}
+					if needAutoApply {
+						autoApplyCandidate = true
+						if dedupeKey != "" {
+							seenAutoApply[dedupeKey] = true
 						}
 					}
 				}
@@ -1238,6 +1280,8 @@ func (s *Service) commitMessageBatch(
 				AuthDmarcPass:      boolToInt64(m.auth.DMARCPass),
 				AuthBimiSelector:   m.auth.BIMISelector,
 				AuthSenderVerified: boolToInt64(m.auth.SenderVerified),
+				ListID:             m.parsed.ListID,
+				ListUnsubscribe:    m.parsed.ListUnsubscribe,
 				CreatedAt:          nowStr,
 				UpdatedAt:          nowStr,
 			})
@@ -1260,18 +1304,26 @@ func (s *Service) commitMessageBatch(
 					return err
 				}
 			}
-			if isNewArrival && row.ID == stableID && row.Version == 1 {
-				arrivals = append(arrivals, stagedArrival{
-					uid: m.uid,
-					arrival: NewMailArrival{
-						WorkspaceID: workspaceID,
-						AccountID:   accountID,
-						FolderID:    folderID,
-						MessageID:   row.ID,
-						FromAddress: fromAddr,
-						Subject:     subject,
-					},
-				})
+			if row.ID == stableID && row.Version == 1 {
+				if isRuleEligible {
+					ruleEligible = append(ruleEligible, stagedRuleArrival{
+						uid:       m.uid,
+						messageID: row.ID,
+					})
+				}
+				if isNewArrival {
+					arrivals = append(arrivals, stagedArrival{
+						uid: m.uid,
+						arrival: NewMailArrival{
+							WorkspaceID: workspaceID,
+							AccountID:   accountID,
+							FolderID:    folderID,
+							MessageID:   row.ID,
+							FromAddress: fromAddr,
+							Subject:     subject,
+						},
+					})
+				}
 			}
 			if autoApplyCandidate && row.ID == stableID && row.Version == 1 && mayHaveCalendarPart(row) {
 				if err := s.enqueueAutoApplyCalendarInviteTx(ctx, q, workspaceID, row.ID); err != nil {
@@ -1321,22 +1373,27 @@ func (s *Service) commitMessageBatch(
 				}
 			}
 		}
-		return nil, err
+		return commitBatchResult{}, err
 	}
+	var out commitBatchResult
 	if changed {
 		if storedCount > 0 {
 			s.recordSyncActivity(storedCount, 0)
 		}
-		if s.syncSvc != nil {
+		if deferChangeNotify {
+			out.deferredChange = batchChange
+		} else if s.syncSvc != nil {
 			s.syncSvc.NotifyChange(batchChange)
 		}
 	}
 	releaseStaged(batch)
 	s.enforceCacheLimitLogged(ctx, workspaceID)
 	if !changed {
-		return nil, nil
+		return commitBatchResult{}, nil
 	}
-	return arrivals, nil
+	out.arrivals = arrivals
+	out.ruleEligible = ruleEligible
+	return out, nil
 }
 
 func (s *Service) lockMessageFlagSync(messageID string) func() {

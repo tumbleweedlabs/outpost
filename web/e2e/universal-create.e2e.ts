@@ -45,7 +45,7 @@ function dispatchKey(
 test.describe('Universal Create (Split + New)', () => {
   test.use({ driveSeed: admin });
 
-  test('renders compact 30–32px Split + New in the Workspace Header with sorted menus, removes scattered buttons, and supports cross-Pillar creation', async ({ page, context, origin, fakeMail }) => {
+  test('renders 36px Split + New in the Workspace Header with sorted menus, removes scattered buttons, and supports cross-Pillar creation', async ({ page, context, origin, fakeMail }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
@@ -61,10 +61,8 @@ test.describe('Universal Create (Split + New)', () => {
     await expect(primary).toHaveAccessibleName('Compose');
     const primaryBox = (await primary.boundingBox())!;
     const chevronBox = (await chevron.boundingBox())!;
-    expect(primaryBox.height).toBeGreaterThanOrEqual(35);
-    expect(primaryBox.height).toBeLessThanOrEqual(37);
-    expect(chevronBox.height).toBeGreaterThanOrEqual(35);
-    expect(chevronBox.height).toBeLessThanOrEqual(37);
+    expect(primaryBox.height).toBe(36);
+    expect(chevronBox.height).toBe(36);
     await expect(page.getByTestId('mail-sidebar').getByRole('button', { name: 'Compose' })).toHaveCount(0);
     await expect(page.getByTestId('mail-list-pane').getByRole('button', { name: 'Compose' })).toHaveCount(0);
 
@@ -112,7 +110,6 @@ test.describe('Universal Create (Split + New)', () => {
     expect(notesMenuItems).toEqual([
       'New note',
       'New folder',
-      "Today's note",
       'Compose',
       'New event',
       'New contact',
@@ -291,6 +288,7 @@ test.describe('Universal Create (Split + New)', () => {
     // 3. Unified `c` triggers Upload in Drive (direct filechooser in a folder).
     await page.goto('/drive');
     await expect(page.getByRole('table', { name: 'All files list' })).toBeVisible();
+    await expect(page.getByTestId('header-new-primary')).toBeEnabled();
     await page.locator('h1').first().click();
     const driveChooser = page.waitForEvent('filechooser');
     await page.keyboard.press('c');
@@ -331,6 +329,7 @@ test.describe('Universal Create (Split + New)', () => {
     // 6. Unified `c` AND quiet `n` open New contact in Contacts.
     await page.goto('/contacts');
     await expect(page.getByRole('region', { name: 'Contact list' })).toBeVisible();
+    await expect(page.getByTestId('header-new-primary')).toBeEnabled();
     await page.locator('h1').first().click();
     await page.keyboard.press('c');
     const contactForm = page.getByRole('form', { name: 'New contact' });
@@ -449,7 +448,6 @@ test.describe('Universal Create (Split + New)', () => {
     expect(createLabels).toEqual([
       'New note',
       'New folder',
-      "Today's note",
       'Compose',
       'New event',
       'New contact',

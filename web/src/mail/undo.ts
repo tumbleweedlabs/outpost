@@ -153,7 +153,8 @@ export function movedNotice(action: MailMessageAction | 'snooze', count: number,
     case 'archive': return `Archived ${what}`;
     case 'trash': return `Moved ${what} to Trash`;
     case 'spam': return `Moved ${what} to Spam`;
-    case 'not_spam': return `Moved ${what} to Inbox`;
+    case 'not_spam':
+    case 'move_to_inbox': return `Moved ${what} to Inbox`;
     case 'move': return `Moved ${what} to ${destination || 'another folder'}`;
     case 'snooze': return `Snoozed ${what}${destination ? ` until ${destination}` : ''}`;
     default: return `Moved ${what}`;

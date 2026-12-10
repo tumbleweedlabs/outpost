@@ -1,22 +1,22 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
-import { useId, useState } from 'react';
-import { ActionError, Field, submit, SubmitButton, useAction, value } from '../account/controls';
-import type { MailAccount } from '../mail/api';
-import { SignatureEditor } from '../mail/compose/signature-editor';
+import { useId, useMemo, useState } from 'react';
+import { ActionError, Field, SelectField, submit, SubmitButton, useAction, value } from '../account/controls';
+import { useMailSignatures, type MailAccount, type MailSignature } from '../mail/api';
 import {
   cannotSendReason, createIdentity, deleteIdentity, mailIdentitiesKey, updateIdentity, useMailIdentities, useOwnName,
   type IdentityFields, type MailIdentity,
 } from '../mail/identities';
-import '../mail/compose/compose.css';
 import './mail-identities.css';
 
 // The addresses one Mail Account sends as (its Sending Identities), each
-// with its own name, Reply-To and signature. The account's own address is
-// always there and cannot be removed.
+// with its own name, Reply-To and default signatures. The account's own
+// address is always there and cannot be removed.
 export function MailIdentities({ userID, account }: { userID: string; account: MailAccount }) {
   const headingID = useId();
   const identities = (useMailIdentities(userID).data ?? []).filter(({ account_id }) => account_id === account.id);
+  const signatures = useMailSignatures(userID).data ?? [];
+  const signatureNames = useMemo(() => new Map(signatures.map((sig) => [sig.id, sig.name])), [signatures]);
   const ownName = useOwnName();
   // The identity being edited, 'new' while adding one, or null.
   const [editing, setEditing] = useState<string | 'new' | null>(null);
@@ -28,7 +28,7 @@ export function MailIdentities({ userID, account }: { userID: string; account: M
       <div className="mail-identities-body">
         <p className="muted">
           Send from other addresses this account&apos;s mail server lets you use, each with its own name, Reply-To and
-          signature. You pick one in From when you write a message.
+          default signatures. You pick one in From when you write a message.
         </p>
         {reason && <p className="mail-identities-note">{reason}, so these addresses can&apos;t send yet.</p>}
         <ul className="mail-identities-list" aria-labelledby={headingID}>
@@ -36,16 +36,17 @@ export function MailIdentities({ userID, account }: { userID: string; account: M
             <li key={identity.id} className="mail-identity" data-testid="mail-identity">
               {editing === identity.id ? (
                 <IdentityForm userID={userID} account={account} identity={identity} ownName={ownName}
-                  onDone={() => setEditing(null)} />
+                  signatures={signatures} onDone={() => setEditing(null)} />
               ) : (
-                <IdentityRow identity={identity} ownName={ownName} disabled={editing !== null}
-                  onEdit={() => setEditing(identity.id)} />
+                <IdentityRow identity={identity} ownName={ownName} signatureNames={signatureNames}
+                  disabled={editing !== null} onEdit={() => setEditing(identity.id)} />
               )}
             </li>
           ))}
         </ul>
         {editing === 'new' ? (
-          <IdentityForm userID={userID} account={account} ownName={ownName} onDone={() => setEditing(null)} />
+          <IdentityForm userID={userID} account={account} ownName={ownName} signatures={signatures}
+            onDone={() => setEditing(null)} />
         ) : (
           <button type="button" className="secondary-button mail-identities-add" disabled={editing !== null}
             onClick={() => setEditing('new')}>
@@ -57,18 +58,30 @@ export function MailIdentities({ userID, account }: { userID: string; account: M
   );
 }
 
-function IdentityRow({ identity, ownName, disabled, onEdit }: {
+function signatureSummary(identity: MailIdentity, signatureNames: ReadonlyMap<string, string>): string {
+  const newName = identity.new_signature_id ? (signatureNames.get(identity.new_signature_id) ?? 'Signature') : '';
+  const replyName = identity.reply_signature_id ? (signatureNames.get(identity.reply_signature_id) ?? 'Signature') : '';
+  if (newName && replyName) {
+    return identity.new_signature_id === identity.reply_signature_id
+      ? `Signature: ${newName}`
+      : `New: ${newName} · Replies: ${replyName}`;
+  }
+  if (newName) return `New messages: ${newName}`;
+  if (replyName) return `Replies: ${replyName}`;
+  return 'No default signature';
+}
+
+function IdentityRow({ identity, ownName, signatureNames, disabled, onEdit }: {
   identity: MailIdentity;
   ownName: string;
+  signatureNames: ReadonlyMap<string, string>;
   disabled: boolean;
   onEdit: () => void;
 }) {
   const details = [
     identity.is_primary ? 'Account address' : '',
     identity.reply_to ? `Replies go to ${identity.reply_to}` : '',
-    identity.signature_text
-      ? identity.signature_on_replies ? 'Signature on all messages' : 'Signature on new messages'
-      : 'No signature',
+    signatureSummary(identity, signatureNames),
   ].filter(Boolean);
   return (
     <div className="mail-identity-row">
@@ -85,18 +98,20 @@ function IdentityRow({ identity, ownName, disabled, onEdit }: {
   );
 }
 
-function IdentityForm({ userID, account, identity, ownName, onDone }: {
+function IdentityForm({ userID, account, identity, ownName, signatures, onDone }: {
   userID: string;
   account: MailAccount;
   identity?: MailIdentity;
   ownName: string;
+  signatures: readonly MailSignature[];
   onDone: () => void;
 }) {
   const formID = useId();
   const client = useQueryClient();
   const action = useAction();
   const removing = useAction();
-  const [signature, setSignature] = useState(identity?.signature_html ?? '');
+  const [newSignatureID, setNewSignatureID] = useState(identity?.new_signature_id ?? '');
+  const [replySignatureID, setReplySignatureID] = useState(identity?.reply_signature_id ?? '');
   const primary = identity?.is_primary ?? false;
 
   const saveIdentity = submit((data) => {
@@ -104,8 +119,8 @@ function IdentityForm({ userID, account, identity, ownName, onDone }: {
       const fields: IdentityFields = {
         display_name: value(data, 'display_name').trim(),
         reply_to: value(data, 'reply_to').trim(),
-        signature_html: signature,
-        signature_on_replies: data.get('signature_on_replies') === 'on',
+        new_signature_id: newSignatureID,
+        reply_signature_id: replySignatureID,
       };
       // The account's own address can't change here.
       if (identity) {
@@ -117,6 +132,10 @@ function IdentityForm({ userID, account, identity, ownName, onDone }: {
       onDone();
     });
   });
+
+  const emptyHint = signatures.length === 0
+    ? 'Create signatures in Settings → Mail → Signatures to choose a default here.'
+    : undefined;
 
   return (
     <form className="mail-identity-form" aria-labelledby={`${formID}-title`}
@@ -136,14 +155,29 @@ function IdentityForm({ userID, account, identity, ownName, onDone }: {
       <Field label="Reply-To (optional)" name="reply_to" type="email" autoComplete="off" autoCapitalize="none"
         spellCheck={false} maxLength={254} defaultValue={identity?.reply_to ?? ''}
         hint="Replies to your messages go to this address instead." />
-      <div className="account-field">
-        <span id={`${formID}-signature`} className="mail-identity-label">Signature</span>
-        <SignatureEditor initialHTML={signature} onChange={setSignature} labelledBy={`${formID}-signature`} />
-      </div>
-      <label className="check-field">
-        <input type="checkbox" name="signature_on_replies" defaultChecked={identity?.signature_on_replies ?? true} />
-        <span>Add the signature to replies and forwards</span>
-      </label>
+      <SelectField
+        label="Default for new messages"
+        name="new_signature_id"
+        value={newSignatureID}
+        onChange={(event) => setNewSignatureID(event.target.value)}
+        hint={emptyHint}
+      >
+        <option value="">None</option>
+        {signatures.map((sig) => (
+          <option key={sig.id} value={sig.id}>{sig.name}</option>
+        ))}
+      </SelectField>
+      <SelectField
+        label="Default for replies & forwards"
+        name="reply_signature_id"
+        value={replySignatureID}
+        onChange={(event) => setReplySignatureID(event.target.value)}
+      >
+        <option value="">None</option>
+        {signatures.map((sig) => (
+          <option key={sig.id} value={sig.id}>{sig.name}</option>
+        ))}
+      </SelectField>
       <div className="mail-identity-actions">
         <SubmitButton pending={action.pending}>{identity ? 'Save changes' : 'Add address'}</SubmitButton>
         <button type="button" className="secondary-button" onClick={onDone}>Cancel</button>

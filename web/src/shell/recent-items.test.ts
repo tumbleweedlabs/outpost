@@ -113,6 +113,19 @@ describe('recent-items', () => {
     ]);
   });
 
+  it('removes a task entry by T- ref as well as tsk_ id', () => {
+    const items: RecentItem[] = [
+      { kind: 'task', id: 'tsk_1', taskRef: 'T-01', title: 'First task', openedAt: 300 },
+      { kind: 'task', id: 'tsk_2', taskRef: 'T-12', title: 'Second task', openedAt: 200 },
+    ];
+    expect(removeRecentItemEntry(items, 'task', 't-1')).toEqual([
+      { kind: 'task', id: 'tsk_2', taskRef: 'T-12', title: 'Second task', openedAt: 200 },
+    ]);
+    expect(removeRecentItemEntry(items, 'task', 'T-012')).toEqual([
+      { kind: 'task', id: 'tsk_1', taskRef: 'T-01', title: 'First task', openedAt: 300 },
+    ]);
+  });
+
   it('drops corrupted or invalid stored values gracefully', () => {
     expect(normalizeRecentItems(null)).toEqual([]);
     expect(normalizeRecentItems('bad')).toEqual([]);

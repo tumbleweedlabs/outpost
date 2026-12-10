@@ -106,6 +106,7 @@ type MailDraftResource struct {
 	// The message a reply or forward answers. Both are empty for a new message.
 	SourceMessageID string `json:"source_message_id" doc:"The message this draft replies to or forwards (msg_...), or empty."`
 	SourceKind      string `json:"source_kind" enum:",reply,reply_all,forward" doc:"reply, reply_all or forward, or empty for a new message."`
+	ThreadID        string `json:"thread_id,omitempty" doc:"Conversation this draft belongs to (thr_...), or empty for a standalone draft."`
 	// The files the draft sends, inline images its body shows included.
 	Attachments    []MailDraftAttachment    `json:"attachments" nullable:"false" doc:"Files sent with the message, and the inline images body_html shows, in order."`
 	PlainText      bool                     `json:"plain_text" doc:"The message is plain text: body_text is sent as text/plain only, and body_html is not used."`
@@ -193,6 +194,7 @@ func draftFromRow(r sqlcgen.MailDraft) MailDraftResource {
 
 		SourceMessageID: r.SourceMessageID,
 		SourceKind:      r.SourceKind,
+		ThreadID:        r.ThreadID,
 		Attachments:     []MailDraftAttachment{},
 		PlainText:       r.PlainText,
 		BodyText:        plainBodyText(r),
@@ -356,9 +358,9 @@ func (s *Service) notifyChanges(changes []wsync.Change) {
 	}
 }
 
-func (s *Service) appendDraftChangeTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, draftID, etag string, op wsync.Op) (wsync.Change, error) {
+func (s *Service) appendDraftChangeTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, draftID, threadID, etag string, op wsync.Op) (wsync.Change, error) {
 	return wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
-		WorkspaceID: workspaceID, Pillar: "mail", ResourceType: "mail_draft", ResourceID: draftID, Op: op, ETag: etag,
+		WorkspaceID: workspaceID, Pillar: "mail", ResourceType: "mail_draft", ResourceID: draftID, ParentID: threadID, Op: op, ETag: etag,
 	})
 }
 
@@ -404,10 +406,24 @@ func (s *Service) CreateDraft(ctx context.Context, workspaceID, userID string, i
 				return err
 			}
 		}
-		inReplyTo, references := "", []string{}
+		inReplyTo, references, threadID := "", []string{}, ""
 		if in.SourceMessageID != "" {
 			if inReplyTo, references, err = replySourceTx(ctx, q, workspaceID, in.SourceMessageID, in.SourceKind); err != nil {
 				return err
+			}
+			srcMsg, err := q.GetMailMessage(ctx, sqlcgen.GetMailMessageParams{WorkspaceID: workspaceID, ID: in.SourceMessageID})
+			if err != nil {
+				return err
+			}
+			if srcMsg.ThreadID != "" {
+				if threadID, err = resolveThreadAliasTx(ctx, q, workspaceID, srcMsg.ThreadID); err != nil {
+					return err
+				}
+			}
+			if threadID == "" && (inReplyTo != "" || len(references) > 0) {
+				if _, threadID, err = resolveDraftThreadByHeadersTx(ctx, q, workspaceID, srcMsg.MailAccountID, "", inReplyTo, references); err != nil {
+					return err
+				}
 			}
 		}
 		refsJSON, err := json.Marshal(references)
@@ -439,6 +455,7 @@ func (s *Service) CreateDraft(ctx context.Context, workspaceID, userID string, i
 			QuoteHtml:          in.QuoteHTML,
 			PlainText:          plainText,
 			IdentityID:         identityID,
+			ThreadID:           threadID,
 			CalendarInviteJson: encodeCalendarInvite(in.CalendarInvite),
 			CreatedAt:          nowStr,
 			UpdatedAt:          nowStr,
@@ -452,10 +469,13 @@ func (s *Service) CreateDraft(ctx context.Context, workspaceID, userID string, i
 		if err := s.enqueueDraftSyncTx(ctx, q, workspaceID, row.ID); err != nil {
 			return err
 		}
+		if err := syncThreadDraftBumpTx(ctx, q, workspaceID, row.ThreadID); err != nil {
+			return err
+		}
 		if out, err = withAttachmentsTx(ctx, q, workspaceID, draftFromRow(row)); err != nil {
 			return err
 		}
-		change, err = s.appendDraftChangeTx(ctx, q, workspaceID, row.ID, out.ETag, wsync.OpUpsert)
+		change, err = s.appendDraftChangeTx(ctx, q, workspaceID, row.ID, row.ThreadID, out.ETag, wsync.OpUpsert)
 		return err
 	})
 	if err != nil {
@@ -603,10 +623,13 @@ func (s *Service) UpdateDraft(ctx context.Context, workspaceID, userID, draftID,
 		if err := s.enqueueDraftSyncTx(ctx, q, workspaceID, row.ID); err != nil {
 			return err
 		}
+		if err := syncThreadDraftBumpTx(ctx, q, workspaceID, row.ThreadID); err != nil {
+			return err
+		}
 		if out, err = withAttachmentsTx(ctx, q, workspaceID, draftFromRow(row)); err != nil {
 			return err
 		}
-		change, err = s.appendDraftChangeTx(ctx, q, workspaceID, row.ID, out.ETag, wsync.OpUpsert)
+		change, err = s.appendDraftChangeTx(ctx, q, workspaceID, row.ID, row.ThreadID, out.ETag, wsync.OpUpsert)
 		return err
 	})
 	if err != nil {
@@ -686,7 +709,10 @@ func (s *Service) discardLocalDraftTx(ctx context.Context, q *sqlcgen.Queries, w
 			}
 		}
 	}
-	return s.appendDraftChangeTx(ctx, q, workspaceID, current.ID, "", wsync.OpDelete)
+	if err := syncThreadDraftBumpTx(ctx, q, workspaceID, current.ThreadID); err != nil {
+		return wsync.Change{}, err
+	}
+	return s.appendDraftChangeTx(ctx, q, workspaceID, current.ID, current.ThreadID, "", wsync.OpDelete)
 }
 
 // discardRemoteDraftMessageTx removes one unowned remote synced draft message
@@ -719,6 +745,9 @@ func (s *Service) discardRemoteDraftMessageTx(
 		if err := s.enqueueDraftCleanupTx(ctx, q, workspaceID, msg.MailAccountID); err != nil {
 			return wsync.Change{}, err
 		}
+	}
+	if err := syncThreadDraftBumpTx(ctx, q, workspaceID, msg.ThreadID); err != nil {
+		return wsync.Change{}, err
 	}
 	return wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
 		WorkspaceID:  workspaceID,
@@ -1255,6 +1284,9 @@ func (s *Service) SendDraftAt(ctx context.Context, workspaceID, userID, draftID,
 		if _, err := q.DeleteMailDraft(ctx, sqlcgen.DeleteMailDraftParams{WorkspaceID: workspaceID, ID: draft.ID}); err != nil {
 			return err
 		}
+		if err := syncThreadDraftBumpTx(ctx, q, workspaceID, draft.ThreadID); err != nil {
+			return err
+		}
 		if err := s.jobs.CancelQueuedTx(ctx, q, workspaceID, draftSyncDedupeKey(draft.ID)); err != nil {
 			return err
 		}
@@ -1273,7 +1305,7 @@ func (s *Service) SendDraftAt(ctx context.Context, workspaceID, userID, draftID,
 		}); err != nil {
 			return err
 		}
-		draftChange, err := s.appendDraftChangeTx(ctx, q, workspaceID, draft.ID, "", wsync.OpDelete)
+		draftChange, err := s.appendDraftChangeTx(ctx, q, workspaceID, draft.ID, draft.ThreadID, "", wsync.OpDelete)
 		if err != nil {
 			return err
 		}

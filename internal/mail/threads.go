@@ -2,6 +2,8 @@ package mail
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"sort"
 
 	"github.com/tumbleweedlabs/outpost/internal/db"
@@ -127,8 +129,10 @@ func (s *Service) threadMessagesTx(ctx context.Context, q *sqlcgen.Queries, work
 func (s *Service) joinNearestThreads(ctx context.Context, q *sqlcgen.Queries, workspaceID, accountID string, batch []threadRow) error {
 	sortThreadRows(batch)
 	now := db.FormatTime(s.clock.Now().UTC())
+	var touchedThreads []string
 	for _, r := range batch {
 		if r.ThreadID != "" {
+			touchedThreads = append(touchedThreads, r.ThreadID)
 			continue
 		}
 		own, refs := threading.Keys(threading.Message{
@@ -165,8 +169,9 @@ func (s *Service) joinNearestThreads(ctx context.Context, q *sqlcgen.Queries, wo
 		}); err != nil {
 			return err
 		}
+		touchedThreads = append(touchedThreads, threadID)
 	}
-	return nil
+	return syncThreadsDraftBumpTx(ctx, q, workspaceID, touchedThreads)
 }
 
 // rethreadAccount threads every stored message of a Mail Account from
@@ -357,11 +362,164 @@ func (s *Service) assignThreads(ctx context.Context, q *sqlcgen.Queries, workspa
 		}); err != nil {
 			return err
 		}
+		if err := q.RepointMailDraftThreads(ctx, sqlcgen.RepointMailDraftThreadsParams{
+			NewThreadID: to, WorkspaceID: workspaceID, OldThreadID: old,
+		}); err != nil {
+			return err
+		}
 		if err := repointSnoozesTx(ctx, q, workspaceID, old, to); err != nil {
 			return err
 		}
 	}
+	assignedThreads := make([]string, 0, len(used))
+	for tid := range used {
+		assignedThreads = append(assignedThreads, tid)
+	}
+	sort.Strings(assignedThreads)
+	return syncThreadsDraftBumpTx(ctx, q, workspaceID, assignedThreads)
+}
+
+// syncThreadDraftBumpTx recomputes draft_bumped_at and stored sort_at on the
+// messages of threadID so the newest non-draft message per non-draft/non-hidden
+// folder reflects the latest linked draft edit time (or clears the bump when no
+// linked draft remains).
+func syncThreadDraftBumpTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, threadID string) error {
+	if threadID == "" {
+		return nil
+	}
+	canonical, err := resolveThreadAliasTx(ctx, q, workspaceID, threadID)
+	if err != nil {
+		return err
+	}
+	if canonical == "" {
+		return nil
+	}
+	maxDraftAt, err := q.GetMailThreadLatestDraftAt(ctx, sqlcgen.GetMailThreadLatestDraftAtParams{
+		WorkspaceID: workspaceID,
+		ThreadID:    canonical,
+	})
+	if err != nil {
+		return err
+	}
+	if maxDraftAt == "" {
+		return q.ClearMailThreadDraftBump(ctx, sqlcgen.ClearMailThreadDraftBumpParams{
+			WorkspaceID: workspaceID,
+			ThreadID:    canonical,
+		})
+	}
+	return q.ApplyMailThreadDraftBump(ctx, sqlcgen.ApplyMailThreadDraftBumpParams{
+		DraftBumpedAt: maxDraftAt,
+		WorkspaceID:   workspaceID,
+		ThreadID:      canonical,
+	})
+}
+
+// syncThreadsDraftBumpTx refreshes draft_bumped_at and sort_at for each
+// distinct non-empty thread ID in threadIDs.
+func syncThreadsDraftBumpTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, threadIDs []string) error {
+	seen := make(map[string]struct{}, len(threadIDs))
+	for _, tid := range threadIDs {
+		if tid == "" {
+			continue
+		}
+		if _, ok := seen[tid]; ok {
+			continue
+		}
+		seen[tid] = struct{}{}
+		if err := syncThreadDraftBumpTx(ctx, q, workspaceID, tid); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// resolveThreadAliasTx follows mail_thread_aliases so callers always store or
+// read the canonical conversation thread_id after thread merges.
+func resolveThreadAliasTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, threadID string) (string, error) {
+	if threadID == "" {
+		return "", nil
+	}
+	target, err := q.GetMailThreadAlias(ctx, sqlcgen.GetMailThreadAliasParams{
+		WorkspaceID: workspaceID,
+		OldThreadID: threadID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return threadID, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if target == "" {
+		return threadID, nil
+	}
+	return target, nil
+}
+
+// resolveDraftThreadByHeadersTx resolves the canonical conversation thread_id
+// (and matched non-draft parent message ID, when found) for a draft from its
+// In-Reply-To and References headers, searching nearest ancestor first and
+// excluding excludeMessageID (the remote draft row itself, if any).
+func resolveDraftThreadByHeadersTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	workspaceID, accountID, excludeMessageID, inReplyTo string,
+	references []string,
+) (parentMessageID, threadID string, err error) {
+	seen := make(map[string]struct{}, len(references)+1)
+	candidates := make([]string, 0, len(references)+1)
+	add := func(raw string) {
+		norm := threading.Normalize(raw)
+		if norm == "" {
+			return
+		}
+		if _, dup := seen[norm]; dup {
+			return
+		}
+		seen[norm] = struct{}{}
+		candidates = append(candidates, norm)
+	}
+	add(inReplyTo)
+	for i := len(references) - 1; i >= 0; i-- {
+		add(references[i])
+	}
+	for _, ref := range candidates {
+		rows, err := q.FindMailMessageAndThreadByMessageIDHeader(ctx, sqlcgen.FindMailMessageAndThreadByMessageIDHeaderParams{
+			WorkspaceID:      workspaceID,
+			MailAccountID:    accountID,
+			Ref:              ref,
+			ExcludeMessageID: excludeMessageID,
+		})
+		if err != nil {
+			return "", "", err
+		}
+		if len(rows) > 0 && rows[0].ThreadID != "" {
+			tid, err := resolveThreadAliasTx(ctx, q, workspaceID, rows[0].ThreadID)
+			if err != nil {
+				return "", "", err
+			}
+			return rows[0].ID, tid, nil
+		}
+		refRows, err := q.FindMailMessageAndThreadByRef(ctx, sqlcgen.FindMailMessageAndThreadByRefParams{
+			WorkspaceID:      workspaceID,
+			MailAccountID:    accountID,
+			Ref:              ref,
+			ExcludeMessageID: excludeMessageID,
+		})
+		if err != nil {
+			return "", "", err
+		}
+		if len(refRows) > 0 && refRows[0].ThreadID != "" {
+			tid, err := resolveThreadAliasTx(ctx, q, workspaceID, refRows[0].ThreadID)
+			if err != nil {
+				return "", "", err
+			}
+			// A ref match locates the thread via a sibling or descendant that
+			// also referenced ref, not the parent message itself, so leave
+			// parentMessageID empty.
+			return "", tid, nil
+		}
+	}
+	return "", "", nil
 }
 
 // sortThreadRows orders rows oldest first, then by ID, so threading the same

@@ -4,13 +4,22 @@ import { admin, expect, openCalendarConnection, openSubscribeToCalendar, post, p
 import type { components } from '../src/api/schema';
 import type { Page } from '@playwright/test';
 
-// Calendar preferences live in User Settings -> Calendar, linked from the sidebar footer.
-async function openCalendarSettings(page: Page) {
-  await page.getByTestId('calendar-settings-link').click();
-  await expect(page).toHaveURL(/\/settings\/calendar$/);
-  const settings = page.getByTestId('calendar-settings');
-  await expect(settings).toBeVisible();
-  return settings;
+// Workspace date & time preferences live in User Settings -> General -> Date & time.
+async function openDateTimeSettings(page: Page, origin: string) {
+  await page.goto(origin + '/settings/date-time');
+  await expect(page).toHaveURL(/\/settings\/date-time$/);
+  await expect(page.getByTestId('date-time-settings')).toBeVisible();
+}
+
+async function selectTimeZone(page: Page, query: string, optionName: RegExp) {
+  const input = page.getByRole('combobox', { name: 'Time zone', exact: true });
+  await expect(input).toBeEnabled();
+  const saved = page.waitForResponse((response) =>
+    response.url().endsWith('/api/v1/me/preferences') && response.request().method() === 'PATCH' && response.ok(),
+  );
+  await input.fill(query);
+  await page.getByRole('option', { name: optionName }).click();
+  await saved;
 }
 
 // A calendar's own actions sit in the menu on its row.
@@ -42,11 +51,15 @@ test('navigates Calendar views, lays out timed overlaps and keeps the view on a 
   const strip = page.getByRole('region', { name: 'All-day and multi-day events' });
   await expect(strip.getByRole('button', { name: 'Trip' })).toBeVisible();
   await expect(strip.getByRole('button', { name: 'Trip' })).toHaveCSS('grid-column', '2 / 4');
-  const preferences = await openCalendarSettings(page);
-  await preferences.getByRole('combobox', { name: 'Time zone', exact: true }).selectOption('America/New_York');
-  await preferences.getByRole('combobox', { name: 'Time format', exact: true }).selectOption('24h');
-  await preferences.getByRole('combobox', { name: 'Week starts on', exact: true }).selectOption('monday');
-  await expect(preferences.locator('#calendar-week-start .saved-mark-text')).toBeVisible();
+  await openDateTimeSettings(page, origin);
+  await selectTimeZone(page, 'America/New_York', /Eastern Time — New York/);
+  const savedTimeFormat = page.waitForResponse((r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok());
+  await page.getByRole('combobox', { name: 'Time format', exact: true }).selectOption('24h');
+  await savedTimeFormat;
+  const savedWeekStart = page.waitForResponse((r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok());
+  await page.getByRole('combobox', { name: 'Week starts on', exact: true }).selectOption('monday');
+  await savedWeekStart;
+  await expect(page.locator('#date-time-week-start .saved-mark-text')).toBeVisible();
   await page.goBack();
   await expect(page).toHaveURL(origin + '/calendar?date=2027-03-14');
   await expect(page.getByRole('button', { name: 'Week', exact: true })).toHaveAttribute('aria-pressed', 'true');
@@ -106,9 +119,10 @@ test('navigates Calendar views, lays out timed overlaps and keeps the view on a 
   await expect(page.getByRole('button', { name: 'First meeting' })).toHaveCount(0);
   await page.reload();
   await expect(visible).not.toBeChecked();
-  const saved = await openCalendarSettings(page);
-  await expect(saved.getByRole('combobox', { name: 'Week starts on', exact: true })).toHaveValue('monday');
-  await expect(saved.getByRole('combobox', { name: 'Time zone', exact: true })).toHaveValue('America/New_York');
+  await openDateTimeSettings(page, origin);
+  await expect(page.getByRole('combobox', { name: 'Week starts on', exact: true })).toHaveValue('monday');
+  await expect(page.getByRole('combobox', { name: 'Time zone', exact: true })).toHaveValue('Eastern Time — New York');
+  await expect(page.getByRole('combobox', { name: 'Time zone', exact: true })).toHaveAttribute('aria-description', 'America/New_York');
   await page.goBack();
   await expect(page).toHaveURL(/view=month/);
   await expect(visible).not.toBeChecked();
@@ -398,6 +412,7 @@ test('opens, edits and duplicates Calendar event details with the keyboard', asy
   await expect(duplicate.getByRole('combobox', { name: 'Calendar', exact: true })).toBeFocused();
   await duplicate.getByRole('combobox', { name: 'Calendar', exact: true }).selectOption(personal.id);
   await duplicate.getByRole('button', { name: 'Duplicate event' }).press('Enter');
+  await expect(duplicate).toBeHidden();
   await expect(page.getByRole('button', { name: 'Planning', exact: true })).toHaveCount(2);
 
   await workEntry.getByRole('button', { name: 'Planning' }).press('Enter');
@@ -750,6 +765,7 @@ test('authors and changes a recurring Calendar series from a later occurrence', 
   await post(context, origin, '/auth/setup', admin);
   await post(context, origin, '/calendars', { name: 'Personal' });
   await page.goto('/calendar?view=week&date=2027-03-15');
+  await expect(page.getByRole('heading', { name: 'March 2027, Week' })).toBeVisible();
   await page.getByRole('button', { name: 'New event', exact: true }).click();
   const quick = page.getByRole('dialog', { name: 'New event' });
   await quick.getByLabel('Event title').fill('Studio hours');
@@ -1151,14 +1167,18 @@ test('names the period in one toolbar row, flags another time zone, and moves ar
     await page.keyboard.press('Escape');
     await expect(help).toHaveCount(0);
 
-    // A Calendar zone other than the browser's shows as a small badge.
-    const preferences = await openCalendarSettings(page);
-    await preferences.getByRole('combobox', { name: 'Time zone', exact: true }).selectOption('Asia/Tokyo');
-    await expect(preferences.locator('#calendar-time-zone .saved-mark-text')).toBeVisible();
+    // A Calendar zone other than the browser's shows as a small badge, and Date format updates period titles.
+    await openDateTimeSettings(page, origin);
+    await selectTimeZone(page, 'Asia/Tokyo', /Japan Standard Time — Tokyo/);
+    await expect(page.locator('#date-time-zone .saved-mark-text')).toBeVisible();
+    const savedDateFormat = page.waitForResponse((r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok());
+    await page.getByRole('combobox', { name: 'Date format', exact: true }).selectOption('dmy');
+    await savedDateFormat;
     await page.goBack();
     const badge = toolbar.locator('.calendar-zone-badge');
     await expect(badge).toHaveText(/GMT\+9/);
     await expect(badge).toHaveAttribute('title', /Tokyo/);
+    await expect(title).toHaveAccessibleName('29 Nov – 5 Dec, Week');
   } finally {
     await context.close();
   }
@@ -1377,7 +1397,7 @@ test.describe('on a phone', () => {
     await expect(page.getByRole('heading', { name: /, Agenda$/ })).toBeAttached();
     await expect(page.getByTestId('sidebar-toggle')).toHaveCount(0);
 
-    // The first event shows near the top quarter of the screen (below the 56px Workspace Header).
+    // The first event shows near the top of the screen, right below the 56px Workspace Header and toolbar.
     const first = page.locator('.calendar-agenda .calendar-event').first();
     await expect(first).toContainText('Team standup');
     expect((await first.boundingBox())!.y).toBeLessThan(844 / 4 + 16);
@@ -1592,8 +1612,7 @@ test('uses one aligned 44px Pillar bar with tooltips and a quiet bottom-of-sideb
     expect(Math.abs((box.y + box.height / 2) - (barBox.y + barBox.height / 2))).toBeLessThanOrEqual(2);
   }
   const newBtnBox = (await newBtn.boundingBox())!;
-  expect(newBtnBox.height).toBeGreaterThanOrEqual(30);
-  expect(newBtnBox.height).toBeLessThanOrEqual(36);
+  expect(Math.round(newBtnBox.height)).toBe(36);
 
   // Hover-and-focus tooltips show labels and existing shortcut badges.
   const tip = (text: string) => page.locator('.ui-tooltip').filter({ hasText: text });
@@ -2396,14 +2415,11 @@ test('pre-selects Default Calendar in quick-create and event editor while keepin
     timezone: 'UTC',
   });
 
-  // Set UTC timezone and Default Calendar = Work via User Settings -> Calendar.
-  await page.goto('/settings/calendar');
-  const tzSelect = page.getByRole('combobox', { name: 'Time zone', exact: true });
-  await expect(tzSelect).toBeEnabled();
-  const savedTZ = page.waitForResponse((r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok());
-  await tzSelect.selectOption('UTC');
-  await savedTZ;
+  // Set UTC timezone via User Settings -> Date & time, and Default Calendar = Work via User Settings -> Calendar.
+  await openDateTimeSettings(page, origin);
+  await selectTimeZone(page, 'UTC', /^Coordinated Universal Time — UTC/);
 
+  await page.goto('/settings/calendar');
   const defaultSelect = page.getByTestId('calendar-default-select');
   await expect(defaultSelect).toBeEnabled();
   const savedDefault = page.waitForResponse((r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok());
@@ -2468,7 +2484,9 @@ test('pre-selects Default Calendar in quick-create and event editor while keepin
     database.close();
   }
   await page.reload();
-  await page.getByRole('button', { name: 'New event', exact: true }).click();
+  const newEventBtn = page.getByRole('button', { name: 'New event', exact: true });
+  await expect(newEventBtn).toBeEnabled();
+  await newEventBtn.click();
   const fallbackDialog = page.getByRole('dialog', { name: 'New event' });
   await expect(fallbackDialog.getByRole('combobox', { name: 'Calendar' })).toHaveValue(initialCalendar.id);
 });
