@@ -493,4 +493,455 @@ func TestParseInvitationConferenceAndLinks(t *testing.T) {
 		occ.Event.Description != "Backup notes" {
 		t.Fatalf("occurrence invitation details = %+v", occ.Event.Details)
 	}
+	if occ.Stored == "" || strings.Contains(occ.Stored, "METHOD:") {
+		t.Fatalf("standalone occurrence REQUEST should be storable without METHOD:\n%s", occ.Stored)
+	}
+	if _, err := Inspect(occ.Stored); err != nil {
+		t.Fatalf("standalone occurrence Stored failed Inspect: %v", err)
+	}
+}
+
+func TestApplyInvitationStandaloneAndFullSeriesMerge(t *testing.T) {
+	t.Parallel()
+
+	standaloneDec14Raw := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REQUEST",
+		"BEGIN:VEVENT",
+		"UID:merge-series@example.com",
+		"DTSTAMP:20261121T100000Z",
+		"SEQUENCE:1",
+		"RECURRENCE-ID:20261214T160000Z",
+		"DTSTART:20261214T170000Z",
+		"DTEND:20261214T173000Z",
+		"SUMMARY:Weekly sync (shifted)",
+		"LOCATION:Room 4",
+		"ORGANIZER;CN=Ada Organizer:mailto:ada@example.com",
+		"ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:alice@example.test",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+
+	dec14Inv, err := ParseInvitation([]byte(standaloneDec14Raw))
+	if err != nil {
+		t.Fatalf("ParseInvitation(standalone Dec 14): %v", err)
+	}
+	if dec14Inv.RecurrenceID != "2026-12-14T16:00:00Z" || dec14Inv.Stored == "" {
+		t.Fatalf("standalone Dec 14 inv = %+v", dec14Inv)
+	}
+
+	// Answer standalone Dec 14 as accepted.
+	savedStandalone, err := RespondOccurrence(dec14Inv.Stored, "alice@example.test", dec14Inv.RecurrenceID, ParticipationAccepted)
+	if err != nil {
+		t.Fatalf("RespondOccurrence(standalone): %v", err)
+	}
+	if got := ParticipationForOccurrence(savedStandalone.Raw, "alice@example.test", "2026-12-14T16:00:00Z"); got != ParticipationAccepted {
+		t.Fatalf("standalone participation = %q", got)
+	}
+
+	// A second standalone occurrence for Dec 21 adds alongside Dec 14 without losing Dec 14's RSVP.
+	standaloneDec21Raw := strings.NewReplacer(
+		"SEQUENCE:1", "SEQUENCE:0",
+		"RECURRENCE-ID:20261214T160000Z", "RECURRENCE-ID:20261221T160000Z",
+		"DTSTART:20261214T170000Z", "DTSTART:20261221T160000Z",
+		"DTEND:20261214T173000Z", "DTEND:20261221T163000Z",
+		"SUMMARY:Weekly sync (shifted)", "SUMMARY:Weekly sync (Dec 21)",
+	).Replace(standaloneDec14Raw)
+	dec21Inv, err := ParseInvitation([]byte(standaloneDec21Raw))
+	if err != nil {
+		t.Fatalf("ParseInvitation(Dec 21): %v", err)
+	}
+	if got := CompareInvitation(savedStandalone.Raw, dec21Inv); got != InvitationNewer {
+		t.Fatalf("CompareInvitation(standalone, Dec 21) = %v, want newer", got)
+	}
+	withBoth, deleted, err := ApplyInvitation(savedStandalone.Raw, dec21Inv)
+	if err != nil || deleted {
+		t.Fatalf("ApplyInvitation(Dec 21): deleted=%v err=%v", deleted, err)
+	}
+	withBoth, err = RespondOccurrence(withBoth.Raw, "alice@example.test", "2026-12-21T16:00:00Z", ParticipationDeclined)
+	if err != nil {
+		t.Fatalf("RespondOccurrence(Dec 21): %v", err)
+	}
+	if got := ParticipationForOccurrence(withBoth.Raw, "alice@example.test", "2026-12-14T16:00:00Z"); got != ParticipationAccepted {
+		t.Fatalf("Dec 14 lost RSVP after adding Dec 21: %q", got)
+	}
+	if got := ParticipationForOccurrence(withBoth.Raw, "alice@example.test", "2026-12-21T16:00:00Z"); got != ParticipationDeclined {
+		t.Fatalf("Dec 21 RSVP = %q", got)
+	}
+
+	// Standalone update matches and replaces Dec 14 cleanly.
+	dec14UpdateRaw := strings.NewReplacer(
+		"SEQUENCE:1", "SEQUENCE:2",
+		"DTSTAMP:20261121T100000Z", "DTSTAMP:20261122T100000Z",
+		"LOCATION:Room 4", "LOCATION:Room 9",
+	).Replace(standaloneDec14Raw)
+	dec14Update, err := ParseInvitation([]byte(dec14UpdateRaw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := CompareInvitation(withBoth.Raw, dec14Update); got != InvitationNewer {
+		t.Fatalf("CompareInvitation(standalone update) = %v, want newer", got)
+	}
+	updatedStandalone, deleted, err := ApplyInvitation(withBoth.Raw, dec14Update)
+	if err != nil || deleted {
+		t.Fatalf("ApplyInvitation(standalone update): deleted=%v err=%v", deleted, err)
+	}
+	updatedStandalone, err = RespondOccurrence(updatedStandalone.Raw, "alice@example.test", "2026-12-14T16:00:00Z", ParticipationTentative)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Full-series REQUEST arrives later (even at SEQUENCE:0 / earlier DTSTAMP):
+	// CompareInvitation sees no master yet (newer), and ApplyInvitation merges
+	// master + preserved standalone overrides and their recorded PARTSTATs.
+	fullSeriesRaw := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REQUEST",
+		"BEGIN:VEVENT",
+		"UID:merge-series@example.com",
+		"DTSTAMP:20261120T090000Z",
+		"SEQUENCE:0",
+		"DTSTART:20261207T160000Z",
+		"DTEND:20261207T163000Z",
+		"RRULE:FREQ=WEEKLY;COUNT=3",
+		"SUMMARY:Weekly sync",
+		"ORGANIZER;CN=Ada Organizer:mailto:ada@example.com",
+		"ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:alice@example.test",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	seriesInv, err := ParseInvitation([]byte(fullSeriesRaw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := CompareInvitation(updatedStandalone.Raw, seriesInv); got != InvitationNewer {
+		t.Fatalf("CompareInvitation(standalone, full series) = %v, want newer", got)
+	}
+	merged, deleted, err := ApplyInvitation(updatedStandalone.Raw, seriesInv)
+	if err != nil || deleted {
+		t.Fatalf("ApplyInvitation(full series merge): deleted=%v err=%v", deleted, err)
+	}
+	starts := occurrenceStarts(t, merged.Raw)
+	if strings.Join(starts, ",") != "2026-12-07T16:00:00Z,2026-12-14T17:00:00Z,2026-12-21T16:00:00Z" {
+		t.Fatalf("merged starts = %v", starts)
+	}
+	if got := ParticipationForOccurrence(merged.Raw, "alice@example.test", ""); got != ParticipationNeedsAction {
+		t.Fatalf("master participation = %q, want needs_action", got)
+	}
+	if got := ParticipationForOccurrence(merged.Raw, "alice@example.test", "2026-12-14T16:00:00Z"); got != ParticipationTentative {
+		t.Fatalf("merged Dec 14 participation = %q, want tentative", got)
+	}
+	if got := ParticipationForOccurrence(merged.Raw, "alice@example.test", "2026-12-21T16:00:00Z"); got != ParticipationDeclined {
+		t.Fatalf("merged Dec 21 participation = %q, want declined", got)
+	}
+
+	// If full-series REQUEST includes a same-version override for Dec 14 and a strictly
+	// newer override for Dec 21, Dec 14's standalone RSVP is kept while Dec 21 is superseded.
+	seriesWithOverridesRaw := strings.Replace(fullSeriesRaw, "END:VCALENDAR",
+		strings.Join([]string{
+			"BEGIN:VEVENT",
+			"UID:merge-series@example.com",
+			"DTSTAMP:20261122T100000Z",
+			"SEQUENCE:2",
+			"RECURRENCE-ID:20261214T160000Z",
+			"DTSTART:20261214T170000Z",
+			"DTEND:20261214T173000Z",
+			"SUMMARY:Weekly sync (shifted)",
+			"LOCATION:Room 9",
+			"ORGANIZER;CN=Ada Organizer:mailto:ada@example.com",
+			"ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:alice@example.test",
+			"END:VEVENT",
+			"BEGIN:VEVENT",
+			"UID:merge-series@example.com",
+			"DTSTAMP:20261123T100000Z",
+			"SEQUENCE:1",
+			"RECURRENCE-ID:20261221T160000Z",
+			"DTSTART:20261222T180000Z",
+			"DTEND:20261222T183000Z",
+			"SUMMARY:Weekly sync (moved to Tue)",
+			"ORGANIZER;CN=Ada Organizer:mailto:ada@example.com",
+			"ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:alice@example.test",
+			"END:VEVENT",
+			"END:VCALENDAR",
+		}, "\r\n"), 1)
+	seriesWithOverrides, err := ParseInvitation([]byte(seriesWithOverridesRaw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged2, deleted, err := ApplyInvitation(updatedStandalone.Raw, seriesWithOverrides)
+	if err != nil || deleted {
+		t.Fatalf("ApplyInvitation(full series with overrides): deleted=%v err=%v", deleted, err)
+	}
+	if got := ParticipationForOccurrence(merged2.Raw, "alice@example.test", "2026-12-14T16:00:00Z"); got != ParticipationTentative {
+		t.Fatalf("same-version override should preserve standalone RSVP, got %q", got)
+	}
+	if got := ParticipationForOccurrence(merged2.Raw, "alice@example.test", "2026-12-21T16:00:00Z"); got != ParticipationNeedsAction {
+		t.Fatalf("newer override should supersede standalone Dec 21, got %q", got)
+	}
+	if !strings.Contains(merged2.Raw, "DTSTART:20261222T180000Z") {
+		t.Fatalf("newer Dec 21 override did not apply:\n%s", merged2.Raw)
+	}
+
+	// Standalone cancellation marks the occurrence cancelled so ExpandOccurrences hides it.
+	cancelDec14Raw := strings.NewReplacer(
+		"METHOD:REQUEST", "METHOD:CANCEL",
+		"SEQUENCE:1", "SEQUENCE:3",
+		"DTSTAMP:20261121T100000Z", "DTSTAMP:20261124T100000Z",
+	).Replace(standaloneDec14Raw)
+	cancelDec14, err := ParseInvitation([]byte(cancelDec14Raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterCancel, deleted, err := ApplyInvitation(savedStandalone.Raw, cancelDec14)
+	if err != nil || deleted {
+		t.Fatalf("ApplyInvitation(standalone cancel): deleted=%v err=%v", deleted, err)
+	}
+	if got := occurrenceStarts(t, afterCancel.Raw); len(got) != 0 {
+		t.Fatalf("cancelled standalone still expands: %v", got)
+	}
+
+	// Moved full-series REQUEST (18:00Z instead of 16:00Z) must drop the old
+	// 16:00Z standalone override so no phantom 4th occurrence appears.
+	movedSeriesRaw := strings.NewReplacer(
+		"SEQUENCE:0", "SEQUENCE:5",
+		"DTSTART:20261207T160000Z", "DTSTART:20261207T180000Z",
+		"DTEND:20261207T163000Z", "DTEND:20261207T183000Z",
+	).Replace(fullSeriesRaw)
+	movedSeriesInv, err := ParseInvitation([]byte(movedSeriesRaw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mergedMoved, deleted, err := ApplyInvitation(savedStandalone.Raw, movedSeriesInv)
+	if err != nil || deleted {
+		t.Fatalf("ApplyInvitation(moved series): deleted=%v err=%v", deleted, err)
+	}
+	if got := occurrenceStarts(t, mergedMoved.Raw); strings.Join(got, ",") != "2026-12-07T18:00:00Z,2026-12-14T18:00:00Z,2026-12-21T18:00:00Z" {
+		t.Fatalf("moved series kept stale standalone override: %v", got)
+	}
+
+	// Full-series REQUEST with EXDATE for Dec 14 must NOT resurrect Dec 14.
+	exdateSeriesRaw := strings.Replace(fullSeriesRaw, "RRULE:FREQ=WEEKLY;COUNT=3\r\n",
+		"RRULE:FREQ=WEEKLY;COUNT=3\r\nEXDATE:20261214T160000Z\r\n", 1)
+	exdateSeriesInv, err := ParseInvitation([]byte(exdateSeriesRaw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mergedExdate, deleted, err := ApplyInvitation(savedStandalone.Raw, exdateSeriesInv)
+	if err != nil || deleted {
+		t.Fatalf("ApplyInvitation(exdate series): deleted=%v err=%v", deleted, err)
+	}
+	if got := occurrenceStarts(t, mergedExdate.Raw); strings.Join(got, ",") != "2026-12-07T16:00:00Z,2026-12-21T16:00:00Z" {
+		t.Fatalf("exdate series resurrected excluded Dec 14: %v", got)
+	}
+
+	// Higher master SEQUENCE (SEQ 5 > standalone SEQ 1) supersedes stale standalone override.
+	higherSeqSeriesRaw := strings.NewReplacer(
+		"SEQUENCE:0", "SEQUENCE:5",
+		"SUMMARY:Weekly sync", "SUMMARY:Weekly sync\r\nLOCATION:Room 10",
+	).Replace(fullSeriesRaw)
+	higherSeqSeriesInv, err := ParseInvitation([]byte(higherSeqSeriesRaw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mergedHigherSeq, deleted, err := ApplyInvitation(savedStandalone.Raw, higherSeqSeriesInv)
+	if err != nil || deleted {
+		t.Fatalf("ApplyInvitation(higher seq series): deleted=%v err=%v", deleted, err)
+	}
+	if got := ParticipationForOccurrence(mergedHigherSeq.Raw, "alice@example.test", "2026-12-14T16:00:00Z"); got != ParticipationNeedsAction {
+		t.Fatalf("higher master SEQUENCE should supersede stale SEQ 1 standalone override, got %q", got)
+	}
+	if strings.Contains(mergedHigherSeq.Raw, "RECURRENCE-ID:") {
+		t.Fatalf("higher master SEQUENCE should drop stale SEQ 1 override:\n%s", mergedHigherSeq.Raw)
+	}
+}
+
+func TestApplyReplyAndReplyIsNewerOccurrence(t *testing.T) {
+	t.Parallel()
+
+	organizerSeries := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Outpost//Calendar//EN",
+		"BEGIN:VEVENT",
+		"UID:org-series@example.test",
+		"DTSTAMP:20261120T090000Z",
+		"SEQUENCE:0",
+		"DTSTART:20261207T160000Z",
+		"DTEND:20261207T163000Z",
+		"RRULE:FREQ=WEEKLY;COUNT=3",
+		"SUMMARY:Team sync",
+		"ORGANIZER;CN=Alice:mailto:alice@example.test",
+		"ATTENDEE;CN=Bob;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bob@example.org",
+		"ATTENDEE;CN=Carol;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:carol@example.org",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+
+	makeReply := func(rid, seq, stamp, guest, partstat string) Invitation {
+		t.Helper()
+		lines := []string{
+			"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REPLY",
+			"BEGIN:VEVENT",
+			"UID:org-series@example.test",
+			"DTSTAMP:" + stamp,
+			"SEQUENCE:" + seq,
+			"DTSTART:20261214T160000Z",
+			"DTEND:20261214T163000Z",
+			"SUMMARY:Team sync",
+			"ORGANIZER:mailto:alice@example.test",
+			"ATTENDEE;CN=Guest;PARTSTAT=" + partstat + ":mailto:" + guest,
+		}
+		if rid != "" {
+			lines = append(lines, "RECURRENCE-ID:"+rid)
+		}
+		lines = append(lines, "END:VEVENT", "END:VCALENDAR", "")
+		inv, err := ParseInvitation([]byte(strings.Join(lines, "\r\n")))
+		if err != nil {
+			t.Fatalf("ParseInvitation(reply): %v", err)
+		}
+		return inv
+	}
+
+	// 1. Bob declines Dec 14: materializes Dec 14 override with per-occurrence reply markers,
+	// leaving master Bob as needs_action.
+	bobDec14Decline := makeReply("20261214T160000Z", "0", "20261121T100000Z", "bob@example.org", "DECLINED")
+	if !ReplyIsNewer(organizerSeries, bobDec14Decline) {
+		t.Fatal("expected initial Dec 14 reply to be newer")
+	}
+	step1, party, err := ApplyReply(organizerSeries, bobDec14Decline)
+	if err != nil {
+		t.Fatalf("ApplyReply(Dec 14 decline): %v", err)
+	}
+	if party.Address != "bob@example.org" || party.Status != ParticipationDeclined {
+		t.Fatalf("party = %+v", party)
+	}
+	if got := ParticipationForOccurrence(step1.Raw, "bob@example.org", ""); got != ParticipationNeedsAction {
+		t.Fatalf("master Bob = %q, want needs_action", got)
+	}
+	if got := ParticipationForOccurrence(step1.Raw, "bob@example.org", "2026-12-14T16:00:00Z"); got != ParticipationDeclined {
+		t.Fatalf("Dec 14 Bob = %q, want declined", got)
+	}
+	unfolded1 := strings.ReplaceAll(step1.Raw, "\r\n ", "")
+	if strings.Count(unfolded1, "X-OUTPOST-REPLY-STAMP=20261121T100000Z") != 1 {
+		t.Fatalf("expected reply stamp only on Dec 14 override:\n%s", step1.Raw)
+	}
+	// Master VEVENT must not carry Dec 14's reply stamp.
+	masterSection, _, _ := strings.Cut(unfolded1, "END:VEVENT\r\n")
+	if strings.Contains(masterSection, "X-OUTPOST-REPLY-") {
+		t.Fatalf("master VEVENT should not receive occurrence reply markers:\n%s", masterSection)
+	}
+
+	// 2. Idempotency & stale ordering on Dec 14.
+	if ReplyIsNewer(step1.Raw, bobDec14Decline) {
+		t.Fatal("same Dec 14 reply must not be newer")
+	}
+	olderDec14 := makeReply("20261214T160000Z", "0", "20261121T090000Z", "bob@example.org", "ACCEPTED")
+	if ReplyIsNewer(step1.Raw, olderDec14) {
+		t.Fatal("older Dec 14 reply must not be newer")
+	}
+
+	// 3. Newer Dec 14 reply updates the existing override in place without duplicating RECURRENCE-ID.
+	newerDec14 := makeReply("20261214T160000Z", "0", "20261121T120000Z", "bob@example.org", "TENTATIVE")
+	if !ReplyIsNewer(step1.Raw, newerDec14) {
+		t.Fatal("newer Dec 14 reply should be newer")
+	}
+	step2, _, err := ApplyReply(step1.Raw, newerDec14)
+	if err != nil {
+		t.Fatalf("ApplyReply(Dec 14 tentative): %v", err)
+	}
+	if strings.Count(step2.Raw, "RECURRENCE-ID:20261214T160000Z") != 1 {
+		t.Fatalf("expected single Dec 14 override:\n%s", step2.Raw)
+	}
+	if got := ParticipationForOccurrence(step2.Raw, "bob@example.org", "2026-12-14T16:00:00Z"); got != ParticipationTentative {
+		t.Fatalf("Dec 14 Bob = %q, want tentative", got)
+	}
+
+	// 4. Independent occurrence (Dec 21) accepts a reply stamped earlier than Dec 14's 12:00.
+	bobDec21Accept := makeReply("20261221T160000Z", "0", "20261121T110000Z", "bob@example.org", "ACCEPTED")
+	if !ReplyIsNewer(step2.Raw, bobDec21Accept) {
+		t.Fatal("Dec 21 reply should be independent of Dec 14's reply stamp")
+	}
+	step3, _, err := ApplyReply(step2.Raw, bobDec21Accept)
+	if err != nil {
+		t.Fatalf("ApplyReply(Dec 21 accept): %v", err)
+	}
+	if got := ParticipationForOccurrence(step3.Raw, "bob@example.org", "2026-12-21T16:00:00Z"); got != ParticipationAccepted {
+		t.Fatalf("Dec 21 Bob = %q, want accepted", got)
+	}
+	if got := ParticipationForOccurrence(step3.Raw, "bob@example.org", "2026-12-14T16:00:00Z"); got != ParticipationTentative {
+		t.Fatalf("Dec 14 Bob changed unexpectedly: %q", got)
+	}
+
+	// 5. Whole-series reply at 13:00 beats earlier single-occurrence replies (e.g. 12:30 on Dec 7),
+	// while a later 14:00 reply on Dec 7 overrides the series for Dec 7.
+	bobSeriesAccept := makeReply("", "0", "20261121T130000Z", "bob@example.org", "ACCEPTED")
+	if !ReplyIsNewer(step3.Raw, bobSeriesAccept) {
+		t.Fatal("series reply should be newer than unmarked master")
+	}
+	step4, _, err := ApplyReply(step3.Raw, bobSeriesAccept)
+	if err != nil {
+		t.Fatalf("ApplyReply(series accept): %v", err)
+	}
+	staleDec7 := makeReply("20261207T160000Z", "0", "20261121T123000Z", "bob@example.org", "DECLINED")
+	if ReplyIsNewer(step4.Raw, staleDec7) {
+		t.Fatal("occurrence reply older than series reply must not win")
+	}
+	newerDec7 := makeReply("20261207T160000Z", "0", "20261121T140000Z", "bob@example.org", "DECLINED")
+	if !ReplyIsNewer(step4.Raw, newerDec7) {
+		t.Fatal("occurrence reply newer than series reply should win")
+	}
+	step5, _, err := ApplyReply(step4.Raw, newerDec7)
+	if err != nil {
+		t.Fatalf("ApplyReply(Dec 7 decline): %v", err)
+	}
+	if got := ParticipationForOccurrence(step5.Raw, "bob@example.org", "2026-12-07T16:00:00Z"); got != ParticipationDeclined {
+		t.Fatalf("Dec 7 Bob = %q, want declined", got)
+	}
+	if got := ParticipationForOccurrence(step5.Raw, "bob@example.org", ""); got != ParticipationAccepted {
+		t.Fatalf("master Bob = %q, want accepted", got)
+	}
+
+	// 6. Stranger and non-existent occurrence are rejected.
+	stranger := makeReply("20261214T160000Z", "0", "20261121T150000Z", "eve@example.net", "ACCEPTED")
+	if ReplyIsNewer(organizerSeries, stranger) {
+		t.Fatal("stranger occurrence reply must not be newer")
+	}
+	if _, _, err := ApplyReply(organizerSeries, stranger); !errors.Is(err, ErrNotInvited) {
+		t.Fatalf("stranger err = %v, want ErrNotInvited", err)
+	}
+	nonExistent := makeReply("20261228T160000Z", "0", "20261121T150000Z", "bob@example.org", "ACCEPTED")
+	if ReplyIsNewer(organizerSeries, nonExistent) {
+		t.Fatal("reply for non-existent occurrence must not be newer")
+	}
+	if _, _, err := ApplyReply(organizerSeries, nonExistent); !errors.Is(err, ErrOccurrenceNotFound) {
+		t.Fatalf("non-existent occurrence err = %v, want ErrOccurrenceNotFound", err)
+	}
+
+	// 7. Multi-occurrence METHOD:REPLY is rejected cleanly.
+	multiReplyRaw := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REPLY",
+		"BEGIN:VEVENT",
+		"UID:org-series@example.test",
+		"DTSTAMP:20261121T160000Z",
+		"SEQUENCE:0",
+		"RECURRENCE-ID:20261214T160000Z",
+		"DTSTART:20261214T160000Z",
+		"DTEND:20261214T163000Z",
+		"ORGANIZER:mailto:alice@example.test",
+		"ATTENDEE;PARTSTAT=ACCEPTED:mailto:bob@example.org",
+		"END:VEVENT",
+		"BEGIN:VEVENT",
+		"UID:org-series@example.test",
+		"DTSTAMP:20261121T160000Z",
+		"SEQUENCE:0",
+		"RECURRENCE-ID:20261221T160000Z",
+		"DTSTART:20261221T160000Z",
+		"DTEND:20261221T163000Z",
+		"ORGANIZER:mailto:alice@example.test",
+		"ATTENDEE;PARTSTAT=DECLINED:mailto:bob@example.org",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	multiReply, err := ParseInvitation([]byte(multiReplyRaw))
+	if err != nil {
+		t.Fatalf("ParseInvitation(multi reply): %v", err)
+	}
+	if ReplyIsNewer(organizerSeries, multiReply) {
+		t.Fatal("multi-occurrence reply must not be newer")
+	}
+	if _, _, err := ApplyReply(organizerSeries, multiReply); !errors.Is(err, ErrInvitation) {
+		t.Fatalf("multi-occurrence reply err = %v, want ErrInvitation", err)
+	}
 }

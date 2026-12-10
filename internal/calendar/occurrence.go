@@ -401,6 +401,34 @@ func expandCalendar(ctx context.Context, cal *ical.Calendar, master ical.Event, 
 	includes := func(event ical.Event, start, end occurrenceDate, key string) bool {
 		return overlaps(start, end, window) && (match == nil || match(event, start, end, key))
 	}
+	// Standalone RECURRENCE-ID objects have no master VEVENT: expand only their
+	// explicit non-cancelled override VEVENTs.
+	if master.Component == nil || master.Props.Get(ical.PropRecurrenceID) != nil {
+		overrides, _ := readOverrides(cal, clocks)
+		found := make([]Occurrence, 0, len(overrides))
+		complete := true
+		for _, key := range slices.Sorted(maps.Keys(overrides)) {
+			override := overrides[key]
+			if cancelled(override.event) || !override.valid {
+				continue
+			}
+			end := override.duration.apply(override.start, override.clock)
+			if !includes(override.event, override.start, end, key) {
+				continue
+			}
+			if len(found) >= maxOccurrences {
+				complete = false
+				break
+			}
+			item := projectOccurrence(override.event, override.start, end, key)
+			item.SearchSource = key
+			found = append(found, item)
+			if window.matchOnly {
+				return Expansion{Occurrences: found, Incomplete: clocks.incomplete}, ctx.Err()
+			}
+		}
+		return Expansion{Occurrences: found, Incomplete: !complete || clocks.incomplete}, ctx.Err()
+	}
 	if cancelled(master) {
 		return Expansion{}, nil
 	}

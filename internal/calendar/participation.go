@@ -96,12 +96,16 @@ func newParticipationLookup(raw, address string) func(recurrenceID string) strin
 	if fallback == nil {
 		fallback = events[0].Component
 	}
-	masterStatus := componentParticipation(fallback, address)
+	masterStatus := ""
+	if master != nil {
+		masterStatus = componentParticipation(master, address)
+	}
+	emptyIDStatus := componentParticipation(fallback, address)
 	if overrideCount == 0 {
-		if masterStatus == "" {
+		if emptyIDStatus == "" {
 			return nil
 		}
-		return func(string) string { return masterStatus }
+		return func(string) string { return emptyIDStatus }
 	}
 	clocks := newOccurrenceClocks(cal, maxWall.AddDate(0, 0, 2))
 	exactStatuses := make(map[string]string, overrideCount)
@@ -126,7 +130,7 @@ func newParticipationLookup(raw, address string) func(recurrenceID string) strin
 	return func(recurrenceID string) string {
 		recurrenceID = strings.TrimSpace(recurrenceID)
 		if recurrenceID == "" {
-			return masterStatus
+			return emptyIDStatus
 		}
 		want := utcInstant(recurrenceID)
 		if status, ok := exactStatuses[want]; ok {
@@ -242,7 +246,7 @@ func componentForOccurrence(cal *ical.Calendar, recurrenceID string) *ical.Compo
 			return r.event.Component
 		}
 	}
-	return fallback
+	return master
 }
 
 func componentParticipation(comp *ical.Component, address string) string {
@@ -311,6 +315,25 @@ func componentAttendeeStatuses(comp *ical.Component) []AttendeeStatus {
 		})
 	}
 	return out
+}
+
+// anyVEventParticipation reports the participation status of address on any
+// VEVENT in raw (master or override), or "" when address is not invited on
+// any VEVENT.
+func anyVEventParticipation(raw, address string) string {
+	if address == "" {
+		return ""
+	}
+	cal, err := decodeCalendar(raw)
+	if err != nil {
+		return ""
+	}
+	for _, event := range cal.Events() {
+		if status := componentParticipation(event.Component, address); status != "" {
+			return status
+		}
+	}
+	return ""
 }
 
 // allVEventsHaveParticipation reports whether every VEVENT in raw that invites
