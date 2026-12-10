@@ -4,19 +4,12 @@ import (
 	"context"
 	"net/http"
 	"time"
-	_ "time/tzdata" // Today also runs on standalone hosts without a zoneinfo database.
+	_ "time/tzdata" // Note templates also run on standalone hosts without a zoneinfo database.
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 )
-
-type openTodayInput struct {
-	Body struct {
-		TimeZone string `json:"time_zone,omitempty" maxLength:"128" doc:"IANA time zone for the local calendar day. Defaults to UTC."`
-	}
-}
 
 type insertNoteTemplateInput struct {
 	ID   string `path:"id" doc:"Note whose title is used in the expanded template."`
@@ -42,45 +35,6 @@ func noteLocalTime(now time.Time, zone string) (time.Time, error) {
 		return time.Time{}, NewProblem(http.StatusUnprocessableEntity, "invalid_time_zone", "Supply a valid IANA time zone.")
 	}
 	return now.In(location), nil
-}
-
-func registerToday(api huma.API, deps Dependencies) {
-	op := accountOperation("openTodayNote", http.MethodPost, notesBasePath+"/today", "Open or create the Note for the current local date", "Notes")
-	op.Errors = append(op.Errors, http.StatusNotFound, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
-	huma.Register(api, op, func(ctx context.Context, input *openTodayInput) (*noteDocumentOutput, error) {
-		svc, p, err := driveRequest(ctx, deps)
-		if err != nil {
-			return nil, err
-		}
-		accounts, err := availableAuth(deps)
-		if err != nil {
-			return nil, err
-		}
-		now, err := noteLocalTime(deps.Clock.Now(), input.Body.TimeZone)
-		if err != nil {
-			return nil, mapNoteError(ctx, deps, err)
-		}
-		settingsSvc, err := availableSettings(deps)
-		if err != nil {
-			return nil, err
-		}
-		prefs, err := settingsSvc.Preferences(ctx, p.WorkspaceID)
-		if err != nil {
-			return nil, mapSettingsError(ctx, deps.Logger, err)
-		}
-		template := drive.NoteTemplate{ID: prefs.NotesDailyTemplateID, FolderID: prefs.NotesTemplatesFolderID, At: now}
-		doc, err := svc.OpenTodayNote(ctx, p.WorkspaceID, prefs.NotesDailyFolderID, template,
-			func(ctx context.Context, q *sqlcgen.Queries) error {
-				if err := accounts.AuthorizeMutation(ctx, q, p, false, false); err != nil {
-					return mapAuthError(ctx, deps.Logger, err)
-				}
-				return nil
-			})
-		if err != nil {
-			return nil, mapNoteError(ctx, deps, err)
-		}
-		return &noteDocumentOutput{CacheControl: "private, no-store", ETag: doc.ETag, Body: doc}, nil
-	})
 }
 
 func registerInsertTemplate(api huma.API, deps Dependencies) {
