@@ -606,11 +606,14 @@ test('Workbench Tasks filter popover: Column multi-select, Today/Upcoming scopes
   await page.getByTestId('workbench-toggle').click();
   await expect(page.getByTestId('workbench-tasks-panel')).toBeVisible();
 
-  // Initially default state: no active-filter dot, Reset disabled.
+  // Initially default state: "All tasks" header, no active-filter dot, Reset disabled.
+  await expect(page.getByTestId('workbench-tasks-scope-label')).toHaveText('All tasks');
   await expect(page.getByTestId('workbench-tasks-filter-dot')).toHaveCount(0);
   await page.getByTestId('workbench-tasks-filter-trigger').click();
   const popover = page.getByTestId('workbench-tasks-filter-popover');
   await expect(popover).toBeVisible();
+  await expect(popover.getByTestId('workbench-filter-scope-columns')).toHaveText('All');
+  await expect(popover.locator('[data-testid="workbench-filter-columns"] legend')).toHaveText('Columns');
   await expect(popover.getByTestId('workbench-tasks-filter-reset')).toBeDisabled();
 
   // Uncheck In Progress and select #work + #home OR pills.
@@ -620,6 +623,7 @@ test('Workbench Tasks filter popover: Column multi-select, Today/Upcoming scopes
   await popover.getByTestId('workbench-filter-col-in-progress').uncheck();
   await prefSave1;
   await expect(page.getByTestId('workbench-section-in-progress')).toHaveCount(0);
+  await expect(page.locator('.workbench-tasks-scope-meta')).toHaveText('2 of 3 columns');
 
   const prefSave2 = page.waitForResponse(
     (r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok(),
@@ -697,14 +701,14 @@ test('Workbench Tasks filter popover: Column multi-select, Today/Upcoming scopes
   await expect(page.getByTestId('workbench-tasks-scope-label')).toHaveText('Upcoming');
   await expect(page.getByTestId(`workbench-task-row-${upcomingWork.ref}`)).toBeVisible();
 
-  // Reset restores default Columns scope with all active columns and clears tags & indicator dot.
+  // Reset restores default All tasks scope with all active columns and clears tags & indicator dot.
   await page.getByTestId('workbench-tasks-filter-trigger').click();
   const prefReset = page.waitForResponse(
     (r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok(),
   );
   await popover.getByTestId('workbench-tasks-filter-reset').click();
   await prefReset;
-  await expect(page.getByTestId('workbench-tasks-scope-label')).toHaveText('Columns');
+  await expect(page.getByTestId('workbench-tasks-scope-label')).toHaveText('All tasks');
   await expect(page.getByTestId('workbench-tasks-filter-dot')).toHaveCount(0);
   await expect(page.getByTestId('workbench-section-inbox')).toBeVisible();
   await expect(page.getByTestId('workbench-section-to-do')).toBeVisible();
@@ -1270,4 +1274,70 @@ test('Scratchpad remains editable on read-only Drive Workspaces while Save as No
   const notesPane = page.getByTestId('notes-scratchpad-pane');
   await expect(notesPane.getByTestId('notes-scratchpad-editor').locator('.cm-content')).toContainText('Works on read-only Drive');
   await expect(notesPane.getByTestId('notes-scratchpad-save-as-note')).toBeDisabled();
+});
+
+test('Workbench uses flush full-bleed bottom-attached tabs in Light and Dark modes', async ({
+  page,
+  context,
+  origin,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+
+  for (const mode of ['light', 'dark'] as const) {
+    await setPreferences(context, origin, { mode });
+    await page.goto('/contacts');
+    await expect(page.getByRole('heading', { level: 1, name: 'Contacts' })).toBeVisible();
+    await expect(page.locator('html')).toHaveAttribute('data-mode', mode);
+
+    const drawer = page.getByTestId('workbench-drawer');
+    if ((await drawer.count()) === 0) {
+      await page.getByTestId('workbench-toggle').click();
+    }
+    await expect(drawer).toBeVisible();
+
+    const tasksTab = page.getByTestId('workbench-tab-tasks');
+    const scratchpadTab = page.getByTestId('workbench-tab-scratchpad');
+    await expect(tasksTab).toHaveAttribute('aria-selected', 'true');
+
+    const metrics = await page.evaluate(() => {
+      const drawerEl = document.querySelector<HTMLElement>('[data-testid="workbench-drawer"]')!;
+      const tabsEl = document.querySelector<HTMLElement>('[data-testid="workbench-tabs"]')!;
+      const activeEl = document.querySelector<HTMLElement>('[data-testid="workbench-tab-tasks"]')!;
+      const inactiveEl = document.querySelector<HTMLElement>('[data-testid="workbench-tab-scratchpad"]')!;
+      const drawerStyle = getComputedStyle(drawerEl);
+      const tabsStyle = getComputedStyle(tabsEl);
+      const activeStyle = getComputedStyle(activeEl);
+      const inactiveStyle = getComputedStyle(inactiveEl);
+      return {
+        drawerBg: drawerStyle.backgroundColor,
+        tabsPaddingLeft: tabsStyle.paddingLeft,
+        tabsPaddingRight: tabsStyle.paddingRight,
+        tabsGap: tabsStyle.columnGap,
+        activeBg: activeStyle.backgroundColor,
+        activeBorderBottomColor: activeStyle.borderBottomColor,
+        activeBorderRadius: activeStyle.borderRadius,
+        activeBoxShadow: activeStyle.boxShadow,
+        inactiveBg: inactiveStyle.backgroundColor,
+        inactiveBorderBottomColor: inactiveStyle.borderBottomColor,
+        inactiveBorderLeftWidth: inactiveStyle.borderLeftWidth,
+        tabsRectWidth: Math.round(tabsEl.getBoundingClientRect().width),
+        combinedTabsWidth: Math.round(
+          activeEl.getBoundingClientRect().width + inactiveEl.getBoundingClientRect().width,
+        ),
+      };
+    });
+
+    expect(metrics.tabsPaddingLeft).toBe('0px');
+    expect(metrics.tabsPaddingRight).toBe('0px');
+    expect(metrics.tabsGap).toBe('0px');
+    expect(metrics.activeBorderRadius).toBe('0px');
+    expect(metrics.activeBoxShadow).toBe('none');
+    expect(metrics.activeBg).toBe(metrics.drawerBg);
+    expect(metrics.activeBorderBottomColor).toBe('rgba(0, 0, 0, 0)');
+    expect(metrics.inactiveBg).not.toBe(metrics.activeBg);
+    expect(metrics.inactiveBorderBottomColor).not.toBe('rgba(0, 0, 0, 0)');
+    expect(metrics.inactiveBorderLeftWidth).toBe('1px');
+    expect(metrics.combinedTabsWidth).toBe(metrics.tabsRectWidth);
+  }
 });
