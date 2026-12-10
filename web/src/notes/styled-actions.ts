@@ -1,7 +1,8 @@
-import { autocompletion, pickedCompletion, type Completion, type CompletionSource } from '@codemirror/autocomplete';
+import { pickedCompletion, type Completion, type CompletionSource } from '@codemirror/autocomplete';
 import { isolateHistory } from '@codemirror/commands';
 import { StateEffect, StateField, Text, type EditorState } from '@codemirror/state';
 import { EditorView, getTooltip, keymap, showTooltip, type Tooltip } from '@codemirror/view';
+import { completeItemLink, notesAutocompletion } from './item-link-autocomplete';
 import { completeWikilink } from './wikilink-editor';
 import { completeNoteTag } from './tag-autocomplete';
 import { formatSelection, setBlockStyle, inlineFormats as formats, type InlineFormat as Format } from './format-commands';
@@ -216,7 +217,7 @@ const completeSlash = (openTemplate?: OpenTemplatePicker): CompletionSource => (
 
 export const styledActions = (openTemplate?: OpenTemplatePicker) => [
   formatting,
-  autocompletion({ override: [completeSlash(openTemplate), completeAttachment, completeWikilink, completeNoteTag], interactionDelay: 0 }),
+  notesAutocompletion([completeSlash(openTemplate), completeAttachment, completeWikilink, completeNoteTag, completeItemLink]),
   EditorView.contentAttributes.of({ 'aria-keyshortcuts': 'Alt+F10' }),
   keymap.of([
     {

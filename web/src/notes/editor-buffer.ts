@@ -1,4 +1,3 @@
-import { autocompletion } from '@codemirror/autocomplete';
 import { Annotation, Compartment, EditorSelection, EditorState, StateField, Text, Transaction, type Extension } from '@codemirror/state';
 import {
   Decoration,
@@ -22,6 +21,7 @@ import { obsidianSyntax } from './obsidian-syntax';
 import { styledMarkdown } from './styled-markdown';
 import { formattingKeys, styledActions, type OpenTemplatePicker } from './styled-actions';
 import { attachmentWidgets } from './attachment-widgets';
+import { completeItemLink, notesAutocompletion } from './item-link-autocomplete';
 import { itemLinkWidgets } from './item-links';
 import { completeNoteTag } from './tag-autocomplete';
 import { completeWikilink, wikilinkWidgets } from './wikilink-editor';
@@ -258,7 +258,7 @@ export function createRawExtension(): Extension {
   return [
     rawTheme,
     lineNumbers(),
-    autocompletion({ override: [completeWikilink, completeNoteTag], interactionDelay: 0 }),
+    notesAutocompletion([completeWikilink, completeNoteTag, completeItemLink]),
     EditorView.editorAttributes.of({ class: 'outpost-cm-raw' }),
   ];
 }

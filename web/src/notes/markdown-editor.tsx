@@ -25,11 +25,14 @@ import { Info } from 'lucide-react';
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { apiClient } from '../api/client';
+import { capabilitiesQuery, preferencesQuery } from '../api/queries';
 import { APIError, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { IconButton } from '../components/ui/icon-button';
 import { Popover } from '../components/ui/popover';
 import { useDriveUploads } from '../drive/uploads';
+import { readRecentItems } from '../shell/recent-items';
+import { searchWorkspaceLinks } from '../tasks/api/links';
 import { canCompleteInMarkdown } from './attachment-actions';
 import { AttachmentPicker } from './attachment-picker';
 import {
@@ -56,7 +59,13 @@ import {
 import { emptyFormatState, FormatBar, readFormatState, sameFormatState, type FormatState } from './format-bar';
 import { frontmatterRange, leadingHeading } from './frontmatter';
 import { idleSourceDecorations, revealSource } from './idle-source';
-import { openItemLink } from './item-link-api';
+import { openItemLink, resolveItemLink, type WorkspaceCapabilities } from './item-link-api';
+import {
+  completeItemLink,
+  itemLinkAutocompleteScope,
+  notesAutocompletion,
+  type ItemLinkAutocompleteScope,
+} from './item-link-autocomplete';
 import { itemLinkScope, itemLinkWidgets, type ItemLinkScope } from './item-links';
 import { isPlainLinkClick, noteLinkHref, resolveWikilink, suggestWikilinks } from './link-api';
 import { listIndentKeymap, markdownReturnKeymap } from './list-editing';
@@ -428,6 +437,7 @@ export interface StandaloneMarkdownStateConfig {
   surface?: StandaloneEditorSurface;
   scope?: StandaloneWikilinkScope;
   itemLinks?: ItemLinkScope;
+  itemLinkAutocomplete?: ItemLinkAutocompleteScope;
   scopeCompartment?: Compartment;
   readOnly?: boolean;
   readOnlyCompartment?: Compartment;
@@ -445,6 +455,7 @@ export function createStandaloneMarkdownState({
   surface = 'task',
   scope,
   itemLinks,
+  itemLinkAutocomplete,
   scopeCompartment,
   readOnly = false,
   readOnlyCompartment,
@@ -461,6 +472,7 @@ export function createStandaloneMarkdownState({
   const scopeExtension = [
     ...(scope ? [standaloneWikilinkScope.of(scope)] : []),
     ...(enableItemLinks && itemLinks ? [itemLinkScope.of(itemLinks)] : []),
+    ...(enableItemLinks && itemLinkAutocomplete ? [itemLinkAutocompleteScope.of(itemLinkAutocomplete)] : []),
   ];
   const readOnlyExtension = [
     EditorState.readOnly.of(readOnly),
@@ -489,7 +501,9 @@ export function createStandaloneMarkdownState({
     markdownReturnKeymap,
     ...(surface === 'scratchpad' ? [listIndentKeymap] : []),
     tooltips({ position: 'fixed' }),
-    autocompletion({ override: [completeStandaloneWikilink], interactionDelay: 0 }),
+    enableItemLinks
+      ? notesAutocompletion([completeStandaloneWikilink, completeItemLink])
+      : autocompletion({ override: [completeStandaloneWikilink], interactionDelay: 0 }),
     standaloneWikilinkWidgets,
     keymap.of([
       ...editorDefaultKeymap,
@@ -666,6 +680,29 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
   return <NoteMarkdownEditor {...props} />;
 }
 
+function buildItemLinkAutocompleteScope(
+  queryClient: QueryClient,
+  userID: string,
+  currentItemID?: string,
+): ItemLinkAutocompleteScope {
+  return {
+    userID,
+    ...(currentItemID ? { currentItemID } : {}),
+    getCapabilities: () =>
+      queryClient.getQueryData<WorkspaceCapabilities>(capabilitiesQuery(userID).queryKey),
+    getRecentItems: () => readRecentItems(userID),
+    searchItems: ({ q, kinds, limit }, signal) => {
+      const cachedPrefs = queryClient.getQueryData<{ calendar_timezone?: string }>(
+        preferencesQuery(userID).queryKey,
+      );
+      const timezone =
+        cachedPrefs?.calendar_timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+      return searchWorkspaceLinks({ q, kinds, limit, timezone }, signal);
+    },
+    resolveCanonicalURI: (params, signal) => resolveItemLink(params, signal),
+  };
+}
+
 function StandaloneMarkdownEditor({
   surface,
   docKey,
@@ -806,6 +843,13 @@ function StandaloneMarkdownEditor({
   const itemLinksScopeRef = useRef(itemLinksScope);
   itemLinksScopeRef.current = itemLinksScope;
 
+  const itemAutocomplete = useMemo<ItemLinkAutocompleteScope | undefined>(
+    () => (surface === 'task' ? undefined : buildItemLinkAutocompleteScope(queryClient, userID)),
+    [queryClient, surface, userID],
+  );
+  const itemAutocompleteRef = useRef(itemAutocomplete);
+  itemAutocompleteRef.current = itemAutocomplete;
+
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
 
@@ -815,6 +859,7 @@ function StandaloneMarkdownEditor({
       surface,
       scope: scopeRef.current,
       itemLinks: itemLinksScopeRef.current,
+      itemLinkAutocomplete: itemAutocompleteRef.current,
       scopeCompartment: scopeCompartment.current,
       readOnly: readOnlyRef.current,
       readOnlyCompartment: readOnlyCompartment.current,
@@ -936,9 +981,10 @@ function StandaloneMarkdownEditor({
       effects: scopeCompartment.current.reconfigure([
         standaloneWikilinkScope.of(scope),
         ...(itemLinksScope ? [itemLinkScope.of(itemLinksScope)] : []),
+        ...(itemAutocomplete ? [itemLinkAutocompleteScope.of(itemAutocomplete)] : []),
       ]),
     });
-  }, [itemLinksScope, scope]);
+  }, [itemAutocomplete, itemLinksScope, scope]);
 
   useEffect(() => {
     viewRef.current?.dispatch({
@@ -1034,6 +1080,7 @@ function NoteMarkdownEditor({
     itemLinkScope.of({
       open: (parsed) => openItemLink({ userID, queryClient, navigate, parsed }),
     }),
+    itemLinkAutocompleteScope.of(buildItemLinkAutocompleteScope(queryClient, userID, note.id)),
     noteTagAutocompleteScope.of({
       suggestTags: (prefix, signal) => fetchSharedTags(prefix, 8, signal),
     }),
