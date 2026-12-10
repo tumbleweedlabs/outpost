@@ -731,3 +731,127 @@ test('places the empty checklist caret at the exact post-checkbox text offset wi
     }
   }
 });
+
+test('standardizes list Return and list Tab/Shift+Tab indentation with ordered renumbering and clear visual nesting', async ({ page, context, origin, dataDir }) => {
+  const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'Lists.md');
+  await writeFile(path, '1. Alpha\n2. Beta\n3. Gamma\n');
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/drive/rescan');
+  await page.goto('/notes');
+  await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Lists/ }).click();
+
+  const editor = page.getByRole('textbox', { name: 'Note editor' });
+  const saved = () => readFile(path, 'utf8');
+  await expect(editor.locator('.cm-styled-number')).toHaveCount(3);
+
+  // Tab on `2. Beta` indents to CommonMark 3-space depth, restarts at `1.`, and renumbers `3. Gamma` -> `2. Gamma`.
+  await editor.click();
+  await editor.press('ControlOrMeta+Home');
+  await editor.press('ArrowDown');
+  await editor.press('End');
+  await editor.press('Tab');
+  await expect.poll(saved).toBe('1. Alpha\n   1. Beta\n2. Gamma\n');
+  await expect(editor.locator('.cm-styled-number')).toHaveText(['1.', '1.', '2.']);
+
+  // Verify nested `1. Beta` steps clearly inward beneath `1. Alpha` text across all three Surface styles in light & dark modes.
+  for (const mode of ['light', 'dark'] as const) {
+    for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+      const m = await page.evaluate(({ nextMode, nextSurface }) => {
+        document.documentElement.dataset.mode = nextMode;
+        document.documentElement.dataset.surface = nextSurface;
+        const lines = Array.from(document.querySelectorAll<HTMLElement>('.notes-editor-host .cm-line.cm-styled-list-line'));
+        const parent = lines[0]!;
+        const child = lines[1]!;
+        const parentMark = parent.querySelector<HTMLElement>('.cm-styled-list-mark')!;
+        const childMark = child.querySelector<HTMLElement>('.cm-styled-list-mark')!;
+        const firstTextLeft = (el: HTMLElement) => {
+          const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          while (walker.nextNode()) {
+            const node = walker.currentNode as Text;
+            if (!node.parentElement?.closest('.cm-styled-list-mark') && node.data.trim().length > 0) {
+              const range = document.createRange();
+              range.setStart(node, 0);
+              range.setEnd(node, 1);
+              return range.getBoundingClientRect().left;
+            }
+          }
+          return -1;
+        };
+        return {
+          parentMarkLeft: parentMark.getBoundingClientRect().left,
+          parentTextLeft: firstTextLeft(parent),
+          childMarkLeft: childMark.getBoundingClientRect().left,
+          childTextLeft: firstTextLeft(child),
+        };
+      }, { nextMode: mode, nextSurface: surface });
+      expect(m.childMarkLeft, `${mode}/${surface} nested marker past parent text`).toBeGreaterThan(m.parentTextLeft + 2);
+      expect(m.childTextLeft, `${mode}/${surface} nested text indented clearly`).toBeGreaterThan(m.parentTextLeft + 20);
+      expect(m.childMarkLeft, `${mode}/${surface} nested marker past parent marker`).toBeGreaterThan(m.parentMarkLeft + 20);
+    }
+  }
+
+  // Single atomic Undo reverts both indentation and sibling renumbering in one step.
+  await editor.press('ControlOrMeta+z');
+  await expect.poll(saved).toBe('1. Alpha\n2. Beta\n3. Gamma\n');
+  await expect(editor.locator('.cm-styled-number')).toHaveText(['1.', '2.', '3.']);
+
+  // Tab then Shift+Tab round-trips cleanly.
+  await editor.press('Tab');
+  await expect.poll(saved).toBe('1. Alpha\n   1. Beta\n2. Gamma\n');
+  await editor.press('Shift+Tab');
+  await expect.poll(saved).toBe('1. Alpha\n2. Beta\n3. Gamma\n');
+
+  // Numbered list Return in Styled mode: Return continues `4.`, second Return clears `4.` on the same line (no blank line before 4.), third Return inserts a blank line.
+  await editor.press('ControlOrMeta+End');
+  await editor.press('ArrowUp');
+  await editor.press('End');
+  await editor.press('Enter');
+  await expect.poll(saved).toBe('1. Alpha\n2. Beta\n3. Gamma\n4. \n');
+  await editor.press('Enter');
+  await expect.poll(saved).toBe('1. Alpha\n2. Beta\n3. Gamma\n\n');
+  await editor.press('Enter');
+  await page.keyboard.type('After styled');
+  await expect.poll(saved).toBe('1. Alpha\n2. Beta\n3. Gamma\n\nAfter styled\n');
+
+  // Raw mode uses the exact same Return handler (no tight-to-loose blank line between `1.` and `2.`).
+  await editor.press('ControlOrMeta+e');
+  await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await editor.press('ControlOrMeta+End');
+  await page.keyboard.type('1. Raw item');
+  await editor.press('Enter');
+  await expect.poll(saved).toContain('1. Raw item\n2. ');
+  await editor.press('Enter');
+  await page.keyboard.type('Plain after raw');
+  await expect.poll(saved).toContain('1. Raw item\nPlain after raw');
+  await expect.poll(saved).not.toContain('1. Raw item\n\n2.');
+
+  // Full-pane Scratchpad enables list-aware Tab/Shift+Tab, while compact Workbench Scratchpad keeps Tab disabled.
+  await page.getByTestId('notes-nav-scratchpad').click();
+  const scratchpadHost = page.getByTestId('notes-scratchpad-editor');
+  await expect(scratchpadHost).toHaveAttribute('data-editor-surface', 'scratchpad');
+  const scratchpad = scratchpadHost.locator('.cm-content');
+  await scratchpad.click();
+  await page.keyboard.type('1. First');
+  await scratchpad.press('Enter');
+  await page.keyboard.type('Second');
+  await expect(scratchpadHost.locator('.cm-styled-number')).toHaveText(['1.', '2.']);
+  await scratchpad.press('Tab');
+  await expect(scratchpadHost.locator('.cm-styled-number')).toHaveText(['1.', '1.']);
+  await scratchpad.press('Shift+Tab');
+  await expect(scratchpadHost.locator('.cm-styled-number')).toHaveText(['1.', '2.']);
+
+  await page.getByTestId('workbench-toggle').click();
+  await page.getByTestId('workbench-tab-scratchpad').click();
+  const workbenchHost = page.getByTestId('workbench-scratchpad-editor');
+  await expect(workbenchHost).toHaveAttribute('data-editor-surface', 'workbench');
+  await expect(workbenchHost.locator('.cm-styled-number')).toHaveText(['1.', '2.']);
+  const workbenchEditor = workbenchHost.locator('.cm-content');
+  await workbenchEditor.click();
+  await expect(workbenchEditor).toBeFocused();
+  await workbenchEditor.press('ControlOrMeta+End');
+  await workbenchEditor.press('Tab');
+  // Workbench Scratchpad leaves Tab for focus navigation rather than nesting the list.
+  await expect(workbenchEditor).not.toBeFocused();
+  await expect(workbenchHost.locator('.cm-styled-number')).toHaveText(['1.', '2.']);
+});

@@ -48,6 +48,7 @@ import { emptyFormatState, FormatBar, readFormatState, sameFormatState, type For
 import { frontmatterRange, leadingHeading } from './frontmatter';
 import { idleSourceDecorations, revealSource } from './idle-source';
 import { isPlainLinkClick, noteLinkHref, resolveWikilink, suggestWikilinks } from './link-api';
+import { listIndentKeymap, markdownReturnKeymap } from './list-editing';
 import { NoteOutline } from './note-outline';
 import { obsidianSyntax } from './obsidian-syntax';
 import { NoteLinkedTasks, RelatedNotes } from './related-notes';
@@ -450,11 +451,14 @@ export function createStandaloneMarkdownState({
     markdown({
       base: markdownLanguage,
       extensions: [obsidianSyntax],
+      addKeymap: false,
     }),
     outpostSyntaxTheme,
     standaloneEditorTheme,
     styledMarkdown,
     formattingKeys,
+    markdownReturnKeymap,
+    ...(surface === 'scratchpad' ? [listIndentKeymap] : []),
     tooltips({ position: 'fixed' }),
     autocompletion({ override: [completeStandaloneWikilink], interactionDelay: 0 }),
     standaloneWikilinkWidgets,
