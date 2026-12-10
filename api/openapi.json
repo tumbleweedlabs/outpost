@@ -12088,7 +12088,7 @@
           },
           "recurrence_id": {
             "description": "Optional Calendar occurrence RECURRENCE-ID (?occ=).",
-            "maxLength": 64,
+            "maxLength": 35,
             "type": "string"
           },
           "target_id": {

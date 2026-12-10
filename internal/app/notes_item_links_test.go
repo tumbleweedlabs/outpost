@@ -167,8 +167,12 @@ func TestNotesResolveItemLinkAllKinds(t *testing.T) {
 	}
 
 	// Single & recurring Calendar events
-	gotSingleEvt := resolveItemLinkHTTP(t, f, f.aliceCookie, map[string]string{"kind": "event", "target_id": singleEvt.ID})
-	wantSingleURI := "outpost-item://event/" + singleEvt.ID + "?uid=" + url.QueryEscape("kickoff-item@example.test") + "&date=2026-12-10"
+	gotSingleEvt := resolveItemLinkHTTP(t, f, f.aliceCookie, map[string]string{
+		"kind":      "event",
+		"target_id": singleEvt.ID,
+		"date":      "2026-01-01", // stale date in a stored link must not override the event's live start day
+	})
+	wantSingleURI := "outpost-item://event/" + singleEvt.ID + "?uid=" + url.QueryEscape("kickoff-item@example.test")
 	if gotSingleEvt.Status != tasks.ItemLinkStatusLive || gotSingleEvt.UID != "kickoff-item@example.test" ||
 		gotSingleEvt.Date != "2026-12-10" || gotSingleEvt.RecurrenceID != "" || gotSingleEvt.CanonicalURI != wantSingleURI {
 		t.Fatalf("live single event = %+v, want URI %q", gotSingleEvt, wantSingleURI)

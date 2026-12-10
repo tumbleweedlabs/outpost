@@ -346,11 +346,21 @@ func itemLinkFromCalendarEvent(
 	if recurring && recurrenceID != "" {
 		effectiveRecID = recurrenceID
 	}
-	effectiveDate := reqDate
-	if effectiveDate == "" && len(effectiveRecID) >= 10 {
-		effectiveDate = validateCivilDate(effectiveRecID[:10])
-	}
-	if effectiveDate == "" && len(startsAt) >= 10 {
+	var effectiveDate string
+	var canonicalDate string
+	if effectiveRecID != "" {
+		effectiveDate = reqDate
+		if effectiveDate == "" && len(effectiveRecID) >= 10 {
+			effectiveDate = validateCivilDate(effectiveRecID[:10])
+		}
+		if effectiveDate == "" && len(startsAt) >= 10 {
+			effectiveDate = validateCivilDate(startsAt[:10])
+		}
+		canonicalDate = effectiveDate
+	} else if len(startsAt) >= 10 {
+		// Non-recurring events (and series-level links without an occurrence) always
+		// resolve to the event's current start day and omit date= from canonical_uri
+		// so rescheduling the event never strands stored links on an old date.
 		effectiveDate = validateCivilDate(startsAt[:10])
 	}
 	return ItemLinkResolution{
@@ -358,7 +368,7 @@ func itemLinkFromCalendarEvent(
 		Kind:         LinkKindEvent,
 		TargetID:     id,
 		Title:        strings.TrimSpace(summary),
-		CanonicalURI: formatItemLinkCanonicalURI(LinkKindEvent, id, uid, effectiveRecID, effectiveDate),
+		CanonicalURI: formatItemLinkCanonicalURI(LinkKindEvent, id, uid, effectiveRecID, canonicalDate),
 		CalendarID:   calendarID,
 		UID:          uid,
 		Date:         effectiveDate,

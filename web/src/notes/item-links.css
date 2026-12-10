@@ -30,11 +30,6 @@
     box-shadow: 0 1px 1px color-mix(in oklab, var(--text-primary) 5%, transparent);
   }
 
-  :root[data-surface="hybrid"] .outpost-cm-styled .cm-styled-item-link-trigger {
-    background: var(--bg-subtle);
-    border-color: var(--border-hairline);
-  }
-
   :root[data-surface="flat"] .outpost-cm-styled .cm-styled-item-link-trigger {
     border-radius: 0.25rem;
     background: color-mix(in oklab, var(--bg-subtle) 85%, transparent);

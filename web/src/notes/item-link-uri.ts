@@ -182,7 +182,7 @@ export function parseItemLinkURI(
         fallbackKey = uid;
       }
       const occ = (params.get('occ') ?? '').trim();
-      if (occ && !ASCII_CONTROL_RE.test(occ) && occ.length <= 64) {
+      if (occ && !ASCII_CONTROL_RE.test(occ) && occ.length <= 35) {
         recurrenceID = occ;
       }
       const parsedDate = validateCivilDate(params.get('date') ?? '');
