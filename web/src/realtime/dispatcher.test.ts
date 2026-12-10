@@ -641,21 +641,28 @@ describe('WorkspaceEventDispatcher — cross-Pillar invalidation, jobs, reconnec
     const jobsFetch = vi.fn(async () => 'jobs');
     const calSyncFetch = vi.fn(async () => 'cal-sync');
     const driveSearchFetch = vi.fn(async () => 'search');
+    const inviteFetch = vi.fn(async () => 'invitation');
 
     observeQuery(queryClient, ['jobs', userID], jobsFetch);
     observeQuery(queryClient, ['calendar', userID, 'sync-connections'], calSyncFetch);
     observeQuery(queryClient, ['drive', userID, 'search', 'foo'], driveSearchFetch);
+    observeQuery(queryClient, ['mail', userID, 'invitation', 'msg-1'], inviteFetch);
     await vi.advanceTimersByTimeAsync(0);
 
     jobsFetch.mockClear();
     calSyncFetch.mockClear();
     driveSearchFetch.mockClear();
+    inviteFetch.mockClear();
 
     dispatcher.start();
     const conn = transport.latest();
     conn.open();
 
     conn.emit('job.updated', { kind: 'sync.calendar_feed', status: 'running' });
+    conn.emit('job.updated', { kind: 'mail.auto_apply_calendar_invite', status: 'running' });
+    expect(inviteFetch).not.toHaveBeenCalled();
+    conn.emit('job.updated', { kind: 'mail.auto_apply_calendar_invite', status: 'succeeded' });
+    expect(inviteFetch).toHaveBeenCalledTimes(1);
     conn.emit('job.updated', { kind: 'drive.search.extract', status: 'running' });
     conn.emit('job.updated', { kind: 'drive.search.extract', status: 'succeeded' });
     await vi.advanceTimersByTimeAsync(60);

@@ -21,6 +21,8 @@ describe('settings search index', () => {
     ['calendar-birthdays-dav', 'caldav'],
     ['calendar-tasks-dav', 'tasks'],
     ['calendar-tasks-dav', 'other devices'],
+    ['calendar-auto-apply-trusted-mail-updates', 'auto-apply'],
+    ['calendar-auto-apply-trusted-mail-updates', 'invites'],
     ['calendar-import', 'ics'],
     ['webcal-handler', 'webcal'],
   ])('indexes Calendar control #%s for query %j', (hash, query) => {

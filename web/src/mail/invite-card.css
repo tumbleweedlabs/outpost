@@ -153,6 +153,30 @@
     margin-block-start: 0.2em;
   }
 
+  .mail-invite-auto-applied {
+    @apply m-0 inline-flex w-fit max-w-full items-start gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold;
+    border: 1px solid color-mix(in oklab, var(--status-ok) 28%, transparent);
+    background: color-mix(in oklab, var(--status-ok) 12%, transparent);
+    color: var(--status-ok);
+  }
+
+  :root[data-surface="inset"] .mail-invite-auto-applied {
+    border-radius: 0.5rem;
+  }
+
+  :root[data-surface="hybrid"] .mail-invite-auto-applied {
+    border-radius: 0.375rem;
+  }
+
+  :root[data-surface="flat"] .mail-invite-auto-applied {
+    border-radius: 0.25rem;
+  }
+
+  .mail-invite-auto-applied svg {
+    flex: none;
+    margin-block-start: 0.125em;
+  }
+
   .mail-invite-counter-decision {
     @apply m-0 inline-flex w-fit items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold;
     border: 1px solid var(--border-hairline);
@@ -299,6 +323,7 @@
   @media (forced-colors: active) {
     .mail-invite-occurrence,
     .mail-invite-comment,
+    .mail-invite-auto-applied,
     .mail-invite-counter-decision,
     .mail-invite-decline-form,
     .mail-invite-decline-field > textarea {
