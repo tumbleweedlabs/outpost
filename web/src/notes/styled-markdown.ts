@@ -200,18 +200,33 @@ function hasListAncestor(node: MarkdownNode): boolean {
   return false;
 }
 
-/** Counts enclosing `ListItem` ancestors within the current blockquote scope. */
-function listNestingDepth(listItem: MarkdownNode | null): number {
-  let depth = 0;
-  for (let current = listItem?.parent ?? null; current; current = current.parent) {
+/**
+ * Computes cumulative visual indentation in `em` from all enclosing `ListItem`
+ * ancestors within the current blockquote scope. Each level steps at least
+ * `LIST_LEVEL_INDENT_EM` and always clears its parent marker width (including
+ * multi-digit ordered markers such as `10.` or `100.`) by at least `0.5em` so
+ * nested bullets, numbers, tasks, and quotes sit clearly inward beneath parent
+ * text.
+ */
+export function ancestorListIndentEm(state: EditorState, startNode: MarkdownNode | null): number {
+  let totalEm = 0;
+  for (let current = startNode; current; current = current.parent) {
     if (current.name === 'Blockquote') break;
-    if (current.name === 'ListItem') depth++;
+    if (current.name !== 'ListItem') continue;
+    let markerEm = BULLET_MARKER_WIDTH_EM;
+    if (current.getChild('Task')) {
+      markerEm = TASK_MARKER_WIDTH_EM;
+    } else if (current.parent?.name === 'OrderedList') {
+      const mark = current.getChild('ListMark');
+      if (mark) markerEm = orderedMarkerWidthEm(state.sliceDoc(mark.from, mark.to));
+    }
+    totalEm += Math.max(LIST_LEVEL_INDENT_EM, Number((markerEm + 0.5).toFixed(3)));
   }
-  return depth;
+  return Number(totalEm.toFixed(3));
 }
 
-function computeListIndentEm(leading: string, tabSize: number, depth: number): number {
-  if (depth > 0) return depth * LIST_LEVEL_INDENT_EM;
+function computeListIndentEm(leading: string, tabSize: number, ancestorIndentEm: number): number {
+  if (ancestorIndentEm > 0) return ancestorIndentEm;
   return indentColumns(leading, tabSize) * LIST_INDENT_STEP_EM;
 }
 
@@ -253,10 +268,10 @@ function inlineDecorations(view: EditorView): StyledDecorations {
     lastQuoteEndByLine.set(line.number, end);
   }
 
-  function applyListHangingIndent(lineFrom: number, markerStart: number, markerEm: number, depth: number): number {
+  function applyListHangingIndent(lineFrom: number, markerStart: number, markerEm: number, ancestorIndentEm: number): number {
     const leading = state.sliceDoc(lineFrom, markerStart);
     if (/^[ \t]*$/.test(leading)) {
-      const indentEm = computeListIndentEm(leading, state.tabSize, depth);
+      const indentEm = computeListIndentEm(leading, state.tabSize, ancestorIndentEm);
       decorations.push(listLineDecoration(indentEm, markerEm).range(lineFrom));
       return lineFrom;
     }
@@ -264,7 +279,7 @@ function inlineDecorations(view: EditorView): StyledDecorations {
     if (prevQuoteEnd !== undefined && prevQuoteEnd <= markerStart) {
       const extraSpaces = state.sliceDoc(prevQuoteEnd, markerStart);
       if (/^[ \t]*$/.test(extraSpaces)) {
-        const indentEm = computeListIndentEm(extraSpaces, state.tabSize, depth);
+        const indentEm = computeListIndentEm(extraSpaces, state.tabSize, ancestorIndentEm);
         decorations.push(listLineDecoration(indentEm, markerEm).range(lineFrom));
         return prevQuoteEnd;
       }
@@ -316,8 +331,8 @@ function inlineDecorations(view: EditorView): StyledDecorations {
         const label = readText(state, node.parent!, to, line.to).trim() || 'Task';
         const checked = /[xX]/.test(state.sliceDoc(from + 1, from + 2));
         const widget = new TaskWidget(from + 1, checked, label);
-        const depth = listNestingDepth(node.parent?.parent ?? null);
-        const replaceFrom = applyListHangingIndent(line.from, start, TASK_MARKER_WIDTH_EM, depth);
+        const ancestorIndentEm = ancestorListIndentEm(state, node.parent?.parent?.parent ?? null);
+        const replaceFrom = applyListHangingIndent(line.from, start, TASK_MARKER_WIDTH_EM, ancestorIndentEm);
         conceal(replaceFrom, to + space, false, Decoration.replace({ widget }));
         if (checked) {
           const textStart = to + /^[ \t]*/.exec(state.sliceDoc(to, line.to))![0].length;
@@ -359,6 +374,7 @@ function inlineDecorations(view: EditorView): StyledDecorations {
           }
         } else {
           const inList = hasListAncestor(node);
+          const listIndentEm = inList ? ancestorListIndentEm(state, node.parent) : 0;
           for (let number = firstNum; number <= lastNum; number++) {
             const existing = quoteLines.get(number);
             if (existing) {
@@ -367,7 +383,9 @@ function inlineDecorations(view: EditorView): StyledDecorations {
               let indentEm = 0;
               if (inList) {
                 const lead = /^([ \t]+)>/.exec(state.doc.line(number).text);
-                if (lead) indentEm = indentColumns(lead[1]!, state.tabSize) * LIST_INDENT_STEP_EM;
+                if (lead) {
+                  indentEm = listIndentEm > 0 ? listIndentEm : indentColumns(lead[1]!, state.tabSize) * LIST_INDENT_STEP_EM;
+                }
               }
               quoteLines.set(number, { depth: 1, indentEm });
             }
@@ -381,8 +399,8 @@ function inlineDecorations(view: EditorView): StyledDecorations {
           const rawMarker = state.sliceDoc(from, to);
           const text = list === 'BulletList' ? '•' : rawMarker;
           const markerEm = list === 'BulletList' ? BULLET_MARKER_WIDTH_EM : orderedMarkerWidthEm(rawMarker);
-          const depth = listNestingDepth(node.parent);
-          const replaceFrom = applyListHangingIndent(line.from, from, markerEm, depth);
+          const ancestorIndentEm = ancestorListIndentEm(state, node.parent?.parent ?? null);
+          const replaceFrom = applyListHangingIndent(line.from, from, markerEm, ancestorIndentEm);
           conceal(replaceFrom, to + space, false, Decoration.replace({ widget: new ListMarkWidget(text) }));
         }
       } else if (name === 'QuoteMark') {

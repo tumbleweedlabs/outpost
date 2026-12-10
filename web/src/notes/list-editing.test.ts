@@ -7,7 +7,8 @@ import { describe, expect, it } from 'vitest';
 import { createMarkdownEditorState, serializeEditorDoc, type EditorMode } from './editor-buffer';
 import { indentListItem, markdownReturn, outdentListItem } from './list-editing';
 import { createStandaloneMarkdownState, type StandaloneEditorSurface } from './markdown-editor';
-import { BULLET_MARKER_WIDTH_EM, LIST_LEVEL_INDENT_EM, TASK_MARKER_WIDTH_EM } from './styled-widgets';
+import { ancestorListIndentEm } from './styled-markdown';
+import { BULLET_MARKER_WIDTH_EM, LIST_LEVEL_INDENT_EM, TASK_MARKER_WIDTH_EM, orderedMarkerWidthEm } from './styled-widgets';
 
 function makeNoteState(doc: string, mode: EditorMode, anchor: number, head = anchor): EditorState {
   const base = createMarkdownEditorState({
@@ -563,8 +564,123 @@ describe('list-aware Tab and Shift+Tab indentation, ordered renumbering, and sur
     expect(serializeEditorDoc(firstRes.state)).toBe('1. Only');
   });
 
-  it('uses an increased Styled per-level list indent step wider than bullet and task markers', () => {
+  it('moves an item and its nested sub-items together on Tab and Shift+Tab without flattening or breaking CommonMark', () => {
+    // Bullet item with children: Tab keeps c and d nested under b.
+    const bulletTree = '- a\n- b\n  - c\n  - d\n- e';
+    let bt = makeNoteState(bulletTree, 'styled', '- a\n- b'.length);
+    bt = dispatchKey(bt, 'Tab').state;
+    expect(serializeEditorDoc(bt)).toBe('- a\n  - b\n    - c\n    - d\n- e');
+    expect(countListAncestorsAtLine(bt, 3)).toEqual({ ordered: 0, bullet: 3, code: false });
+
+    // Shift+Tab brings b and its children c, d back cleanly.
+    bt = dispatchKey(bt, 'Shift-Tab').state;
+    expect(serializeEditorDoc(bt)).toBe(bulletTree);
+
+    // Ordered item with nested child: Tab joins parent's sublist while keeping child nested under it.
+    const orderedTree = [
+      '1. a',
+      '   1. b',
+      '   2. c',
+      '2. d',
+      '   1. e',
+      '3. f',
+    ].join('\n');
+    let ot = makeNoteState(orderedTree, 'styled', '1. a\n   1. b\n   2. c\n2. d'.length);
+    ot = dispatchKey(ot, 'Tab').state;
+    expect(serializeEditorDoc(ot)).toBe([
+      '1. a',
+      '   1. b',
+      '   2. c',
+      '   3. d',
+      '      1. e',
+      '2. f',
+    ].join('\n'));
+    expect(countListAncestorsAtLine(ot, 5)).toEqual({ ordered: 3, bullet: 0, code: false });
+
+    // Shift+Tab on an item that has both its own child (`b1`) and a following sibling (`c`)
+    // moves `b1` with `b` while keeping `c` nested beneath `b` and renumbering cleanly.
+    const mixedShift = [
+      '1. a',
+      '   1. b',
+      '      1. b1',
+      '   2. c',
+      '2. d',
+    ].join('\n');
+    let ms = makeNoteState(mixedShift, 'styled', '1. a\n   1. b'.length);
+    ms = dispatchKey(ms, 'Shift-Tab').state;
+    expect(serializeEditorDoc(ms)).toBe([
+      '1. a',
+      '2. b',
+      '   1. b1',
+      '   2. c',
+      '3. d',
+    ].join('\n'));
+    expect(countListAncestorsAtLine(ms, 3)).toEqual({ ordered: 2, bullet: 0, code: false });
+    expect(countListAncestorsAtLine(ms, 4)).toEqual({ ordered: 2, bullet: 0, code: false });
+
+    // Wide parent marker (`-   a`, contentCol 4): Shift+Tab moves child `x` with `b` so `x` stays a valid CommonMark sublist.
+    const wideParent = '-   a\n    1. b\n       1. x';
+    let wp = makeNoteState(wideParent, 'styled', '-   a\n    1. b'.length);
+    wp = dispatchKey(wp, 'Shift-Tab').state;
+    expect(serializeEditorDoc(wp)).toBe('-   a\n1. b\n   1. x');
+    expect(countListAncestorsAtLine(wp, 3)).toEqual({ ordered: 2, bullet: 0, code: false });
+  });
+
+  it('supports Tab and Shift+Tab on loose lists separated by blank lines while still stopping renumbering at blank lines', () => {
+    const loose = '1. a\n\n2. b';
+    let state = makeNoteState(loose, 'styled', loose.length);
+    state = dispatchKey(state, 'Tab').state;
+    expect(serializeEditorDoc(state)).toBe('1. a\n\n   1. b');
+    expect(countListAncestorsAtLine(state, 3)).toEqual({ ordered: 2, bullet: 0, code: false });
+
+    state = dispatchKey(state, 'Shift-Tab').state;
+    expect(serializeEditorDoc(state)).toBe('1. a\n\n1. b');
+
+    // Items above the blank line are never renumbered, while siblings below the blank line stay clean.
+    const looseWithTail = '1. a\n2. b\n\n3. c\n4. d';
+    let lt = makeNoteState(looseWithTail, 'styled', '1. a\n2. b\n\n3. c'.length);
+    lt = dispatchKey(lt, 'Tab').state;
+    expect(serializeEditorDoc(lt)).toBe('1. a\n2. b\n\n   1. c\n3. d');
+
+    // Deep loose outdent steps out one nesting level (6 -> 3), not all the way to 0.
+    const deepLoose = '1. a\n   1. sub\n\n      1. deep';
+    let dl = makeNoteState(deepLoose, 'styled', deepLoose.length);
+    dl = dispatchKey(dl, 'Shift-Tab').state;
+    expect(serializeEditorDoc(dl)).toBe('1. a\n   1. sub\n\n   1. deep');
+  });
+
+  it('uses an increased Styled per-level list indent step that clears bullet, task, and multi-digit ordered parent markers', () => {
     expect(LIST_LEVEL_INDENT_EM).toBeGreaterThan(BULLET_MARKER_WIDTH_EM);
     expect(LIST_LEVEL_INDENT_EM).toBeGreaterThan(TASK_MARKER_WIDTH_EM);
+
+    const doc = [
+      '1. One',
+      '   1. Under one',
+      '10. Ten',
+      '    1. Under ten',
+      '100. Hundred',
+      '     1. Under hundred',
+      '- [ ] Parent task',
+      '  - [ ] Child task',
+    ].join('\n');
+    const state = makeNoteState(doc, 'styled', 0);
+    const tree = ensureSyntaxTree(state, state.doc.length, 50)!;
+
+    const indentAtLine = (lineNumber: number) => {
+      const line = state.doc.line(lineNumber);
+      let listItem: SyntaxNode | null = null;
+      for (let n: SyntaxNode | null = tree.resolveInner(line.to, -1); n; n = n.parent) {
+        if (n.name === 'ListItem') {
+          listItem = n;
+          break;
+        }
+      }
+      return ancestorListIndentEm(state, listItem?.parent ?? null);
+    };
+
+    expect(indentAtLine(2)).toBeGreaterThan(orderedMarkerWidthEm('1.'));
+    expect(indentAtLine(4)).toBeGreaterThan(orderedMarkerWidthEm('10.'));
+    expect(indentAtLine(6)).toBeGreaterThan(orderedMarkerWidthEm('100.'));
+    expect(indentAtLine(8)).toBeGreaterThan(TASK_MARKER_WIDTH_EM);
   });
 });

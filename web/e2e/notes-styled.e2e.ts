@@ -848,8 +848,10 @@ test('standardizes list Return and list Tab/Shift+Tab indentation with ordered r
   await expect(workbenchHost.locator('.cm-styled-number')).toHaveText(['1.', '2.']);
   const workbenchEditor = workbenchHost.locator('.cm-content');
   await workbenchEditor.click();
+  await expect(workbenchEditor).toBeFocused();
   await workbenchEditor.press('ControlOrMeta+End');
   await workbenchEditor.press('Tab');
   // Workbench Scratchpad leaves Tab for focus navigation rather than nesting the list.
+  await expect(workbenchEditor).not.toBeFocused();
   await expect(workbenchHost.locator('.cm-styled-number')).toHaveText(['1.', '2.']);
 });
