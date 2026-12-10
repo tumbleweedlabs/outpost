@@ -129,8 +129,10 @@ func (s *Service) threadMessagesTx(ctx context.Context, q *sqlcgen.Queries, work
 func (s *Service) joinNearestThreads(ctx context.Context, q *sqlcgen.Queries, workspaceID, accountID string, batch []threadRow) error {
 	sortThreadRows(batch)
 	now := db.FormatTime(s.clock.Now().UTC())
+	var touchedThreads []string
 	for _, r := range batch {
 		if r.ThreadID != "" {
+			touchedThreads = append(touchedThreads, r.ThreadID)
 			continue
 		}
 		own, refs := threading.Keys(threading.Message{
@@ -167,8 +169,9 @@ func (s *Service) joinNearestThreads(ctx context.Context, q *sqlcgen.Queries, wo
 		}); err != nil {
 			return err
 		}
+		touchedThreads = append(touchedThreads, threadID)
 	}
-	return nil
+	return syncThreadsDraftBumpTx(ctx, q, workspaceID, touchedThreads)
 }
 
 // rethreadAccount threads every stored message of a Mail Account from
@@ -365,6 +368,65 @@ func (s *Service) assignThreads(ctx context.Context, q *sqlcgen.Queries, workspa
 			return err
 		}
 		if err := repointSnoozesTx(ctx, q, workspaceID, old, to); err != nil {
+			return err
+		}
+	}
+	assignedThreads := make([]string, 0, len(used))
+	for tid := range used {
+		assignedThreads = append(assignedThreads, tid)
+	}
+	sort.Strings(assignedThreads)
+	return syncThreadsDraftBumpTx(ctx, q, workspaceID, assignedThreads)
+}
+
+// syncThreadDraftBumpTx recomputes draft_bumped_at and stored sort_at on the
+// messages of threadID so the newest non-draft message per non-draft/non-hidden
+// folder reflects the latest linked draft edit time (or clears the bump when no
+// linked draft remains).
+func syncThreadDraftBumpTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, threadID string) error {
+	if threadID == "" {
+		return nil
+	}
+	canonical, err := resolveThreadAliasTx(ctx, q, workspaceID, threadID)
+	if err != nil {
+		return err
+	}
+	if canonical == "" {
+		return nil
+	}
+	maxDraftAt, err := q.GetMailThreadLatestDraftAt(ctx, sqlcgen.GetMailThreadLatestDraftAtParams{
+		WorkspaceID: workspaceID,
+		ThreadID:    canonical,
+	})
+	if err != nil {
+		return err
+	}
+	if maxDraftAt == "" {
+		return q.ClearMailThreadDraftBump(ctx, sqlcgen.ClearMailThreadDraftBumpParams{
+			WorkspaceID: workspaceID,
+			ThreadID:    canonical,
+		})
+	}
+	return q.ApplyMailThreadDraftBump(ctx, sqlcgen.ApplyMailThreadDraftBumpParams{
+		DraftBumpedAt: maxDraftAt,
+		WorkspaceID:   workspaceID,
+		ThreadID:      canonical,
+	})
+}
+
+// syncThreadsDraftBumpTx refreshes draft_bumped_at and sort_at for each
+// distinct non-empty thread ID in threadIDs.
+func syncThreadsDraftBumpTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, threadIDs []string) error {
+	seen := make(map[string]struct{}, len(threadIDs))
+	for _, tid := range threadIDs {
+		if tid == "" {
+			continue
+		}
+		if _, ok := seen[tid]; ok {
+			continue
+		}
+		seen[tid] = struct{}{}
+		if err := syncThreadDraftBumpTx(ctx, q, workspaceID, tid); err != nil {
 			return err
 		}
 	}

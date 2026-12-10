@@ -7418,10 +7418,18 @@ export interface components {
             account_id: string;
             /** @description Every stored copy of this message (msg_...), one per folder it is in. */
             copy_ids: string[] | null;
+            /** @description Newest saved draft linked to the conversation (drf_... or msg_...). */
+            draft_id?: string;
+            /** @description Preview of the newest saved draft linked to the conversation. */
+            draft_snippet?: string;
+            /** @description When the newest saved draft linked to the conversation was last edited. */
+            draft_updated_at?: string;
             etag: string;
             folder_id: string;
             from?: components["schemas"]["MailAddress"];
             has_attachments: boolean;
+            /** @description True when this message row represents a conversation with at least one saved draft linked to it. */
+            has_draft?: boolean;
             has_html: boolean;
             id: string;
             is_answered: boolean;
@@ -7440,7 +7448,7 @@ export interface components {
             snippet: string;
             /** @description When its snoozed conversation comes back to the Inbox. Set on messages in a Snoozed folder. */
             snoozed_until?: string;
-            /** @description Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later. */
+            /** @description Where the message sorts in lists, newest first: received_at, resurfaced_at, or draft_bumped_at, whichever is latest. */
             sort_at: string;
             subject: string;
             /** @description Conversation (thr_...) the message belongs to. */
@@ -7453,8 +7461,21 @@ export interface components {
             account_id: string;
             /** @description True in mixed unified views (All Mail, Starred) when the conversation has at least one in-scope message eligible for move_to_inbox. */
             can_move_to_inbox?: boolean;
+            /**
+             * Format: int64
+             * @description Number of deduplicated saved drafts linked to the conversation.
+             */
+            draft_count?: number;
+            /** @description Newest saved draft linked to the conversation (drf_... or msg_...). */
+            draft_id?: string;
+            /** @description Preview of the newest saved draft linked to the conversation. */
+            draft_snippet?: string;
+            /** @description When the newest saved draft linked to the conversation was last edited. */
+            draft_updated_at?: string;
             from?: components["schemas"]["MailAddress"];
             has_attachments: boolean;
+            /** @description True when the conversation has at least one saved draft linked to it. */
+            has_draft?: boolean;
             /** @description Conversation identifier (thr_...). */
             id: string;
             is_flagged: boolean;
@@ -7480,7 +7501,7 @@ export interface components {
             snippet: string;
             /** @description When the conversation comes back to the Inbox, while it is snoozed. */
             snoozed_until?: string;
-            /** @description Where the conversation sorts, newest first: latest_at, or when it came back from Snooze if that is later. */
+            /** @description Where the conversation sorts, newest first: latest_at, when it came back from Snooze, or when its linked draft was last edited, whichever is latest. */
             sort_at: string;
             /** @description Subject of the conversation's first message. */
             subject: string;
@@ -7775,12 +7796,20 @@ export interface components {
             bcc: components["schemas"]["MailAddress"][] | null;
             body_fetched: boolean;
             cc: components["schemas"]["MailAddress"][] | null;
+            /** @description Newest saved draft linked to the conversation (drf_... or msg_...). */
+            draft_id?: string;
+            /** @description Preview of the newest saved draft linked to the conversation. */
+            draft_snippet?: string;
+            /** @description When the newest saved draft linked to the conversation was last edited. */
+            draft_updated_at?: string;
             etag: string;
             flags: string[] | null;
             folder_id: string;
             from?: components["schemas"]["MailAddress"];
             from_list: components["schemas"]["MailAddress"][] | null;
             has_attachments: boolean;
+            /** @description True when this message row represents a conversation with at least one saved draft linked to it. */
+            has_draft?: boolean;
             has_html: boolean;
             id: string;
             in_reply_to?: string;
@@ -7803,7 +7832,7 @@ export interface components {
             snippet: string;
             /** @description When its snoozed conversation comes back to the Inbox. Set on messages in a Snoozed folder. */
             snoozed_until?: string;
-            /** @description Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later. */
+            /** @description Where the message sorts in lists, newest first: received_at, resurfaced_at, or draft_bumped_at, whichever is latest. */
             sort_at: string;
             subject: string;
             text_body: string;
@@ -7851,10 +7880,18 @@ export interface components {
         };
         MailMessageSummary: {
             account_id: string;
+            /** @description Newest saved draft linked to the conversation (drf_... or msg_...). */
+            draft_id?: string;
+            /** @description Preview of the newest saved draft linked to the conversation. */
+            draft_snippet?: string;
+            /** @description When the newest saved draft linked to the conversation was last edited. */
+            draft_updated_at?: string;
             etag: string;
             folder_id: string;
             from?: components["schemas"]["MailAddress"];
             has_attachments: boolean;
+            /** @description True when this message row represents a conversation with at least one saved draft linked to it. */
+            has_draft?: boolean;
             has_html: boolean;
             id: string;
             is_answered: boolean;
@@ -7873,7 +7910,7 @@ export interface components {
             snippet: string;
             /** @description When its snoozed conversation comes back to the Inbox. Set on messages in a Snoozed folder. */
             snoozed_until?: string;
-            /** @description Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later. */
+            /** @description Where the message sorts in lists, newest first: received_at, resurfaced_at, or draft_bumped_at, whichever is latest. */
             sort_at: string;
             subject: string;
             /** @description Conversation (thr_...) the message belongs to. */
@@ -8013,6 +8050,12 @@ export interface components {
         };
         MailSearchHit: {
             account_id: string;
+            /** @description Newest saved draft linked to the conversation (drf_... or msg_...). */
+            draft_id?: string;
+            /** @description Preview of the newest saved draft linked to the conversation. */
+            draft_snippet?: string;
+            /** @description When the newest saved draft linked to the conversation was last edited. */
+            draft_updated_at?: string;
             etag: string;
             /** @description Matching text from the body, sender, recipients or attachment names. */
             excerpt?: components["schemas"]["HighlightedText"];
@@ -8023,6 +8066,8 @@ export interface components {
             folder_role: string;
             from?: components["schemas"]["MailAddress"];
             has_attachments: boolean;
+            /** @description True when this message row represents a conversation with at least one saved draft linked to it. */
+            has_draft?: boolean;
             has_html: boolean;
             id: string;
             is_answered: boolean;
@@ -8041,7 +8086,7 @@ export interface components {
             snippet: string;
             /** @description When its snoozed conversation comes back to the Inbox. Set on messages in a Snoozed folder. */
             snoozed_until?: string;
-            /** @description Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later. */
+            /** @description Where the message sorts in lists, newest first: received_at, resurfaced_at, or draft_bumped_at, whichever is latest. */
             sort_at: string;
             subject: string;
             subject_highlight: components["schemas"]["HighlightedText"];
