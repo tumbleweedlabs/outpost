@@ -1157,6 +1157,22 @@ func (s *Service) OpenRemoteDraft(ctx context.Context, workspaceID, userID, mess
 			}
 		}
 
+		parentMsgID, threadID := "", ""
+		sourceKind := ""
+		if inReplyTo != "" || len(refs) > 0 {
+			if parentMsgID, threadID, err = resolveDraftThreadByHeadersTx(ctx, q, workspaceID, msg.MailAccountID, msg.ID, inReplyTo, refs); err != nil {
+				return err
+			}
+			if threadID == "" && msg.ThreadID != "" {
+				if threadID, err = resolveThreadAliasTx(ctx, q, workspaceID, msg.ThreadID); err != nil {
+					return err
+				}
+			}
+			if parentMsgID != "" {
+				sourceKind = ReplyKindReply
+			}
+		}
+
 		draftID, err := id.New(id.PrefixMailDraft)
 		if err != nil {
 			return err
@@ -1179,6 +1195,9 @@ func (s *Service) OpenRemoteDraft(ctx context.Context, workspaceID, userID, mess
 			Snippet:           snippet,
 			InReplyTo:         inReplyTo,
 			ReferencesJson:    string(refsJSON),
+			SourceMessageID:   parentMsgID,
+			SourceKind:        sourceKind,
+			ThreadID:          threadID,
 			RemoteAccountID:   msg.MailAccountID,
 			RemoteFolderName:  folder.ImapName,
 			RemoteUidvalidity: msg.Uidvalidity,
@@ -1206,7 +1225,7 @@ func (s *Service) OpenRemoteDraft(ctx context.Context, workspaceID, userID, mess
 			return err
 		}
 		out = draftFromRow(row)
-		draftCh, err := s.appendDraftChangeTx(ctx, q, workspaceID, row.ID, out.ETag, wsync.OpUpsert)
+		draftCh, err := s.appendDraftChangeTx(ctx, q, workspaceID, row.ID, row.ThreadID, out.ETag, wsync.OpUpsert)
 		if err != nil {
 			return err
 		}
@@ -1231,44 +1250,12 @@ func (s *Service) OpenRemoteDraft(ctx context.Context, workspaceID, userID, mess
 	return out, nil
 }
 
-// ListDraftsView returns Outpost's drafts merged with remote drafts synced into
-// each account's Drafts folder (without duplicates), newest first, with a total
-// count and per-account counts.
-func (s *Service) ListDraftsView(ctx context.Context, workspaceID string, params DraftsViewParams) (MailDraftsViewPage, error) {
-	normLimit, err := pagination.NormalizeLimit(params.Limit)
-	if err != nil {
-		return MailDraftsViewPage{}, fmt.Errorf("%w: %v", ErrInvalidMessage, err)
-	}
-	accountID := strings.TrimSpace(params.AccountID)
-	if accountID != "" {
-		if _, err := s.GetAccount(ctx, workspaceID, accountID); err != nil {
-			return MailDraftsViewPage{}, err
-		}
-	}
-	beforeAt, beforeID := firstPageReceivedAt, firstPageID
-	if cur := strings.TrimSpace(params.Cursor); cur != "" {
-		c, err := pagination.DecodeCursor(cur)
-		if err != nil || (!id.IsValid(id.PrefixMailDraft, c.ID) && !id.IsValid(id.PrefixMessage, c.ID)) {
-			return MailDraftsViewPage{}, fmt.Errorf("%w: invalid pagination cursor", ErrInvalidMessage)
-		}
-		beforeAt, beforeID = c.Timestamp, c.ID
-	}
-
-	// CTE unifying local drafts and unowned remote messages in Drafts folders.
-	// Note: remote messages owned by mail_drafts, unsent mail_outbox, or
-	// pending mail_draft_remote_deletes are excluded so one draft never shows
-	// twice or lingers during Undo Send.
-	const draftsUnionCTE = `
-WITH all_drafts (kind, id, account_id, to_json, subject, snippet, sort_at) AS (
-    SELECT 'draft', d.id, d.mail_account_id, d.to_json, d.subject, d.snippet, d.updated_at
-    FROM mail_drafts d
-    WHERE d.workspace_id = ?
-    UNION ALL
-    SELECT 'message', m.id, m.mail_account_id, m.to_json, m.subject, m.snippet, m.received_at
-    FROM mail_messages m
-    JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
-    WHERE m.workspace_id = ?
-      AND f.role = 'drafts'
+// unownedRemoteDraftWhere filters mail_messages rows (aliased as m, joined with
+// mail_folders aliased as f) to exclude remote copies owned by mail_drafts,
+// unsent mail_outbox entries, or pending mail_draft_remote_deletes. Shared by
+// ListDraftsView and GetConversation.drafts so an Outpost draft never shows
+// twice or lingers during Undo Send.
+const unownedRemoteDraftWhere = `
       AND NOT EXISTS (
           SELECT 1 FROM mail_drafts d
           WHERE d.workspace_id = m.workspace_id
@@ -1297,7 +1284,43 @@ WITH all_drafts (kind, id, account_id, to_json, subject, snippet, sort_at) AS (
                 (rd.uid > 0 AND rd.uidvalidity = m.uidvalidity AND rd.uid = m.uid)
                 OR (m.message_id_header <> '' AND rd.message_id_header = m.message_id_header)
             )
-      )
+      )`
+
+// ListDraftsView returns Outpost's drafts merged with remote drafts synced into
+// each account's Drafts folder (without duplicates), newest first, with a total
+// count and per-account counts.
+func (s *Service) ListDraftsView(ctx context.Context, workspaceID string, params DraftsViewParams) (MailDraftsViewPage, error) {
+	normLimit, err := pagination.NormalizeLimit(params.Limit)
+	if err != nil {
+		return MailDraftsViewPage{}, fmt.Errorf("%w: %v", ErrInvalidMessage, err)
+	}
+	accountID := strings.TrimSpace(params.AccountID)
+	if accountID != "" {
+		if _, err := s.GetAccount(ctx, workspaceID, accountID); err != nil {
+			return MailDraftsViewPage{}, err
+		}
+	}
+	beforeAt, beforeID := firstPageReceivedAt, firstPageID
+	if cur := strings.TrimSpace(params.Cursor); cur != "" {
+		c, err := pagination.DecodeCursor(cur)
+		if err != nil || (!id.IsValid(id.PrefixMailDraft, c.ID) && !id.IsValid(id.PrefixMessage, c.ID)) {
+			return MailDraftsViewPage{}, fmt.Errorf("%w: invalid pagination cursor", ErrInvalidMessage)
+		}
+		beforeAt, beforeID = c.Timestamp, c.ID
+	}
+
+	// CTE unifying local drafts and unowned remote messages in Drafts folders.
+	const draftsUnionCTE = `
+WITH all_drafts (kind, id, account_id, to_json, subject, snippet, sort_at) AS (
+    SELECT 'draft', d.id, d.mail_account_id, d.to_json, d.subject, d.snippet, d.updated_at
+    FROM mail_drafts d
+    WHERE d.workspace_id = ?
+    UNION ALL
+    SELECT 'message', m.id, m.mail_account_id, m.to_json, m.subject, m.snippet, m.received_at
+    FROM mail_messages m
+    JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
+    WHERE m.workspace_id = ?
+      AND f.role = 'drafts'` + unownedRemoteDraftWhere + `
 )`
 
 	out := MailDraftsViewPage{

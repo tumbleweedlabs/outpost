@@ -230,6 +230,28 @@ func (s *Service) UndoSend(ctx context.Context, workspaceID, userID, outboxID st
 			syncedVersion = restoredVersion
 			needsSync = false
 		}
+		threadID := saved.ThreadID
+		if threadID != "" {
+			var terr error
+			if threadID, terr = resolveThreadAliasTx(ctx, q, workspaceID, threadID); terr != nil {
+				return nil, terr
+			}
+		} else if saved.SourceMessageID != "" {
+			if srcMsg, merr := q.GetMailMessage(ctx, sqlcgen.GetMailMessageParams{WorkspaceID: workspaceID, ID: saved.SourceMessageID}); merr == nil && srcMsg.ThreadID != "" {
+				var terr error
+				if threadID, terr = resolveThreadAliasTx(ctx, q, workspaceID, srcMsg.ThreadID); terr != nil {
+					return nil, terr
+				}
+			} else if merr != nil && !errors.Is(merr, sql.ErrNoRows) {
+				return nil, merr
+			}
+		}
+		if threadID == "" && (saved.InReplyTo != "" || len(refs) > 0) {
+			var terr error
+			if _, threadID, terr = resolveDraftThreadByHeadersTx(ctx, q, workspaceID, row.MailAccountID, "", saved.InReplyTo, refs); terr != nil {
+				return nil, terr
+			}
+		}
 		draft, err := q.RestoreMailDraft(ctx, sqlcgen.RestoreMailDraftParams{
 			ID:                draftID,
 			WorkspaceID:       workspaceID,
@@ -257,6 +279,7 @@ func (s *Service) UndoSend(ctx context.Context, workspaceID, userID, outboxID st
 			PendingSyncMessageID: row.RemoteDraftPendingMessageID,
 			PlainText:            saved.PlainText,
 			IdentityID:           saved.IdentityID,
+			ThreadID:             threadID,
 			Version:              restoredVersion,
 			CreatedAt:            orNow(saved.CreatedAt, now),
 			UpdatedAt:            now,
@@ -272,7 +295,7 @@ func (s *Service) UndoSend(ctx context.Context, workspaceID, userID, outboxID st
 		if out, err = withAttachmentsTx(ctx, q, workspaceID, draftFromRow(draft)); err != nil {
 			return nil, err
 		}
-		change, err := s.appendDraftChangeTx(ctx, q, workspaceID, draft.ID, out.ETag, wsync.OpUpsert)
+		change, err := s.appendDraftChangeTx(ctx, q, workspaceID, draft.ID, draft.ThreadID, out.ETag, wsync.OpUpsert)
 		if err != nil {
 			return nil, err
 		}

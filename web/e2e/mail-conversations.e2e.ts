@@ -175,3 +175,88 @@ test('lists one row per message when conversation grouping is off', async ({ pag
   await expect(readingPane.getByTestId('mail-message-body')).toContainText('See you at the trailhead at seven.');
   await expect(readingPane.locator('details')).toHaveCount(0);
 });
+
+test('renders saved reply drafts as cards at the top of the open conversation with resume and discard', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, { mail_mark_read_delay: 'manual' });
+  await seedTripConversation(fakeMail);
+  // Also deliver an unowned remote IMAP reply draft started on another device.
+  await fakeMail.deliverMessage({
+    mailbox: 'Drafts',
+    from: fakeMail.username,
+    to: ['Samira Chen <samira@studio.example>'],
+    subject: 'Re: Ridge trip plan',
+    body: 'Remote phone draft: bringing extra headlamps.',
+    headers: {
+      'Message-ID': '<trip-remote-draft@phone.example>',
+      'In-Reply-To': '<trip-3@studio.example>',
+      References: '<trip-1@studio.example> <trip-2@outpost.example> <trip-3@studio.example>',
+    },
+    date: hoursAgo(0.5),
+    flags: ['\\Draft', '\\Seen'],
+  });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  const readingPane = page.getByTestId('mail-reading-pane');
+  const trip = listPane.getByRole('button', { name: /Ridge trip plan/ });
+  await expect(trip).toBeVisible();
+  await trip.click();
+  await expect(readingPane.getByRole('heading', { name: 'Ridge trip plan', exact: true })).toBeVisible();
+
+  // Draft messages are excluded from the message list and rendered as draft cards above it.
+  const messageList = readingPane.getByRole('list', { name: 'Messages, newest first' });
+  await expect(messageList.locator('details')).toHaveCount(3);
+
+  const draftCards = readingPane.getByTestId('mail-thread-draft-card');
+  await expect(draftCards).toHaveCount(1);
+  const remoteCard = draftCards.first();
+  await expect(remoteCard).toContainText('Draft');
+  await expect(remoteCard).toContainText('Samira Chen');
+  await expect(remoteCard).toContainText('Remote phone draft: bringing extra headlamps.');
+
+  // Draft cards render above the newest received message in the conversation.
+  const cardBox = await remoteCard.boundingBox();
+  const listBox = await messageList.boundingBox();
+  expect(cardBox).not.toBeNull();
+  expect(listBox).not.toBeNull();
+  expect(cardBox!.y).toBeLessThan(listBox!.y);
+
+  // Resume editing the remote IMAP draft promotes it, hides its card, and opens the inline composer.
+  await remoteCard.getByRole('button', { name: 'Resume editing', exact: true }).click();
+  const inlineSheet = readingPane.getByTestId('compose-sheet');
+  await expect(inlineSheet).toBeVisible();
+  await expect(inlineSheet.getByTestId('compose-body')).toContainText('Remote phone draft: bringing extra headlamps.');
+  await expect(draftCards).toHaveCount(0);
+
+  // Edit the draft and close the inline composer: it saves and reappears as a local draft card.
+  await inlineSheet.getByTestId('compose-body').click();
+  await page.keyboard.type(' Count me in for seven.');
+  await inlineSheet.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(inlineSheet).toHaveCount(0);
+
+  await expect(draftCards).toHaveCount(1);
+  const localCard = draftCards.first();
+  await expect(localCard).toHaveAttribute('data-draft-kind', 'draft');
+  await expect(localCard).toContainText('Draft');
+  await expect(localCard).toContainText('Count me in for seven.');
+
+  // Resume editing the local drf_ draft hides the card and reopens the inline composer.
+  await localCard.getByRole('button', { name: 'Resume editing', exact: true }).click();
+  await expect(inlineSheet).toBeVisible();
+  await expect(inlineSheet.getByTestId('compose-body')).toContainText('Count me in for seven.');
+  await expect(draftCards).toHaveCount(0);
+
+  // Closing restores the card; Discard removes it cleanly.
+  await inlineSheet.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(inlineSheet).toHaveCount(0);
+  await expect(draftCards).toHaveCount(1);
+  await draftCards.first().getByRole('button', { name: 'Discard', exact: true }).click();
+  await expect(draftCards).toHaveCount(0);
+});

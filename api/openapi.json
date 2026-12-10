@@ -6157,6 +6157,13 @@
           "account_id": {
             "type": "string"
           },
+          "drafts": {
+            "description": "Deduplicated drafts linked to this conversation, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/MailThreadDraftResource"
+            },
+            "type": "array"
+          },
           "id": {
             "type": "string"
           },
@@ -6177,7 +6184,8 @@
           "id",
           "account_id",
           "subject",
-          "messages"
+          "messages",
+          "drafts"
         ],
         "type": "object"
       },
@@ -6630,6 +6638,10 @@
             "type": "string"
           },
           "subject": {
+            "type": "string"
+          },
+          "thread_id": {
+            "description": "Conversation this draft belongs to (thr_...), or empty for a standalone draft.",
             "type": "string"
           },
           "to": {
@@ -8387,6 +8399,65 @@
         "required": [
           "message_ids",
           "moved"
+        ],
+        "type": "object"
+      },
+      "MailThreadDraftResource": {
+        "additionalProperties": false,
+        "properties": {
+          "cc": {
+            "items": {
+              "$ref": "#/components/schemas/MailAddress"
+            },
+            "type": "array"
+          },
+          "id": {
+            "description": "Draft identifier (drf_...) for kind=draft or synced message identifier (msg_...) for kind=message.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "Whether this draft lives in Outpost (draft) or is an unowned remote copy in Drafts (message).",
+            "enum": [
+              "draft",
+              "message"
+            ],
+            "type": "string"
+          },
+          "snippet": {
+            "type": "string"
+          },
+          "source_kind": {
+            "description": "reply, reply_all, forward, or empty for a remote draft.",
+            "enum": [
+              "",
+              "reply",
+              "reply_all",
+              "forward"
+            ],
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "to": {
+            "items": {
+              "$ref": "#/components/schemas/MailAddress"
+            },
+            "type": "array"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "source_kind",
+          "to",
+          "cc",
+          "subject",
+          "snippet",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -36350,7 +36421,7 @@
             "oauthBearer": []
           }
         ],
-        "summary": "Get every message of a mail conversation once, newest first",
+        "summary": "Get every non-draft message of a mail conversation once and its linked drafts, newest first",
         "tags": [
           "Mail"
         ]
