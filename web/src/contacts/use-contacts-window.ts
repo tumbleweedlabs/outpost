@@ -13,18 +13,13 @@ export type ContactJump = components['schemas']['ContactJump'];
 export interface WindowAnchor {
   offset: number;
   cursor?: string;
+  letter?: string;
 }
-
-export type WindowPageParam =
-  | { direction: 'after'; cursor?: string; initial?: boolean }
-  | { direction: 'before'; cursor: string };
 
 export interface ContactWindowPage {
   items: ContactSummary[];
   next_cursor: string | null;
   has_more: boolean;
-  direction: 'after' | 'before';
-  initial?: boolean;
 }
 
 export interface UseContactsWindowOptions {
@@ -48,56 +43,79 @@ export function contactsWindowQueryKey(
   sort: ContactSort,
   groupID: string,
   anchorCursor: string,
+  direction: 'after' | 'before' = 'after',
 ) {
-  return [...contactsQueryRoot(userID), 'list', bookID, 'window', sort, groupID, anchorCursor] as const;
+  return [...contactsQueryRoot(userID), 'list', bookID, 'window', sort, groupID, anchorCursor, direction] as const;
 }
 
-export function getNextWindowPageParam(lastPage: ContactWindowPage): WindowPageParam | undefined {
-  return lastPage.direction === 'after' && lastPage.has_more && lastPage.next_cursor
-    ? { direction: 'after', cursor: lastPage.next_cursor }
-    : undefined;
+export function getDirectionalNextPageParam(lastPage: ContactWindowPage): string | undefined {
+  return lastPage.has_more && lastPage.next_cursor ? lastPage.next_cursor : undefined;
 }
 
-export function getPreviousWindowPageParam(
-  firstPage: ContactWindowPage,
-  anchor: WindowAnchor,
-): WindowPageParam | undefined {
-  if (firstPage.direction === 'before') {
-    return firstPage.has_more && firstPage.next_cursor
-      ? { direction: 'before', cursor: firstPage.next_cursor }
-      : undefined;
-  }
-  if (anchor.offset > 0 && anchor.cursor) {
-    return { direction: 'before', cursor: anchor.cursor };
-  }
-  return undefined;
-}
-
-export function flattenWindowPages(pages: readonly ContactWindowPage[] | undefined): {
-  rawRows: ContactSummary[];
-  beforeCount: number;
-} {
-  if (!pages || pages.length === 0) {
+/**
+ * Merges backward pages (stored newest-boundary-first in beforeQuery) and
+ * forward pages (stored anchor-first in afterQuery) into one ascending slice.
+ */
+export function mergeDirectionalPages(
+  beforePages: readonly ContactWindowPage[] | undefined,
+  afterPages: readonly ContactWindowPage[] | undefined,
+): { rawRows: ContactSummary[]; beforeCount: number } {
+  const hasBefore = Boolean(beforePages && beforePages.length > 0);
+  const hasAfter = Boolean(afterPages && afterPages.length > 0);
+  if (!hasBefore && !hasAfter) {
     return { rawRows: emptyRows, beforeCount: 0 };
   }
   const flat: ContactSummary[] = [];
-  let before = 0;
-  for (const page of pages) {
-    if (page.direction === 'before') before += page.items.length;
-    for (const item of page.items) flat.push(item);
+  let beforeCount = 0;
+  if (beforePages) {
+    // beforePages[0] is immediately before the anchor; beforePages[len-1] is closest to offset 0.
+    // Within each page, items are already in ascending display order.
+    for (let i = beforePages.length - 1; i >= 0; i--) {
+      for (const item of beforePages[i]!.items) {
+        flat.push(item);
+        beforeCount++;
+      }
+    }
   }
-  return { rawRows: flat, beforeCount: before };
+  if (afterPages) {
+    for (const page of afterPages) {
+      for (const item of page.items) flat.push(item);
+    }
+  }
+  return { rawRows: flat, beforeCount };
+}
+
+/**
+ * Resolves the anchor's live 0-based offset against the latest server index so
+ * inserts or deletes above a jump point never misalign loaded rows or letters.
+ */
+export function resolveEffectiveAnchorOffset(
+  anchor: WindowAnchor,
+  sections: readonly ContactIndexSection[] | undefined,
+): number {
+  if (anchor.offset <= 0) return 0;
+  if (sections && sections.length > 0) {
+    if (anchor.cursor) {
+      const exact = sections.find((sec) => sec.start_cursor === anchor.cursor);
+      if (exact) return exact.offset;
+    }
+    if (anchor.letter) {
+      const byLetter = sections.find((sec) => sec.letter === anchor.letter);
+      if (byLetter) return byLetter.offset;
+    }
+  }
+  return anchor.offset;
 }
 
 export function resolveWindowStartOffset(
-  pages: readonly ContactWindowPage[] | undefined,
-  anchor: WindowAnchor,
+  hasLoadedAfter: boolean,
+  effectiveAnchorOffset: number,
   beforeCount: number,
   hasPreviousPage: boolean,
 ): number {
-  if (!pages || pages.length === 0) return anchor.offset;
+  if (!hasLoadedAfter) return effectiveAnchorOffset;
   if (!hasPreviousPage) return 0;
-  return Math.max(0, anchor.offset - beforeCount);
+  return Math.max(0, effectiveAnchorOffset - beforeCount);
 }
 
 export function resolveJumpAnchor(
@@ -111,7 +129,7 @@ export function resolveJumpAnchor(
   if (offset === 0 || !target.cursor) {
     return { offset: 0 };
   }
-  return { offset, cursor: target.cursor };
+  return { offset, cursor: target.cursor, letter: target.letter };
 }
 
 export function useContactsWindow({
@@ -123,11 +141,20 @@ export function useContactsWindow({
 }: UseContactsWindowOptions) {
   const queryClient = useQueryClient();
   const scopeKey = `${userID}|${bookID}|${groupID}|${sort}`;
-  const [anchorState, setAnchorState] = useState<{ scopeKey: string; anchor: WindowAnchor }>(() => ({
+  const [anchorState, setAnchorState] = useState<{
+    scopeKey: string;
+    anchor: WindowAnchor;
+    beforeEnabled: boolean;
+  }>(() => ({
     scopeKey,
     anchor: { offset: 0 },
+    beforeEnabled: false,
   }));
-  const anchor = anchorState.scopeKey === scopeKey ? anchorState.anchor : { offset: 0 };
+  const [isLoadingTop, setIsLoadingTop] = useState(false);
+
+  const inScope = anchorState.scopeKey === scopeKey;
+  const anchor = inScope ? anchorState.anchor : { offset: 0 };
+  const beforeEnabled = inScope ? anchorState.beforeEnabled : false;
   const anchorCursorKey = anchor.offset > 0 && anchor.cursor ? anchor.cursor : '';
 
   const scopeRef = useRef(scopeKey);
@@ -142,35 +169,37 @@ export function useContactsWindow({
     })),
   });
 
-  // If the list shrinks below the current jump anchor (e.g. via delete or SSE), reset to the top.
+  const sections = index.data?.sections ?? emptySections;
   const totalCount = index.data?.total_count;
+  const effectiveAnchorOffset = useMemo(
+    () => resolveEffectiveAnchorOffset(anchor, index.isSuccess ? sections : undefined),
+    [anchor, index.isSuccess, sections],
+  );
+
+  // If the list shrinks below the current jump anchor (e.g. via delete or SSE), reset to the top.
   useEffect(() => {
-    if (totalCount !== undefined && anchor.offset > 0 && anchor.offset >= totalCount) {
-      setAnchorState({ scopeKey, anchor: { offset: 0 } });
+    if (totalCount !== undefined && effectiveAnchorOffset > 0 && effectiveAnchorOffset >= totalCount) {
+      setAnchorState({ scopeKey, anchor: { offset: 0 }, beforeEnabled: false });
     }
-  }, [totalCount, anchor.offset, scopeKey]);
+  }, [totalCount, effectiveAnchorOffset, scopeKey]);
 
-  const initialPageParam: WindowPageParam = anchorCursorKey
-    ? { direction: 'after', cursor: anchorCursorKey, initial: true }
-    : { direction: 'after', cursor: undefined, initial: true };
-
-  const windowQuery = useInfiniteQuery<
+  const afterQuery = useInfiniteQuery<
     ContactWindowPage,
     Error,
-    InfiniteData<ContactWindowPage, WindowPageParam>,
+    InfiniteData<ContactWindowPage, string | undefined>,
     ReturnType<typeof contactsWindowQueryKey>,
-    WindowPageParam
+    string | undefined
   >({
-    queryKey: contactsWindowQueryKey(userID, bookID, sort, groupID, anchorCursorKey),
+    queryKey: contactsWindowQueryKey(userID, bookID, sort, groupID, anchorCursorKey, 'after'),
     enabled: Boolean(bookID),
-    initialPageParam,
+    initialPageParam: anchorCursorKey || undefined,
     queryFn: async ({ pageParam, signal }) => {
       const page = requireData(await apiClient.GET('/api/v1/address-books/{id}/contacts', {
         params: {
           path: { id: bookID },
           query: {
-            cursor: pageParam.cursor,
-            direction: pageParam.direction,
+            cursor: pageParam,
+            direction: 'after',
             sort,
             group_id: groupID || undefined,
           },
@@ -181,21 +210,60 @@ export function useContactsWindow({
         items: page.items ?? [],
         next_cursor: page.next_cursor ?? null,
         has_more: page.has_more,
-        direction: pageParam.direction,
-        initial: pageParam.direction === 'after' ? pageParam.initial : false,
       };
     },
-    getNextPageParam: getNextWindowPageParam,
-    getPreviousPageParam: (firstPage) => getPreviousWindowPageParam(firstPage, anchor),
+    getNextPageParam: getDirectionalNextPageParam,
   });
 
-  const pages = windowQuery.data?.pages;
-  const { rawRows, beforeCount } = useMemo(() => flattenWindowPages(pages), [pages]);
+  // Separate infinite query for backward pages so refetches replay BOTH directions cleanly.
+  const beforeQuery = useInfiniteQuery<
+    ContactWindowPage,
+    Error,
+    InfiniteData<ContactWindowPage, string>,
+    ReturnType<typeof contactsWindowQueryKey>,
+    string
+  >({
+    queryKey: contactsWindowQueryKey(userID, bookID, sort, groupID, anchorCursorKey, 'before'),
+    enabled: Boolean(bookID && anchorCursorKey && beforeEnabled),
+    initialPageParam: anchorCursorKey,
+    queryFn: async ({ pageParam, signal }) => {
+      const page = requireData(await apiClient.GET('/api/v1/address-books/{id}/contacts', {
+        params: {
+          path: { id: bookID },
+          query: {
+            cursor: pageParam,
+            direction: 'before',
+            sort,
+            group_id: groupID || undefined,
+          },
+        },
+        signal,
+      }));
+      return {
+        items: page.items ?? [],
+        next_cursor: page.next_cursor ?? null,
+        has_more: page.has_more,
+      };
+    },
+    getNextPageParam: getDirectionalNextPageParam,
+  });
 
-  const hasPreviousPage = Boolean(windowQuery.hasPreviousPage);
+  const { rawRows, beforeCount } = useMemo(
+    () => mergeDirectionalPages(beforeEnabled ? beforeQuery.data?.pages : undefined, afterQuery.data?.pages),
+    [beforeEnabled, beforeQuery.data?.pages, afterQuery.data?.pages],
+  );
+
+  const hasPreviousPage = Boolean(
+    anchorCursorKey && (
+      !beforeEnabled ||
+      beforeQuery.isPending ||
+      beforeQuery.isError ||
+      beforeQuery.hasNextPage
+    ),
+  );
   const windowStartOffset = useMemo(
-    () => resolveWindowStartOffset(pages, anchor, beforeCount, hasPreviousPage),
-    [pages, anchor, beforeCount, hasPreviousPage],
+    () => resolveWindowStartOffset(Boolean(afterQuery.data?.pages.length), effectiveAnchorOffset, beforeCount, hasPreviousPage),
+    [afterQuery.data?.pages.length, effectiveAnchorOffset, beforeCount, hasPreviousPage],
   );
 
   const rows = useMemo(
@@ -210,104 +278,121 @@ export function useContactsWindow({
   const jumpTo = useCallback((target: WindowAnchor) => {
     const next = resolveJumpAnchor(target, windowBoundsRef.current);
     if (!next) return;
-    setAnchorState({ scopeKey: scopeRef.current, anchor: next });
+    setAnchorState({ scopeKey: scopeRef.current, anchor: next, beforeEnabled: false });
   }, []);
+
+  const fetchNextPage = useCallback(() => {
+    return afterQuery.fetchNextPage({ cancelRefetch: false });
+  }, [afterQuery]);
+
+  const fetchPreviousPage = useCallback(() => {
+    if (!anchorCursorKey) return Promise.resolve();
+    if (!beforeEnabled) {
+      setAnchorState((prev) => (
+        prev.scopeKey === scopeRef.current
+          ? { ...prev, beforeEnabled: true }
+          : prev
+      ));
+      return Promise.resolve();
+    }
+    if (beforeQuery.isError && !beforeQuery.data) {
+      return beforeQuery.refetch();
+    }
+    return beforeQuery.fetchNextPage({ cancelRefetch: false });
+  }, [anchorCursorKey, beforeEnabled, beforeQuery]);
 
   const ensureTopLoaded = useCallback(async (limit: number): Promise<boolean> => {
     if (!bookID) return false;
     const startScope = scopeRef.current;
-    const topKey = contactsWindowQueryKey(userID, bookID, sort, groupID, '');
-
-    // If the window already starts at offset 0 (whether initial or scrolled up to 0),
-    // continue paging forward on the active query.
-    if (windowBoundsRef.current.windowStartOffset === 0 && windowQuery.data) {
-      let currentPages = windowQuery.data.pages;
-      let hasMore = Boolean(windowQuery.hasNextPage);
-      let loaded = currentPages.reduce((sum, p) => sum + p.items.length, 0);
-      while (hasMore && loaded < limit) {
-        const next = await windowQuery.fetchNextPage();
-        if (next.isError || scopeRef.current !== startScope) return false;
-        currentPages = next.data?.pages ?? [];
-        hasMore = Boolean(next.hasNextPage);
-        loaded = currentPages.reduce((sum, p) => sum + p.items.length, 0);
-      }
-      return scopeRef.current === startScope;
-    }
-
-    // Otherwise load forward from the top into the top-anchored query cache and switch to it.
-    setAnchorState({ scopeKey: startScope, anchor: { offset: 0 } });
-    const existing = queryClient.getQueryData<InfiniteData<ContactWindowPage, WindowPageParam>>(topKey);
-    const loadedPages: ContactWindowPage[] = existing ? [...existing.pages] : [];
-    const pageParams: WindowPageParam[] = existing ? [...existing.pageParams] : [];
-    let loaded = loadedPages.reduce((sum, p) => sum + p.items.length, 0);
-
+    const topAfterKey = contactsWindowQueryKey(userID, bookID, sort, groupID, '', 'after');
+    setIsLoadingTop(true);
     try {
-      if (loadedPages.length === 0) {
-        const first = requireData(await apiClient.GET('/api/v1/address-books/{id}/contacts', {
-          params: {
-            path: { id: bookID },
-            query: { direction: 'after', sort, group_id: groupID || undefined },
-          },
-        }));
-        if (scopeRef.current !== startScope) return false;
-        const page: ContactWindowPage = {
-          items: first.items ?? [],
-          next_cursor: first.next_cursor ?? null,
-          has_more: first.has_more,
-          direction: 'after',
-          initial: true,
-        };
-        loadedPages.push(page);
-        pageParams.push({ direction: 'after', cursor: undefined, initial: true });
-        loaded += page.items.length;
+      // If the window already starts at offset 0 (whether initial or scrolled up to 0),
+      // continue paging forward on the active query without discarding loaded rows.
+      if (windowBoundsRef.current.windowStartOffset === 0 && afterQuery.data) {
+        let hasMore = Boolean(afterQuery.hasNextPage);
+        let loaded = windowBoundsRef.current.rawLength;
+        while (hasMore && loaded < limit) {
+          const next = await afterQuery.fetchNextPage({ cancelRefetch: false });
+          if (next.isError || scopeRef.current !== startScope) return false;
+          hasMore = Boolean(next.hasNextPage);
+          const afterCount = (next.data?.pages ?? []).reduce((sum, p) => sum + p.items.length, 0);
+          loaded = beforeCount + afterCount;
+        }
+        return scopeRef.current === startScope;
       }
 
-      while (loaded < limit) {
-        const last = loadedPages[loadedPages.length - 1];
-        if (!last || !last.has_more || !last.next_cursor) break;
-        const nextCursor = last.next_cursor;
-        const next = requireData(await apiClient.GET('/api/v1/address-books/{id}/contacts', {
-          params: {
-            path: { id: bookID },
-            query: { cursor: nextCursor, direction: 'after', sort, group_id: groupID || undefined },
-          },
-        }));
-        if (scopeRef.current !== startScope) return false;
-        const page: ContactWindowPage = {
-          items: next.items ?? [],
-          next_cursor: next.next_cursor ?? null,
-          has_more: next.has_more,
-          direction: 'after',
-        };
-        loadedPages.push(page);
-        pageParams.push({ direction: 'after', cursor: nextCursor });
-        loaded += page.items.length;
-      }
+      // From a jumped window: cancel any in-flight top query and atomically fetch fresh pages
+      // from offset 0 via QueryClient before switching anchor so nothing races or stitches stale pages.
+      await queryClient.cancelQueries({ queryKey: topAfterKey });
+      await queryClient.fetchInfiniteQuery<
+        ContactWindowPage,
+        Error,
+        InfiniteData<ContactWindowPage, string | undefined>,
+        ReturnType<typeof contactsWindowQueryKey>,
+        string | undefined
+      >({
+        queryKey: topAfterKey,
+        initialPageParam: undefined,
+        staleTime: 0,
+        pages: Math.max(1, Math.ceil(limit / 50)),
+        queryFn: async ({ pageParam, signal }) => {
+          const page = requireData(await apiClient.GET('/api/v1/address-books/{id}/contacts', {
+            params: {
+              path: { id: bookID },
+              query: {
+                cursor: pageParam,
+                direction: 'after',
+                sort,
+                group_id: groupID || undefined,
+              },
+            },
+            signal,
+          }));
+          return {
+            items: page.items ?? [],
+            next_cursor: page.next_cursor ?? null,
+            has_more: page.has_more,
+          };
+        },
+        getNextPageParam: (lastPage, allPages) => {
+          const totalLoaded = allPages.reduce((sum, p) => sum + p.items.length, 0);
+          if (totalLoaded >= limit) return undefined;
+          return getDirectionalNextPageParam(lastPage);
+        },
+      });
+      if (scopeRef.current !== startScope) return false;
+      setAnchorState({ scopeKey: startScope, anchor: { offset: 0 }, beforeEnabled: false });
+      return true;
     } catch {
       return false;
+    } finally {
+      setIsLoadingTop(false);
     }
-
-    if (scopeRef.current !== startScope) return false;
-    queryClient.setQueryData<InfiniteData<ContactWindowPage, WindowPageParam>>(topKey, {
-      pages: loadedPages,
-      pageParams,
-    });
-    return true;
-  }, [bookID, groupID, queryClient, sort, userID, windowQuery]);
+  }, [afterQuery, beforeCount, bookID, groupID, queryClient, sort, userID]);
 
   const refetch = useCallback(async () => {
-    await Promise.all([index.refetch(), windowQuery.refetch()]);
-  }, [index, windowQuery]);
+    const tasks: Promise<unknown>[] = [index.refetch(), afterQuery.refetch()];
+    if (beforeEnabled && anchorCursorKey) tasks.push(beforeQuery.refetch());
+    await Promise.all(tasks);
+  }, [index, afterQuery, beforeEnabled, anchorCursorKey, beforeQuery]);
+
+  const isFetchingPreviousPage = Boolean(
+    beforeEnabled && (beforeQuery.isFetchingNextPage || (beforeQuery.isFetching && !beforeQuery.data)),
+  );
+  const previousError = beforeEnabled && (beforeQuery.isFetchNextPageError || (beforeQuery.isError && !beforeQuery.data))
+    ? beforeQuery.error
+    : null;
+  const nextError = afterQuery.isFetchNextPageError ? afterQuery.error : null;
 
   const isMutatingRefetch =
-    windowQuery.isRefetching &&
-    !windowQuery.isFetchingNextPage &&
-    !windowQuery.isFetchingPreviousPage;
+    (afterQuery.isRefetching && !afterQuery.isFetchingNextPage) ||
+    (beforeEnabled && beforeQuery.isRefetching && !beforeQuery.isFetchingNextPage);
 
   return {
     index,
-    query: windowQuery,
-    sections: index.data?.sections ?? emptySections,
+    query: afterQuery,
+    sections,
     hasIndex: index.isSuccess,
     totalCount,
     anchor,
@@ -315,22 +400,21 @@ export function useContactsWindow({
     rawRows,
     rows,
     rowsByID,
-    isPending: windowQuery.isPending,
-    isSuccess: windowQuery.isSuccess,
+    isPending: afterQuery.isPending,
+    isSuccess: afterQuery.isSuccess,
     isRefetching: isMutatingRefetch,
-    hasNextPage: Boolean(windowQuery.hasNextPage),
+    isLoadingTop,
+    hasNextPage: Boolean(afterQuery.hasNextPage),
     hasPreviousPage,
-    isFetchingNextPage: windowQuery.isFetchingNextPage,
-    isFetchingPreviousPage: windowQuery.isFetchingPreviousPage,
-    isFetchNextPageError: windowQuery.isFetchNextPageError,
-    isFetchPreviousPageError: windowQuery.isFetchPreviousPageError,
-    error: !windowQuery.isFetchNextPageError && !windowQuery.isFetchPreviousPageError
-      ? (windowQuery.error ?? index.error)
-      : null,
-    nextError: windowQuery.isFetchNextPageError ? windowQuery.error : null,
-    previousError: windowQuery.isFetchPreviousPageError ? windowQuery.error : null,
-    fetchNextPage: () => windowQuery.fetchNextPage(),
-    fetchPreviousPage: () => windowQuery.fetchPreviousPage(),
+    isFetchingNextPage: afterQuery.isFetchingNextPage,
+    isFetchingPreviousPage,
+    isFetchNextPageError: afterQuery.isFetchNextPageError,
+    isFetchPreviousPageError: Boolean(previousError),
+    error: !afterQuery.isFetchNextPageError ? (afterQuery.error ?? index.error) : null,
+    nextError,
+    previousError,
+    fetchNextPage,
+    fetchPreviousPage,
     jumpTo,
     ensureTopLoaded,
     refetch,

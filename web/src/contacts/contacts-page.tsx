@@ -152,6 +152,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
 
   const selectionState = useContactsSelection({
     rows,
+    heldDeletes: data.heldDeletes,
     selectionResetKey,
     activeBook,
     contactID,

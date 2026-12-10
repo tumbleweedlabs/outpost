@@ -5,15 +5,14 @@ import type { ContactSummary } from './contacts-types';
 import {
   contactsIndexQueryKey,
   contactsWindowQueryKey,
-  flattenWindowPages,
-  getNextWindowPageParam,
-  getPreviousWindowPageParam,
+  getDirectionalNextPageParam,
+  mergeDirectionalPages,
+  resolveEffectiveAnchorOffset,
   resolveJumpAnchor,
   resolveWindowStartOffset,
   type ContactIndexSection,
   type ContactWindowPage,
   type WindowAnchor,
-  type WindowPageParam,
 } from './use-contacts-window';
 
 function makeContact(i: number, firstName: string, lastName = ''): ContactSummary {
@@ -28,62 +27,76 @@ function makeContact(i: number, firstName: string, lastName = ''): ContactSummar
 }
 
 describe('use-contacts-window', () => {
-  it('keys index and window queries under the shared contacts list prefix for invalidation', async () => {
+  it('keys index and both directional window queries under the shared contacts list prefix for invalidation', async () => {
     const client = new QueryClient();
     const indexKey = contactsIndexQueryKey('usr_1', 'abk_1', 'first', 'grp_1');
-    const windowKey = contactsWindowQueryKey('usr_1', 'abk_1', 'first', 'grp_1', 'cur_n');
+    const afterKey = contactsWindowQueryKey('usr_1', 'abk_1', 'first', 'grp_1', 'cur_n', 'after');
+    const beforeKey = contactsWindowQueryKey('usr_1', 'abk_1', 'first', 'grp_1', 'cur_n', 'before');
 
     client.setQueryData(indexKey, { total_count: 1, sections: [] });
-    client.setQueryData(windowKey, { pages: [], pageParams: [] });
+    client.setQueryData(afterKey, { pages: [], pageParams: [] });
+    client.setQueryData(beforeKey, { pages: [], pageParams: [] });
 
     await client.invalidateQueries({ queryKey: ['contacts', 'usr_1', 'list', 'abk_1'] });
     expect(client.getQueryState(indexKey)?.isInvalidated).toBe(true);
-    expect(client.getQueryState(windowKey)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(afterKey)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(beforeKey)?.isInvalidated).toBe(true);
 
     client.setQueryData(indexKey, { total_count: 2, sections: [] });
-    client.setQueryData(windowKey, { pages: [], pageParams: [] });
+    client.setQueryData(afterKey, { pages: [], pageParams: [] });
+    client.setQueryData(beforeKey, { pages: [], pageParams: [] });
     await client.invalidateQueries({ queryKey: ['contacts', 'usr_1', 'list'] });
     expect(client.getQueryState(indexKey)?.isInvalidated).toBe(true);
-    expect(client.getQueryState(windowKey)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(afterKey)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(beforeKey)?.isInvalidated).toBe(true);
   });
 
-  it('supports jumpTo anchor, bidirectional pagination, and exact windowStartOffset tracking', async () => {
+  it('keeps both backward and forward pages intact across refetches after jumping and loading upward', async () => {
     const allContacts = Array.from({ length: 20 }, (_, i) => makeContact(i, `Contact ${String(i).padStart(2, '0')}`));
     const pageSize = 5;
-    const anchor: WindowAnchor = { offset: 10, cursor: 'at:10' };
+    const anchor: WindowAnchor = { offset: 10, cursor: 'at:10', letter: 'C' };
 
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
-    const observer = new InfiniteQueryObserver<
+
+    const afterObserver = new InfiniteQueryObserver<
       ContactWindowPage,
       Error,
-      InfiniteData<ContactWindowPage, WindowPageParam>,
+      InfiniteData<ContactWindowPage, string | undefined>,
       ReturnType<typeof contactsWindowQueryKey>,
-      WindowPageParam
+      string | undefined
     >(client, {
-      queryKey: contactsWindowQueryKey('usr_1', 'abk_1', 'first', '', anchor.cursor!),
-      initialPageParam: { direction: 'after', cursor: anchor.cursor, initial: true },
+      queryKey: contactsWindowQueryKey('usr_1', 'abk_1', 'first', '', anchor.cursor!, 'after'),
+      initialPageParam: anchor.cursor,
       queryFn: async ({ pageParam }) => {
-        if (pageParam.direction === 'after') {
-          const start = pageParam.cursor?.startsWith('at:')
-            ? Number(pageParam.cursor.slice(3))
-            : pageParam.cursor
-              ? Number(pageParam.cursor) + 1
-              : 0;
-          const items = allContacts.slice(start, start + pageSize);
-          const hasMore = start + pageSize < allContacts.length;
-          return {
-            items,
-            has_more: hasMore,
-            next_cursor: hasMore ? String(start + pageSize - 1) : null,
-            direction: 'after',
-            initial: pageParam.initial,
-          };
-        }
-        const end = pageParam.cursor.startsWith('at:')
-          ? Number(pageParam.cursor.slice(3))
-          : Number(pageParam.cursor);
+        const start = pageParam?.startsWith('at:')
+          ? Number(pageParam.slice(3))
+          : pageParam
+            ? Number(pageParam) + 1
+            : 0;
+        const items = allContacts.slice(start, start + pageSize);
+        const hasMore = start + pageSize < allContacts.length;
+        return {
+          items,
+          has_more: hasMore,
+          next_cursor: hasMore ? String(start + pageSize - 1) : null,
+        };
+      },
+      getNextPageParam: getDirectionalNextPageParam,
+    });
+
+    const beforeObserver = new InfiniteQueryObserver<
+      ContactWindowPage,
+      Error,
+      InfiniteData<ContactWindowPage, string>,
+      ReturnType<typeof contactsWindowQueryKey>,
+      string
+    >(client, {
+      queryKey: contactsWindowQueryKey('usr_1', 'abk_1', 'first', '', anchor.cursor!, 'before'),
+      initialPageParam: anchor.cursor!,
+      queryFn: async ({ pageParam }) => {
+        const end = pageParam.startsWith('at:') ? Number(pageParam.slice(3)) : Number(pageParam);
         const start = Math.max(0, end - pageSize);
         const items = allContacts.slice(start, end);
         const hasMore = start > 0;
@@ -91,47 +104,70 @@ describe('use-contacts-window', () => {
           items,
           has_more: hasMore,
           next_cursor: hasMore ? String(start) : null,
-          direction: 'before',
         };
       },
-      getNextPageParam: getNextWindowPageParam,
-      getPreviousPageParam: (firstPage) => getPreviousWindowPageParam(firstPage, anchor),
+      getNextPageParam: getDirectionalNextPageParam,
     });
 
-    await observer.refetch();
-    const initial = observer.getCurrentResult();
-    const initialFlat = flattenWindowPages(initial.data?.pages);
-    expect(initialFlat.rawRows.map((c) => c.id)).toEqual(allContacts.slice(10, 15).map((c) => c.id));
-    expect(resolveWindowStartOffset(initial.data?.pages, anchor, initialFlat.beforeCount, Boolean(initial.hasPreviousPage))).toBe(10);
-    expect(initial.hasPreviousPage).toBe(true);
-    expect(initial.hasNextPage).toBe(true);
+    // 1. Initial jumped page loads [10..14].
+    await afterObserver.refetch();
+    const after1 = afterObserver.getCurrentResult();
+    expect(after1.hasNextPage).toBe(true);
+    const merged1 = mergeDirectionalPages(undefined, after1.data?.pages);
+    expect(merged1.rawRows.map((c) => c.id)).toEqual(allContacts.slice(10, 15).map((c) => c.id));
+    expect(resolveWindowStartOffset(true, anchor.offset, merged1.beforeCount, true)).toBe(10);
 
-    // Jumping to an offset already in [10, 15) keeps the current window.
+    // 2. Scroll up: first before page loads [5..9].
+    await beforeObserver.refetch();
+    const before1 = beforeObserver.getCurrentResult();
+    expect(before1.hasNextPage).toBe(true);
+    const merged2 = mergeDirectionalPages(before1.data?.pages, after1.data?.pages);
+    expect(merged2.rawRows.map((c) => c.id)).toEqual(allContacts.slice(5, 15).map((c) => c.id));
+    expect(resolveWindowStartOffset(true, anchor.offset, merged2.beforeCount, Boolean(before1.hasNextPage))).toBe(5);
+
+    // 3. Refetch BOTH queries (simulating SSE/mutation invalidation after upward pagination):
+    // neither direction is truncated, and hasNextPage stays true for loading [15..19].
+    await Promise.all([beforeObserver.refetch(), afterObserver.refetch()]);
+    const beforeRefetched = beforeObserver.getCurrentResult();
+    const afterRefetched = afterObserver.getCurrentResult();
+    expect(afterRefetched.hasNextPage).toBe(true);
+    expect(beforeRefetched.hasNextPage).toBe(true);
+    const mergedRefetched = mergeDirectionalPages(beforeRefetched.data?.pages, afterRefetched.data?.pages);
+    expect(mergedRefetched.rawRows.map((c) => c.id)).toEqual(allContacts.slice(5, 15).map((c) => c.id));
+
+    // 4. Continue scrolling up to offset 0 and down to offset 19.
+    await beforeObserver.fetchNextPage();
+    await afterObserver.fetchNextPage();
+    const beforeEnd = beforeObserver.getCurrentResult();
+    const afterEnd = afterObserver.getCurrentResult();
+    const mergedAll = mergeDirectionalPages(beforeEnd.data?.pages, afterEnd.data?.pages);
+    expect(mergedAll.rawRows.map((c) => c.id)).toEqual(allContacts.map((c) => c.id));
+    expect(resolveWindowStartOffset(true, anchor.offset, mergedAll.beforeCount, Boolean(beforeEnd.hasNextPage))).toBe(0);
+    expect(beforeEnd.hasNextPage).toBe(false);
+    expect(afterEnd.hasNextPage).toBe(false);
+  });
+
+  it('re-aligns anchor offset when inserts or deletes shift earlier sections', () => {
+    const anchor: WindowAnchor = { offset: 500, cursor: 'cur:M', letter: 'M' };
+    const shiftedAfterDelete: ContactIndexSection[] = [
+      { letter: 'A', offset: 0, count: 499, start_cursor: 'cur:A' },
+      { letter: 'M', offset: 499, count: 20, start_cursor: 'cur:M' },
+    ];
+    expect(resolveEffectiveAnchorOffset(anchor, shiftedAfterDelete)).toBe(499);
+
+    // If M's first row was deleted so start_cursor changed, falls back to M's fresh offset.
+    const shiftedFirstRowDeleted: ContactIndexSection[] = [
+      { letter: 'A', offset: 0, count: 501, start_cursor: 'cur:A' },
+      { letter: 'M', offset: 501, count: 19, start_cursor: 'cur:M2' },
+    ];
+    expect(resolveEffectiveAnchorOffset(anchor, shiftedFirstRowDeleted)).toBe(501);
+
+    // resolveJumpAnchor skips refetch when offset is already in loaded window.
     expect(resolveJumpAnchor({ offset: 12, cursor: 'at:12' }, { windowStartOffset: 10, rawLength: 5 })).toBeNull();
-    // Jumping outside returns the new anchor; jumping to 0 clears cursor.
-    expect(resolveJumpAnchor({ offset: 2, cursor: 'at:2' }, { windowStartOffset: 10, rawLength: 5 })).toEqual({ offset: 2, cursor: 'at:2' });
-    expect(resolveJumpAnchor({ offset: 0, cursor: 'at:0' }, { windowStartOffset: 10, rawLength: 5 })).toEqual({ offset: 0 });
-
-    // Scroll up: first previous page loads [5..9].
-    const prev1 = await observer.fetchPreviousPage();
-    const prev1Flat = flattenWindowPages(prev1.data?.pages);
-    expect(prev1Flat.rawRows.map((c) => c.id)).toEqual(allContacts.slice(5, 15).map((c) => c.id));
-    expect(resolveWindowStartOffset(prev1.data?.pages, anchor, prev1Flat.beforeCount, Boolean(prev1.hasPreviousPage))).toBe(5);
-    expect(prev1.hasPreviousPage).toBe(true);
-
-    // Scroll up again: second previous page loads [0..4] and reaches offset 0.
-    const prev2 = await observer.fetchPreviousPage();
-    const prev2Flat = flattenWindowPages(prev2.data?.pages);
-    expect(prev2Flat.rawRows.map((c) => c.id)).toEqual(allContacts.slice(0, 15).map((c) => c.id));
-    expect(resolveWindowStartOffset(prev2.data?.pages, anchor, prev2Flat.beforeCount, Boolean(prev2.hasPreviousPage))).toBe(0);
-    expect(prev2.hasPreviousPage).toBe(false);
-
-    // Scroll down: next page loads [15..19].
-    const next1 = await observer.fetchNextPage();
-    const next1Flat = flattenWindowPages(next1.data?.pages);
-    expect(next1Flat.rawRows.map((c) => c.id)).toEqual(allContacts.map((c) => c.id));
-    expect(resolveWindowStartOffset(next1.data?.pages, anchor, next1Flat.beforeCount, Boolean(next1.hasPreviousPage))).toBe(0);
-    expect(next1.hasNextPage).toBe(false);
+    expect(resolveJumpAnchor({ offset: 2, cursor: 'at:2', letter: 'A' }, { windowStartOffset: 10, rawLength: 5 }))
+      .toEqual({ offset: 2, cursor: 'at:2', letter: 'A' });
+    expect(resolveJumpAnchor({ offset: 0, cursor: 'at:0', letter: 'A' }, { windowStartOffset: 10, rawLength: 5 }))
+      .toEqual({ offset: 0 });
   });
 
   it('keeps row positions stable on upward prepend and compacts heldDeletes cleanly', () => {
@@ -149,7 +185,6 @@ describe('use-contacts-window', () => {
       makeContact(5, 'Cy'),
     ];
 
-    // Before prepending: only section C (offsets 4..5) is loaded.
     const before = buildLayout({
       rows: allRows.slice(4),
       rawRows: allRows.slice(4),
@@ -163,7 +198,6 @@ describe('use-contacts-window', () => {
     const claraTopBefore = before.rowTops[0];
     expect(claraTopBefore).toBe(letterHeight * 3 + rowHeight * 4);
 
-    // After prepending section B (offsets 2..5 loaded): Clara's top is unchanged.
     const after = buildLayout({
       rows: allRows.slice(2),
       rawRows: allRows.slice(2),
@@ -174,11 +208,9 @@ describe('use-contacts-window', () => {
       hasNextPage: false,
       sort: 'first',
     });
-    const claraTopAfter = after.rowTops[2];
-    expect(claraTopAfter).toBe(claraTopBefore);
+    expect(after.rowTops[2]).toBe(claraTopBefore);
     expect(after.height).toBe(before.height);
 
-    // Holding both contacts in section B removes section B's header and compacts section C upward with no gap.
     const held = new Set([allRows[2]!.id, allRows[3]!.id]);
     const compacted = buildLayout({
       rows: allRows.slice(2).filter((r) => !held.has(r.id)),
@@ -192,6 +224,7 @@ describe('use-contacts-window', () => {
     });
     expect(compacted.letters.map((l) => l.letter)).toEqual(['A', 'C']);
     expect(compacted.rowTops[0]).toBe(letterHeight * 2 + rowHeight * 2);
+    expect(compacted.rowDisplayIndices[0]).toBe(2);
     expect(compacted.height).toBe(letterHeight * 2 + rowHeight * 4);
   });
 

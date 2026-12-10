@@ -129,6 +129,7 @@ export function buildLayout({
 }) {
   const entries: Entry[] = [];
   const rowTops: number[] = [];
+  const rowDisplayIndices: number[] = [];
   const letters: LetterAnchor[] = [];
   const loadedRaw = rawRows ?? rows;
 
@@ -165,14 +166,16 @@ export function buildLayout({
       top += letterHeight;
       for (const item of sectionItems) {
         if (item.kind === 'row') {
+          const displayIndex = totalVisibleCount++;
           rowTops.push(top);
+          rowDisplayIndices.push(displayIndex);
           if (loadedTop === undefined) loadedTop = top;
           loadedBottom = top + rowHeight;
           entries.push({
             kind: 'row',
             row: item.row,
             loadedIndex: item.loadedIndex,
-            displayIndex: totalVisibleCount++,
+            displayIndex,
             serverIndex: item.serverIndex,
             top,
           });
@@ -183,7 +186,7 @@ export function buildLayout({
         top += rowHeight;
       }
     }
-    return { entries, rowTops, letters, height: top, loadedTop, loadedBottom, totalVisibleCount };
+    return { entries, rowTops, rowDisplayIndices, letters, height: top, loadedTop, loadedBottom, totalVisibleCount };
   }
 
   rows.forEach((row, index) => {
@@ -194,13 +197,14 @@ export function buildLayout({
       top += letterHeight;
     }
     rowTops.push(top);
+    rowDisplayIndices.push(index);
     if (loadedTop === undefined) loadedTop = top;
     loadedBottom = top + rowHeight;
     entries.push({ kind: 'row', row, loadedIndex: index, displayIndex: index, serverIndex: windowStartOffset + index, top });
     top += rowHeight;
   });
   totalVisibleCount = rows.length;
-  return { entries, rowTops, letters, height: top, loadedTop, loadedBottom, totalVisibleCount };
+  return { entries, rowTops, rowDisplayIndices, letters, height: top, loadedTop, loadedBottom, totalVisibleCount };
 }
 
 // firstAt finds the first entry that ends below offset.
@@ -241,6 +245,7 @@ export function ContactList({
   isFetchingNextPage = false,
   isFetchingPreviousPage = false,
   isLoadingWindow = false,
+  isRefetching = false,
   nextError = null,
   previousError = null,
   onLoadNext,
@@ -270,6 +275,7 @@ export function ContactList({
   isFetchingNextPage?: boolean;
   isFetchingPreviousPage?: boolean;
   isLoadingWindow?: boolean;
+  isRefetching?: boolean;
   nextError?: Error | null;
   previousError?: Error | null;
   onLoadNext?: () => void;
@@ -299,7 +305,7 @@ export function ContactList({
   const focusNext = useRef<number | null>(null);
   const focusNextServerOffset = useRef<number | null>(null);
 
-  const { entries, rowTops, letters, height, loadedTop, loadedBottom, totalVisibleCount } = useMemo(
+  const { entries, rowTops, rowDisplayIndices, letters, height, loadedTop, loadedBottom, totalVisibleCount } = useMemo(
     () => buildLayout({ rows, rawRows, heldDeletes, windowStartOffset, sections, totalCount, hasNextPage, sort }),
     [rows, rawRows, heldDeletes, windowStartOffset, sections, totalCount, hasNextPage, sort],
   );
@@ -354,7 +360,7 @@ export function ContactList({
 
   // Auto-load adjacent pages when the viewport approaches either edge of the loaded window.
   useEffect(() => {
-    if (isLoadingWindow) return;
+    if (isLoadingWindow || isRefetching) return;
     if (
       hasNextPage &&
       !isFetchingNextPage &&
@@ -385,6 +391,7 @@ export function ContactList({
     isFetchingNextPage,
     isFetchingPreviousPage,
     isLoadingWindow,
+    isRefetching,
     nextError,
     previousError,
     onLoadNext,
@@ -401,7 +408,7 @@ export function ContactList({
       kind: 'row',
       row: focusedRow,
       loadedIndex: focused,
-      displayIndex: windowStartOffset + focused,
+      displayIndex: rowDisplayIndices[focused] ?? (windowStartOffset + focused),
       serverIndex: windowStartOffset + focused,
       top: rowTops[focused] ?? 0,
     });
@@ -608,7 +615,7 @@ export function ContactList({
             <button key={letter} type="button" onClick={() => {
               // Focus follows the jump, so the keyboard carries on from the section.
               focusNextServerOffset.current = sectionOffset;
-              if (onJumpTo) onJumpTo({ offset: sectionOffset, cursor: startCursor });
+              if (onJumpTo) onJumpTo({ offset: sectionOffset, cursor: startCursor, letter });
               scrollTo(top);
             }}>{letter}</button>
           ))}
