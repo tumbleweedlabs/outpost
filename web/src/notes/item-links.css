@@ -1,0 +1,142 @@
+@reference "../styles.css";
+
+@layer components.notes {
+  .outpost-cm-styled .cm-styled-item-link {
+    display: inline;
+  }
+
+  .outpost-cm-styled .cm-styled-item-link-trigger {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.3em;
+    max-inline-size: 100%;
+    padding: 0.04em 0.42em 0.04em 0.34em;
+    border-radius: 0.3125rem;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-subtle);
+    color: var(--text-primary);
+    font: inherit;
+    font-weight: 500;
+    line-height: 1.35;
+    text-align: start;
+    vertical-align: baseline;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  }
+
+  :root[data-surface="inset"] .outpost-cm-styled .cm-styled-item-link-trigger {
+    background: var(--bg-elevated);
+    box-shadow: 0 1px 1px color-mix(in oklab, var(--text-primary) 5%, transparent);
+  }
+
+  :root[data-surface="hybrid"] .outpost-cm-styled .cm-styled-item-link-trigger {
+    background: var(--bg-subtle);
+    border-color: var(--border-hairline);
+  }
+
+  :root[data-surface="flat"] .outpost-cm-styled .cm-styled-item-link-trigger {
+    border-radius: 0.25rem;
+    background: color-mix(in oklab, var(--bg-subtle) 85%, transparent);
+    border-color: var(--border-strong);
+  }
+
+  .outpost-cm-styled .cm-styled-item-link-trigger:hover {
+    background: var(--accent-soft);
+    border-color: var(--selection-border);
+    color: var(--accent-text);
+  }
+
+  .outpost-cm-styled .cm-styled-item-link-trigger:active {
+    background: var(--bg-active);
+  }
+
+  .outpost-cm-styled .cm-styled-item-link-trigger:focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 2px;
+  }
+
+  .outpost-cm-styled .cm-styled-item-link-trigger[data-resolving="true"] {
+    opacity: 0.7;
+    cursor: progress;
+  }
+
+  .outpost-cm-styled .cm-styled-item-link-icon {
+    display: inline-block;
+    flex: none;
+    inline-size: 0.92em;
+    block-size: 0.92em;
+    color: var(--accent-text);
+    vertical-align: -0.14em;
+    pointer-events: none;
+  }
+
+  .outpost-cm-styled .cm-styled-item-link-trigger:hover .cm-styled-item-link-icon {
+    color: currentColor;
+  }
+
+  .outpost-cm-styled .cm-styled-item-link-label {
+    min-inline-size: 0;
+  }
+
+  .outpost-cm-styled .cm-styled-item-link-edit {
+    padding-inline: 0.25em;
+    margin-inline-start: 0.2em;
+    border-radius: 0.25rem;
+    font-size: 0.75em;
+    line-height: 1.2;
+    color: var(--text-secondary);
+    opacity: 0;
+    cursor: pointer;
+    vertical-align: baseline;
+  }
+
+  .outpost-cm-styled .cm-styled-item-link:is(:hover, :focus-within) .cm-styled-item-link-edit {
+    opacity: 1;
+  }
+
+  .outpost-cm-styled .cm-styled-item-link-edit:hover {
+    color: var(--text-primary);
+    background: var(--bg-hover);
+  }
+
+  .outpost-cm-styled .cm-styled-item-link-edit:active {
+    background: var(--bg-active);
+  }
+
+  .outpost-cm-styled .cm-styled-item-link-edit:focus-visible {
+    opacity: 1;
+    outline: 2px solid var(--accent-text);
+    outline-offset: 1px;
+  }
+
+  @media (hover: none) {
+    .outpost-cm-styled .cm-styled-item-link-edit {
+      opacity: 1;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .outpost-cm-styled .cm-styled-item-link-trigger {
+      transition: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .outpost-cm-styled .cm-styled-item-link-trigger {
+      border: 1px solid ButtonBorder;
+      background: ButtonFace;
+      color: LinkText;
+      box-shadow: none;
+    }
+
+    .outpost-cm-styled .cm-styled-item-link-icon {
+      color: currentColor;
+    }
+
+    .outpost-cm-styled .cm-styled-item-link-trigger:focus-visible,
+    .outpost-cm-styled .cm-styled-item-link-edit:focus-visible {
+      outline: 2px solid Highlight;
+    }
+  }
+}
