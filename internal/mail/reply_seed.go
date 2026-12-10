@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -73,7 +74,101 @@ type replyOriginal struct {
 	Date    string
 }
 
-func originalFromRow(r sqlcgen.MailMessage) replyOriginal {
+const (
+	defaultCalendarTimezone   = ""
+	defaultCalendarTimeFormat = "12h"
+	defaultDateFormat         = "auto"
+)
+
+// replyDateTimePrefs holds the subset of user_preferences used to format reply
+// and forward quote headers. Defaults match internal/settings/preferences.go.
+type replyDateTimePrefs struct {
+	CalendarTimezone   string `json:"calendar_timezone"`
+	CalendarTimeFormat string `json:"calendar_time_format"`
+	DateFormat         string `json:"date_format"`
+}
+
+func defaultReplyDateTimePrefs() replyDateTimePrefs {
+	return replyDateTimePrefs{
+		CalendarTimezone:   defaultCalendarTimezone,
+		CalendarTimeFormat: defaultCalendarTimeFormat,
+		DateFormat:         defaultDateFormat,
+	}
+}
+
+// replyDateTimePrefsTx reads calendar_timezone, calendar_time_format and
+// date_format from the Workspace's user_preferences document.
+func replyDateTimePrefsTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) (replyDateTimePrefs, error) {
+	prefs := defaultReplyDateTimePrefs()
+	row, err := q.GetPreferences(ctx, workspaceID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return prefs, nil
+	case err != nil:
+		return prefs, err
+	default:
+		var doc struct {
+			CalendarTimezone   string `json:"calendar_timezone"`
+			CalendarTimeFormat string `json:"calendar_time_format"`
+			DateFormat         string `json:"date_format"`
+		}
+		if json.Unmarshal([]byte(row.Document), &doc) == nil {
+			prefs.CalendarTimezone = strings.TrimSpace(doc.CalendarTimezone)
+			switch doc.CalendarTimeFormat {
+			case "12h", "24h":
+				prefs.CalendarTimeFormat = doc.CalendarTimeFormat
+			}
+			switch doc.DateFormat {
+			case "auto", "mdy", "dmy", "ymd":
+				prefs.DateFormat = doc.DateFormat
+			}
+		}
+		return prefs, nil
+	}
+}
+
+// resolveReplyLocation picks the IANA time zone for a reply quote header:
+// first the caller-supplied timezone when valid, then the saved
+// calendar_timezone preference, and finally UTC.
+func resolveReplyLocation(requested, saved string) *time.Location {
+	for _, candidate := range []string{strings.TrimSpace(requested), strings.TrimSpace(saved)} {
+		if candidate == "" || strings.EqualFold(candidate, "local") {
+			continue
+		}
+		if loc, err := time.LoadLocation(candidate); err == nil {
+			return loc
+		}
+	}
+	return time.UTC
+}
+
+// formatReplyDate formats t in loc using the User's date_format and
+// calendar_time_format preferences. Because the server does not receive a
+// browser locale, "auto" uses the unambiguous international day-first layout
+// ("Mon, 2 Jan 2006"), while explicit "mdy", "dmy", and "ymd" preferences
+// select their respective date orders.
+func formatReplyDate(t time.Time, loc *time.Location, prefs replyDateTimePrefs) string {
+	if loc == nil {
+		loc = time.UTC
+	}
+	local := t.In(loc)
+	dateLayout := "Mon, 2 Jan 2006"
+	switch prefs.DateFormat {
+	case "mdy":
+		dateLayout = "Mon, Jan 2, 2006"
+	case "ymd":
+		dateLayout = "Mon, 2006-01-02"
+	case "dmy", "auto":
+		dateLayout = "Mon, 2 Jan 2006"
+	}
+	timeLayout := "3:04 PM MST"
+	if prefs.CalendarTimeFormat == "24h" {
+		timeLayout = "15:04 MST"
+	}
+	return local.Format(dateLayout) + " at " + local.Format(timeLayout)
+}
+
+func originalFromRow(r sqlcgen.MailMessage, loc *time.Location, prefs replyDateTimePrefs) replyOriginal {
 	from := decodeAddressSlice(r.FromJson)
 	if len(from) == 0 && r.FromAddress != "" {
 		from = []MailAddress{{Name: r.FromName, Address: r.FromAddress}}
@@ -84,7 +179,7 @@ func originalFromRow(r sqlcgen.MailMessage) replyOriginal {
 	}
 	date := ""
 	if t, err := time.Parse(time.RFC3339, when); err == nil { // sent_at is RFC 3339; received_at parses too
-		date = t.UTC().Format("Mon, 2 Jan 2006 at 15:04 MST")
+		date = formatReplyDate(t, loc, prefs)
 	}
 	return replyOriginal{
 		From:    from,
@@ -527,7 +622,7 @@ func replySignature(identity sqlcgen.MailIdentity) (bodyHTML, bodyText string) {
 
 // ReplySeed builds what a reply, reply all or forward of messageID starts
 // with. The message must be in the Workspace.
-func (s *Service) ReplySeed(ctx context.Context, workspaceID, messageID, kind string) (MailReplySeed, error) {
+func (s *Service) ReplySeed(ctx context.Context, workspaceID, messageID, kind, timezone string) (MailReplySeed, error) {
 	if !validReplyKind(kind) {
 		return MailReplySeed{}, fmt.Errorf("%w: kind must be reply, reply_all or forward", ErrInvalidCompose)
 	}
@@ -538,7 +633,12 @@ func (s *Service) ReplySeed(ctx context.Context, workspaceID, messageID, kind st
 	if err != nil {
 		return MailReplySeed{}, err
 	}
-	orig := originalFromRow(row)
+	prefs, err := replyDateTimePrefsTx(ctx, s.store.Queries(), workspaceID)
+	if err != nil {
+		return MailReplySeed{}, err
+	}
+	loc := resolveReplyLocation(timezone, prefs.CalendarTimezone)
+	orig := originalFromRow(row, loc, prefs)
 	identity, found, isSender, isOwn, err := replyStartTx(ctx, s.store.Queries(), workspaceID, row.MailAccountID, orig)
 	if err != nil {
 		return MailReplySeed{}, err

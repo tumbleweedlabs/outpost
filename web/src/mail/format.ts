@@ -1,3 +1,8 @@
+import {
+  formatCompactTimestamp,
+  formatDateTime,
+  type DateTimePrefsInput,
+} from '../lib/date-time';
 import type { MailAddress } from './api';
 
 export function formatAddressDisplay(addr?: MailAddress | null): string {
@@ -17,31 +22,12 @@ export function senderInitial(addr?: MailAddress | null): string {
   return Array.from(label)[0]?.toUpperCase() ?? 'M';
 }
 
-export function formatShortDate(iso: string): string {
+export function formatShortDate(iso: string, prefs?: DateTimePrefsInput, now?: Date): string {
   if (!iso) return '';
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  const now = new Date();
-  const sameDay =
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate();
-  if (sameDay) {
-    return new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(date);
-  }
-  const sameYear = date.getFullYear() === now.getFullYear();
-  if (sameYear) {
-    return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(date);
-  }
-  return new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric' }).format(date);
+  return formatCompactTimestamp(iso, prefs, now) || iso;
 }
 
-export function formatFullDate(iso: string): string {
+export function formatFullDate(iso: string, prefs?: DateTimePrefsInput): string {
   if (!iso) return '';
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(date);
+  return formatDateTime(iso, prefs, { style: 'medium' }) || iso;
 }
