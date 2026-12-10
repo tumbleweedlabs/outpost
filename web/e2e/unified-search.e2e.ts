@@ -60,7 +60,16 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(searchInput).toBeFocused();
     await expect(dropdown).toBeVisible();
     await expect(dropdown.getByRole('group', { name: 'Quick links', exact: true })).toBeVisible();
-    await expect(dropdown.getByRole('group', { name: 'Commands', exact: true })).toBeVisible();
+    const initialCommandsGroup = dropdown.getByRole('group', { name: 'Commands', exact: true });
+    await expect(initialCommandsGroup).toBeVisible();
+    const initialCommandOptions = initialCommandsGroup.getByRole('option');
+    await expect(initialCommandOptions.first()).toBeVisible();
+    const initialCommandCount = await initialCommandOptions.count();
+    expect(initialCommandCount).toBeGreaterThanOrEqual(3);
+    for (let i = 0; i < initialCommandCount; i += 1) {
+      await expect(initialCommandOptions.nth(i).locator('svg')).toHaveCount(1);
+      await expect(initialCommandOptions.nth(i).locator('svg.lucide-command')).toHaveCount(0);
+    }
     await expect(dropdown.locator('kbd')).toHaveCount(0);
     await expect(page.getByTestId('header-search').locator('kbd')).toHaveCount(0);
     // Current Drive view stays visible and undisturbed behind the floating dropdown while searching.
@@ -81,9 +90,25 @@ test.describe('Unified Workspace Header search on desktop', () => {
     expect(driveFirstOrder.at(-1)).toBe('Tasks');
     expect(driveFirstOrder).toEqual(expect.arrayContaining(['Drive', 'Notes', 'Contacts', 'Calendar', 'Tasks']));
 
-    // `>` command mode lists matching commands only.
+    // `>` command mode lists matching commands only, each with one leading icon and no trailing command key icon.
+    await searchInput.fill('>');
+    const commandModeGroup = dropdown.getByRole('group', { name: 'Commands', exact: true });
+    await expect(commandModeGroup.getByRole('option', { name: 'Hide App Drawer' })).toBeVisible();
+    await expect(commandModeGroup.getByRole('option', { name: 'Toggle navigation rail' })).toBeVisible();
+    await expect(commandModeGroup.getByRole('option', { name: 'Keyboard shortcuts' })).toBeVisible();
+    const commandModeOptions = commandModeGroup.getByRole('option');
+    const commandModeCount = await commandModeOptions.count();
+    expect(commandModeCount).toBeGreaterThanOrEqual(3);
+    for (let i = 0; i < commandModeCount; i += 1) {
+      await expect(commandModeOptions.nth(i).locator('svg')).toHaveCount(1);
+      await expect(commandModeOptions.nth(i).locator('svg.lucide-command')).toHaveCount(0);
+    }
+
     await searchInput.fill('>app drawer');
-    await expect(dropdown.getByRole('group', { name: 'Commands', exact: true }).getByRole('option', { name: 'Hide App Drawer' })).toBeVisible();
+    const appDrawerOption = commandModeGroup.getByRole('option', { name: 'Hide App Drawer' });
+    await expect(appDrawerOption).toBeVisible();
+    await expect(appDrawerOption.locator('svg')).toHaveCount(1);
+    await expect(appDrawerOption.locator('svg.lucide-command')).toHaveCount(0);
     await expect(dropdown.getByRole('group', { name: /^(Drive|Notes|Contacts|Calendar|Mail|Tasks)$/ })).toHaveCount(0);
 
     // Clicking a result from another Pillar navigates there and browser Back returns to Drive.
@@ -844,7 +869,8 @@ test.describe('Unified Workspace Header search on desktop', () => {
 
     // 5. Multiple recognized filters convert to inline lowercase pills on Space, wrap vertically when crowded,
     //    and remove one by one on single Backspace presses.
-    const singleLineHeight = (await page.getByTestId('workspace-header').boundingBox())!.height;
+    const searchField = page.locator('.header-search-field');
+    const singleLineHeight = (await searchField.boundingBox())!.height;
     await searchInput.fill('');
     for (const token of ['in:personal', 'has:attachments', 'is:unread', 'from:samira@studio.example', 'before:2026-12-31']) {
       await searchInput.pressSequentially(token);
@@ -858,7 +884,7 @@ test.describe('Unified Workspace Header search on desktop', () => {
       'before:2026-12-31',
     ]);
     await expect(searchInput).toHaveValue('');
-    const wrappedHeight = (await page.getByTestId('workspace-header').boundingBox())!.height;
+    const wrappedHeight = (await searchField.boundingBox())!.height;
     expect(wrappedHeight).toBeGreaterThan(singleLineHeight);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
 

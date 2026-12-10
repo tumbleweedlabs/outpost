@@ -264,7 +264,10 @@ export interface paths {
         /** List invites */
         get: operations["listAdminInvites"];
         put?: never;
-        /** Create a single-use invite */
+        /**
+         * Create a single-use invite
+         * @description Optionally assigns a local directory or dedicated S3-compatible Storage Backend override to the invite. Plain default-storage invites do not require Step-up Re-authentication; local or S3 assignments require a recent web-session Step-up Re-authentication (including Idempotency-Key replays).
+         */
         post: operations["createAdminInvite"];
         delete?: never;
         options?: never;
@@ -284,6 +287,26 @@ export interface paths {
         post?: never;
         /** Revoke a pending invite */
         delete: operations["revokeAdminInvite"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/invites/{id}/renew": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Renew a pending or expired invite
+         * @description Preserves any pre-assigned local or S3 storage on the invite (re-verifying storage outside the database transaction when renewing an expired invite). Renewing a custom-storage invite requires recent Step-up Re-authentication.
+         */
+        post: operations["renewAdminInvite"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -769,7 +792,10 @@ export interface paths {
         /** List Users */
         get: operations["listAdminUsers"];
         put?: never;
-        /** Create a User directly */
+        /**
+         * Create a User directly
+         * @description Requires recent Step-up Re-authentication. Optionally assigns a local directory or dedicated S3-compatible Storage Backend override at creation time. S3 assignments require ListBucket and GetObject at the effective prefix; Write and Delete are optional, and Delete requires Write.
+         */
         post: operations["createAdminUser"];
         delete?: never;
         options?: never;
@@ -993,6 +1019,23 @@ export interface paths {
         put?: never;
         /** Verify with OIDC for Master Key download */
         post: operations["startOIDCMasterKeyDownload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/password-reset/request": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Request a self-service password reset email */
+        post: operations["requestPasswordReset"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6423,6 +6466,10 @@ export interface components {
         CreateInviteInputBody: {
             /** Format: email */
             email: string;
+            /** @description Whether to email the invite link when outbound SMTP is configured. Defaults to true when SMTP is configured. */
+            send_email?: boolean;
+            /** @description Optional Storage Backend override for the invited User. Requires recent Step-up Re-authentication when assigning local or S3 storage. Omit or use backend "default" for the Instance default. */
+            storage?: components["schemas"]["StorageAssignment"];
         };
         CreateMailAccountInputBody: {
             /** @description Display color as #rrggbb. */
@@ -6534,6 +6581,8 @@ export interface components {
         CreateResetLinkInputBody: {
             /** @enum {string} */
             kind: "password" | "totp";
+            /** @description Whether to email the reset link when outbound SMTP is configured. Defaults to true when SMTP is configured. */
+            send_email?: boolean;
         };
         CreateShareLinkInputBody: {
             /**
@@ -6895,6 +6944,13 @@ export interface components {
             /** @description HTTP or HTTPS meeting URL. */
             url?: string;
         };
+        EmailDelivery: {
+            /**
+             * @description Whether Outpost queued an email for this link.
+             * @enum {string}
+             */
+            status: "queued" | "skipped" | "not_configured";
+        };
         EmptyMailFolderResult: {
             /**
              * Format: int64
@@ -7095,6 +7151,7 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             email: string;
+            email_delivery: components["schemas"]["EmailDelivery"];
             etag: string;
             /** Format: date-time */
             expires_at: string;
@@ -7103,6 +7160,7 @@ export interface components {
             revoked_at: string | null;
             /** @enum {string} */
             status: "pending" | "expired" | "used" | "revoked";
+            storage: components["schemas"]["InviteStorageView"];
             url: string;
             /** Format: date-time */
             used_at: string | null;
@@ -7119,8 +7177,20 @@ export interface components {
             revoked_at: string | null;
             /** @enum {string} */
             status: "pending" | "expired" | "used" | "revoked";
+            storage: components["schemas"]["InviteStorageView"];
             /** Format: date-time */
             used_at: string | null;
+        };
+        InviteStorageView: {
+            /**
+             * @description Pre-assigned Storage Backend for the invited User.
+             * @enum {string}
+             */
+            backend: "default" | "local" | "s3";
+            /** @description Pre-assigned absolute local directory path, when backend is "local". */
+            local_root?: string;
+            /** @description Non-secret pre-assigned S3 storage metadata, when backend is "s3". */
+            s3?: components["schemas"]["WorkspaceS3View"];
         };
         Item: {
             /** @description Whether a folder directly contains at least one subfolder, counted with the listing's hidden-file setting. Present on folders in Drive listings only. */
@@ -8452,6 +8522,8 @@ export interface components {
         MetaResponseBody: {
             /** @description Current major HTTP API version. */
             api_version: string;
+            /** @description True when signed-out Users can request a password reset email from /login. */
+            forgot_password_enabled: boolean;
             /** @description True once initial Admin setup has been completed. */
             initialized: boolean;
             /** @description True when OUTPOST_PUBLIC_URL uses http:// on a non-loopback host. */
@@ -8507,6 +8579,8 @@ export interface components {
             /** Format: email */
             email: string;
             password: string;
+            /** @description Optional Storage Backend override for the new Workspace. Omit or use backend "default" for the Instance default. */
+            storage?: components["schemas"]["StorageAssignment"];
             username?: string;
         };
         NoteAttachment: {
@@ -8957,6 +9031,11 @@ export interface components {
             next_cursor: string | null;
         };
         PreferencePatch: {
+            /**
+             * @description Workspace-wide badge style for Mail, Tasks, and the Workbench button.
+             * @enum {string}
+             */
+            badge_mode?: "count" | "dot" | "off";
             calendar_birthdays_enabled?: boolean;
             calendar_birthdays_visible?: boolean;
             /** @description Default Calendar ID for new events and email invitations. An empty string restores automatic selection. */
@@ -8979,7 +9058,10 @@ export interface components {
             drive_layout?: "list" | "grid";
             /** @enum {string} */
             drive_root_layout?: "default" | "list" | "grid";
-            /** @enum {string} */
+            /**
+             * @description Deprecated synced alias for badge_mode.
+             * @enum {string}
+             */
             mail_badge_mode?: "count" | "dot" | "off";
             mail_conversation_grouping?: boolean;
             /** @enum {string} */
@@ -9025,7 +9107,10 @@ export interface components {
             surface?: "inset" | "hybrid" | "flat";
             /** @enum {string} */
             tasks_auto_archive?: "1w" | "2w" | "1m" | "never";
-            /** @enum {string} */
+            /**
+             * @description Deprecated synced alias for badge_mode.
+             * @enum {string}
+             */
             tasks_badge_mode?: "count" | "dot" | "off";
             tasks_date_reminder_time?: string;
             /** @enum {string} */
@@ -9050,6 +9135,11 @@ export interface components {
             workbench_task_tags?: string[];
         };
         Preferences: {
+            /**
+             * @description Workspace-wide badge style for Mail, Tasks, and the Workbench button.
+             * @enum {string}
+             */
+            badge_mode: "count" | "dot" | "off";
             /** @description Enable the local read-only Birthdays Calendar in Settings. */
             calendar_birthdays_enabled: boolean;
             /** @description Show the Birthdays Calendar on the Calendar grid when enabled. */
@@ -9085,7 +9175,7 @@ export interface components {
             drive_root_layout: "default" | "list" | "grid";
             etag: string;
             /**
-             * @description Email rail unread badge style.
+             * @description Deprecated synced alias for badge_mode.
              * @enum {string}
              */
             mail_badge_mode: "count" | "dot" | "off";
@@ -9154,7 +9244,7 @@ export interface components {
              */
             tasks_auto_archive: "1w" | "2w" | "1m" | "never";
             /**
-             * @description Tasks rail due-today badge style.
+             * @description Deprecated synced alias for badge_mode.
              * @enum {string}
              */
             tasks_badge_mode: "count" | "dot" | "off";
@@ -9561,6 +9651,10 @@ export interface components {
             size_bytes: number;
             starred: boolean;
         };
+        RenewInviteInputBody: {
+            /** @description Whether to email the renewed invite link when outbound SMTP is configured. Defaults to true when SMTP is configured. */
+            send_email?: boolean;
+        };
         ReorderMailAccountsInputBody: {
             /** @description Complete ordered list of Mail Account IDs in the Workspace. */
             account_ids: string[] | null;
@@ -9574,6 +9668,17 @@ export interface components {
                 [key: string]: string;
             };
         };
+        RequestPasswordResetInputBody: {
+            /**
+             * Format: email
+             * @description Account email address.
+             */
+            email: string;
+        };
+        RequestPasswordResetOutputBody: {
+            /** @description Uniform confirmation message. */
+            message: string;
+        };
         RescheduleMailScheduledInputBody: {
             /**
              * Format: date-time
@@ -9582,6 +9687,7 @@ export interface components {
             deliver_at: string;
         };
         ResetLink: {
+            email_delivery: components["schemas"]["EmailDelivery"];
             /** Format: date-time */
             expires_at: string;
             id: string;
@@ -10215,6 +10321,17 @@ export interface components {
              */
             step_up_expires_at: string;
         };
+        StorageAssignment: {
+            /**
+             * @description Storage override mode. Omit to infer from local_root or s3.
+             * @enum {string}
+             */
+            backend?: "default" | "local" | "s3";
+            /** @description Existing absolute directory on the server. Leave empty to use the Instance default. */
+            local_root?: string;
+            /** @description Dedicated S3-compatible bucket/prefix override with credentials. */
+            s3?: components["schemas"]["StorageS3Assignment"];
+        };
         StorageBackendStatus: {
             /** @description Plain-language status or redacted failure summary. */
             detail: string;
@@ -10251,6 +10368,19 @@ export interface components {
             category: "files" | "photos" | "music" | "videos" | "notes" | "trash" | "root" | "custom";
             /** @description Custom top-level folder name, returned only to the Workspace owner. */
             folder_name?: string;
+        };
+        StorageS3Assignment: {
+            access_key_id?: string;
+            bucket: string;
+            /** @description Allow removals and relocations. Requires write. */
+            delete?: boolean;
+            endpoint: string;
+            path_style?: boolean;
+            prefix?: string;
+            region?: string;
+            secret_access_key?: string;
+            /** @description Allow uploads and edits. Read access is required. */
+            write?: boolean;
         };
         StorageSettingsPatch: {
             access_key_id?: string;
@@ -13401,8 +13531,44 @@ export interface operations {
                     "application/json": components["schemas"]["InviteCreatedOutputBody"];
                 };
             };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description Conflict */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13438,6 +13604,100 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    renewAdminInvite: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional retry key, retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RenewInviteInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InviteCreatedOutputBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
             };
             /** @description Error */
             default: {
@@ -15144,8 +15404,44 @@ export interface operations {
                     "application/json": components["schemas"]["AdminUserRepresentation"];
                 };
             };
-            /** @description Error */
-            default: {
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15965,6 +16261,66 @@ export interface operations {
             };
         };
     };
+    requestPasswordReset: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RequestPasswordResetInputBody"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequestPasswordResetOutputBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     registerUser: {
         parameters: {
             query?: never;
@@ -16024,6 +16380,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
         };
     };
     redeemResetLink: {
@@ -16048,8 +16413,26 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
-            default: {
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
