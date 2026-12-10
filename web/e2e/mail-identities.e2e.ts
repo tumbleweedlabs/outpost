@@ -1,6 +1,6 @@
 import type { BrowserContext } from '@playwright/test';
 import type { components } from '../src/api/schema';
-import { connectLocalBridgeMailAccount, connectSendingAccount, expect, post, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, connectSendingAccount, expect, post, test } from './instance';
 
 type Identity = components['schemas']['MailIdentityResource'];
 
@@ -252,4 +252,77 @@ test('a new message holding only its signature is not kept, but one typed into t
   await expect(sheet).toHaveCount(0);
   // Only the second message was kept.
   await expect.poll(async () => (await drafts()).map(({ body_html }) => body_html.includes('Alice from Personal, at home'))).toEqual([true]);
+});
+
+test('creates, edits, and deletes named Workspace signatures in Settings -> Mail', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  type Signature = components['schemas']['MailSignatureResource'];
+  const listSignatures = async (): Promise<Signature[]> => {
+    const response = await context.request.get(origin + '/api/v1/mail/signatures');
+    await expect(response).toBeOK();
+    return (await response.json() as { items: Signature[] }).items;
+  };
+
+  await page.goto('/settings/mail');
+  const section = page.getByTestId('mail-signatures');
+  await expect(section.getByTestId('mail-signatures-empty')).toBeVisible();
+
+  // Create the first signature with formatting and a link.
+  await section.getByTestId('mail-signature-new').click();
+  const form = section.getByTestId('mail-signature-form');
+  await form.getByRole('button', { name: 'Create signature' }).click();
+  await expect(form.getByRole('alert')).toContainText('Enter a name');
+
+  await form.getByLabel('Name').fill('Work');
+  await form.getByTestId('identity-signature').click();
+  await page.keyboard.type('Best, Alice');
+  await page.keyboard.press('ControlOrMeta+a');
+  await form.getByRole('button', { name: 'Link', exact: true }).click();
+  await form.getByLabel('Link address').fill('https://work.example.test');
+  await form.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(form.getByTestId('identity-signature').locator('a[href="https://work.example.test"]')).toHaveText('Best, Alice');
+  await form.getByRole('button', { name: 'Create signature' }).click();
+
+  await expect(section.getByTestId('mail-signature-item')).toHaveCount(1);
+  await expect(section.getByTestId('mail-signature-item').first()).toContainText('Work');
+  await expect(section.getByTestId('mail-signature-item').first()).toContainText('Best, Alice');
+
+  // Create a second signature.
+  await section.getByTestId('mail-signature-new').click();
+  await section.getByTestId('mail-signature-form').getByLabel('Name').fill('Personal');
+  await section.getByTestId('mail-signature-form').getByTestId('identity-signature').click();
+  await page.keyboard.type('Cheers, Alice');
+  await section.getByTestId('mail-signature-form').getByRole('button', { name: 'Create signature' }).click();
+  await expect(section.getByTestId('mail-signature-item')).toHaveCount(2);
+
+  // Reload to verify persistence.
+  await page.reload();
+  await expect(section.getByTestId('mail-signature-item')).toHaveCount(2);
+  await expect(section.getByTestId('mail-signature-item').nth(0)).toContainText('Work');
+  await expect(section.getByTestId('mail-signature-item').nth(1)).toContainText('Personal');
+
+  // Edit the first signature.
+  await section.getByRole('button', { name: 'Edit Work' }).click();
+  const editForm = section.getByTestId('mail-signature-form');
+  await editForm.getByLabel('Name').fill('Work Formal');
+  await editForm.getByTestId('identity-signature').click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' (Team)');
+  await editForm.getByRole('button', { name: 'Save changes' }).click();
+  await expect(section.getByTestId('mail-signature-item').nth(0)).toContainText('Work Formal');
+  await expect(section.getByTestId('mail-signature-item').nth(0)).toContainText('Best, Alice <https://work.example.test> (Team)');
+
+  // Delete the second signature via ConfirmDialog.
+  await section.getByRole('button', { name: 'Delete Personal' }).click();
+  const confirmDialog = page.getByTestId('confirm-dialog');
+  await expect(confirmDialog).toContainText('Delete "Personal"?');
+  await confirmDialog.getByRole('button', { name: 'Delete signature' }).click();
+  await expect(confirmDialog).toHaveCount(0);
+  await expect(section.getByTestId('mail-signature-item')).toHaveCount(1);
+
+  const remaining = await listSignatures();
+  expect(remaining).toHaveLength(1);
+  expect(remaining[0]!.name).toBe('Work Formal');
+  expect(remaining[0]!.body_html).toContain('href="https://work.example.test"');
+  expect(remaining[0]!.body_text).toBe('Best, Alice <https://work.example.test> (Team)');
 });

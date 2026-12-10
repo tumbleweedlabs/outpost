@@ -392,6 +392,7 @@ func RegisterRoutes(deps RouteDeps) {
 	registerPOP3Routes(deps)
 	registerOAuthRoutes(deps)
 	registerIdentityRoutes(deps)
+	registerSignatureRoutes(deps)
 	registerScheduledRoutes(deps)
 }
 
