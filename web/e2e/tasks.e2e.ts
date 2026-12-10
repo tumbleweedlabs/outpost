@@ -1,4 +1,4 @@
-import { admin, expect, post, test } from './instance';
+import { admin, expect, post, setPreferences, test } from './instance';
 
 function localISO(offsetDays = 0): string {
   const d = new Date();
@@ -19,6 +19,7 @@ test('Tasks Board renders 4 default Columns, supports quick-add (c/n/+ New), che
   await expect(rail).toBeVisible();
   await expect(page.getByTestId('nav-tasks')).toBeVisible();
   await expect(page.getByTestId('header-new-primary')).toBeEnabled();
+  await expect(rail.getByTestId('tasks-rail-dot')).toHaveCount(0);
   await expect(rail.getByTestId('tasks-rail-count')).toHaveCount(0);
 
   await page.keyboard.press('Alt+Shift+KeyT');
@@ -93,18 +94,19 @@ test('Tasks Board renders 4 default Columns, supports quick-add (c/n/+ New), che
   await expect(passportCard.locator('.task-due')).toHaveAttribute('data-overdue', 'true');
   await expect(passportCard.locator('.task-priority')).toHaveText('!!');
   await expect(passportCard.getByLabel('Has a description')).toBeVisible();
-  await expect(rail.getByTestId('tasks-rail-count')).toHaveText('1');
+  await expect(rail.getByTestId('tasks-rail-dot')).toBeVisible();
+  await expect(rail.getByTestId('tasks-rail-count')).toHaveCount(0);
 
   // Story 17: checking off T-03 moves it from To Do to Done and clears the Rail badge; unchecking restores To Do.
   await passportCard.getByTestId('task-check-T-03').click();
   await expect(doneCol.getByTestId('task-card-T-03')).toBeVisible();
   await expect(todoColEl.getByTestId('task-card-T-03')).toHaveCount(0);
-  await expect(rail.getByTestId('tasks-rail-count')).toHaveCount(0);
+  await expect(rail.getByTestId('tasks-rail-dot')).toHaveCount(0);
 
   await doneCol.getByTestId('task-check-T-03').click();
   await expect(todoColEl.getByTestId('task-card-T-03')).toBeVisible();
   await expect(doneCol.getByTestId('task-card-T-03')).toHaveCount(0);
-  await expect(rail.getByTestId('tasks-rail-count')).toHaveText('1');
+  await expect(rail.getByTestId('tasks-rail-dot')).toBeVisible();
 
   // Layout switcher switches cleanly to List view and Today view shows overdue task.
   await page.getByRole('radio', { name: 'List' }).click();
@@ -225,6 +227,7 @@ test('Column management: + Column, double-click rename, menu reorder, protected 
 test('Inline Card Subtasks (+N more, 2/7 done toggle, no internal scroll), parent cascade with Undo, and Subtask Rail badge', async ({ page, context, origin }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, { badge_mode: 'count' });
 
   // Seed one parent task (no due date) with 7 subtasks (2 due today/overdue).
   const parent = (await post(context, origin, '/tasks', {
