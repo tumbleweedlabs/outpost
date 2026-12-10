@@ -302,6 +302,7 @@ func (s *Service) AutoApplyEmailInvitation(ctx context.Context, workspaceID stri
 		if inv.Method == MethodReply {
 			payload, _, err := ApplyReply(local.row.Ical, inv)
 			if err != nil {
+				s.logger.Warn("calendar: auto-apply invitation reply failed", "workspace_id", workspaceID, "event_uid", inv.UID, "method", inv.Method, "error", err)
 				return nil
 			}
 			if _, err := s.ReplaceEventTx(ctx, q, OriginInvitation(), local.row, local.row.CalendarID, payload); err != nil {
@@ -310,6 +311,7 @@ func (s *Service) AutoApplyEmailInvitation(ctx context.Context, workspaceID stri
 		} else {
 			payload, deleted, err := ApplyInvitation(local.row.Ical, inv)
 			if err != nil {
+				s.logger.Warn("calendar: auto-apply invitation update failed", "workspace_id", workspaceID, "event_uid", inv.UID, "method", inv.Method, "error", err)
 				return nil
 			}
 			if deleted {

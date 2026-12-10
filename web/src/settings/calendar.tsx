@@ -340,18 +340,18 @@ export function CalendarSettings({ userID }: { userID: string }) {
               onChange={(on) => save({ calendar_birthdays_enabled: on })}
             />
           </div>
-          {birthdaysEnabled && (
-            <div id="calendar-birthdays-dav" className="calendar-nested-switch">
-              <SwitchRow
-                label={<><span aria-hidden="true">Show on other devices</span><span className="sr-only">Show on other devices: Birthdays</span></>}
-                description="Include Birthdays as a read-only calendar in CalDAV apps such as Apple Calendar, DAVx⁵ or Thunderbird."
-                checked={birthdaysDAVExposed}
-                disabled={!prefs}
-                saved={marks.count('calendar_birthdays_dav_exposed')}
-                onChange={(on) => save({ calendar_birthdays_dav_exposed: on })}
-              />
-            </div>
-          )}
+          <div id="calendar-birthdays-dav" className="calendar-nested-switch">
+            <SwitchRow
+              label={<><span aria-hidden="true">Show on other devices</span><span className="sr-only">Show on other devices: Birthdays</span></>}
+              description={birthdaysEnabled
+                ? 'Include Birthdays as a read-only calendar in CalDAV apps such as Apple Calendar, DAVx⁵ or Thunderbird.'
+                : 'Turn on the Birthdays calendar first to show it on other devices.'}
+              checked={birthdaysDAVExposed}
+              disabled={!prefs || !birthdaysEnabled}
+              saved={marks.count('calendar_birthdays_dav_exposed')}
+              onChange={(on) => save({ calendar_birthdays_dav_exposed: on })}
+            />
+          </div>
         </div>
         <div className="calendar-virtual-group">
           <div id="calendar-tasks">
@@ -364,18 +364,18 @@ export function CalendarSettings({ userID }: { userID: string }) {
               onChange={(on) => save({ calendar_tasks_enabled: on })}
             />
           </div>
-          {tasksEnabled && (
-            <div id="calendar-tasks-dav" className="calendar-nested-switch">
-              <SwitchRow
-                label={<><span aria-hidden="true">Show on other devices</span><span className="sr-only">Show on other devices: Tasks</span></>}
-                description="Include Tasks as a read-only calendar in CalDAV apps such as Apple Calendar, DAVx⁵ or Thunderbird."
-                checked={tasksDAVExposed}
-                disabled={!prefs}
-                saved={marks.count('calendar_tasks_dav_exposed')}
-                onChange={(on) => save({ calendar_tasks_dav_exposed: on })}
-              />
-            </div>
-          )}
+          <div id="calendar-tasks-dav" className="calendar-nested-switch">
+            <SwitchRow
+              label={<><span aria-hidden="true">Show on other devices</span><span className="sr-only">Show on other devices: Tasks</span></>}
+              description={tasksEnabled
+                ? 'Include Tasks as a read-only calendar in CalDAV apps such as Apple Calendar, DAVx⁵ or Thunderbird.'
+                : 'Turn on the Tasks calendar first to show it on other devices.'}
+              checked={tasksDAVExposed}
+              disabled={!prefs || !tasksEnabled}
+              saved={marks.count('calendar_tasks_dav_exposed')}
+              onChange={(on) => save({ calendar_tasks_dav_exposed: on })}
+            />
+          </div>
         </div>
         {calendarsSectionError && change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
       </section>
