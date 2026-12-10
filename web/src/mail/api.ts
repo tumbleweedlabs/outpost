@@ -21,6 +21,13 @@ export type MailAddress = components['schemas']['MailAddress'];
 export type MailFolderRole = components['schemas']['MailFolderRoleResource'];
 export type MailFolderRoleChoice = components['schemas']['FolderRoleChoice'];
 export type MailSignature = components['schemas']['MailSignatureResource'];
+export type MailRule = components['schemas']['MailRuleResource'];
+export type MailRuleCondition = components['schemas']['MailRuleCondition'];
+export type MailRuleAction = components['schemas']['MailRuleAction'];
+export type MailRuleMatchMode = MailRule['match_mode'];
+export type MailRuleConditionField = MailRuleCondition['field'];
+export type MailRuleConditionOperator = MailRuleCondition['operator'];
+export type MailRuleActionType = MailRuleAction['type'];
 export type MailView = NonNullable<NonNullable<operations['listMailConversations']['parameters']['query']>['view']>;
 export type MailMessageSort = NonNullable<NonNullable<operations['listMailMessages']['parameters']['query']>['sort']>;
 
@@ -49,6 +56,8 @@ export const mailMessageSourceKey = (userID: string, messageID: string) =>
   ['mail', userID, 'message-source', messageID] as const;
 export const mailSignaturesKey = (userID: string) =>
   ['mail-signatures', userID] as const;
+export const mailRulesKey = (userID: string) =>
+  ['mail', userID, 'rules'] as const;
 
 export function useMailFolders(userID: string) {
   return useQuery({
@@ -393,6 +402,144 @@ export function useDeleteMailSignature(userID: string) {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: mailSignaturesKey(userID) });
       void queryClient.invalidateQueries({ queryKey: mailIdentitiesKey(userID) });
+    },
+  });
+}
+
+export interface CreateMailRuleFields {
+  name: string;
+  mail_account_id?: string;
+  enabled?: boolean;
+  match_mode: MailRuleMatchMode;
+  conditions: MailRuleCondition[];
+  actions: MailRuleAction[];
+  stop_processing?: boolean;
+}
+
+export interface UpdateMailRuleFields {
+  name?: string;
+  mail_account_id?: string;
+  enabled?: boolean;
+  match_mode?: MailRuleMatchMode;
+  conditions?: MailRuleCondition[];
+  actions?: MailRuleAction[];
+  stop_processing?: boolean;
+}
+
+export function useMailRules(userID: string) {
+  return useQuery({
+    queryKey: mailRulesKey(userID),
+    queryFn: async ({ signal }) => {
+      const data = requireData(await apiClient.GET('/api/v1/mail/rules', { signal }));
+      return data.items ?? [];
+    },
+  });
+}
+
+export function useCreateMailRule(userID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (fields: CreateMailRuleFields) => {
+      return requireData(
+        await apiClient.POST('/api/v1/mail/rules', {
+          body: fields,
+        }),
+      );
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: mailRulesKey(userID) });
+    },
+  });
+}
+
+export function useUpdateMailRule(userID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      id,
+      etag,
+      patch,
+    }: {
+      id: string;
+      etag: string;
+      patch: UpdateMailRuleFields;
+    }) => {
+      return requireData(
+        await apiClient.PATCH('/api/v1/mail/rules/{id}', {
+          params: { path: { id }, header: { 'If-Match': etag } },
+          body: patch,
+        }),
+      );
+    },
+    onSuccess: (updated) => {
+      queryClient.setQueryData<MailRule[]>(mailRulesKey(userID), (prev) =>
+        prev ? prev.map((r) => (r.id === updated.id ? updated : r)) : undefined,
+      );
+      void queryClient.invalidateQueries({ queryKey: mailRulesKey(userID) });
+    },
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey: mailRulesKey(userID) });
+    },
+  });
+}
+
+export function useDeleteMailRule(userID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (rule: MailRule) => {
+      const result = await apiClient.DELETE('/api/v1/mail/rules/{id}', {
+        params: { path: { id: rule.id }, header: { 'If-Match': rule.etag } },
+      });
+      if (result.response.status === 404) return;
+      checkResponse(result);
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: mailRulesKey(userID) });
+    },
+  });
+}
+
+export function useReorderMailRules(userID: string) {
+  const queryClient = useQueryClient();
+  const seqRef = useRef(0);
+  return useMutation({
+    mutationFn: async (ruleIDs: string[]) => {
+      const data = requireData(
+        await apiClient.PUT('/api/v1/mail/rules/order', {
+          body: { rule_ids: ruleIDs },
+        }),
+      );
+      return data.items;
+    },
+    onMutate: async (ruleIDs) => {
+      const seq = ++seqRef.current;
+      const key = mailRulesKey(userID);
+      await queryClient.cancelQueries({ queryKey: key });
+      const previous = queryClient.getQueryData<MailRule[]>(key);
+      if (previous) {
+        queryClient.setQueryData<MailRule[]>(
+          key,
+          applyAccountOrder(previous, ruleIDs).map((rule, index) => ({ ...rule, position: index })),
+        );
+      }
+      return { previous, seq };
+    },
+    onError: (error, _ruleIDs, context) => {
+      const key = mailRulesKey(userID);
+      if (context && context.seq === seqRef.current && context.previous) {
+        queryClient.setQueryData(key, context.previous);
+      }
+      void queryClient.invalidateQueries({ queryKey: key });
+      showToast({
+        tone: 'error',
+        message: 'Could not save rule order',
+        detail: error instanceof Error ? error.message : undefined,
+      });
+    },
+    onSuccess: (items, _ruleIDs, context) => {
+      if (!context || context.seq === seqRef.current) {
+        queryClient.setQueryData(mailRulesKey(userID), items);
+      }
     },
   });
 }
