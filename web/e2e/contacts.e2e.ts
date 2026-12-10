@@ -1307,8 +1307,7 @@ test('aligns Contacts Pillar bars across panes, uses Lucide icons with tooltips,
   const editBtn = page.locator('.contacts-detail-bar').getByRole('button', { name: 'Edit', exact: true });
   const moreCardBtn = page.locator('.contacts-detail-bar').getByRole('button', { name: 'Actions for this contact', exact: true });
   const newBtnBox = (await newBtn.boundingBox())!;
-  expect(newBtnBox.height).toBeGreaterThanOrEqual(30);
-  expect(newBtnBox.height).toBeLessThanOrEqual(32);
+  expect(newBtnBox.height).toBe(36);
   for (const btn of [moreListBtn, editBtn, moreCardBtn]) {
     const box = (await btn.boundingBox())!;
     expect(box.height).toBeGreaterThanOrEqual(30);
@@ -1473,7 +1472,7 @@ test('supports shared multi-selection, keyboard controls, stale-ETag bulk confli
     headers: { Origin: origin, 'If-Match': group.etag },
     data: { add_contact_ids: [ada.id] },
   })).toBeOK();
-  // Add enough contacts so "Load more Contacts" appears on the same list.
+  // Add enough contacts so the list spans multiple pages and auto-loads on scroll.
   for (let i = 0; i < 52; i++) {
     await post(context, origin, '/address-books/' + friends.id + '/contacts', {
       first_name: 'Zoe', last_name: String(i).padStart(2, '0'),
@@ -1521,12 +1520,20 @@ test('supports shared multi-selection, keyboard controls, stale-ETag bulk confli
     await expect(rowOf(name)).toHaveAttribute('data-selected', 'true');
   }
 
-  // Loading more contacts into the same list keeps the selection intact.
-  const loadMore = page.getByRole('button', { name: 'Load more Contacts' });
-  await expect(loadMore).toBeVisible();
-  await loadMore.click();
-  await expect(loadMore).toHaveCount(0);
+  // Scrolling near the bottom auto-loads the next page without a manual button and keeps the selection intact.
+  await expect(page.getByRole('button', { name: 'Load more Contacts' })).toHaveCount(0);
+  const nextPageLoaded = page.waitForResponse((res) =>
+    res.url().includes('/api/v1/address-books/' + friends.id + '/contacts?') &&
+    res.url().includes('cursor=') &&
+    res.status() === 200,
+  );
+  await list.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await nextPageLoaded;
+  await expect(btnOf('Zoe 51')).toBeVisible();
   await expect(bulkBar.getByRole('status')).toHaveText('4 selected');
+  // Scroll back to the top for the keyboard assertions below.
+  await list.evaluate((el) => { el.scrollTop = 0; });
+  await expect(btnOf('Ada Lovelace')).toBeVisible();
 
   // Keyboard: Escape closes an open menu first without clearing selection, then clears selection when no overlay is open.
   await bulkBar.getByRole('button', { name: 'More for selected contacts' }).click();

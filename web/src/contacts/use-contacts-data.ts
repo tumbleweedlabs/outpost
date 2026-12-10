@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { useEffect, useMemo } from 'react';
+import { useEffect } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import { recordRecentItem } from '../shell/recent-items';
@@ -7,6 +7,7 @@ import { useBookGroups } from './contact-groups';
 import { displayName, type ContactSort } from './contact-list';
 import { contactsQueryRoot } from './contacts-types';
 import { useHeldCount, useHeldDeletes } from './held-deletes';
+import { useContactsWindow } from './use-contacts-window';
 
 export interface UseContactsDataOptions {
   userID: string;
@@ -79,32 +80,25 @@ export function useContactsData({
     ? { pending: books.isFetchingNextPage, load: () => void books.fetchNextPage() }
     : undefined;
 
-  const list = useInfiniteQuery({
-    queryKey: [...root, 'list', activeBook, sort, groupID],
-    enabled: !!activeBook,
-    initialPageParam: undefined as string | undefined,
-    queryFn: async ({ pageParam, signal }) => requireData(await apiClient.GET('/api/v1/address-books/{id}/contacts', {
-      params: { path: { id: activeBook }, query: { cursor: pageParam, sort, group_id: groupID || undefined } }, signal,
-    })),
-    getNextPageParam: (page) => page.next_cursor ?? undefined,
-  });
-
   const heldDeletes = useHeldDeletes();
   // A link or the browser's back button can point at a Contact being deleted.
   useEffect(() => {
     if (contactID && heldDeletes.has(contactID)) onSelectContact('');
   }, [contactID, heldDeletes, onSelectContact]);
 
-  const rows = useMemo(
-    () => (list.data?.pages.flatMap(({ items }) => items ?? []) ?? []).filter(({ id }) => !heldDeletes.has(id)),
-    [list.data, heldDeletes],
-  );
-  const rowsByID = useMemo(() => new Map(rows.map((row) => [row.id, row])), [rows]);
+  const list = useContactsWindow({
+    userID,
+    bookID: activeBook,
+    groupID,
+    sort,
+    heldDeletes,
+  });
+  const { rows, rowsByID } = list;
 
   const { groups } = useBookGroups(groupScope);
   const shownGroup = groupID ? groups.find(({ id }) => id === groupID) : undefined;
   const heldCount = useHeldCount();
-  const rawCount = groupID ? shownGroup?.member_count : sourceBook?.contact_count;
+  const rawCount = list.totalCount ?? (groupID ? shownGroup?.member_count : sourceBook?.contact_count);
   const shownCount = rawCount === undefined ? undefined
     : Math.max(0, rawCount - heldCount(groupID ? 'group:' + groupID : 'book:' + activeBook));
   const listName = shownGroup?.name ?? sourceBook?.name;
@@ -124,6 +118,7 @@ export function useContactsData({
     destinations,
     noDestination,
     moreBooks,
+    heldDeletes,
     list,
     rows,
     rowsByID,
