@@ -1,4 +1,5 @@
 import { addDays } from '../../calendar/dates';
+import { formatShortDate, toDayKey, type DateTimePrefsInput } from '../../lib/date-time';
 import { isTaskEffectivelyDone } from '../api/format';
 import type { Task, TaskColumn } from '../api/types';
 import type { TasksView } from '../search-params';
@@ -77,21 +78,18 @@ export function shouldDropNewTaskDraft(draftTitle: string, draftDescription: str
   return draftTitle.trim() === '' && draftDescription.trim() === '';
 }
 
-export function formatFooterDate(isoTimestamp: string, timeZone: string): string {
-  const date = new Date(isoTimestamp);
-  if (Number.isNaN(date.getTime())) return isoTimestamp;
-  const nowYear = new Date().getFullYear();
-  const sameYear = date.getFullYear() === nowYear;
-  try {
-    return new Intl.DateTimeFormat(undefined, {
-      month: 'short',
-      day: 'numeric',
-      ...(sameYear ? {} : { year: 'numeric' }),
-      timeZone,
-    }).format(date);
-  } catch {
-    return date.toISOString().slice(0, 10);
-  }
+export function formatFooterDate(
+  isoTimestamp: string,
+  timeZone: string,
+  prefs?: DateTimePrefsInput,
+  now: Date = new Date(),
+): string {
+  const resolvedPrefs: DateTimePrefsInput = { ...prefs, timezone: timeZone };
+  const inputDay = toDayKey(isoTimestamp, resolvedPrefs);
+  if (!inputDay) return isoTimestamp;
+  const currentDay = toDayKey(now, resolvedPrefs);
+  const sameYear = currentDay !== '' && inputDay.slice(0, 4) === currentDay.slice(0, 4);
+  return formatShortDate(isoTimestamp, resolvedPrefs, { includeYear: !sameYear }) || isoTimestamp;
 }
 
 export function nextMondayISO(todayISO: string): string {

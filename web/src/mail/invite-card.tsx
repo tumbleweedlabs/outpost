@@ -15,9 +15,16 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Form
 import type { components } from '../api/schema';
 import { CounterProposalForm } from '../calendar/counter-proposal-form';
 import type { CounterProposalPayload } from '../calendar/counter-proposal';
-import { preferredCalendarClock } from '../calendar/dates';
 import { EventUrlText, JoinMeetingButton, LinkedText } from '../calendar/event-links';
 import { findMeetingLink, safeHttpURL } from '../calendar/links';
+import {
+  formatMediumDate,
+  formatTime,
+  resolveTimeZone,
+  toDayKey,
+  useDateTimePreferences,
+  type DateTimePrefsInput,
+} from '../lib/date-time';
 import './invite-card.css';
 
 /** What the invite card shows, as the invitation API returns it. */
@@ -45,27 +52,36 @@ const replyVerbs: Record<string, string> = {
 };
 
 /** Shows a time range in the User's time zone. All-day ends are exclusive. */
-export function formatInvitationTime(start: string, end: string, allDay: boolean, zone: string) {
+export function formatInvitationTime(
+  start: string,
+  end: string,
+  allDay: boolean,
+  zone?: string,
+  prefs?: DateTimePrefsInput,
+): string {
+  const effectivePrefs: DateTimePrefsInput = zone ? { ...prefs, timezone: zone } : (prefs ?? {});
   if (allDay) {
-    const day = (value: string) =>
-      new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(value + 'T00:00:00Z'));
-    const last = end ? new Date(Date.parse(end + 'T00:00:00Z') - 86_400_000).toISOString().slice(0, 10) : start;
-    return last > start ? `${day(start)} – ${day(last)} · All day` : `${day(start)} · All day`;
+    const startDay = start.slice(0, 10);
+    const endDay = end ? end.slice(0, 10) : '';
+    const last = endDay
+      ? new Date(Date.parse(endDay + 'T00:00:00Z') - 86_400_000).toISOString().slice(0, 10)
+      : startDay;
+    const startText = formatMediumDate(startDay, effectivePrefs);
+    return last > startDay
+      ? `${startText} – ${formatMediumDate(last, effectivePrefs)} · All day`
+      : `${startText} · All day`;
   }
-  // A floating time, or one in a zone the server doesn't know, has no offset:
-  // show it as written, as Calendar does.
-  const wall = !/(Z|[+-]\d\d:\d\d)$/.test(start);
-  const shownZone = wall ? 'UTC' : zone;
-  const instant = (value: string) => new Date(wall ? value + 'Z' : value);
-  const at = instant(start);
-  const until = end ? instant(end) : null;
-  const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: shownZone });
-  const time = new Intl.DateTimeFormat(undefined, { timeStyle: 'short', timeZone: shownZone });
-  if (!until) return `${date.format(at)} · ${time.format(at)}`;
-  const sameDay = date.format(at) === date.format(until);
+  // A floating time (no Z or offset) stays unshifted in date-time.ts;
+  // an instant with Z/offset is projected into effectivePrefs.timezone.
+  const startDate = formatMediumDate(start, effectivePrefs);
+  const startTime = formatTime(start, effectivePrefs);
+  if (!end) return `${startDate} · ${startTime}`;
+  const endDate = formatMediumDate(end, effectivePrefs);
+  const endTime = formatTime(end, effectivePrefs);
+  const sameDay = toDayKey(start, effectivePrefs) === toDayKey(end, effectivePrefs);
   return sameDay
-    ? `${date.format(at)} · ${time.format(at)} – ${time.format(until)}`
-    : `${date.format(at)} ${time.format(at)} – ${date.format(until)} ${time.format(until)}`;
+    ? `${startDate} · ${startTime} – ${endTime}`
+    : `${startDate} ${startTime} – ${endDate} ${endTime}`;
 }
 
 function partyLabel(party: { name?: string; address: string }) {
@@ -213,6 +229,7 @@ export function getInviteCardState(
 
 export function InviteCard({
   invitation,
+  userID,
   timezone,
   calendars = [],
   calendarID = '',
@@ -227,6 +244,7 @@ export function InviteCard({
   onDeclineCounter,
 }: {
   invitation: InvitationView;
+  userID?: string;
   timezone?: string;
   /** Calendars a new invitation can be saved in. */
   calendars?: InviteCalendarChoice[];
@@ -279,18 +297,22 @@ export function InviteCard({
     }
   }, [invitation.counter_decision]);
 
-  const zone = useMemo(
-    () => preferredCalendarClock(timezone, Intl.DateTimeFormat().resolvedOptions().timeZone).zone,
-    [timezone],
+  const dateTimePrefs = useDateTimePreferences(userID);
+  const effectivePrefs = useMemo(
+    () => (timezone ? { ...dateTimePrefs, timezone: resolveTimeZone(timezone, dateTimePrefs.timezone) } : dateTimePrefs),
+    [dateTimePrefs, timezone],
   );
+  const zone = effectivePrefs.timezone;
   const { method } = invitation;
   const cancelled = method === 'cancel';
   const isCounter = method === 'counter';
   const isDeclineCounter = method === 'declinecounter';
-  const when = invitation.start ? formatInvitationTime(invitation.start, invitation.end, invitation.all_day, zone) : '';
+  const when = invitation.start
+    ? formatInvitationTime(invitation.start, invitation.end, invitation.all_day, zone, effectivePrefs)
+    : '';
   const hasProposedTime = isCounter && Boolean(invitation.proposed_start);
   const proposedWhen = hasProposedTime
-    ? formatInvitationTime(invitation.proposed_start!, invitation.proposed_end ?? '', invitation.proposed_all_day, zone)
+    ? formatInvitationTime(invitation.proposed_start!, invitation.proposed_end ?? '', invitation.proposed_all_day, zone, effectivePrefs)
     : '';
   const proposedTimeDiffers =
     hasProposedTime &&
@@ -462,7 +484,7 @@ export function InviteCard({
           <span>
             {isCounter ? 'Proposed time clashes with ' : 'Clashes with '}
             {clashes
-              .map((c) => `${c.summary || '(No title)'} (${formatInvitationTime(c.start, c.end, c.all_day, zone)})`)
+              .map((c) => `${c.summary || '(No title)'} (${formatInvitationTime(c.start, c.end, c.all_day, effectivePrefs.timezone, effectivePrefs)})`)
               .join(', ')}
           </span>
         </p>

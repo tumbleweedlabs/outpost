@@ -141,7 +141,7 @@ test('search opens in the Workspace Header and stays as it was after reading a r
   await expect(listPane.locator('.mail-message-row')).toHaveCount(4);
 });
 
-test('the bottom bar archives the open message, and More holds the rest', async ({ page, context, origin, fakeMail }) => {
+test('the bottom bar archives the open message, and More holds View source and the rest', async ({ page, context, origin, fakeMail }) => {
   await openMail(page, context, origin, fakeMail, 3);
   const listPane = page.getByTestId('mail-list-pane');
   const readingPane = page.getByTestId('mail-reading-pane');
@@ -150,11 +150,14 @@ test('the bottom bar archives the open message, and More holds the rest', async 
 
   await rows.filter({ hasText: 'Trail note 02' }).click();
   const bar = readingPane.getByTestId('mail-thread-bar');
+  await expect(bar.getByRole('button', { name: 'View source', exact: true })).toHaveCount(0);
+  await expect(bar.getByRole('button', { name: 'Move to Inbox', exact: true })).toHaveCount(0);
   await bar.getByRole('button', { name: 'More actions' }).click();
   const menu = page.getByRole('menu').filter({ visible: true });
   for (const name of ['Reply all', 'Forward', 'Move to folder', 'Star', 'Mark read', 'Spam', 'View source', 'Print']) {
     await expect(menu.getByRole('menuitem', { name, exact: true })).toBeVisible();
   }
+  await expect(menu.getByRole('menuitem', { name: 'Move to Inbox', exact: true })).toHaveCount(0);
   const starItem = menu.getByRole('menuitem', { name: 'Star', exact: true });
   await expect(starItem.locator('svg')).toHaveCSS('fill', 'none');
   await starItem.click();
@@ -162,12 +165,31 @@ test('the bottom bar archives the open message, and More holds the rest', async 
   const unstarItem = menu.getByRole('menuitem', { name: 'Unstar', exact: true });
   await expect(unstarItem).toBeVisible();
   await expect(unstarItem.locator('svg')).not.toHaveCSS('fill', 'none');
-  await page.keyboard.press('Escape');
+  await menu.getByRole('menuitem', { name: 'View source', exact: true }).click();
+  const sourceDialog = page.getByTestId('mail-source-dialog');
+  await expect(sourceDialog).toBeVisible();
+  await expect(sourceDialog).toContainText('Trail note 02');
+  await sourceDialog.getByRole('button', { name: 'Close original message', exact: true }).click();
+  await expect(sourceDialog).toBeHidden();
 
   await bar.getByRole('button', { name: 'Archive', exact: true }).click();
   await expect(page.getByTestId('toast').filter({ hasText: 'Archived 1 message' })).toBeVisible();
   await expect(rows).toHaveCount(2);
   await expect(rows.filter({ hasText: 'Trail note 02' })).toHaveCount(0);
+
+  // In Archive on a phone, Move to Inbox replaces Archive on the bottom bar and supports Undo.
+  await listPane.getByRole('button', { name: 'Mailboxes' }).click();
+  const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+  await accountNav.getByRole('button', { name: /^Archive\b/ }).click();
+  await expect(rows.filter({ hasText: 'Trail note 02' })).toBeVisible();
+  await rows.filter({ hasText: 'Trail note 02' }).click();
+  await expect(bar.getByRole('button', { name: 'Move to Inbox', exact: true })).toBeVisible();
+  await bar.getByRole('button', { name: 'Move to Inbox', exact: true }).click();
+  const movedToast = page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: 'Moved 1 message to Inbox' });
+  await expect(movedToast).toBeVisible();
+  await expect(rows.filter({ hasText: 'Trail note 02' })).toHaveCount(0);
+  await movedToast.getByRole('button', { name: 'Undo' }).click();
+  await expect(rows.filter({ hasText: 'Trail note 02' })).toBeVisible();
 });
 
 test('swiping a row left archives it; a short swipe springs back', async ({ page, context, origin, fakeMail }) => {

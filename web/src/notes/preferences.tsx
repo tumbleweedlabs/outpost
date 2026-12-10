@@ -9,7 +9,7 @@ import { IconButton } from '../components/ui/icon-button';
 import { Menu, MenuTrigger } from '../components/ui/menu';
 import { savePreferences } from '../settings/save-preferences';
 import type { AttachmentDestination, AttachmentSyntax } from './attachment-api';
-import type { NotesLayout, NotesSort } from './api';
+import type { NotesEditorWidth, NotesLayout, NotesSort } from './api';
 
 export function useNotesPreferences(userID: string) {
   const queryClient = useQueryClient();
@@ -26,6 +26,7 @@ export function useNotesPreferences(userID: string) {
   return {
     layout: preferences?.notes_layout ?? 'compact',
     sort: preferences?.notes_sort ?? 'modified',
+    editorWidth: preferences?.notes_editor_width ?? 'standard',
     attachmentDestination: preferences?.notes_attachment_destination ?? { location: 'note_folder' as const },
     attachmentSyntax: preferences?.notes_attachment_syntax ?? 'wiki',
     autoUpdateLinks: preferences?.notes_auto_update_links ?? true,
@@ -34,12 +35,11 @@ export function useNotesPreferences(userID: string) {
       save.mutateAsync({ notes_attachment_destination: destination }),
     setAttachmentSyntax: (syntax: AttachmentSyntax) => save.mutate({ notes_attachment_syntax: syntax }),
     templatesFolderID: preferences?.notes_templates_folder_id,
-    dailyFolderID: preferences?.notes_daily_folder_id,
-    dailyTemplateID: preferences?.notes_daily_template_id ?? '',
     disabled: !preferences || save.isPending,
     error: save.error ?? error,
     setLayout: (layout: NotesLayout) => save.mutate({ notes_layout: layout }),
     setSort: (sort: NotesSort) => save.mutate({ notes_sort: sort }),
+    setEditorWidth: (width: NotesEditorWidth) => save.mutate({ notes_editor_width: width }),
     save: save.mutate,
     /** When the last change saved, for a "Saved" mark; 0 before any. */
     savedAt: save.isSuccess ? save.submittedAt : 0,
@@ -65,6 +65,12 @@ export function NotesViewMenu({ prefs }: { prefs: ReturnType<typeof useNotesPref
         <div aria-hidden="true" className="drive-menu-label">Layout</div>
         <ViewChoice disabled={prefs.disabled} value="compact">Compact</ViewChoice>
         <ViewChoice disabled={prefs.disabled} value="comfortable">Comfortable</ViewChoice>
+      </BaseMenu.RadioGroup>
+      <BaseMenu.RadioGroup value={prefs.editorWidth} onValueChange={(value) => prefs.setEditorWidth(value as NotesEditorWidth)} aria-label="Editor width">
+        <div aria-hidden="true" className="drive-menu-label">Editor width</div>
+        <ViewChoice disabled={prefs.disabled} value="standard">Standard</ViewChoice>
+        <ViewChoice disabled={prefs.disabled} value="wide">Wide</ViewChoice>
+        <ViewChoice disabled={prefs.disabled} value="full">Full width</ViewChoice>
       </BaseMenu.RadioGroup>
     </Menu>
   );

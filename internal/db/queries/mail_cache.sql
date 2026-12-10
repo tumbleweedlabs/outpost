@@ -84,6 +84,8 @@ SET snippet = sqlc.arg(snippet),
     has_attachments = sqlc.arg(has_attachments),
     attachments_json = sqlc.arg(attachments_json),
     raw_blob_sha256 = sqlc.arg(raw_blob_sha256),
+    list_id = CASE WHEN mail_messages.list_id = '' THEN sqlc.arg(list_id) ELSE mail_messages.list_id END,
+    list_unsubscribe = CASE WHEN mail_messages.list_unsubscribe = '' THEN sqlc.arg(list_unsubscribe) ELSE mail_messages.list_unsubscribe END,
     body_fetched = 1,
     version = version + 1,
     updated_at = sqlc.arg(updated_at)

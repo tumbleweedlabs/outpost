@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { APIError } from '../../api/result';
-import type { MailIdentity } from '../identities';
+import type { SignatureContent } from './signature';
 import { deleteDraft, deleteDraftKeepalive, fieldsFromDraft, getDraft, isBlank, keptFiles, saveDraft, type ComposeFields, type DraftRef, type MailDraft } from './drafts';
 
 // How often the draft saves by itself while it is being changed.
@@ -107,7 +107,7 @@ export function useDraft(
   sessionKey: number,
   initial: DraftRef | undefined,
   initialFields: ComposeFields,
-  signature?: MailIdentity,
+  signature?: SignatureContent,
   onRefChange?: (ref: DraftRef | null) => void,
 ) {
   const signatureRef = useRef(signature);
@@ -262,7 +262,7 @@ export function useDraft(
 
   const currentRef = useCallback(() => keeper.ref, [keeper]);
   const hasStoredOrSaving = useCallback(() => keeper.ref !== null || keeper.state.kind === 'saving', [keeper]);
-  const isUnsaved = useCallback((fields: ComposeFields, sig?: MailIdentity) => {
+  const isUnsaved = useCallback((fields: ComposeFields, sig?: SignatureContent) => {
     if (keeper.discarded) return false;
     const snapshot = JSON.stringify(fields);
     if (keeper.ref && snapshot === keeper.savedFields) return false;

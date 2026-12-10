@@ -774,6 +774,13 @@ test('discards blank signature-only new drafts on Escape, Close, flush, and pop-
   });
   const account = await connectSendingAccount(context, origin, fakeMail);
 
+  const sigResp = await context.request.post(`${origin}/api/v1/mail/signatures`, {
+    headers: { Origin: origin },
+    data: { name: 'Alice Default', body_html: '<p>Best,<br>Alice</p>' },
+  });
+  await expect(sigResp).toBeOK();
+  const createdSig = (await sigResp.json()) as { id: string };
+
   const identitiesResp = await context.request.get(`${origin}/api/v1/mail/identities`);
   await expect(identitiesResp).toBeOK();
   const primary = ((await identitiesResp.json()) as { items: { id: string; account_id: string; etag: string }[] }).items
@@ -781,8 +788,8 @@ test('discards blank signature-only new drafts on Escape, Close, flush, and pop-
   const sigPatch = await context.request.patch(`${origin}/api/v1/mail/identities/${primary.id}`, {
     headers: { Origin: origin, 'If-Match': primary.etag },
     data: {
-      signature_html: '<p>Best,<br>Alice</p>',
-      signature_on_replies: true,
+      new_signature_id: createdSig.id,
+      reply_signature_id: createdSig.id,
     },
   });
   await expect(sigPatch).toBeOK();
@@ -938,4 +945,205 @@ test('discards blank signature-only new drafts on Escape, Close, flush, and pop-
   await sheet.getByRole('button', { name: 'Restore', exact: true }).click();
   await sheet.getByRole('button', { name: 'Discard draft', exact: true }).click();
   await expect(sheet).toHaveCount(0);
+});
+
+test('inserts emojis via picker and :shortcode: autocomplete in rich-text, plain-text, and Settings signature editor with Escape priority and code exclusion', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await connectSendingAccount(context, origin, fakeMail);
+  await page.goto('/mail');
+  await expect(page.getByRole('button', { name: 'Compose', exact: true })).toBeVisible();
+
+  await page.keyboard.press('c');
+  const sheet = page.getByTestId('compose-sheet');
+  await expect(sheet).toBeVisible();
+
+  const body = sheet.getByTestId('compose-body');
+  const pickerButton = sheet.getByTestId('compose-insert-emoji');
+  const pickerPopover = page.getByTestId('emoji-picker-popover');
+  const shortcodeMenu = page.getByTestId('emoji-shortcode-menu');
+
+  // 1) Rich-text toolbar emoji picker opens above docked compose sheet and inserts UTF-8 emoji at caret.
+  await body.click();
+  await page.keyboard.type('Hello ');
+  await pickerButton.click();
+  await expect(pickerPopover).toBeVisible();
+  const pickerSearch = pickerPopover.getByRole('searchbox', { name: 'Search emojis' });
+  await expect(pickerSearch).toBeFocused();
+  await pickerSearch.fill('rocket');
+  const rocketCell = pickerPopover.locator('[data-emoji="🚀"]').first();
+  await expect(rocketCell).toBeVisible();
+  await rocketCell.click();
+  await expect(pickerPopover).toHaveCount(0);
+  await expect(body).toContainText('Hello 🚀');
+  await expect(body).toBeFocused();
+
+  // Escape closes ONLY the emoji popover (never the compose sheet) and returns focus to the editor.
+  await pickerButton.click();
+  await expect(pickerPopover).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(pickerPopover).toHaveCount(0);
+  await expect(sheet).toBeVisible();
+  await expect(sheet).toHaveAttribute('data-view', 'docked');
+  await expect(body).toBeFocused();
+
+  // Clicking another uncovered field (right side of Subject) while the emoji picker is open
+  // closes it without stealing focus back to the body.
+  const subjectInput = sheet.getByLabel('Subject', { exact: true });
+  await pickerButton.click();
+  await expect(pickerPopover).toBeVisible();
+  const subjectBox = await subjectInput.boundingBox();
+  expect(subjectBox).not.toBeNull();
+  await subjectInput.click({ position: { x: Math.max(4, subjectBox!.width - 12), y: subjectBox!.height / 2 } });
+  await expect(pickerPopover).toHaveCount(0);
+  await expect(subjectInput).toBeFocused();
+  await body.click();
+
+  // 2) Rich-text :shortcode: autocomplete: ARIA attributes, Arrow navigation, Enter/Tab accept, Escape priority.
+  await page.keyboard.type(' :rocke');
+  await expect(shortcodeMenu).toBeVisible();
+  await expect(body).toHaveAttribute('aria-expanded', 'true');
+  const richMenuId = await body.getAttribute('aria-controls');
+  expect(richMenuId).toBeTruthy();
+  const initialActive = await body.getAttribute('aria-activedescendant');
+  expect(initialActive).toBe(`${richMenuId}-option-0`);
+  await page.keyboard.press('Enter');
+  await expect(shortcodeMenu).toHaveCount(0);
+  await expect(body).not.toHaveAttribute('aria-expanded');
+  await expect(body).toContainText('Hello 🚀 🚀');
+
+  // ArrowDown / ArrowUp cycles candidates and Tab accepts.
+  await page.keyboard.type(' :smi');
+  await expect(shortcodeMenu).toBeVisible();
+  const firstOpt = await body.getAttribute('aria-activedescendant');
+  expect(firstOpt).toBeTruthy();
+  await page.keyboard.press('ArrowDown');
+  await expect(body).not.toHaveAttribute('aria-activedescendant', firstOpt!);
+  await page.keyboard.press('ArrowUp');
+  await expect(body).toHaveAttribute('aria-activedescendant', firstOpt!);
+  await page.keyboard.press('Tab');
+  await expect(shortcodeMenu).toHaveCount(0);
+
+  // Escape dismisses ONLY the shortcode menu without minimizing or closing the compose sheet.
+  await page.keyboard.type(' :roc');
+  await expect(shortcodeMenu).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(shortcodeMenu).toHaveCount(0);
+  await expect(sheet).toBeVisible();
+  await expect(sheet).toHaveAttribute('data-view', 'docked');
+  await expect(body).toContainText(':roc');
+
+  // Non-triggers (time, URL) never open the shortcode menu.
+  await page.keyboard.type(' 10:30 https://example.com');
+  await expect(shortcodeMenu).toHaveCount(0);
+
+  // Code mark and codeBlock strictly disable :shortcode: autocomplete.
+  await page.keyboard.press('Enter');
+  await sheet.getByRole('button', { name: 'Code', exact: true }).click();
+  await page.keyboard.type(':rocket');
+  await expect(shortcodeMenu).toHaveCount(0);
+  await expect(body.locator('code')).toContainText(':rocket');
+
+  await page.keyboard.press('Enter');
+  await sheet.getByRole('button', { name: 'Code', exact: true }).click();
+  await page.keyboard.type('``` ');
+  await page.keyboard.type(':rocket');
+  await expect(shortcodeMenu).toHaveCount(0);
+  await expect(body.locator('pre code')).toContainText(':rocket');
+
+  // 3) Plain-text composer: footer smiley picker + :shortcode: autocomplete + Escape priority.
+  await sheet.getByRole('button', { name: 'Discard draft', exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+
+  await page.keyboard.press('c');
+  await expect(sheet).toBeVisible();
+  await sheet.getByRole('switch', { name: 'Plain text', exact: true }).click();
+  const plainBody = sheet.getByTestId('compose-plain-body');
+  await expect(plainBody).toBeVisible();
+
+  await plainBody.click();
+  await page.keyboard.type('Hi there');
+  // Place caret between "Hi" and " there" and insert from footer emoji picker.
+  await plainBody.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(2, 2));
+  await pickerButton.click();
+  await expect(pickerPopover).toBeVisible();
+  await pickerPopover.getByRole('searchbox', { name: 'Search emojis' }).fill('rocket');
+  await pickerPopover.locator('[data-emoji="🚀"]').first().click();
+  await expect(pickerPopover).toHaveCount(0);
+  await expect(plainBody).toHaveValue('Hi🚀 there');
+  await expect(plainBody).toBeFocused();
+
+  // Escape closes ONLY the plain-text emoji popover and returns focus to textarea.
+  await pickerButton.click();
+  await expect(pickerPopover).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(pickerPopover).toHaveCount(0);
+  await expect(sheet).toBeVisible();
+  await expect(sheet).toHaveAttribute('data-view', 'docked');
+  await expect(plainBody).toBeFocused();
+
+  // Plain-text :shortcode: autocomplete inserts at caret and places caret after emoji.
+  await plainBody.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(el.value.length, el.value.length));
+  await page.keyboard.type(' :rocke');
+  await expect(shortcodeMenu).toBeVisible();
+  await expect(plainBody).toHaveAttribute('aria-expanded', 'true');
+  const plainMenuId = await plainBody.getAttribute('aria-controls');
+  expect(plainMenuId).toBeTruthy();
+  await expect(plainBody).toHaveAttribute('aria-activedescendant', `${plainMenuId}-option-0`);
+  await page.keyboard.press('Enter');
+  await expect(shortcodeMenu).toHaveCount(0);
+  await expect(plainBody).not.toHaveAttribute('aria-expanded');
+  await page.keyboard.type(' ok');
+  await expect(plainBody).toHaveValue('Hi🚀 there 🚀 ok');
+
+  // Escape in plain-text dismisses ONLY shortcode menu; second Escape minimizes compose sheet.
+  await page.keyboard.type(' :smi');
+  await expect(shortcodeMenu).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(shortcodeMenu).toHaveCount(0);
+  await expect(sheet).toBeVisible();
+  await expect(sheet).toHaveAttribute('data-view', 'docked');
+
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveAttribute('data-view', 'minimized');
+  await sheet.getByRole('button', { name: 'Restore', exact: true }).click();
+  await sheet.getByRole('button', { name: 'Discard draft', exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+
+  // 4) Settings SignatureEditor: toolbar smiley picker + :shortcode: autocomplete without submitting form.
+  await page.goto('/settings/mail');
+  await page.getByRole('button', { name: 'New signature', exact: true }).click();
+  const sigForm = page.getByTestId('mail-signature-form');
+  await expect(sigForm).toBeVisible();
+  const sigBody = sigForm.getByTestId('identity-signature');
+  const sigEmojiButton = sigForm.getByTestId('compose-insert-emoji');
+
+  await sigBody.click();
+  await page.keyboard.type('Cheers ');
+  await sigEmojiButton.click();
+  await expect(pickerPopover).toBeVisible();
+  await pickerPopover.getByRole('searchbox', { name: 'Search emojis' }).fill('rocket');
+  await pickerPopover.locator('[data-emoji="🚀"]').first().click();
+  await expect(pickerPopover).toHaveCount(0);
+  await expect(sigBody).toContainText('Cheers 🚀');
+  await expect(sigBody).toBeFocused();
+
+  // Escape closes only the emoji popover in Settings signature form.
+  await sigEmojiButton.click();
+  await expect(pickerPopover).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(pickerPopover).toHaveCount(0);
+  await expect(sigForm).toBeVisible();
+  await expect(sigBody).toBeFocused();
+
+  // :shortcode: autocomplete in SignatureEditor inserts on Enter without submitting the form.
+  await page.keyboard.type(' :rocke');
+  await expect(shortcodeMenu).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect(shortcodeMenu).toHaveCount(0);
+  await expect(sigForm).toBeVisible();
+  await expect(sigBody).toContainText('Cheers 🚀 🚀');
 });

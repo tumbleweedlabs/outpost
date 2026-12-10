@@ -2,12 +2,15 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
+	"github.com/tumbleweedlabs/outpost/internal/logging"
+	"github.com/tumbleweedlabs/outpost/internal/tasks"
 )
 
 type resolveWikilinkInput struct {
@@ -42,7 +45,97 @@ type relatedNotesOutput struct {
 	Body         drive.RelatedNoteLinks
 }
 
+type resolveItemLinkInput struct {
+	Body struct {
+		Kind         string `json:"kind" enum:"contact,email,task,event,file,note" doc:"Target Pillar kind (contact, email, task, event, file, or note)."`
+		TargetID     string `json:"target_id" minLength:"1" maxLength:"128" doc:"Target resource ID (cnt_, msg_, drf_, tsk_/T- ref, evt_, or itm_)."`
+		FallbackKey  string `json:"fallback_key,omitempty" maxLength:"512" doc:"Optional durable fallback key: normalized Email Message-ID (?mid=) or Calendar event UID (?uid=)."`
+		RecurrenceID string `json:"recurrence_id,omitempty" maxLength:"35" doc:"Optional Calendar occurrence RECURRENCE-ID (?occ=)."`
+		Date         string `json:"date,omitempty" maxLength:"10" doc:"Optional Calendar occurrence civil date YYYY-MM-DD (?date=)."`
+	}
+}
+
+type resolveItemLinkOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         tasks.ItemLinkResolution
+}
+
+func checkItemLinkPillarEnabled(ctx context.Context, deps Dependencies, kind string) error {
+	var enabled bool
+	var label string
+	switch kind {
+	case tasks.LinkKindEmail:
+		enabled = deps.Mail != nil && deps.Mail() != nil
+		label = "Email"
+	case tasks.LinkKindEvent:
+		enabled = deps.Calendar != nil && deps.Calendar() != nil
+		label = "Calendar"
+	case tasks.LinkKindContact:
+		enabled = deps.Contacts != nil && deps.Contacts() != nil
+		label = "Contacts"
+	case tasks.LinkKindFile:
+		enabled = deps.Drive != nil && deps.Drive() != nil
+		label = "Drive"
+	case tasks.LinkKindNote:
+		enabled = deps.Drive != nil && deps.Drive() != nil
+		label = "Notes"
+	case tasks.LinkKindTask:
+		enabled = deps.Tasks != nil && deps.Tasks() != nil
+		label = "Tasks"
+	default:
+		return nil
+	}
+	if !enabled {
+		p := NewProblem(http.StatusServiceUnavailable, "pillar_disabled", label+" is turned off in this Workspace.")
+		p.RequestID = logging.RequestIDFromContext(ctx)
+		return p
+	}
+	return nil
+}
+
 func registerNoteLinks(api huma.API, deps Dependencies) {
+	resolveItem := accountOperation("resolveItemLink", http.MethodPost, notesBasePath+"/resolve-item-link", "Resolve an Outpost Item Link across Workspace Pillars", "Notes")
+	resolveItem.Description = "Resolves an outpost-item:// cross-Pillar link within the authenticated Workspace, reusing Email Message-ID and Calendar UID healing logic and returning live/trashed/deleted status, canonical URI, and Pillar route metadata. Unknown or foreign Workspace IDs return status=deleted with no metadata."
+	resolveItem.Errors = append(resolveItem.Errors, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
+	huma.Register(api, resolveItem, func(ctx context.Context, input *resolveItemLinkInput) (*resolveItemLinkOutput, error) {
+		principal, err := requirePrincipal(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkItemLinkPillarEnabled(ctx, deps, input.Body.Kind); err != nil {
+			return nil, err
+		}
+		if deps.Store == nil || deps.Store() == nil {
+			p := NewProblem(http.StatusServiceUnavailable, "service_unavailable", "Item link resolution is unavailable.")
+			p.RequestID = logging.RequestIDFromContext(ctx)
+			return nil, p
+		}
+		if input.Body.Kind == tasks.LinkKindFile || input.Body.Kind == tasks.LinkKindNote {
+			if deps.Drive != nil {
+				if dSvc := deps.Drive(); dSvc != nil {
+					dSvc.TouchWorkspace(principal.WorkspaceID)
+				}
+			}
+		}
+		result, err := tasks.ResolveItemLink(ctx, deps.Store(), principal.WorkspaceID, tasks.ResolveItemLinkParams{
+			Kind:         input.Body.Kind,
+			TargetID:     input.Body.TargetID,
+			FallbackKey:  input.Body.FallbackKey,
+			RecurrenceID: input.Body.RecurrenceID,
+			Date:         input.Body.Date,
+		})
+		if err != nil {
+			if errors.Is(err, tasks.ErrValidation) {
+				p := NewProblem(http.StatusUnprocessableEntity, "validation_failed", "Supply a valid item link kind and target_id.")
+				p.RequestID = logging.RequestIDFromContext(ctx)
+				return nil, p
+			}
+			p := NewProblem(http.StatusInternalServerError, "internal_error", "Could not resolve the linked item.")
+			p.RequestID = logging.RequestIDFromContext(ctx)
+			return nil, p
+		}
+		return &resolveItemLinkOutput{CacheControl: "private, no-store", Body: result}, nil
+	})
 	related := accountOperation("getRelatedNoteLinks", http.MethodGet, notesBasePath+"/{id}/related", "Read linked backlinks and outgoing links for a Note", "Notes")
 	related.Errors = append(related.Errors, http.StatusNotFound, http.StatusServiceUnavailable)
 	huma.Register(api, related, func(ctx context.Context, input *getNoteInput) (*relatedNotesOutput, error) {

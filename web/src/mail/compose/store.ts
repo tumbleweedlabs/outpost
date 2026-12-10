@@ -34,6 +34,8 @@ export interface ComposeSeed {
   // inline or removes it.
   quoteHTML?: string;
   reply?: ReplySource;
+  // The default signature seeded by the server for a reply or forward.
+  replySignatureID?: string;
   // The files on the message: a forward starts with the original's.
   attachments?: ComposeAttachment[];
   inlineImages?: ComposeInlineImage[];

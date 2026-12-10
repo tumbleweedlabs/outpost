@@ -211,9 +211,119 @@
     border-block-start: 1px solid var(--border-hairline);
   }
 
-  .compose-tool[aria-pressed="true"] {
+  .compose-tool[aria-pressed="true"],
+  .compose-tool[aria-expanded="true"],
+  .compose-footer .icon-button[aria-expanded="true"],
+  .compose-footer .ui-icon-button[aria-expanded="true"] {
     background: var(--bg-active);
     color: var(--text-primary);
+  }
+
+  /* Floating :shortcode: autocomplete listbox host (top-layer manual popover). */
+  .compose-emoji-shortcode-host {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    overflow: visible;
+    z-index: 40;
+  }
+
+  .compose-toolbar-sep {
+    inline-size: 1px;
+    block-size: 1rem;
+    margin-inline: 0.25rem;
+    background: var(--border-hairline);
+    flex: none;
+  }
+
+  /* Insert signature popover menu in the composer toolbar and plain-text footer. */
+  .compose-signature-menu {
+    padding: 0.25rem;
+    min-inline-size: 13rem;
+    max-inline-size: min(18rem, calc(100vw - 2rem));
+    max-block-size: min(18rem, calc(100dvh - 4rem));
+    overflow-y: auto;
+    border: 1px solid var(--border-hairline);
+    border-radius: 0.5rem;
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-overlay);
+  }
+
+  @supports (position-area: block-end) {
+    .compose-signature-menu {
+      position-area: block-start span-inline-end;
+      position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+      inset: auto;
+      margin: 0.25rem 0;
+    }
+  }
+
+  .compose-signature-heading {
+    @apply m-0 px-2.5 py-1.5 text-xs;
+    color: var(--text-muted);
+  }
+
+  .compose-signature-empty {
+    @apply m-0 px-2.5 py-1.5 text-xs leading-relaxed;
+    color: var(--text-secondary);
+  }
+
+  .compose-signature-item {
+    @apply flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm;
+    color: var(--text-primary);
+  }
+
+  .compose-signature-item:hover:not(:disabled),
+  .compose-signature-item:focus-visible {
+    background: var(--bg-hover);
+    outline: none;
+  }
+
+  .compose-signature-item:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+
+  .compose-signature-item-check {
+    @apply inline-grid shrink-0 place-items-center;
+    inline-size: 1rem;
+    block-size: 1rem;
+    color: var(--accent-text);
+  }
+
+  .compose-signature-item-name {
+    @apply min-w-0 flex-1 truncate;
+  }
+
+  .compose-signature-sep {
+    margin: 0.25rem 0;
+    border: 0;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .compose-signature-menu {
+      opacity: 0;
+      translate: 0 0.25rem;
+      transition: opacity, translate, display, overlay;
+      transition-duration: 0.12s;
+      transition-behavior: allow-discrete;
+    }
+
+    .compose-signature-menu:popover-open {
+      opacity: 1;
+      translate: 0 0;
+      transition-duration: 0.08s;
+
+      @starting-style {
+        opacity: 0;
+        translate: 0 0.25rem;
+      }
+    }
   }
 
   .compose-link-form { @apply flex flex-1 items-center gap-1 ps-1; }

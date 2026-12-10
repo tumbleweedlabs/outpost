@@ -122,7 +122,7 @@ export function MailInvitation({ userID, messageID }: { userID: string; messageI
     <InviteCard
       key={messageID}
       invitation={view}
-      timezone={preferences.data?.calendar_timezone}
+      userID={userID}
       calendars={choosing ? choices : []}
       calendarID={calendarID}
       onCalendarChange={(nextID) => setPicked({ messageID, calendarID: nextID })}
