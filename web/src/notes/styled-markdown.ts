@@ -13,6 +13,7 @@ import {
   CalloutLabel,
   CommentWidget,
   LIST_INDENT_STEP_EM,
+  LIST_LEVEL_INDENT_EM,
   ListMarkWidget,
   TASK_MARKER_WIDTH_EM,
   TableWidget,
@@ -199,6 +200,21 @@ function hasListAncestor(node: MarkdownNode): boolean {
   return false;
 }
 
+/** Counts enclosing `ListItem` ancestors within the current blockquote scope. */
+function listNestingDepth(listItem: MarkdownNode | null): number {
+  let depth = 0;
+  for (let current = listItem?.parent ?? null; current; current = current.parent) {
+    if (current.name === 'Blockquote') break;
+    if (current.name === 'ListItem') depth++;
+  }
+  return depth;
+}
+
+function computeListIndentEm(leading: string, tabSize: number, depth: number): number {
+  if (depth > 0) return depth * LIST_LEVEL_INDENT_EM;
+  return indentColumns(leading, tabSize) * LIST_INDENT_STEP_EM;
+}
+
 function inlineDecorations(view: EditorView): StyledDecorations {
   const { state } = view;
   const visible = view.viewport;
@@ -237,10 +253,10 @@ function inlineDecorations(view: EditorView): StyledDecorations {
     lastQuoteEndByLine.set(line.number, end);
   }
 
-  function applyListHangingIndent(lineFrom: number, markerStart: number, markerEm: number): number {
+  function applyListHangingIndent(lineFrom: number, markerStart: number, markerEm: number, depth: number): number {
     const leading = state.sliceDoc(lineFrom, markerStart);
     if (/^[ \t]*$/.test(leading)) {
-      const indentEm = indentColumns(leading, state.tabSize) * LIST_INDENT_STEP_EM;
+      const indentEm = computeListIndentEm(leading, state.tabSize, depth);
       decorations.push(listLineDecoration(indentEm, markerEm).range(lineFrom));
       return lineFrom;
     }
@@ -248,7 +264,7 @@ function inlineDecorations(view: EditorView): StyledDecorations {
     if (prevQuoteEnd !== undefined && prevQuoteEnd <= markerStart) {
       const extraSpaces = state.sliceDoc(prevQuoteEnd, markerStart);
       if (/^[ \t]*$/.test(extraSpaces)) {
-        const indentEm = indentColumns(extraSpaces, state.tabSize) * LIST_INDENT_STEP_EM;
+        const indentEm = computeListIndentEm(extraSpaces, state.tabSize, depth);
         decorations.push(listLineDecoration(indentEm, markerEm).range(lineFrom));
         return prevQuoteEnd;
       }
@@ -300,7 +316,8 @@ function inlineDecorations(view: EditorView): StyledDecorations {
         const label = readText(state, node.parent!, to, line.to).trim() || 'Task';
         const checked = /[xX]/.test(state.sliceDoc(from + 1, from + 2));
         const widget = new TaskWidget(from + 1, checked, label);
-        const replaceFrom = applyListHangingIndent(line.from, start, TASK_MARKER_WIDTH_EM);
+        const depth = listNestingDepth(node.parent?.parent ?? null);
+        const replaceFrom = applyListHangingIndent(line.from, start, TASK_MARKER_WIDTH_EM, depth);
         conceal(replaceFrom, to + space, false, Decoration.replace({ widget }));
         if (checked) {
           const textStart = to + /^[ \t]*/.exec(state.sliceDoc(to, line.to))![0].length;
@@ -364,7 +381,8 @@ function inlineDecorations(view: EditorView): StyledDecorations {
           const rawMarker = state.sliceDoc(from, to);
           const text = list === 'BulletList' ? '•' : rawMarker;
           const markerEm = list === 'BulletList' ? BULLET_MARKER_WIDTH_EM : orderedMarkerWidthEm(rawMarker);
-          const replaceFrom = applyListHangingIndent(line.from, from, markerEm);
+          const depth = listNestingDepth(node.parent);
+          const replaceFrom = applyListHangingIndent(line.from, from, markerEm, depth);
           conceal(replaceFrom, to + space, false, Decoration.replace({ widget: new ListMarkWidget(text) }));
         }
       } else if (name === 'QuoteMark') {
@@ -492,7 +510,7 @@ function lineMarker(state: EditorState, position: number) {
 export function exitEmptyBlockquote({ state, dispatch }: { state: EditorState; dispatch(tr: Transaction): void }): boolean {
   if (state.readOnly) return false;
   if (state.selection.ranges.length !== 1 || !state.selection.main.empty) return false;
-  if (completionStatus(state) !== null) return false;
+  if (completionStatus(state) === 'active') return false;
 
   const pos = state.selection.main.head;
   const line = state.doc.lineAt(pos);
