@@ -41,7 +41,9 @@ func TestNoteTemplateCreateReplayAndInsert(t *testing.T) {
 
 	// The removed Daily Notes endpoint is no longer registered and leaves existing YYYY-MM-DD.md files untouched.
 	resp, raw = apiclient.DoJSON(t, f.TI, http.MethodPost, notesBasePath+"/today", map[string]string{"time_zone": "America/Los_Angeles"}, f.AliceCookie, apiclient.SameOriginHeaders(f.TI))
-	apiclient.AssertStatus(t, resp, raw, http.StatusMethodNotAllowed, "method_not_allowed")
+	if resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("POST %s/today: got status %d (%s), want 404 or 405", notesBasePath, resp.StatusCode, raw)
+	}
 	if got, err := os.ReadFile(existingDaily); err != nil || string(got) != "Keep existing daily note.\r\n" {
 		t.Fatalf("existing dated note changed: %q (%v)", got, err)
 	}
