@@ -1522,13 +1522,37 @@ test('supports shared multi-selection, keyboard controls, stale-ETag bulk confli
 
   // Scrolling near the bottom auto-loads the next page without a manual button and keeps the selection intact.
   await expect(page.getByRole('button', { name: 'Load more Contacts' })).toHaveCount(0);
+  // First simulate a transient failure on the next-page fetch to verify inline Try again without infinite retries.
+  let failNextPage = true;
+  let failedFetches = 0;
+  await page.route('**/api/v1/address-books/' + friends.id + '/contacts?*', async (route) => {
+    const url = route.request().url();
+    if (failNextPage && url.includes('cursor=') && url.includes('direction=after')) {
+      failedFetches++;
+      await route.fulfill({ status: 500, contentType: 'application/json', body: '{"detail":"transient error"}' });
+      return;
+    }
+    await route.continue();
+  });
+  const failedPageResp = page.waitForResponse((res) =>
+    res.url().includes('/api/v1/address-books/' + friends.id + '/contacts?') &&
+    res.url().includes('cursor=') &&
+    res.status() === 500,
+  );
+  await list.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await failedPageResp;
+  const tryAgain = list.getByRole('button', { name: 'Try again' });
+  await expect(tryAgain).toBeVisible();
+  expect(failedFetches).toBeLessThanOrEqual(2);
+  failNextPage = false;
   const nextPageLoaded = page.waitForResponse((res) =>
     res.url().includes('/api/v1/address-books/' + friends.id + '/contacts?') &&
     res.url().includes('cursor=') &&
     res.status() === 200,
   );
-  await list.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await tryAgain.click();
   await nextPageLoaded;
+  await page.unroute('**/api/v1/address-books/' + friends.id + '/contacts?*');
   await expect(btnOf('Zoe 51')).toBeVisible();
   await expect(bulkBar.getByRole('status')).toHaveText('4 selected');
   // Scroll back to the top for the keyboard assertions below.

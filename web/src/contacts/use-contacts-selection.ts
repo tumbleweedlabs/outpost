@@ -9,11 +9,13 @@ export interface ContactsListPaginator {
   windowStartOffset: number;
   totalCount?: number;
   isRefetching: boolean;
+  isLoadingTop: boolean;
   ensureTopLoaded: (limit: number) => Promise<boolean>;
 }
 
 export interface UseContactsSelectionOptions {
   rows: ContactSummary[];
+  heldDeletes: ReadonlySet<string>;
   selectionResetKey: string;
   activeBook: string;
   contactID: string;
@@ -29,6 +31,7 @@ export interface UseContactsSelectionOptions {
 
 export function useContactsSelection({
   rows,
+  heldDeletes,
   selectionResetKey,
   activeBook,
   contactID,
@@ -45,6 +48,40 @@ export function useContactsSelection({
   // captured ETag without refreshing ETags for contacts modified elsewhere.
   const [localMetaOverrides, setLocalMetaOverrides] = useState<Map<string, LocalMetaOverride>>(() => new Map());
 
+  // Retain ContactSummary entries for currently-selected IDs when a letter/search jump
+  // replaces the loaded window, so active multi-selections survive jumps cleanly.
+  const retainedRowsRef = useRef<{ resetKey: string; rows: Map<string, ContactSummary> }>({
+    resetKey: selectionResetKey,
+    rows: new Map(),
+  });
+  if (retainedRowsRef.current.resetKey !== selectionResetKey) {
+    retainedRowsRef.current = { resetKey: selectionResetKey, rows: new Map() };
+  }
+  const activeSelectedIds = selectionRef.current?.selectedIds;
+  const selectionItems = useMemo(() => {
+    const cache = retainedRowsRef.current.rows;
+    const loadedIds = new Set<string>();
+    for (const row of rows) {
+      loadedIds.add(row.id);
+      cache.set(row.id, row);
+    }
+    const offWindowSelected: ContactSummary[] = [];
+    if (activeSelectedIds && activeSelectedIds.size > 0) {
+      for (const id of activeSelectedIds) {
+        if (loadedIds.has(id) || heldDeletes.has(id)) continue;
+        const remembered = cache.get(id);
+        if (remembered) offWindowSelected.push(remembered);
+      }
+    }
+    // Prune non-selected, off-window entries so the map stays bounded.
+    for (const id of cache.keys()) {
+      if (!loadedIds.has(id) && !activeSelectedIds?.has(id)) {
+        cache.delete(id);
+      }
+    }
+    return offWindowSelected.length > 0 ? [...offWindowSelected, ...rows] : rows;
+  }, [rows, heldDeletes, activeSelectedIds]);
+
   const getContactKey = useCallback((row: ContactSummary) => row.id, []);
   const getContactMeta = useCallback(
     (row: ContactSummary): ContactMeta => ({ if_match: row.etag, name: displayName(row) }),
@@ -52,7 +89,7 @@ export function useContactsSelection({
   );
 
   const selection = useSelectionController<ContactSummary, ContactMeta>({
-    items: rows,
+    items: selectionItems,
     getKey: getContactKey,
     getMeta: getContactMeta,
     resetKey: selectionResetKey,
@@ -162,6 +199,7 @@ export function useContactsSelection({
     const startKey = selectionResetKey;
     const ok = await list.ensureTopLoaded(groupSelectionLimit);
     if (ok && resetKeyRef.current === startKey) {
+      retainedRowsRef.current.rows.clear();
       setSelectAllTarget(startKey);
     }
   }

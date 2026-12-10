@@ -337,7 +337,7 @@ export function ContactsListPane({
               onClick={() => onOpenBulkDialog({ action: 'delete', contacts: selectedContacts })} />}
             <Menu side="bottom" align="end" trigger={<MenuTrigger render={<IconButton ref={moreForSelectionRef} icon={Ellipsis}
               label="More for selected contacts" disabled={busy} />} />}>
-              <MenuItem className="menu-item" disabled={allSelected || list.isFetchingNextPage} onClick={() => void selectAll()}>Select all</MenuItem>
+              <MenuItem className="menu-item" disabled={allSelected || list.isFetchingNextPage || list.isLoadingTop} onClick={() => void selectAll()}>Select all</MenuItem>
               <MenuItem className="menu-item" disabled={!selectedContacts.length || exportPending} onClick={() => onExportSelected(selectedIDs)}>
                 Export vCard
               </MenuItem>
@@ -456,6 +456,7 @@ export function ContactsListPane({
             isFetchingNextPage={list.isFetchingNextPage}
             isFetchingPreviousPage={list.isFetchingPreviousPage}
             isLoadingWindow={list.isPending}
+            isRefetching={list.isRefetching}
             nextError={list.nextError}
             previousError={list.previousError}
             onLoadNext={() => void list.fetchNextPage()}
