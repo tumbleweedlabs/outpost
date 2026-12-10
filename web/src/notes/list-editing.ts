@@ -246,7 +246,7 @@ function collectContiguousListBlock(
   state: EditorState,
   firstLineNum: number,
   lastLineNum: number,
-): { items: ListBlockItem[]; targetItemIndices: number[] } | null {
+): { items: ListBlockItem[]; targetItemIndices: number[]; blockStart: number } | null {
   const anchorLine = state.doc.line(firstLineNum);
   if (isLineInExcludedBlock(state, anchorLine)) return null;
   const anchorParsed = parseListLine(anchorLine);
@@ -265,35 +265,23 @@ function collectContiguousListBlock(
     }
   }
 
-  // Scan upward to find the start of this contiguous list block.
+  // Scan upward in a single O(N) pass to find the start of this contiguous list block.
   let blockStart = firstLineNum;
+  let pendingContinuations: { lineNumber: number; indentCols: number }[] = [];
   for (let n = firstLineNum - 1; n >= 1; n--) {
     const line = state.doc.line(n);
     if (isLineInExcludedBlock(state, line)) break;
     const parsed = parseListLine(line);
     if (parsed) {
       if (parsed.quotePrefix !== quotePrefix) break;
+      if (pendingContinuations.some((cont) => cont.indentCols < parsed.contentCol)) break;
+      pendingContinuations = [];
       blockStart = n;
       continue;
     }
     const cont = isPlainContinuationLine(state, line, quotePrefix);
     if (!cont) break;
-    // Keep continuation lines only if a list item exists above them in the same block.
-    let hasListAbove = false;
-    for (let k = n - 1; k >= 1; k--) {
-      const aboveLine = state.doc.line(k);
-      if (isLineInExcludedBlock(state, aboveLine)) break;
-      const aboveParsed = parseListLine(aboveLine);
-      if (aboveParsed) {
-        if (aboveParsed.quotePrefix === quotePrefix && cont.indentCols >= aboveParsed.contentCol) {
-          hasListAbove = true;
-        }
-        break;
-      }
-      if (!isPlainContinuationLine(state, aboveLine, quotePrefix)) break;
-    }
-    if (!hasListAbove) break;
-    blockStart = n;
+    pendingContinuations.push({ lineNumber: n, indentCols: cont.indentCols });
   }
 
   // Scan downward to find the end of this contiguous list block.
@@ -365,13 +353,83 @@ function collectContiguousListBlock(
 
   assignHierarchy(items, false);
   assignOriginalOrderedGroups(items);
-  return { items, targetItemIndices };
+  return { items, targetItemIndices, blockStart };
 }
 
 interface SiblingRun {
   parent: ListBlockItem | null;
   delimiter: '.' | ')';
   items: ListBlockItem[];
+}
+
+/**
+ * When a list item sits immediately after blank line(s) (a loose list such as
+ * `1. a\n\n2. b`), scans upward across blank lines ONLY (stopping at any
+ * non-list break, excluded block, or quote-prefix mismatch) to find the
+ * preceding list item that can act as an indent parent or outdent ancestor
+ * without pulling items above the blank line into renumbering.
+ */
+function findListItemAcrossBlankLines(
+  state: EditorState,
+  blockStart: number,
+  targetIndentCols: number,
+  quotePrefix: string,
+  mode: 'indent' | 'outdent',
+): { parent: ParsedListLine; existingChildIndent: number | null } | null {
+  let seenBlank = false;
+  let existingChildIndent: number | null = null;
+  for (let n = blockStart - 1; n >= 1; n--) {
+    const line = state.doc.line(n);
+    if (isLineInExcludedBlock(state, line)) return null;
+    const raw = line.text.replace(/\r$/, '');
+    const split = splitQuotePrefix(raw);
+    if (split.quotePrefix !== quotePrefix) return null;
+    if (split.rest.trim().length === 0) {
+      seenBlank = true;
+      continue;
+    }
+    const parsed = parseListLine(line);
+    if (parsed) {
+      if (!seenBlank) return null;
+      if (mode === 'indent') {
+        if (parsed.indentCols > targetIndentCols) {
+          if (existingChildIndent === null) existingChildIndent = parsed.indentCols;
+          continue;
+        }
+        // Only treat a shallower item as a sibling if target isn't already nested under it.
+        if (parsed.indentCols <= targetIndentCols && targetIndentCols < parsed.contentCol) {
+          return { parent: parsed, existingChildIndent };
+        }
+        return null;
+      }
+      // Outdent mode: find the enclosing ancestor whose contentCol <= targetIndentCols.
+      if (parsed.indentCols < targetIndentCols && targetIndentCols >= parsed.contentCol) {
+        return { parent: parsed, existingChildIndent: null };
+      }
+      continue;
+    }
+    if (!isPlainContinuationLine(state, line, quotePrefix)) return null;
+  }
+  return null;
+}
+
+function makeExternalParentSentinel(parsed: ParsedListLine): ListBlockItem {
+  return {
+    ...parsed,
+    index: -2,
+    origIndentCols: parsed.indentCols,
+    origContentCol: parsed.contentCol,
+    origParent: null,
+    origDepth: -1,
+    origGroupId: -1,
+    origGroupStartNumber: parsed.number ?? 1,
+    newIndentCols: parsed.indentCols,
+    newNumber: parsed.number,
+    newParent: null,
+    newDepth: -1,
+    moved: false,
+    continuationLines: [],
+  };
 }
 
 function collectOrderedRuns(items: ListBlockItem[], useNewParent: boolean): SiblingRun[] {
@@ -447,31 +505,56 @@ function applyListIndentOrOutdent(
   const block = collectContiguousListBlock(state, firstLine.number, lastLine.number);
   if (!block) return false;
 
-  const { items, targetItemIndices } = block;
+  const { items, targetItemIndices, blockStart } = block;
   const firstTarget = items[targetItemIndices[0]!]!;
   const targetSet = new Set(targetItemIndices);
   const movedOrigGroups = new Set<number>();
+  let externalParent: ListBlockItem | null = null;
 
   let primaryDelta = 0;
   if (direction === 'indent') {
     const prevSibling = findPrecedingSibling(items, firstTarget);
-    if (!prevSibling) {
-      // No preceding sibling to nest under: consume Tab so it does not turn
-      // a top-level or already-nested list item into an indented code block.
-      return true;
+    let targetIndent: number;
+    if (prevSibling) {
+      const existingChildIndent = lastDirectChildIndent(items, prevSibling, firstTarget.index);
+      targetIndent = existingChildIndent !== null && existingChildIndent >= prevSibling.origContentCol
+        ? existingChildIndent
+        : prevSibling.origContentCol;
+    } else {
+      const acrossBlank = firstTarget.origParent === null
+        ? findListItemAcrossBlankLines(state, blockStart, firstTarget.origIndentCols, firstTarget.quotePrefix, 'indent')
+        : null;
+      if (!acrossBlank) {
+        // No preceding sibling to nest under: consume Tab so it does not turn
+        // a top-level or already-nested list item into an indented code block.
+        return true;
+      }
+      externalParent = makeExternalParentSentinel(acrossBlank.parent);
+      targetIndent = acrossBlank.existingChildIndent !== null && acrossBlank.existingChildIndent >= acrossBlank.parent.contentCol
+        ? acrossBlank.existingChildIndent
+        : acrossBlank.parent.contentCol;
     }
-    const existingChildIndent = lastDirectChildIndent(items, prevSibling, firstTarget.index);
-    const targetIndent = existingChildIndent !== null && existingChildIndent >= prevSibling.origContentCol
-      ? existingChildIndent
-      : prevSibling.origContentCol;
     primaryDelta = targetIndent - firstTarget.origIndentCols;
     if (primaryDelta === 0) return true;
 
+    const shiftedSet = new Set<number>();
     for (const idx of targetItemIndices) {
       const item = items[idx]!;
       item.newIndentCols = Math.max(0, item.origIndentCols + primaryDelta);
       item.moved = true;
+      shiftedSet.add(idx);
       if (item.origGroupId >= 0) movedOrigGroups.add(item.origGroupId);
+    }
+    // Move each indented item's own nested descendants by the same delta so sub-items stay nested beneath it.
+    for (const idx of targetItemIndices) {
+      const target = items[idx]!;
+      for (let i = idx + 1; i < items.length; i++) {
+        const desc = items[i]!;
+        if (desc.origDepth <= target.origDepth) break;
+        if (shiftedSet.has(i)) continue;
+        desc.newIndentCols = Math.max(0, desc.origIndentCols + primaryDelta);
+        shiftedSet.add(i);
+      }
     }
   } else {
     if (firstTarget.origParent === null) {
@@ -479,11 +562,22 @@ function applyListIndentOrOutdent(
         // Already at top level: consume Shift+Tab as a clean no-op.
         return true;
       }
-      primaryDelta = -firstTarget.origIndentCols;
+      const acrossBlank = findListItemAcrossBlankLines(
+        state,
+        blockStart,
+        firstTarget.origIndentCols,
+        firstTarget.quotePrefix,
+        'outdent',
+      );
+      primaryDelta = acrossBlank
+        ? acrossBlank.parent.indentCols - firstTarget.origIndentCols
+        : -firstTarget.origIndentCols;
     } else {
       primaryDelta = firstTarget.origParent.origIndentCols - firstTarget.origIndentCols;
     }
 
+    const shiftedSet = new Set<number>();
+    const targetDeltas = new Map<number, number>();
     for (const idx of targetItemIndices) {
       const item = items[idx]!;
       if (idx === firstTarget.index) {
@@ -495,14 +589,32 @@ function applyListIndentOrOutdent(
       } else {
         item.newIndentCols = 0;
       }
-      if (item.newIndentCols !== item.origIndentCols) {
+      const itemDelta = item.newIndentCols - item.origIndentCols;
+      targetDeltas.set(idx, itemDelta);
+      shiftedSet.add(idx);
+      if (itemDelta !== 0) {
         item.moved = true;
         if (item.origGroupId >= 0) movedOrigGroups.add(item.origGroupId);
       }
     }
 
+    // Move each outdented item's own nested children by the same delta so sub-lists stay attached and valid CommonMark,
+    // while keeping following siblings (same origDepth) at their nested depth below it.
+    for (const idx of targetItemIndices) {
+      const target = items[idx]!;
+      const itemDelta = targetDeltas.get(idx) ?? 0;
+      if (itemDelta === 0) continue;
+      for (let i = idx + 1; i < items.length; i++) {
+        const desc = items[i]!;
+        if (desc.origDepth <= target.origDepth) break;
+        if (shiftedSet.has(i)) continue;
+        desc.newIndentCols = Math.max(0, desc.origIndentCols + itemDelta);
+        shiftedSet.add(i);
+      }
+    }
+
     // If an ordered item outdents from a narrower parent (e.g. bullet indent 2 -> 0,
-    // new contentCol 3), shift any remaining nested items immediately below it so
+    // new contentCol 3), shift any remaining nested siblings immediately below it so
     // they stay valid CommonMark children of the outdented item.
     const lastTarget = items[targetItemIndices[targetItemIndices.length - 1]!]!;
     if (lastTarget.moved) {
@@ -511,6 +623,7 @@ function applyListIndentOrOutdent(
       for (let i = lastTarget.index + 1; i < items.length; i++) {
         const following = items[i]!;
         if (following.origDepth < lastTarget.origDepth) break;
+        if (shiftedSet.has(i)) continue;
         if (following.origParent === lastTarget.origParent) {
           extraShift = following.newIndentCols < minChildIndent
             ? minChildIndent - following.newIndentCols
@@ -524,7 +637,11 @@ function applyListIndentOrOutdent(
   }
 
   // Recompute CommonMark hierarchy using the updated indentations.
-  assignHierarchy(items, true);
+  if (externalParent) {
+    assignHierarchy([externalParent, ...items], true);
+  } else {
+    assignHierarchy(items, true);
+  }
 
   // Renumber affected ordered sibling runs in top-down order.
   const newRuns = collectOrderedRuns(items, true);
@@ -714,10 +831,14 @@ export const markdownReturn: StateCommand = ({ state, dispatch }) => {
   if (state.readOnly) return false;
   if (completionStatus(state) === 'active') return false;
 
-  ensureSyntaxTree(state, state.doc.length, 50);
-
+  let maxRangeTo = 0;
   for (const range of state.selection.ranges) {
     if (!range.empty) return false;
+    if (range.to > maxRangeTo) maxRangeTo = range.to;
+  }
+  ensureSyntaxTree(state, Math.min(state.doc.length, maxRangeTo + 1), 50);
+
+  for (const range of state.selection.ranges) {
     const line = state.doc.lineAt(range.from);
     if (isLineInExcludedBlock(state, line)) return false;
   }
