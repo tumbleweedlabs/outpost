@@ -372,6 +372,7 @@ export function useUpdateMailSignature(userID: string) {
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: mailSignaturesKey(userID) });
+      void queryClient.invalidateQueries({ queryKey: mailIdentitiesKey(userID) });
     },
     onError: () => {
       void queryClient.invalidateQueries({ queryKey: mailSignaturesKey(userID) });
