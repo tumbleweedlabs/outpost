@@ -1,4 +1,5 @@
-import { admin, connectLocalBridgeMailAccount, expect, post, raceKitMessage, searchIn, setPreferences, test } from './instance';
+import { randomUUID } from 'node:crypto';
+import { admin, connectLocalBridgeMailAccount, connectSendingAccount, expect, post, raceKitMessage, searchIn, setPreferences, test } from './instance';
 
 test('searches Email from the / field with filters and from the Command Palette', async ({ page, context, origin, fakeMail }) => {
   await post(context, origin, '/auth/setup', admin);
@@ -400,4 +401,107 @@ test('supports has:attachments and in:<accountname> autocomplete, filtering, and
   await expect(results.getByRole('button', { name: /Personal plain dispatch/ })).toHaveCount(0);
   await page.getByRole('button', { name: 'Remove filter: in:"work mail"' }).click();
   await expect(results).toHaveCount(0);
+});
+
+test('clears active search and resets header search bar when clicking Inbox, another folder, a unified view, or Outbox', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await fakeMail.deliverMessage({
+    from: 'Samira Chen <samira@studio.example>',
+    subject: 'Quarterly permit renewal',
+    body: 'The hazelnut grove permit is due on Friday.',
+  });
+  await fakeMail.deliverMessage({
+    from: 'Devon Ortiz <devon@workshop.example>',
+    subject: 'Workshop lunch',
+    body: 'Tacos at noon.',
+  });
+  await fakeMail.deliverMessage({
+    mailbox: 'Sent',
+    from: fakeMail.username,
+    to: ['samira@studio.example'],
+    subject: 'Sent confirmation',
+    body: 'Confirmed for Friday.',
+  });
+
+  const account = await connectSendingAccount(context, origin, fakeMail, { undoSendSeconds: 0 });
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  await expect(listPane.getByRole('button', { name: /Quarterly permit renewal/ })).toBeVisible();
+  await expect(listPane.getByRole('button', { name: /Workshop lunch/ })).toBeVisible();
+
+  // Seed one permanently failed Outbox entry so Outbox is reachable without timer races.
+  await fakeMail.setPassword(fakeMail.username, 'rotated-outbox-pw');
+  const draft = await post<{ id: string; etag: string }>(context, origin, '/mail/drafts', {
+    account_id: account.id,
+    to: [{ address: 'samira@studio.example' }],
+    subject: 'Outbox queued note',
+    body_text: 'Waiting in outbox.',
+  });
+  const sendRes = await context.request.post(`${origin}/api/v1/mail/drafts/${draft.id}/send`, {
+    headers: {
+      Origin: origin,
+      'If-Match': draft.etag,
+      'Idempotency-Key': randomUUID(),
+    },
+  });
+  await expect(sendRes).toBeOK();
+
+  const sidebar = page.getByTestId('mail-sidebar');
+  const accountNav = sidebar.getByRole('navigation', { name: 'Mail Accounts' });
+  const unifiedNav = sidebar.getByRole('navigation', { name: 'Unified views' });
+  const outboxNav = page.getByTestId('mail-outbox-nav');
+  await expect(outboxNav).toBeVisible();
+
+  const search = page.getByTestId('header-search-input');
+  const results = page.getByTestId('mail-search-results');
+
+  // 1. Clicking the already-selected Inbox clears ?q=, resets the header search bar, and shows all Inbox mail.
+  await searchIn(page, 'mail', 'permit');
+  await expect(page).toHaveURL((url) => url.searchParams.get('q') === 'permit');
+  await expect(results.getByRole('button', { name: /Quarterly permit renewal/ })).toBeVisible();
+  await expect(results.getByRole('button', { name: /Workshop lunch/ })).toHaveCount(0);
+
+  await accountNav.getByRole('button', { name: /^Inbox\b/ }).click();
+  await expect(page).toHaveURL((url) => url.pathname === '/mail' && !url.searchParams.has('q'));
+  await expect(search).toHaveValue('');
+  await expect(page.getByTestId('header-search-filter')).toHaveCount(0);
+  await expect(results).toHaveCount(0);
+  await expect(listPane.getByRole('heading', { name: 'Inbox', exact: true })).toBeVisible();
+  await expect(listPane.getByRole('button', { name: /Workshop lunch/ })).toBeVisible();
+
+  // 2. Clicking another folder (Sent) clears an active search with filter pills too.
+  await searchIn(page, 'mail', 'from:samira permit');
+  await expect(page.getByTestId('header-search-filter')).toHaveText(['from:samira']);
+  await expect(results).toBeVisible();
+
+  await accountNav.getByRole('button', { name: /^Sent\b/ }).click();
+  await expect(page).toHaveURL((url) => url.pathname === '/mail' && !url.searchParams.has('q'));
+  await expect(search).toHaveValue('');
+  await expect(page.getByTestId('header-search-filter')).toHaveCount(0);
+  await expect(results).toHaveCount(0);
+  await expect(listPane.getByRole('heading', { name: 'Sent', exact: true })).toBeVisible();
+  await expect(listPane.getByRole('button', { name: /Sent confirmation/ })).toBeVisible();
+
+  // 3. Clicking a unified view (All Inboxes) clears active search.
+  await searchIn(page, 'mail', 'permit');
+  await expect(results).toBeVisible();
+  await unifiedNav.getByRole('button', { name: /^All Inboxes\b/ }).click();
+  await expect(page).toHaveURL((url) => url.pathname === '/mail' && !url.searchParams.has('q'));
+  await expect(search).toHaveValue('');
+  await expect(results).toHaveCount(0);
+  await expect(listPane.getByRole('heading', { name: 'All Inboxes', exact: true })).toBeVisible();
+
+  // 4. Clicking Outbox while search is active clears search and opens OutboxView.
+  await searchIn(page, 'mail', 'permit');
+  await expect(results).toBeVisible();
+  await outboxNav.click();
+  await expect(page).toHaveURL((url) => url.pathname === '/mail' && !url.searchParams.has('q'));
+  await expect(search).toHaveValue('');
+  await expect(results).toHaveCount(0);
+  await expect(page.getByTestId('mail-outbox')).toBeVisible();
+  await expect(page.getByTestId('mail-outbox-row').filter({ hasText: 'Outbox queued note' })).toBeVisible();
 });
