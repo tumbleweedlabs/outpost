@@ -17,7 +17,7 @@ export interface ListRow {
   subject: string;
   snippet: string;
   receivedAt: string;
-  /** Where the row sorts in lists: received/latest time, or resurfaced snooze time when later. */
+  /** Where the row sorts in lists: received/latest time, resurfaced snooze time, or linked draft edit time, whichever is latest. */
   sortAt: string;
   isRead: boolean;
   isFlagged: boolean;
@@ -26,6 +26,16 @@ export interface ListRow {
   count: number;
   /** When a snoozed row comes back. */
   snoozedUntil?: string;
+  /** True when the conversation (or flat message's thread) has a saved draft linked to it. */
+  hasDraft?: boolean;
+  /** Number of deduplicated drafts linked to the conversation. */
+  draftCount?: number;
+  /** Newest linked draft ID (drf_... or msg_...). */
+  draftID?: string;
+  /** Preview of the newest linked draft. */
+  draftSnippet?: string;
+  /** When the newest linked draft was last edited. */
+  draftUpdatedAt?: string;
 }
 
 /** What Undo puts back besides the mail: the open message and the selected rows. */
@@ -62,6 +72,11 @@ export function conversationRow(c: MailConversationSummary): ListRow {
     hasAttachments: c.has_attachments,
     count: c.message_count,
     snoozedUntil: c.snoozed_until || undefined,
+    hasDraft: c.has_draft || undefined,
+    draftCount: c.draft_count || undefined,
+    draftID: c.draft_id || undefined,
+    draftSnippet: c.draft_snippet || undefined,
+    draftUpdatedAt: c.draft_updated_at || undefined,
   };
 }
 
@@ -90,5 +105,9 @@ export function messageRow(m: MailMessageSummary): ListRow {
     hasAttachments: m.has_attachments,
     count: 1,
     snoozedUntil: m.snoozed_until || undefined,
+    hasDraft: m.has_draft || undefined,
+    draftID: m.draft_id || undefined,
+    draftSnippet: m.draft_snippet || undefined,
+    draftUpdatedAt: m.draft_updated_at || undefined,
   };
 }

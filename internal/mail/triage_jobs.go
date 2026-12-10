@@ -1289,6 +1289,7 @@ func (s *Service) settleMoveWithMeta(
 				return err
 			}
 		}
+		var touchedThreads []string
 		for _, it := range p.Items {
 			row, err := q.GetMailMessage(ctx, sqlcgen.GetMailMessageParams{WorkspaceID: ws, ID: it.MessageID})
 			if errors.Is(err, sql.ErrNoRows) {
@@ -1299,6 +1300,9 @@ func (s *Service) settleMoveWithMeta(
 			}
 			if row.FolderID != p.DestFolderID || row.Uidvalidity != 0 || row.Uid != it.PlaceholderUID {
 				continue // Settled by an earlier attempt.
+			}
+			if row.ThreadID != "" {
+				touchedThreads = append(touchedThreads, row.ThreadID)
 			}
 			to := sqlcgen.SettleMailMessageMoveParams{
 				UpdatedAt:       nowStr,
@@ -1421,6 +1425,9 @@ func (s *Service) settleMoveWithMeta(
 			if _, err := s.enqueueSyncAccountTx(ctx, q, ws, p.AccountID); err != nil {
 				return err
 			}
+		}
+		if err := syncThreadsDraftBumpTx(ctx, q, ws, touchedThreads); err != nil {
+			return err
 		}
 		if err := refreshTouchedFolders(ctx, q, s.clock, ws, nowStr, touched, func(ch wsync.Change) { last = ch }); err != nil {
 			return err

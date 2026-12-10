@@ -442,6 +442,9 @@ func (s *Service) CreateDraft(ctx context.Context, workspaceID, userID string, i
 		if err := s.enqueueDraftSyncTx(ctx, q, workspaceID, row.ID); err != nil {
 			return err
 		}
+		if err := syncThreadDraftBumpTx(ctx, q, workspaceID, row.ThreadID); err != nil {
+			return err
+		}
 		if out, err = withAttachmentsTx(ctx, q, workspaceID, draftFromRow(row)); err != nil {
 			return err
 		}
@@ -583,6 +586,9 @@ func (s *Service) UpdateDraft(ctx context.Context, workspaceID, userID, draftID,
 		if err := s.enqueueDraftSyncTx(ctx, q, workspaceID, row.ID); err != nil {
 			return err
 		}
+		if err := syncThreadDraftBumpTx(ctx, q, workspaceID, row.ThreadID); err != nil {
+			return err
+		}
 		if out, err = withAttachmentsTx(ctx, q, workspaceID, draftFromRow(row)); err != nil {
 			return err
 		}
@@ -666,6 +672,9 @@ func (s *Service) discardLocalDraftTx(ctx context.Context, q *sqlcgen.Queries, w
 			}
 		}
 	}
+	if err := syncThreadDraftBumpTx(ctx, q, workspaceID, current.ThreadID); err != nil {
+		return wsync.Change{}, err
+	}
 	return s.appendDraftChangeTx(ctx, q, workspaceID, current.ID, current.ThreadID, "", wsync.OpDelete)
 }
 
@@ -699,6 +708,9 @@ func (s *Service) discardRemoteDraftMessageTx(
 		if err := s.enqueueDraftCleanupTx(ctx, q, workspaceID, msg.MailAccountID); err != nil {
 			return wsync.Change{}, err
 		}
+	}
+	if err := syncThreadDraftBumpTx(ctx, q, workspaceID, msg.ThreadID); err != nil {
+		return wsync.Change{}, err
 	}
 	return wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
 		WorkspaceID:  workspaceID,
@@ -1205,6 +1217,9 @@ func (s *Service) SendDraftAt(ctx context.Context, workspaceID, userID, draftID,
 			return err
 		}
 		if _, err := q.DeleteMailDraft(ctx, sqlcgen.DeleteMailDraftParams{WorkspaceID: workspaceID, ID: draft.ID}); err != nil {
+			return err
+		}
+		if err := syncThreadDraftBumpTx(ctx, q, workspaceID, draft.ThreadID); err != nil {
 			return err
 		}
 		if err := s.jobs.CancelQueuedTx(ctx, q, workspaceID, draftSyncDedupeKey(draft.ID)); err != nil {

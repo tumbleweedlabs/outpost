@@ -746,7 +746,17 @@ func (s *Service) applyFolderDelta(
 		if err != nil {
 			return err
 		}
+		var affectedThreads []string
 		for _, uid := range delta.vanished {
+			tid, terr := q.GetMailMessageThreadByUID(ctx, sqlcgen.GetMailMessageThreadByUIDParams{
+				WorkspaceID: ws,
+				FolderID:    f.ID,
+				Uidvalidity: uidValidity,
+				Uid:         int64(uid),
+			})
+			if terr != nil && !errors.Is(terr, sql.ErrNoRows) {
+				return terr
+			}
 			n, err := q.DeleteMailMessageByUID(ctx, sqlcgen.DeleteMailMessageByUIDParams{
 				WorkspaceID: ws,
 				FolderID:    f.ID,
@@ -759,6 +769,9 @@ func (s *Service) applyFolderDelta(
 			if n > 0 {
 				changed = true
 				applied += n
+				if tid != "" {
+					affectedThreads = append(affectedThreads, tid)
+				}
 			}
 		}
 		for uid, flags := range delta.flags {
@@ -767,10 +780,12 @@ func (s *Service) applyFolderDelta(
 				heldBack = true
 				continue // The User's own change is still on its way to the server.
 			}
+			oldFlags := storedFlags(row.FlagsJson)
 			strs, read, flagged, answered, draft := flagFields(flags)
-			if slices.Equal(strs, storedFlags(row.FlagsJson)) {
+			if slices.Equal(strs, oldFlags) {
 				continue
 			}
+			wasDraft := slices.Contains(oldFlags, string(imap.FlagDraft))
 			n, err := q.UpdateMailMessageServerFlags(ctx, sqlcgen.UpdateMailMessageServerFlagsParams{
 				FlagsJson:   mustMarshalJSON(strs),
 				IsRead:      boolToInt64(read),
@@ -791,7 +806,24 @@ func (s *Service) applyFolderDelta(
 			if n > 0 {
 				changed = true
 				applied += n
+				if draft != wasDraft {
+					tid, terr := q.GetMailMessageThreadByUID(ctx, sqlcgen.GetMailMessageThreadByUIDParams{
+						WorkspaceID: ws,
+						FolderID:    f.ID,
+						Uidvalidity: uidValidity,
+						Uid:         int64(uid),
+					})
+					if terr != nil && !errors.Is(terr, sql.ErrNoRows) {
+						return terr
+					}
+					if tid != "" {
+						affectedThreads = append(affectedThreads, tid)
+					}
+				}
 			}
+		}
+		if err := syncThreadsDraftBumpTx(ctx, q, ws, affectedThreads); err != nil {
+			return err
 		}
 		if complete {
 			modSeq := int64(highestModSeq)

@@ -946,3 +946,1039 @@ func TestThreadDraftsIMAPDeduplication(t *testing.T) {
 		t.Fatalf("ListDraftsView IDs = %v, want %v", gotViewIDs, wantDraftIDs)
 	}
 }
+
+// TestThreadDraftBumpMigrationBackfill verifies upgrading from right before
+// mail_thread_drafts_bump backfills draft_bumped_at and stored sort_at on the
+// newest non-draft message per non-draft/non-hidden folder from both local
+// mail_drafts and unowned remote RoleDrafts messages, preserves higher snooze
+// resurfaced_at timestamps, and ignores owned remote copies and standalone drafts.
+func TestThreadDraftBumpMigrationBackfill(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	previous := testutil.MigrationsBefore(t, "mail_thread_drafts_bump")
+
+	older, err := db.Open(t.Context(), db.OpenOptions{DataDir: dir, MigrationsFS: previous})
+	if err != nil {
+		t.Fatalf("open pre-migration db: %v", err)
+	}
+	if err := older.Migrate(t.Context()); err != nil {
+		t.Fatalf("migrate pre-migration db: %v", err)
+	}
+
+	userID := id.MustNew(id.PrefixUser)
+	wsID := "ws_" + strings.TrimPrefix(userID, "usr_")
+	acctID := id.MustNew(id.PrefixMailAccount)
+	inboxID := id.MustNew(id.PrefixMailFolder)
+	draftsID := id.MustNew(id.PrefixMailFolder)
+	trashID := id.MustNew(id.PrefixMailFolder)
+
+	tBase := "2026-12-01T08:00:00.000000Z"
+	tNewer := "2026-12-01T09:00:00.000000Z"
+	tDraftLocal := "2026-12-01T11:00:00.000000Z"
+	tDraftRemote := "2026-12-01T12:00:00.000000Z"
+	tResurfaced := "2026-12-01T15:00:00.000000Z"
+
+	execOld := func(q string, args ...any) {
+		t.Helper()
+		if _, err := older.Writer().ExecContext(t.Context(), q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+
+	execOld(`INSERT INTO users (id, email, username, display_name, status, storage_slug, created_at, updated_at)
+		VALUES (?, 'alice@example.test', 'alice', 'Alice', 'active', 'alice', ?, ?)`, userID, tBase, tBase)
+	execOld(`INSERT INTO workspaces (id, user_id, created_at) VALUES (?, ?, ?)`, wsID, userID, tBase)
+	execOld(`INSERT INTO mail_accounts (id, workspace_id, name, email, provider, protocol, imap_host, imap_port, imap_security, imap_username, created_at, updated_at)
+		VALUES (?, ?, 'Personal', 'alice@example.test', 'generic', 'imap', '127.0.0.1', 993, 'tls', 'alice', ?, ?)`, acctID, wsID, tBase, tBase)
+	execOld(`INSERT INTO mail_folders (id, workspace_id, mail_account_id, imap_name, display_name, role, created_at, updated_at)
+		VALUES (?, ?, ?, 'INBOX', 'Inbox', 'inbox', ?, ?)`, inboxID, wsID, acctID, tBase, tBase)
+	execOld(`INSERT INTO mail_folders (id, workspace_id, mail_account_id, imap_name, display_name, role, created_at, updated_at)
+		VALUES (?, ?, ?, 'Drafts', 'Drafts', 'drafts', ?, ?)`, draftsID, wsID, acctID, tBase, tBase)
+	execOld(`INSERT INTO mail_folders (id, workspace_id, mail_account_id, imap_name, display_name, role, created_at, updated_at)
+		VALUES (?, ?, ?, 'Trash', 'Trash', 'trash', ?, ?)`, trashID, wsID, acctID, tBase, tBase)
+
+	insertMsg := func(folderID string, uid int64, threadID, receivedAt, resurfacedAt, sortAt string, isDraft int64, msgIDHeader string) string {
+		mid := id.MustNew(id.PrefixMessage)
+		execOld(`INSERT INTO mail_messages (
+			id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id,
+			message_id_header, subject, received_at, resurfaced_at, sort_at, is_draft, created_at, updated_at
+		) VALUES (?, ?, ?, ?, 1, ?, ?, ?, 'Subj', ?, ?, ?, ?, ?, ?)`,
+			mid, wsID, acctID, folderID, uid, threadID, msgIDHeader, receivedAt, resurfacedAt, sortAt, isDraft, receivedAt, receivedAt)
+		return mid
+	}
+
+	// Thread 1: two Inbox messages + local draft (should bump ONLY the newer Inbox message).
+	thr1 := id.MustNew(id.PrefixThread)
+	m1Old := insertMsg(inboxID, 1, thr1, tBase, "", tBase, 0, "m1-old@ex")
+	m1New := insertMsg(inboxID, 2, thr1, tNewer, "", tNewer, 0, "m1-new@ex")
+	m1Trash := insertMsg(trashID, 3, thr1, tNewer, "", tNewer, 0, "m1-trash@ex")
+	d1 := id.MustNew(id.PrefixMailDraft)
+	execOld(`INSERT INTO mail_drafts (id, workspace_id, mail_account_id, thread_id, subject, snippet, created_at, updated_at)
+		VALUES (?, ?, ?, ?, 'Re: Subj', 'Local reply', ?, ?)`, d1, wsID, acctID, thr1, tDraftLocal, tDraftLocal)
+
+	// Thread 2: one Inbox message + unowned remote draft in RoleDrafts.
+	thr2 := id.MustNew(id.PrefixThread)
+	m2 := insertMsg(inboxID, 4, thr2, tBase, "", tBase, 0, "m2@ex")
+	_ = insertMsg(draftsID, 5, thr2, tDraftRemote, "", tDraftRemote, 1, "m2-remote-draft@ex")
+
+	// Thread 3: snoozed/resurfaced Inbox message (resurfaced_at > draft updated_at) + local draft.
+	thr3 := id.MustNew(id.PrefixThread)
+	m3 := insertMsg(inboxID, 6, thr3, tBase, tResurfaced, tResurfaced, 0, "m3@ex")
+	d3 := id.MustNew(id.PrefixMailDraft)
+	execOld(`INSERT INTO mail_drafts (id, workspace_id, mail_account_id, thread_id, subject, snippet, created_at, updated_at)
+		VALUES (?, ?, ?, ?, 'Re: Subj', 'Older draft', ?, ?)`, d3, wsID, acctID, thr3, tDraftLocal, tDraftLocal)
+
+	// Thread 4: Inbox message + remote draft copy owned by an unsent Outbox entry (must NOT bump).
+	thr4 := id.MustNew(id.PrefixThread)
+	m4 := insertMsg(inboxID, 7, thr4, tBase, "", tBase, 0, "m4@ex")
+	_ = insertMsg(draftsID, 8, thr4, tDraftRemote, "", tDraftRemote, 1, "m4-outbox-copy@ex")
+	obx4 := id.MustNew(id.PrefixMailOutbox)
+	execOld(`INSERT INTO mail_outbox (
+		id, workspace_id, mail_account_id, draft_id, message_id_header, subject, envelope_from,
+		recipients_json, raw_message, draft_json,
+		remote_draft_account_id, remote_draft_folder, remote_draft_uidvalidity, remote_draft_uid, remote_draft_message_id,
+		status, deliver_at, created_at, updated_at
+	) VALUES (?, ?, ?, 'drf_obx4', 'sent-m4@ex', 'Re: Subj', 'alice@example.test',
+		'["bob@ex"]', X'', '{}', ?, 'Drafts', 1, 8, 'm4-outbox-copy@ex', 'queued', ?, ?, ?)`,
+		obx4, wsID, acctID, acctID, tDraftRemote, tDraftRemote, tDraftRemote)
+
+	// Standalone draft with empty thread_id.
+	dStandalone := id.MustNew(id.PrefixMailDraft)
+	execOld(`INSERT INTO mail_drafts (id, workspace_id, mail_account_id, thread_id, subject, snippet, created_at, updated_at)
+		VALUES (?, ?, ?, '', 'Standalone', 'New note', ?, ?)`, dStandalone, wsID, acctID, tDraftRemote, tDraftRemote)
+
+	if err := older.Close(); err != nil {
+		t.Fatalf("close pre-migration db: %v", err)
+	}
+
+	upgraded, err := db.Open(t.Context(), db.OpenOptions{DataDir: dir})
+	if err != nil {
+		t.Fatalf("reopen db: %v", err)
+	}
+	defer func() { _ = upgraded.Close() }()
+	if err := upgraded.Migrate(t.Context()); err != nil {
+		t.Fatalf("migrate to latest: %v", err)
+	}
+
+	assertBump := func(msgID, wantBump, wantSort string) {
+		t.Helper()
+		var gotBump, gotSort string
+		if err := upgraded.Reader().QueryRowContext(t.Context(),
+			`SELECT draft_bumped_at, sort_at FROM mail_messages WHERE id = ?`, msgID,
+		).Scan(&gotBump, &gotSort); err != nil {
+			t.Fatalf("query %s: %v", msgID, err)
+		}
+		if gotBump != wantBump || gotSort != wantSort {
+			t.Fatalf("msg %s: got (draft_bumped_at=%q, sort_at=%q), want (%q, %q)", msgID, gotBump, gotSort, wantBump, wantSort)
+		}
+	}
+
+	assertBump(m1Old, "", tBase)
+	assertBump(m1New, tDraftLocal, tDraftLocal)
+	assertBump(m1Trash, "", tNewer)
+	assertBump(m2, tDraftRemote, tDraftRemote)
+	assertBump(m3, tDraftLocal, tResurfaced)
+	assertBump(m4, "", tBase)
+}
+
+// TestThreadDraftSortBumpLifecycle covers stored draft_bumped_at and sort_at
+// updates across draft creation, edit, second draft, discard, send, Undo Send,
+// and standalone drafts staying out of Inbox lists.
+func TestThreadDraftSortBumpLifecycle(t *testing.T) {
+	t.Parallel()
+	f := newThreadDraftFixture(t)
+
+	if _, err := f.box.DeliverMessage("INBOX", fakemail.SeedMessage{
+		From:    "Alex <alex@studio.example>",
+		To:      []string{"alice@example.test"},
+		Subject: "Older bumped thread",
+		Body:    "Original older message.",
+		Headers: map[string]string{"Message-ID": "<older-root@studio.example>"},
+		Date:    time.Date(2026, 12, 1, 7, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.box.DeliverMessage("INBOX", fakemail.SeedMessage{
+		From:    "Morgan <morgan@studio.example>",
+		To:      []string{"alice@example.test"},
+		Subject: "Newer quiet thread",
+		Body:    "Newer message with no draft.",
+		Headers: map[string]string{"Message-ID": "<newer-root@studio.example>"},
+		Date:    time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.syncNow()
+
+	olderMsgID, olderThread := f.messageByHeader("older-root@studio.example")
+	_, newerThread := f.messageByHeader("newer-root@studio.example")
+	inboxID, _ := f.folderByRole(mail.RoleInbox)
+
+	// Standalone draft stays strictly in Drafts view and never enters Inbox.
+	f.clk.Set(time.Date(2026, 12, 1, 10, 30, 0, 0, time.UTC))
+	standalone, err := f.svc.CreateDraft(t.Context(), f.wsID, f.userID, mail.DraftParams{
+		AccountID: f.acctID,
+		To:        []mail.MailAddress{{Address: "samira@studio.example"}},
+		Subject:   "Standalone note",
+		BodyHTML:  "<p>Not linked to any thread</p>",
+	})
+	if err != nil {
+		t.Fatalf("CreateDraft(standalone): %v", err)
+	}
+
+	// Initially newerThread sorts first.
+	convs, err := f.svc.ListConversations(t.Context(), f.wsID, mail.ListConversationsParams{FolderID: inboxID})
+	if err != nil {
+		t.Fatalf("ListConversations: %v", err)
+	}
+	if len(convs.Items) != 2 || convs.Items[0].ID != newerThread || convs.Items[1].ID != olderThread {
+		t.Fatalf("initial order = %+v, want [%s, %s]", convs.Items, newerThread, olderThread)
+	}
+	if convs.Items[0].HasDraft || convs.Items[1].HasDraft {
+		t.Fatalf("expected no has_draft before reply draft: %+v", convs.Items)
+	}
+
+	// 1. Create a reply draft on olderThread at 11:00 -> olderThread bumps above newerThread.
+	t1 := time.Date(2026, 12, 1, 11, 0, 0, 0, time.UTC)
+	f.clk.Set(t1)
+	d1, err := f.svc.CreateDraft(t.Context(), f.wsID, f.userID, mail.DraftParams{
+		AccountID:       f.acctID,
+		To:              []mail.MailAddress{{Address: "alex@studio.example"}},
+		Subject:         "Re: Older bumped thread",
+		BodyHTML:        "<p>First draft snippet</p>",
+		SourceMessageID: olderMsgID,
+		SourceKind:      mail.ReplyKindReply,
+	})
+	if err != nil {
+		t.Fatalf("CreateDraft(d1): %v", err)
+	}
+
+	convs, err = f.svc.ListConversations(t.Context(), f.wsID, mail.ListConversationsParams{FolderID: inboxID})
+	if err != nil {
+		t.Fatalf("ListConversations after d1: %v", err)
+	}
+	if len(convs.Items) != 2 || convs.Items[0].ID != olderThread {
+		t.Fatalf("order after d1 = %+v, want olderThread %s first", convs.Items, olderThread)
+	}
+	got := convs.Items[0]
+	if !got.HasDraft || got.DraftCount != 1 || got.DraftID != d1.ID || got.DraftSnippet != "First draft snippet" || got.DraftUpdatedAt != d1.UpdatedAt || got.SortAt != d1.UpdatedAt {
+		t.Fatalf("bumped conv = %+v, want has_draft=true count=1 id=%s snippet='First draft snippet' updated=%s", got, d1.ID, d1.UpdatedAt)
+	}
+
+	// Flat list bumps the exact same message row and carries draft metadata without leaking drf_ rows.
+	msgs, err := f.svc.ListMessages(t.Context(), f.wsID, mail.ListMessagesParams{FolderID: inboxID})
+	if err != nil {
+		t.Fatalf("ListMessages after d1: %v", err)
+	}
+	if len(msgs.Items) != 2 || msgs.Items[0].ID != olderMsgID || !msgs.Items[0].HasDraft || msgs.Items[0].DraftID != d1.ID || msgs.Items[0].DraftSnippet != "First draft snippet" || msgs.Items[0].SortAt != d1.UpdatedAt {
+		t.Fatalf("flat list after d1 = %+v", msgs.Items)
+	}
+	for _, m := range msgs.Items {
+		if strings.HasPrefix(m.ID, "drf_") {
+			t.Fatalf("ListMessages must never emit drf_ row: %+v", m)
+		}
+	}
+
+	// 2. Edit d1 at 12:00 -> sort_at, draft_snippet, draft_updated_at advance.
+	t2 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	f.clk.Set(t2)
+	d1, err = f.svc.UpdateDraft(t.Context(), f.wsID, f.userID, d1.ID, d1.ETag, mail.DraftParams{
+		AccountID: f.acctID,
+		To:        []mail.MailAddress{{Address: "alex@studio.example"}},
+		Subject:   "Re: Older bumped thread",
+		BodyHTML:  "<p>Updated draft snippet</p>",
+	})
+	if err != nil {
+		t.Fatalf("UpdateDraft(d1): %v", err)
+	}
+	convs, err = f.svc.ListConversations(t.Context(), f.wsID, mail.ListConversationsParams{FolderID: inboxID})
+	if err != nil {
+		t.Fatalf("ListConversations after update: %v", err)
+	}
+	if convs.Items[0].SortAt != d1.UpdatedAt || convs.Items[0].DraftSnippet != "Updated draft snippet" || convs.Items[0].DraftUpdatedAt != d1.UpdatedAt {
+		t.Fatalf("conv after update = %+v", convs.Items[0])
+	}
+
+	// 3. Second draft on the same thread at 12:30 -> draft_count=2, newest is d2; discarding d2 falls back to d1.
+	t3 := time.Date(2026, 12, 1, 12, 30, 0, 0, time.UTC)
+	f.clk.Set(t3)
+	d2, err := f.svc.CreateDraft(t.Context(), f.wsID, f.userID, mail.DraftParams{
+		AccountID:       f.acctID,
+		To:              []mail.MailAddress{{Address: "alex@studio.example"}},
+		Subject:         "Fwd: Older bumped thread",
+		BodyHTML:        "<p>Second draft forward</p>",
+		SourceMessageID: olderMsgID,
+		SourceKind:      mail.ReplyKindForward,
+	})
+	if err != nil {
+		t.Fatalf("CreateDraft(d2): %v", err)
+	}
+	convs, err = f.svc.ListConversations(t.Context(), f.wsID, mail.ListConversationsParams{FolderID: inboxID})
+	if err != nil {
+		t.Fatalf("ListConversations after d2: %v", err)
+	}
+	if convs.Items[0].DraftCount != 2 || convs.Items[0].DraftID != d2.ID || convs.Items[0].SortAt != d2.UpdatedAt {
+		t.Fatalf("conv with 2 drafts = %+v", convs.Items[0])
+	}
+	if err := f.svc.DeleteDraft(t.Context(), f.wsID, f.userID, d2.ID, d2.ETag); err != nil {
+		t.Fatalf("DeleteDraft(d2): %v", err)
+	}
+	convs, err = f.svc.ListConversations(t.Context(), f.wsID, mail.ListConversationsParams{FolderID: inboxID})
+	if err != nil {
+		t.Fatalf("ListConversations after deleting d2: %v", err)
+	}
+	if convs.Items[0].DraftCount != 1 || convs.Items[0].DraftID != d1.ID || convs.Items[0].SortAt != d1.UpdatedAt {
+		t.Fatalf("conv after deleting d2 = %+v, want fallback to d1 %s", convs.Items[0], d1.ID)
+	}
+
+	// 4. Send d1 -> bump clears immediately during Undo window; UndoSend restores bump!
+	t4 := time.Date(2026, 12, 1, 13, 0, 0, 0, time.UTC)
+	f.clk.Set(t4)
+	outbox, created, err := f.svc.SendDraft(t.Context(), f.wsID, f.userID, d1.ID, d1.ETag, "")
+	if err != nil || !created {
+		t.Fatalf("SendDraft: created=%v err=%v", created, err)
+	}
+	convs, err = f.svc.ListConversations(t.Context(), f.wsID, mail.ListConversationsParams{FolderID: inboxID})
+	if err != nil {
+		t.Fatalf("ListConversations after send: %v", err)
+	}
+	if convs.Items[0].ID != newerThread || convs.Items[1].ID != olderThread || convs.Items[1].HasDraft {
+		t.Fatalf("after SendDraft expected unbumped order [%s, %s] without draft, got %+v", newerThread, olderThread, convs.Items)
+	}
+
+	t5 := time.Date(2026, 12, 1, 13, 0, 2, 0, time.UTC)
+	f.clk.Set(t5)
+	restored, err := f.svc.UndoSend(t.Context(), f.wsID, f.userID, outbox.ID)
+	if err != nil {
+		t.Fatalf("UndoSend: %v", err)
+	}
+	convs, err = f.svc.ListConversations(t.Context(), f.wsID, mail.ListConversationsParams{FolderID: inboxID})
+	if err != nil {
+		t.Fatalf("ListConversations after UndoSend: %v", err)
+	}
+	if convs.Items[0].ID != olderThread || !convs.Items[0].HasDraft || convs.Items[0].SortAt != restored.UpdatedAt {
+		t.Fatalf("after UndoSend expected olderThread rebomped to %s, got %+v", restored.UpdatedAt, convs.Items[0])
+	}
+
+	// 5. Discard restored draft -> order reverts and draft_bumped_at is cleared.
+	if err := f.svc.DeleteDraft(t.Context(), f.wsID, f.userID, restored.ID, restored.ETag); err != nil {
+		t.Fatalf("DeleteDraft(restored): %v", err)
+	}
+	convs, err = f.svc.ListConversations(t.Context(), f.wsID, mail.ListConversationsParams{FolderID: inboxID})
+	if err != nil {
+		t.Fatalf("ListConversations after final discard: %v", err)
+	}
+	if convs.Items[0].ID != newerThread || convs.Items[1].ID != olderThread || convs.Items[1].HasDraft {
+		t.Fatalf("after final discard = %+v", convs.Items)
+	}
+	if gotBump := f.queryString(`SELECT draft_bumped_at FROM mail_messages WHERE id = ?`, olderMsgID); gotBump != "" {
+		t.Fatalf("draft_bumped_at = %q, want empty", gotBump)
+	}
+	// Standalone draft is still intact in Drafts view.
+	dv, err := f.svc.ListDraftsView(t.Context(), f.wsID, mail.DraftsViewParams{AccountID: f.acctID})
+	if err != nil || len(dv.Items) != 1 || dv.Items[0].ID != standalone.ID {
+		t.Fatalf("ListDraftsView = %+v (err=%v), want only standalone %s", dv.Items, err, standalone.ID)
+	}
+}
+
+// TestThreadDraftRemoteSyncAndExpungeBump verifies that syncing an unowned
+// remote IMAP draft bumps its Inbox conversation (without inflating
+// message_count), promoting it keeps the bump, and remotely expunging a remote
+// draft clears draft_bumped_at and restores sort_at.
+func TestThreadDraftRemoteSyncAndExpungeBump(t *testing.T) {
+	t.Parallel()
+	f := newThreadDraftFixture(t)
+
+	if _, err := f.box.DeliverMessage("INBOX", fakemail.SeedMessage{
+		From:    "Alex <alex@studio.example>",
+		To:      []string{"alice@example.test"},
+		Subject: "Old remote draft thread",
+		Body:    "Please reply when ready.",
+		Headers: map[string]string{"Message-ID": "<remote-bump-root@studio.example>"},
+		Date:    time.Date(2026, 12, 1, 6, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.box.DeliverMessage("INBOX", fakemail.SeedMessage{
+		From:    "Samira <samira@studio.example>",
+		To:      []string{"alice@example.test"},
+		Subject: "Middle message",
+		Body:    "No draft here.",
+		Headers: map[string]string{"Message-ID": "<remote-bump-mid@studio.example>"},
+		Date:    time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.syncNow()
+
+	rootMsgID, rootThread := f.messageByHeader("remote-bump-root@studio.example")
+	_, midThread := f.messageByHeader("remote-bump-mid@studio.example")
+	inboxID, _ := f.folderByRole(mail.RoleInbox)
+
+	// Deliver an unowned remote reply draft on another device at 11:00.
+	remoteTime := time.Date(2026, 12, 1, 11, 0, 0, 0, time.UTC)
+	remoteUID, err := f.box.DeliverMessage("Drafts", fakemail.SeedMessage{
+		From:    "alice@example.test",
+		To:      []string{"alex@studio.example"},
+		Subject: "Re: Old remote draft thread",
+		Body:    "Written from phone draft.",
+		Headers: map[string]string{
+			"Message-ID":  "<phone-draft-1@phone.example>",
+			"In-Reply-To": "<remote-bump-root@studio.example>",
+			"References":  "<remote-bump-root@studio.example>",
+		},
+		Date:  remoteTime,
+		Flags: []imap.Flag{imap.FlagDraft, imap.FlagSeen},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.syncNow()
+
+	remoteMsgID, _ := f.messageByHeader("phone-draft-1@phone.example")
+	convs, err := f.svc.ListConversations(t.Context(), f.wsID, mail.ListConversationsParams{FolderID: inboxID})
+	if err != nil {
+		t.Fatalf("ListConversations after remote draft sync: %v", err)
+	}
+	if len(convs.Items) != 2 || convs.Items[0].ID != rootThread {
+		t.Fatalf("expected rootThread %s bumped first, got %+v", rootThread, convs.Items)
+	}
+	if !convs.Items[0].HasDraft || convs.Items[0].DraftCount != 1 || convs.Items[0].DraftID != remoteMsgID || convs.Items[0].MessageCount != 1 {
+		t.Fatalf("bumped remote draft conv = %+v (want message_count=1, draft_id=%s)", convs.Items[0], remoteMsgID)
+	}
+
+	// Expunge the remote draft on the IMAP server -> delta sync clears draft_bumped_at and restores sort_at.
+	if err := f.box.SetFlags("Drafts", []imap.UID{remoteUID}, imap.StoreFlagsAdd, imap.FlagDeleted); err != nil {
+		t.Fatalf("SetFlags(\\Deleted): %v", err)
+	}
+	if err := f.box.Expunge("Drafts", remoteUID); err != nil {
+		t.Fatalf("Expunge: %v", err)
+	}
+	f.syncNow()
+
+	convs, err = f.svc.ListConversations(t.Context(), f.wsID, mail.ListConversationsParams{FolderID: inboxID})
+	if err != nil {
+		t.Fatalf("ListConversations after remote expunge: %v", err)
+	}
+	if len(convs.Items) != 2 || convs.Items[0].ID != midThread || convs.Items[1].ID != rootThread || convs.Items[1].HasDraft {
+		t.Fatalf("after remote expunge = %+v, want [%s, %s] without draft", convs.Items, midThread, rootThread)
+	}
+	if gotBump := f.queryString(`SELECT draft_bumped_at FROM mail_messages WHERE id = ?`, rootMsgID); gotBump != "" {
+		t.Fatalf("draft_bumped_at after remote expunge = %q, want empty", gotBump)
+	}
+
+	// Opening a remote draft without editing preserves its original timestamp
+	// so merely inspecting it does not artificially bump an older thread.
+	oldRemoteTime := time.Date(2026, 12, 1, 7, 0, 0, 0, time.UTC)
+	if _, err := f.box.DeliverMessage("Drafts", fakemail.SeedMessage{
+		From:    "alice@example.test",
+		To:      []string{"alex@studio.example"},
+		Subject: "Re: Old remote draft thread",
+		Body:    "Older phone draft not edited yet.",
+		Headers: map[string]string{
+			"Message-ID":  "<phone-draft-2@phone.example>",
+			"In-Reply-To": "<remote-bump-root@studio.example>",
+			"References":  "<remote-bump-root@studio.example>",
+		},
+		Date:  oldRemoteTime,
+		Flags: []imap.Flag{imap.FlagDraft, imap.FlagSeen},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.syncNow()
+	oldRemoteMsgID, _ := f.messageByHeader("phone-draft-2@phone.example")
+	f.clk.Set(time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC))
+	adopted, err := f.svc.OpenRemoteDraft(t.Context(), f.wsID, f.userID, oldRemoteMsgID)
+	if err != nil {
+		t.Fatalf("OpenRemoteDraft(oldRemoteMsgID): %v", err)
+	}
+	wantAdoptedAt := db.FormatTime(oldRemoteTime)
+	if adopted.UpdatedAt != wantAdoptedAt {
+		t.Fatalf("adopted.UpdatedAt = %q, want original remote time %q", adopted.UpdatedAt, wantAdoptedAt)
+	}
+	convs, err = f.svc.ListConversations(t.Context(), f.wsID, mail.ListConversationsParams{FolderID: inboxID})
+	if err != nil {
+		t.Fatalf("ListConversations after unedited adopt: %v", err)
+	}
+	// midThread (08:00) must still sort ahead of rootThread (draft from 07:00).
+	if len(convs.Items) != 2 || convs.Items[0].ID != midThread || convs.Items[1].ID != rootThread || !convs.Items[1].HasDraft {
+		t.Fatalf("after unedited adopt = %+v, want midThread first and rootThread second with has_draft=true", convs.Items)
+	}
+}
+
+// TestThreadDraftSnoozePreservation verifies that snooze resurfaced_at and
+// draft_bumped_at compose cleanly via MAX(received_at, resurfaced_at, draft_bumped_at).
+func TestThreadDraftSnoozePreservation(t *testing.T) {
+	t.Parallel()
+	f := newThreadDraftFixture(t)
+
+	if err := f.box.CreateMailbox("Snoozed", ""); err != nil {
+		t.Fatalf("CreateMailbox(Snoozed): %v", err)
+	}
+	if _, err := f.box.DeliverMessage("INBOX", fakemail.SeedMessage{
+		From:    "Alex <alex@studio.example>",
+		To:      []string{"alice@example.test"},
+		Subject: "Snoozed + draft thread",
+		Body:    "Wake me up later.",
+		Headers: map[string]string{"Message-ID": "<snooze-draft-root@studio.example>"},
+		Date:    time.Date(2026, 12, 1, 7, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.syncNow()
+
+	rootMsgID, rootThread := f.messageByHeader("snooze-draft-root@studio.example")
+	snoozeWake := time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)
+	f.clk.Set(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC))
+	if _, err := f.svc.Snooze(t.Context(), f.wsID, f.userID, mail.SnoozeParams{
+		ConversationIDs: []string{rootThread},
+		WakeAt:          snoozeWake,
+	}); err != nil {
+		t.Fatalf("Snooze: %v", err)
+	}
+	// Wait for the snooze move job to settle before unsnoozing.
+	snoozedID, _ := f.folderByRole(mail.RoleSnoozed)
+	for {
+		var curFolder string
+		if err := f.store.Reader().QueryRowContext(t.Context(),
+			`SELECT folder_id FROM mail_messages WHERE id = ? AND uidvalidity > 0`, rootMsgID,
+		).Scan(&curFolder); err == nil && curFolder == snoozedID {
+			break
+		}
+		select {
+		case <-t.Context().Done():
+			t.Fatal("timed out waiting for snooze move to settle")
+		case <-f.jobUpdates:
+		}
+	}
+	// Wake the snoozed thread at 14:00 -> resurfaced_at = 14:00, sort_at = 14:00.
+	f.clk.Set(snoozeWake)
+	if _, err := f.svc.Unsnooze(t.Context(), f.wsID, f.userID, mail.UnsnoozeParams{
+		ConversationIDs: []string{rootThread},
+	}); err != nil {
+		t.Fatalf("Unsnooze: %v", err)
+	}
+	inboxID, _ := f.folderByRole(mail.RoleInbox)
+	for {
+		var curFolder string
+		if err := f.store.Reader().QueryRowContext(t.Context(),
+			`SELECT folder_id FROM mail_messages WHERE id = ? AND uidvalidity > 0`, rootMsgID,
+		).Scan(&curFolder); err == nil && curFolder == inboxID {
+			break
+		}
+		select {
+		case <-t.Context().Done():
+			t.Fatal("timed out waiting for unsnooze move to settle")
+		case <-f.jobUpdates:
+		}
+	}
+	// Unsnooze keeps resurfaced_at empty (only scheduled wake resurfaces), so
+	// stamp resurfaced_at directly via SetMailMessageResurfaced semantics to
+	// simulate a scheduled wake at 14:00.
+	resurfacedStr := db.FormatTime(snoozeWake)
+	f.exec(`UPDATE mail_messages SET resurfaced_at = ?, sort_at = max(received_at, ?, draft_bumped_at) WHERE id = ?`,
+		resurfacedStr, resurfacedStr, rootMsgID)
+
+	// 1. Draft edited earlier than resurfaced_at (13:00 < 14:00): sort_at stays 14:00.
+	f.clk.Set(time.Date(2026, 12, 1, 13, 0, 0, 0, time.UTC))
+	d, err := f.svc.CreateDraft(t.Context(), f.wsID, f.userID, mail.DraftParams{
+		AccountID:       f.acctID,
+		To:              []mail.MailAddress{{Address: "alex@studio.example"}},
+		Subject:         "Re: Snoozed + draft thread",
+		BodyHTML:        "<p>Earlier than wake</p>",
+		SourceMessageID: rootMsgID,
+		SourceKind:      mail.ReplyKindReply,
+	})
+	if err != nil {
+		t.Fatalf("CreateDraft: %v", err)
+	}
+	if gotSort := f.queryString(`SELECT sort_at FROM mail_messages WHERE id = ?`, rootMsgID); gotSort != resurfacedStr {
+		t.Fatalf("sort_at with draft < resurfaced = %q, want %q", gotSort, resurfacedStr)
+	}
+
+	// 2. Draft edited later than resurfaced_at (15:00 > 14:00): sort_at advances to 15:00.
+	laterDraft := time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC)
+	f.clk.Set(laterDraft)
+	d, err = f.svc.UpdateDraft(t.Context(), f.wsID, f.userID, d.ID, d.ETag, mail.DraftParams{
+		AccountID: f.acctID,
+		To:        []mail.MailAddress{{Address: "alex@studio.example"}},
+		Subject:   "Re: Snoozed + draft thread",
+		BodyHTML:  "<p>Later than wake</p>",
+	})
+	if err != nil {
+		t.Fatalf("UpdateDraft: %v", err)
+	}
+	if gotSort := f.queryString(`SELECT sort_at FROM mail_messages WHERE id = ?`, rootMsgID); gotSort != d.UpdatedAt {
+		t.Fatalf("sort_at with draft > resurfaced = %q, want %q", gotSort, d.UpdatedAt)
+	}
+
+	// 3. Discard draft -> sort_at returns to resurfaced_at (14:00), NOT received_at (07:00).
+	if err := f.svc.DeleteDraft(t.Context(), f.wsID, f.userID, d.ID, d.ETag); err != nil {
+		t.Fatalf("DeleteDraft: %v", err)
+	}
+	if gotSort := f.queryString(`SELECT sort_at FROM mail_messages WHERE id = ?`, rootMsgID); gotSort != resurfacedStr {
+		t.Fatalf("sort_at after discard = %q, want preserved resurfaced_at %q", gotSort, resurfacedStr)
+	}
+}
+
+// TestThreadDraftKeysetPaginationUnifiedAndFlat verifies All Inboxes unified
+// merging, Pinned-first ordering, keyset cursor stability across pages, and
+// flat-list has_draft attachment without drf_ cursor corruption or duplicate
+// draft styling on older messages in the same thread.
+func TestThreadDraftKeysetPaginationUnifiedAndFlat(t *testing.T) {
+	t.Parallel()
+	f := newThreadDraftFixture(t)
+
+	// Add a second Mail Account to test All Inboxes cross-account merge.
+	box2, err := f.fake.AddAccount("work@example.test", "secret2")
+	if err != nil {
+		t.Fatalf("add second fakemail account: %v", err)
+	}
+	if err := box2.CreateMailbox("Drafts", imap.MailboxAttrDrafts); err != nil {
+		t.Fatal(err)
+	}
+	imapHost, imapPort := splitHostPort(t, f.fake.PlainAddr())
+	smtpHost, smtpPort := splitHostPort(t, f.fake.SMTPPlainAddr())
+	acct2, err := f.svc.CreateAccount(t.Context(), f.wsID, f.userID, mail.CreateAccountParams{
+		Name:         "Work",
+		Email:        "work@example.test",
+		Provider:     mail.ProviderGeneric,
+		IMAPHost:     imapHost,
+		IMAPPort:     imapPort,
+		IMAPSecurity: mail.SecurityLocalBridge,
+		IMAPUsername: "work@example.test",
+		IMAPPassword: "secret2",
+		SMTPHost:     smtpHost,
+		SMTPPort:     smtpPort,
+		SMTPSecurity: mail.SecurityLocalBridge,
+		SMTPUsername: "work@example.test",
+		SMTPPassword: "secret2",
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount(work): %v", err)
+	}
+
+	syncAccount := func(acctID string) {
+		t.Helper()
+		job, err := f.svc.EnqueueAccountSync(t.Context(), f.wsID, f.userID, acctID)
+		if err != nil {
+			t.Fatalf("EnqueueAccountSync(%s): %v", acctID, err)
+		}
+		for {
+			cur, err := f.jobs.GetJobForWorkspace(t.Context(), job.ID, f.wsID)
+			if err != nil {
+				t.Fatalf("GetJobForWorkspace: %v", err)
+			}
+			if cur.Status == jobs.StatusSucceeded {
+				return
+			}
+			if cur.Status == jobs.StatusFailed || cur.Status == jobs.StatusCancelled {
+				t.Fatalf("sync job failed: %v", cur.LastError)
+			}
+			select {
+			case <-t.Context().Done():
+				t.Fatal("timed out waiting for sync")
+			case <-f.jobUpdates:
+			}
+		}
+	}
+
+	// Account 1: pinned thread (06:00), multi-message thread (07:00 + 07:30 -> bumped at 13:00), normal thread (09:00).
+	if _, err := f.box.DeliverMessage("INBOX", fakemail.SeedMessage{
+		From:    "Pin <pin@studio.example>",
+		To:      []string{"alice@example.test"},
+		Subject: "Pinned thread",
+		Body:    "Pinned.",
+		Headers: map[string]string{"Message-ID": "<u-pin@ex>"},
+		Date:    time.Date(2026, 12, 1, 6, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.box.DeliverMessage("INBOX", fakemail.SeedMessage{
+		From:    "Alex <alex@studio.example>",
+		To:      []string{"alice@example.test"},
+		Subject: "Multi thread",
+		Body:    "First msg.",
+		Headers: map[string]string{"Message-ID": "<u-multi-1@ex>"},
+		Date:    time.Date(2026, 12, 1, 7, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.box.DeliverMessage("INBOX", fakemail.SeedMessage{
+		From:    "Alex <alex@studio.example>",
+		To:      []string{"alice@example.test"},
+		Subject: "Re: Multi thread",
+		Body:    "Second msg.",
+		Headers: map[string]string{
+			"Message-ID":  "<u-multi-2@ex>",
+			"In-Reply-To": "<u-multi-1@ex>",
+			"References":  "<u-multi-1@ex>",
+		},
+		Date: time.Date(2026, 12, 1, 7, 30, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.box.DeliverMessage("INBOX", fakemail.SeedMessage{
+		From:    "Quiet <quiet@studio.example>",
+		To:      []string{"alice@example.test"},
+		Subject: "Quiet personal",
+		Body:    "Normal.",
+		Headers: map[string]string{"Message-ID": "<u-quiet-1@ex>"},
+		Date:    time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Account 2: old thread (06:30 -> bumped at 12:00), normal thread (10:00).
+	if _, err := box2.DeliverMessage("INBOX", fakemail.SeedMessage{
+		From:    "Boss <boss@work.example>",
+		To:      []string{"work@example.test"},
+		Subject: "Work bumped thread",
+		Body:    "Need update.",
+		Headers: map[string]string{"Message-ID": "<u-work-old@ex>"},
+		Date:    time.Date(2026, 12, 1, 6, 30, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := box2.DeliverMessage("INBOX", fakemail.SeedMessage{
+		From:    "Teammate <team@work.example>",
+		To:      []string{"work@example.test"},
+		Subject: "Work recent",
+		Body:    "Recent work.",
+		Headers: map[string]string{"Message-ID": "<u-work-new@ex>"},
+		Date:    time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	syncAccount(f.acctID)
+	syncAccount(acct2.ID)
+
+	pinMsgID, pinThread := f.messageByHeader("u-pin@ex")
+	multi1ID, multiThread := f.messageByHeader("u-multi-1@ex")
+	multi2ID, _ := f.messageByHeader("u-multi-2@ex")
+	quiet1ID, quiet1Thread := f.messageByHeader("u-quiet-1@ex")
+	workOldID, workOldThread := f.messageByHeader("u-work-old@ex")
+	workNewID, workNewThread := f.messageByHeader("u-work-new@ex")
+
+	// Pin pinThread.
+	f.clk.Set(time.Date(2026, 12, 1, 11, 0, 0, 0, time.UTC))
+	if _, err := f.svc.ActOnMessages(t.Context(), f.wsID, f.userID, mail.MessageActionParams{
+		Action:          mail.ActionPin,
+		ConversationIDs: []string{pinThread},
+		View:            mail.ViewAllInboxes,
+	}); err != nil {
+		t.Fatalf("pin: %v", err)
+	}
+
+	// Bump workOldThread at 12:00 and multiThread at 13:00.
+	f.clk.Set(time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC))
+	dWork, err := f.svc.CreateDraft(t.Context(), f.wsID, f.userID, mail.DraftParams{
+		AccountID:       acct2.ID,
+		To:              []mail.MailAddress{{Address: "boss@work.example"}},
+		Subject:         "Re: Work bumped thread",
+		BodyHTML:        "<p>Work status draft</p>",
+		SourceMessageID: workOldID,
+		SourceKind:      mail.ReplyKindReply,
+	})
+	if err != nil {
+		t.Fatalf("CreateDraft(work): %v", err)
+	}
+	f.clk.Set(time.Date(2026, 12, 1, 13, 0, 0, 0, time.UTC))
+	dMulti, err := f.svc.CreateDraft(t.Context(), f.wsID, f.userID, mail.DraftParams{
+		AccountID:       f.acctID,
+		To:              []mail.MailAddress{{Address: "alex@studio.example"}},
+		Subject:         "Re: Multi thread",
+		BodyHTML:        "<p>Multi reply draft</p>",
+		SourceMessageID: multi2ID,
+		SourceKind:      mail.ReplyKindReply,
+	})
+	if err != nil {
+		t.Fatalf("CreateDraft(multi): %v", err)
+	}
+
+	// Page through unified All Inboxes conversations 2 at a time.
+	var pagedConvs []mail.MailConversationSummary
+	cursor := ""
+	for range 10 {
+		page, err := f.svc.ListConversations(t.Context(), f.wsID, mail.ListConversationsParams{
+			View:   mail.ViewAllInboxes,
+			Cursor: cursor,
+			Limit:  2,
+		})
+		if err != nil {
+			t.Fatalf("ListConversations(cursor=%q): %v", cursor, err)
+		}
+		pagedConvs = append(pagedConvs, page.Items...)
+		if !page.HasMore {
+			break
+		}
+		cursor = *page.NextCursor
+	}
+	wantConvOrder := []string{pinThread, multiThread, workOldThread, workNewThread, quiet1Thread}
+	gotConvOrder := make([]string, len(pagedConvs))
+	for i, c := range pagedConvs {
+		gotConvOrder[i] = c.ID
+	}
+	if !slices.Equal(gotConvOrder, wantConvOrder) {
+		t.Fatalf("All Inboxes paged conversations = %v, want %v", gotConvOrder, wantConvOrder)
+	}
+	if !pagedConvs[1].HasDraft || pagedConvs[1].DraftID != dMulti.ID || pagedConvs[1].MessageCount != 2 {
+		t.Fatalf("multiThread conv = %+v", pagedConvs[1])
+	}
+	if !pagedConvs[2].HasDraft || pagedConvs[2].DraftID != dWork.ID {
+		t.Fatalf("workOldThread conv = %+v", pagedConvs[2])
+	}
+
+	// Page through unified All Inboxes flat messages 2 at a time (pinned first).
+	var pagedMsgs []mail.MailMessageSummary
+	cursor = ""
+	for range 10 {
+		page, err := f.svc.ListMessages(t.Context(), f.wsID, mail.ListMessagesParams{
+			View:   mail.ViewAllInboxes,
+			Cursor: cursor,
+			Limit:  2,
+		})
+		if err != nil {
+			t.Fatalf("ListMessages(cursor=%q): %v", cursor, err)
+		}
+		pagedMsgs = append(pagedMsgs, page.Items...)
+		if !page.HasMore {
+			break
+		}
+		cursor = *page.NextCursor
+	}
+	wantMsgOrder := []string{pinMsgID, multi2ID, workOldID, workNewID, quiet1ID, multi1ID}
+	gotMsgOrder := make([]string, len(pagedMsgs))
+	for i, m := range pagedMsgs {
+		gotMsgOrder[i] = m.ID
+		if strings.HasPrefix(m.ID, "drf_") {
+			t.Fatalf("drf_ leaked into ListMessages: %+v", m)
+		}
+	}
+	if !slices.Equal(gotMsgOrder, wantMsgOrder) {
+		t.Fatalf("All Inboxes paged flat messages = %v, want %v", gotMsgOrder, wantMsgOrder)
+	}
+	// Only multi2ID (newest in thread) carries has_draft; multi1ID stays plain at 07:00!
+	if !pagedMsgs[1].HasDraft || pagedMsgs[1].DraftID != dMulti.ID || pagedMsgs[1].DraftSnippet != "Multi reply draft" {
+		t.Fatalf("multi2ID flat row = %+v, want has_draft=true", pagedMsgs[1])
+	}
+	if pagedMsgs[5].HasDraft {
+		t.Fatalf("older message multi1ID must NOT carry has_draft: %+v", pagedMsgs[5])
+	}
+
+	// GetMessage on multi2ID also returns has_draft metadata for flat-mode reader.
+	detail, err := f.svc.GetMessage(t.Context(), f.wsID, multi2ID)
+	if err != nil {
+		t.Fatalf("GetMessage(multi2ID): %v", err)
+	}
+	if !detail.HasDraft || detail.DraftID != dMulti.ID || detail.DraftSnippet != "Multi reply draft" {
+		t.Fatalf("GetMessage(multi2ID) = %+v, want has_draft=true", detail)
+	}
+}
+
+// TestThreadDraftTriageSafety verifies that archiving, starring, moving, and
+// trashing a conversation operates on real messages only and leaves both local
+// Outpost drafts and unowned remote IMAP drafts intact in Drafts.
+func TestThreadDraftTriageSafety(t *testing.T) {
+	t.Parallel()
+	f := newThreadDraftFixture(t)
+
+	if err := f.box.CreateMailbox("Trash", imap.MailboxAttrTrash); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.box.CreateMailbox("Projects", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.box.DeliverMessage("INBOX", fakemail.SeedMessage{
+		From:    "Samira <samira@studio.example>",
+		To:      []string{"alice@example.test"},
+		Subject: "Triage safe thread",
+		Body:    "Real message body.",
+		Headers: map[string]string{"Message-ID": "<triage-safe-root@studio.example>"},
+		Date:    time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.box.DeliverMessage("Drafts", fakemail.SeedMessage{
+		From:    "alice@example.test",
+		To:      []string{"samira@studio.example"},
+		Subject: "Re: Triage safe thread",
+		Body:    "Remote unsent draft.",
+		Headers: map[string]string{
+			"Message-ID":  "<triage-safe-remote-draft@phone.example>",
+			"In-Reply-To": "<triage-safe-root@studio.example>",
+			"References":  "<triage-safe-root@studio.example>",
+		},
+		Date:  time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC),
+		Flags: []imap.Flag{imap.FlagDraft, imap.FlagSeen},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.syncNow()
+
+	rootMsgID, threadID := f.messageByHeader("triage-safe-root@studio.example")
+	remoteDraftID, _ := f.messageByHeader("triage-safe-remote-draft@phone.example")
+	draftsFolderID, _ := f.folderByRole(mail.RoleDrafts)
+	inboxID, _ := f.folderByRole(mail.RoleInbox)
+	archiveID, _ := f.folderByRole(mail.RoleArchive)
+	trashID, _ := f.folderByRole(mail.RoleTrash)
+	var projectsID string
+	if err := f.store.Reader().QueryRowContext(t.Context(),
+		`SELECT id FROM mail_folders WHERE workspace_id = ? AND mail_account_id = ? AND imap_name = 'Projects'`,
+		f.wsID, f.acctID,
+	).Scan(&projectsID); err != nil {
+		t.Fatalf("find Projects folder: %v", err)
+	}
+
+	localDraft, err := f.svc.CreateDraft(t.Context(), f.wsID, f.userID, mail.DraftParams{
+		AccountID:       f.acctID,
+		To:              []mail.MailAddress{{Address: "samira@studio.example"}},
+		Subject:         "Re: Triage safe thread",
+		BodyHTML:        "<p>Local unsent draft</p>",
+		SourceMessageID: rootMsgID,
+		SourceKind:      mail.ReplyKindReply,
+	})
+	if err != nil {
+		t.Fatalf("CreateDraft: %v", err)
+	}
+
+	assertDraftsIntact := func(step string) {
+		t.Helper()
+		if _, err := f.svc.GetDraft(t.Context(), f.wsID, localDraft.ID); err != nil {
+			t.Fatalf("%s: local draft missing: %v", step, err)
+		}
+		var folderID string
+		var flagged int64
+		if err := f.store.Reader().QueryRowContext(t.Context(),
+			`SELECT folder_id, is_flagged FROM mail_messages WHERE id = ?`, remoteDraftID,
+		).Scan(&folderID, &flagged); err != nil {
+			t.Fatalf("%s: remote draft missing: %v", step, err)
+		}
+		if folderID != draftsFolderID {
+			t.Fatalf("%s: remote draft moved to folder %s, want Drafts %s", step, folderID, draftsFolderID)
+		}
+		if flagged != 0 {
+			t.Fatalf("%s: remote draft was unexpectedly starred", step)
+		}
+	}
+
+	// Star conversation.
+	if _, err := f.svc.ActOnMessages(t.Context(), f.wsID, f.userID, mail.MessageActionParams{
+		Action:          mail.ActionFlag,
+		ConversationIDs: []string{threadID},
+		FolderID:        inboxID,
+	}); err != nil {
+		t.Fatalf("flag: %v", err)
+	}
+	assertDraftsIntact("flag")
+
+	// Archive conversation.
+	if _, err := f.svc.ActOnMessages(t.Context(), f.wsID, f.userID, mail.MessageActionParams{
+		Action:          mail.ActionArchive,
+		ConversationIDs: []string{threadID},
+		FolderID:        inboxID,
+	}); err != nil {
+		t.Fatalf("archive: %v", err)
+	}
+	assertDraftsIntact("archive")
+
+	// Wait for archive move placeholder to settle before next move.
+	var rootFolder string
+	for {
+		if err := f.store.Reader().QueryRowContext(t.Context(),
+			`SELECT folder_id FROM mail_messages WHERE id = ? AND uidvalidity > 0`, rootMsgID,
+		).Scan(&rootFolder); err == nil && rootFolder == archiveID {
+			break
+		}
+		select {
+		case <-t.Context().Done():
+			t.Fatal("timed out waiting for archive settle")
+		case <-f.jobUpdates:
+		}
+	}
+
+	// Move conversation to Projects.
+	if _, err := f.svc.ActOnMessages(t.Context(), f.wsID, f.userID, mail.MessageActionParams{
+		Action:              mail.ActionMove,
+		ConversationIDs:     []string{threadID},
+		FolderID:            archiveID,
+		DestinationFolderID: projectsID,
+	}); err != nil {
+		t.Fatalf("move: %v", err)
+	}
+	assertDraftsIntact("move")
+
+	for {
+		if err := f.store.Reader().QueryRowContext(t.Context(),
+			`SELECT folder_id FROM mail_messages WHERE id = ? AND uidvalidity > 0`, rootMsgID,
+		).Scan(&rootFolder); err == nil && rootFolder == projectsID {
+			break
+		}
+		select {
+		case <-t.Context().Done():
+			t.Fatal("timed out waiting for move settle")
+		case <-f.jobUpdates:
+		}
+	}
+
+	// Trash conversation.
+	if _, err := f.svc.ActOnMessages(t.Context(), f.wsID, f.userID, mail.MessageActionParams{
+		Action:          mail.ActionTrash,
+		ConversationIDs: []string{threadID},
+		FolderID:        projectsID,
+	}); err != nil {
+		t.Fatalf("trash: %v", err)
+	}
+	assertDraftsIntact("trash")
+
+	for {
+		if err := f.store.Reader().QueryRowContext(t.Context(),
+			`SELECT folder_id FROM mail_messages WHERE id = ? AND uidvalidity > 0`, rootMsgID,
+		).Scan(&rootFolder); err == nil && rootFolder == trashID {
+			break
+		}
+		select {
+		case <-t.Context().Done():
+			t.Fatal("timed out waiting for trash settle")
+		case <-f.jobUpdates:
+		}
+	}
+	// Trashed root message clears draft_bumped_at while drafts stay safe in Drafts.
+	if gotBump := f.queryString(`SELECT draft_bumped_at FROM mail_messages WHERE id = ?`, rootMsgID); gotBump != "" {
+		t.Fatalf("trashed message draft_bumped_at = %q, want empty", gotBump)
+	}
+	assertDraftsIntact("after-trash-settle")
+
+	// A draft message sitting directly in Trash remains actionable via Trash
+	// conversation triage (e.g. Delete forever) without touching Drafts.
+	if _, err := f.box.DeliverMessage("Trash", fakemail.SeedMessage{
+		From:    "alice@example.test",
+		To:      []string{"samira@studio.example"},
+		Subject: "Trashed draft copy",
+		Body:    "Old discarded draft in Trash.",
+		Headers: map[string]string{"Message-ID": "<trashed-draft-only@phone.example>"},
+		Date:    time.Date(2026, 12, 1, 7, 30, 0, 0, time.UTC),
+		Flags:   []imap.Flag{imap.FlagDraft, imap.FlagSeen},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.syncNow()
+	trashedDraftID, trashedDraftThread := f.messageByHeader("trashed-draft-only@phone.example")
+	if _, err := f.svc.ActOnMessages(t.Context(), f.wsID, f.userID, mail.MessageActionParams{
+		Action:          mail.ActionDelete,
+		ConversationIDs: []string{trashedDraftThread},
+		FolderID:        trashID,
+	}); err != nil {
+		t.Fatalf("delete trashed draft conversation: %v", err)
+	}
+	var remaining int
+	if err := f.store.Reader().QueryRowContext(t.Context(),
+		`SELECT COUNT(*) FROM mail_messages WHERE id = ?`, trashedDraftID,
+	).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 0 {
+		t.Fatalf("trashed draft %s still present after Delete forever", trashedDraftID)
+	}
+	assertDraftsIntact("after-delete-trashed-draft")
+}

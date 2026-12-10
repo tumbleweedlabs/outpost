@@ -69,7 +69,7 @@ type MailMessageSummary struct {
 	Snippet        string        `json:"snippet"`
 	SentAt         string        `json:"sent_at,omitempty"`
 	ReceivedAt     string        `json:"received_at"`
-	SortAt         string        `json:"sort_at" doc:"Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later."`
+	SortAt         string        `json:"sort_at" doc:"Where the message sorts in lists, newest first: received_at, resurfaced_at, or draft_bumped_at, whichever is latest."`
 	ResurfacedAt   string        `json:"resurfaced_at,omitempty" doc:"When the message last came back from Snooze."`
 	SnoozedUntil   string        `json:"snoozed_until,omitempty" doc:"When its snoozed conversation comes back to the Inbox. Set on messages in a Snoozed folder."`
 	IsRead         bool          `json:"is_read"`
@@ -78,6 +78,10 @@ type MailMessageSummary struct {
 	PinnedAt       string        `json:"pinned_at,omitempty" doc:"When the message was pinned inside Outpost (empty when not pinned)."`
 	IsAnswered     bool          `json:"is_answered"`
 	IsDraft        bool          `json:"is_draft"`
+	HasDraft       bool          `json:"has_draft,omitempty" doc:"True when this message row represents a conversation with at least one saved draft linked to it."`
+	DraftID        string        `json:"draft_id,omitempty" doc:"Newest saved draft linked to the conversation (drf_... or msg_...)."`
+	DraftSnippet   string        `json:"draft_snippet,omitempty" doc:"Preview of the newest saved draft linked to the conversation."`
+	DraftUpdatedAt string        `json:"draft_updated_at,omitempty" doc:"When the newest saved draft linked to the conversation was last edited."`
 	HasAttachments bool          `json:"has_attachments"`
 	HasHTML        bool          `json:"has_html"`
 	SizeBytes      int64         `json:"size_bytes"`
@@ -161,14 +165,50 @@ func (s *Service) ListMessages(ctx context.Context, workspaceID string, params L
 		return pagination.Page[MailMessageSummary]{}, err
 	}
 
-	rows, err := s.listMessageRows(ctx, workspaceID, f, int64(normLimit+1))
+	var (
+		rows          []sqlcgen.MailMessage
+		draftByThread map[string]threadDraftSummary
+	)
+	attachDrafts := f.folderRole != RoleDrafts && f.view != ViewDrafts && !showsHidden(f.folderRole)
+	err = s.store.ReadTxSQL(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		q := sqlcgen.New(tx)
+		var err error
+		rows, err = s.listMessageRows(ctx, q, workspaceID, f, int64(normLimit+1))
+		if err != nil {
+			return err
+		}
+		if attachDrafts {
+			var draftThreads []string
+			for _, r := range rows {
+				if r.IsDraft == 0 && r.ThreadID != "" && r.DraftBumpedAt != "" {
+					draftThreads = append(draftThreads, r.ThreadID)
+				}
+			}
+			if len(draftThreads) > 0 {
+				draftByThread, err = listThreadDraftSummariesTx(ctx, tx, workspaceID, draftThreads)
+				if err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return pagination.Page[MailMessageSummary]{}, err
 	}
 
 	items := make([]MailMessageSummary, 0, len(rows))
 	for _, r := range rows {
-		items = append(items, messageSummaryFromRow(r))
+		sum := messageSummaryFromRow(r)
+		if attachDrafts && r.IsDraft == 0 && r.DraftBumpedAt != "" {
+			if ds, ok := draftByThread[r.ThreadID]; ok {
+				sum.HasDraft = true
+				sum.DraftID = ds.DraftID
+				sum.DraftSnippet = ds.Snippet
+				sum.DraftUpdatedAt = ds.UpdatedAt
+			}
+		}
+		items = append(items, sum)
 	}
 	if f.listsSnoozed() {
 		threadIDs := make([]string, 0, len(items))
@@ -323,7 +363,24 @@ func (s *Service) GetMessage(ctx context.Context, workspaceID, messageID string)
 			Sha256:         row.RawBlobSha256,
 		})
 	}
-	return messageDetailFromRow(row), nil
+	detail := messageDetailFromRow(row)
+	if row.IsDraft == 0 && row.ThreadID != "" && row.DraftBumpedAt != "" {
+		var draftByThread map[string]threadDraftSummary
+		if err := s.store.ReadTxSQL(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			var derr error
+			draftByThread, derr = listThreadDraftSummariesTx(ctx, tx, workspaceID, []string{row.ThreadID})
+			return derr
+		}); err != nil {
+			return MailMessageDetail{}, err
+		}
+		if ds, ok := draftByThread[row.ThreadID]; ok {
+			detail.HasDraft = true
+			detail.DraftID = ds.DraftID
+			detail.DraftSnippet = ds.Snippet
+			detail.DraftUpdatedAt = ds.UpdatedAt
+		}
+	}
+	return detail, nil
 }
 
 // UpdateMessage commits local flag updates (currently read/unread) and enqueues

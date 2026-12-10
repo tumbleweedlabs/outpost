@@ -1,4 +1,4 @@
-import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, post, setPreferences, test, type FakeMailServer } from './instance';
+import { admin, connectLocalBridgeMailAccount, connectSendingAccount, expect, hoursAgo, post, setPreferences, test, type FakeMailServer } from './instance';
 
 // A trip-planning conversation: Samira writes, the User replies from Sent,
 // Samira answers. Gmail-style, Samira's first message is also in Archive.
@@ -259,4 +259,110 @@ test('renders saved reply drafts as cards at the top of the open conversation wi
   await expect(draftCards).toHaveCount(1);
   await draftCards.first().getByRole('button', { name: 'Discard', exact: true }).click();
   await expect(draftCards).toHaveCount(0);
+});
+
+test('bumps threads with saved drafts in Inbox with halftone/italic styling and preserves drafts on triage', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  const me = fakeMail.username;
+  await fakeMail.deliverMessage({
+    from: 'Alex Rivera <alex@studio.example>',
+    to: [me],
+    subject: 'Older bumped conversation',
+    body: 'Can we move the rehearsal to Thursday?',
+    headers: { 'Message-ID': '<bump-older@studio.example>' },
+    date: hoursAgo(6),
+    flags: ['\\Seen'],
+  });
+  await fakeMail.deliverMessage({
+    from: 'Morgan Diaz <morgan@studio.example>',
+    to: [me],
+    subject: 'Newer quiet conversation',
+    body: 'Sending over the updated schedule.',
+    headers: { 'Message-ID': '<bump-newer@studio.example>' },
+    date: hoursAgo(2),
+    flags: ['\\Seen'],
+  });
+  const acct = await connectSendingAccount(context, origin, fakeMail);
+  await setPreferences(context, origin, { mail_mark_read_delay: 'manual' });
+
+  // Also create a standalone new-message draft: it must stay strictly in Drafts, never in Inbox.
+  const standaloneRes = await page.request.post(`${origin}/api/v1/mail/drafts`, {
+    headers: { Origin: origin },
+    data: {
+      account_id: acct.id,
+      subject: 'Standalone draft only',
+      body_html: '<p>Not linked to any Inbox thread.</p>',
+    },
+  });
+  await expect(standaloneRes).toBeOK();
+
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  const readingPane = page.getByTestId('mail-reading-pane');
+
+  const olderRow = listPane.getByRole('button', { name: /Older bumped conversation/ });
+  const newerRow = listPane.getByRole('button', { name: /Newer quiet conversation/ });
+  await expect(olderRow).toBeVisible();
+  await expect(newerRow).toBeVisible();
+  await expect(listPane.getByRole('button', { name: /Standalone draft only/ })).toHaveCount(0);
+
+  // Initially the newer conversation sits above the older one, and neither has draft styling.
+  await expect(olderRow).not.toHaveAttribute('data-has-draft', 'true');
+  await expect(newerRow).not.toHaveAttribute('data-has-draft', 'true');
+  const initialOlderBox = (await olderRow.boundingBox())!;
+  const initialNewerBox = (await newerRow.boundingBox())!;
+  expect(initialNewerBox.y).toBeLessThan(initialOlderBox.y);
+
+  // Open the older conversation, write a reply draft, wait for it to save, and close compose.
+  await olderRow.click();
+  await expect(readingPane.getByRole('heading', { name: 'Older bumped conversation', exact: true })).toBeVisible();
+  await readingPane.getByRole('button', { name: 'Reply', exact: true }).click();
+  const inlineSheet = readingPane.getByTestId('compose-sheet');
+  await expect(inlineSheet).toBeVisible();
+  await inlineSheet.getByTestId('compose-body').click();
+  await page.keyboard.type('Draft bump: Thursday evening works great.');
+  await inlineSheet.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(inlineSheet).toHaveCount(0);
+
+  // The older conversation updates live in Inbox as ONE row with data-has-draft="true",
+  // italic Draft indicator, italic draft snippet, and bumps above the newer conversation.
+  await expect(olderRow).toHaveAttribute('data-has-draft', 'true');
+  await expect(listPane.locator('[data-has-draft="true"]')).toHaveCount(1);
+  await expect(olderRow.locator('.mail-row-draft-indicator')).toContainText('Draft');
+  await expect(olderRow.locator('.mail-row-snippet')).toContainText('Draft bump: Thursday evening works great.');
+
+  const styles = await olderRow.evaluate((btn) => {
+    const indicator = btn.querySelector('.mail-row-draft-indicator');
+    const snippet = btn.querySelector('.mail-row-snippet');
+    const li = btn.closest('li.mail-row-item');
+    return {
+      indicatorFontStyle: indicator ? getComputedStyle(indicator).fontStyle : '',
+      snippetFontStyle: snippet ? getComputedStyle(snippet).fontStyle : '',
+      hasRowItem: Boolean(li),
+    };
+  });
+  expect(styles.indicatorFontStyle).toBe('italic');
+  expect(styles.snippetFontStyle).toBe('italic');
+  expect(styles.hasRowItem).toBe(true);
+
+  await expect(async () => {
+    const bumpedOlderBox = await olderRow.boundingBox();
+    const bumpedNewerBox = await newerRow.boundingBox();
+    expect(bumpedOlderBox).not.toBeNull();
+    expect(bumpedNewerBox).not.toBeNull();
+    expect(bumpedOlderBox!.y).toBeLessThan(bumpedNewerBox!.y);
+  }).toPass();
+
+  // Archiving the conversation removes it from Inbox while leaving the saved draft intact in Drafts.
+  await readingPane.getByRole('button', { name: 'Archive', exact: true }).click();
+  await expect(olderRow).toHaveCount(0);
+
+  await page.getByTestId('mail-sidebar').getByRole('button', { name: /^Drafts\b/u }).first().click();
+  const draftsView = page.getByTestId('mail-drafts-view');
+  await expect(draftsView.getByText('Draft bump: Thursday evening works great.')).toBeVisible();
+  await expect(draftsView.getByText('Standalone draft only')).toBeVisible();
 });

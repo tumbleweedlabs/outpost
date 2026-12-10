@@ -359,12 +359,21 @@ func (r *triageRun) rows(ctx context.Context, p MessageActionParams, sc triageSc
 			out = append(out, triageRow{m: g.MailMessage, role: g.FolderRole, explicit: true})
 		}
 	}
+	draftScope := (sc.folder != nil && sc.folder.Role == RoleDrafts) || sc.view == ViewDrafts
+	hiddenScope := sc.folder != nil && hiddenRole(sc.folder.Role)
 	for _, tid := range p.ConversationIDs {
 		thread, err := r.threadRows(ctx, tid)
 		if err != nil {
 			return nil, err
 		}
 		for _, row := range thread {
+			// Triage on a conversation operates on real messages only and leaves
+			// unsent drafts intact in Drafts (unless explicitly scoped to Drafts).
+			// In Trash or Spam, trashed/spammed draft copies remain actionable so
+			// Restore, Move, and Delete forever still work on them.
+			if !draftScope && (row.role == RoleDrafts || (!hiddenScope && row.m.IsDraft != 0)) {
+				continue
+			}
 			if seen[row.m.ID] {
 				continue
 			}
@@ -494,6 +503,7 @@ func (r *triageRun) move(ctx context.Context, p MessageActionParams, rows []tria
 	dests := map[string]sqlcgen.MailFolder{}
 	groups := map[string]*moveJobPayload{}
 	var order []string
+	var movedThreads []string
 	for _, row := range rows {
 		m := row.m
 		if !row.explicit && !sc.holds(m, row.role) {
@@ -523,6 +533,9 @@ func (r *triageRun) move(ctx context.Context, p MessageActionParams, rows []tria
 			if err != nil {
 				return err
 			}
+			if m.ThreadID != "" {
+				movedThreads = append(movedThreads, m.ThreadID)
+			}
 			continue
 		}
 		minUID, err := r.q.NextMailPlaceholderUID(ctx, sqlcgen.NextMailPlaceholderUIDParams{WorkspaceID: r.ws, FolderID: dest.ID})
@@ -546,6 +559,9 @@ func (r *triageRun) move(ctx context.Context, p MessageActionParams, rows []tria
 		}
 		if n == 0 {
 			continue
+		}
+		if m.ThreadID != "" {
+			movedThreads = append(movedThreads, m.ThreadID)
 		}
 		r.noteMove(m)
 		version, err := r.applyMoveLocalFlags(ctx, m, markRead, clearFlag)
@@ -584,6 +600,9 @@ func (r *triageRun) move(ctx context.Context, p MessageActionParams, rows []tria
 		if err := r.s.enqueueMoveTx(ctx, r.q, r.ws, KindMoveMessages, groups[key]); err != nil {
 			return err
 		}
+	}
+	if err := syncThreadsDraftBumpTx(ctx, r.q, r.ws, movedThreads); err != nil {
+		return err
 	}
 	return r.refreshCounts(ctx)
 }
