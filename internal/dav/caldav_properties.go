@@ -10,6 +10,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/virtualdav"
 )
 
 // readPropfind reads a PROPFIND body and reports whether Depth includes children.
@@ -40,6 +41,12 @@ func (d calDAVRequest) propfind(w http.ResponseWriter, r *http.Request) error {
 	req, children, err := readPropfind(w, r)
 	if err != nil {
 		return err
+	}
+	if (d.target.kind == davHomeResource && children) ||
+		(d.target.kind >= davCalendarResource && d.target.slug == virtualdav.SlugTasks) {
+		if err := d.ensureTasksRollover(r.Context()); err != nil {
+			return err
+		}
 	}
 	var responses []Response
 	if err := d.handler.store.ReadTx(r.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {

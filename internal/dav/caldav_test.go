@@ -96,8 +96,9 @@ func TestCalDAVDiscoveryHTTP(t *testing.T) {
 	assertDAVStatus(t, resp, body, 415)
 	if data := request(home, "", "1", 207); !strings.Contains(data, collection) ||
 		!strings.Contains(data, home+"_birthdays/") ||
+		!strings.Contains(data, home+"_tasks/") ||
 		!strings.Contains(data, "VEVENT") || strings.Contains(data, "VTODO") {
-		t.Fatalf("missing event-only Calendar or virtual Birthdays: %s", data)
+		t.Fatalf("missing event-only Calendar or virtual Birthdays/Tasks: %s", data)
 	}
 	reader := request(collection, `<D:propfind xmlns:D="DAV:"><D:propname/></D:propfind>`, "0", 207)
 	if !strings.Contains(reader, "supported-calendar-component-set") || strings.Contains(reader, "VEVENT") {
