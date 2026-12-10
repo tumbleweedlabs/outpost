@@ -62,6 +62,189 @@ function draftSourceLabel(kind: MailThreadDraft['source_kind']): string | null {
   }
 }
 
+export interface ThreadDraftCardsProps {
+  userID: string;
+  threadID: string;
+  /** Inline composer host key (thr_... in conversation mode, msg_... in flat mode). */
+  inlineHostID: string;
+  activeMessageID?: string | null;
+  drafts: readonly MailThreadDraft[];
+}
+
+/**
+ * Renders deduplicated saved drafts linked to a conversation (local drf_... and
+ * unowned remote msg_... drafts) with Resume editing and Discard actions.
+ * Shared by ConversationReader (grouped mode) and MailReadingPane (flat mode).
+ */
+export function ThreadDraftCards({
+  userID,
+  threadID,
+  inlineHostID,
+  activeMessageID,
+  drafts,
+}: ThreadDraftCardsProps) {
+  const dateTimePrefs = useDateTimePreferences(userID);
+  const queryClient = useQueryClient();
+  const [busyDraftID, setBusyDraftID] = useState<string | null>(null);
+  const busyDraftRef = useRef<string | null>(null);
+  const [draftErrors, setDraftErrors] = useState<Record<string, string>>({});
+  const [promotedDraftIDs, setPromotedDraftIDs] = useState<Record<string, string>>({});
+
+  // Hide a draft card while any compose session (inline or docked) is actively
+  // editing that draft so the same draft never appears twice on screen.
+  const openDraftID = useCompose((s) =>
+    s.session ? (s.activeDraftID ?? s.session.seed.draft?.id ?? null) : null,
+  );
+  const openSourceDraftMsgID = useCompose((s) =>
+    s.session ? (s.session.seed.sourceDraftMessageID ?? null) : null,
+  );
+  const visibleDrafts = useMemo(
+    () =>
+      drafts.filter((d) => {
+        if (openDraftID && (d.id === openDraftID || promotedDraftIDs[d.id] === openDraftID)) {
+          return false;
+        }
+        if (openSourceDraftMsgID && d.id === openSourceDraftMsgID) return false;
+        return true;
+      }),
+    [drafts, openDraftID, openSourceDraftMsgID, promotedDraftIDs],
+  );
+
+  const invalidateDraftQueries = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'conversation', threadID] });
+    void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'conversations'] });
+    void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'messages'] });
+    if (activeMessageID) {
+      void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'message', activeMessageID] });
+    }
+    void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'drafts-view'] });
+    void queryClient.invalidateQueries({ queryKey: mailFoldersKey(userID) });
+    void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'search'] });
+  }, [activeMessageID, queryClient, threadID, userID]);
+
+  const handleResumeDraft = useCallback(
+    async (draft: MailThreadDraft) => {
+      if (busyDraftRef.current !== null) return;
+      busyDraftRef.current = draft.id;
+      setBusyDraftID(draft.id);
+      setDraftErrors((prev) => {
+        if (!(draft.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[draft.id];
+        return next;
+      });
+      try {
+        if (draft.kind === 'draft') {
+          const full = await getDraft(draft.id);
+          await reopenDraft(full, { placement: 'inline', threadID: inlineHostID });
+        } else {
+          const promoted = requireData(
+            await apiClient.POST('/api/v1/mail/messages/{id}/draft', {
+              params: { path: { id: draft.id } },
+            }),
+          );
+          setPromotedDraftIDs((prev) => ({ ...prev, [draft.id]: promoted.id }));
+          await reopenDraft(promoted, { placement: 'inline', threadID: inlineHostID });
+          invalidateDraftQueries();
+        }
+      } catch (err) {
+        setDraftErrors((prev) => ({ ...prev, [draft.id]: draftErrorText(err) }));
+      } finally {
+        if (busyDraftRef.current === draft.id) busyDraftRef.current = null;
+        setBusyDraftID((cur) => (cur === draft.id ? null : cur));
+      }
+    },
+    [inlineHostID, invalidateDraftQueries],
+  );
+
+  const handleDiscardDraft = useCallback(
+    async (draft: MailThreadDraft) => {
+      if (busyDraftRef.current !== null) return;
+      busyDraftRef.current = draft.id;
+      setBusyDraftID(draft.id);
+      setDraftErrors((prev) => {
+        if (!(draft.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[draft.id];
+        return next;
+      });
+      try {
+        await discardMailDrafts(draft.kind === 'draft' ? { draftIDs: [draft.id] } : { messageIDs: [draft.id] });
+        invalidateDraftQueries();
+      } catch (err) {
+        setDraftErrors((prev) => ({ ...prev, [draft.id]: draftErrorText(err) }));
+      } finally {
+        if (busyDraftRef.current === draft.id) busyDraftRef.current = null;
+        setBusyDraftID((cur) => (cur === draft.id ? null : cur));
+      }
+    },
+    [invalidateDraftQueries],
+  );
+
+  if (visibleDrafts.length === 0) return null;
+
+  return (
+    <section className="mail-thread-drafts" aria-label="Saved drafts">
+      <ul className="mail-thread-draft-list">
+        {visibleDrafts.map((draft) => {
+          const isBusy = busyDraftID === draft.id;
+          const kindLabel = draftSourceLabel(draft.source_kind);
+          const error = draftErrors[draft.id];
+          return (
+            <li key={draft.id}>
+              <article
+                className="mail-draft-card"
+                data-testid="mail-thread-draft-card"
+                data-draft-id={draft.id}
+                data-draft-kind={draft.kind}
+              >
+                <div className="mail-draft-card-header">
+                  <span className="mail-draft-badge">Draft</span>
+                  {kindLabel && <span className="mail-draft-kind">{kindLabel}</span>}
+                  <span className="mail-draft-recipients">{formatDraftRecipients(draft)}</span>
+                  <time
+                    className="mail-draft-time"
+                    dateTime={draft.updated_at}
+                    title={formatFullDate(draft.updated_at, dateTimePrefs)}
+                  >
+                    {formatShortDate(draft.updated_at, dateTimePrefs)}
+                  </time>
+                </div>
+                <p className="mail-draft-snippet">{draft.snippet || '(Empty draft)'}</p>
+                {error && (
+                  <p className="mail-draft-error" role="alert">
+                    {error}
+                  </p>
+                )}
+                <div className="mail-draft-card-actions">
+                  <button
+                    type="button"
+                    className="secondary-button mail-draft-action-btn"
+                    disabled={isBusy}
+                    onClick={() => void handleResumeDraft(draft)}
+                  >
+                    <Pencil size={13} aria-hidden="true" />
+                    <span>Resume editing</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-button mail-draft-action-btn mail-draft-discard-btn"
+                    disabled={isBusy}
+                    onClick={() => void handleDiscardDraft(draft)}
+                  >
+                    <Trash2 size={13} aria-hidden="true" />
+                    <span>Discard</span>
+                  </button>
+                </div>
+              </article>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 const SHORT_PAUSE_READ_DELAY_MS = 1500;
 
 export type MarkReadDelay = 'short_pause' | 'immediate' | 'manual';
@@ -139,8 +322,6 @@ export function ConversationReader({
   printWhenReady,
   onPrintHandled,
 }: ConversationReaderProps) {
-  const dateTimePrefs = useDateTimePreferences(userID);
-  const queryClient = useQueryClient();
   const conversationQuery = useMailConversation(userID, threadID, includeTrash);
   useReportOpenNotificationTarget(threadID);
   const updateRead = useUpdateMailMessagesRead(userID);
@@ -185,97 +366,6 @@ export function ConversationReader({
   const replyIndex = replyFor === null
     ? -1
     : messages.findIndex((m) => m.id === replyFor || (m.copy_ids ?? []).includes(replyFor));
-
-  const [busyDraftID, setBusyDraftID] = useState<string | null>(null);
-  const busyDraftRef = useRef<string | null>(null);
-  const [draftErrors, setDraftErrors] = useState<Record<string, string>>({});
-  const [promotedDraftIDs, setPromotedDraftIDs] = useState<Record<string, string>>({});
-
-  // Hide a draft card while any compose session (inline or docked) is actively
-  // editing that draft so the same draft never appears twice on screen.
-  const openDraftID = useCompose((s) =>
-    s.session ? (s.activeDraftID ?? s.session.seed.draft?.id ?? null) : null,
-  );
-  const openSourceDraftMsgID = useCompose((s) =>
-    s.session ? (s.session.seed.sourceDraftMessageID ?? null) : null,
-  );
-  const visibleDrafts = useMemo(
-    () =>
-      drafts.filter((d) => {
-        if (openDraftID && (d.id === openDraftID || promotedDraftIDs[d.id] === openDraftID)) {
-          return false;
-        }
-        if (openSourceDraftMsgID && d.id === openSourceDraftMsgID) return false;
-        return true;
-      }),
-    [drafts, openDraftID, openSourceDraftMsgID, promotedDraftIDs],
-  );
-
-  const invalidateDraftQueries = useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'conversation', threadID] });
-    void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'drafts-view'] });
-    void queryClient.invalidateQueries({ queryKey: mailFoldersKey(userID) });
-    void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'search'] });
-  }, [queryClient, threadID, userID]);
-
-  const handleResumeDraft = useCallback(
-    async (draft: MailThreadDraft) => {
-      if (busyDraftRef.current !== null) return;
-      busyDraftRef.current = draft.id;
-      setBusyDraftID(draft.id);
-      setDraftErrors((prev) => {
-        if (!(draft.id in prev)) return prev;
-        const next = { ...prev };
-        delete next[draft.id];
-        return next;
-      });
-      try {
-        if (draft.kind === 'draft') {
-          const full = await getDraft(draft.id);
-          await reopenDraft(full, { placement: 'inline', threadID });
-        } else {
-          const promoted = requireData(
-            await apiClient.POST('/api/v1/mail/messages/{id}/draft', {
-              params: { path: { id: draft.id } },
-            }),
-          );
-          setPromotedDraftIDs((prev) => ({ ...prev, [draft.id]: promoted.id }));
-          await reopenDraft(promoted, { placement: 'inline', threadID });
-          invalidateDraftQueries();
-        }
-      } catch (err) {
-        setDraftErrors((prev) => ({ ...prev, [draft.id]: draftErrorText(err) }));
-      } finally {
-        if (busyDraftRef.current === draft.id) busyDraftRef.current = null;
-        setBusyDraftID((cur) => (cur === draft.id ? null : cur));
-      }
-    },
-    [invalidateDraftQueries, threadID],
-  );
-
-  const handleDiscardDraft = useCallback(
-    async (draft: MailThreadDraft) => {
-      if (busyDraftRef.current !== null) return;
-      busyDraftRef.current = draft.id;
-      setBusyDraftID(draft.id);
-      setDraftErrors((prev) => {
-        if (!(draft.id in prev)) return prev;
-        const next = { ...prev };
-        delete next[draft.id];
-        return next;
-      });
-      try {
-        await discardMailDrafts(draft.kind === 'draft' ? { draftIDs: [draft.id] } : { messageIDs: [draft.id] });
-        invalidateDraftQueries();
-      } catch (err) {
-        setDraftErrors((prev) => ({ ...prev, [draft.id]: draftErrorText(err) }));
-      } finally {
-        if (busyDraftRef.current === draft.id) busyDraftRef.current = null;
-        setBusyDraftID((cur) => (cur === draft.id ? null : cur));
-      }
-    },
-    [invalidateDraftQueries],
-  );
 
   // Which messages are open. A message seen for the first time opens when it
   // is the newest, unread, or explicitly targeted by an email link; after that
@@ -458,66 +548,7 @@ export function ConversationReader({
 
           {replyFor !== null && replyIndex < 0 && <InlineReply userID={userID} threadID={threadID} />}
 
-          {visibleDrafts.length > 0 && (
-            <section className="mail-thread-drafts" aria-label="Saved drafts">
-              <ul className="mail-thread-draft-list">
-                {visibleDrafts.map((draft) => {
-                  const isBusy = busyDraftID === draft.id;
-                  const kindLabel = draftSourceLabel(draft.source_kind);
-                  const error = draftErrors[draft.id];
-                  return (
-                    <li key={draft.id}>
-                      <article
-                        className="mail-draft-card"
-                        data-testid="mail-thread-draft-card"
-                        data-draft-id={draft.id}
-                        data-draft-kind={draft.kind}
-                      >
-                        <div className="mail-draft-card-header">
-                          <span className="mail-draft-badge">Draft</span>
-                          {kindLabel && <span className="mail-draft-kind">{kindLabel}</span>}
-                          <span className="mail-draft-recipients">{formatDraftRecipients(draft)}</span>
-                          <time
-                            className="mail-draft-time"
-                            dateTime={draft.updated_at}
-                            title={formatFullDate(draft.updated_at, dateTimePrefs)}
-                          >
-                            {formatShortDate(draft.updated_at, dateTimePrefs)}
-                          </time>
-                        </div>
-                        <p className="mail-draft-snippet">{draft.snippet || '(Empty draft)'}</p>
-                        {error && (
-                          <p className="mail-draft-error" role="alert">
-                            {error}
-                          </p>
-                        )}
-                        <div className="mail-draft-card-actions">
-                          <button
-                            type="button"
-                            className="secondary-button mail-draft-action-btn"
-                            disabled={isBusy}
-                            onClick={() => void handleResumeDraft(draft)}
-                          >
-                            <Pencil size={13} aria-hidden="true" />
-                            <span>Resume editing</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="secondary-button mail-draft-action-btn mail-draft-discard-btn"
-                            disabled={isBusy}
-                            onClick={() => void handleDiscardDraft(draft)}
-                          >
-                            <Trash2 size={13} aria-hidden="true" />
-                            <span>Discard</span>
-                          </button>
-                        </div>
-                      </article>
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
-          )}
+          <ThreadDraftCards userID={userID} threadID={threadID} inlineHostID={threadID} drafts={drafts} />
 
           <ol ref={listRef} className="mail-conversation" aria-label="Messages, newest first">
             {messages.map((m, index) => (

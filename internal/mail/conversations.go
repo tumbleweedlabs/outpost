@@ -40,10 +40,15 @@ type MailConversationSummary struct {
 	HasAttachments bool   `json:"has_attachments"`
 	LatestAt       string `json:"latest_at" doc:"When the newest message in the folder or view arrived."`
 	LatestID       string `json:"latest_message_id" doc:"The newest message in the folder or view (msg_...). Pages are keyed on it."`
-	SortAt         string `json:"sort_at" doc:"Where the conversation sorts, newest first: latest_at, or when it came back from Snooze if that is later."`
+	SortAt         string `json:"sort_at" doc:"Where the conversation sorts, newest first: latest_at, when it came back from Snooze, or when its linked draft was last edited, whichever is latest."`
 	ResurfacedAt   string `json:"resurfaced_at,omitempty" doc:"When the conversation last came back from Snooze."`
 	SnoozedUntil   string `json:"snoozed_until,omitempty" doc:"When the conversation comes back to the Inbox, while it is snoozed."`
 	CanMoveToInbox bool   `json:"can_move_to_inbox,omitempty" doc:"True in mixed unified views (All Mail, Starred) when the conversation has at least one in-scope message eligible for move_to_inbox."`
+	HasDraft       bool   `json:"has_draft,omitempty" doc:"True when the conversation has at least one saved draft linked to it."`
+	DraftCount     int64  `json:"draft_count,omitempty" doc:"Number of deduplicated saved drafts linked to the conversation."`
+	DraftID        string `json:"draft_id,omitempty" doc:"Newest saved draft linked to the conversation (drf_... or msg_...)."`
+	DraftSnippet   string `json:"draft_snippet,omitempty" doc:"Preview of the newest saved draft linked to the conversation."`
+	DraftUpdatedAt string `json:"draft_updated_at,omitempty" doc:"When the newest saved draft linked to the conversation was last edited."`
 }
 
 // MailThreadDraftResource is one draft linked to a conversation: either an
@@ -104,10 +109,13 @@ func (s *Service) ListConversations(ctx context.Context, workspaceID string, par
 		heads          []conversationHead
 		threadIDs      []string
 		byThread       = map[string][]sqlcgen.ListMailConversationStatsRow{}
+		draftByThread  map[string]threadDraftSummary
 		canMoveToInbox map[string]bool
 	)
 	checkMoveToInbox := f.folderID == "" && (f.view == ViewAllMail || f.view == ViewFlagged)
-	err = s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+	attachDrafts := f.folderRole != RoleDrafts && f.view != ViewDrafts && !showsHidden(f.folderRole)
+	err = s.store.ReadTxSQL(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		q := sqlcgen.New(tx)
 		var err error
 		heads, err = s.listConversationHeadRows(ctx, q, workspaceID, f, int64(limit+1))
 		if err != nil {
@@ -130,6 +138,12 @@ func (s *Service) ListConversations(ctx context.Context, workspaceID string, par
 			}
 			for _, r := range rows {
 				byThread[r.ThreadID] = append(byThread[r.ThreadID], r)
+			}
+		}
+		if attachDrafts && len(threadIDs) > 0 {
+			draftByThread, err = listThreadDraftSummariesTx(ctx, tx, workspaceID, threadIDs)
+			if err != nil {
+				return err
 			}
 		}
 		if checkMoveToInbox && len(threadIDs) > 0 {
@@ -157,9 +171,19 @@ func (s *Service) ListConversations(ctx context.Context, workspaceID string, par
 	}
 	items := make([]MailConversationSummary, 0, len(heads))
 	for _, h := range heads {
-		item := conversationSummary(h.row, byThread[h.row.ThreadID])
+		stats := byThread[h.row.ThreadID]
+		item := conversationSummary(h.row, stats)
 		if checkMoveToInbox {
 			item.CanMoveToInbox = canMoveToInbox[h.row.ThreadID]
+		}
+		if attachDrafts && (h.row.IsDraft == 0 || len(stats) > 0) {
+			if ds, ok := draftByThread[h.row.ThreadID]; ok {
+				item.HasDraft = true
+				item.DraftCount = ds.Count
+				item.DraftID = ds.DraftID
+				item.DraftSnippet = ds.Snippet
+				item.DraftUpdatedAt = ds.UpdatedAt
+			}
 		}
 		items = append(items, item)
 	}
@@ -378,6 +402,112 @@ ORDER BY updated_at DESC, id DESC`
 		return nil, "", err
 	}
 	return out, firstAccountID, nil
+}
+
+// threadDraftSummary holds the deduplicated list-row draft metadata for one
+// canonical conversation thread_id.
+type threadDraftSummary struct {
+	Count     int64
+	DraftID   string
+	Snippet   string
+	UpdatedAt string
+}
+
+// listThreadDraftSummariesTx fetches deduplicated draft counts and newest-draft
+// metadata for a batch of canonical threadIDs (combining mail_drafts and
+// unowned remote mail_messages in RoleDrafts, resolving mail_thread_aliases).
+func listThreadDraftSummariesTx(ctx context.Context, tx *sql.Tx, workspaceID string, threadIDs []string) (map[string]threadDraftSummary, error) {
+	unique := dedupeStrings(threadIDs)
+	out := make(map[string]threadDraftSummary)
+	if len(unique) == 0 {
+		return out, nil
+	}
+	const batchChunkSize = 150
+	for len(unique) > 0 {
+		n := min(len(unique), batchChunkSize)
+		chunk := unique[:n]
+		unique = unique[n:]
+
+		placeholders := strings.Repeat(",?", len(chunk))[1:]
+		query := fmt.Sprintf(`
+WITH thread_drafts (canonical_thread_id, id, snippet, updated_at) AS (
+    SELECT COALESCE(a.thread_id, d.thread_id), d.id, d.snippet, d.updated_at
+    FROM mail_drafts d
+    LEFT JOIN mail_thread_aliases a
+        ON a.workspace_id = d.workspace_id
+       AND a.old_thread_id = d.thread_id
+    WHERE d.workspace_id = ?
+      AND d.thread_id <> ''
+      AND (
+          d.thread_id IN (%s)
+          OR a.thread_id IN (%s)
+      )
+    UNION ALL
+    SELECT COALESCE(a.thread_id, m.thread_id), m.id, m.snippet, m.received_at
+    FROM mail_messages m
+    JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
+    LEFT JOIN mail_thread_aliases a
+        ON a.workspace_id = m.workspace_id
+       AND a.old_thread_id = m.thread_id
+    WHERE m.workspace_id = ?
+      AND f.role = 'drafts'
+      AND m.thread_id <> ''
+      AND (
+          m.thread_id IN (%s)
+          OR a.thread_id IN (%s)
+      )`+unownedRemoteDraftWhere+`
+)
+SELECT canonical_thread_id, id, snippet, updated_at
+FROM thread_drafts
+ORDER BY canonical_thread_id ASC, updated_at DESC, id DESC`, placeholders, placeholders, placeholders, placeholders)
+
+		args := make([]any, 0, 2+4*len(chunk))
+		args = append(args, workspaceID)
+		for _, tid := range chunk {
+			args = append(args, tid)
+		}
+		for _, tid := range chunk {
+			args = append(args, tid)
+		}
+		args = append(args, workspaceID)
+		for _, tid := range chunk {
+			args = append(args, tid)
+		}
+		for _, tid := range chunk {
+			args = append(args, tid)
+		}
+
+		rows, err := tx.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, fmt.Errorf("list thread draft summaries: %w", err)
+		}
+		for rows.Next() {
+			var tid, draftID, snippet, updatedAt string
+			if err := rows.Scan(&tid, &draftID, &snippet, &updatedAt); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			cur, exists := out[tid]
+			if !exists {
+				out[tid] = threadDraftSummary{
+					Count:     1,
+					DraftID:   draftID,
+					Snippet:   snippet,
+					UpdatedAt: updatedAt,
+				}
+			} else {
+				cur.Count++
+				out[tid] = cur
+			}
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func conversationSummary(head sqlcgen.MailMessage, stats []sqlcgen.ListMailConversationStatsRow) MailConversationSummary {

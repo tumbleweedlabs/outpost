@@ -292,6 +292,9 @@ func (s *Service) UndoSend(ctx context.Context, workspaceID, userID, outboxID st
 				return nil, err
 			}
 		}
+		if err := syncThreadDraftBumpTx(ctx, q, workspaceID, draft.ThreadID); err != nil {
+			return nil, err
+		}
 		if out, err = withAttachmentsTx(ctx, q, workspaceID, draftFromRow(draft)); err != nil {
 			return nil, err
 		}

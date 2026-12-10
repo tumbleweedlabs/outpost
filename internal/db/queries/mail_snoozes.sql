@@ -84,7 +84,7 @@ WHERE m.workspace_id = sqlc.arg(workspace_id)
 -- Stamps a message that came back from Snooze so it sorts to the top.
 UPDATE mail_messages
 SET resurfaced_at = sqlc.arg(resurfaced_at),
-    sort_at = max(received_at, sqlc.arg(resurfaced_at)),
+    sort_at = max(received_at, COALESCE(sqlc.arg(resurfaced_at), ''), COALESCE(draft_bumped_at, '')),
     version = version + 1,
     updated_at = sqlc.arg(updated_at)
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id)

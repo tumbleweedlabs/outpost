@@ -646,11 +646,22 @@ func (s *Service) syncAccountMailbox(
 			return err
 		}
 		if uidValidityChanged {
+			staleThreads, err := q.ListMailThreadIDsForOldUIDValidity(ctx, sqlcgen.ListMailThreadIDsForOldUIDValidityParams{
+				WorkspaceID: acct.WorkspaceID,
+				FolderID:    folder.ID,
+				Uidvalidity: uidValidity,
+			})
+			if err != nil {
+				return err
+			}
 			if err := q.DeleteMailMessagesForOldUIDValidity(ctx, sqlcgen.DeleteMailMessagesForOldUIDValidityParams{
 				WorkspaceID: acct.WorkspaceID,
 				FolderID:    folder.ID,
 				Uidvalidity: uidValidity,
 			}); err != nil {
+				return err
+			}
+			if err := syncThreadsDraftBumpTx(ctx, q, acct.WorkspaceID, staleThreads); err != nil {
 				return err
 			}
 		}

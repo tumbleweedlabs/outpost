@@ -6271,6 +6271,18 @@
               "null"
             ]
           },
+          "draft_id": {
+            "description": "Newest saved draft linked to the conversation (drf_... or msg_...).",
+            "type": "string"
+          },
+          "draft_snippet": {
+            "description": "Preview of the newest saved draft linked to the conversation.",
+            "type": "string"
+          },
+          "draft_updated_at": {
+            "description": "When the newest saved draft linked to the conversation was last edited.",
+            "type": "string"
+          },
           "etag": {
             "type": "string"
           },
@@ -6281,6 +6293,10 @@
             "$ref": "#/components/schemas/MailAddress"
           },
           "has_attachments": {
+            "type": "boolean"
+          },
+          "has_draft": {
+            "description": "True when this message row represents a conversation with at least one saved draft linked to it.",
             "type": "boolean"
           },
           "has_html": {
@@ -6330,7 +6346,7 @@
             "type": "string"
           },
           "sort_at": {
-            "description": "Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later.",
+            "description": "Where the message sorts in lists, newest first: received_at, resurfaced_at, or draft_bumped_at, whichever is latest.",
             "type": "string"
           },
           "subject": {
@@ -6388,10 +6404,31 @@
             "description": "True in mixed unified views (All Mail, Starred) when the conversation has at least one in-scope message eligible for move_to_inbox.",
             "type": "boolean"
           },
+          "draft_count": {
+            "description": "Number of deduplicated saved drafts linked to the conversation.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "draft_id": {
+            "description": "Newest saved draft linked to the conversation (drf_... or msg_...).",
+            "type": "string"
+          },
+          "draft_snippet": {
+            "description": "Preview of the newest saved draft linked to the conversation.",
+            "type": "string"
+          },
+          "draft_updated_at": {
+            "description": "When the newest saved draft linked to the conversation was last edited.",
+            "type": "string"
+          },
           "from": {
             "$ref": "#/components/schemas/MailAddress"
           },
           "has_attachments": {
+            "type": "boolean"
+          },
+          "has_draft": {
+            "description": "True when the conversation has at least one saved draft linked to it.",
             "type": "boolean"
           },
           "id": {
@@ -6448,7 +6485,7 @@
             "type": "string"
           },
           "sort_at": {
-            "description": "Where the conversation sorts, newest first: latest_at, or when it came back from Snooze if that is later.",
+            "description": "Where the conversation sorts, newest first: latest_at, when it came back from Snooze, or when its linked draft was last edited, whichever is latest.",
             "type": "string"
           },
           "subject": {
@@ -7454,6 +7491,18 @@
               "null"
             ]
           },
+          "draft_id": {
+            "description": "Newest saved draft linked to the conversation (drf_... or msg_...).",
+            "type": "string"
+          },
+          "draft_snippet": {
+            "description": "Preview of the newest saved draft linked to the conversation.",
+            "type": "string"
+          },
+          "draft_updated_at": {
+            "description": "When the newest saved draft linked to the conversation was last edited.",
+            "type": "string"
+          },
           "etag": {
             "type": "string"
           },
@@ -7482,6 +7531,10 @@
             ]
           },
           "has_attachments": {
+            "type": "boolean"
+          },
+          "has_draft": {
+            "description": "True when this message row represents a conversation with at least one saved draft linked to it.",
             "type": "boolean"
           },
           "has_html": {
@@ -7555,7 +7608,7 @@
             "type": "string"
           },
           "sort_at": {
-            "description": "Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later.",
+            "description": "Where the message sorts in lists, newest first: received_at, resurfaced_at, or draft_bumped_at, whichever is latest.",
             "type": "string"
           },
           "subject": {
@@ -7721,6 +7774,18 @@
           "account_id": {
             "type": "string"
           },
+          "draft_id": {
+            "description": "Newest saved draft linked to the conversation (drf_... or msg_...).",
+            "type": "string"
+          },
+          "draft_snippet": {
+            "description": "Preview of the newest saved draft linked to the conversation.",
+            "type": "string"
+          },
+          "draft_updated_at": {
+            "description": "When the newest saved draft linked to the conversation was last edited.",
+            "type": "string"
+          },
           "etag": {
             "type": "string"
           },
@@ -7731,6 +7796,10 @@
             "$ref": "#/components/schemas/MailAddress"
           },
           "has_attachments": {
+            "type": "boolean"
+          },
+          "has_draft": {
+            "description": "True when this message row represents a conversation with at least one saved draft linked to it.",
             "type": "boolean"
           },
           "has_html": {
@@ -7780,7 +7849,7 @@
             "type": "string"
           },
           "sort_at": {
-            "description": "Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later.",
+            "description": "Where the message sorts in lists, newest first: received_at, resurfaced_at, or draft_bumped_at, whichever is latest.",
             "type": "string"
           },
           "subject": {
@@ -8205,6 +8274,18 @@
           "account_id": {
             "type": "string"
           },
+          "draft_id": {
+            "description": "Newest saved draft linked to the conversation (drf_... or msg_...).",
+            "type": "string"
+          },
+          "draft_snippet": {
+            "description": "Preview of the newest saved draft linked to the conversation.",
+            "type": "string"
+          },
+          "draft_updated_at": {
+            "description": "When the newest saved draft linked to the conversation was last edited.",
+            "type": "string"
+          },
           "etag": {
             "type": "string"
           },
@@ -8227,6 +8308,10 @@
             "$ref": "#/components/schemas/MailAddress"
           },
           "has_attachments": {
+            "type": "boolean"
+          },
+          "has_draft": {
+            "description": "True when this message row represents a conversation with at least one saved draft linked to it.",
             "type": "boolean"
           },
           "has_html": {
@@ -8276,7 +8361,7 @@
             "type": "string"
           },
           "sort_at": {
-            "description": "Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later.",
+            "description": "Where the message sorts in lists, newest first: received_at, resurfaced_at, or draft_bumped_at, whichever is latest.",
             "type": "string"
           },
           "subject": {
