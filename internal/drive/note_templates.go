@@ -2,20 +2,15 @@ package drive
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"path"
 	"strings"
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
-	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
-var (
-	ErrNoteTemplateNotFound       = errors.New("drive: Markdown template is unavailable in the configured Templates folder")
-	ErrDailyNoteFolderUnavailable = errors.New("drive: the configured Daily Note folder is unavailable")
-)
+var ErrNoteTemplateNotFound = errors.New("drive: Markdown template is unavailable in the configured Templates folder")
 
 type NoteTemplate struct {
 	ID       string
@@ -45,55 +40,7 @@ func noteDestination(ctx context.Context, q *sqlcgen.Queries, workspaceID, paren
 	if err == nil && target.Kind == "folder" && (registered || options.DriveDestination) {
 		return target.RelPath, folders, nil
 	}
-	if options.openExisting {
-		return "", nil, ErrDailyNoteFolderUnavailable
-	}
 	return "", nil, ErrNotFound
-}
-
-func (s *Service) OpenTodayNote(ctx context.Context, workspaceID, parentID string, template NoteTemplate, authorize func(context.Context, *sqlcgen.Queries) error) (NoteDocument, error) {
-	name := template.At.Format(time.DateOnly) + ".md"
-	doc, err := s.CreateNote(ctx, workspaceID, parentID, name, nil, NoteCreateOptions{
-		openExisting: true,
-		Template:     template,
-		Before: func(ctx context.Context, q *sqlcgen.Queries) (*NoteDocument, error) {
-			return nil, authorize(ctx, q)
-		},
-	})
-	if !errors.Is(err, ErrReadOnly) {
-		return doc, err
-	}
-
-	// A read-only S3 Workspace can still open an existing Daily Note.
-	unlock := s.lockWorkspace(workspaceID)
-	defer unlock()
-	if err := s.workspaceStatus(workspaceID); err != nil {
-		return NoteDocument{}, err
-	}
-	q := s.store.Queries()
-	if err := authorize(ctx, q); err != nil {
-		return NoteDocument{}, err
-	}
-	target, remote, err := s.resolveS3WorkspaceForRead(ctx, workspaceID)
-	if err != nil {
-		return NoteDocument{}, err
-	}
-	if !remote {
-		return NoteDocument{}, ErrReadOnly
-	}
-	destination, folders, err := noteDestination(ctx, q, workspaceID, parentID, NoteCreateOptions{openExisting: true})
-	if err != nil {
-		return NoteDocument{}, err
-	}
-	m := s.newS3Mutation(workspaceID, target, q)
-	existing, err := s.findDailyNote(ctx, m, destination, name, folders)
-	if err != nil {
-		return NoteDocument{}, err
-	}
-	if existing == nil {
-		return NoteDocument{}, ErrReadOnly
-	}
-	return *existing, nil
 }
 
 func noteTemplateItem(ctx context.Context, q *sqlcgen.Queries, workspaceID string, template NoteTemplate) (sqlcgen.DriveItem, error) {
@@ -167,79 +114,4 @@ func expandNoteTemplate(source, title string, at time.Time) (string, error) {
 	var result noteTemplateBuffer
 	_, err := replacements.WriteString(&result, source)
 	return result.String(), err
-}
-
-// findDailyNote runs under the Workspace mutation lock and checks live storage
-// so an external write that has yet to be indexed can still win the create.
-func (s *Service) findDailyNote(ctx context.Context, m *storageMutation, parentPath, name string, folders []sqlcgen.DriveItem) (*NoteDocument, error) {
-	existing, err := m.dailyNoteName(ctx, parentPath, name)
-	if err != nil || existing == "" {
-		return nil, err
-	}
-	key := sqlcgen.GetDriveItemByPathParams{WorkspaceID: m.workspaceID, RelPath: itemPath(parentPath, existing)}
-	row, err := m.queries.GetDriveItemByPath(ctx, key)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && (row.MissingSince != 0 || row.Kind != "file") {
-		row, err = s.indexExistingDailyNote(ctx, m, key)
-	}
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	if row.MissingSince != 0 || row.Classification != visible || row.Kind != "file" {
-		return nil, ErrNameTaken
-	}
-	doc, err := m.readIndexedNote(ctx, row, folders)
-	if err != nil {
-		return nil, err
-	}
-	return &doc, nil
-}
-
-func (m *storageMutation) dailyNoteName(ctx context.Context, parentPath, name string) (string, error) {
-	if err := m.backend.RequireFolder(ctx, parentPath); errors.Is(err, ErrNotFound) {
-		return "", ErrDailyNoteFolderUnavailable
-	} else if err != nil {
-		return "", err
-	}
-	child, err := m.backend.LookupEquivalentChild(ctx, parentPath, name, "")
-	if err != nil || child.Name == "" {
-		return "", err
-	}
-	if child.Kind != storageEntryFile {
-		return "", ErrNameTaken
-	}
-	return child.Name, nil
-}
-
-func (s *Service) indexExistingDailyNote(ctx context.Context, m *storageMutation, key sqlcgen.GetDriveItemByPathParams) (sqlcgen.DriveItem, error) {
-	if m.s3 == nil {
-		if _, err := s.scan(ctx, m.root, m.workspaceID, false, nil); err != nil {
-			return sqlcgen.DriveItem{}, err
-		}
-		return m.queries.GetDriveItemByPath(ctx, key)
-	}
-
-	if err := s.RequireIdleS3StorageTx(ctx, m.queries, m.workspaceID); err != nil {
-		return sqlcgen.DriveItem{}, err
-	}
-	entry, err := m.backend.Stat(ctx, key.RelPath, storageStatOptions{Kind: "file", RequireETag: true})
-	if err != nil {
-		return sqlcgen.DriveItem{}, err
-	}
-	found := s3FileObservation(key.RelPath, s3Class(key.RelPath, false), s3ObjectMeta{
-		Size: entry.Size, LastModified: entry.ModifiedAt, ETag: entry.RawETag,
-	})
-	var row sqlcgen.DriveItem
-	var changes []wsync.Change
-	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		var err error
-		row, changes, err = s.indexItemTx(ctx, q, m.workspaceID, 0, found, false)
-		return err
-	})
-	if err == nil {
-		s.notifyChanges(changes)
-	}
-	return row, err
 }

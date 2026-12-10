@@ -36,12 +36,11 @@ type Preferences struct {
 	DriveRootLayout              string                     `json:"drive_root_layout" enum:"default,list,grid" doc:"Layout override for All Files."`
 	NotesLayout                  string                     `json:"notes_layout" enum:"compact,comfortable"`
 	NotesSort                    string                     `json:"notes_sort" enum:"modified,name,created"`
+	NotesEditorWidth             string                     `json:"notes_editor_width" enum:"standard,wide,full" doc:"Reading column width for Notes, standalone Drive Markdown, and full-pane Scratchpad."`
 	NotesAttachmentDestination   NotesAttachmentDestination `json:"notes_attachment_destination"`
 	NotesAutoUpdateLinks         bool                       `json:"notes_auto_update_links" doc:"Update incoming links when renaming or moving items in Outpost."`
 	NotesAttachmentSyntax        string                     `json:"notes_attachment_syntax" enum:"wiki,markdown"`
 	NotesTemplatesFolderID       string                     `json:"notes_templates_folder_id,omitempty" doc:"Drive folder holding Markdown templates."`
-	NotesDailyFolderID           string                     `json:"notes_daily_folder_id,omitempty" doc:"Destination inside a registered Note Folder. Defaults to the first registered Note Folder."`
-	NotesDailyTemplateID         string                     `json:"notes_daily_template_id,omitempty" doc:"Markdown template used to start a new Daily Note."`
 	CalendarWeekStart            string                     `json:"calendar_week_start" enum:"sunday,monday"`
 	CalendarTimeFormat           string                     `json:"calendar_time_format" enum:"12h,24h"`
 	CalendarTimezone             string                     `json:"calendar_timezone" doc:"IANA time zone name. An empty string uses the browser time zone."`
@@ -86,12 +85,13 @@ type PreferencePatch struct {
 	DriveRootLayout              *string                     `json:"drive_root_layout,omitempty" enum:"default,list,grid"`
 	NotesLayout                  *string                     `json:"notes_layout,omitempty" enum:"compact,comfortable"`
 	NotesSort                    *string                     `json:"notes_sort,omitempty" enum:"modified,name,created"`
+	NotesEditorWidth             *string                     `json:"notes_editor_width,omitempty" enum:"standard,wide,full"`
 	NotesAttachmentDestination   *NotesAttachmentDestination `json:"notes_attachment_destination,omitempty"`
 	NotesAutoUpdateLinks         *bool                       `json:"notes_auto_update_links,omitempty"`
 	NotesAttachmentSyntax        *string                     `json:"notes_attachment_syntax,omitempty" enum:"wiki,markdown"`
 	NotesTemplatesFolderID       *string                     `json:"notes_templates_folder_id,omitempty" maxLength:"64" doc:"Drive folder ID. An empty string clears the folder."`
-	NotesDailyFolderID           *string                     `json:"notes_daily_folder_id,omitempty" maxLength:"64" doc:"Daily Note destination ID. An empty string restores the default."`
-	NotesDailyTemplateID         *string                     `json:"notes_daily_template_id,omitempty" maxLength:"64" doc:"Starter template ID. An empty string clears the starter."`
+	NotesDailyFolderID           *string                     `json:"notes_daily_folder_id,omitempty" maxLength:"64" doc:"Deprecated no-op (Daily Notes removed); accepted and ignored for backward compatibility."`
+	NotesDailyTemplateID         *string                     `json:"notes_daily_template_id,omitempty" maxLength:"64" doc:"Deprecated no-op (Daily Notes removed); accepted and ignored for backward compatibility."`
 	CalendarWeekStart            *string                     `json:"calendar_week_start,omitempty" enum:"sunday,monday"`
 	CalendarTimeFormat           *string                     `json:"calendar_time_format,omitempty" enum:"12h,24h"`
 	CalendarTimezone             *string                     `json:"calendar_timezone,omitempty" maxLength:"128" doc:"IANA time zone name. An empty string restores the browser time zone."`
@@ -135,7 +135,7 @@ func (e *PreferenceConflict) Error() string { return "preferences have changed" 
 func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string) (Preferences, int64, error) {
 	prefs := Preferences{
 		Theme: "graphite", Mode: "system", Surface: "inset", DriveLayout: "list", DriveRootLayout: "default",
-		NotesLayout: "compact", NotesSort: "modified",
+		NotesLayout: "compact", NotesSort: "modified", NotesEditorWidth: "standard",
 		NotesAttachmentDestination: NotesAttachmentDestination{Location: "note_folder"},
 		NotesAttachmentSyntax:      "wiki",
 		NotesAutoUpdateLinks:       true,
@@ -172,6 +172,11 @@ func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string
 	}
 	if err := json.Unmarshal([]byte(row.Document), &prefs); err != nil {
 		return prefs, 0, err
+	}
+	switch prefs.NotesEditorWidth {
+	case "standard", "wide", "full":
+	default:
+		prefs.NotesEditorWidth = "standard"
 	}
 	if prefs.WorkbenchTaskColumns == nil {
 		prefs.WorkbenchTaskColumns = []string{}
@@ -302,6 +307,14 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 		if patch.NotesSort != nil {
 			prefs.NotesSort = *patch.NotesSort
 		}
+		if patch.NotesEditorWidth != nil {
+			switch *patch.NotesEditorWidth {
+			case "standard", "wide", "full":
+				prefs.NotesEditorWidth = *patch.NotesEditorWidth
+			default:
+				return fmt.Errorf("%w: invalid Notes editor width", ErrValidation)
+			}
+		}
 		if destination := patch.NotesAttachmentDestination; destination != nil {
 			switch destination.Location {
 			case "note_folder", "same_folder":
@@ -329,16 +342,11 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 		if patch.NotesAttachmentSyntax != nil {
 			prefs.NotesAttachmentSyntax = *patch.NotesAttachmentSyntax
 		}
-		if patch.NotesTemplatesFolderID != nil && *patch.NotesTemplatesFolderID != prefs.NotesTemplatesFolderID {
+		if patch.NotesTemplatesFolderID != nil {
 			prefs.NotesTemplatesFolderID = *patch.NotesTemplatesFolderID
-			prefs.NotesDailyTemplateID = ""
 		}
-		if patch.NotesDailyFolderID != nil {
-			prefs.NotesDailyFolderID = *patch.NotesDailyFolderID
-		}
-		if patch.NotesDailyTemplateID != nil {
-			prefs.NotesDailyTemplateID = *patch.NotesDailyTemplateID
-		}
+		// Deprecated notes_daily_folder_id and notes_daily_template_id on patch
+		// are accepted and ignored so stale browser tabs never receive 422.
 		if patch.CalendarWeekStart != nil {
 			prefs.CalendarWeekStart = *patch.CalendarWeekStart
 		}

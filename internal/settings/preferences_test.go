@@ -619,3 +619,123 @@ func TestLegacyNotesScratchpadIDIgnoredGracefully(t *testing.T) {
 		t.Fatalf("unexpected Preferences = %+v", got)
 	}
 }
+
+func TestLegacyNotesDailyPreferencesIgnoredGracefully(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	env := newPrefTestEnv(t)
+	alice := env.createWorkspace(t, "alice-legacy-daily")
+
+	env.saveRawPreferences(t, alice.WorkspaceID, `{"theme":"cobalt","notes_templates_folder_id":"itm_tpl_dir","notes_daily_folder_id":"itm_daily_dir","notes_daily_template_id":"itm_daily_tpl"}`, 3)
+	got, err := env.svc.Preferences(ctx, alice.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences with legacy notes_daily_* fields: %v", err)
+	}
+	if got.Theme != "cobalt" || got.NotesTemplatesFolderID != "itm_tpl_dir" || got.ETag != preferenceETag(3) {
+		t.Fatalf("unexpected Preferences = %+v", got)
+	}
+
+	dailyDir := "itm_other_daily_dir"
+	dailyTpl := "itm_other_daily_tpl"
+	updated, err := env.svc.UpdatePreferences(ctx, alice, got.ETag, PreferencePatch{
+		NotesDailyFolderID:   &dailyDir,
+		NotesDailyTemplateID: &dailyTpl,
+	}, nil)
+	if err != nil {
+		t.Fatalf("UpdatePreferences with legacy notes_daily_* patch: %v", err)
+	}
+	if updated.NotesTemplatesFolderID != "itm_tpl_dir" || updated.Theme != "cobalt" {
+		t.Fatalf("legacy patch mutated unrelated preferences: %+v", updated)
+	}
+
+	row, err := env.store.Queries().GetPreferences(ctx, alice.WorkspaceID)
+	if err != nil {
+		t.Fatalf("GetPreferences after legacy patch: %v", err)
+	}
+	if strings.Contains(row.Document, "notes_daily_folder_id") || strings.Contains(row.Document, "notes_daily_template_id") {
+		t.Fatalf("stored preferences JSON still contains deprecated notes_daily_* keys: %s", row.Document)
+	}
+}
+
+func TestNotesEditorWidthPreferences(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	env := newPrefTestEnv(t)
+	alice := env.createWorkspace(t, "alice-editor-width")
+	strPtr := func(s string) *string { return &s }
+
+	// Fresh workspace defaults to standard.
+	got, err := env.svc.Preferences(ctx, alice.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences(default): %v", err)
+	}
+	if got.NotesEditorWidth != "standard" {
+		t.Fatalf("default NotesEditorWidth = %q, want standard", got.NotesEditorWidth)
+	}
+
+	// Valid updates round-trip through SQLite and advance ETag.
+	for _, want := range []string{"wide", "full", "standard"} {
+		updated, err := env.svc.UpdatePreferences(ctx, alice, got.ETag, PreferencePatch{
+			NotesEditorWidth: strPtr(want),
+		}, nil)
+		if err != nil {
+			t.Fatalf("UpdatePreferences(%q): %v", want, err)
+		}
+		if updated.NotesEditorWidth != want {
+			t.Fatalf("updated NotesEditorWidth = %q, want %q", updated.NotesEditorWidth, want)
+		}
+		reloaded, err := env.svc.Preferences(ctx, alice.WorkspaceID)
+		if err != nil {
+			t.Fatalf("Preferences(reload %q): %v", want, err)
+		}
+		if reloaded.NotesEditorWidth != want {
+			t.Fatalf("reloaded NotesEditorWidth = %q, want %q", reloaded.NotesEditorWidth, want)
+		}
+		got = reloaded
+	}
+
+	// Move to wide so we can verify invalid values never mutate the saved setting.
+	got, err = env.svc.UpdatePreferences(ctx, alice, got.ETag, PreferencePatch{
+		NotesEditorWidth: strPtr("wide"),
+	}, nil)
+	if err != nil {
+		t.Fatalf("UpdatePreferences(wide): %v", err)
+	}
+
+	for _, invalid := range []string{"", "narrow", "WIDE", "extra", "full-width"} {
+		if _, err := env.svc.UpdatePreferences(ctx, alice, got.ETag, PreferencePatch{
+			NotesEditorWidth: strPtr(invalid),
+		}, nil); !errors.Is(err, ErrValidation) {
+			t.Errorf("UpdatePreferences(%q) err = %v, want ErrValidation", invalid, err)
+		}
+	}
+	afterInvalid, err := env.svc.Preferences(ctx, alice.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences(after invalid): %v", err)
+	}
+	if afterInvalid.NotesEditorWidth != "wide" {
+		t.Fatalf("invalid patch mutated NotesEditorWidth to %q, want wide", afterInvalid.NotesEditorWidth)
+	}
+
+	// Existing JSON documents missing or holding invalid notes_editor_width default safely to standard.
+	for _, tc := range []struct {
+		slug string
+		doc  string
+	}{
+		{"missing-width", `{"theme":"nordic","notes_layout":"comfortable"}`},
+		{"empty-width", `{"theme":"nordic","notes_editor_width":""}`},
+		{"unknown-width", `{"theme":"nordic","notes_editor_width":"giant"}`},
+	} {
+		t.Run(tc.slug, func(t *testing.T) {
+			ws := env.createWorkspace(t, tc.slug)
+			env.saveRawPreferences(t, ws.WorkspaceID, tc.doc, 2)
+			prefs, err := env.svc.Preferences(ctx, ws.WorkspaceID)
+			if err != nil {
+				t.Fatalf("Preferences(%s): %v", tc.slug, err)
+			}
+			if prefs.NotesEditorWidth != "standard" {
+				t.Errorf("%s: NotesEditorWidth = %q, want standard", tc.slug, prefs.NotesEditorWidth)
+			}
+		})
+	}
+}

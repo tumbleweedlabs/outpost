@@ -8,6 +8,7 @@ export type NoteFolder = components['schemas']['NoteFolder'];
 export type ListedNote = components['schemas']['ListedNote'];
 export type NotesSort = components['schemas']['Preferences']['notes_sort'];
 export type NotesLayout = components['schemas']['Preferences']['notes_layout'];
+export type NotesEditorWidth = components['schemas']['Preferences']['notes_editor_width'];
 export type NoteDocument = components['schemas']['NoteDocument'];
 export type NoteSaveResult = components['schemas']['NoteSaveResult'];
 export type NoteRenameResult = components['schemas']['NoteRenameResult'];
@@ -86,9 +87,42 @@ export function useNoteTags(
   });
 }
 
-export function useNotesList(userID: string, sort: NotesSort, parentID?: string, direct = false, preview = false, enabled = true) {
+export interface NotesListQueryParams {
+  parentID: string | null;
+  sort: NotesSort;
+  direct: boolean;
+  preview: boolean;
+  pinned: boolean;
+}
+
+export function notesListQueryKey(userID: string, params: NotesListQueryParams) {
+  return ['notes', userID, 'list', params] as const;
+}
+
+export function isPinnedNotesListQueryKey(key: QueryKey): boolean {
+  const params = key[3];
+  return (
+    key[0] === 'notes' &&
+    key[2] === 'list' &&
+    typeof params === 'object' &&
+    params !== null &&
+    (params as Partial<NotesListQueryParams>).pinned === true
+  );
+}
+
+export interface UseNotesListOptions {
+  sort: NotesSort;
+  parentID?: string;
+  direct?: boolean;
+  preview?: boolean;
+  enabled?: boolean;
+  pinned?: boolean;
+}
+
+export function useNotesList(userID: string, options: UseNotesListOptions) {
+  const { sort, parentID, direct = false, preview = false, enabled = true, pinned = false } = options;
   return useInfiniteQuery<NoteList, Error, InfiniteData<NoteList>, QueryKey, string | undefined>({
-    queryKey: ['notes', userID, 'list', parentID ?? null, sort, direct, preview],
+    queryKey: notesListQueryKey(userID, { parentID: parentID ?? null, sort, direct, preview, pinned }),
     enabled,
     initialPageParam: undefined,
     retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
@@ -97,7 +131,16 @@ export function useNotesList(userID: string, sort: NotesSort, parentID?: string,
     queryFn: async ({ signal, pageParam }): Promise<NoteList> => requireData(
       await apiClient.GET('/api/v1/notes', {
         signal,
-        params: { query: { parent_id: parentID, sort, direct, preview, cursor: pageParam } },
+        params: {
+          query: {
+            parent_id: parentID,
+            sort,
+            direct,
+            preview,
+            ...(pinned ? { pinned: true } : {}),
+            cursor: pageParam,
+          },
+        },
       }),
     ),
   });
@@ -174,10 +217,6 @@ export async function saveScratchpadRequest(content: string, etag: string): Prom
     });
   }
   return requireData(result);
-}
-
-export async function openTodayRequest(): Promise<NoteDocument> {
-  return requireData(await apiClient.POST('/api/v1/notes/today', { body: { time_zone: localTimeZone() } }));
 }
 
 export async function renderNoteTemplate(itemID: string, templateID: string): Promise<string> {
