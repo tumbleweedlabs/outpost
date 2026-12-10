@@ -215,7 +215,7 @@ function normalizeInlineText(text: string): string {
   return text.replace(/\r?\n/g, ' ');
 }
 
-function buildLabelNodes(
+export function buildLabelNodes(
   state: EditorState,
   parent: SyntaxNode,
   rangeFrom: number,
@@ -309,7 +309,7 @@ function buildLabelNodes(
   return nodes;
 }
 
-function flattenLabelText(nodes: readonly ExternalLinkLabelNode[]): string {
+export function flattenLabelText(nodes: readonly ExternalLinkLabelNode[]): string {
   let out = '';
   for (const node of nodes) {
     if (node.kind === 'text') {
@@ -321,7 +321,7 @@ function flattenLabelText(nodes: readonly ExternalLinkLabelNode[]): string {
   return out;
 }
 
-function appendLabelNodes(doc: Document, parent: HTMLElement, nodes: readonly ExternalLinkLabelNode[]) {
+export function appendLabelNodes(doc: Document, parent: HTMLElement, nodes: readonly ExternalLinkLabelNode[]) {
   for (const node of nodes) {
     if (node.kind === 'text') {
       parent.append(doc.createTextNode(node.text));

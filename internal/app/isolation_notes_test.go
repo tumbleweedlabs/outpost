@@ -6,14 +6,37 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/drive"
+	"github.com/tumbleweedlabs/outpost/internal/tasks"
 )
 
 // Cross-Workspace isolation cases for Notes, including the Notes preferences
 // that name a Drive folder.
 func init() {
 	registerIsolationCases(map[isolationOperation]idIsolationCase{
+		{http.MethodPost, notesBasePath + "/resolve-item-link"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				note := createNoteHTTP(t, f, map[string]any{"name": "Isolation Item Link.md", "content": "# Secret"}, nil)
+				return isolationTarget{
+					id: note.ID,
+					payload: map[string]string{
+						"kind":      "note",
+						"target_id": note.ID,
+					},
+				}
+			},
+			allowed: http.StatusOK,
+			assertDenied: func(t *testing.T, resp *http.Response, body []byte) {
+				t.Helper()
+				assertAccountStatus(t, resp, body, http.StatusOK, "")
+				got := decodeIsolation[tasks.ItemLinkResolution](t, body)
+				if got.Status != tasks.ItemLinkStatusDeleted || got.Title != "" || got.RelPath != "" || got.ParentID != "" || got.InNoteFolder {
+					t.Fatalf("cross-Workspace resolve-item-link leaked target metadata: %+v", got)
+				}
+			},
+		},
 		{http.MethodGet, notesSearchPath}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				folder := defaultNoteFolder(t, f.ti, f.aliceCookie)
@@ -244,5 +267,105 @@ func TestNotesScratchpadWorkspaceIsolation(t *testing.T) {
 	}
 	if _, err := os.Stat(bobFile); err != nil {
 		t.Fatalf("deleting Alice removed Bob's Scratchpad file: %v", err)
+	}
+}
+
+func TestNotesResolveItemLinkCrossWorkspaceIsolation(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
+
+	// Seed one Alice resource in every Pillar.
+	aliceAcctID, _, aliceMsgID := seedAliceMailMessageForIsolation(t, f)
+	aliceCal := createCalendarHTTP(t, f)
+	aliceEvt := createCalendarEventHTTP(t, f, map[string]string{
+		"calendar_id": aliceCal.ID,
+		"icalendar":   scopedCalendarFixture("UID:notes-item-iso-uid@example.test", "DTSTART;VALUE=DATE:20270501", "SUMMARY:Alice Private Standup"),
+	}, "")
+	aliceNote := createNoteHTTP(t, f, map[string]any{"name": "Alice Secret Plan.md", "content": "# Top Secret"}, nil)
+	aliceFile := successfulUpload(t, f, "", "alice-budget.txt", []byte("secret"), nil)
+	aliceBook := createAddressBookFor(t, f, f.aliceCookie, "Alice People")
+	aliceContactID := createContactWithEmail(t, f, f.aliceCookie, aliceBook.ID, "Alice", "Mentor", "mentor@example.test", http.StatusCreated, "")
+	aliceTask := createTaskHTTP(t, f, f.aliceCookie, map[string]any{"title": "Alice Secret Task"})
+
+	// 1. Bob & Admin probing Alice's IDs across all 6 kinds always receive status=deleted with zero leaked metadata.
+	for _, ft := range []struct {
+		kind string
+		id   string
+	}{
+		{"contact", aliceContactID},
+		{"email", aliceMsgID},
+		{"task", aliceTask.ID},
+		{"event", aliceEvt.ID},
+		{"file", aliceFile.ID},
+		{"note", aliceNote.ID},
+	} {
+		for name, cookie := range map[string]*http.Cookie{
+			"bob":   f.bobCookie,
+			"admin": f.adminCookie,
+		} {
+			got := resolveItemLinkHTTP(t, f, cookie, map[string]string{
+				"kind":      ft.kind,
+				"target_id": ft.id,
+			})
+			if got.Status != tasks.ItemLinkStatusDeleted || got.Title != "" ||
+				got.ParentID != "" || got.RelPath != "" || got.ThreadID != "" ||
+				got.CalendarID != "" || got.Ref != "" {
+				t.Fatalf("%s probing Alice %s leaked metadata: %+v", name, ft.kind, got)
+			}
+		}
+	}
+
+	// 2. Cross-Workspace Message-ID and Calendar-UID collision:
+	//    When Bob has an email with the exact same Message-ID ("iso-alice@example.test")
+	//    and an event with the exact same UID ("notes-item-iso-uid@example.test"),
+	//    deleting Alice's copies MUST resolve to status=deleted for Alice — never Bob's rows!
+	bobAcct := createMailAccountHTTP(t, f, f.bobCookie, map[string]any{
+		"name":          "Bob Mail",
+		"email":         "bob@example.test",
+		"imap_host":     "imap.example.test",
+		"imap_port":     993,
+		"imap_security": "tls",
+		"imap_username": "bob@example.test",
+		"imap_password": "bob-isolation-password",
+	})
+	bobWS, _ := lookupWorkspaceForMailAccount(t, f, bobAcct.ID)
+	_ = seedMailMessageInWorkspace(t, f, bobWS, bobAcct.ID, "INBOX", "inbox", 1, "iso-alice@example.test", "Bob Same MsgID", "Bob", "bob@example.test", time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC))
+
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, "/api/v1/calendars", map[string]string{"name": "Bob Cal"}, f.bobCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
+	bobCal := decodeIsolation[struct {
+		ID string `json:"id"`
+	}](t, body)
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, "/api/v1/calendar/events", map[string]string{
+		"calendar_id": bobCal.ID,
+		"icalendar":   scopedCalendarFixture("UID:notes-item-iso-uid@example.test", "DTSTART;VALUE=DATE:20270501", "SUMMARY:Bob Collision Event"),
+	}, f.bobCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
+
+	aliceWS, _ := lookupWorkspaceForMailAccount(t, f, aliceAcctID)
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `DELETE FROM mail_messages WHERE workspace_id = ? AND id = ?`, aliceWS, aliceMsgID); err != nil {
+		t.Fatalf("delete alice mail: %v", err)
+	}
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `DELETE FROM calendar_events WHERE workspace_id = ? AND id = ?`, aliceWS, aliceEvt.ID); err != nil {
+		t.Fatalf("delete alice event: %v", err)
+	}
+
+	healedMail := resolveItemLinkHTTP(t, f, f.aliceCookie, map[string]string{
+		"kind":         "email",
+		"target_id":    aliceMsgID,
+		"fallback_key": "iso-alice@example.test",
+	})
+	if healedMail.Status != tasks.ItemLinkStatusDeleted || healedMail.Title != "" {
+		t.Fatalf("Alice email fallback leaked Bob's copy: %+v", healedMail)
+	}
+
+	healedEvt := resolveItemLinkHTTP(t, f, f.aliceCookie, map[string]string{
+		"kind":         "event",
+		"target_id":    aliceEvt.ID,
+		"fallback_key": "notes-item-iso-uid@example.test",
+	})
+	if healedEvt.Status != tasks.ItemLinkStatusDeleted || healedEvt.Title != "" {
+		t.Fatalf("Alice event fallback leaked Bob's copy: %+v", healedEvt)
 	}
 }

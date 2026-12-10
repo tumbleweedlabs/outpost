@@ -5291,6 +5291,120 @@
         ],
         "type": "object"
       },
+      "ItemLinkResolution": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "description": "Resolved Mail Account ID.",
+            "type": "string"
+          },
+          "archived": {
+            "description": "True when the resolved Task is archived.",
+            "type": "boolean"
+          },
+          "calendar_id": {
+            "description": "Resolved Calendar ID.",
+            "type": "string"
+          },
+          "canonical_uri": {
+            "description": "Durable outpost-item:// URI carrying healing metadata when available.",
+            "type": "string"
+          },
+          "date": {
+            "description": "Event or occurrence start civil date (YYYY-MM-DD).",
+            "type": "string"
+          },
+          "folder_id": {
+            "description": "Resolved Mail Folder ID.",
+            "type": "string"
+          },
+          "hidden": {
+            "description": "True when the Drive item is hidden (dotfile or external tool directory).",
+            "type": "boolean"
+          },
+          "in_note_folder": {
+            "description": "True when the Drive item is an eligible Note inside the Workspace Notes tree.",
+            "type": "boolean"
+          },
+          "is_draft": {
+            "description": "True when the resolved email is a local draft or resides in a Drafts folder.",
+            "type": "boolean"
+          },
+          "is_folder": {
+            "description": "True when the Drive item is a folder.",
+            "type": "boolean"
+          },
+          "kind": {
+            "description": "Target Pillar kind.",
+            "enum": [
+              "contact",
+              "email",
+              "task",
+              "event",
+              "file",
+              "note"
+            ],
+            "type": "string"
+          },
+          "message_id": {
+            "description": "Normalized RFC Message-ID header without angle brackets.",
+            "type": "string"
+          },
+          "parent_id": {
+            "description": "Parent Drive folder ID (empty for Workspace root).",
+            "type": "string"
+          },
+          "parent_ref": {
+            "description": "Formatted T- reference of the parent Task when target is a Subtask.",
+            "type": "string"
+          },
+          "recurrence_id": {
+            "description": "Occurrence RECURRENCE-ID when targeting a recurring instance.",
+            "type": "string"
+          },
+          "ref": {
+            "description": "Formatted T- reference when kind is task.",
+            "type": "string"
+          },
+          "rel_path": {
+            "description": "Resolved Workspace-relative Drive path when live.",
+            "type": "string"
+          },
+          "status": {
+            "description": "Resolution status of the linked item (live, trashed, or deleted).",
+            "enum": [
+              "live",
+              "trashed",
+              "deleted"
+            ],
+            "type": "string"
+          },
+          "target_id": {
+            "description": "Resolved target resource ID (or requested target_id when deleted).",
+            "type": "string"
+          },
+          "thread_id": {
+            "description": "Resolved Mail conversation/thread ID.",
+            "type": "string"
+          },
+          "title": {
+            "description": "Current display title of the resolved item, or empty when deleted.",
+            "type": "string"
+          },
+          "uid": {
+            "description": "iCalendar UID of the event.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "kind",
+          "target_id",
+          "title",
+          "canonical_uri"
+        ],
+        "type": "object"
+      },
       "JobResponseBody": {
         "additionalProperties": false,
         "properties": {
@@ -11944,6 +12058,49 @@
           "kind",
           "url",
           "expires_at"
+        ],
+        "type": "object"
+      },
+      "ResolveItemLinkInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "date": {
+            "description": "Optional Calendar occurrence civil date YYYY-MM-DD (?date=).",
+            "maxLength": 10,
+            "type": "string"
+          },
+          "fallback_key": {
+            "description": "Optional durable fallback key: normalized Email Message-ID (?mid=) or Calendar event UID (?uid=).",
+            "maxLength": 512,
+            "type": "string"
+          },
+          "kind": {
+            "description": "Target Pillar kind (contact, email, task, event, file, or note).",
+            "enum": [
+              "contact",
+              "email",
+              "task",
+              "event",
+              "file",
+              "note"
+            ],
+            "type": "string"
+          },
+          "recurrence_id": {
+            "description": "Optional Calendar occurrence RECURRENCE-ID (?occ=).",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "target_id": {
+            "description": "Target resource ID (cnt_, msg_, drf_, tsk_/T- ref, evt_, or itm_).",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "target_id"
         ],
         "type": "object"
       },
@@ -48051,6 +48208,83 @@
           }
         ],
         "summary": "Suggest property names in the authenticated Workspace Notes tree",
+        "tags": [
+          "Notes"
+        ]
+      }
+    },
+    "/api/v1/notes/resolve-item-link": {
+      "post": {
+        "description": "Resolves an outpost-item:// cross-Pillar link within the authenticated Workspace, reusing Email Message-ID and Calendar UID healing logic and returning live/trashed/deleted status, canonical URI, and Pillar route metadata. Unknown or foreign Workspace IDs return status=deleted with no metadata.",
+        "operationId": "resolveItemLink",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveItemLinkInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemLinkResolution"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Resolve an Outpost Item Link across Workspace Pillars",
         "tags": [
           "Notes"
         ]
