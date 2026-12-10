@@ -1004,6 +1004,7 @@ test('still fires new-mail desktop notifications when pinned mail fills the firs
 }) => {
   await post(context, origin, '/auth/setup', admin);
   await setPreferences(context, origin, {
+    badge_mode: 'count',
     mail_mark_read_delay: 'manual',
     mail_desktop_notifications: true,
     mail_conversation_grouping: false,

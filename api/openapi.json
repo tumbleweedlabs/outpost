@@ -10273,6 +10273,15 @@
       "PreferencePatch": {
         "additionalProperties": false,
         "properties": {
+          "badge_mode": {
+            "description": "Workspace-wide badge style for Mail, Tasks, and the Workbench button.",
+            "enum": [
+              "count",
+              "dot",
+              "off"
+            ],
+            "type": "string"
+          },
           "calendar_birthdays_enabled": {
             "type": "boolean"
           },
@@ -10328,6 +10337,7 @@
             "type": "string"
           },
           "mail_badge_mode": {
+            "description": "Deprecated synced alias for badge_mode.",
             "enum": [
               "count",
               "dot",
@@ -10459,6 +10469,7 @@
             "type": "string"
           },
           "tasks_badge_mode": {
+            "description": "Deprecated synced alias for badge_mode.",
             "enum": [
               "count",
               "dot",
@@ -10553,6 +10564,15 @@
       "Preferences": {
         "additionalProperties": false,
         "properties": {
+          "badge_mode": {
+            "description": "Workspace-wide badge style for Mail, Tasks, and the Workbench button.",
+            "enum": [
+              "count",
+              "dot",
+              "off"
+            ],
+            "type": "string"
+          },
           "calendar_birthdays_enabled": {
             "description": "Enable the local read-only Birthdays Calendar in Settings.",
             "type": "boolean"
@@ -10616,7 +10636,7 @@
             "type": "string"
           },
           "mail_badge_mode": {
-            "description": "Email rail unread badge style.",
+            "description": "Deprecated synced alias for badge_mode.",
             "enum": [
               "count",
               "dot",
@@ -10748,7 +10768,7 @@
             "type": "string"
           },
           "tasks_badge_mode": {
-            "description": "Tasks rail due-today badge style.",
+            "description": "Deprecated synced alias for badge_mode.",
             "enum": [
               "count",
               "dot",
@@ -10830,6 +10850,7 @@
           "theme",
           "mode",
           "surface",
+          "badge_mode",
           "drive_layout",
           "drive_root_layout",
           "notes_layout",

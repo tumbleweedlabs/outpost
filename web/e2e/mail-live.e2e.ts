@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { admin, connectLocalBridgeMailAccount, expect, openUserMenu, post, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, openUserMenu, post, setPreferences, test } from './instance';
 
 type RecordedNotification = EventTarget & {
   title: string;
@@ -82,9 +82,10 @@ test('updates rail badge, folder counts, badge mode and tab title live across pa
   const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
   await expect(accountNav.getByText('Personal', { exact: true })).toBeVisible();
   await expect(accountNav.getByText('Work', { exact: true })).toBeVisible();
+  await expect(page.getByTestId('mail-rail-dot')).toHaveCount(0);
   await expect(page.getByTestId('mail-rail-count')).toHaveCount(0);
 
-  // Leave Mail for Drive: new mail to Personal updates the Email rail badge live.
+  // Leave Mail for Drive: new mail to Personal updates the Email rail badge live (calm dot by default).
   await page.getByTestId('nav-drive').click();
   await expect(page).toHaveURL(/\/drive/);
 
@@ -93,7 +94,8 @@ test('updates rail badge, folder counts, badge mode and tab title live across pa
     subject: 'Live arrival while on Drive',
     body: 'Arrived while browsing Drive.',
   });
-  await expect(page.getByTestId('mail-rail-count')).toHaveText('1');
+  await expect(page.getByTestId('mail-rail-dot')).toBeVisible();
+  await expect(page.getByTestId('mail-rail-count')).toHaveCount(0);
 
   // Exclude Work from All Inboxes in Settings -> Mail.
   await page.goto(`/settings/mail/${workAccount.id}`);
@@ -103,8 +105,8 @@ test('updates rail badge, folder counts, badge mode and tab title live across pa
   await workSwitch.uncheck();
   expect((await savedExclusion).ok()).toBe(true);
 
-  // Deliver unread mail to Work: Work's Inbox folder shows 1 unread,
-  // while the Email rail badge stays at 1 (All Inboxes only).
+  // Deliver unread mail to Work: Work's Inbox folder stays numeric ("Inbox 1"),
+  // while the Email rail badge reflects All Inboxes only.
   await page.getByTestId('nav-mail').click();
   await fakeMail.deliverMessage({
     username: work.username,
@@ -114,12 +116,14 @@ test('updates rail badge, folder counts, badge mode and tab title live across pa
   });
   const workSection = accountNav.locator('.mail-account-group', { hasText: 'Work' });
   await expect(workSection.getByRole('button', { name: 'Inbox 1' })).toBeVisible();
-  await expect(page.getByTestId('mail-rail-count')).toHaveText('1');
+  await expect(page.getByTestId('mail-rail-dot')).toBeVisible();
 
-  // Settings -> Notifications: verify defaults, tab title count, and Count/Dot/Off badge modes.
+  // Settings -> Notifications: verify Workspace-wide Badges defaults (Dot), independent tab title count, and Count/Dot/Off modes.
   await page.goto('/settings/notifications');
+  const badgesSection = page.getByRole('region', { name: 'Badges', exact: true });
   const emailSection = page.getByRole('region', { name: 'Mail', exact: true });
-  await expect(emailSection.getByRole('radio', { name: 'Count' })).toBeChecked();
+  await expect(badgesSection.getByRole('radio', { name: 'Dot' })).toBeChecked();
+  await expect(emailSection.getByRole('radio')).toHaveCount(0);
   const tabTitleSwitch = emailSection.getByRole('switch', { name: 'Unread count in the tab title' });
   await expect(tabTitleSwitch).not.toBeChecked();
   await expect(emailSection.getByRole('switch', { name: 'New mail notifications' })).not.toBeChecked();
@@ -129,6 +133,11 @@ test('updates rail badge, folder counts, badge mode and tab title live across pa
   // "Saved" shows beside the setting that saved, and nowhere else.
   await expect(emailSection.locator('.switch-row').filter({ has: page.getByRole('switch', { name: 'Unread count in the tab title' }) }).getByRole('status')).toHaveText('Saved');
   await expect(emailSection.getByText('Saved', { exact: true })).toHaveCount(1);
+
+  // Switch badge style to Count: rail immediately shows 1 (All Inboxes only, excluding Work's unread).
+  await badgesSection.getByRole('radio', { name: 'Count' }).check();
+  await expect(page.getByTestId('mail-rail-count')).toHaveText('1');
+  await expect(page.getByTestId('mail-rail-dot')).toHaveCount(0);
 
   // Deliver another message to Personal while on Settings -> Notifications:
   // both the rail badge and the browser tab title update live to 2.
@@ -140,12 +149,12 @@ test('updates rail badge, folder counts, badge mode and tab title live across pa
   await expect(page.getByTestId('mail-rail-count')).toHaveText('2');
   await expect(page).toHaveTitle(/^\(2\) /);
 
-  // Switch badge mode to Dot, then Off, and turn off the tab title count.
-  await emailSection.getByRole('radio', { name: 'Dot' }).check();
+  // Switch badge style to Dot, then Off, and turn off the tab title count.
+  await badgesSection.getByRole('radio', { name: 'Dot' }).check();
   await expect(page.getByTestId('mail-rail-dot')).toBeVisible();
   await expect(page.getByTestId('mail-rail-count')).toHaveCount(0);
 
-  await emailSection.getByRole('radio', { name: 'Off' }).check();
+  await badgesSection.getByRole('radio', { name: 'Off' }).check();
   await expect(page.getByTestId('mail-rail-dot')).toHaveCount(0);
   await expect(page.getByTestId('mail-rail-count')).toHaveCount(0);
 
@@ -161,6 +170,7 @@ test('keeps new-mail desktop notifications off by default with no prompt and ope
   fakeMail,
 }) => {
   await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, { badge_mode: 'count' });
   await fakeDesktopNotifications(page, 'granted');
 
   // Seed the first message of a conversation before connecting.
