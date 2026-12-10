@@ -1740,12 +1740,6 @@
     padding-inline: 0.5rem;
   }
 
-  .notes-editor-host .cm-styled-quote-line {
-    border-inline-start: 3px solid var(--border-strong);
-    padding-inline-start: 0.75rem;
-    color: var(--text-secondary);
-  }
-
   /* Raw Markdown mode typography */
   .notes-editor-host .outpost-cm-raw .cm-scroller {
     font-family: var(--font-mono);

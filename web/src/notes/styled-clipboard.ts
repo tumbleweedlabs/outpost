@@ -15,10 +15,16 @@ export interface ExpandedClipboardRange {
 
 /**
  * In Styled mode, a selection starting right after a concealed line marker
- * (`### `, `> `, `- `, `1. `, `- [ ] `) drops that prefix from the raw slice.
- * Expand the range back to `startLine.from` when:
- * - the selection covers the full visible content of a single line, or
- * - the selection spans multiple lines starting after a concealed line marker.
+ * (`### `, `> `, `- `, `1. `, `- [ ] `) drops that prefix from the raw slice,
+ * and a multi-line selection ending right after the last line's concealed
+ * prefix (for example via `Shift+ArrowDown`) inadvertently grabs that next
+ * line's hidden marker.
+ * - Expand `from` back to `startLine.from` when the selection covers the full
+ *   visible content of a single line, or spans multiple lines starting after a
+ *   concealed line marker.
+ * - Pull `to` back to `endLine.from` on multi-line selections that end inside
+ *   or right at the end of `endLine`'s concealed prefix so the next line's
+ *   hidden marker is neither copied nor deleted on cut.
  * Partial intra-line selections stay literal plain text.
  */
 export function expandStyledClipboardRange(
@@ -31,34 +37,45 @@ export function expandStyledClipboardRange(
 
   const startLine = state.doc.lineAt(range.from);
   const endLine = state.doc.lineAt(range.to);
-  const markers = concealedLineMarkers(state, startLine);
-  if (markers.length === 0) {
-    return { from: range.from, to: range.to, expanded: false };
-  }
-
-  const prefixEnd = markers[markers.length - 1]!.end;
-  if (range.from <= startLine.from) {
-    return { from: range.from, to: range.to, expanded: false };
-  }
-  if (range.from > prefixEnd && !isOnlyConcealedInlineMarks(state, prefixEnd, range.from)) {
-    return { from: range.from, to: range.to, expanded: false };
-  }
-
-  let effectiveTo = range.to;
   const isMultiLine = endLine.number > startLine.number;
-  if (!isMultiLine) {
-    const afterMarks = advancePastConcealedInlineMarks(state, range.to, startLine.to);
-    const closingEnd = concealedClosingHeadingEnd(state, startLine, afterMarks);
-    if (closingEnd !== null) {
-      effectiveTo = closingEnd;
-    } else if (!/\S/.test(state.sliceDoc(afterMarks, startLine.to))) {
-      effectiveTo = afterMarks;
-    } else {
-      return { from: range.from, to: range.to, expanded: false };
+
+  let effectiveFrom = range.from;
+  let effectiveTo = range.to;
+
+  const startMarkers = concealedLineMarkers(state, startLine);
+  if (startMarkers.length > 0 && range.from > startLine.from) {
+    const startPrefixEnd = startMarkers[startMarkers.length - 1]!.end;
+    const startsAtPrefix =
+      range.from <= startPrefixEnd || isOnlyConcealedInlineMarks(state, startPrefixEnd, range.from);
+    if (startsAtPrefix) {
+      if (isMultiLine) {
+        effectiveFrom = startLine.from;
+      } else {
+        const afterMarks = advancePastConcealedInlineMarks(state, range.to, startLine.to);
+        const closingEnd = concealedClosingHeadingEnd(state, startLine, afterMarks);
+        if (closingEnd !== null) {
+          effectiveFrom = startLine.from;
+          effectiveTo = closingEnd;
+        } else if (!/\S/.test(state.sliceDoc(afterMarks, startLine.to))) {
+          effectiveFrom = startLine.from;
+          effectiveTo = afterMarks;
+        }
+      }
     }
   }
 
-  return { from: startLine.from, to: effectiveTo, expanded: true };
+  if (isMultiLine && range.to > endLine.from) {
+    const endMarkers = concealedLineMarkers(state, endLine);
+    if (endMarkers.length > 0) {
+      const endPrefixEnd = endMarkers[endMarkers.length - 1]!.end;
+      if (range.to <= endPrefixEnd) {
+        effectiveTo = endLine.from;
+      }
+    }
+  }
+
+  const expanded = effectiveFrom !== range.from || effectiveTo !== range.to;
+  return { from: effectiveFrom, to: effectiveTo, expanded };
 }
 
 export function handleStyledClipboard(
