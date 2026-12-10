@@ -4,7 +4,7 @@
  * clean-up for a new note that was left empty.
  */
 import { apiClient } from '../api/client';
-import { checkResponse, requireData } from '../api/result';
+import { APIError, checkResponse, requireData } from '../api/result';
 import { getNoteRequest, type ListedNote } from './api';
 
 interface LastNote {
@@ -264,10 +264,22 @@ export function readLastNote(userID: string): LastNote | undefined {
   return undefined;
 }
 
-/** Verifies that a note kept warm in memory still exists inside a Notes folder on the server. */
+/**
+ * Verifies that a note kept warm in memory still exists inside a Notes folder
+ * on the server. Only definitive missing/moved states (`404`/`410` or
+ * `in_note_folder === false`) return `false`; transient network or server
+ * errors are rethrown so the caller keeps the active note on screen.
+ */
 export async function validateWarmNote(itemID: string, signal: AbortSignal): Promise<boolean> {
-  const doc = await getNoteRequest(itemID, signal).catch(() => undefined);
-  return Boolean(doc?.in_note_folder);
+  try {
+    const doc = await getNoteRequest(itemID, signal);
+    return Boolean(doc.in_note_folder);
+  } catch (error) {
+    if (error instanceof APIError && (error.status === 404 || error.status === 410)) {
+      return false;
+    }
+    throw error;
+  }
 }
 
 /** The note to open on arrival: the last one open, if it is still a note, else the most recently edited. */

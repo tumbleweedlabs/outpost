@@ -1025,6 +1025,34 @@ export function openItemLinkInActiveTableCell(
 }
 
 /**
+ * Inserts literal text (for example a UTF-8 emoji from the Formatting Bar
+ * picker) at the active Styled Table Editor cell's selection, restoring focus
+ * and selection when a toolbar popover temporarily took focus.
+ */
+export function insertTextInActiveTableCell(
+  view: EditorView,
+  text: string,
+  fallbackTarget?: ActiveTableCellTarget | null,
+): boolean {
+  const controllers = viewControllers.get(view);
+  if (!controllers) return false;
+  const active = view.root.activeElement;
+  for (const controller of controllers) {
+    if (controller.hasActiveCell(active)) {
+      return controller.insertTextAtActiveCell(text);
+    }
+  }
+  if (fallbackTarget) {
+    for (const controller of controllers) {
+      if (controller.matchesTableID(fallbackTarget.tableID)) {
+        return controller.insertTextAtTarget(text, fallbackTarget);
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * Flushes any active inline table cell edit and aligns CodeMirror's selection
  * to that cell's Markdown offset (used before switching Styled -> Raw mode or
  * explicit save flushes). Returns `true` when focus was inside a table cell.
@@ -1389,6 +1417,33 @@ class TableDOMController {
       this.enterCellEditMode(coords.row, coords.col);
     }
     return this.itemLinkPicker.insertTriggerAtActiveCell();
+  }
+
+  insertTextAtActiveCell(text: string): boolean {
+    const target = this.captureActiveCellTarget();
+    if (!target) return false;
+    return this.insertTextAtTarget(text, target);
+  }
+
+  insertTextAtTarget(text: string, target: ActiveTableCellTarget): boolean {
+    if (this.readOnly || this.view.state.readOnly) return false;
+    const maxRow = tableRowCount(this.model) - 1;
+    const maxCol = tableColumnCount(this.model) - 1;
+    if (maxRow < 0 || maxCol < 0) return false;
+    const row = Math.max(0, Math.min(target.row, maxRow));
+    const col = Math.max(0, Math.min(target.col, maxCol));
+    const editor = this.getCellEditorElement(row, col);
+    if (!editor) return false;
+
+    this.enterCellEditMode(row, col);
+    editor.focus({ preventScroll: true });
+    const current = editor.textContent ?? '';
+    const start = Math.max(0, Math.min(target.caretStart, current.length));
+    const end = Math.max(start, Math.min(target.caretEnd, current.length));
+    const expected = current.slice(start, end);
+    this.replaceCellTextRange(row, col, start, end, text, expected);
+    this.syncSelectionToCell(row, col);
+    return true;
   }
 
   private replaceCellTextRange(

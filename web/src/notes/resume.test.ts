@@ -1,6 +1,8 @@
 import { Compartment, EditorSelection, Text } from '@codemirror/state';
 import type { EditorView, ViewUpdate } from '@codemirror/view';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { APIError } from '../api/result';
+import * as notesApi from './api';
 import {
   concealedFrontmatterMinPos,
   createMarkdownEditorState,
@@ -16,6 +18,7 @@ import {
   readEditorPosition,
   resolveInitialEditorPosition,
   saveEditorPosition,
+  validateWarmNote,
 } from './resume';
 
 function createMemoryStorage() {
@@ -662,5 +665,33 @@ describe('editor position persistence controller', () => {
     expect(fake.fakeWin.scrollY).toBe(450);
     controller.dispose();
     expect(readEditorPosition('u1', keyB)).toEqual({ anchor: 333, head: 333, scrollTop: 450, scrollLeft: 0 });
+  });
+});
+
+describe('validateWarmNote', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('returns true for notes still in a Notes folder, false on 404/410 or moved out, and rethrows transient errors', async () => {
+    const signal = new AbortController().signal;
+
+    vi.spyOn(notesApi, 'getNoteRequest').mockResolvedValueOnce({ in_note_folder: true } as notesApi.NoteDocument);
+    await expect(validateWarmNote('itm_ok', signal)).resolves.toBe(true);
+
+    vi.spyOn(notesApi, 'getNoteRequest').mockResolvedValueOnce({ in_note_folder: false } as notesApi.NoteDocument);
+    await expect(validateWarmNote('itm_moved', signal)).resolves.toBe(false);
+
+    vi.spyOn(notesApi, 'getNoteRequest').mockRejectedValueOnce(new APIError(404, 'not_found', 'Note not found'));
+    await expect(validateWarmNote('itm_missing', signal)).resolves.toBe(false);
+
+    vi.spyOn(notesApi, 'getNoteRequest').mockRejectedValueOnce(new APIError(410, 'gone', 'Gone'));
+    await expect(validateWarmNote('itm_gone', signal)).resolves.toBe(false);
+
+    vi.spyOn(notesApi, 'getNoteRequest').mockRejectedValueOnce(new APIError(502, 'bad_gateway', 'Restarting'));
+    await expect(validateWarmNote('itm_502', signal)).rejects.toMatchObject({ status: 502 });
+
+    vi.spyOn(notesApi, 'getNoteRequest').mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await expect(validateWarmNote('itm_offline', signal)).rejects.toThrow('Failed to fetch');
   });
 });
