@@ -1032,19 +1032,20 @@ test('controls Tasks CalDAV exposure under Show Tasks calendar and preserves sta
   await expect(devices.getByRole('textbox', { name: 'Calendar URL for Tasks' })).toHaveCount(0);
   await expect(devices.getByRole('textbox', { name: 'Calendar URL for Birthdays' })).toBeVisible();
 
-  // Turning off Show Tasks calendar hides the nested switch; turning it back on restores its remembered off state.
+  // Turning off Show Tasks calendar disables the nested switch; turning it back on restores its remembered off state.
   await page.goto('/settings/calendar');
   await expect(tasksSwitch).toBeEnabled();
   await expect(tasksDavSwitch).not.toBeChecked();
   patch = waitPatch();
   await tasksSwitch.uncheck();
   await patch;
-  await expect(tasksDavSwitch).toHaveCount(0);
+  await expect(tasksDavSwitch).toBeVisible();
+  await expect(tasksDavSwitch).toBeDisabled();
 
   patch = waitPatch();
   await tasksSwitch.check();
   await patch;
-  await expect(tasksDavSwitch).toBeVisible();
+  await expect(tasksDavSwitch).toBeEnabled();
   await expect(tasksDavSwitch).not.toBeChecked();
 
   patch = waitPatch();

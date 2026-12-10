@@ -206,19 +206,20 @@ test('controls Birthdays CalDAV exposure under Show Birthdays calendar and prese
   await expect(devices.getByRole('textbox', { name: 'Calendar URL for Birthdays' })).toHaveCount(0);
   await expect(devices.getByRole('textbox', { name: 'Calendar URL for Tasks' })).toBeVisible();
 
-  // Turning off the parent Show Birthdays calendar switch hides the nested switch; turning it back on restores its remembered state.
+  // Turning off the parent Show Birthdays calendar switch disables the nested switch; turning it back on restores its remembered state.
   await page.goto('/settings/calendar');
   await expect(birthdaysSwitch).toBeEnabled();
   await expect(birthdaysDavSwitch).not.toBeChecked();
   patch = waitPatch();
   await birthdaysSwitch.uncheck();
   await patch;
-  await expect(birthdaysDavSwitch).toHaveCount(0);
+  await expect(birthdaysDavSwitch).toBeVisible();
+  await expect(birthdaysDavSwitch).toBeDisabled();
 
   patch = waitPatch();
   await birthdaysSwitch.check();
   await patch;
-  await expect(birthdaysDavSwitch).toBeVisible();
+  await expect(birthdaysDavSwitch).toBeEnabled();
   await expect(birthdaysDavSwitch).not.toBeChecked();
 
   patch = waitPatch();
