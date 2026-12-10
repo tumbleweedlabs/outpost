@@ -23,6 +23,40 @@ type S3Settings struct {
 	SecretAccessKey string `json:"secret_access_key"`
 }
 
+// WorkspaceS3View exposes non-secret S3 setup metadata for Admin configuration.
+type WorkspaceS3View struct {
+	Write              bool   `json:"write"`
+	Delete             bool   `json:"delete"`
+	Endpoint           string `json:"endpoint"`
+	Region             string `json:"region"`
+	Bucket             string `json:"bucket"`
+	Prefix             string `json:"prefix"`
+	PathStyle          bool   `json:"path_style"`
+	AccessKeyIDSet     bool   `json:"access_key_id_set"`
+	SecretAccessKeySet bool   `json:"secret_access_key_set"`
+}
+
+// InviteStorageView exposes non-secret pre-assigned storage metadata on an Invite.
+type InviteStorageView struct {
+	Backend   string           `json:"backend" enum:"default,local,s3" doc:"Pre-assigned Storage Backend for the invited User."`
+	LocalRoot string           `json:"local_root,omitempty" doc:"Pre-assigned absolute local directory path, when backend is \"local\"."`
+	S3        *WorkspaceS3View `json:"s3,omitempty" doc:"Non-secret pre-assigned S3 storage metadata, when backend is \"s3\"."`
+}
+
+// Stored S3 permission levels persisted in workspace_s3_overrides.permissions
+// and invite_storage_assignments.s3_permissions.
+const (
+	S3PermLegacy int64 = iota
+	S3PermRead
+	S3PermWrite
+	S3PermDelete
+)
+
+// S3PermissionFlags reports the write and delete booleans for a stored S3 permission level.
+func S3PermissionFlags(permissions int64) (write, del bool) {
+	return permissions != S3PermRead, permissions == S3PermLegacy || permissions == S3PermDelete
+}
+
 // SameCredentialTarget requires the same URL scheme and bucket addressing
 // style before stored credentials may be reused.
 func (s S3Settings) SameCredentialTarget(other S3Settings) bool {

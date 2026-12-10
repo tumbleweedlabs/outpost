@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/tumbleweedlabs/outpost/internal/config"
@@ -23,19 +24,22 @@ const (
 	s3SecretKeySetting   = "storage.s3.secret_access_key"
 	s3WorkspaceAKPurpose = "workspace_s3_access_key_id"
 	s3WorkspaceSKPurpose = "workspace_s3_secret_access_key"
+	s3InviteAKPurpose    = "invite_s3_access_key_id"
+	s3InviteSKPurpose    = "invite_s3_secret_access_key"
 )
 
 var (
-	ErrReadOnly         = errors.New("drive: storage backend is read-only")
-	ErrStorageS3Config  = errors.New("enter valid S3-compatible storage settings and credentials")
-	ErrStorageS3Connect = errors.New("could not connect to S3-compatible storage with those settings")
+	ErrReadOnly                = errors.New("drive: storage backend is read-only")
+	ErrStorageS3Config         = errors.New("enter valid S3-compatible storage settings and credentials")
+	ErrStorageS3Connect        = errors.New("could not connect to S3-compatible storage with those settings")
+	ErrInviteStorageCredsGone  = errors.New("invite storage credentials were purged or cannot be decrypted")
 )
 
 const (
-	s3Legacy int64 = iota
-	s3Read
-	s3Write
-	s3Delete
+	s3Legacy = config.S3PermLegacy
+	s3Read   = config.S3PermRead
+	s3Write  = config.S3PermWrite
+	s3Delete = config.S3PermDelete
 )
 
 type S3PermissionError string
@@ -44,17 +48,7 @@ func (e S3PermissionError) Error() string { return string(e) }
 func (e S3PermissionError) Unwrap() error { return ErrStorageS3Connect }
 
 // WorkspaceS3View exposes non-secret S3 setup metadata for Admin configuration.
-type WorkspaceS3View struct {
-	Write              bool   `json:"write"`
-	Delete             bool   `json:"delete"`
-	Endpoint           string `json:"endpoint"`
-	Region             string `json:"region"`
-	Bucket             string `json:"bucket"`
-	Prefix             string `json:"prefix"`
-	PathStyle          bool   `json:"path_style"`
-	AccessKeyIDSet     bool   `json:"access_key_id_set"`
-	SecretAccessKeySet bool   `json:"secret_access_key_set"`
-}
+type WorkspaceS3View = config.WorkspaceS3View
 
 // WorkspaceS3Patch supplies S3-compatible override fields from Admin configuration.
 type WorkspaceS3Patch struct {
@@ -300,6 +294,13 @@ func (s *Service) ValidateS3Default(ctx context.Context, q *sqlcgen.Queries, pro
 			return ErrStorageOverlap
 		}
 	}
+	inviteRows, err := s.listActiveInviteS3Assignments(ctx, q)
+	if err != nil {
+		return err
+	}
+	if err := checkInviteS3Overlap(proposed.Endpoint, proposed.Bucket, usersPrefix, "", inviteRows); err != nil {
+		return err
+	}
 	if verifyConnect {
 		listPrefix := usersPrefix + "/"
 		if err := s.newS3Client(proposed).CheckAccess(ctx, listPrefix); err != nil {
@@ -338,6 +339,29 @@ func (s *Service) checkS3Overlap(proposed config.S3Settings, workspaceID string,
 			continue
 		}
 		if config.S3LocationsOverlap(proposed.Endpoint, proposed.Bucket, proposed.Prefix, row.Endpoint, row.Bucket, row.Prefix) {
+			return ErrStorageOverlap
+		}
+	}
+	return nil
+}
+
+func (s *Service) listActiveInviteS3Assignments(ctx context.Context, q *sqlcgen.Queries) ([]sqlcgen.ListActiveInviteS3StorageAssignmentsRow, error) {
+	rows, err := q.ListActiveInviteS3StorageAssignments(ctx, db.FormatTime(s.clock.Now()))
+	if err != nil {
+		if strings.Contains(err.Error(), "no such table: invite_storage_assignments") {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return rows, nil
+}
+
+func checkInviteS3Overlap(endpoint, bucket, prefix, excludeInviteID string, rows []sqlcgen.ListActiveInviteS3StorageAssignmentsRow) error {
+	for _, row := range rows {
+		if excludeInviteID != "" && row.InviteID == excludeInviteID {
+			continue
+		}
+		if config.S3LocationsOverlap(endpoint, bucket, prefix, row.S3Endpoint, row.S3Bucket, row.S3Prefix) {
 			return ErrStorageOverlap
 		}
 	}
@@ -499,10 +523,20 @@ func (s *Service) PrepareNewWorkspaceStorage(
 		if err := s.checkStorageOverlap(dir, "", nextDefaultLocal, rows); err != nil {
 			return nil, err
 		}
-		return &PreparedWorkspaceStorage{mode: StorageBackendLocal, localDir: dir}, nil
+		inviteRows, err := s.listActiveInviteLocalAssignments(ctx, s.store.Queries())
+		if err != nil {
+			return nil, err
+		}
+		if err := checkInviteLocalOverlap(dir, "", inviteRows); err != nil {
+			return nil, err
+		}
+		return &PreparedWorkspaceStorage{mode: StorageBackendLocal, localDir: dir, verified: true}, nil
 	case StorageBackendS3:
 		if s.crypto == nil {
 			return nil, ErrUnavailable
+		}
+		if err := s.crypto.EnsureInstanceDEK(ctx); err != nil {
+			return nil, err
 		}
 		patch := *update.S3
 		pathStyle := true
@@ -538,6 +572,13 @@ func (s *Service) PrepareNewWorkspaceStorage(
 		if err := s.checkS3Overlap(validated, "", pendingS3, s3RowsPre); err != nil {
 			return nil, err
 		}
+		inviteS3Rows, err := s.listActiveInviteS3Assignments(ctx, s.store.Queries())
+		if err != nil {
+			return nil, err
+		}
+		if err := checkInviteS3Overlap(validated.Endpoint, validated.Bucket, validated.Prefix, "", inviteS3Rows); err != nil {
+			return nil, err
+		}
 		target := s3WorkspaceTarget{
 			cfg:         validated,
 			prefix:      validated.Prefix,
@@ -547,9 +588,238 @@ func (s *Service) PrepareNewWorkspaceStorage(
 		if err := s.verifyS3Assignment(ctx, target); err != nil {
 			return nil, err
 		}
-		return &PreparedWorkspaceStorage{mode: StorageBackendS3, s3Target: target}, nil
+		return &PreparedWorkspaceStorage{mode: StorageBackendS3, s3Target: target, verified: true}, nil
 	default:
 		return nil, ErrStorageS3Config
+	}
+}
+
+// PrepareInviteRenewalStorage prepares an existing invite's storage assignment
+// for renewal (strictly outside WriteTx). When reverify is true (expired invite
+// renewal or invite redemption), it re-runs full local directory checks or live
+// ADR-0021 S3 verification against the stored permissions.
+func (s *Service) PrepareInviteRenewalStorage(
+	ctx context.Context,
+	row sqlcgen.InviteStorageAssignment,
+	reverify bool,
+	nextDefaultLocal string,
+	pendingS3 *config.S3Settings,
+) (*PreparedWorkspaceStorage, error) {
+	switch row.Backend {
+	case StorageBackendLocal:
+		var dir localDirectory
+		var err error
+		if reverify {
+			dir, err = validateLocalDirectory(row.LocalRoot)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			if row.LocalRoot == "" || !filepath.IsAbs(row.LocalRoot) || strings.ContainsRune(row.LocalRoot, 0) {
+				return nil, ErrStoragePath
+			}
+			dir, _ = inspectDirectory(row.LocalRoot)
+			// Keep the saved path unchanged on pending renew so a post-creation
+			// symlink swap cannot silently retarget the invite without verification.
+			dir.configuredPath = row.LocalRoot
+		}
+		wsRows, err := s.store.Queries().ListWorkspaceStorageOverrides(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.checkStorageOverlap(dir, "", nextDefaultLocal, wsRows); err != nil {
+			return nil, err
+		}
+		inviteRows, err := s.listActiveInviteLocalAssignments(ctx, s.store.Queries())
+		if err != nil {
+			return nil, err
+		}
+		if err := checkInviteLocalOverlap(dir, row.InviteID, inviteRows); err != nil {
+			return nil, err
+		}
+		return &PreparedWorkspaceStorage{
+			mode:            StorageBackendLocal,
+			localDir:        dir,
+			excludeInviteID: row.InviteID,
+			verified:        reverify,
+		}, nil
+	case StorageBackendS3:
+		if s.crypto == nil {
+			return nil, ErrUnavailable
+		}
+		if err := s.crypto.EnsureInstanceDEK(ctx); err != nil {
+			return nil, err
+		}
+		if len(row.S3AccessKeyIDEnc) == 0 || len(row.S3SecretAccessKeyEnc) == 0 {
+			return nil, ErrInviteStorageCredsGone
+		}
+		ak, err := s.crypto.DecryptForInstance(ctx, row.InviteID, s3InviteAKPurpose, string(row.S3AccessKeyIDEnc))
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInviteStorageCredsGone, err)
+		}
+		defer clear(ak)
+		sk, err := s.crypto.DecryptForInstance(ctx, row.InviteID, s3InviteSKPurpose, string(row.S3SecretAccessKeyEnc))
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInviteStorageCredsGone, err)
+		}
+		defer clear(sk)
+		proposed := config.S3Settings{
+			Endpoint:        row.S3Endpoint,
+			Region:          row.S3Region,
+			Bucket:          row.S3Bucket,
+			Prefix:          row.S3Prefix,
+			PathStyle:       row.S3PathStyle != 0,
+			AccessKeyID:     string(ak),
+			SecretAccessKey: string(sk),
+		}
+		validated, err := config.ValidateS3Settings(proposed, true)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrStorageS3Config, err)
+		}
+		s3RowsPre, err := s.store.Queries().ListWorkspaceS3Overrides(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.checkS3Overlap(validated, "", pendingS3, s3RowsPre); err != nil {
+			return nil, err
+		}
+		inviteS3Rows, err := s.listActiveInviteS3Assignments(ctx, s.store.Queries())
+		if err != nil {
+			return nil, err
+		}
+		if err := checkInviteS3Overlap(validated.Endpoint, validated.Bucket, validated.Prefix, row.InviteID, inviteS3Rows); err != nil {
+			return nil, err
+		}
+		target := s3WorkspaceTarget{
+			cfg:         validated,
+			prefix:      validated.Prefix,
+			source:      config.SourceDB,
+			permissions: row.S3Permissions,
+		}
+		if reverify {
+			if err := s.verifyS3Assignment(ctx, target); err != nil {
+				return nil, err
+			}
+		}
+		return &PreparedWorkspaceStorage{
+			mode:            StorageBackendS3,
+			s3Target:        target,
+			excludeInviteID: row.InviteID,
+			verified:        reverify,
+		}, nil
+	default:
+		return nil, ErrStorageS3Config
+	}
+}
+
+// PrepareInviteRedemptionStorage re-verifies a stored invite storage assignment
+// (ADR-0021) strictly outside WriteTx before redeeming the invite.
+func (s *Service) PrepareInviteRedemptionStorage(
+	ctx context.Context,
+	row sqlcgen.InviteStorageAssignment,
+	nextDefaultLocal string,
+	pendingS3 *config.S3Settings,
+) (*PreparedWorkspaceStorage, error) {
+	return s.PrepareInviteRenewalStorage(ctx, row, true, nextDefaultLocal, pendingS3)
+}
+
+// PersistInviteStorageTx re-checks 4-path overlap atomically inside WriteTx
+// and writes the invite's storage assignment (encrypting S3 credentials under
+// the Instance DEK bound to inviteID). Callers must hold settingsMu and
+// WithGlobalStorageLock across WriteTx.
+func (s *Service) PersistInviteStorageTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	inviteID string,
+	prepared *PreparedWorkspaceStorage,
+	nextDefaultLocal string,
+	pendingS3 *config.S3Settings,
+) (config.InviteStorageView, error) {
+	if prepared == nil || prepared.mode == "" || prepared.mode == "default" {
+		return config.InviteStorageView{Backend: "default"}, nil
+	}
+	nowUnix := s.clock.Now().UTC().Unix()
+	switch prepared.mode {
+	case StorageBackendLocal:
+		dir := prepared.localDir
+		wsRows, err := q.ListWorkspaceStorageOverrides(ctx)
+		if err != nil {
+			return config.InviteStorageView{}, err
+		}
+		if err := s.checkStorageOverlap(dir, "", nextDefaultLocal, wsRows); err != nil {
+			return config.InviteStorageView{}, err
+		}
+		inviteRows, err := s.listActiveInviteLocalAssignments(ctx, q)
+		if err != nil {
+			return config.InviteStorageView{}, err
+		}
+		if err := checkInviteLocalOverlap(dir, prepared.excludeInviteID, inviteRows); err != nil {
+			return config.InviteStorageView{}, err
+		}
+		savedPath := dir.configuredPath
+		if savedPath == "" {
+			savedPath = dir.path
+		}
+		if err := q.UpsertInviteStorageAssignment(ctx, sqlcgen.UpsertInviteStorageAssignmentParams{
+			InviteID:  inviteID,
+			Backend:   StorageBackendLocal,
+			LocalRoot: savedPath,
+			UpdatedAt: nowUnix,
+		}); err != nil {
+			return config.InviteStorageView{}, err
+		}
+		view := prepared.StorageView()
+		view.LocalRoot = savedPath
+		return view, nil
+	case StorageBackendS3:
+		if s.crypto == nil {
+			return config.InviteStorageView{}, ErrUnavailable
+		}
+		target := prepared.s3Target
+		wsS3Rows, err := q.ListWorkspaceS3Overrides(ctx)
+		if err != nil {
+			return config.InviteStorageView{}, err
+		}
+		if err := s.checkS3Overlap(target.cfg, "", pendingS3, wsS3Rows); err != nil {
+			return config.InviteStorageView{}, err
+		}
+		inviteS3Rows, err := s.listActiveInviteS3Assignments(ctx, q)
+		if err != nil {
+			return config.InviteStorageView{}, err
+		}
+		if err := checkInviteS3Overlap(target.cfg.Endpoint, target.cfg.Bucket, target.cfg.Prefix, prepared.excludeInviteID, inviteS3Rows); err != nil {
+			return config.InviteStorageView{}, err
+		}
+		akEnc, err := s.crypto.EncryptForInstance(ctx, inviteID, s3InviteAKPurpose, []byte(target.cfg.AccessKeyID))
+		if err != nil {
+			return config.InviteStorageView{}, err
+		}
+		skEnc, err := s.crypto.EncryptForInstance(ctx, inviteID, s3InviteSKPurpose, []byte(target.cfg.SecretAccessKey))
+		if err != nil {
+			return config.InviteStorageView{}, err
+		}
+		psInt := int64(0)
+		if target.cfg.PathStyle {
+			psInt = 1
+		}
+		if err := q.UpsertInviteStorageAssignment(ctx, sqlcgen.UpsertInviteStorageAssignmentParams{
+			InviteID:             inviteID,
+			Backend:              StorageBackendS3,
+			S3Endpoint:           target.cfg.Endpoint,
+			S3Region:             target.cfg.Region,
+			S3Bucket:             target.cfg.Bucket,
+			S3Prefix:             target.cfg.Prefix,
+			S3PathStyle:          psInt,
+			S3Permissions:        target.permissions,
+			S3AccessKeyIDEnc:     []byte(akEnc),
+			S3SecretAccessKeyEnc: []byte(skEnc),
+			UpdatedAt:            nowUnix,
+		}); err != nil {
+			return config.InviteStorageView{}, err
+		}
+		return prepared.StorageView(), nil
+	default:
+		return config.InviteStorageView{}, ErrStorageS3Config
 	}
 }
 
@@ -727,6 +997,13 @@ func (s *Service) updateWorkspaceStorageToS3(
 	if err := s.checkS3Overlap(validated, workspaceID, nextDefaultS3, s3RowsPre); err != nil {
 		return WorkspaceStorage{}, err
 	}
+	inviteS3Pre, err := s.listActiveInviteS3Assignments(ctx, q)
+	if err != nil {
+		return WorkspaceStorage{}, err
+	}
+	if err := checkInviteS3Overlap(validated.Endpoint, validated.Bucket, validated.Prefix, "", inviteS3Pre); err != nil {
+		return WorkspaceStorage{}, err
+	}
 
 	basePermissions := s3Read
 	if existing, ok := s.workspaceS3.Load(workspaceID); ok {
@@ -774,6 +1051,13 @@ func (s *Service) updateWorkspaceStorageToS3(
 			return err
 		}
 		if err := s.checkS3Overlap(validated, workspaceID, nextDefaultS3, s3Rows); err != nil {
+			return err
+		}
+		inviteS3Rows, err := s.listActiveInviteS3Assignments(ctx, q)
+		if err != nil {
+			return err
+		}
+		if err := checkInviteS3Overlap(validated.Endpoint, validated.Bucket, validated.Prefix, "", inviteS3Rows); err != nil {
 			return err
 		}
 		queueScan = s.markIndexing(workspaceID)

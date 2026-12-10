@@ -2,12 +2,16 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/go-chi/chi/v5"
 
 	"github.com/tumbleweedlabs/outpost/internal/auth"
+	"github.com/tumbleweedlabs/outpost/internal/authctx"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
@@ -52,8 +56,9 @@ type adminUserPageOutput struct {
 type createInviteInput struct {
 	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional retry key, retained for 24 hours."`
 	Body           struct {
-		Email     string `json:"email" format:"email" maxLength:"254"`
-		SendEmail *bool  `json:"send_email,omitempty" doc:"Whether to email the invite link when outbound SMTP is configured. Defaults to true when SMTP is configured."`
+		Email     string                  `json:"email" format:"email" maxLength:"254"`
+		SendEmail *bool                   `json:"send_email,omitempty" doc:"Whether to email the invite link when outbound SMTP is configured. Defaults to true when SMTP is configured."`
+		Storage   *auth.StorageAssignment `json:"storage,omitempty" doc:"Optional Storage Backend override for the invited User. Requires recent Step-up Re-authentication when assigning local or S3 storage. Omit or use backend \"default\" for the Instance default."`
 	}
 }
 
@@ -248,16 +253,71 @@ func registerAdminInvites(adminAPI huma.API, deps Dependencies) {
 		return &invitePageOutput{Body: out}, nil
 	})
 
+	inviteWriter := func(_ string) creationWriter {
+		if deps.Store == nil || deps.Store() == nil {
+			return nil
+		}
+		store := deps.Store()
+		return func(ctx context.Context, fn func(context.Context, *sqlcgen.Queries) error) error {
+			if auth.PreparedInviteStorageFromContext(ctx) != nil {
+				svc, err := availableAuth(deps)
+				if err != nil {
+					return err
+				}
+				return svc.WithInviteStorageLock(func() error {
+					return store.WriteTx(ctx, fn)
+				})
+			}
+			return store.WriteTx(ctx, fn)
+		}
+	}
+	inviteErrMapper := func(ctx context.Context, err error) *Problem {
+		return mapWorkspaceStorageProblem(ctx, deps, err)
+	}
+
 	create := accountOperation("createAdminInvite", http.MethodPost, path, "Create a single-use invite", adminTag)
+	create.Description = "Optionally assigns a local directory or dedicated S3-compatible Storage Backend override to the invite. Plain default-storage invites do not require Step-up Re-authentication; local or S3 assignments require a recent web-session Step-up Re-authentication (including Idempotency-Key replays)."
 	create.DefaultStatus = http.StatusCreated
 	problemContent := map[string]*huma.MediaType{
 		ProblemContentType: {Schema: registerNamedSchema[Problem](adminAPI.OpenAPI().Components.Schemas, "Problem")},
 	}
 	create.Responses = map[string]*huma.Response{
 		"default": {Description: "Error", Content: problemContent},
+		"403":     {Description: "Forbidden", Content: problemContent},
 		"409":     {Description: "Conflict", Content: problemContent},
+		"422":     {Description: "Unprocessable Entity", Content: problemContent},
+		"502":     {Description: "Bad Gateway", Content: problemContent},
+		"503":     {Description: "Service Unavailable", Content: problemContent},
 	}
-	create.Middlewares = huma.Middlewares{transactionalCreation(deps, true, false)}
+	create.Middlewares = huma.Middlewares{transactionalCreationWithOptions(deps, true, false, creationOptions{
+		writer:             inviteWriter,
+		protectRequestHash: true,
+		requireStepUp: func(_ context.Context, _ *sqlcgen.Queries, _ *http.Request, rawBody []byte, _ bool) (bool, error) {
+			return inviteCreateNeedsStepUp(rawBody), nil
+		},
+		beforeTx: func(ctx context.Context, principal *authctx.Principal, _ *http.Request, rawBody []byte) (context.Context, error) {
+			var body struct {
+				Email   string                  `json:"email"`
+				Storage *auth.StorageAssignment `json:"storage"`
+			}
+			if err := json.Unmarshal(rawBody, &body); err != nil {
+				return ctx, nil
+			}
+			if body.Storage == nil || body.Storage.IsDefault() {
+				return ctx, nil
+			}
+			svc, err := availableAuth(deps)
+			if err != nil {
+				return nil, err
+			}
+			prepared, err := svc.PrepareCreateInviteStorage(ctx, principal, body.Email, *body.Storage)
+			if err != nil {
+				return nil, err
+			}
+			return auth.WithPreparedInviteStorage(ctx, prepared), nil
+		},
+		mapError: inviteErrMapper,
+	})}
 	huma.Register(adminAPI, create, func(ctx context.Context, input *createInviteInput) (*inviteCreatedOutput, error) {
 		svc, p, err := accountService(ctx, deps)
 		if err != nil {
@@ -267,21 +327,54 @@ func registerAdminInvites(adminAPI huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		invite, err := svc.CreateInviteTx(ctx, q, p, input.Body.Email, input.Body.SendEmail, ClientInfoFromContext(ctx).IP)
+		prepared := auth.PreparedInviteStorageFromContext(ctx)
+		if input.Body.Storage != nil && !input.Body.Storage.IsDefault() && prepared == nil {
+			return nil, mapWorkspaceStorageError(ctx, deps, auth.ErrValidation)
+		}
+		invite, err := svc.CreateInviteWithStorageTx(ctx, q, p, input.Body.Email, input.Body.SendEmail, prepared, ClientInfoFromContext(ctx).IP)
 		if err != nil {
-			return nil, mapAuthError(ctx, deps.Logger, err)
+			return nil, mapWorkspaceStorageError(ctx, deps, err)
 		}
 		return inviteCreatedResponse(invite), nil
 	})
 
 	renew := accountOperation("renewAdminInvite", http.MethodPost, path+"/{id}/renew", "Renew a pending or expired invite", adminTag)
+	renew.Description = "Preserves any pre-assigned local or S3 storage on the invite (re-verifying storage outside the database transaction when renewing an expired invite). Renewing a custom-storage invite requires recent Step-up Re-authentication."
 	renew.DefaultStatus = http.StatusCreated
 	renew.Responses = map[string]*huma.Response{
 		"default": {Description: "Error", Content: problemContent},
+		"403":     {Description: "Forbidden", Content: problemContent},
 		"404":     {Description: "Not Found", Content: problemContent},
 		"409":     {Description: "Conflict", Content: problemContent},
+		"422":     {Description: "Unprocessable Entity", Content: problemContent},
+		"502":     {Description: "Bad Gateway", Content: problemContent},
+		"503":     {Description: "Service Unavailable", Content: problemContent},
 	}
-	renew.Middlewares = huma.Middlewares{transactionalCreation(deps, true, false)}
+	renew.Middlewares = huma.Middlewares{transactionalCreationWithOptions(deps, true, false, creationOptions{
+		writer: inviteWriter,
+		requireStepUp: func(ctx context.Context, q *sqlcgen.Queries, r *http.Request, _ []byte, isReplay bool) (bool, error) {
+			svc, err := availableAuth(deps)
+			if err != nil {
+				return false, err
+			}
+			return svc.InviteHasCustomStorage(ctx, q, chi.URLParam(r, "id"), isReplay)
+		},
+		beforeTx: func(ctx context.Context, principal *authctx.Principal, r *http.Request, _ []byte) (context.Context, error) {
+			svc, err := availableAuth(deps)
+			if err != nil {
+				return nil, err
+			}
+			prepared, err := svc.PrepareRenewInviteStorage(ctx, principal, chi.URLParam(r, "id"))
+			if err != nil {
+				return nil, err
+			}
+			if prepared == nil {
+				return ctx, nil
+			}
+			return auth.WithPreparedInviteStorage(ctx, prepared), nil
+		},
+		mapError: inviteErrMapper,
+	})}
 	huma.Register(adminAPI, renew, func(ctx context.Context, input *renewInviteInput) (*inviteCreatedOutput, error) {
 		svc, p, err := accountService(ctx, deps)
 		if err != nil {
@@ -295,9 +388,9 @@ func registerAdminInvites(adminAPI huma.API, deps Dependencies) {
 		if input.Body != nil {
 			sendEmail = input.Body.SendEmail
 		}
-		invite, err := svc.RenewInviteTx(ctx, q, p, input.ID, sendEmail, ClientInfoFromContext(ctx).IP)
+		invite, err := svc.RenewInviteWithStorageTx(ctx, q, p, input.ID, sendEmail, auth.PreparedInviteStorageFromContext(ctx), ClientInfoFromContext(ctx).IP)
 		if err != nil {
-			return nil, mapAuthError(ctx, deps.Logger, err)
+			return nil, mapWorkspaceStorageError(ctx, deps, err)
 		}
 		return inviteCreatedResponse(invite), nil
 	})
@@ -316,6 +409,16 @@ func registerAdminInvites(adminAPI huma.API, deps Dependencies) {
 	})
 }
 
+func inviteCreateNeedsStepUp(rawBody []byte) bool {
+	var body struct {
+		Storage *auth.StorageAssignment `json:"storage"`
+	}
+	if err := json.Unmarshal(rawBody, &body); err != nil {
+		return false
+	}
+	return body.Storage != nil && !body.Storage.IsDefault()
+}
+
 func inviteCreatedResponse(invite auth.CreatedInvite) *inviteCreatedOutput {
 	etag := resourceETag(invite.Invite)
 	out := &inviteCreatedOutput{CacheControl: "no-store", ETag: etag}
@@ -329,7 +432,7 @@ func registerPublicAccountRoutes(api huma.API, deps Dependencies) {
 	register := accountOperation("registerUser", http.MethodPost, "/api/v1/auth/register", "Register or redeem an invite", "Authentication")
 	register.Security = nil
 	register.DefaultStatus = http.StatusCreated
-	register.Errors = []int{http.StatusForbidden, http.StatusConflict, http.StatusUnprocessableEntity}
+	register.Errors = []int{http.StatusForbidden, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusServiceUnavailable}
 	huma.Register(api, register, func(ctx context.Context, input *registerUserInput) (*adminUserOutput, error) {
 		svc, err := availableAuth(deps)
 		if err != nil {

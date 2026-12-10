@@ -139,6 +139,98 @@ func (q *Queries) GetWorkspaceStorage(ctx context.Context, id string) (GetWorksp
 	return i, err
 }
 
+const listActiveInviteLocalStorageAssignments = `-- name: ListActiveInviteLocalStorageAssignments :many
+SELECT a.invite_id, a.local_root
+FROM invite_storage_assignments AS a
+JOIN invites AS i ON i.id = a.invite_id
+WHERE a.backend = 'local'
+  AND a.local_root <> ''
+  AND i.used_at IS NULL
+  AND i.revoked_at IS NULL
+  AND i.expires_at > ?1
+ORDER BY a.invite_id
+`
+
+type ListActiveInviteLocalStorageAssignmentsRow struct {
+	InviteID  string `json:"invite_id"`
+	LocalRoot string `json:"local_root"`
+}
+
+func (q *Queries) ListActiveInviteLocalStorageAssignments(ctx context.Context, now string) ([]ListActiveInviteLocalStorageAssignmentsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listActiveInviteLocalStorageAssignments, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListActiveInviteLocalStorageAssignmentsRow{}
+	for rows.Next() {
+		var i ListActiveInviteLocalStorageAssignmentsRow
+		if err := rows.Scan(&i.InviteID, &i.LocalRoot); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listActiveInviteS3StorageAssignments = `-- name: ListActiveInviteS3StorageAssignments :many
+SELECT a.invite_id, a.s3_endpoint, a.s3_region, a.s3_bucket, a.s3_prefix, a.s3_path_style, a.s3_permissions
+FROM invite_storage_assignments AS a
+JOIN invites AS i ON i.id = a.invite_id
+WHERE a.backend = 's3'
+  AND i.used_at IS NULL
+  AND i.revoked_at IS NULL
+  AND i.expires_at > ?1
+ORDER BY a.invite_id
+`
+
+type ListActiveInviteS3StorageAssignmentsRow struct {
+	InviteID      string `json:"invite_id"`
+	S3Endpoint    string `json:"s3_endpoint"`
+	S3Region      string `json:"s3_region"`
+	S3Bucket      string `json:"s3_bucket"`
+	S3Prefix      string `json:"s3_prefix"`
+	S3PathStyle   int64  `json:"s3_path_style"`
+	S3Permissions int64  `json:"s3_permissions"`
+}
+
+func (q *Queries) ListActiveInviteS3StorageAssignments(ctx context.Context, now string) ([]ListActiveInviteS3StorageAssignmentsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listActiveInviteS3StorageAssignments, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListActiveInviteS3StorageAssignmentsRow{}
+	for rows.Next() {
+		var i ListActiveInviteS3StorageAssignmentsRow
+		if err := rows.Scan(
+			&i.InviteID,
+			&i.S3Endpoint,
+			&i.S3Region,
+			&i.S3Bucket,
+			&i.S3Prefix,
+			&i.S3PathStyle,
+			&i.S3Permissions,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWorkspaceS3Overrides = `-- name: ListWorkspaceS3Overrides :many
 SELECT w.workspace_id, ws.user_id, u.storage_slug, w.endpoint, w.region, w.bucket, w.prefix, w.path_style, w.access_key_id_enc, w.secret_access_key_enc, w.updated_at, w.permissions
 FROM workspace_s3_overrides AS w

@@ -180,6 +180,75 @@ func (b *workspaceStorageBridge) PrepareStorageAssignment(ctx context.Context, a
 	return prepared, nil
 }
 
+func (b *workspaceStorageBridge) PrepareInviteRenewalStorage(ctx context.Context, row sqlcgen.InviteStorageAssignment, reverify bool) (auth.PreparedStorageAssignment, error) {
+	nextDefaultLocal, pendingS3, err := b.pendingDefaults()
+	if err != nil {
+		return nil, err
+	}
+	prepared, err := b.drive.PrepareInviteRenewalStorage(ctx, row, reverify, nextDefaultLocal, pendingS3)
+	if err != nil || prepared == nil {
+		return nil, err
+	}
+	return prepared, nil
+}
+
+func (b *workspaceStorageBridge) PrepareInviteRedemptionStorage(ctx context.Context, row sqlcgen.InviteStorageAssignment) (auth.PreparedStorageAssignment, error) {
+	nextDefaultLocal, pendingS3, err := b.pendingDefaults()
+	if err != nil {
+		return nil, err
+	}
+	prepared, err := b.drive.PrepareInviteRedemptionStorage(ctx, row, nextDefaultLocal, pendingS3)
+	if err != nil || prepared == nil {
+		return nil, err
+	}
+	return prepared, nil
+}
+
+func (b *workspaceStorageBridge) PreparedStorageBackend(prepared auth.PreparedStorageAssignment) string {
+	if p, ok := prepared.(*drive.PreparedWorkspaceStorage); ok {
+		return p.Backend()
+	}
+	return "default"
+}
+
+func (b *workspaceStorageBridge) PreparedStorageVerified(prepared auth.PreparedStorageAssignment) bool {
+	if p, ok := prepared.(*drive.PreparedWorkspaceStorage); ok {
+		return p.Verified()
+	}
+	return false
+}
+
+func (b *workspaceStorageBridge) WithInviteStorageLock(fn func() error) error {
+	run := func() error {
+		return b.drive.WithGlobalStorageLock(fn)
+	}
+	if b.settings != nil {
+		return b.settings.WithOperationalSettingsLock(run)
+	}
+	return run()
+}
+
+func (b *workspaceStorageBridge) PersistInviteStorageTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	inviteID string,
+	prepared auth.PreparedStorageAssignment,
+) (config.InviteStorageView, error) {
+	var drivePrepared *drive.PreparedWorkspaceStorage
+	if prepared != nil {
+		p, ok := prepared.(*drive.PreparedWorkspaceStorage)
+		if !ok {
+			return config.InviteStorageView{}, fmt.Errorf("app: unexpected prepared storage assignment type %T", prepared)
+		}
+		drivePrepared = p
+	}
+	nextDefaultLocal, pendingS3, err := b.pendingDefaults()
+	if err != nil {
+		return config.InviteStorageView{}, err
+	}
+	return b.drive.PersistInviteStorageTx(ctx, q, inviteID, drivePrepared, nextDefaultLocal, pendingS3)
+}
+
 func (b *workspaceStorageBridge) WithStorageProvisioningLock(workspaceID string, fn func() error) error {
 	run := func() error {
 		return b.drive.WithStorageUpdateLock(workspaceID, fn)
