@@ -479,6 +479,8 @@ func (s *Service) storeFetchedBodiesHeld(ctx context.Context, workspaceID, accou
 				HasAttachments:  boolToInt64(len(atts) > 0),
 				AttachmentsJson: mustMarshalJSON(atts),
 				RawBlobSha256:   it.meta.SHA256,
+				ListID:          it.parsed.ListID,
+				ListUnsubscribe: it.parsed.ListUnsubscribe,
 				UpdatedAt:       nowStr,
 				WorkspaceID:     workspaceID,
 				ID:              it.body.messageID,

@@ -4,18 +4,25 @@ import { TextSelection } from '@tiptap/pm/state';
 import StarterKit from '@tiptap/starter-kit';
 import {
   Bold,
+  Check,
   Code,
   Heading,
   Italic,
   Link2,
   List,
   ListOrdered,
+  PenLine,
   Quote,
+  Smile,
   Strikethrough,
   Underline,
   type LucideIcon,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { EmojiPickerPopover } from '../../components/emoji';
+import { IconButton } from '../../components/ui/icon-button';
+import type { MailSignature } from '../api';
+import { EMOJI_INSERT_META, FloatingEmojiShortcodeMenu, resolveEmojiPickerFinalFocus, useTipTapEmojiShortcode } from './compose-emoji';
 import { InlineImage } from './inline-image';
 import { Signature } from './signature-node';
 
@@ -44,12 +51,13 @@ function imageFiles(data: DataTransfer | null): File[] {
 // Rich text only: StarterKit carries the Markdown input rules the ticket asks
 // for (**bold**, "- ", "> ", "# ", backticks), so typing Markdown formats as
 // you go and there is no raw-source mode.
-function extensions(onSubmit: () => void, onEscape: () => boolean) {
+function extensions(onSubmit: () => void, onEscape: () => boolean, emojiExtension: Extension) {
   return [
     messageFormatting(),
     InlineImage,
     Signature,
     Placeholder.configure({ placeholder: 'Write your message' }),
+    emojiExtension,
     // Mod-Enter is a hard break in StarterKit; here it sends.
     // ProseMirror prevents default on Escape (keyCode 27), so the sheet's
     // onKeyDown would see defaultPrevented; handle Escape here directly.
@@ -76,6 +84,7 @@ export function ComposeEditor({
   onReady,
   labelledBy,
   autoFocus = false,
+  toolbarTrailing,
 }: {
   initialHTML: string;
   onChange: (html: string) => void;
@@ -88,6 +97,7 @@ export function ComposeEditor({
   labelledBy: string;
   // A reply starts with the cursor in the body, above the quote.
   autoFocus?: boolean;
+  toolbarTrailing?: ReactNode;
 }) {
   const onChangeRef = useRef(onChange);
   const onSubmitRef = useRef(onSubmit);
@@ -100,10 +110,14 @@ export function ComposeEditor({
     onImagesRef.current = onImages;
   }, [onChange, onSubmit, onEscape, onImages]);
 
+  const emojiShortcode = useTipTapEmojiShortcode();
+  const { bindEditor } = emojiShortcode;
+
   const editor = useEditor({
     extensions: extensions(
       () => onSubmitRef.current(),
       () => onEscapeRef.current?.() ?? false,
+      emojiShortcode.extension,
     ),
     content: initialHTML,
     immediatelyRender: true,
@@ -140,14 +154,22 @@ export function ComposeEditor({
   const onReadyRef = useRef(onReady);
   onReadyRef.current = onReady;
   useEffect(() => {
+    bindEditor(editor);
     onReadyRef.current?.(editor);
-    return () => onReadyRef.current?.(null);
-  }, [editor]);
+    return () => {
+      bindEditor(null);
+      onReadyRef.current?.(null);
+    };
+  }, [bindEditor, editor]);
 
   return (
     <div className="compose-editor">
       <EditorContent editor={editor} className="compose-editor-scroll" />
-      <Toolbar editor={editor} />
+      <FloatingEmojiShortcodeMenu
+        controller={emojiShortcode.controller}
+        anchorRect={emojiShortcode.anchorRect}
+      />
+      <Toolbar editor={editor} trailing={toolbarTrailing} onPickerOpen={emojiShortcode.closeMenu} />
     </div>
   );
 }
@@ -172,7 +194,15 @@ const buttons: readonly MarkButton[] = [
   { name: 'code', label: 'Code', icon: Code, run: (e) => e.chain().focus().toggleCode().run(), active: (e) => e.isActive('code') },
 ];
 
-export function Toolbar({ editor }: { editor: Editor }) {
+export function Toolbar({
+  editor,
+  trailing,
+  onPickerOpen,
+}: {
+  editor: Editor;
+  trailing?: ReactNode;
+  onPickerOpen?: () => void;
+}) {
   const active = useEditorState({
     editor,
     selector: ({ editor: current }) => ({
@@ -183,6 +213,10 @@ export function Toolbar({ editor }: { editor: Editor }) {
   const [linkOpen, setLinkOpen] = useState(false);
   const [href, setHref] = useState('');
 
+  const keepFocus = (event: MouseEvent) => {
+    if (event.button === 0) event.preventDefault();
+  };
+
   function applyLink() {
     const value = href.trim();
     const url = value && !/^[a-z][a-z0-9+.-]*:/iu.test(value) ? `https://${value}` : value;
@@ -191,6 +225,20 @@ export function Toolbar({ editor }: { editor: Editor }) {
     }
     setLinkOpen(false);
     setHref('');
+  }
+
+  function insertEmoji(emoji: string) {
+    if (!editor || editor.isDestroyed) return;
+    editor
+      .chain()
+      .focus()
+      .command(({ tr, dispatch }) => {
+        if (dispatch) {
+          tr.insertText(emoji).setMeta(EMOJI_INSERT_META, true).scrollIntoView();
+        }
+        return true;
+      })
+      .run();
   }
 
   return (
@@ -209,6 +257,35 @@ export function Toolbar({ editor }: { editor: Editor }) {
         }}>
         <Link2 size={15} aria-hidden="true" />
       </button>
+      <EmojiPickerPopover
+        label="Insert emoji"
+        side="top"
+        align="start"
+        finalFocus={() => resolveEmojiPickerFinalFocus(editor && !editor.isDestroyed ? editor.view.dom : null)}
+        onOpenChange={(open) => {
+          if (open) {
+            setLinkOpen(false);
+            onPickerOpen?.();
+          }
+        }}
+        onSelect={insertEmoji}
+        trigger={
+          <IconButton
+            icon={Smile}
+            label="Insert emoji"
+            size={15}
+            className="compose-tool"
+            data-testid="compose-insert-emoji"
+            onMouseDown={keepFocus}
+          />
+        }
+      />
+      {trailing && (
+        <>
+          <span className="compose-toolbar-sep" aria-hidden="true" />
+          {trailing}
+        </>
+      )}
       {linkOpen && (
         // Not a <form>: this toolbar also sits inside the Settings signature
         // form, and a nested form would submit the page.
@@ -234,5 +311,175 @@ export function Toolbar({ editor }: { editor: Editor }) {
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * Popover menu button in the composer (rich-text toolbar or plain-text footer)
+ * for inserting, swapping, or removing a Workspace email signature.
+ */
+export function SignatureMenu({
+  signatures,
+  activeSignatureID,
+  disabled = false,
+  variant,
+  onSelect,
+}: {
+  signatures: readonly MailSignature[];
+  /** Matching signature ID, '' for No signature, or null when edited/custom. */
+  activeSignatureID: string | null;
+  disabled?: boolean;
+  variant: 'toolbar' | 'footer';
+  onSelect: (signature: MailSignature | null) => void;
+}) {
+  const menuID = useId();
+  const triggerID = useId();
+  const headingID = useId();
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const enterOnOpen = useRef(false);
+
+  const items = () =>
+    Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]:not(:disabled)') ?? []);
+
+  const close = () => {
+    const menu = menuRef.current;
+    if (menu?.matches(':popover-open')) menu.hidePopover();
+  };
+
+  const openFromKeyboard = () => {
+    const menu = menuRef.current;
+    if (!menu || menu.matches(':popover-open')) {
+      items()[0]?.focus();
+      return;
+    }
+    enterOnOpen.current = true;
+    triggerRef.current?.click();
+  };
+
+  const choose = (signature: MailSignature | null) => {
+    close();
+    onSelect(signature);
+    triggerRef.current?.focus();
+  };
+
+  const onMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+      triggerRef.current?.focus();
+      return;
+    }
+    const list = items();
+    if (list.length === 0) return;
+    const at = list.indexOf(document.activeElement as HTMLButtonElement);
+    let next = -1;
+    if (event.key === 'ArrowDown') next = (at + 1) % list.length;
+    else if (event.key === 'ArrowUp') next = (at - 1 + list.length) % list.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = list.length - 1;
+    else if (event.key === 'Tab') close();
+    if (next >= 0) {
+      event.preventDefault();
+      list[next]?.focus();
+    }
+  };
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        id={triggerID}
+        type="button"
+        className={variant === 'toolbar' ? 'icon-button compose-tool' : 'icon-button'}
+        aria-label="Insert signature"
+        title="Insert signature"
+        aria-haspopup="menu"
+        aria-expanded={expanded}
+        disabled={disabled}
+        popoverTarget={menuID}
+        data-testid="compose-insert-signature"
+        onClick={(event) => {
+          if (disabled) event.preventDefault();
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && menuRef.current?.matches(':popover-open')) {
+            event.preventDefault();
+            event.stopPropagation();
+            close();
+            return;
+          }
+          if (event.key === 'ArrowDown') {
+            event.preventDefault();
+            openFromKeyboard();
+            return;
+          }
+          if ((event.key === 'Enter' || event.key === ' ') && !menuRef.current?.matches(':popover-open')) {
+            enterOnOpen.current = true;
+          }
+        }}
+      >
+        <PenLine size={15} aria-hidden="true" />
+      </button>
+      <div
+        ref={menuRef}
+        id={menuID}
+        popover="auto"
+        className="compose-signature-menu"
+        data-testid="compose-signature-menu"
+        onToggle={(event) => {
+          const opened = event.newState === 'open';
+          setExpanded(opened);
+          if (opened && enterOnOpen.current) {
+            const list = items();
+            const checked = list.find((item) => item.getAttribute('aria-checked') === 'true');
+            (checked ?? list[0])?.focus();
+          }
+          enterOnOpen.current = false;
+        }}
+      >
+        <p id={headingID} className="compose-signature-heading">Insert signature</p>
+        {signatures.length === 0 && (
+          <p className="compose-signature-empty">No signatures yet. Add one in Settings → Mail.</p>
+        )}
+        <div role="menu" aria-labelledby={headingID} onKeyDown={onMenuKeyDown}>
+          {signatures.map((sig) => {
+            const checked = activeSignatureID === sig.id;
+            return (
+              <button
+                key={sig.id}
+                type="button"
+                role="menuitemradio"
+                aria-checked={checked}
+                className="compose-signature-item"
+                onClick={() => choose(sig)}
+                onPointerMove={(event) => event.currentTarget.focus()}
+              >
+                <span className="compose-signature-item-check" aria-hidden="true">
+                  {checked && <Check size={14} />}
+                </span>
+                <span className="compose-signature-item-name">{sig.name}</span>
+              </button>
+            );
+          })}
+          {signatures.length > 0 && <hr aria-hidden="true" className="compose-signature-sep" />}
+          <button
+            type="button"
+            role="menuitemradio"
+            aria-checked={activeSignatureID === ''}
+            className="compose-signature-item"
+            onClick={() => choose(null)}
+            onPointerMove={(event) => event.currentTarget.focus()}
+          >
+            <span className="compose-signature-item-check" aria-hidden="true">
+              {activeSignatureID === '' && <Check size={14} />}
+            </span>
+            <span className="compose-signature-item-name">No signature</span>
+          </button>
+        </div>
+      </div>
+    </>
   );
 }

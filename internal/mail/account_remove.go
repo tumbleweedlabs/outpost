@@ -306,6 +306,12 @@ func (s *Service) DeleteAccount(ctx context.Context, workspaceID, userID, accoun
 		}); err != nil {
 			return err
 		}
+		if err := q.DeleteMailRulesForAccount(ctx, sqlcgen.DeleteMailRulesForAccountParams{
+			WorkspaceID:   workspaceID,
+			MailAccountID: accountID,
+		}); err != nil {
+			return err
+		}
 
 		n, err := q.DeleteMailAccount(ctx, sqlcgen.DeleteMailAccountParams{
 			WorkspaceID: workspaceID,

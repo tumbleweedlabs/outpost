@@ -90,6 +90,13 @@ export interface CreateActionSeed {
   title?: string;
   description?: string;
   linkedEmail?: LinkedEmailSeed;
+  start?: string;
+  end?: string;
+  allDay?: boolean;
+  timezone?: string;
+  url?: string;
+  location?: string;
+  inferred?: boolean;
 }
 
 export interface ParsedCreateQuery {

@@ -20,6 +20,8 @@ import { selectionTouches } from './idle-source';
 import { obsidianSyntax } from './obsidian-syntax';
 import { styledMarkdown } from './styled-markdown';
 import { formattingKeys, styledActions, type OpenTemplatePicker } from './styled-actions';
+import { emojiShortcodeExtension } from '../components/emoji/codemirror-emoji';
+import { canCompleteInMarkdown } from './attachment-actions';
 import { attachmentWidgets } from './attachment-widgets';
 import { completeNoteTag } from './tag-autocomplete';
 import { completeWikilink, wikilinkWidgets } from './wikilink-editor';
@@ -298,6 +300,7 @@ export function createMarkdownEditorState({
     }),
     outpostSyntaxTheme,
     formattingKeys,
+    emojiShortcodeExtension({ canComplete: canCompleteInMarkdown }),
     keymap.of([
       ...(onToggleMode
         ? [{

@@ -297,7 +297,7 @@ func TestCommitMessageBatchDropsStaleUIDValidity(t *testing.T) {
 	}
 
 	// Attempt to commit a stale generation (uidValidity 10) after sync moved to 20.
-	_, err = svc.commitMessageBatch(t.Context(), wsID, acctID, folderID, false, false, time.Time{}, []stagedMessage{{
+	_, err = svc.commitMessageBatch(t.Context(), wsID, acctID, folderID, false, false, false, time.Time{}, []stagedMessage{{
 		uid: 1, uidValidity: 10, envelopeSubject: "Stale message",
 		receivedAt: now, sentAt: now, sizeBytes: 128,
 	}})
