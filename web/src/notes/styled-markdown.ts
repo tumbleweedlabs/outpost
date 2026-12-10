@@ -1,10 +1,13 @@
+import { completionStatus } from '@codemirror/autocomplete';
 import { syntaxTree } from '@codemirror/language';
-import { EditorSelection, EditorState as State, findClusterBreak, Prec, type Transaction, type EditorState, type Range, type RangeSet } from '@codemirror/state';
+import { EditorSelection, EditorState as State, findClusterBreak, Prec, type ChangeSpec, type Transaction, type EditorState, type Range, type RangeSet } from '@codemirror/state';
 import { Decoration, EditorView, keymap, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import { pendingStart } from './format-commands';
 import { idleSourceDecorations, selectionTouches } from './idle-source';
+import { calloutPrefix, concealedLineMarkers, isCalloutHeaderQuoteMark, isInsideCodeBlock, lineQuoteDepth } from './line-markers';
 import { listPaste } from './list-paste';
 import { frontmatterEnd } from './obsidian-syntax';
+import { styledClipboard } from './styled-clipboard';
 import {
   BULLET_MARKER_WIDTH_EM,
   CalloutLabel,
@@ -32,12 +35,10 @@ const inlineStyles = new Map<string, { decoration: Decoration; marker?: string }
 
 const frontmatterLine = Decoration.line({ class: 'cm-styled-frontmatter-line' });
 const codeLine = Decoration.line({ class: 'cm-styled-code-line' });
-const quoteLine = Decoration.line({ class: 'cm-styled-quote-line' });
 const dividerLine = Decoration.line({ class: 'cm-styled-divider' });
 /** A done task's text, struck through from its first character, so the checkbox and the gap before the text stay clear. */
 const doneTask = Decoration.mark({ class: 'cm-styled-task-done' });
 const headingLines = Array.from({ length: 6 }, (_, i) => Decoration.line({ class: `cm-styled-h${i + 1}` }));
-const calloutPrefix = /^>[ \t]*\[!([a-z][\w-]*)\][+-]?[ \t]*/i;
 
 function readText(state: EditorState, node: MarkdownNode, from: number, to: number): string {
   let text = '';
@@ -134,6 +135,26 @@ const styledListTheme = EditorView.theme({
   '.cm-line.cm-styled-list-line > *': {
     textIndent: '0',
   },
+  '.cm-line.cm-styled-quote-line': {
+    '--cm-quote-step': 'calc(0.75rem + 3px)',
+    '--cm-quote-pad': 'calc(0.75rem + (var(--cm-quote-depth, 1) - 1) * var(--cm-quote-step))',
+    paddingInline: 'var(--cm-quote-pad) 2px',
+    marginInlineStart: 'min(var(--cm-quote-indent, 0em), 45%)',
+    borderInlineStart: '3px solid var(--border-strong)',
+    color: 'var(--text-secondary)',
+    backgroundImage: 'repeating-linear-gradient(to right, var(--border-strong) 0, var(--border-strong) 3px, transparent 3px, transparent var(--cm-quote-step))',
+    backgroundRepeat: 'no-repeat',
+    backgroundPosition: '0.75rem 0',
+    backgroundSize: 'calc((var(--cm-quote-depth, 1) - 1) * var(--cm-quote-step)) 100%',
+  },
+  '[dir="rtl"] .cm-line.cm-styled-quote-line': {
+    backgroundImage: 'repeating-linear-gradient(to left, var(--border-strong) 0, var(--border-strong) 3px, transparent 3px, transparent var(--cm-quote-step))',
+    backgroundPosition: 'calc(100% - 0.75rem) 0',
+  },
+  '.cm-line.cm-styled-quote-line.cm-styled-list-line': {
+    paddingInline: 'calc(var(--cm-quote-pad, 0.75rem) + min(var(--cm-list-indent, 0em), 45%) + var(--cm-list-marker, 0em)) 2px',
+    textIndent: 'calc(-1 * var(--cm-list-marker, 0em))',
+  },
 });
 
 function indentColumns(leading: string, tabSize: number): number {
@@ -157,12 +178,36 @@ function listLineDecoration(indentEm: number, markerEm: number): Decoration {
   });
 }
 
+function quoteLineDecoration(depth: number, indentEm: number): Decoration {
+  const clampedDepth = Math.min(Math.max(depth, 1), 6);
+  const styles: string[] = [];
+  if (clampedDepth > 1) styles.push(`--cm-quote-depth: ${clampedDepth}`);
+  if (indentEm > 0) styles.push(`--cm-quote-indent: ${formatEm(indentEm)}`);
+  return Decoration.line({
+    class: 'cm-styled-quote-line',
+    attributes: {
+      'data-quote-depth': String(clampedDepth),
+      ...(styles.length > 0 ? { style: `${styles.join('; ')};` } : {}),
+    },
+  });
+}
+
+function hasListAncestor(node: MarkdownNode): boolean {
+  for (let current = node.parent; current; current = current.parent) {
+    if (current.name === 'ListItem') return true;
+  }
+  return false;
+}
+
 function inlineDecorations(view: EditorView): StyledDecorations {
   const { state } = view;
   const visible = view.viewport;
   const decorations: Range<Decoration>[] = [];
   const atomic: Range<Decoration>[] = [];
   const inlineMarks: Range<Decoration>[] = [];
+  const quoteLines = new Map<number, { depth: number; indentEm: number }>();
+  const calloutLines = new Set<number>();
+  const lastQuoteEndByLine = new Map<number, number>();
   const markdownStart = frontmatterEnd(state);
 
   function conceal(from: number, to: number, inline: boolean, decoration: Decoration = hiddenMark) {
@@ -172,15 +217,51 @@ function inlineDecorations(view: EditorView): StyledDecorations {
     if (inline) inlineMarks.push(hiddenMark.range(from, to));
   }
 
+  function concealQuoteMark(quoteMark: MarkdownNode) {
+    const { from, to } = quoteMark;
+    if (from < markdownStart || to <= visible.from || from >= visible.to) return;
+    if (isCalloutHeaderQuoteMark(state, quoteMark)) return;
+    const line = state.doc.lineAt(from);
+    const space = /[ \t]/.test(state.sliceDoc(to, to + 1)) ? 1 : 0;
+    const end = to + space;
+    const prevEnd = lastQuoteEndByLine.get(line.number);
+    let replaceFrom = from;
+    if (prevEnd === undefined) {
+      if (/^[ \t]*$/.test(state.sliceDoc(line.from, from))) {
+        replaceFrom = line.from;
+      }
+    } else if (prevEnd <= from && /^[ \t]*$/.test(state.sliceDoc(prevEnd, from))) {
+      replaceFrom = prevEnd;
+    }
+    conceal(replaceFrom, end, false);
+    lastQuoteEndByLine.set(line.number, end);
+  }
+
   function applyListHangingIndent(lineFrom: number, markerStart: number, markerEm: number): number {
     const leading = state.sliceDoc(lineFrom, markerStart);
-    if (!/^[ \t]*$/.test(leading)) return markerStart;
-    const indentEm = indentColumns(leading, state.tabSize) * LIST_INDENT_STEP_EM;
-    decorations.push(listLineDecoration(indentEm, markerEm).range(lineFrom));
-    return lineFrom;
+    if (/^[ \t]*$/.test(leading)) {
+      const indentEm = indentColumns(leading, state.tabSize) * LIST_INDENT_STEP_EM;
+      decorations.push(listLineDecoration(indentEm, markerEm).range(lineFrom));
+      return lineFrom;
+    }
+    const prevQuoteEnd = lastQuoteEndByLine.get(state.doc.lineAt(lineFrom).number);
+    if (prevQuoteEnd !== undefined && prevQuoteEnd <= markerStart) {
+      const extraSpaces = state.sliceDoc(prevQuoteEnd, markerStart);
+      if (/^[ \t]*$/.test(extraSpaces)) {
+        const indentEm = indentColumns(extraSpaces, state.tabSize) * LIST_INDENT_STEP_EM;
+        decorations.push(listLineDecoration(indentEm, markerEm).range(lineFrom));
+        return prevQuoteEnd;
+      }
+    }
+    return markerStart;
   }
 
   function result(): StyledDecorations {
+    for (const [lineNumber, info] of quoteLines) {
+      if (!calloutLines.has(lineNumber)) {
+        decorations.push(quoteLineDecoration(info.depth, info.indentEm).range(state.doc.line(lineNumber).from));
+      }
+    }
     return {
       decorations: Decoration.set(decorations, true),
       atomic: Decoration.set(atomic, true),
@@ -196,10 +277,6 @@ function inlineDecorations(view: EditorView): StyledDecorations {
     }
   }
 
-  function hide(from: number, to: number) {
-    if (!selectionTouches(state, from, to)) decorations.push(hiddenMark.range(from, to));
-  }
-
   if (markdownStart > visible.from) lineStyles(0, markdownStart - 1, frontmatterLine);
   if (markdownStart > visible.to) return result();
 
@@ -210,6 +287,9 @@ function inlineDecorations(view: EditorView): StyledDecorations {
       if (to <= markdownStart || name === 'Frontmatter' || name === 'Table' || name === 'ObsidianComment') return false;
       if (name === 'FencedCode' || name === 'CodeBlock') {
         lineStyles(from, to, codeLine);
+        for (const quoteMark of node.getChildren('QuoteMark')) {
+          concealQuoteMark(quoteMark);
+        }
         return false;
       }
       if (name === 'TaskMarker') {
@@ -240,6 +320,8 @@ function inlineDecorations(view: EditorView): StyledDecorations {
       } else if (name === 'Blockquote') {
         const first = state.doc.lineAt(from);
         const prefix = calloutPrefix.exec(state.sliceDoc(from, first.to));
+        const firstNum = state.doc.lineAt(Math.max(visible.from, from)).number;
+        const lastNum = state.doc.lineAt(Math.min(visible.to, to)).number;
         if (prefix) {
           const kind = prefix[1]!.toLowerCase();
           const end = from + prefix[0].length;
@@ -249,6 +331,7 @@ function inlineDecorations(view: EditorView): StyledDecorations {
               : kind === 'tip' || kind === 'success' ? 'tip' : 'note';
           const body = Decoration.line({ class: 'cm-styled-callout', attributes: { 'data-kind': accent } });
           lineStyles(from, to, body);
+          for (let number = firstNum; number <= lastNum; number++) calloutLines.add(number);
           decorations.push(Decoration.line({ class: 'cm-styled-callout-header' }).range(first.from));
           decorations.push(Decoration.line({ class: 'cm-styled-callout-footer' }).range(last.from));
           if (!selectionTouches(state, from, end)) {
@@ -258,7 +341,20 @@ function inlineDecorations(view: EditorView): StyledDecorations {
             decorations.push(marker.range(from, end));
           }
         } else {
-          lineStyles(from, to, quoteLine);
+          const inList = hasListAncestor(node);
+          for (let number = firstNum; number <= lastNum; number++) {
+            const existing = quoteLines.get(number);
+            if (existing) {
+              existing.depth += 1;
+            } else {
+              let indentEm = 0;
+              if (inList) {
+                const lead = /^([ \t]+)>/.exec(state.doc.line(number).text);
+                if (lead) indentEm = indentColumns(lead[1]!, state.tabSize) * LIST_INDENT_STEP_EM;
+              }
+              quoteLines.set(number, { depth: 1, indentEm });
+            }
+          }
         }
       } else if (name === 'ListMark' && !node.parent?.getChild('Task')) {
         const list = node.parent?.parent?.name;
@@ -272,15 +368,7 @@ function inlineDecorations(view: EditorView): StyledDecorations {
           conceal(replaceFrom, to + space, false, Decoration.replace({ widget: new ListMarkWidget(text) }));
         }
       } else if (name === 'QuoteMark') {
-        let quote = node.parent;
-        while (quote && quote.name !== 'Blockquote') quote = quote.parent;
-        if (quote && from !== quote.from) {
-          const first = state.doc.lineAt(quote.from);
-          if (calloutPrefix.test(state.sliceDoc(quote.from, first.to))) {
-            const space = /[ \t]/.test(state.sliceDoc(to, to + 1)) ? 1 : 0;
-            hide(from, to + space);
-          }
-        }
+        concealQuoteMark(node);
       }
 
       const inline = inlineStyles.get(name);
@@ -331,6 +419,23 @@ function touching(set: RangeSet<Decoration>, position: number, side: -1 | 1) {
 }
 
 /**
+ * Unwraps the innermost concealed line marker (heading, list, task, or one
+ * blockquote level) when the bare caret sits right after it.
+ */
+export function unwrapLineMarker({ state, dispatch }: { state: EditorState; dispatch(tr: Transaction): void }): boolean {
+  const range = state.selection.main;
+  if (state.readOnly || !range.empty || state.selection.ranges.length > 1) return false;
+  const marker = lineMarker(state, range.head);
+  if (!marker || range.head !== marker.end || marker.end <= marker.deleteFrom) return false;
+  dispatch(state.update({
+    changes: { from: marker.deleteFrom, to: marker.end },
+    selection: EditorSelection.cursor(marker.deleteFrom),
+    userEvent: 'delete.backward',
+  }));
+  return true;
+}
+
+/**
  * Backspace or Delete beside a hidden inline marker edits the visible text
  * past it, so `**bold**|` + Backspace leaves `**bol**`, not `**bold`. Empty
  * marks turned on at the caret, `**|**`, go together.
@@ -341,17 +446,7 @@ function skipMarks(side: -1 | 1) {
     const { state } = view;
     const range = state.selection.main;
     if (!plugin || state.readOnly || !range.empty || state.selection.ranges.length > 1) return false;
-    if (side < 0) {
-      const marker = lineMarker(state, range.head);
-      if (marker && range.head === marker.end && marker.end > marker.start) {
-        view.dispatch({
-          changes: { from: marker.start, to: marker.end },
-          selection: EditorSelection.cursor(marker.start),
-          userEvent: 'delete.backward',
-        });
-        return true;
-      }
-    }
+    if (side < 0 && unwrapLineMarker(view)) return true;
     const marks = plugin.value.inlineMarks;
     const before = touching(marks, range.head, -1);
     const after = touching(marks, range.head, 1);
@@ -378,21 +473,119 @@ function skipMarks(side: -1 | 1) {
   };
 }
 
-/** Where a line's hidden heading, bullet, or task marker starts and the text after it begins. */
+/** Where a line's concealed leading heading, quote, bullet, or task markers start and end. */
 function lineMarker(state: EditorState, position: number) {
   const line = state.doc.lineAt(position);
-  const indent = /^[ \t]*/.exec(line.text)![0].length;
-  if (line.from + indent >= line.to || line.from < frontmatterEnd(state)) return null;
-  const node = syntaxTree(state).resolveInner(line.from + indent, 1);
-  const isHeading = node.name === 'HeaderMark' && node.parent?.name.startsWith('ATXHeading');
-  const taskMarker = node.name === 'ListMark' ? node.parent?.getChild('Task')?.getChild('TaskMarker') : null;
-  const isTask = Boolean(taskMarker && taskMarker.from >= line.from);
-  const isList = node.name === 'ListMark' && !node.parent?.getChild('Task')
-    && /^(Bullet|Ordered)List$/.test(node.parent?.parent?.name ?? '');
-  if (node.from !== line.from + indent || !(isHeading || isList || isTask)) return null;
-  const markerEnd = isTask ? taskMarker!.to : node.to;
-  const spaces = /^[ \t]*/.exec(state.sliceDoc(markerEnd, line.to))![0].length;
-  return { line, start: node.from, end: isHeading ? markerEnd + spaces : markerEnd + Math.min(spaces, 1) };
+  const markers = concealedLineMarkers(state, line);
+  if (markers.length === 0) return null;
+  const first = markers[0]!;
+  const last = markers[markers.length - 1]!;
+  return { line, start: first.start, deleteFrom: last.deleteFrom, end: last.end };
+}
+
+/**
+ * Pressing Return on an empty blockquote line (`> `, `> > `, `  > `) exits one
+ * quote level cleanly instead of inserting another `> ` line, inserting a blank
+ * separator line when needed so CommonMark lazy continuation does not absorb
+ * the next line typed back into the quote.
+ */
+export function exitEmptyBlockquote({ state, dispatch }: { state: EditorState; dispatch(tr: Transaction): void }): boolean {
+  if (state.readOnly) return false;
+  if (state.selection.ranges.length !== 1 || !state.selection.main.empty) return false;
+  if (completionStatus(state) !== null) return false;
+
+  const pos = state.selection.main.head;
+  const line = state.doc.lineAt(pos);
+  if (isInsideCodeBlock(state, pos)) return false;
+
+  const markers = concealedLineMarkers(state, line);
+  if (markers.length === 0) return false;
+  const last = markers[markers.length - 1]!;
+  if (last.kind !== 'quote') return false;
+  if (pos < last.start || /\S/.test(state.sliceDoc(last.end, line.to))) return false;
+
+  if (markers[0]!.kind !== 'quote') {
+    dispatch(state.update({
+      changes: { from: last.deleteFrom, to: line.to },
+      selection: EditorSelection.cursor(last.deleteFrom),
+      scrollIntoView: true,
+      userEvent: 'input',
+    }));
+    return true;
+  }
+
+  const depth = markers.length;
+  const prevLine = line.number > 1 ? state.doc.line(line.number - 1) : null;
+
+  if (depth >= 2) {
+    const outerPrefix = state.sliceDoc(line.from, last.deleteFrom);
+    const prevDepth = prevLine ? lineQuoteDepth(state, prevLine) : 0;
+    const prevMarkers = prevLine ? concealedLineMarkers(state, prevLine) : [];
+    const prevLastEnd = prevMarkers.length > 0 ? prevMarkers[prevMarkers.length - 1]!.end : prevLine?.from ?? 0;
+    const prevHasContent = prevLine !== null && /\S/.test(state.sliceDoc(prevLastEnd, prevLine.to));
+
+    if (prevLine && prevDepth >= depth && prevHasContent) {
+      const separator = outerPrefix.trimEnd();
+      const insert = separator + state.lineBreak + outerPrefix;
+      dispatch(state.update({
+        changes: { from: line.from, to: line.to, insert },
+        selection: EditorSelection.cursor(line.from + separator.length + 1 + outerPrefix.length),
+        scrollIntoView: true,
+        userEvent: 'input',
+      }));
+      return true;
+    }
+
+    dispatch(state.update({
+      changes: { from: last.deleteFrom, to: line.to },
+      selection: EditorSelection.cursor(last.deleteFrom),
+      scrollIntoView: true,
+      userEvent: 'input',
+    }));
+    return true;
+  }
+
+  const leadingIndent = state.sliceDoc(line.from, markers[0]!.start);
+  if (prevLine) {
+    const prevMarkers = concealedLineMarkers(state, prevLine);
+    const prevIsEmptySingleQuote =
+      prevMarkers.length === 1
+      && prevMarkers[0]!.kind === 'quote'
+      && state.sliceDoc(prevLine.from, prevMarkers[0]!.start) === leadingIndent
+      && !/\S/.test(state.sliceDoc(prevMarkers[0]!.end, prevLine.to));
+    if (prevIsEmptySingleQuote) {
+      const changes: ChangeSpec[] = [
+        { from: prevLine.from, to: prevLine.to, insert: '' },
+        { from: line.from, to: line.to, insert: leadingIndent },
+      ];
+      dispatch(state.update({
+        changes,
+        selection: EditorSelection.cursor(prevLine.from + 1 + leadingIndent.length),
+        scrollIntoView: true,
+        userEvent: 'input',
+      }));
+      return true;
+    }
+
+    if (lineQuoteDepth(state, prevLine) >= 1) {
+      const insert = state.lineBreak + leadingIndent;
+      dispatch(state.update({
+        changes: { from: line.from, to: line.to, insert },
+        selection: EditorSelection.cursor(line.from + 1 + leadingIndent.length),
+        scrollIntoView: true,
+        userEvent: 'input',
+      }));
+      return true;
+    }
+  }
+
+  dispatch(state.update({
+    changes: { from: markers[0]!.start, to: line.to },
+    selection: EditorSelection.cursor(markers[0]!.start),
+    scrollIntoView: true,
+    userEvent: 'input',
+  }));
+  return true;
 }
 
 /**
@@ -413,8 +606,8 @@ function leaveLineMarkerBack(view: EditorView) {
 }
 
 /**
- * Keeps a bare caret out of the gap before a hidden line marker, where typing
- * would break the heading, list, or task.
+ * Keeps a bare caret out of the gap before or inside concealed line markers,
+ * where typing would break the heading, quote, list, or task.
  */
 const caretAfterLineMarker = State.transactionFilter.of((transaction: Transaction) => {
   const selection = transaction.selection;
@@ -422,7 +615,7 @@ const caretAfterLineMarker = State.transactionFilter.of((transaction: Transactio
   const state = transaction.state;
   const head = selection.main.head;
   const marker = lineMarker(state, head);
-  if (!marker || head > marker.start || marker.end <= marker.start) return transaction;
+  if (!marker || head >= marker.end || marker.end <= marker.start) return transaction;
   if (marker.line.number > 1 && state.doc.line(marker.line.number - 1).from < frontmatterEnd(state)
     && !transaction.docChanged && transaction.startState.selection.main.empty
     && transaction.startState.selection.main.head === marker.end) {
@@ -450,9 +643,11 @@ export const styledMarkdown = [
   idleWidgets,
   inlinePreview,
   caretAfterLineMarker,
+  styledClipboard,
   listPaste,
   EditorView.atomicRanges.of((view) => view.plugin(inlinePreview)?.value.atomic ?? Decoration.none),
   Prec.highest(keymap.of([
+    { key: 'Enter', run: exitEmptyBlockquote },
     { key: 'ArrowLeft', run: leaveLineMarkerBack },
     { key: 'Backspace', run: skipMarks(-1) },
     { key: 'Delete', run: skipMarks(1) },

@@ -398,8 +398,15 @@ const standaloneEditorTheme = EditorView.theme({
   },
 });
 
+export type StandaloneEditorSurface = 'scratchpad' | 'workbench' | 'task';
+
+export const standaloneEditorSurface = Facet.define<StandaloneEditorSurface, StandaloneEditorSurface>({
+  combine: (values) => values[0] ?? 'task',
+});
+
 export interface StandaloneMarkdownStateConfig {
   doc: string;
+  surface?: StandaloneEditorSurface;
   scope?: StandaloneWikilinkScope;
   scopeCompartment?: Compartment;
   readOnly?: boolean;
@@ -413,6 +420,7 @@ export interface StandaloneMarkdownStateConfig {
 
 export function createStandaloneMarkdownState({
   doc,
+  surface = 'task',
   scope,
   scopeCompartment,
   readOnly = false,
@@ -430,6 +438,7 @@ export function createStandaloneMarkdownState({
     EditorView.editable.of(!readOnly),
   ];
   const extensions = [
+    standaloneEditorSurface.of(surface),
     EditorState.lineSeparator.of(lineSeparator),
     history(),
     drawSelection(),
@@ -573,6 +582,8 @@ export interface NoteMarkdownEditorProps {
 
 export interface StandaloneMarkdownEditorProps {
   standalone: true;
+  /** Identifies the standalone host surface so capabilities can vary cleanly per host. */
+  surface: StandaloneEditorSurface;
   /** Changing docKey replaces the source and its history inside the open editor. */
   docKey: string;
   userID: string;
@@ -612,6 +623,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
 }
 
 function StandaloneMarkdownEditor({
+  surface,
   docKey,
   userID,
   initialContent,
@@ -736,6 +748,7 @@ function StandaloneMarkdownEditor({
 
   const buildStandaloneState = useCallback((doc: string) => createStandaloneMarkdownState({
     doc,
+    surface,
     scope: scopeRef.current,
     scopeCompartment: scopeCompartment.current,
     readOnly: readOnlyRef.current,
@@ -748,7 +761,7 @@ function StandaloneMarkdownEditor({
       if (!trackFormatBarRef.current) return;
       setFormatState((current) => (sameFormatState(current, next) ? current : next));
     },
-  }), [ariaLabel, placeholder]);
+  }), [ariaLabel, placeholder, surface]);
 
   useLayoutEffect(() => {
     const host = hostRef.current;
@@ -837,6 +850,7 @@ function StandaloneMarkdownEditor({
         className={className ? `notes-editor-host notes-editor-standalone ${className}` : 'notes-editor-host notes-editor-standalone'}
         data-testid={testID}
         data-mode="styled"
+        data-editor-surface={surface}
       />
     </>
   );
