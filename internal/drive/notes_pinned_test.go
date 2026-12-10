@@ -216,20 +216,26 @@ func TestNoteFoldersPinnedCountExclusions(t *testing.T) {
 		t.Fatalf("pinned_count after moving 1 pinned note outside Notes/ = %d, want 2", got)
 	}
 
-	// 3. Exclude hidden notes (both an externally hidden pinned note and a stale
-	// note_pins row attached directly to a dotfile inside Notes/).
+	// 3. Exclude hidden/missing notes: renaming a pinned note to a dotfile leaves
+	// its original row hidden or missing, and attaching a stale pin row directly
+	// to a live dotfile (classification='hidden', missing_since=0) specifically
+	// exercises the classification='visible' exclusion.
 	if err := os.Rename(filepath.Join(storage, toHide.Path), filepath.Join(storage, "Notes", ".HideMe.md")); err != nil {
 		t.Fatalf("rename to hidden file: %v", err)
 	}
 	if err := f.TI.Instance.Drive().ScanExisting(t.Context()); err != nil {
 		t.Fatalf("ScanExisting after hiding note: %v", err)
 	}
-	var secretID string
+	var secretID, secretClass string
+	var secretMissing int64
 	if err := f.TI.DB.Reader().QueryRowContext(t.Context(),
-		`SELECT id FROM drive_items WHERE workspace_id = ? AND rel_path = 'Notes/.secret.md'`,
+		`SELECT id, classification, missing_since FROM drive_items WHERE workspace_id = ? AND rel_path = 'Notes/.secret.md'`,
 		f.Alice.WorkspaceID,
-	).Scan(&secretID); err != nil {
-		t.Fatalf("lookup hidden .secret.md item id: %v", err)
+	).Scan(&secretID, &secretClass, &secretMissing); err != nil {
+		t.Fatalf("lookup hidden .secret.md item: %v", err)
+	}
+	if secretClass != "hidden" || secretMissing != 0 {
+		t.Fatalf(".secret.md classification=%q missing_since=%d, want hidden / 0", secretClass, secretMissing)
 	}
 	if _, err := f.TI.DB.Writer().ExecContext(t.Context(),
 		`INSERT INTO note_pins(workspace_id, item_id) VALUES (?, ?) ON CONFLICT DO NOTHING`,

@@ -26,7 +26,7 @@ import { configuredShortcuts } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { useAddToTasksController } from '../tasks/add-to-tasks';
 import {
-  createNoteRequest, getNoteRequest, toMarkdownFilename, useNoteFolderStatus, useNotesList,
+  createNoteRequest, getNoteRequest, isPinnedNotesListQueryKey, toMarkdownFilename, useNoteFolderStatus, useNotesList,
   type ListedNote, type NoteDocument, type NoteFolder, type NoteList,
 } from './api';
 import type { NoteMenuActions } from './note-actions';
@@ -129,7 +129,14 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const searching = isNoteSearchActive(search);
 
   const listParentID = view.kind === 'folder' ? view.folder.id : undefined;
-  const notesQuery = useNotesList(userID, prefs.sort, listParentID, Boolean(listParentID), true, Boolean(root) && !deletedView, view.kind === 'pinned');
+  const notesQuery = useNotesList(userID, {
+    sort: prefs.sort,
+    parentID: listParentID,
+    direct: Boolean(listParentID),
+    preview: true,
+    enabled: Boolean(root) && !deletedView,
+    pinned: view.kind === 'pinned',
+  });
   const rawNotes = useMemo(() => notesQuery.data?.pages.flatMap((page) => page.items ?? []) ?? [], [notesQuery.data]);
   const pinnedNotes = useMemo(() => rawNotes.filter((note) => note.pinned), [rawNotes]);
   const otherNotes = useMemo(() => rawNotes.filter((note) => !note.pinned), [rawNotes]);
@@ -444,7 +451,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   function patchCachedPins(ids: ReadonlySet<string>, nextPinned: boolean) {
     for (const [key, existing] of queryClient.getQueriesData<InfiniteData<NoteList>>({ queryKey: ['notes', userID, 'list'] })) {
       if (!existing) continue;
-      const isPinnedList = key[7] === true;
+      const isPinnedList = isPinnedNotesListQueryKey(key);
       queryClient.setQueryData<InfiniteData<NoteList>>(key, {
         ...existing,
         pages: existing.pages.map((page) => ({
@@ -459,14 +466,27 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     }
   }
 
+  function nextPinnedFocusAfterUnpin(targetIDs: ReadonlySet<string>): string | undefined {
+    if (view.kind !== 'pinned' || targetIDs.size === 0) return undefined;
+    const allIDs = [...document.querySelectorAll<HTMLElement>('[data-testid="notes-list"] [data-note-id]')]
+      .map((row) => row.dataset.noteId)
+      .filter((id): id is string => Boolean(id));
+    const lastIdx = allIDs.reduce((last, id, idx) => (targetIDs.has(id) ? idx : last), -1);
+    const firstIdx = allIDs.findIndex((id) => targetIDs.has(id));
+    if (firstIdx < 0) return undefined;
+    return allIDs.slice(lastIdx + 1).find((id) => !targetIDs.has(id))
+      ?? allIDs.slice(0, firstIdx).reverse().find((id) => !targetIDs.has(id));
+  }
+
   const pin = useMutation({
-    mutationFn: async (note: Pick<ListedNote, 'id' | 'pinned'>) => {
+    mutationFn: async (note: Pick<ListedNote, 'id' | 'pinned'> & { focusNext?: string }) => {
       checkResponse(await apiClient.PUT('/api/v1/notes/{id}/pin', {
         params: { path: { id: note.id } }, body: { pinned: !note.pinned },
       }));
     },
     onSuccess: (_data, note) => {
       patchCachedPins(new Set([note.id]), !note.pinned);
+      if (note.focusNext) setRowFocus(note.focusNext);
       return Promise.all([
         queryClient.invalidateQueries({ queryKey: ['notes', userID, 'list'] }),
         queryClient.invalidateQueries({ queryKey: ['notes', userID, 'folders'] }),
@@ -475,7 +495,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   });
 
   const batchPin = useMutation({
-    mutationFn: async ({ notes: targetNotes, pinned }: { notes: readonly ListedNote[]; pinned: boolean }) => {
+    mutationFn: async ({ notes: targetNotes, pinned }: { notes: readonly ListedNote[]; pinned: boolean; focusNext?: string }) => {
       const toChange = targetNotes.filter((note) => note.pinned !== pinned);
       await Promise.all(
         toChange.map(async (note) => {
@@ -488,6 +508,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     },
     onSuccess: (_data, variables) => {
       patchCachedPins(new Set(variables.notes.map((note) => note.id)), variables.pinned);
+      if (variables.focusNext) setRowFocus(variables.focusNext);
       return Promise.all([
         queryClient.invalidateQueries({ queryKey: ['notes', userID, 'list'] }),
         queryClient.invalidateQueries({ queryKey: ['notes', userID, 'folders'] }),
@@ -803,7 +824,11 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     const open = note.id === noteID;
     return {
       pinned,
-      pin: () => pin.mutate({ id: note.id, pinned }),
+      pin: () => pin.mutate({
+        id: note.id,
+        pinned,
+        focusNext: fromList && pinned ? nextPinnedFocusAfterUnpin(new Set([note.id])) : undefined,
+      }),
       rename: canDelete ? () => {
         if (open && editor.current) editor.current.focusTitle();
         else {
@@ -830,7 +855,11 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     const allPinned = selected.length > 0 && selected.every((note) => note.pinned);
     return {
       pinned: allPinned,
-      pin: () => batchPin.mutate({ notes: selected, pinned: !allPinned }),
+      pin: () => batchPin.mutate({
+        notes: selected,
+        pinned: !allPinned,
+        focusNext: allPinned ? nextPinnedFocusAfterUnpin(new Set(selected.map((note) => note.id))) : undefined,
+      }),
       move: canDelete ? () => setMoving([...selected]) : undefined,
       remove: canDelete ? () => void removeNotes(selected, true) : undefined,
     };
@@ -1091,7 +1120,11 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
               icon={Pin}
               label={allSelectedPinned ? 'Unpin' : 'Pin'}
               disabled={pin.isPending || batchPin.isPending}
-              onClick={() => batchPin.mutate({ notes: selection.selectedItems, pinned: !allSelectedPinned })}
+              onClick={() => batchPin.mutate({
+                notes: selection.selectedItems,
+                pinned: !allSelectedPinned,
+                focusNext: allSelectedPinned ? nextPinnedFocusAfterUnpin(new Set(selection.selectedItems.map((note) => note.id))) : undefined,
+              })}
             />
             {canDelete && (
               <IconButton
@@ -1134,7 +1167,11 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
             comfortable={prefs.layout === 'comfortable'}
             canDrag={canDelete}
             linkIn={linkIn}
-            pin={(note) => pin.mutate(note)}
+            pin={(note) => pin.mutate({
+              id: note.id,
+              pinned: note.pinned,
+              focusNext: note.pinned ? nextPinnedFocusAfterUnpin(new Set([note.id])) : undefined,
+            })}
             pinPending={pin.isPending || batchPin.isPending}
             startDrag={(event, note) => {
               if (!canDelete || dropMove.isPending) {

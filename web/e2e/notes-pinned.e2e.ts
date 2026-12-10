@@ -88,10 +88,13 @@ test.describe('Pinned Notes view', () => {
       await expect(list.locator('#notes-group-pinned')).toHaveCount(0);
     }
 
-    // Unpinning inside Pinned immediately removes the note and updates the count badge.
-    await list.getByRole('button', { name: 'Unpin Top', exact: true }).click();
+    // Unpinning inside Pinned via keyboard immediately removes the note, moves focus to the next row, and updates the count badge.
+    const unpinTop = list.getByRole('button', { name: 'Unpin Top', exact: true });
+    await unpinTop.focus();
+    await page.keyboard.press('Enter');
     await expect(list.locator('.notes-list-title')).toHaveText(['Zulu']);
     await expect(pinnedNav.locator('.notes-count')).toHaveText('1');
+    await expect(list.getByRole('link', { name: /^Zulu/ })).toBeFocused();
 
     await list.getByRole('button', { name: 'Unpin Zulu', exact: true }).click();
     await expect(list.locator('.notes-list-title')).toHaveCount(0);

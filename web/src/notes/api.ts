@@ -86,17 +86,42 @@ export function useNoteTags(
   });
 }
 
-export function useNotesList(
-  userID: string,
-  sort: NotesSort,
-  parentID?: string,
-  direct = false,
-  preview = false,
-  enabled = true,
-  pinned = false,
-) {
+export interface NotesListQueryParams {
+  parentID: string | null;
+  sort: NotesSort;
+  direct: boolean;
+  preview: boolean;
+  pinned: boolean;
+}
+
+export function notesListQueryKey(userID: string, params: NotesListQueryParams) {
+  return ['notes', userID, 'list', params] as const;
+}
+
+export function isPinnedNotesListQueryKey(key: QueryKey): boolean {
+  const params = key[3];
+  return (
+    key[0] === 'notes' &&
+    key[2] === 'list' &&
+    typeof params === 'object' &&
+    params !== null &&
+    (params as Partial<NotesListQueryParams>).pinned === true
+  );
+}
+
+export interface UseNotesListOptions {
+  sort: NotesSort;
+  parentID?: string;
+  direct?: boolean;
+  preview?: boolean;
+  enabled?: boolean;
+  pinned?: boolean;
+}
+
+export function useNotesList(userID: string, options: UseNotesListOptions) {
+  const { sort, parentID, direct = false, preview = false, enabled = true, pinned = false } = options;
   return useInfiniteQuery<NoteList, Error, InfiniteData<NoteList>, QueryKey, string | undefined>({
-    queryKey: ['notes', userID, 'list', parentID ?? null, sort, direct, preview, pinned],
+    queryKey: notesListQueryKey(userID, { parentID: parentID ?? null, sort, direct, preview, pinned }),
     enabled,
     initialPageParam: undefined,
     retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
