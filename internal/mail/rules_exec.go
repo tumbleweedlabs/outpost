@@ -120,6 +120,7 @@ func ruleEvalMessageFromRow(m sqlcgen.MailMessage) RuleEvalMessage {
 		Cc:              decodeAddressSlice(m.CcJson),
 		Subject:         m.Subject,
 		TextBody:        m.TextBody,
+		BodyUnavailable: m.BodyFetched == 0 && m.TextBody == "",
 		HasAttachments:  m.HasAttachments != 0,
 		ListID:          m.ListID,
 		ListUnsubscribe: m.ListUnsubscribe,
