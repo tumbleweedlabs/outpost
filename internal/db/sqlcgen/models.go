@@ -747,6 +747,8 @@ type MailIdentity struct {
 	Version            int64  `json:"version"`
 	CreatedAt          string `json:"created_at"`
 	UpdatedAt          string `json:"updated_at"`
+	NewSignatureID     string `json:"new_signature_id"`
+	ReplySignatureID   string `json:"reply_signature_id"`
 }
 
 type MailMessage struct {
@@ -855,6 +857,17 @@ type MailRemoteImageSender struct {
 
 type MailSearchUpdate struct {
 	ID string `json:"id"`
+}
+
+type MailSignature struct {
+	ID          string `json:"id"`
+	WorkspaceID string `json:"workspace_id"`
+	Name        string `json:"name"`
+	BodyHtml    string `json:"body_html"`
+	BodyText    string `json:"body_text"`
+	Version     int64  `json:"version"`
+	CreatedAt   string `json:"created_at"`
+	UpdatedAt   string `json:"updated_at"`
 }
 
 type MailSnooze struct {
