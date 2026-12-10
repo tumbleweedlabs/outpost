@@ -16,7 +16,7 @@ test.describe('Settings at desktop size', () => {
       await expect(nav.getByRole('heading', { name: group, exact: true })).toBeVisible();
     }
     await expect(nav.getByRole('link')).toHaveText([
-      'Profile & Appearance', 'Security', 'Mail', 'Calendar', 'Calendar & Contacts', 'Tasks', 'Notes', 'Notifications', 'Storage', 'Keyboard shortcuts',
+      'Profile & Appearance', 'Security', 'Mail', 'Calendar', 'Calendar & Contacts', 'Tasks', 'Notes', 'Date & time', 'Notifications', 'Storage', 'Keyboard shortcuts',
     ]);
     // The list route shows Profile beside the list on desktop.
     await expect(page.getByTestId('profile-settings')).toBeVisible();
@@ -41,7 +41,7 @@ test.describe('Settings at desktop size', () => {
     await expect(nav.getByRole('link', { name: 'Security' })).toHaveAttribute('aria-current', 'page');
     for (const [path, heading] of [
       ['/settings/storage', 'Storage'], ['/settings/mail', 'Mail'], ['/settings/calendar', 'Calendar'], ['/settings/tasks', 'Tasks'], ['/settings/notes', 'Notes'],
-      ['/settings/notifications', 'Notifications'], ['/settings/security', 'Security'], ['/settings/shortcuts', 'Keyboard shortcuts'],
+      ['/settings/date-time', 'Date & time'], ['/settings/notifications', 'Notifications'], ['/settings/security', 'Security'], ['/settings/shortcuts', 'Keyboard shortcuts'],
     ] as const) {
       await page.goto(path);
       await expect(page.getByRole('heading', { level: 1, name: heading, exact: true })).toBeVisible();
@@ -72,10 +72,18 @@ test.describe('Settings at desktop size', () => {
     await page.keyboard.press('Control+k');
     await searchInput.fill('week starts');
     await dropdown.getByRole('option', { name: /Week starts on/ }).click();
-    await expect(page).toHaveURL(origin + '/settings/calendar#calendar-week-start');
+    await expect(page).toHaveURL(origin + '/settings/date-time#date-time-week-start');
     const weekStart = page.getByRole('combobox', { name: 'Week starts on', exact: true });
     await expect(weekStart).toBeFocused();
     await expect(weekStart).toBeInViewport();
+
+    await page.keyboard.press('Control+k');
+    await searchInput.fill('date format');
+    await dropdown.getByRole('option', { name: /Date format/ }).click();
+    await expect(page).toHaveURL(origin + '/settings/date-time#date-time-date-format');
+    const dateFormat = page.getByRole('combobox', { name: 'Date format', exact: true });
+    await expect(dateFormat).toBeFocused();
+    await expect(dateFormat).toBeInViewport();
 
     await page.keyboard.press('Control+k');
     await searchInput.fill('settings: calendar');
@@ -652,6 +660,117 @@ test.describe('Settings at desktop size', () => {
     await dropdown.getByRole('option', { name: /Auto-archive finished tasks/ }).click();
     await expect(page).toHaveURL(origin + '/settings/tasks#tasks-auto-archive');
     await expect(autoArchive).toBeFocused();
+  });
+
+  test('Date & time settings configures time zone, date format, time format, and week start, redirects legacy anchors, and persists', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/setup', admin);
+    await page.clock.setFixedTime(new Date('2026-12-09T14:30:00Z'));
+
+    // Legacy Calendar anchors redirect cleanly to /settings/date-time and focus their controls.
+    await page.goto('/settings/calendar#calendar-time-zone');
+    await expect(page).toHaveURL(origin + '/settings/date-time#date-time-zone');
+    await expect(page.getByRole('heading', { level: 1, name: 'Date & time', exact: true })).toBeVisible();
+    await expect(page.getByTestId('date-time-zone-input')).toBeFocused();
+
+    await page.goto('/settings/calendar#calendar-time-format');
+    await expect(page).toHaveURL(origin + '/settings/date-time#date-time-time-format');
+    await expect(page.getByTestId('date-time-time-format-select')).toBeFocused();
+
+    await page.goto('/settings/calendar#calendar-week-start');
+    await expect(page).toHaveURL(origin + '/settings/date-time#date-time-week-start');
+    await expect(page.getByTestId('date-time-week-start-select')).toBeFocused();
+
+    // Calendar settings keeps Calendar-specific options and no longer renders moved Date & time controls.
+    await page.goto('/settings/calendar');
+    await expect(page.getByTestId('calendar-default-select')).toBeVisible();
+    await expect(page.getByRole('combobox', { name: 'Time zone', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('combobox', { name: 'Time format', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('combobox', { name: 'Week starts on', exact: true })).toHaveCount(0);
+    await page.getByRole('link', { name: 'Date & time', exact: true }).first().click();
+    await expect(page).toHaveURL(origin + '/settings/date-time');
+
+    const zoneInput = page.getByTestId('date-time-zone-input');
+    const dateFormatSelect = page.getByTestId('date-time-date-format-select');
+    const timeFormatSelect = page.getByTestId('date-time-time-format-select');
+    const weekStartSelect = page.getByTestId('date-time-week-start-select');
+    const previewShort = page.getByTestId('date-time-preview-short');
+    const previewNumeric = page.getByTestId('date-time-preview-numeric');
+    const previewTime = page.getByTestId('date-time-preview-time');
+    const previewDateTime = page.getByTestId('date-time-preview-datetime');
+
+    await expect(zoneInput).toBeEnabled();
+    await expect(zoneInput).toHaveValue(/Browser auto-detect/);
+    await expect(dateFormatSelect).toHaveValue('auto');
+    await expect(timeFormatSelect).toHaveValue('12h');
+    await expect(weekStartSelect).toHaveValue('sunday');
+
+    const waitPrefPatch = () => page.waitForResponse((response) =>
+      response.url().endsWith('/api/v1/me/preferences') && response.request().method() === 'PATCH' && response.ok(),
+    );
+
+    // Pick UTC via the searchable combobox so live preview values are deterministic.
+    let patch = waitPrefPatch();
+    await zoneInput.fill('UTC');
+    await page.getByRole('option', { name: /Coordinated Universal Time — UTC/ }).click();
+    await patch;
+    await expect(zoneInput).toHaveValue('Coordinated Universal Time — UTC');
+    await expect(page.locator('#date-time-zone .saved-mark-text')).toBeVisible();
+    await expect(previewTime).toHaveText('2:30 PM');
+
+    // Switch Date format to DD/MM/YYYY and Time format to 24h; live preview updates immediately.
+    patch = waitPrefPatch();
+    await dateFormatSelect.selectOption('dmy');
+    await patch;
+    await expect(previewShort).toHaveText('9 Dec');
+    await expect(previewNumeric).toHaveText('09/12/2026');
+
+    patch = waitPrefPatch();
+    await timeFormatSelect.selectOption('24h');
+    await patch;
+    await expect(previewTime).toHaveText('14:30');
+    await expect(previewDateTime).toHaveText('9 Dec 2026, 14:30');
+
+    // Switch Date format to YYYY-MM-DD and Week starts on to Monday.
+    patch = waitPrefPatch();
+    await dateFormatSelect.selectOption('ymd');
+    await patch;
+    await expect(previewShort).toHaveText('2026-12-09');
+    await expect(previewNumeric).toHaveText('2026-12-09');
+    await expect(previewDateTime).toHaveText('2026-12-09, 14:30');
+
+    patch = waitPrefPatch();
+    await weekStartSelect.selectOption('monday');
+    await patch;
+
+    // Reload and verify all preferences persist.
+    await page.reload();
+    await expect(zoneInput).toHaveValue('Coordinated Universal Time — UTC');
+    await expect(dateFormatSelect).toHaveValue('ymd');
+    await expect(timeFormatSelect).toHaveValue('24h');
+    await expect(weekStartSelect).toHaveValue('monday');
+    await expect(previewDateTime).toHaveText('2026-12-09, 14:30');
+
+    // Resetting to browser auto-detect clears calendar_timezone cleanly.
+    patch = waitPrefPatch();
+    await page.getByTestId('date-time-zone-reset').click();
+    await patch;
+    await expect(zoneInput).toHaveValue(/Browser auto-detect/);
+    await expect(page.getByTestId('date-time-zone-reset')).toHaveCount(0);
+
+    // Renders cleanly without horizontal overflow across all 3 Surface styles and Light/Dark modes.
+    for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+      for (const mode of ['light', 'dark'] as const) {
+        const res = await context.request.patch(origin + '/api/v1/me/preferences', {
+          headers: { Origin: origin },
+          data: { surface, mode },
+        });
+        expect(res.ok()).toBe(true);
+        await page.reload();
+        await expect(page.getByTestId('date-time-preview')).toBeVisible();
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+        expect(overflow).toBeLessThanOrEqual(1);
+      }
+    }
   });
 
   test('Surface styles visibly differentiate Inset & Cards, Inset & Flat, and Flat Architectural on multi-pane Pillars', async ({ page, context, origin }) => {

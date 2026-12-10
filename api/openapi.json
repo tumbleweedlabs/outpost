@@ -10312,6 +10312,16 @@
             ],
             "type": "string"
           },
+          "date_format": {
+            "description": "Date display format across the Workspace.",
+            "enum": [
+              "auto",
+              "mdy",
+              "dmy",
+              "ymd"
+            ],
+            "type": "string"
+          },
           "drive_layout": {
             "enum": [
               "list",
@@ -10595,6 +10605,16 @@
             ],
             "type": "string"
           },
+          "date_format": {
+            "description": "Date display format across the Workspace: auto (browser locale), mdy (MM/DD/YYYY), dmy (DD/MM/YYYY), or ymd (YYYY-MM-DD).",
+            "enum": [
+              "auto",
+              "mdy",
+              "dmy",
+              "ymd"
+            ],
+            "type": "string"
+          },
           "drive_layout": {
             "description": "Default Drive layout for folders without a media default or saved override.",
             "enum": [
@@ -10840,6 +10860,7 @@
           "calendar_week_start",
           "calendar_time_format",
           "calendar_timezone",
+          "date_format",
           "calendar_birthdays_enabled",
           "calendar_birthdays_visible",
           "calendar_tasks_enabled",
