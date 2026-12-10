@@ -14,9 +14,8 @@ import (
 )
 
 const (
-	maxIdentityName          = 128
-	maxIdentitySignatureHTML = 64 << 10
-	maxIdentitiesPerAccount  = 50
+	maxIdentityName         = 128
+	maxIdentitiesPerAccount = 50
 )
 
 var (
@@ -30,16 +29,19 @@ var (
 )
 
 // MailIdentityResource is a Sending Identity: one From address a Mail Account
-// sends as, with the name, Reply-To and signature that go with it.
+// sends as, with the name, Reply-To and default signatures that go with it.
 type MailIdentityResource struct {
 	ID                 string `json:"id" doc:"Identity identifier (sid_...)."`
 	AccountID          string `json:"account_id" doc:"The Mail Account that sends as this address (mac_...)."`
 	Email              string `json:"email" doc:"The From address."`
 	DisplayName        string `json:"display_name" doc:"The From name. Empty sends with the User's own display name."`
 	ReplyTo            string `json:"reply_to" doc:"The Reply-To address, or empty for none."`
-	SignatureHTML      string `json:"signature_html" doc:"The signature, cleaned like a composed body."`
-	SignatureText      string `json:"signature_text" doc:"The signature as plain text, for plain-text messages."`
-	SignatureOnReplies bool   `json:"signature_on_replies" doc:"Also add the signature to replies and forwards, not only new messages."`
+	NewSignatureID     string `json:"new_signature_id" doc:"Default signature for new messages (sig_...), or empty for none."`
+	ReplySignatureID   string `json:"reply_signature_id" doc:"Default signature for replies and forwards (sig_...), or empty for none."`
+	NewSignatureHTML   string `json:"new_signature_html" doc:"Resolved HTML of the default signature for new messages, or empty."`
+	NewSignatureText   string `json:"new_signature_text" doc:"Resolved plain text of the default signature for new messages, or empty."`
+	ReplySignatureHTML string `json:"reply_signature_html" doc:"Resolved HTML of the default signature for replies and forwards, or empty."`
+	ReplySignatureText string `json:"reply_signature_text" doc:"Resolved plain text of the default signature for replies and forwards, or empty."`
 	IsPrimary          bool   `json:"is_primary" doc:"The account's own address. It can't be removed and its email can't change."`
 	ETag               string `json:"etag"`
 	CreatedAt          string `json:"created_at"`
@@ -48,37 +50,60 @@ type MailIdentityResource struct {
 
 // IdentityParams are the fields of a new identity.
 type IdentityParams struct {
-	AccountID          string
-	Email              string
-	DisplayName        string
-	ReplyTo            string
-	SignatureHTML      string
-	SignatureOnReplies *bool
+	AccountID        string
+	Email            string
+	DisplayName      string
+	ReplyTo          string
+	NewSignatureID   string
+	ReplySignatureID string
 }
 
 // IdentityPatch changes the fields that are set.
 type IdentityPatch struct {
-	Email              *string
-	DisplayName        *string
-	ReplyTo            *string
-	SignatureHTML      *string
-	SignatureOnReplies *bool
+	Email            *string
+	DisplayName      *string
+	ReplyTo          *string
+	NewSignatureID   *string
+	ReplySignatureID *string
 }
 
 func mailIdentityETag(identityID string, version int64) string {
 	return fmt.Sprintf(`"%s-%d"`, identityID, version)
 }
 
-func identityFromRow(r sqlcgen.MailIdentity) MailIdentityResource {
+func identityFromRow(r sqlcgen.MailIdentity, newSig, replySig sqlcgen.MailSignature) MailIdentityResource {
 	return MailIdentityResource{
 		ID:                 r.ID,
 		AccountID:          r.MailAccountID,
 		Email:              r.Email,
 		DisplayName:        r.DisplayName,
 		ReplyTo:            r.ReplyTo,
-		SignatureHTML:      r.SignatureHtml,
-		SignatureText:      r.SignatureText,
-		SignatureOnReplies: r.SignatureOnReplies,
+		NewSignatureID:     r.NewSignatureID,
+		ReplySignatureID:   r.ReplySignatureID,
+		NewSignatureHTML:   newSig.BodyHtml,
+		NewSignatureText:   newSig.BodyText,
+		ReplySignatureHTML: replySig.BodyHtml,
+		ReplySignatureText: replySig.BodyText,
+		IsPrimary:          r.IsPrimary,
+		ETag:               mailIdentityETag(r.ID, r.Version),
+		CreatedAt:          r.CreatedAt,
+		UpdatedAt:          r.UpdatedAt,
+	}
+}
+
+func identityFromJoinedRow(r sqlcgen.ListMailIdentitiesWithSignaturesRow) MailIdentityResource {
+	return MailIdentityResource{
+		ID:                 r.ID,
+		AccountID:          r.MailAccountID,
+		Email:              r.Email,
+		DisplayName:        r.DisplayName,
+		ReplyTo:            r.ReplyTo,
+		NewSignatureID:     r.NewSignatureID,
+		ReplySignatureID:   r.ReplySignatureID,
+		NewSignatureHTML:   r.NewSignatureHtml,
+		NewSignatureText:   r.NewSignatureText,
+		ReplySignatureHTML: r.ReplySignatureHtml,
+		ReplySignatureText: r.ReplySignatureText,
 		IsPrimary:          r.IsPrimary,
 		ETag:               mailIdentityETag(r.ID, r.Version),
 		CreatedAt:          r.CreatedAt,
@@ -88,15 +113,15 @@ func identityFromRow(r sqlcgen.MailIdentity) MailIdentityResource {
 
 // identityFields is an identity's checked, stored form.
 type identityFields struct {
-	email, displayName, replyTo, signatureHTML, signatureText string
+	email, displayName, replyTo string
 }
 
 // checkIdentityFields checks what the User typed before it can reach a
-// header: the addresses must be single bare addresses, the name loses any
-// control character, and the signature is cleaned like a composed body.
-func checkIdentityFields(email, displayName, replyTo, signatureHTML string) (identityFields, error) {
+// header: the addresses must be single bare addresses and the name loses any
+// control character.
+func checkIdentityFields(email, displayName, replyTo string) (identityFields, error) {
 	var out identityFields
-	if !utf8.ValidString(email) || !utf8.ValidString(displayName) || !utf8.ValidString(replyTo) || !utf8.ValidString(signatureHTML) {
+	if !utf8.ValidString(email) || !utf8.ValidString(displayName) || !utf8.ValidString(replyTo) {
 		return out, fmt.Errorf("%w: the text is not valid UTF-8", ErrInvalidIdentity)
 	}
 	a, err := checkAddress(MailAddress{Address: email})
@@ -115,10 +140,6 @@ func checkIdentityFields(email, displayName, replyTo, signatureHTML string) (ide
 	if utf8.RuneCountInString(out.displayName) > maxIdentityName {
 		return out, fmt.Errorf("%w: the name is longer than %d characters", ErrInvalidIdentity, maxIdentityName)
 	}
-	if len(signatureHTML) > maxIdentitySignatureHTML {
-		return out, fmt.Errorf("%w: the signature is too long", ErrInvalidIdentity)
-	}
-	out.signatureHTML, out.signatureText = cleanSignature(signatureHTML)
 	return out, nil
 }
 
@@ -136,16 +157,36 @@ func cleanSignature(raw string) (htmlOut, text string) {
 	return renderChildren(frag).String(), text
 }
 
+func resolveOptionalSignatureTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, signatureID string) (sqlcgen.MailSignature, error) {
+	signatureID = strings.TrimSpace(signatureID)
+	if signatureID == "" {
+		return sqlcgen.MailSignature{}, nil
+	}
+	return requireSignatureTx(ctx, q, workspaceID, signatureID)
+}
+
+func lookupOptionalSignatureTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, signatureID string) (sqlcgen.MailSignature, error) {
+	signatureID = strings.TrimSpace(signatureID)
+	if signatureID == "" {
+		return sqlcgen.MailSignature{}, nil
+	}
+	row, err := q.GetMailSignature(ctx, sqlcgen.GetMailSignatureParams{WorkspaceID: workspaceID, ID: signatureID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return sqlcgen.MailSignature{}, nil
+	}
+	return row, err
+}
+
 // ListIdentities returns every identity of every Mail Account in the
 // Workspace, grouped by account with its primary identity first.
 func (s *Service) ListIdentities(ctx context.Context, workspaceID string) ([]MailIdentityResource, error) {
-	rows, err := s.store.Queries().ListMailIdentities(ctx, workspaceID)
+	rows, err := s.store.Queries().ListMailIdentitiesWithSignatures(ctx, workspaceID)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]MailIdentityResource, len(rows))
 	for i, r := range rows {
-		out[i] = identityFromRow(r)
+		out[i] = identityFromJoinedRow(r)
 	}
 	return out, nil
 }
@@ -170,13 +211,9 @@ func (s *Service) CreateIdentity(ctx context.Context, workspaceID, userID string
 	if !id.IsValid(id.PrefixMailAccount, in.AccountID) {
 		return MailIdentityResource{}, ErrAccountNotFound
 	}
-	fields, err := checkIdentityFields(in.Email, in.DisplayName, in.ReplyTo, in.SignatureHTML)
+	fields, err := checkIdentityFields(in.Email, in.DisplayName, in.ReplyTo)
 	if err != nil {
 		return MailIdentityResource{}, err
-	}
-	onReplies := true
-	if in.SignatureOnReplies != nil {
-		onReplies = *in.SignatureOnReplies
 	}
 	var out MailIdentityResource
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
@@ -202,28 +239,40 @@ func (s *Service) CreateIdentity(ctx context.Context, workspaceID, userID string
 				return ErrIdentityExists
 			}
 		}
+		newSig, err := resolveOptionalSignatureTx(ctx, q, workspaceID, in.NewSignatureID)
+		if err != nil {
+			return err
+		}
+		var replySig sqlcgen.MailSignature
+		if trimmedReply := strings.TrimSpace(in.ReplySignatureID); trimmedReply != "" && trimmedReply == newSig.ID {
+			replySig = newSig
+		} else {
+			replySig, err = resolveOptionalSignatureTx(ctx, q, workspaceID, in.ReplySignatureID)
+			if err != nil {
+				return err
+			}
+		}
 		identityID, err := id.New(id.PrefixSendingIdentity)
 		if err != nil {
 			return err
 		}
 		now := db.FormatTime(s.clock.Now().UTC())
 		row, err := q.CreateMailIdentity(ctx, sqlcgen.CreateMailIdentityParams{
-			ID:                 identityID,
-			WorkspaceID:        workspaceID,
-			MailAccountID:      acct.ID,
-			Email:              fields.email,
-			DisplayName:        fields.displayName,
-			ReplyTo:            fields.replyTo,
-			SignatureHtml:      fields.signatureHTML,
-			SignatureText:      fields.signatureText,
-			SignatureOnReplies: onReplies,
-			CreatedAt:          now,
-			UpdatedAt:          now,
+			ID:               identityID,
+			WorkspaceID:      workspaceID,
+			MailAccountID:    acct.ID,
+			Email:            fields.email,
+			DisplayName:      fields.displayName,
+			ReplyTo:          fields.replyTo,
+			NewSignatureID:   newSig.ID,
+			ReplySignatureID: replySig.ID,
+			CreatedAt:        now,
+			UpdatedAt:        now,
 		})
 		if err != nil {
 			return err
 		}
-		out = identityFromRow(row)
+		out = identityFromRow(row, newSig, replySig)
 		return nil
 	})
 	return out, err
@@ -259,7 +308,7 @@ func (s *Service) UpdateIdentity(ctx context.Context, workspaceID, userID, ident
 		if !etagMatches(ifMatch, currentETag) {
 			return &VersionConflictError{CurrentETag: currentETag}
 		}
-		email, name, replyTo, sig, onReplies := current.Email, current.DisplayName, current.ReplyTo, current.SignatureHtml, current.SignatureOnReplies
+		email, name, replyTo := current.Email, current.DisplayName, current.ReplyTo
 		if patch.Email != nil {
 			if current.IsPrimary && !strings.EqualFold(strings.TrimSpace(*patch.Email), current.Email) {
 				return fmt.Errorf("%w: the account's own address can't change", ErrInvalidIdentity)
@@ -274,13 +323,31 @@ func (s *Service) UpdateIdentity(ctx context.Context, workspaceID, userID, ident
 		if patch.ReplyTo != nil {
 			replyTo = *patch.ReplyTo
 		}
-		if patch.SignatureHTML != nil {
-			sig = *patch.SignatureHTML
+		fields, err := checkIdentityFields(email, name, replyTo)
+		if err != nil {
+			return err
 		}
-		if patch.SignatureOnReplies != nil {
-			onReplies = *patch.SignatureOnReplies
+		var newSig sqlcgen.MailSignature
+		if patch.NewSignatureID != nil {
+			newSig, err = resolveOptionalSignatureTx(ctx, q, workspaceID, *patch.NewSignatureID)
+		} else {
+			newSig, err = lookupOptionalSignatureTx(ctx, q, workspaceID, current.NewSignatureID)
 		}
-		fields, err := checkIdentityFields(email, name, replyTo, sig)
+		if err != nil {
+			return err
+		}
+		var replySig sqlcgen.MailSignature
+		if patch.ReplySignatureID != nil {
+			if trimmedReply := strings.TrimSpace(*patch.ReplySignatureID); trimmedReply != "" && trimmedReply == newSig.ID {
+				replySig = newSig
+			} else {
+				replySig, err = resolveOptionalSignatureTx(ctx, q, workspaceID, *patch.ReplySignatureID)
+			}
+		} else if current.ReplySignatureID != "" && current.ReplySignatureID == newSig.ID {
+			replySig = newSig
+		} else {
+			replySig, err = lookupOptionalSignatureTx(ctx, q, workspaceID, current.ReplySignatureID)
+		}
 		if err != nil {
 			return err
 		}
@@ -298,16 +365,15 @@ func (s *Service) UpdateIdentity(ctx context.Context, workspaceID, userID, ident
 			}
 		}
 		row, err := q.UpdateMailIdentity(ctx, sqlcgen.UpdateMailIdentityParams{
-			Email:              fields.email,
-			DisplayName:        fields.displayName,
-			ReplyTo:            fields.replyTo,
-			SignatureHtml:      fields.signatureHTML,
-			SignatureText:      fields.signatureText,
-			SignatureOnReplies: onReplies,
-			UpdatedAt:          db.FormatTime(s.clock.Now().UTC()),
-			WorkspaceID:        workspaceID,
-			ID:                 current.ID,
-			Version:            current.Version,
+			Email:            fields.email,
+			DisplayName:      fields.displayName,
+			ReplyTo:          fields.replyTo,
+			NewSignatureID:   newSig.ID,
+			ReplySignatureID: replySig.ID,
+			UpdatedAt:        db.FormatTime(s.clock.Now().UTC()),
+			WorkspaceID:      workspaceID,
+			ID:               current.ID,
+			Version:          current.Version,
 		})
 		if errors.Is(err, sql.ErrNoRows) {
 			return &VersionConflictError{CurrentETag: currentETag}
@@ -315,7 +381,7 @@ func (s *Service) UpdateIdentity(ctx context.Context, workspaceID, userID, ident
 		if err != nil {
 			return err
 		}
-		out = identityFromRow(row)
+		out = identityFromRow(row, newSig, replySig)
 		return nil
 	})
 	return out, err

@@ -42,7 +42,8 @@ export async function openReply(
   return openCompose({
     accountID: seed.account_id,
     identityID: seed.identity_id,
-    // The identity's signature, above the quote, when it adds one to replies.
+    // The identity's reply signature, above the quote, when one is configured.
+    replySignatureID: seed.reply_signature_id || undefined,
     bodyHTML: seed.body_html,
     bodyText: seed.body_text,
     to: (seed.to ?? []).map(fromAddress),
