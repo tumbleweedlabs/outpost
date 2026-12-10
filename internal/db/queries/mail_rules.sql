@@ -78,3 +78,46 @@ WHERE workspace_id = sqlc.arg(workspace_id)
 DELETE FROM mail_rules
 WHERE workspace_id = sqlc.arg(workspace_id)
   AND mail_account_id = sqlc.arg(mail_account_id);
+
+-- name: ListEnabledMailRules :many
+SELECT *
+FROM mail_rules
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND enabled = 1
+ORDER BY position ASC, id ASC;
+
+-- name: RecordMailRuleMatches :exec
+UPDATE mail_rules
+SET match_count = match_count + sqlc.arg(match_delta),
+    last_matched_at = CASE
+        WHEN last_matched_at IS NULL OR last_matched_at < sqlc.arg(last_matched_at)
+        THEN sqlc.arg(last_matched_at)
+        ELSE last_matched_at
+    END
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND id = sqlc.arg(id);
+
+-- name: ListMailInboxMessagesForRuleRun :many
+SELECT m.*
+FROM mail_messages m
+JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
+WHERE m.workspace_id = sqlc.arg(workspace_id)
+  AND f.role = 'inbox'
+  AND m.is_draft = 0
+  AND (sqlc.arg(mail_account_id) = '' OR m.mail_account_id = sqlc.arg(mail_account_id))
+ORDER BY m.received_at DESC, m.id DESC
+LIMIT sqlc.arg(scan_limit);
+
+-- name: BackfillMailMessageListHeaders :exec
+UPDATE mail_messages
+SET list_id = CASE WHEN list_id = '' THEN sqlc.arg(list_id) ELSE list_id END,
+    list_unsubscribe = CASE WHEN list_unsubscribe = '' THEN sqlc.arg(list_unsubscribe) ELSE list_unsubscribe END
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND id = sqlc.arg(id)
+  AND (list_id = '' OR list_unsubscribe = '');
+
+-- name: WorkspaceHasAnyMailDrafts :one
+SELECT CAST(
+    EXISTS (SELECT 1 FROM mail_drafts d WHERE d.workspace_id = sqlc.arg(workspace_id))
+    OR EXISTS (SELECT 1 FROM mail_messages m WHERE m.workspace_id = sqlc.arg(workspace_id) AND m.is_draft = 1)
+AS INTEGER) AS has_drafts;

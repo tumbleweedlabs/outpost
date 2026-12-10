@@ -4,6 +4,7 @@ import {
   Clock,
   Code2,
   Ellipsis,
+  Filter,
   FolderInput,
   Forward,
   Inbox,
@@ -63,6 +64,8 @@ interface MailThreadBarProps {
   addToTasksPhoneItems?: ReactNode;
   /** Cross-Pillar "Add to calendar" action navigating to `/calendar` with subject + sender. */
   onAddToCalendar?: () => void;
+  /** Opens the shared Mail Rule dialog pre-filled from the active message. */
+  onCreateRule?: () => void;
   onViewSource?: () => void;
   onPrint?: () => void;
   /**
@@ -101,6 +104,7 @@ type DesktopActionID =
   | 'spam'
   | 'delete_secondary'
   | 'print'
+  | 'create_rule'
   | 'view_source';
 
 type DesktopAction =
@@ -150,6 +154,7 @@ function MailDesktopBar({
   snooze,
   addToTasks,
   onAddToCalendar,
+  onCreateRule,
   onViewSource,
   onPrint,
 }: MailThreadBarProps) {
@@ -423,6 +428,20 @@ function MailDesktopBar({
     });
   }
 
+  if (onCreateRule) {
+    actions.push({
+      id: 'create_rule',
+      group: 'secondary',
+      tier: 'menu-only',
+      renderMenuItem: () => (
+        <MenuItem key="create_rule" className="menu-item" onClick={onCreateRule}>
+          <Filter size={16} strokeWidth={1.5} aria-hidden="true" />
+          Create rule…
+        </MenuItem>
+      ),
+    });
+  }
+
   if (onViewSource) {
     actions.push({
       id: 'view_source',
@@ -459,6 +478,7 @@ function MailDesktopBar({
       hasSpam,
       hasSecondaryDelete,
       Boolean(onPrint),
+      Boolean(onCreateRule),
       Boolean(onViewSource),
     ],
   );
@@ -670,6 +690,7 @@ function MailPhoneBar({
   snooze,
   addToTasksPhoneItems,
   onAddToCalendar,
+  onCreateRule,
   onViewSource,
   onPrint,
   phone,
@@ -793,7 +814,13 @@ function MailPhoneBar({
             {slot.label}
           </MenuItem>
         ))}
-        {(onViewSource || onPrint) && <MenuSeparator className="menu-separator" />}
+        {(onCreateRule || onViewSource || onPrint) && <MenuSeparator className="menu-separator" />}
+        {onCreateRule && (
+          <MenuItem className="menu-item" onClick={onCreateRule}>
+            <Filter size={16} strokeWidth={1.5} aria-hidden="true" />
+            Create rule…
+          </MenuItem>
+        )}
         {onViewSource && (
           <MenuItem className="menu-item" onClick={onViewSource}>
             <Code2 size={16} strokeWidth={1.5} aria-hidden="true" />
