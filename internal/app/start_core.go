@@ -7,6 +7,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/adminstream"
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
+	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
@@ -72,7 +73,7 @@ func (i *Instance) startCoreServices(
 	authSvc, err := auth.NewService(auth.Options{
 		Store:          store,
 		Crypto:         cryptoSvc,
-		Drive:          driveSvc,
+		Drive:          newWorkspaceStorageBridge(driveSvc, settingsSvc),
 		Provisioners:   startingCollections(i.clock),
 		Clock:          i.clock,
 		Config:         i.Config,
@@ -119,4 +120,105 @@ func (i *Instance) startCoreServices(
 		return nil, nil, nil, nil, fmt.Errorf("app: init provider oauth service: %w", err)
 	}
 	return mailerSvc, settingsSvc, authSvc, providerOAuthSvc, nil
+}
+
+// workspaceStorageBridge adapts Drive and Settings to auth.WorkspaceStorageLifecycle
+// so internal/auth stays decoupled from internal/drive and internal/settings.
+type workspaceStorageBridge struct {
+	drive    *drive.Service
+	settings *settings.Service
+}
+
+func newWorkspaceStorageBridge(driveSvc *drive.Service, settingsSvc *settings.Service) auth.WorkspaceStorageLifecycle {
+	if driveSvc == nil {
+		return nil
+	}
+	return &workspaceStorageBridge{drive: driveSvc, settings: settingsSvc}
+}
+
+func (b *workspaceStorageBridge) AllocateSlug(ctx context.Context, q *sqlcgen.Queries, username string) (string, error) {
+	return b.drive.AllocateSlug(ctx, q, username)
+}
+
+func (b *workspaceStorageBridge) ProvisionNewTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, slug string) error {
+	return b.drive.ProvisionNewTx(ctx, q, workspaceID, slug)
+}
+
+func (b *workspaceStorageBridge) pendingDefaults() (string, *config.S3Settings, error) {
+	if b.settings == nil {
+		return "", nil, nil
+	}
+	return b.settings.PendingStorageDefaults()
+}
+
+func (b *workspaceStorageBridge) PrepareStorageAssignment(ctx context.Context, assignment auth.StorageAssignment) (auth.PreparedStorageAssignment, error) {
+	nextDefaultLocal, pendingS3, err := b.pendingDefaults()
+	if err != nil {
+		return nil, err
+	}
+	update := drive.WorkspaceStorageUpdate{
+		Backend:   assignment.Backend,
+		LocalRoot: assignment.LocalRoot,
+	}
+	if assignment.S3 != nil {
+		update.S3 = &drive.WorkspaceS3Patch{
+			Write:           assignment.S3.Write,
+			Delete:          assignment.S3.Delete,
+			Endpoint:        assignment.S3.Endpoint,
+			Region:          assignment.S3.Region,
+			Bucket:          assignment.S3.Bucket,
+			Prefix:          assignment.S3.Prefix,
+			PathStyle:       assignment.S3.PathStyle,
+			AccessKeyID:     assignment.S3.AccessKeyID,
+			SecretAccessKey: assignment.S3.SecretAccessKey,
+		}
+	}
+	prepared, err := b.drive.PrepareNewWorkspaceStorage(ctx, update, nextDefaultLocal, pendingS3)
+	if err != nil || prepared == nil {
+		return nil, err
+	}
+	return prepared, nil
+}
+
+func (b *workspaceStorageBridge) WithStorageProvisioningLock(workspaceID string, fn func() error) error {
+	run := func() error {
+		return b.drive.WithStorageUpdateLock(workspaceID, fn)
+	}
+	if b.settings != nil {
+		return b.settings.WithOperationalSettingsLock(run)
+	}
+	return run()
+}
+
+func (b *workspaceStorageBridge) ProvisionNewWithStorageTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	userID, workspaceID, slug string,
+	prepared auth.PreparedStorageAssignment,
+) (func(), error) {
+	var drivePrepared *drive.PreparedWorkspaceStorage
+	if prepared != nil {
+		p, ok := prepared.(*drive.PreparedWorkspaceStorage)
+		if !ok {
+			return nil, fmt.Errorf("app: unexpected prepared storage assignment type %T", prepared)
+		}
+		drivePrepared = p
+	}
+	nextDefaultLocal, pendingS3, err := b.pendingDefaults()
+	if err != nil {
+		return nil, err
+	}
+	return b.drive.ProvisionNewWithStorageTx(ctx, q, userID, workspaceID, slug, drivePrepared, nextDefaultLocal, pendingS3)
+}
+
+func (b *workspaceStorageBridge) RequireIdleS3StorageTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) error {
+	return b.drive.RequireIdleS3StorageTx(ctx, q, workspaceID)
+}
+
+func (b *workspaceStorageBridge) DeleteWorkspaceSearchIndexTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) error {
+	return b.drive.DeleteWorkspaceSearchIndexTx(ctx, q, workspaceID)
+}
+
+func (b *workspaceStorageBridge) DeleteWorkspaceScratchpad(workspaceID string) error {
+	return b.drive.DeleteWorkspaceScratchpad(workspaceID)
 }

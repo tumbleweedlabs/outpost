@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
@@ -336,15 +337,31 @@ func (s *Service) buildS3Discovery(ctx context.Context, workspaceID, listPrefix 
 }
 
 func (s *Service) resolveS3WorkspaceForRead(ctx context.Context, workspaceID string) (s3WorkspaceTarget, bool, error) {
-	slug, err := s.store.Queries().GetDriveStorageSlug(ctx, workspaceID)
+	wsRow, err := s.store.Queries().GetWorkspaceStorage(ctx, workspaceID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s3WorkspaceTarget{}, false, ErrNotFound
 	}
 	if err != nil {
 		return s3WorkspaceTarget{}, false, err
 	}
-	target, ok := s.resolveS3Target(workspaceID, slug)
-	return target, ok, nil
+	slug := wsRow.StorageSlug
+	if target, isS3, decided := s.resolveS3TargetCached(workspaceID, slug); decided {
+		return target, isS3, nil
+	}
+	if wsRow.LocalRootOverride != "" {
+		return s3WorkspaceTarget{}, false, nil
+	}
+	if target, ok, err := s.loadWorkspaceS3OverrideFromDB(ctx, workspaceID); err != nil || ok {
+		return target, ok, err
+	}
+	if s.defaultBackend == StorageBackendS3 {
+		return s3WorkspaceTarget{
+			cfg:    s.defaultS3,
+			prefix: config.S3WorkspacePrefix(s.defaultS3.Prefix, slug),
+			source: config.SourceDefault,
+		}, true, nil
+	}
+	return s3WorkspaceTarget{}, false, nil
 }
 
 func (s *Service) reconcileS3ReadStat(ctx context.Context, workspaceID string, row sqlcgen.DriveItem, entry storageEntry, err error) sqlcgen.DriveItem {

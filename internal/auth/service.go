@@ -67,11 +67,64 @@ func (e *RateLimitedError) Unwrap() error { return ErrRateLimited }
 // leaves no half-made account behind.
 type WorkspaceProvisioner func(ctx context.Context, q *sqlcgen.Queries, workspaceID string) error
 
+// StorageS3Assignment supplies S3-compatible storage override settings for a
+// newly created Workspace.
+type StorageS3Assignment struct {
+	Write           *bool   `json:"write,omitempty" doc:"Allow uploads and edits. Read access is required."`
+	Delete          *bool   `json:"delete,omitempty" doc:"Allow removals and relocations. Requires write."`
+	Endpoint        string  `json:"endpoint" minLength:"1" maxLength:"2048"`
+	Region          string  `json:"region,omitempty" maxLength:"128"`
+	Bucket          string  `json:"bucket" minLength:"1" maxLength:"255"`
+	Prefix          string  `json:"prefix,omitempty" maxLength:"1024"`
+	PathStyle       *bool   `json:"path_style,omitempty"`
+	AccessKeyID     *string `json:"access_key_id,omitempty" maxLength:"512" writeOnly:"true"`
+	SecretAccessKey *string `json:"secret_access_key,omitempty" maxLength:"4096" writeOnly:"true"`
+}
+
+// StorageAssignment describes an optional initial Storage Backend override for
+// a newly created Workspace ("default", "local", or "s3").
+type StorageAssignment struct {
+	Backend   string               `json:"backend,omitempty" enum:"default,local,s3" doc:"Storage override mode. Omit to infer from local_root or s3."`
+	LocalRoot string               `json:"local_root,omitempty" maxLength:"4096" doc:"Existing absolute directory on the server. Leave empty to use the Instance default."`
+	S3        *StorageS3Assignment `json:"s3,omitempty" doc:"Dedicated S3-compatible bucket/prefix override with credentials."`
+}
+
+// EffectiveBackend returns the inferred storage backend ("default", "local", or
+// "s3") for audit metadata without mutating or validating the assignment.
+func (a StorageAssignment) EffectiveBackend() string {
+	mode := strings.ToLower(strings.TrimSpace(a.Backend))
+	if mode != "" {
+		return mode
+	}
+	switch {
+	case a.S3 != nil:
+		return "s3"
+	case a.LocalRoot != "":
+		return "local"
+	default:
+		return "default"
+	}
+}
+
+// IsDefault reports whether the assignment explicitly or implicitly selects the
+// Instance default Storage Backend with no override fields set.
+func (a StorageAssignment) IsDefault() bool {
+	mode := strings.ToLower(strings.TrimSpace(a.Backend))
+	return (mode == "" || mode == "default") && a.LocalRoot == "" && a.S3 == nil
+}
+
+// PreparedStorageAssignment is an opaque handle to a validated and pre-verified
+// Workspace storage assignment prepared outside WriteTx.
+type PreparedStorageAssignment any
+
 // WorkspaceStorageLifecycle is the narrow Drive seam authentication uses when
 // creating or deleting a Workspace.
 type WorkspaceStorageLifecycle interface {
 	AllocateSlug(ctx context.Context, q *sqlcgen.Queries, username string) (string, error)
 	ProvisionNewTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, slug string) error
+	PrepareStorageAssignment(ctx context.Context, assignment StorageAssignment) (PreparedStorageAssignment, error)
+	WithStorageProvisioningLock(workspaceID string, fn func() error) error
+	ProvisionNewWithStorageTx(ctx context.Context, q *sqlcgen.Queries, userID, workspaceID, slug string, prepared PreparedStorageAssignment) (func(), error)
 	RequireIdleS3StorageTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) error
 	DeleteWorkspaceSearchIndexTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) error
 	DeleteWorkspaceScratchpad(workspaceID string) error
