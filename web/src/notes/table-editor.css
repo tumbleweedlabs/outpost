@@ -34,20 +34,6 @@
     pointer-events: auto;
   }
 
-  @media (hover: hover) {
-    .outpost-cm-styled .cm-table-editor:hover .cm-table-controls {
-      opacity: 1;
-      pointer-events: auto;
-    }
-  }
-
-  @media (hover: none) {
-    .outpost-cm-styled .cm-table-controls {
-      opacity: 1;
-      pointer-events: auto;
-    }
-  }
-
   :root[data-surface="inset"] .outpost-cm-styled .cm-table-controls {
     border-radius: 0.5rem;
     background: var(--bg-elevated);

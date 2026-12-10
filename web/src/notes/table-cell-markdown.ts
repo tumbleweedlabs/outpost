@@ -437,36 +437,46 @@ function appendInlineDOM(
         break;
       }
       case 'item-link': {
-        const button = doc.createElement('button');
-        button.type = 'button';
-        button.className = 'cm-styled-item-link-trigger cm-table-cell-item-link';
-        button.dataset.itemKind = node.parsed.kind;
-        button.dataset.itemTargetId = node.parsed.targetID;
-        button.title = `Open ${KIND_LABELS[node.parsed.kind]}: ${node.plainLabel}`;
-        button.setAttribute('aria-description', `${KIND_LABELS[node.parsed.kind]} link`);
-
         const icon = createItemKindIcon(doc, node.parsed.kind);
         const labelSpan = doc.createElement('span');
         labelSpan.className = 'cm-styled-item-link-label';
         appendInlineDOM(doc, labelSpan, node.children, handlers);
-        button.append(icon, labelSpan);
 
-        let pending = false;
-        button.addEventListener('click', (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          if (pending || !handlers.openItemLink) return;
-          pending = true;
-          button.dataset.resolving = 'true';
-          button.setAttribute('aria-busy', 'true');
-          Promise.resolve(handlers.openItemLink(node.parsed, node.plainLabel)).finally(() => {
-            pending = false;
-            delete button.dataset.resolving;
-            button.removeAttribute('aria-busy');
+        if (handlers.openItemLink) {
+          const openItemLink = handlers.openItemLink;
+          const button = doc.createElement('button');
+          button.type = 'button';
+          button.className = 'cm-styled-item-link-trigger cm-table-cell-item-link';
+          button.dataset.itemKind = node.parsed.kind;
+          button.dataset.itemTargetId = node.parsed.targetID;
+          button.title = `Open ${KIND_LABELS[node.parsed.kind]}: ${node.plainLabel}`;
+          button.setAttribute('aria-description', `${KIND_LABELS[node.parsed.kind]} link`);
+          button.append(icon, labelSpan);
+
+          let pending = false;
+          button.addEventListener('click', (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            if (pending) return;
+            pending = true;
+            button.dataset.resolving = 'true';
+            button.setAttribute('aria-busy', 'true');
+            Promise.resolve(openItemLink(node.parsed, node.plainLabel)).finally(() => {
+              pending = false;
+              delete button.dataset.resolving;
+              button.removeAttribute('aria-busy');
+            });
           });
-        });
 
-        parent.append(button);
+          parent.append(button);
+        } else {
+          const span = doc.createElement('span');
+          span.className = 'cm-styled-item-link-trigger cm-table-cell-item-link';
+          span.dataset.itemKind = node.parsed.kind;
+          span.dataset.itemTargetId = node.parsed.targetID;
+          span.append(icon, labelSpan);
+          parent.append(span);
+        }
         break;
       }
       case 'wikilink': {

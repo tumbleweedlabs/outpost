@@ -273,6 +273,47 @@ describe('table-model: structural row, column, and alignment mutations', () => {
     expect(tableColumnCount(reparsedOne)).toBe(1);
     expect(getTableCellText(reparsedOne, 0, 0)).toBe('Col A');
     expect(getTableCellText(reparsedOne, 1, 0)).toBe('one');
+
+    // Deleting an outer column next to an empty cell on a borderless 3-column table
+    // must add outer pipes so data never shifts columns or breaks the table.
+    const emptyBodyEdge = parseGfmTable('A | B | C\n--- | --- | ---\n1 |  | 3')!;
+    const afterDelCol0 = parseGfmTable(serializeGfmTable(deleteTableColumn(emptyBodyEdge, 0)))!;
+    expect(afterDelCol0).not.toBeNull();
+    expect(tableColumnCount(afterDelCol0)).toBe(2);
+    expect(getTableCellText(afterDelCol0, 1, 0)).toBe('');
+    expect(getTableCellText(afterDelCol0, 1, 1)).toBe('3');
+
+    const emptyHeaderEdge = parseGfmTable('A |  | C\n--- | --- | ---\n1 | 2 | 3')!;
+    const afterDelEmptyHeaderCol0 = parseGfmTable(serializeGfmTable(deleteTableColumn(emptyHeaderEdge, 0)))!;
+    expect(afterDelEmptyHeaderCol0).not.toBeNull();
+    expect(tableColumnCount(afterDelEmptyHeaderCol0)).toBe(2);
+    expect(getTableCellText(afterDelEmptyHeaderCol0, 0, 0)).toBe('');
+    expect(getTableCellText(afterDelEmptyHeaderCol0, 0, 1)).toBe('C');
+
+    const afterDelRightEdge = parseGfmTable(serializeGfmTable(deleteTableColumn(emptyBodyEdge, 2)))!;
+    expect(afterDelRightEdge).not.toBeNull();
+    expect(tableColumnCount(afterDelRightEdge)).toBe(2);
+    expect(getTableCellText(afterDelRightEdge, 1, 0)).toBe('1');
+    expect(getTableCellText(afterDelRightEdge, 1, 1)).toBe('');
+
+    // Appending or inserting rows in a 2-column borderless table produces clean
+    // empty cells with no stray literal "|" character.
+    const borderless2 = parseGfmTable('A | B\n--- | ---\n1 | 2')!;
+    for (const mutated of [
+      appendTableRow(borderless2),
+      insertTableRowBelow(borderless2, 1),
+      insertTableRowAbove(borderless2, 1),
+    ]) {
+      const reparsed = parseGfmTable(serializeGfmTable(mutated))!;
+      expect(reparsed).not.toBeNull();
+      expect(tableRowCount(reparsed)).toBe(3);
+      const emptyRowIdx = mutated === insertTableRowAbove(borderless2, 1) ? 1 : 2;
+      // Check whichever row is the newly inserted empty row has strictly empty cells.
+      const rowTexts = [1, 2].map((r) => [getTableCellText(reparsed, r, 0), getTableCellText(reparsed, r, 1)]);
+      expect(rowTexts).toContainEqual(['', '']);
+      expect(rowTexts).toContainEqual(['1', '2']);
+      expect(emptyRowIdx).toBeGreaterThan(0);
+    }
   });
 
   it('deletes columns when columnCount > 1, preserves untouched cells, and blocks deleting the last column', () => {

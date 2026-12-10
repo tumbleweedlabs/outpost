@@ -388,12 +388,24 @@ describe('insertTable', () => {
     expect(e.text).toBe('Alpha\r\nBeta');
   });
 
-  it('inserts cleanly after an existing table instead of corrupting it when the caret sits inside a table', () => {
+  it('inserts cleanly after an existing table instead of corrupting it in both Styled and Raw modes (and inside quoted tables)', () => {
     const initial = '| A | B |\n| --- | --- |\n| 1 | 2 |';
-    const e = editor(initial, 4, 4, 'styled');
-    e.run(insertTable);
-    expect(e.text).toBe(`${initial}\n\n| Column A | Column B |\n| --- | --- |\n|  |  |`);
-    expect(e.state.field(tableEditorField).tables).toHaveLength(2);
+    for (const mode of ['styled', 'raw'] as const) {
+      const e = editor(initial, 4, 4, mode);
+      e.run(insertTable);
+      expect(e.text).toBe(`${initial}\n\n| Column A | Column B |\n| --- | --- |\n|  |  |`);
+      const { from, to } = e.state.selection.main;
+      expect(e.state.sliceDoc(from, to)).toBe('Column A');
+      if (mode === 'styled') {
+        expect(e.state.field(tableEditorField).tables).toHaveLength(2);
+      }
+    }
+
+    // Quoted table: inserts cleanly after the enclosing blockquote without splitting it.
+    const quoted = '> | A | B |\n> | --- | --- |\n> | 1 | 2 |';
+    const q = editor(quoted, 6, 6, 'styled');
+    q.run(insertTable);
+    expect(q.text).toBe(`${quoted}\n\n| Column A | Column B |\n| --- | --- |\n|  |  |`);
   });
 
   it('does nothing when the editor is read-only', () => {
