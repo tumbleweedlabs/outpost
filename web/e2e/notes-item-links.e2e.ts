@@ -20,7 +20,7 @@ test.describe('Styled mode external links and autolinks', () => {
       '',
       `Bare web: ${bareOriginUrl} and https://secure.example.test/info.`,
       'Angle: <https://angle.example.test/home> and mailto:team@example.test.',
-      'Unsafe: [Run JS](javascript:alert(1)) [Data](data:text/html,<script>alert(1)</script>) [VB](vbscript:msgbox(1)) [Item](outpost-item://task/T-01).',
+      'Unsafe: [Run JS](javascript:alert(1)) [Data](data:text/html,<script>alert(1)</script>) [VB](vbscript:msgbox(1)) [MCP](outpost://notes/123).',
       '',
       'Outpost Docs',
     ].join('\n');
@@ -37,8 +37,8 @@ test.describe('Styled mode external links and autolinks', () => {
     const bar = page.getByRole('toolbar', { name: 'Formatting', exact: true });
     await expect(editor).toContainText('Outpost Docs');
 
-    // 1. Dangerous schemes and outpost-item:// never render as clickable links.
-    for (const label of ['Run JS', 'Data', 'VB', 'Item']) {
+    // 1. Dangerous schemes and MCP outpost:// never render as clickable links.
+    for (const label of ['Run JS', 'Data', 'VB', 'MCP']) {
       await expect(editor.getByRole('link', { name: label })).toHaveCount(0);
     }
 
@@ -235,5 +235,325 @@ test.describe('Styled mode external links and autolinks', () => {
     await expect(padLink).toHaveAttribute('href', 'https://pad.example.test/');
     await expect(padLink).toHaveAttribute('target', '_blank');
     await expect(padLink).toHaveAttribute('rel', 'noopener noreferrer');
+  });
+});
+
+test.describe('Styled mode outpost-item:// Item Links', () => {
+  test.use({ driveSeed: admin });
+
+  test('renders outpost-item:// widgets with kind icons, hover/Edit reveal, Pillar navigation, trashed/deleted/disabled feedback, and Task description exclusion', async ({
+    page,
+    context,
+    origin,
+    dataDir,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+
+    // Seed real resources across Contacts, Tasks, Calendar, Drive, and Notes.
+    const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Team' });
+    const contact = await post<{ id: string }>(context, origin, `/address-books/${book.id}/contacts`, {
+      first_name: 'Dana',
+      last_name: 'Vance',
+      details: [{ kind: 'EMAIL', line: -1, label: 'Work', value: 'dana@example.test' }],
+    });
+
+    const liveTask = await post<{ id: string; ref: string; etag: string }>(context, origin, '/tasks', {
+      title: 'Finalize launch budget',
+    });
+    const trashedTask = await post<{ id: string; ref: string; etag: string }>(context, origin, '/tasks', {
+      title: 'Old errant task',
+    });
+    const deleteTaskRes = await context.request.delete(`${origin}/api/v1/tasks/${trashedTask.id}`, {
+      headers: { Origin: origin, 'If-Match': trashedTask.etag },
+    });
+    expect(deleteTaskRes.status()).toBe(204);
+
+    const cal = await post<{ id: string }>(context, origin, '/calendars', { name: 'Work' });
+    const recEvent = await post<{ id: string }>(context, origin, '/calendar/events', {
+      calendar_id: cal.id,
+      icalendar: [
+        'BEGIN:VCALENDAR',
+        'VERSION:2.0',
+        'PRODID:-//Outpost//Test//EN',
+        'BEGIN:VEVENT',
+        'UID:weekly-standup-e2e@example.test',
+        'DTSTAMP:20261201T090000Z',
+        'DTSTART:20261207T090000Z',
+        'DTEND:20261207T093000Z',
+        'RRULE:FREQ=WEEKLY;COUNT=5',
+        'SUMMARY:Weekly Standup',
+        'END:VEVENT',
+        'END:VCALENDAR',
+        '',
+      ].join('\r\n'),
+    });
+
+    const projectsFolder = await post<{ id: string }>(context, origin, '/drive/items/folders', { name: 'Projects' });
+    const destNote = await post<{ id: string }>(context, origin, '/notes', {
+      name: 'Destination.md',
+      content: '# Destination Note\n\nTarget note body.\n',
+    });
+    const destNoteID = destNote.id;
+
+    const driveRoot = join(dataDir, 'storage', 'users', 'drive-smoke');
+    await writeFile(join(driveRoot, 'Projects', 'brief.txt'), 'Launch brief contents\n');
+    await writeFile(join(driveRoot, 'old.txt'), 'Old file to trash\n');
+    await post(context, origin, '/drive/rescan');
+
+    let oldFileID: string | undefined;
+    await expect.poll(async () => {
+      const res = await context.request.get(`${origin}/api/v1/drive/items`);
+      if (!res.ok()) return undefined;
+      const items = (await res.json()).items as Array<{ id: string; name: string }> | undefined;
+      oldFileID = items?.find((i) => i.name === 'old.txt')?.id;
+      return oldFileID;
+    }, { timeout: 15_000 }).toBeTruthy();
+
+    let briefFileID: string | undefined;
+    await expect.poll(async () => {
+      const res = await context.request.get(`${origin}/api/v1/drive/items?parent_id=${projectsFolder.id}`);
+      if (!res.ok()) return undefined;
+      const items = (await res.json()).items as Array<{ id: string; name: string }> | undefined;
+      briefFileID = items?.find((i) => i.name === 'brief.txt')?.id;
+      return briefFileID;
+    }, { timeout: 15_000 }).toBeTruthy();
+
+    const trashRes = await context.request.post(`${origin}/api/v1/drive/trash`, {
+      headers: { Origin: origin, 'Content-Type': 'application/json' },
+      data: { item_ids: [oldFileID] },
+    });
+    expect(trashRes.status()).toBe(204);
+
+    const contactURI = `outpost-item://contact/${contact.id}`;
+    const taskURI = `outpost-item://task/${liveTask.ref}`;
+    const eventURI = `outpost-item://event/${recEvent.id}?uid=weekly-standup-e2e%40example.test&occ=2026-12-14T09%3A00%3A00Z&date=2026-12-14`;
+    const fileURI = `outpost-item://file/${briefFileID}`;
+    const folderURI = `outpost-item://file/${projectsFolder.id}`;
+    const noteURI = `outpost-item://note/${destNoteID}`;
+    const trashedFileURI = `outpost-item://file/${oldFileID}`;
+    const trashedTaskURI = `outpost-item://task/${trashedTask.ref}`;
+    const deletedContactURI = 'outpost-item://contact/cnt_00000000-0000-0000-0000-000000000000';
+    const disabledMailURI = 'outpost-item://email/msg_00000000-0000-0000-0000-000000000000';
+
+    const hostNote = await post<{ id: string }>(context, origin, '/notes', {
+      name: 'Item Links Hub.md',
+      content: [
+        '# Item Links Hub',
+        '',
+        `Contact: [Dana Vance](${contactURI})`,
+        `Task: [Finalize launch budget](${taskURI})`,
+        `Event: [Weekly Standup](${eventURI})`,
+        `File: [brief.txt](${fileURI})`,
+        `Folder: [Projects](${folderURI})`,
+        `Note: [Destination](${noteURI})`,
+        `Trashed file: [Old File](${trashedFileURI})`,
+        `Trashed task: [Old Task](${trashedTaskURI})`,
+        `Deleted contact: [Gone Contact](${deletedContactURI})`,
+        `Disabled mail: [Disabled Mail](${disabledMailURI})`,
+        '',
+        'Tail line',
+      ].join('\n'),
+    });
+
+    const openHostNote = async () => {
+      await page.goto(`/notes/${hostNote.id}`);
+      await expect(page.getByRole('textbox', { name: 'Note editor' })).toContainText('Tail line');
+    };
+
+    await openHostNote();
+    const editor = page.getByRole('textbox', { name: 'Note editor' });
+
+    // 1. URIs are hidden and every Pillar kind renders with its matching icon.
+    await expect(editor).not.toContainText('outpost-item://');
+    for (const [label, kind] of [
+      ['Dana Vance', 'contact'],
+      ['Finalize launch budget', 'task'],
+      ['Weekly Standup', 'event'],
+      ['brief.txt', 'file'],
+      ['Projects', 'file'],
+      ['Destination', 'note'],
+      ['Disabled Mail', 'email'],
+    ] as const) {
+      const trigger = editor.locator(`.cm-styled-item-link-trigger[data-item-kind="${kind}"]`, { hasText: label });
+      await expect(trigger).toBeVisible();
+      await expect(trigger.locator(`svg[data-item-icon="${kind}"]`)).toBeVisible();
+    }
+
+    // 2. Hover and focus show the Edit button; clicking Edit reveals raw Markdown; moving away re-conceals.
+    const contactTrigger = editor.locator('.cm-styled-item-link-trigger[data-item-kind="contact"]', { hasText: 'Dana Vance' });
+    const contactEdit = editor.getByRole('button', { name: 'Edit item link source: Dana Vance' });
+    await page.mouse.move(0, 0);
+    await expect(contactEdit).toHaveCSS('opacity', '0');
+    await contactTrigger.hover();
+    await expect(contactEdit).toHaveCSS('opacity', '1');
+    await contactEdit.click();
+    await expect(editor).toContainText(`[Dana Vance](${contactURI})`);
+    await expect(contactTrigger).toHaveCount(0);
+
+    // Move cursor to end to re-conceal, then verify focus reveals Edit and arrow keys reveal source.
+    await editor.press('ControlOrMeta+End');
+    await page.mouse.move(0, 0);
+    await expect(contactTrigger).toBeVisible();
+    await contactTrigger.focus();
+    await expect(contactEdit).toHaveCSS('opacity', '1');
+
+    // Arrow-key navigation into the disabled mail link on the line above the blank line reveals its Markdown source.
+    await editor.click();
+    await editor.press('ControlOrMeta+End');
+    await editor.press('ArrowUp');
+    await editor.press('ArrowLeft');
+    await expect(editor).toContainText(`[Disabled Mail](${disabledMailURI})`);
+
+    // Raw mode shows literal Markdown with zero item link widgets.
+    await editor.press('ControlOrMeta+e');
+    await expect(page.getByTestId('markdown-editor')).toHaveAttribute('data-mode', 'raw');
+    await expect(editor.locator('.cm-styled-item-link-trigger')).toHaveCount(0);
+    await expect(editor).toContainText(`[Dana Vance](${contactURI})`);
+    await editor.press('ControlOrMeta+e');
+    await expect(page.getByTestId('markdown-editor')).toHaveAttribute('data-mode', 'styled');
+    await editor.press('ControlOrMeta+End');
+    await expect(contactTrigger).toBeVisible();
+
+    // 3. Click-through navigation across live Pillars.
+    await contactTrigger.click();
+    await expect(page).toHaveURL(new RegExp(`/contacts\\?.*contact=${contact.id}`));
+    await expect(page.getByText('Dana Vance').first()).toBeVisible();
+
+    await openHostNote();
+    await editor.locator('.cm-styled-item-link-trigger[data-item-kind="task"]', { hasText: 'Finalize launch budget' }).click();
+    await expect(page).toHaveURL(new RegExp(`/tasks/${liveTask.ref}`));
+    await expect(page.getByTestId('task-dialog-main')).toBeVisible();
+
+    await openHostNote();
+    await editor.locator('.cm-styled-item-link-trigger[data-item-kind="event"]', { hasText: 'Weekly Standup' }).click();
+    await expect(page).toHaveURL(new RegExp(`/calendar\\?.*event=${recEvent.id}`));
+    expect(new URL(page.url()).searchParams.get('occurrence')).toBe('2026-12-14T09:00:00Z');
+    expect(new URL(page.url()).searchParams.get('occurrenceDate')).toBe('2026-12-14');
+
+    await openHostNote();
+    await editor.locator('.cm-styled-item-link-trigger[data-item-kind="file"]', { hasText: 'brief.txt' }).click();
+    await expect(page).toHaveURL(new RegExp(`/drive\\?.*preview=${briefFileID}`));
+
+    await openHostNote();
+    await editor.locator('.cm-styled-item-link-trigger[data-item-kind="file"]', { hasText: 'Projects' }).click();
+    await expect(page).toHaveURL(new RegExp(`/drive\\?.*folder=${projectsFolder.id}`));
+
+    await openHostNote();
+    await editor.locator('.cm-styled-item-link-trigger[data-item-kind="note"]', { hasText: 'Destination' }).click();
+    await expect(page).toHaveURL(new RegExp(`/notes/${destNoteID}`));
+    await expect(editor).toContainText('Target note body.');
+
+    // 4. Deleted, disabled-Pillar, and trashed feedback.
+    await openHostNote();
+    await editor.locator('.cm-styled-item-link-trigger[data-item-kind="contact"]', { hasText: 'Gone Contact' }).click();
+    await expect(page.getByTestId('toast').filter({ hasText: 'This contact was deleted.' })).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`/notes/${hostNote.id}`));
+
+    await page.route('**/api/v1/notes/resolve-item-link', async (route) => {
+      const body = route.request().postDataJSON() as { kind?: string };
+      if (body?.kind === 'email') {
+        await route.fulfill({
+          status: 503,
+          contentType: 'application/problem+json',
+          body: JSON.stringify({
+            type: 'urn:outpost:error:pillar_disabled',
+            title: 'Service Unavailable',
+            status: 503,
+            code: 'pillar_disabled',
+            detail: 'Email is turned off in this Workspace.',
+          }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+    await editor.locator('.cm-styled-item-link-trigger[data-item-kind="email"]', { hasText: 'Disabled Mail' }).click();
+    await expect(page.getByTestId('toast').filter({ hasText: 'Email is turned off in this Workspace.' })).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`/notes/${hostNote.id}`));
+    await page.unroute('**/api/v1/notes/resolve-item-link');
+
+    await editor.locator('.cm-styled-item-link-trigger[data-item-kind="file"]', { hasText: 'Old File' }).click();
+    await expect(page).toHaveURL(/\/drive\?.*view=trash/);
+    await expect(page.getByTestId('toast').filter({ hasText: 'This file is in Trash.' })).toBeVisible();
+
+    await openHostNote();
+    await editor.locator('.cm-styled-item-link-trigger[data-item-kind="task"]', { hasText: 'Old Task' }).click();
+    await expect(page).toHaveURL(new RegExp(`/tasks/${trashedTask.ref}\\?.*view=trash`));
+    await expect(page.getByTestId('toast').filter({ hasText: 'This task is in Trash.' })).toBeVisible();
+
+    // 5. Scratchpad enables Styled outpost-item:// widgets; Task descriptions gate them OFF.
+    await page.goto('/notes?view=scratchpad');
+    const scratchpadHost = page.getByTestId('notes-scratchpad-editor');
+    await expect(scratchpadHost).toHaveAttribute('data-editor-surface', 'scratchpad');
+    await scratchpadHost.locator('.cm-content').click();
+    await page.keyboard.type(`Pad ref: [Budget](${taskURI})\nDone`);
+    await expect(scratchpadHost.locator('.cm-styled-item-link-trigger[data-item-kind="task"]', { hasText: 'Budget' })).toBeVisible();
+
+    await page.goto(`/tasks/${liveTask.ref}`);
+    const taskDialog = page.getByTestId('task-dialog-main');
+    await expect(taskDialog).toBeVisible();
+    const taskDescEditor = taskDialog.locator('[data-editor-surface="task"]');
+    await expect(taskDescEditor).toBeVisible();
+    await taskDescEditor.locator('.cm-content').click();
+    await page.keyboard.type(`Task ref: [Budget](${taskURI})\nNext`);
+    await expect(taskDescEditor).toContainText(`[Budget](${taskURI})`);
+    await expect(taskDescEditor.locator('.cm-styled-item-link-trigger')).toHaveCount(0);
+  });
+
+  test('renders outpost-item:// widgets cleanly across all three Surface styles in light and dark modes', async ({
+    page,
+    context,
+    origin,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+
+    const note = await post<{ id: string }>(context, origin, '/notes', {
+      name: 'Item Surface Check.md',
+      content: '# Surface Check\n\nSee [Launch Task](outpost-item://task/T-01) and [Team Mail](outpost-item://email/msg_1).\n\nFooter',
+    });
+
+    await page.goto(`/notes/${note.id}`);
+    const editor = page.getByRole('textbox', { name: 'Note editor' });
+    const trigger = editor.locator('.cm-styled-item-link-trigger[data-item-kind="task"]', { hasText: 'Launch Task' });
+    await expect(trigger).toBeVisible();
+
+    const seenBgByMode: Record<'light' | 'dark', Set<string>> = { light: new Set(), dark: new Set() };
+
+    for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+      for (const mode of ['light', 'dark'] as const) {
+        await setPreferences(context, origin, { surface, mode });
+        await page.reload();
+        await expect(page.locator('html')).toHaveAttribute('data-surface', surface);
+        await expect(page.locator('html')).toHaveAttribute('data-mode', mode);
+        await expect(trigger).toBeVisible();
+
+        const metrics = await trigger.evaluate((el) => {
+          const style = getComputedStyle(el);
+          const rect = el.getBoundingClientRect();
+          const icon = el.querySelector('svg');
+          const iconRect = icon?.getBoundingClientRect();
+          const editorSurface = el.closest('.notes-editor-surface');
+          const surfaceBg = editorSurface ? getComputedStyle(editorSurface).backgroundColor : '';
+          return {
+            width: rect.width,
+            height: rect.height,
+            iconWidth: iconRect?.width ?? 0,
+            color: style.color,
+            bg: style.backgroundColor,
+            surfaceBg,
+            docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+          };
+        });
+        expect(metrics.width).toBeGreaterThan(40);
+        expect(metrics.height).toBeGreaterThan(14);
+        expect(metrics.iconWidth).toBeGreaterThan(8);
+        expect(metrics.color).not.toBe(metrics.bg);
+        expect(metrics.docOverflow).toBe(false);
+        seenBgByMode[mode].add(metrics.surfaceBg);
+      }
+    }
+    expect([...seenBgByMode.light][0]).not.toBe([...seenBgByMode.dark][0]);
   });
 });

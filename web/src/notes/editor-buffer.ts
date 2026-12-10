@@ -22,6 +22,7 @@ import { obsidianSyntax } from './obsidian-syntax';
 import { styledMarkdown } from './styled-markdown';
 import { formattingKeys, styledActions, type OpenTemplatePicker } from './styled-actions';
 import { attachmentWidgets } from './attachment-widgets';
+import { itemLinkWidgets } from './item-links';
 import { completeNoteTag } from './tag-autocomplete';
 import { completeWikilink, wikilinkWidgets } from './wikilink-editor';
 import { clampSelectionOffset } from './resume';
@@ -196,6 +197,7 @@ export function createStyledExtension(openTemplate?: OpenTemplatePicker): Extens
     styledMarkdown,
     styledActions(openTemplate),
     attachmentWidgets,
+    itemLinkWidgets,
     wikilinkWidgets,
     styledFrontmatter,
     protectHiddenFrontmatter,

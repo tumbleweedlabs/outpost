@@ -3539,6 +3539,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/notes/resolve-item-link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resolve an Outpost Item Link across Workspace Pillars
+         * @description Resolves an outpost-item:// cross-Pillar link within the authenticated Workspace, reusing Email Message-ID and Calendar UID healing logic and returning live/trashed/deleted status, canonical URI, and Pillar route metadata. Unknown or foreign Workspace IDs return status=deleted with no metadata.
+         */
+        post: operations["resolveItemLink"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/notes/scratchpad": {
         parameters: {
             query?: never;
@@ -6982,6 +7002,58 @@ export interface components {
             size_bytes: number;
             starred: boolean;
         };
+        ItemLinkResolution: {
+            /** @description Resolved Mail Account ID. */
+            account_id?: string;
+            /** @description True when the resolved Task is archived. */
+            archived?: boolean;
+            /** @description Resolved Calendar ID. */
+            calendar_id?: string;
+            /** @description Durable outpost-item:// URI carrying healing metadata when available. */
+            canonical_uri: string;
+            /** @description Event or occurrence start civil date (YYYY-MM-DD). */
+            date?: string;
+            /** @description Resolved Mail Folder ID. */
+            folder_id?: string;
+            /** @description True when the Drive item is hidden (dotfile or external tool directory). */
+            hidden?: boolean;
+            /** @description True when the Drive item is an eligible Note inside the Workspace Notes tree. */
+            in_note_folder?: boolean;
+            /** @description True when the resolved email is a local draft or resides in a Drafts folder. */
+            is_draft?: boolean;
+            /** @description True when the Drive item is a folder. */
+            is_folder?: boolean;
+            /**
+             * @description Target Pillar kind.
+             * @enum {string}
+             */
+            kind: "contact" | "email" | "task" | "event" | "file" | "note";
+            /** @description Normalized RFC Message-ID header without angle brackets. */
+            message_id?: string;
+            /** @description Parent Drive folder ID (empty for Workspace root). */
+            parent_id?: string;
+            /** @description Formatted T- reference of the parent Task when target is a Subtask. */
+            parent_ref?: string;
+            /** @description Occurrence RECURRENCE-ID when targeting a recurring instance. */
+            recurrence_id?: string;
+            /** @description Formatted T- reference when kind is task. */
+            ref?: string;
+            /** @description Resolved Workspace-relative Drive path when live. */
+            rel_path?: string;
+            /**
+             * @description Resolution status of the linked item (live, trashed, or deleted).
+             * @enum {string}
+             */
+            status: "live" | "trashed" | "deleted";
+            /** @description Resolved target resource ID (or requested target_id when deleted). */
+            target_id: string;
+            /** @description Resolved Mail conversation/thread ID. */
+            thread_id?: string;
+            /** @description Current display title of the resolved item, or empty when deleted. */
+            title: string;
+            /** @description iCalendar UID of the event. */
+            uid?: string;
+        };
         JobResponseBody: {
             /**
              * Format: int64
@@ -9164,6 +9236,21 @@ export interface components {
             /** @enum {string} */
             kind: "password" | "totp";
             url: string;
+        };
+        ResolveItemLinkInputBody: {
+            /** @description Optional Calendar occurrence civil date YYYY-MM-DD (?date=). */
+            date?: string;
+            /** @description Optional durable fallback key: normalized Email Message-ID (?mid=) or Calendar event UID (?uid=). */
+            fallback_key?: string;
+            /**
+             * @description Target Pillar kind (contact, email, task, event, file, or note).
+             * @enum {string}
+             */
+            kind: "contact" | "email" | "task" | "event" | "file" | "note";
+            /** @description Optional Calendar occurrence RECURRENCE-ID (?occ=). */
+            recurrence_id?: string;
+            /** @description Target resource ID (cnt_, msg_, drf_, tsk_/T- ref, evt_, or itm_). */
+            target_id: string;
         };
         ResolveTaskLinkInputBody: {
             /**
@@ -32345,6 +32432,58 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SuggestNotePropertiesOutputBody"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    resolveItemLink: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResolveItemLinkInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ItemLinkResolution"];
                 };
             };
             /** @description Unprocessable Entity */
