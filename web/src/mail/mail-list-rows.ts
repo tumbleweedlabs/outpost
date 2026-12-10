@@ -9,6 +9,8 @@ export interface ListRow {
   messageID: string;
   accountID: string;
   folderRole?: string;
+  /** In mixed unified views (All Mail, Starred), true when the server says move_to_inbox will move at least one in-scope message. */
+  canMoveToInbox?: boolean;
   senders: string;
   senderAddresses: string;
   primarySender: MailAddress | null;

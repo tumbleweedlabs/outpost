@@ -166,7 +166,6 @@ export function MailListPane({
       canAddToTasks: isNonDraftSingle,
       canAddToCalendar: isNonDraftSingle,
       canPrint: isSingle,
-      canViewSource: isSingle,
       allPinned: rows.every((entry) => entry.isPinned),
       allFlagged: rows.every((entry) => entry.isFlagged),
       anyUnread: rows.some((entry) => !entry.isRead),
@@ -177,6 +176,7 @@ export function MailListPane({
       onReplyAll: () => startContextReply(row, 'reply_all'),
       onForward: () => startContextReply(row, 'forward'),
       onArchive: () => triage.runAction('archive', rows, allowed),
+      onMoveToInbox: () => triage.runAction('move_to_inbox', rows, allowed),
       onPin: () => triage.runAction(rows.every((entry) => entry.isPinned) ? 'unpin' : 'pin', rows, allowed),
       onFlag: () => triage.runAction(rows.every((entry) => entry.isFlagged) ? 'unflag' : 'flag', rows, allowed),
       onToggleRead: () => {
@@ -215,10 +215,6 @@ export function MailListPane({
       },
       onPrint: () => {
         onPrintRow(row);
-      },
-      onViewSource: () => {
-        skipContextFinalFocusRef.current = true;
-        reading.openSource({ messageID: row.messageID, subject: row.subject });
       },
       onSpam: () => triage.runAction(allowed.has('not_spam') ? 'not_spam' : 'spam', rows, allowed),
       onTrash: () => triage.runAction('trash', rows, allowed),

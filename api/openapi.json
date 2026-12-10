@@ -6382,6 +6382,10 @@
           "account_id": {
             "type": "string"
           },
+          "can_move_to_inbox": {
+            "description": "True in mixed unified views (All Mail, Starred) when the conversation has at least one in-scope message eligible for move_to_inbox.",
+            "type": "boolean"
+          },
           "from": {
             "$ref": "#/components/schemas/MailAddress"
           },
@@ -7299,13 +7303,14 @@
         "additionalProperties": false,
         "properties": {
           "action": {
-            "description": "What to do. delete removes the messages for good and is allowed only in Trash and Spam. move needs destination_folder_id. pin and unpin are Workspace-local and never reach IMAP.",
+            "description": "What to do. delete removes the messages for good and is allowed only in Trash and Spam. move needs destination_folder_id. move_to_inbox moves mail from Trash, Archive, or a custom folder back to its account's Inbox. pin and unpin are Workspace-local and never reach IMAP.",
             "enum": [
               "archive",
               "trash",
               "delete",
               "spam",
               "not_spam",
+              "move_to_inbox",
               "move",
               "mark_read",
               "mark_unread",
