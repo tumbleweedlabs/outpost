@@ -212,6 +212,7 @@ export function ContactsListPane({
     readOnlySource,
     syncedSource,
     noDestination,
+    heldDeletes,
     list,
     rows,
     rowsByID,
@@ -438,13 +439,28 @@ export function ContactsListPane({
               }}>Cancel</button>
             </div>
           )}
-          {list.isSuccess && rows.length === 0 && (groupID
+          {(list.hasIndex ? shownCount === 0 : list.isSuccess && rows.length === 0) && (groupID
             ? <p>No Contacts in this Group</p>
             : <EmptyContacts title="No contacts in this Address Book" create={readOnlySource ? undefined : onNewContact}
               importing={() => importerRef.current?.open()} disabled={busy} />)}
           <ContactList
             key={activeBook + sort + groupID}
             rows={rows}
+            rawRows={list.rawRows}
+            heldDeletes={heldDeletes}
+            windowStartOffset={list.windowStartOffset}
+            sections={list.hasIndex ? list.sections : undefined}
+            totalCount={list.totalCount}
+            hasNextPage={list.hasNextPage}
+            hasPreviousPage={list.hasPreviousPage}
+            isFetchingNextPage={list.isFetchingNextPage}
+            isFetchingPreviousPage={list.isFetchingPreviousPage}
+            isLoadingWindow={list.isPending}
+            nextError={list.nextError}
+            previousError={list.previousError}
+            onLoadNext={() => void list.fetchNextPage()}
+            onLoadPrevious={() => void list.fetchPreviousPage()}
+            onJumpTo={list.jumpTo}
             sort={sort}
             selected={contactID}
             disabled={busy || list.isRefetching}
@@ -496,8 +512,6 @@ export function ContactsListPane({
               </ContextMenu>
             )}
           />
-          {list.hasNextPage && <button type="button" className="secondary-button" disabled={list.isFetchingNextPage}
-            onClick={() => void list.fetchNextPage()}>Load more Contacts</button>}
         </>}
         {!searchShowing && books.isSuccess && !activeBook && !contactID && <p>Create an Address Book to add Contacts.</p>}
       </div>

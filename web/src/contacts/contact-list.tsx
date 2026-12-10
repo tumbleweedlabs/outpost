@@ -1,7 +1,19 @@
-import { useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type ReactNode, type Ref } from 'react';
+import {
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type DragEvent,
+  type ReactNode,
+  type Ref,
+} from 'react';
 import type { components } from '../api/schema';
 import type { SelectionController, SelectionItemProps } from '../components/selection';
 import { ContactAvatar } from './contact-photo';
+import type { ContactIndexSection, WindowAnchor } from './use-contacts-window';
 
 type Summary = components['schemas']['ContactSummary'];
 export type ContactSort = 'first' | 'last';
@@ -29,10 +41,27 @@ function sortKey(contact: Summary, sort: ContactSort) {
   return stripTag(raw);
 }
 
-// letterOf files accented letters under their base letter, so É joins E.
-function letterOf(key: string) {
-  const char = (Array.from(key)[0] ?? '').normalize('NFD').replace(/\p{M}/gu, '');
-  return /\p{L}/u.test(char) ? char.toUpperCase() : '#';
+const specialLatinLetter: Record<string, string> = {
+  Ł: 'L', ł: 'L', Ø: 'O', ø: 'O', Đ: 'D', đ: 'D', Ð: 'D', ð: 'D',
+  Æ: 'A', æ: 'A', Œ: 'O', œ: 'O', ß: 'S', ẞ: 'S', Þ: 'T', þ: 'T', ı: 'I',
+};
+
+// indexLetter matches the server's 27-bucket rule (A–Z after Unicode NFKD
+// accent/compatibility folding and common non-decomposing Latin letters, else #).
+export function indexLetter(key: string): string {
+  const first = Array.from(key)[0] ?? '';
+  if (!first) return '#';
+  const direct = specialLatinLetter[first];
+  if (direct) return direct;
+  const folded = first.normalize('NFKD').replace(/\p{M}/gu, '');
+  for (const ch of folded) {
+    const special = specialLatinLetter[ch];
+    if (special) return special;
+    const upper = ch.toUpperCase();
+    if (upper >= 'A' && upper <= 'Z') return upper;
+    return '#';
+  }
+  return '#';
 }
 
 function initials(name: string) {
@@ -62,30 +91,116 @@ function secondLine(contact: Summary, name: string) {
 }
 
 type Entry =
-  | { kind: 'letter'; letter: string; top: number }
-  | { kind: 'row'; row: Summary; index: number; top: number };
+  | { kind: 'letter'; letter: string; top: number; sectionOffset: number; startCursor?: string }
+  | { kind: 'row'; row: Summary; loadedIndex: number; displayIndex: number; serverIndex: number; top: number }
+  | { kind: 'placeholder'; serverIndex: number; top: number };
 
-const rowHeight = 56;
-const letterHeight = 28;
+type LetterAnchor = {
+  letter: string;
+  top: number;
+  sectionOffset: number;
+  startCursor?: string;
+};
+
+export const rowHeight = 56;
+export const letterHeight = 28;
 const overscan = 360;
+const loadThreshold = 600;
+const emptyHeldDeletes: ReadonlySet<string> = new Set();
 
-function layout(rows: Summary[], sort: ContactSort) {
+export function buildLayout({
+  rows,
+  rawRows,
+  heldDeletes,
+  windowStartOffset,
+  sections,
+  totalCount,
+  hasNextPage,
+  sort,
+}: {
+  rows: Summary[];
+  rawRows?: Summary[];
+  heldDeletes: ReadonlySet<string>;
+  windowStartOffset: number;
+  sections?: ContactIndexSection[];
+  totalCount?: number;
+  hasNextPage: boolean;
+  sort: ContactSort;
+}) {
   const entries: Entry[] = [];
   const rowTops: number[] = [];
-  const letters: { letter: string; top: number; index: number }[] = [];
+  const letters: LetterAnchor[] = [];
+  const loadedRaw = rawRows ?? rows;
+
+  const useServerIndex =
+    Boolean(sections) &&
+    totalCount !== undefined &&
+    !(windowStartOffset === 0 && !hasNextPage && loadedRaw.length !== totalCount);
+
   let top = 0;
+  let loadedTop: number | undefined;
+  let loadedBottom: number | undefined;
+  let totalVisibleCount = 0;
+
+  if (useServerIndex && sections) {
+    let loadedIndex = 0;
+    const windowEnd = windowStartOffset + loadedRaw.length;
+    for (const sec of sections) {
+      const sectionItems: Array<
+        | { kind: 'row'; row: Summary; loadedIndex: number; serverIndex: number }
+        | { kind: 'placeholder'; serverIndex: number }
+      > = [];
+      for (let s = sec.offset; s < sec.offset + sec.count; s++) {
+        if (s >= windowStartOffset && s < windowEnd) {
+          const row = loadedRaw[s - windowStartOffset]!;
+          if (heldDeletes.has(row.id)) continue;
+          sectionItems.push({ kind: 'row', row, loadedIndex: loadedIndex++, serverIndex: s });
+        } else {
+          sectionItems.push({ kind: 'placeholder', serverIndex: s });
+        }
+      }
+      if (sectionItems.length === 0) continue;
+      letters.push({ letter: sec.letter, top, sectionOffset: sec.offset, startCursor: sec.start_cursor });
+      entries.push({ kind: 'letter', letter: sec.letter, top, sectionOffset: sec.offset, startCursor: sec.start_cursor });
+      top += letterHeight;
+      for (const item of sectionItems) {
+        if (item.kind === 'row') {
+          rowTops.push(top);
+          if (loadedTop === undefined) loadedTop = top;
+          loadedBottom = top + rowHeight;
+          entries.push({
+            kind: 'row',
+            row: item.row,
+            loadedIndex: item.loadedIndex,
+            displayIndex: totalVisibleCount++,
+            serverIndex: item.serverIndex,
+            top,
+          });
+        } else {
+          totalVisibleCount++;
+          entries.push({ kind: 'placeholder', serverIndex: item.serverIndex, top });
+        }
+        top += rowHeight;
+      }
+    }
+    return { entries, rowTops, letters, height: top, loadedTop, loadedBottom, totalVisibleCount };
+  }
+
   rows.forEach((row, index) => {
-    const letter = letterOf(sortKey(row, sort));
+    const letter = indexLetter(sortKey(row, sort));
     if (letters[letters.length - 1]?.letter !== letter) {
-      letters.push({ letter, top, index });
-      entries.push({ kind: 'letter', letter, top });
+      letters.push({ letter, top, sectionOffset: index });
+      entries.push({ kind: 'letter', letter, top, sectionOffset: index });
       top += letterHeight;
     }
     rowTops.push(top);
-    entries.push({ kind: 'row', row, index, top });
+    if (loadedTop === undefined) loadedTop = top;
+    loadedBottom = top + rowHeight;
+    entries.push({ kind: 'row', row, loadedIndex: index, displayIndex: index, serverIndex: windowStartOffset + index, top });
     top += rowHeight;
   });
-  return { entries, rowTops, letters, height: top };
+  totalVisibleCount = rows.length;
+  return { entries, rowTops, letters, height: top, loadedTop, loadedBottom, totalVisibleCount };
 }
 
 // firstAt finds the first entry that ends below offset.
@@ -95,7 +210,7 @@ function firstAt(entries: Entry[], offset: number) {
   while (low < high) {
     const mid = (low + high) >> 1;
     const entry = entries[mid]!;
-    if (entry.top + (entry.kind === 'row' ? rowHeight : letterHeight) <= offset) low = mid + 1;
+    if (entry.top + (entry.kind === 'letter' ? letterHeight : rowHeight) <= offset) low = mid + 1;
     else high = mid;
   }
   return low;
@@ -114,8 +229,52 @@ export type ContactListSelection = Pick<
   'anchor' | 'touchMode' | 'bulkActive' | 'select' | 'setSingle' | 'getItemProps'
 >;
 
-export function ContactList({ rows, sort, selected, disabled, selection, assignmentMode = false, canDrag = false, draggingIDs, onDragStart, onDragEnd, wrapList, handle, pageScroll = false }: {
+export function ContactList({
+  rows,
+  rawRows,
+  heldDeletes = emptyHeldDeletes,
+  windowStartOffset = 0,
+  sections,
+  totalCount,
+  hasNextPage = false,
+  hasPreviousPage = false,
+  isFetchingNextPage = false,
+  isFetchingPreviousPage = false,
+  isLoadingWindow = false,
+  nextError = null,
+  previousError = null,
+  onLoadNext,
+  onLoadPrevious,
+  onJumpTo,
+  sort,
+  selected,
+  disabled,
+  selection,
+  assignmentMode = false,
+  canDrag = false,
+  draggingIDs,
+  onDragStart,
+  onDragEnd,
+  wrapList,
+  handle,
+  pageScroll = false,
+}: {
   rows: Summary[];
+  rawRows?: Summary[];
+  heldDeletes?: ReadonlySet<string>;
+  windowStartOffset?: number;
+  sections?: ContactIndexSection[];
+  totalCount?: number;
+  hasNextPage?: boolean;
+  hasPreviousPage?: boolean;
+  isFetchingNextPage?: boolean;
+  isFetchingPreviousPage?: boolean;
+  isLoadingWindow?: boolean;
+  nextError?: Error | null;
+  previousError?: Error | null;
+  onLoadNext?: () => void;
+  onLoadPrevious?: () => void;
+  onJumpTo?: (target: WindowAnchor) => void;
   sort: ContactSort;
   selected: string;
   disabled: boolean;
@@ -138,8 +297,26 @@ export function ContactList({ rows, sort, selected, disabled, selection, assignm
   const [focused, setFocused] = useState(-1);
   const lastFocusedIDRef = useRef('');
   const focusNext = useRef<number | null>(null);
-  const { entries, rowTops, letters, height } = useMemo(() => layout(rows, sort), [rows, sort]);
+  const focusNextServerOffset = useRef<number | null>(null);
+
+  const { entries, rowTops, letters, height, loadedTop, loadedBottom, totalVisibleCount } = useMemo(
+    () => buildLayout({ rows, rawRows, heldDeletes, windowStartOffset, sections, totalCount, hasNextPage, sort }),
+    [rows, rawRows, heldDeletes, windowStartOffset, sections, totalCount, hasNextPage, sort],
+  );
+
   useLayoutEffect(() => {
+    const serverOffset = focusNextServerOffset.current;
+    if (serverOffset !== null) {
+      const targetEntry = entries.find((entry) => entry.kind === 'row' && entry.serverIndex === serverOffset);
+      if (targetEntry && targetEntry.kind === 'row') {
+        const el = viewport.current?.querySelector<HTMLButtonElement>('[data-contact-index="' + targetEntry.loadedIndex + '"]');
+        if (el) {
+          focusNextServerOffset.current = null;
+          el.focus();
+          return;
+        }
+      }
+    }
     const index = focusNext.current;
     if (index === null) return;
     const row = viewport.current?.querySelector<HTMLButtonElement>('[data-contact-index="' + index + '"]');
@@ -148,6 +325,7 @@ export function ContactList({ rows, sort, selected, disabled, selection, assignm
       row.focus();
     }
   });
+
   // measure reads how much of the list is scrolled past and how much shows.
   function measure() {
     const node = viewport.current;
@@ -173,13 +351,60 @@ export function ContactList({ rows, sort, selected, disabled, selection, assignm
       window.removeEventListener('resize', update);
     };
   }, [pageScroll]);
+
+  // Auto-load adjacent pages when the viewport approaches either edge of the loaded window.
+  useEffect(() => {
+    if (isLoadingWindow) return;
+    if (
+      hasNextPage &&
+      !isFetchingNextPage &&
+      !nextError &&
+      onLoadNext &&
+      loadedBottom !== undefined &&
+      bounds.offset + bounds.height + loadThreshold >= loadedBottom
+    ) {
+      onLoadNext();
+    }
+    if (
+      hasPreviousPage &&
+      !isFetchingPreviousPage &&
+      !previousError &&
+      onLoadPrevious &&
+      loadedTop !== undefined &&
+      bounds.offset - loadThreshold <= loadedTop
+    ) {
+      onLoadPrevious();
+    }
+  }, [
+    bounds.offset,
+    bounds.height,
+    loadedTop,
+    loadedBottom,
+    hasNextPage,
+    hasPreviousPage,
+    isFetchingNextPage,
+    isFetchingPreviousPage,
+    isLoadingWindow,
+    nextError,
+    previousError,
+    onLoadNext,
+    onLoadPrevious,
+  ]);
+
   const start = firstAt(entries, bounds.offset - overscan);
   const end = firstAt(entries, bounds.offset + bounds.height + overscan);
   const visible = entries.slice(start, end + 1);
-  const shownRows = visible.flatMap((entry) => entry.kind === 'row' ? [entry.index] : []);
+  const shownRows = visible.flatMap((entry) => entry.kind === 'row' ? [entry.loadedIndex] : []);
   const focusedRow = rows[focused];
   if (focusedRow && !shownRows.includes(focused)) {
-    visible.push({ kind: 'row', row: focusedRow, index: focused, top: rowTops[focused] ?? 0 });
+    visible.push({
+      kind: 'row',
+      row: focusedRow,
+      loadedIndex: focused,
+      displayIndex: windowStartOffset + focused,
+      serverIndex: windowStartOffset + focused,
+      top: rowTops[focused] ?? 0,
+    });
   }
   // The letter of the section at the top stays pinned; the next one pushes it up.
   let current = -1;
@@ -269,33 +494,96 @@ export function ContactList({ rows, sort, selected, disabled, selection, assignm
     setBounds(measure());
   }
 
+  const showPrevRetry = Boolean(previousError && hasPreviousPage && onLoadPrevious);
+  const showNextRetry = Boolean(nextError && hasNextPage && onLoadNext);
+  const listHeight = showNextRetry ? Math.max(height, (loadedBottom ?? height) + rowHeight) : height;
+
   const listNode = (
-    <ul ref={list} style={{ height }}>
-      {visible.map((entry) => entry.kind === 'letter'
-        ? <li key={'letter-' + entry.top} className="contacts-letter" aria-hidden="true" style={{ top: entry.top, height: letterHeight }}>{entry.letter}</li>
-        : <ContactRow key={entry.row.id} row={entry.row} index={entry.index} top={entry.top} count={rows.length}
-          current={selected === entry.row.id} disabled={disabled} itemProps={selection.getItemProps(entry.row)}
-          assignmentMode={assignmentMode} touchMode={selection.touchMode}
-          canDrag={canDrag && !disabled && !assignmentMode}
-          dragging={Boolean(draggingIDs?.has(entry.row.id))}
-          onDragStart={onDragStart}
-          onDragEnd={onDragEnd}
-          onFocus={() => {
-            setFocused(entry.index);
-            lastFocusedIDRef.current = entry.row.id;
-          }}
-          onBlur={(relatedTarget) => {
-            setFocused(-1);
-            if (!(relatedTarget instanceof Element && relatedTarget.closest('#shortcut-guide'))) {
-              lastFocusedIDRef.current = '';
-            }
-          }}
-          onKeyboardActivate={() => {
-            if (assignmentMode || selection.touchMode) selection.select(entry.row.id, 'toggle');
-            else selection.select(entry.row.id, 'replace');
-          }}
-          onArrow={(step, extend) => move(entry.index + step, { extend, fromIndex: entry.index })}
-          onJump={(edge, extend) => move(edge === 'start' ? 0 : rows.length - 1, { extend, fromIndex: entry.index })} />)}
+    <ul ref={list} style={{ height: listHeight }}>
+      {showPrevRetry && (
+        <li
+          key="retry-previous"
+          className="contacts-window-retry"
+          style={{ top: Math.max(0, (loadedTop ?? letterHeight) - rowHeight), height: rowHeight }}
+        >
+          <span>Could not load earlier contacts.</span>
+          <button type="button" className="secondary-button contacts-retry-button" onClick={onLoadPrevious}>
+            Try again
+          </button>
+        </li>
+      )}
+      {visible.map((entry) => {
+        if (entry.kind === 'letter') {
+          return (
+            <li key={'letter-' + entry.top} className="contacts-letter" aria-hidden="true" style={{ top: entry.top, height: letterHeight }}>
+              {entry.letter}
+            </li>
+          );
+        }
+        if (entry.kind === 'placeholder') {
+          return (
+            <li
+              key={'placeholder-' + entry.serverIndex}
+              className="contacts-row-placeholder"
+              aria-hidden="true"
+              style={{ top: entry.top, height: rowHeight }}
+            >
+              <span className="contacts-placeholder-avatar" />
+              <span className="contacts-placeholder-lines">
+                <span className="contacts-placeholder-name" />
+                <span className="contacts-placeholder-detail" />
+              </span>
+            </li>
+          );
+        }
+        return (
+          <ContactRow
+            key={entry.row.id}
+            row={entry.row}
+            index={entry.loadedIndex}
+            posinset={entry.displayIndex + 1}
+            top={entry.top}
+            count={totalVisibleCount}
+            current={selected === entry.row.id}
+            disabled={disabled}
+            itemProps={selection.getItemProps(entry.row)}
+            assignmentMode={assignmentMode}
+            touchMode={selection.touchMode}
+            canDrag={canDrag && !disabled && !assignmentMode}
+            dragging={Boolean(draggingIDs?.has(entry.row.id))}
+            onDragStart={onDragStart}
+            onDragEnd={onDragEnd}
+            onFocus={() => {
+              setFocused(entry.loadedIndex);
+              lastFocusedIDRef.current = entry.row.id;
+            }}
+            onBlur={(relatedTarget) => {
+              setFocused(-1);
+              if (!(relatedTarget instanceof Element && relatedTarget.closest('#shortcut-guide'))) {
+                lastFocusedIDRef.current = '';
+              }
+            }}
+            onKeyboardActivate={() => {
+              if (assignmentMode || selection.touchMode) selection.select(entry.row.id, 'toggle');
+              else selection.select(entry.row.id, 'replace');
+            }}
+            onArrow={(step, extend) => move(entry.loadedIndex + step, { extend, fromIndex: entry.loadedIndex })}
+            onJump={(edge, extend) => move(edge === 'start' ? 0 : rows.length - 1, { extend, fromIndex: entry.loadedIndex })}
+          />
+        );
+      })}
+      {showNextRetry && (
+        <li
+          key="retry-next"
+          className="contacts-window-retry"
+          style={{ top: loadedBottom ?? height, height: rowHeight }}
+        >
+          <span>Could not load more contacts.</span>
+          <button type="button" className="secondary-button contacts-retry-button" onClick={onLoadNext}>
+            Try again
+          </button>
+        </li>
+      )}
     </ul>
   );
 
@@ -316,10 +604,11 @@ export function ContactList({ rows, sort, selected, disabled, selection, assignm
           // On a phone the index spans what shows of the list, from its top (or the screen's) to the tab bar.
           style={pageScroll ? { '--index-top': Math.max(0, -bounds.offset) + 'px' } as CSSProperties : undefined}>
           {/* The server sorts accented names after Z, so a letter can head two sections; the index jumps to the first. */}
-          {letters.filter(({ letter }, i) => letters.findIndex((other) => other.letter === letter) === i).map(({ letter, top, index }) => (
+          {letters.filter(({ letter }, i) => letters.findIndex((other) => other.letter === letter) === i).map(({ letter, top, sectionOffset, startCursor }) => (
             <button key={letter} type="button" onClick={() => {
               // Focus follows the jump, so the keyboard carries on from the section.
-              focusNext.current = index;
+              focusNextServerOffset.current = sectionOffset;
+              if (onJumpTo) onJumpTo({ offset: sectionOffset, cursor: startCursor });
               scrollTo(top);
             }}>{letter}</button>
           ))}
@@ -329,8 +618,8 @@ export function ContactList({ rows, sort, selected, disabled, selection, assignm
   );
 }
 
-function ContactRow({ row, index, top, count, current, disabled, itemProps, assignmentMode, touchMode, canDrag, dragging, onDragStart, onDragEnd, onFocus, onBlur, onKeyboardActivate, onArrow, onJump }: {
-  row: Summary; index: number; top: number; count: number;
+function ContactRow({ row, index, posinset, top, count, current, disabled, itemProps, assignmentMode, touchMode, canDrag, dragging, onDragStart, onDragEnd, onFocus, onBlur, onKeyboardActivate, onArrow, onJump }: {
+  row: Summary; index: number; posinset: number; top: number; count: number;
   current: boolean; disabled: boolean; itemProps: SelectionItemProps;
   assignmentMode: boolean; touchMode: boolean;
   canDrag: boolean; dragging: boolean;
@@ -347,7 +636,7 @@ function ContactRow({ row, index, top, count, current, disabled, itemProps, assi
   const selected = itemProps['data-selected'] === 'true';
   return (
     <li
-      aria-posinset={index + 1}
+      aria-posinset={posinset}
       aria-setsize={count}
       style={{ top, height: rowHeight }}
       data-contact-id={row.id}

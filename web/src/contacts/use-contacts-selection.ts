@@ -4,14 +4,12 @@ import { groupSelectionLimit } from './contact-groups';
 import { displayName } from './contact-list';
 import type { ContactMeta, ContactOutput, ContactSummary, LocalMetaOverride, SelectedContact } from './contacts-types';
 
-export interface ContactsListPageState {
+export interface ContactsListPaginator {
   hasNextPage: boolean;
-  data?: { pages: ReadonlyArray<{ items?: ContactSummary[] | null }> };
-  fetchNextPage: () => Promise<ContactsListPageState & { isError: boolean }>;
-}
-
-export interface ContactsListPaginator extends ContactsListPageState {
+  windowStartOffset: number;
+  totalCount?: number;
   isRefetching: boolean;
+  ensureTopLoaded: (limit: number) => Promise<boolean>;
 }
 
 export interface UseContactsSelectionOptions {
@@ -133,9 +131,12 @@ export function useContactsSelection({
     if (!selection.hasSelection) selection.setSingle(contactID);
   }, [contactID, searchShowing, assignmentGroupID, selectionResetKey, rows, selection]);
 
-  // Select all loads the rest of the list first, up to the most one action can change.
-  const allSelected = !list.hasNextPage && rows.slice(0, groupSelectionLimit)
-    .every(({ id }) => selection.isSelected(id));
+  // Select all loads forward from the top of the list up to the most one action can change.
+  const allSelected =
+    list.windowStartOffset === 0 &&
+    (!list.hasNextPage || rows.length >= groupSelectionLimit) &&
+    rows.length > 0 &&
+    rows.slice(0, groupSelectionLimit).every(({ id }) => selection.isSelected(id));
   const [selectAllTarget, setSelectAllTarget] = useState<string | null>(null);
   const resetKeyRef = useRef(selectionResetKey);
   resetKeyRef.current = selectionResetKey;
@@ -146,23 +147,21 @@ export function useContactsSelection({
       setSelectAllTarget(null);
       return;
     }
+    if (list.windowStartOffset !== 0) return;
     selection.selectAll(true);
     setSelectAllTarget(null);
-  }, [selectAllTarget, selectionResetKey, rows, selection]);
+  }, [selectAllTarget, selectionResetKey, list.windowStartOffset, rows, selection]);
 
   async function selectAll() {
-    if (rows.length === 0) return;
+    if (rows.length === 0 && (list.totalCount ?? 0) === 0) return;
     onResetMutations();
-    selection.selectAll(true);
-    if (!list.hasNextPage || rows.length >= groupSelectionLimit) return;
-    const startKey = selectionResetKey;
-    let result: ContactsListPageState = list;
-    while (result.hasNextPage && (result.data?.pages.flatMap(({ items }) => items ?? []).length ?? 0) < groupSelectionLimit) {
-      const next = await result.fetchNextPage();
-      if (next.isError || resetKeyRef.current !== startKey) return;
-      result = next;
+    if (list.windowStartOffset === 0 && rows.length > 0) {
+      selection.selectAll(true);
+      if (!list.hasNextPage || rows.length >= groupSelectionLimit) return;
     }
-    if (resetKeyRef.current === startKey) {
+    const startKey = selectionResetKey;
+    const ok = await list.ensureTopLoaded(groupSelectionLimit);
+    if (ok && resetKeyRef.current === startKey) {
       setSelectAllTarget(startKey);
     }
   }

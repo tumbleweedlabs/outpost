@@ -158,6 +158,70 @@
   block-size: 28px;
   margin-block-end: -28px;
 }
+/* Lightweight row placeholders while a jumped window or adjacent page loads. */
+.contacts-row-placeholder {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  padding-inline: .75rem;
+  pointer-events: none;
+  user-select: none;
+}
+.contacts-placeholder-avatar {
+  flex: none;
+  inline-size: 2.25rem;
+  block-size: 2.25rem;
+  border-radius: 50%;
+  background: color-mix(in oklab, var(--text-muted) 14%, transparent);
+}
+.contacts-placeholder-lines {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: .375rem;
+  min-inline-size: 0;
+}
+.contacts-placeholder-name,
+.contacts-placeholder-detail {
+  display: block;
+  border-radius: .25rem;
+  background: color-mix(in oklab, var(--text-muted) 14%, transparent);
+}
+.contacts-placeholder-name {
+  inline-size: 56%;
+  block-size: .75rem;
+}
+.contacts-placeholder-detail {
+  inline-size: 36%;
+  block-size: .625rem;
+  background: color-mix(in oklab, var(--text-muted) 10%, transparent);
+}
+@media (forced-colors: active) {
+  .contacts-placeholder-avatar,
+  .contacts-placeholder-name,
+  .contacts-placeholder-detail {
+    forced-color-adjust: none;
+    background: GrayText;
+  }
+}
+.contacts-window-retry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  padding-inline: .75rem;
+  font-size: .8125rem;
+  color: var(--text-muted);
+  z-index: 1;
+  background: var(--bg-canvas);
+}
+.contacts-surface .contacts-window-retry .contacts-retry-button {
+  width: auto;
+  flex: none;
+  min-height: 1.75rem;
+  padding: .1875rem .625rem;
+  font-size: .8125rem;
+}
 /* The letter index is for thumbs; desktop scrolls with the wheel. */
 .contacts-letter-index {
   display: none;
