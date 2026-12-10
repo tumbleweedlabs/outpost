@@ -515,13 +515,29 @@ type InstanceSetting struct {
 }
 
 type Invite struct {
-	ID        string         `json:"id"`
-	Email     string         `json:"email"`
-	TokenHash string         `json:"token_hash"`
-	CreatedAt string         `json:"created_at"`
-	ExpiresAt string         `json:"expires_at"`
-	UsedAt    sql.NullString `json:"used_at"`
-	RevokedAt sql.NullString `json:"revoked_at"`
+	ID             string         `json:"id"`
+	Email          string         `json:"email"`
+	TokenHash      string         `json:"token_hash"`
+	CreatedAt      string         `json:"created_at"`
+	ExpiresAt      string         `json:"expires_at"`
+	UsedAt         sql.NullString `json:"used_at"`
+	RevokedAt      sql.NullString `json:"revoked_at"`
+	StorageBackend string         `json:"storage_backend"`
+}
+
+type InviteStorageAssignment struct {
+	InviteID             string `json:"invite_id"`
+	Backend              string `json:"backend"`
+	LocalRoot            string `json:"local_root"`
+	S3Endpoint           string `json:"s3_endpoint"`
+	S3Region             string `json:"s3_region"`
+	S3Bucket             string `json:"s3_bucket"`
+	S3Prefix             string `json:"s3_prefix"`
+	S3PathStyle          int64  `json:"s3_path_style"`
+	S3Permissions        int64  `json:"s3_permissions"`
+	S3AccessKeyIDEnc     []byte `json:"s3_access_key_id_enc"`
+	S3SecretAccessKeyEnc []byte `json:"s3_secret_access_key_enc"`
+	UpdatedAt            int64  `json:"updated_at"`
 }
 
 type Job struct {
@@ -1374,6 +1390,7 @@ type UserResetLink struct {
 	ID        string `json:"id"`
 	UserID    string `json:"user_id"`
 	Kind      string `json:"kind"`
+	Source    string `json:"source"`
 	TokenHash string `json:"token_hash"`
 	ExpiresAt string `json:"expires_at"`
 }

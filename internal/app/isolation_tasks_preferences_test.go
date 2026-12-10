@@ -106,8 +106,14 @@ func TestTasksAndTwoLevelCalendarPreferencesHTTP(t *testing.T) {
 		if prefs.TasksDesktopNotifications {
 			t.Errorf("TasksDesktopNotifications = true, want false")
 		}
-		if prefs.TasksBadgeMode != "count" {
-			t.Errorf("TasksBadgeMode = %q, want count", prefs.TasksBadgeMode)
+		if prefs.BadgeMode != "dot" {
+			t.Errorf("BadgeMode = %q, want dot", prefs.BadgeMode)
+		}
+		if prefs.MailBadgeMode != "dot" {
+			t.Errorf("MailBadgeMode = %q, want dot", prefs.MailBadgeMode)
+		}
+		if prefs.TasksBadgeMode != "dot" {
+			t.Errorf("TasksBadgeMode = %q, want dot", prefs.TasksBadgeMode)
 		}
 	}
 
@@ -149,7 +155,7 @@ func TestTasksAndTwoLevelCalendarPreferencesHTTP(t *testing.T) {
 		"tasks_float_shown":            false,
 		"tasks_float_source":           aliceCols[2].ID,
 		"tasks_desktop_notifications":  true,
-		"tasks_badge_mode":             "dot",
+		"tasks_badge_mode":             "count",
 	}, f.aliceCookie, headers)
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
 
@@ -163,7 +169,9 @@ func TestTasksAndTwoLevelCalendarPreferencesHTTP(t *testing.T) {
 		updated.TasksFloatShown ||
 		updated.TasksFloatSource != aliceCols[2].ID ||
 		!updated.TasksDesktopNotifications ||
-		updated.TasksBadgeMode != "dot" {
+		updated.BadgeMode != "count" ||
+		updated.MailBadgeMode != "count" ||
+		updated.TasksBadgeMode != "count" {
 		t.Fatalf("Tasks/Calendar preferences did not persist: %+v", updated)
 	}
 
@@ -182,14 +190,17 @@ func TestTasksAndTwoLevelCalendarPreferencesHTTP(t *testing.T) {
 
 	// Invalid enum, clock time, and non-column float source values return 422.
 	for name, payload := range map[string]map[string]any{
-		"bad auto archive":     {"tasks_auto_archive": "10d"},
-		"bad timed reminder":   {"tasks_default_timed_reminder": "2h"},
-		"bad date reminder":    {"tasks_default_date_reminder": "week_before"},
-		"bad reminder time":    {"tasks_date_reminder_time": "25:00"},
-		"unpadded reminder":    {"tasks_date_reminder_time": "9:00"},
-		"bad float source":     {"tasks_float_source": "archive"},
-		"empty float source":   {"tasks_float_source": ""},
-		"bad tasks badge mode": {"tasks_badge_mode": "number"},
+		"bad auto archive":                 {"tasks_auto_archive": "10d"},
+		"bad timed reminder":               {"tasks_default_timed_reminder": "2h"},
+		"bad date reminder":                {"tasks_default_date_reminder": "week_before"},
+		"bad reminder time":                {"tasks_date_reminder_time": "25:00"},
+		"unpadded reminder":                {"tasks_date_reminder_time": "9:00"},
+		"bad float source":                 {"tasks_float_source": "archive"},
+		"empty float source":               {"tasks_float_source": ""},
+		"bad tasks badge mode":             {"tasks_badge_mode": "number"},
+		"bad unified badge mode":           {"badge_mode": "number"},
+		"conflicting badge and tasks mode": {"badge_mode": "dot", "tasks_badge_mode": "count"},
+		"conflicting mail and tasks mode":  {"mail_badge_mode": "count", "tasks_badge_mode": "off"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			resp, body := doJSONReq(t, f.ti, http.MethodPatch, path, payload, f.aliceCookie, sameOriginHeaders(f.ti))
@@ -215,7 +226,7 @@ func TestTasksAndTwoLevelCalendarPreferencesHTTP(t *testing.T) {
 	if err := f.ti.DB.WriteTx(t.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
 		return q.SavePreferences(ctx, sqlcgen.SavePreferencesParams{
 			WorkspaceID: bobWorkspaceID,
-			Document:    `{"theme":"nordic","calendar_birthdays_hidden":true}`,
+			Document:    `{"theme":"nordic","calendar_birthdays_hidden":true,"mail_badge_mode":"count","tasks_badge_mode":"off"}`,
 			Revision:    7,
 			UpdatedAt:   db.FormatTime(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)),
 		})
@@ -229,6 +240,9 @@ func TestTasksAndTwoLevelCalendarPreferencesHTTP(t *testing.T) {
 	}
 	if bobPrefs.Theme != "nordic" || !bobPrefs.CalendarBirthdaysEnabled || bobPrefs.CalendarBirthdaysVisible {
 		t.Fatalf("Bob legacy read = %+v, want theme=nordic enabled=true visible=false", bobPrefs)
+	}
+	if bobPrefs.BadgeMode != "count" || bobPrefs.MailBadgeMode != "count" || bobPrefs.TasksBadgeMode != "count" {
+		t.Fatalf("Bob legacy badge modes = (%q, %q, %q), want all count", bobPrefs.BadgeMode, bobPrefs.MailBadgeMode, bobPrefs.TasksBadgeMode)
 	}
 	if bobPrefs.ETag != `"preferences-7"` {
 		t.Fatalf("Bob legacy read bumped ETag to %q, want \"preferences-7\"", bobPrefs.ETag)

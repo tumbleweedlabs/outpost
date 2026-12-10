@@ -1,6 +1,6 @@
 import { CalendarClock, CheckCircle2, CircleAlert, Loader2, X } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { APIError } from '../../api/result';
 import { useDateTimePreferences } from '../../lib/date-time';
 import { sendNow, undoAndReopen } from '../outbox/outbox';
@@ -186,9 +186,30 @@ export function SendToast({ userID, notice }: { userID: string; notice: SendNoti
   const [focused, setFocused] = useState(false);
   const [spoken, announce] = useState('');
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const toast = ref.current;
-    if (toast && !toast.matches(':popover-open')) toast.showPopover();
+    if (!toast) return;
+    if (typeof toast.showPopover === 'function' && !toast.matches(':popover-open')) {
+      toast.showPopover();
+    }
+    const root = document.documentElement;
+    const syncOffset = () => {
+      const rect = toast.getBoundingClientRect();
+      if (rect.height > 0) {
+        root.style.setProperty('--compose-notice-offset', `${Math.ceil(rect.height + 8)}px`);
+      } else {
+        root.style.removeProperty('--compose-notice-offset');
+      }
+    };
+    const resizeObserver = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(syncOffset)
+      : null;
+    resizeObserver?.observe(toast);
+    syncOffset();
+    return () => {
+      resizeObserver?.disconnect();
+      root.style.removeProperty('--compose-notice-offset');
+    };
   }, []);
 
   let body: ReactNode;

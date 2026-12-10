@@ -8,7 +8,6 @@ import { apiClient } from '../api/client';
 import { preferencesQuery, useCapabilities } from '../api/queries';
 import { checkResponse } from '../api/result';
 import type { components } from '../api/schema';
-import type { MailBadgeMode } from '../mail/shell-slots';
 import {
   isWebPushSupported,
   pushSubscriptionsQuery,
@@ -102,6 +101,7 @@ export function NotificationSettings({ userID }: { userID: string }) {
           Background desktop notifications are turned off by your administrator. Desktop notifications arrive only while an Outpost tab is open.
         </p>
       )}
+      <BadgeSettings userID={userID} />
       <CalendarNotificationSettings userID={userID} notifPermission={notifPermission} />
       {capabilities?.features.mail && <MailNotificationSettings userID={userID} notifPermission={notifPermission} />}
       <TasksNotificationSettings userID={userID} notifPermission={notifPermission} />
@@ -172,24 +172,66 @@ function CalendarNotificationSettings({ userID, notifPermission }: { userID: str
   );
 }
 
-const badgeChoices: { value: MailBadgeMode; label: string }[] = [
-  { value: 'count', label: 'Count' },
+type BadgeMode = components['schemas']['Preferences']['badge_mode'];
+
+const badgeChoices: { value: BadgeMode; label: string }[] = [
   { value: 'dot', label: 'Dot' },
+  { value: 'count', label: 'Count' },
   { value: 'off', label: 'Off' },
 ];
+
+function BadgeSettings({ userID }: { userID: string }) {
+  const { data: prefs, isError } = useQuery(preferencesQuery(userID));
+  const marks = useSavedMarks();
+  const change = usePreferencePatch(userID, marks.saved);
+  const badgeHelp = useId();
+  // Show a change while it saves, so the control moves as soon as it is pressed.
+  const [draft, setDraft] = useState<BadgeMode | null>(null);
+  const badgeMode = draft ?? prefs?.badge_mode ?? 'dot';
+  return (
+    <section id="badge-settings" className="settings-group notification-settings" aria-labelledby="badge-settings-title" data-testid="badge-settings">
+      <h2 id="badge-settings-title">Badges</h2>
+      {isError && <p role="alert">Could not load badge settings.</p>}
+      {prefs && (
+        <fieldset className="badge-style-choices" disabled={change.isPending} aria-describedby={badgeHelp}>
+          <legend>Badge style</legend>
+          {/* Beside the legend, not in it, so the group's name stays the same. */}
+          <SavedMark count={marks.count('badge_mode')} />
+          <div className="badge-style-options">
+            {badgeChoices.map((choice) => (
+              <label key={choice.value} className="badge-style-choice">
+                <input
+                  type="radio"
+                  name="badge_mode"
+                  value={choice.value}
+                  checked={badgeMode === choice.value}
+                  onChange={() => {
+                    setDraft(choice.value);
+                    change.mutate({ badge_mode: choice.value }, { onSettled: () => setDraft(null) });
+                  }}
+                />
+                <span>{choice.label}</span>
+              </label>
+            ))}
+          </div>
+          <p id={badgeHelp} className="muted">Applies to Mail and Tasks in the navigation rail and the Workbench button.</p>
+        </fieldset>
+      )}
+      {change.error && <p role="alert">{change.error.message}</p>}
+    </section>
+  );
+}
 
 function MailNotificationSettings({ userID, notifPermission }: { userID: string; notifPermission: NotificationPermissionState }) {
   const { data: prefs } = useQuery(preferencesQuery(userID));
   const marks = useSavedMarks();
   const change = usePreferencePatch(userID, marks.saved);
-  const badgeHelp = useId();
   // Show a change while it saves, so the control moves as soon as it is pressed.
   const [draft, setDraft] = useState<PreferencesPatch | null>(null);
   const save = (body: PreferencesPatch) => {
     setDraft(body);
     change.mutate(body, { onSettled: () => setDraft(null) });
   };
-  const badgeMode = draft?.mail_badge_mode ?? prefs?.mail_badge_mode;
   const titleCount = draft?.mail_tab_title_count ?? prefs?.mail_tab_title_count;
   const desktop = draft?.mail_desktop_notifications ?? prefs?.mail_desktop_notifications;
   return (
@@ -207,22 +249,6 @@ function MailNotificationSettings({ userID, notifPermission }: { userID: string;
           description="The browser tab reads “(3) Mail | Outpost” while you have unread mail."
           checked={titleCount === true} busy={change.isPending} saved={marks.count('mail_tab_title_count')}
           onChange={(on) => save({ mail_tab_title_count: on })} />
-        <fieldset className="mail-badge-choices" disabled={change.isPending} aria-describedby={badgeHelp}>
-          <legend>Unread badge on the Mail icon</legend>
-          {/* Beside the legend, not in it, so the group's name stays the same. */}
-          <SavedMark count={marks.count('mail_badge_mode')} />
-          <div className="mail-badge-options">
-            {badgeChoices.map((choice) => (
-              <label key={choice.value} className="mail-badge-choice">
-                <input type="radio" name="mail_badge_mode" value={choice.value}
-                  checked={badgeMode === choice.value}
-                  onChange={() => save({ mail_badge_mode: choice.value })} />
-                <span>{choice.label}</span>
-              </label>
-            ))}
-          </div>
-          <p id={badgeHelp} className="muted">Counts unread mail in All Inboxes.</p>
-        </fieldset>
       </>}
       {change.error && <p role="alert">{change.error.message}</p>}
     </section>
@@ -233,21 +259,19 @@ function TasksNotificationSettings({ userID, notifPermission }: { userID: string
   const { data: prefs, isError } = useQuery(preferencesQuery(userID));
   const marks = useSavedMarks();
   const change = usePreferencePatch(userID, marks.saved);
-  const badgeHelp = useId();
   // Show a change while it saves, so the control moves as soon as it is pressed.
   const [draft, setDraft] = useState<PreferencesPatch | null>(null);
   const save = (body: PreferencesPatch) => {
     setDraft(body);
     change.mutate(body, { onSettled: () => setDraft(null) });
   };
-  const badgeMode = draft?.tasks_badge_mode ?? prefs?.tasks_badge_mode ?? 'count';
   const desktop = draft?.tasks_desktop_notifications ?? prefs?.tasks_desktop_notifications;
   return (
     <section id="tasks-notifications" className="settings-group notification-settings" aria-labelledby="tasks-notifications-title">
       <h2 id="tasks-notifications-title">Tasks</h2>
       <p className="muted">Task reminders always show inside Outpost while a tab is open.</p>
       {isError && <p role="alert">Could not load notification settings.</p>}
-      {prefs && <>
+      {prefs && (
         <DesktopNotificationSwitch label="Task reminder notifications"
           description={notifPermission.webPushEnabled
             ? 'Show task reminders on your desktop, even when no Outpost tab is open.'
@@ -255,23 +279,7 @@ function TasksNotificationSettings({ userID, notifPermission }: { userID: string
           enabled={desktop === true} notifPermission={notifPermission} pending={change.isPending}
           saved={marks.count('tasks_desktop_notifications')}
           save={(on) => save({ tasks_desktop_notifications: on })} />
-        <fieldset className="mail-badge-choices" disabled={change.isPending} aria-describedby={badgeHelp}>
-          <legend>Badge on the Tasks icon</legend>
-          {/* Beside the legend, not in it, so the group's name stays the same. */}
-          <SavedMark count={marks.count('tasks_badge_mode')} />
-          <div className="mail-badge-options">
-            {badgeChoices.map((choice) => (
-              <label key={choice.value} className="mail-badge-choice">
-                <input type="radio" name="tasks_badge_mode" value={choice.value}
-                  checked={badgeMode === choice.value}
-                  onChange={() => save({ tasks_badge_mode: choice.value })} />
-                <span>{choice.label}</span>
-              </label>
-            ))}
-          </div>
-          <p id={badgeHelp} className="muted">Counts open tasks and subtasks due today or overdue.</p>
-        </fieldset>
-      </>}
+      )}
       {change.error && <p role="alert">{change.error.message}</p>}
     </section>
   );
