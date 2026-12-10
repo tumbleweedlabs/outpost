@@ -288,6 +288,8 @@ export function useMailViewData({ userID, pickedSelection, filter, outboxOpen, s
     return map;
   }, [accounts]);
 
+  const foldersByID = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
+
   const foldersByAccount = useMemo(() => {
     const map = new Map<string, MailFolder[]>();
     for (const f of folders) {
@@ -360,9 +362,17 @@ export function useMailViewData({ userID, pickedSelection, filter, outboxOpen, s
   const messagesQuery = useMailMessages(userID, messageFilter, listEnabled && !grouping);
   const conversationsQuery = useMailConversations(userID, messageFilter, listEnabled && grouping);
   const listQuery = grouping ? conversationsQuery : messagesQuery;
+  const isMixedUnified = selection.kind === 'unified' && (selection.id === 'all_mail' || selection.id === 'flagged');
   const allRows = useMemo<ListRow[]>(() => {
     if (!grouping) {
-      return messagesQuery.data?.pages.flatMap((page) => (page.items ?? []).map(messageRow)) ?? [];
+      return (
+        messagesQuery.data?.pages.flatMap((page) =>
+          (page.items ?? []).map((m) => {
+            const folder = foldersByID.get(m.folder_id);
+            return { ...messageRow(m), folderRole: folder ? (folder.role ?? '') : undefined };
+          }),
+        ) ?? []
+      );
     }
     // A conversation whose newest message moved can come back on a later page; show it once.
     const seen = new Set<string>();
@@ -371,11 +381,11 @@ export function useMailViewData({ userID, pickedSelection, filter, outboxOpen, s
       for (const c of page.items ?? []) {
         if (seen.has(c.id)) continue;
         seen.add(c.id);
-        rows.push(conversationRow(c));
+        rows.push(isMixedUnified ? { ...conversationRow(c), canMoveToInbox: Boolean(c.can_move_to_inbox) } : conversationRow(c));
       }
     }
     return rows;
-  }, [grouping, messagesQuery.data, conversationsQuery.data]);
+  }, [grouping, messagesQuery.data, conversationsQuery.data, foldersByID, isMixedUnified]);
 
   // Search results are single messages, whether or not grouping is on.
   // Filters alone narrow the list on screen; typing searches all mail.
@@ -384,7 +394,7 @@ export function useMailViewData({ userID, pickedSelection, filter, outboxOpen, s
   const filtersOnList = listScope !== null;
   const search = useMailSearch(userID, listScope ? `${filter} ${listScope}` : filter);
   const searchRows = useMemo(
-    () => search.hits.map((hit) => ({ ...messageRow(hit), folderRole: hit.folder_role || undefined })),
+    () => search.hits.map((hit) => ({ ...messageRow(hit), folderRole: hit.folder_role })),
     [search.hits],
   );
 

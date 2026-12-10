@@ -7409,6 +7409,8 @@ export interface components {
         };
         MailConversationSummary: {
             account_id: string;
+            /** @description True in mixed unified views (All Mail, Starred) when the conversation has at least one in-scope message eligible for move_to_inbox. */
+            can_move_to_inbox?: boolean;
             from?: components["schemas"]["MailAddress"];
             has_attachments: boolean;
             /** @description Conversation identifier (thr_...). */
@@ -7701,10 +7703,10 @@ export interface components {
         };
         MailMessageActionRequest: {
             /**
-             * @description What to do. delete removes the messages for good and is allowed only in Trash and Spam. move needs destination_folder_id. pin and unpin are Workspace-local and never reach IMAP.
+             * @description What to do. delete removes the messages for good and is allowed only in Trash and Spam. move needs destination_folder_id. move_to_inbox moves mail from Trash, Archive, or a custom folder back to its account's Inbox. pin and unpin are Workspace-local and never reach IMAP.
              * @enum {string}
              */
-            action: "archive" | "trash" | "delete" | "spam" | "not_spam" | "move" | "mark_read" | "mark_unread" | "flag" | "unflag" | "pin" | "unpin";
+            action: "archive" | "trash" | "delete" | "spam" | "not_spam" | "move_to_inbox" | "move" | "mark_read" | "mark_unread" | "flag" | "unflag" | "pin" | "unpin";
             /** @description Conversations to act on (thr_...). Moves and deletes take only the conversation's messages in folder_id or view; mark and flag take every copy; pin pins the newest message in scope and unpin clears every message. */
             conversation_ids?: string[] | null;
             /** @description Target folder for move (mfl_...), in the same Mail Account as each message. */
