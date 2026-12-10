@@ -21,9 +21,20 @@
     @apply grid min-w-0 gap-0.5;
   }
 
+  .mail-invite-kind-row {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
   .mail-invite-kind {
     @apply m-0 text-xs font-semibold;
     color: var(--text-secondary);
+  }
+
+  .mail-invite-occurrence {
+    @apply inline-flex items-center rounded-full px-2 py-0.5 text-[0.6875rem] leading-tight font-medium whitespace-nowrap;
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    border: 1px solid var(--selection-border);
   }
 
   .mail-invite-title h3 {
@@ -157,6 +168,9 @@
   }
 
   @media (forced-colors: active) {
+    .mail-invite-occurrence {
+      border-color: CanvasText;
+    }
     .mail-invite-actions button[aria-pressed="true"] {
       border-color: Highlight;
     }

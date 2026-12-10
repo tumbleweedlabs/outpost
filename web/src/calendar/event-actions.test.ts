@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { resolveContextMenuEntries } from '../components/ui/context-menu-rules';
 import type { CalendarResource } from './dates';
 import {
+  attendeeStatusLabel,
+  buildEventResponseBody,
   calendarEventContextActions,
   calendarSlotContextActions,
   canDeleteEventImmediately,
@@ -12,6 +14,7 @@ import {
   getInvitationCalendars,
   getWritableCalendars,
   isCalendarEventReadOnly,
+  needsRecurringResponseScope,
   resolveInvitationCalendarID,
   type CalendarEventMenuTarget,
 } from './event-actions';
@@ -226,5 +229,34 @@ describe('calendar event action rules', () => {
       count: 1,
     });
     expect(blocked).toEqual([]);
+  });
+
+  it('determines when RSVP requires the recurring scope prompt and builds response payloads', () => {
+    expect(needsRecurringResponseScope({ recurring: false })).toBe(false);
+    expect(needsRecurringResponseScope({ recurring: false }, '2027-03-16T10:00:00Z')).toBe(false);
+    expect(needsRecurringResponseScope({ recurring: true })).toBe(false);
+    expect(needsRecurringResponseScope({ recurring: true }, '')).toBe(false);
+    expect(needsRecurringResponseScope({ recurring: true }, '2027-03-16T10:00:00Z')).toBe(true);
+
+    expect(buildEventResponseBody('declined', 'occurrence', '2027-03-16T10:00:00Z')).toEqual({
+      status: 'declined',
+      scope: 'occurrence',
+      recurrence_id: '2027-03-16T10:00:00Z',
+    });
+    // Series scope must omit recurrence_id so the backend accepts it.
+    expect(buildEventResponseBody('accepted', 'series', '2027-03-16T10:00:00Z')).toEqual({
+      status: 'accepted',
+      scope: 'series',
+    });
+    expect(buildEventResponseBody('tentative')).toEqual({ status: 'tentative' });
+    // Guard against occurrence scope without a recurrence_id.
+    expect(buildEventResponseBody('declined', 'occurrence')).toEqual({ status: 'declined' });
+  });
+
+  it('formats per-attendee participation status badge labels', () => {
+    expect(attendeeStatusLabel('accepted')).toBe('Accepted');
+    expect(attendeeStatusLabel('tentative')).toBe('Maybe');
+    expect(attendeeStatusLabel('declined')).toBe('Declined');
+    expect(attendeeStatusLabel('needs_action')).toBe('Pending');
   });
 });
