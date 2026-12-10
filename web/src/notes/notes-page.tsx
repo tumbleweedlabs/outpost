@@ -50,7 +50,10 @@ import './notes.css';
 const notesPillar = pillars.find((pillar) => pillar.path === '/notes')!;
 
 /** Below this `#workspace-main` width (matching 1100px minus the 56px collapsed rail),
- * the folders pane folds into a picker at the top of the note list. */
+ * the folders pane folds into a picker at the top of the note list. Measuring the
+ * real container width also intentionally folds the folders pane when an expanded
+ * Navigation Rail (176px) leaves `< 1044px` at 1100–1220px window widths instead of
+ * squeezing three panes. */
 const NARROW_MAIN_WIDTH = 1044;
 /** Fallback viewport query used only before `#workspace-main` is mounted. */
 const narrowQuery = '(width < 1100px)';
@@ -65,17 +68,19 @@ function readWorkspaceMainWidth(): number | null {
   return width > 0 ? width : null;
 }
 
-function useWorkspaceMainNarrow(): boolean {
+function useWorkspaceMainNarrow(): { narrow: boolean; ready: boolean } {
   const mediaNarrow = useMediaQuery(narrowQuery);
   const [measuredNarrow, setMeasuredNarrow] = useState<boolean | null>(() => {
     const width = readWorkspaceMainWidth();
     return width === null ? null : width < NARROW_MAIN_WIDTH;
   });
+  const [layoutChecked, setLayoutChecked] = useState(() => measuredNarrow !== null);
 
   useLayoutEffect(() => {
     const main = document.getElementById('workspace-main');
     if (!main) {
       setMeasuredNarrow(null);
+      setLayoutChecked(true);
       return;
     }
     const update = (width: number) => {
@@ -84,6 +89,7 @@ function useWorkspaceMainNarrow(): boolean {
       }
     };
     update(main.getBoundingClientRect().width);
+    setLayoutChecked(true);
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
@@ -95,7 +101,7 @@ function useWorkspaceMainNarrow(): boolean {
     return () => observer.disconnect();
   }, []);
 
-  return measuredNarrow ?? mediaNarrow;
+  return { narrow: measuredNarrow ?? mediaNarrow, ready: layoutChecked };
 }
 
 export function NotesPage({ userID, search }: { userID: string; search: NoteSearchParams }) {
@@ -107,7 +113,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const queryClient = useQueryClient();
   const { canWrite, canDelete, readOnly } = useDriveUploads();
   const noteTasks = useAddToTasksController(userID, null);
-  const narrow = useWorkspaceMainNarrow();
+  const { narrow, ready: narrowReady } = useWorkspaceMainNarrow();
   const phone = useMediaQuery(phoneQuery);
   const foldersScreen = phone && search.view === 'folders' && !noteID;
   const scratchpadView = search.view === 'scratchpad' && !noteID && search.in !== 'deleted';
@@ -586,7 +592,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const resumed = useRef(false);
   const arrivedBare = !noteID && Object.values(search).every((value) => value === undefined);
   useEffect(() => {
-    if (resumed.current || !foldersQuery.isSuccess) return;
+    if (resumed.current || !foldersQuery.isSuccess || !narrowReady) return;
     resumed.current = true;
     const pending = useCreateRegistry.getState().pendingRequest;
     if (pending && pending.action.startsWith('notes.')) return;
@@ -598,7 +604,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
       void navigate({ to: '/notes/$noteId', params: { noteId: last.note }, search: { in: last.in }, replace: true });
     }).catch(() => { /* Stay on the list. */ });
     return () => abort.abort();
-  }, [foldersQuery.isSuccess, arrivedBare, narrow, root, userID, router, navigate]);
+  }, [foldersQuery.isSuccess, narrowReady, arrivedBare, narrow, root, userID, router, navigate]);
 
   function openNote(id: string, replace = false) {
     return navigate({ to: '/notes/$noteId', params: { noteId: id }, search: { in: search.in }, replace });

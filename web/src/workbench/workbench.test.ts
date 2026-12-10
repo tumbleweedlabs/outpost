@@ -6,7 +6,7 @@ import ts from 'typescript';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { preferencesQuery } from '../api/queries';
 import type { Task, TaskColumn } from '../tasks/api/types';
-import { shouldCloseWorkbenchOnEscape, workbenchEscapeAction } from './workbench-drawer';
+import { workbenchEscapeAction } from './workbench-drawer';
 import { deriveScratchpadNoteTitle } from './workbench-scratchpad-panel';
 import { resetWorkbenchAfterCrash } from './workbench-stub';
 import {
@@ -361,7 +361,7 @@ describe('workbench store & helpers', () => {
     expect(useWorkbenchStore.getState().phoneQuickAddOpen).toBe(false);
   });
 
-  it('closes on Escape inside Workbench unless an inner popover, menu, dialog, or input consumes it', () => {
+  it('resolves Escape inside Workbench into close, swallow, or passthrough across floating and docked modes', () => {
     const emptyDoc = { querySelector: () => null };
     const overlayDoc = { querySelector: () => ({} as Element) };
     const baseEvent = {
@@ -375,21 +375,35 @@ describe('workbench store & helpers', () => {
       target: null,
     };
 
-    expect(shouldCloseWorkbenchOnEscape(baseEvent, emptyDoc)).toBe(true);
-    expect(shouldCloseWorkbenchOnEscape({ ...baseEvent, key: 'Enter' }, emptyDoc)).toBe(false);
-    expect(shouldCloseWorkbenchOnEscape({ ...baseEvent, defaultPrevented: true }, emptyDoc)).toBe(false);
-    expect(shouldCloseWorkbenchOnEscape({ ...baseEvent, isComposing: true }, emptyDoc)).toBe(false);
-    expect(shouldCloseWorkbenchOnEscape({ ...baseEvent, shiftKey: true }, emptyDoc)).toBe(false);
-    expect(shouldCloseWorkbenchOnEscape(baseEvent, overlayDoc)).toBe(false);
+    expect(workbenchEscapeAction(baseEvent, { docked: false, doc: emptyDoc })).toBe('close');
+    expect(workbenchEscapeAction(baseEvent, { docked: true, doc: emptyDoc })).toBe('swallow');
+    expect(workbenchEscapeAction({ ...baseEvent, key: 'Enter' }, { docked: false, doc: emptyDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction({ ...baseEvent, key: 'Enter' }, { docked: true, doc: emptyDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction({ ...baseEvent, defaultPrevented: true }, { docked: false, doc: emptyDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction({ ...baseEvent, defaultPrevented: true }, { docked: true, doc: emptyDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction({ ...baseEvent, isComposing: true }, { docked: false, doc: emptyDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction({ ...baseEvent, isComposing: true }, { docked: true, doc: emptyDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction({ ...baseEvent, shiftKey: true }, { docked: false, doc: emptyDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction({ ...baseEvent, ctrlKey: true }, { docked: true, doc: emptyDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction(baseEvent, { docked: false, doc: overlayDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction(baseEvent, { docked: true, doc: overlayDoc })).toBe('passthrough');
 
     const populatedSearch = { tagName: 'INPUT', type: 'search', value: 'milk' } as unknown as EventTarget;
     const emptySearch = { tagName: 'INPUT', type: 'search', value: '' } as unknown as EventTarget;
     const expandedCombo = { closest: (sel: string) => (sel.includes('combobox') ? {} : null) } as unknown as EventTarget;
-    expect(shouldCloseWorkbenchOnEscape({ ...baseEvent, target: populatedSearch }, emptyDoc)).toBe(false);
-    expect(shouldCloseWorkbenchOnEscape({ ...baseEvent, target: emptySearch }, emptyDoc)).toBe(true);
-    expect(shouldCloseWorkbenchOnEscape({ ...baseEvent, target: expandedCombo }, emptyDoc)).toBe(false);
+    const menuTarget = { closest: (sel: string) => (sel.includes('[role="menu"]') ? {} : null) } as unknown as EventTarget;
+    const listboxTarget = { closest: (sel: string) => (sel.includes('[role="listbox"]') ? {} : null) } as unknown as EventTarget;
+    expect(workbenchEscapeAction({ ...baseEvent, target: populatedSearch }, { docked: false, doc: emptyDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction({ ...baseEvent, target: populatedSearch }, { docked: true, doc: emptyDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction({ ...baseEvent, target: emptySearch }, { docked: false, doc: emptyDoc })).toBe('close');
+    expect(workbenchEscapeAction({ ...baseEvent, target: emptySearch }, { docked: true, doc: emptyDoc })).toBe('swallow');
+    expect(workbenchEscapeAction({ ...baseEvent, target: expandedCombo }, { docked: false, doc: emptyDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction({ ...baseEvent, target: expandedCombo }, { docked: true, doc: emptyDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction({ ...baseEvent, target: menuTarget }, { docked: true, doc: emptyDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction({ ...baseEvent, target: listboxTarget }, { docked: true, doc: emptyDoc })).toBe('passthrough');
 
-    // Non-Workbench top-layer popovers (such as reminder trays) must not match the inner overlay selector.
+    // Every overlay selector must be scoped to [data-workbench] so page-level overlays
+    // (reminder trays, Compose sheets, or Calendar's non-modal draft dialog) never match.
     let queriedSelector = '';
     const capturingDoc = {
       querySelector: (selector: string) => {
@@ -397,27 +411,12 @@ describe('workbench store & helpers', () => {
         return null;
       },
     };
-    expect(shouldCloseWorkbenchOnEscape(baseEvent, capturingDoc)).toBe(true);
+    expect(workbenchEscapeAction(baseEvent, { docked: false, doc: capturingDoc })).toBe('close');
     expect(queriedSelector).toContain('[data-workbench] [popover]:popover-open');
-    expect(queriedSelector).not.toMatch(/(?:^|,\s*)\[popover\]:popover-open/);
-
-    // Three-state Escape action: floating closes, docked swallows unhandled Escape,
-    // and inner controls/overlays always passthrough in both floating and docked modes.
-    expect(workbenchEscapeAction(baseEvent, { docked: false, doc: emptyDoc })).toBe('close');
-    expect(workbenchEscapeAction(baseEvent, { docked: true, doc: emptyDoc })).toBe('swallow');
-    expect(workbenchEscapeAction({ ...baseEvent, key: 'Enter' }, { docked: true, doc: emptyDoc })).toBe('passthrough');
-    expect(workbenchEscapeAction({ ...baseEvent, defaultPrevented: true }, { docked: true, doc: emptyDoc })).toBe('passthrough');
-    expect(workbenchEscapeAction({ ...baseEvent, isComposing: true }, { docked: true, doc: emptyDoc })).toBe('passthrough');
-    expect(workbenchEscapeAction({ ...baseEvent, ctrlKey: true }, { docked: true, doc: emptyDoc })).toBe('passthrough');
-    expect(workbenchEscapeAction(baseEvent, { docked: false, doc: overlayDoc })).toBe('passthrough');
-    expect(workbenchEscapeAction(baseEvent, { docked: true, doc: overlayDoc })).toBe('passthrough');
-    expect(workbenchEscapeAction({ ...baseEvent, target: populatedSearch }, { docked: true, doc: emptyDoc })).toBe('passthrough');
-    expect(workbenchEscapeAction({ ...baseEvent, target: emptySearch }, { docked: true, doc: emptyDoc })).toBe('swallow');
-    expect(workbenchEscapeAction({ ...baseEvent, target: expandedCombo }, { docked: true, doc: emptyDoc })).toBe('passthrough');
-    const menuTarget = { closest: (sel: string) => (sel.includes('[role="menu"]') ? {} : null) } as unknown as EventTarget;
-    const listboxTarget = { closest: (sel: string) => (sel.includes('[role="listbox"]') ? {} : null) } as unknown as EventTarget;
-    expect(workbenchEscapeAction({ ...baseEvent, target: menuTarget }, { docked: true, doc: emptyDoc })).toBe('passthrough');
-    expect(workbenchEscapeAction({ ...baseEvent, target: listboxTarget }, { docked: true, doc: emptyDoc })).toBe('passthrough');
+    expect(queriedSelector).toContain('[data-workbench] dialog[open]');
+    for (const part of queriedSelector.split(',').map((s) => s.trim())) {
+      expect(part.startsWith('[data-workbench]'), `unscoped inner overlay selector: ${part}`).toBe(true);
+    }
   });
 
   it('keeps Workspace shell and Workbench stub free of workbench-drawer, Tasks UI/CSS, Calendar CSS, and drag-and-drop', () => {
