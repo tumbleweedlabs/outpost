@@ -105,11 +105,28 @@
   .admin-users-choice span { @apply grid; }
   .admin-users-choice small { color: var(--text-secondary); }
 
+  .admin-users-email-check {
+    @apply cursor-pointer items-center;
+    min-block-size: var(--control-size);
+  }
+  .admin-users-email-check input {
+    @apply mt-0 shrink-0 cursor-pointer;
+    inline-size: 1rem;
+    block-size: 1rem;
+  }
+  .admin-users-email-note { @apply text-sm; }
+  .admin-users-inline-link {
+    color: var(--accent-text);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
   .admin-user-sheet { @apply grid gap-5; }
   .admin-user-summary { @apply flex items-center gap-3; }
   .admin-user-summary p { overflow-wrap: anywhere; }
   .admin-user-group { @apply grid gap-2; }
   .admin-user-group h3 { @apply text-sm font-semibold; color: var(--text-secondary); }
+  .admin-user-reset-group { @apply grid gap-2; }
   .admin-user-actions { @apply flex flex-wrap gap-2; }
   .admin-user-danger {
     @apply rounded-lg p-3;
