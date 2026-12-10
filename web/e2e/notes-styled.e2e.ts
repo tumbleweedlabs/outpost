@@ -1,4 +1,4 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, post, test } from './instance';
 
@@ -858,7 +858,11 @@ test('standardizes list Return and list Tab/Shift+Tab indentation with ordered r
 
 test('inserts horizontal rules from the Formatting Bar in Notes, Scratchpad, and Workbench with crisp dividers', async ({ page, context, origin, dataDir }) => {
   const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'HorizontalRule.md');
+  const driveDocsDir = join(dataDir, 'storage', 'users', 'drive-smoke', 'Documents');
+  const driveDocPath = join(driveDocsDir, 'DriveDivider.md');
+  await mkdir(driveDocsDir, { recursive: true });
   await writeFile(path, 'First section\n');
+  await writeFile(driveDocPath, 'Drive top\n');
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
   await post(context, origin, '/drive/rescan');
@@ -929,6 +933,15 @@ test('inserts horizontal rules from the Formatting Bar in Notes, Scratchpad, and
   await expect.poll(saved).toBe('First section\n\n---\n\n');
   await expect(editor).toContainText('---');
 
+  // Narrowing a desktop viewport (still >= 768px) collapses secondary insert actions via ResizeObserver and re-expands when widened.
+  await page.setViewportSize({ width: 820, height: 900 });
+  await expect(bar).toHaveAttribute('data-overflow', 'compact');
+  await expect(bar.getByRole('button', { name: 'Insert' })).toBeVisible();
+  await expect(bar.getByRole('button', { name: 'Horizontal rule' })).toHaveCount(0);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(bar).toHaveAttribute('data-overflow', 'expanded');
+  await expect(hrButton).toBeVisible();
+
   // Keyboard toolbar navigation moves across primary and insert buttons cleanly.
   const textStyleBtn = bar.getByRole('button', { name: 'Text style' });
   await textStyleBtn.focus();
@@ -940,6 +953,26 @@ test('inserts horizontal rules from the Formatting Bar in Notes, Scratchpad, and
   await expect(hrButton).toBeFocused();
   await page.keyboard.press('ArrowRight');
   await expect(textStyleBtn).toBeFocused();
+
+  // Standalone Drive Markdown exposes Horizontal rule on desktop and inserts `---` cleanly.
+  await page.goto('/drive');
+  await page.getByTestId('drive-folder-tree').getByRole('link', { name: 'Documents' }).click();
+  await page.getByRole('link', { name: 'DriveDivider.md' }).click();
+  const driveBar = page.getByRole('toolbar', { name: 'Formatting', exact: true });
+  await expect(driveBar).toHaveAttribute('data-format-surface', 'drive');
+  await expect(driveBar).toHaveAttribute('data-overflow', 'expanded');
+  const driveEditor = page.getByRole('textbox', { name: 'Note editor' });
+  await expect(driveEditor).toContainText('Drive top');
+  await driveEditor.click();
+  await driveEditor.press('ControlOrMeta+Home');
+  await driveEditor.press('End');
+  await driveBar.getByRole('button', { name: 'Horizontal rule' }).click();
+  await expect(driveEditor).toBeFocused();
+  await expect.poll(() => readFile(driveDocPath, 'utf8')).toBe('Drive top\n\n---\n\n');
+  await expect(driveEditor.locator('.cm-styled-divider')).toHaveCount(1);
+
+  // Return to Notes to verify full-pane Scratchpad and Workbench Scratchpad.
+  await page.goto('/notes');
 
   // Full-pane Scratchpad exposes Horizontal rule inline on desktop.
   await page.getByTestId('notes-nav-scratchpad').click();

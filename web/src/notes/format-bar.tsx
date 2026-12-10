@@ -12,7 +12,7 @@
 import type { EditorState, StateCommand } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { Bold, CaseSensitive, Check, Italic, Link2, ListChecks, Minus, Plus, type LucideIcon } from 'lucide-react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { IconButton } from '../components/ui/icon-button';
 import {
   Menu,
@@ -36,6 +36,7 @@ import {
   type BlockStyle,
 } from './format-commands';
 import { installToolbarNavigation, syncToolbarTabStops } from './styled-actions';
+import { useMediaQuery } from './use-media-query';
 
 export interface FormatState {
   bold: boolean;
@@ -115,10 +116,22 @@ export function shouldCollapseFormatBarInsert({
     : containerWidth < requiredWidth;
 }
 
-function matchesPhoneViewport() {
-  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-    ? window.matchMedia(PHONE_MEDIA_QUERY).matches
-    : false;
+/** Measures the natural inline span of the toolbar's controls even if the bar itself stretches in a column flex parent. */
+function measureToolbarContentWidth(bar: HTMLElement): number {
+  const children = Array.from(bar.children) as HTMLElement[];
+  if (children.length === 0) return 0;
+  let minLeft = Infinity;
+  let maxRight = -Infinity;
+  for (const child of children) {
+    const rect = child.getBoundingClientRect();
+    if (rect.width <= 0 && rect.height <= 0) continue;
+    minLeft = Math.min(minLeft, rect.left);
+    maxRight = Math.max(maxRight, rect.right);
+  }
+  if (!Number.isFinite(minLeft) || !Number.isFinite(maxRight)) return 0;
+  const style = getComputedStyle(bar);
+  const paddingInline = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+  return Math.ceil(maxRight - minLeft + paddingInline);
 }
 
 export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraInsertActions }: {
@@ -134,7 +147,7 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
   const expandedWidthRef = useRef(0);
 
   const capabilities = formatBarCapabilities(surface);
-  const [isPhone, setIsPhone] = useState(matchesPhoneViewport);
+  const isPhone = useMediaQuery(PHONE_MEDIA_QUERY);
   const [containerOverflow, setContainerOverflow] = useState(false);
 
   const insertActions = useMemo<FormatBarInsertAction[]>(() => {
@@ -162,15 +175,6 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
   const useInsertMenuRef = useRef(useInsertMenu);
   useInsertMenuRef.current = useInsertMenu;
 
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const media = window.matchMedia(PHONE_MEDIA_QUERY);
-    const update = () => setIsPhone(media.matches);
-    update();
-    media.addEventListener('change', update);
-    return () => media.removeEventListener('change', update);
-  }, []);
-
   useLayoutEffect(() => {
     expandedWidthRef.current = 0;
   }, [insertActions.length, surface]);
@@ -190,8 +194,11 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
       const firstButton = bar.querySelector<HTMLButtonElement>('button');
       const controlWidth = firstButton && firstButton.offsetWidth > 0 ? firstButton.offsetWidth : 32;
       const estimatedExpanded = computeExpandedFormatBarWidth(PRIMARY_CONTROL_COUNT, insertActions.length, controlWidth);
-      if (!useInsertMenuRef.current && bar.scrollWidth > 0) {
-        expandedWidthRef.current = Math.max(bar.scrollWidth, estimatedExpanded);
+      if (!useInsertMenuRef.current) {
+        const naturalWidth = measureToolbarContentWidth(bar);
+        if (naturalWidth > 0) {
+          expandedWidthRef.current = Math.max(naturalWidth, estimatedExpanded);
+        }
       }
       const requiredWidth = Math.max(estimatedExpanded, expandedWidthRef.current);
       setContainerOverflow((current) => shouldCollapseFormatBarInsert({
@@ -208,6 +215,7 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(measure);
     observer.observe(container);
+    observer.observe(bar);
     return () => observer.disconnect();
   }, [capabilities.compactInsert, insertActions.length, isPhone]);
 
@@ -241,7 +249,7 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
       className="notes-format-bar"
       {...{ focusgroup: 'toolbar wrap' }}
       data-testid="notes-format-bar"
-      data-surface={surface}
+      data-format-surface={surface}
       data-overflow={useInsertMenu ? 'compact' : 'expanded'}
     >
       <Menu

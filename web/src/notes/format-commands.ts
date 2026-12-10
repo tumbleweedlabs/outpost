@@ -183,12 +183,18 @@ export const insertHorizontalRule: StateCommand = ({ state, dispatch }) => {
   const endLine = doc.lineAt(to);
 
   const isBlank = (text: string) => text.replace(/\r$/, '').trim() === '';
-  const hasBeforeOnLine = !isBlank(doc.sliceString(startLine.from, from));
-  const hasAfterOnLine = !isBlank(doc.sliceString(to, endLine.to));
+  const beforeSlice = doc.sliceString(startLine.from, from);
+  const afterSlice = doc.sliceString(to, endLine.to);
+  const hasBeforeOnLine = !isBlank(beforeSlice);
+  const hasAfterOnLine = !isBlank(afterSlice);
 
-  // Clear whitespace-only edges on affected lines so `---` starts at column 0.
-  const replaceFrom = hasBeforeOnLine ? from : startLine.from;
-  const replaceTo = hasAfterOnLine ? to : endLine.to;
+  // Clear whitespace-only edges and horizontal spaces touching a mid-line cut
+  // so `---` starts at column 0 and remaining text never gets trailing spaces
+  // or 4-space indented code block formatting.
+  const trailingBeforeSpaces = hasBeforeOnLine ? /[ \t]+$/.exec(beforeSlice)?.[0].length ?? 0 : 0;
+  const leadingAfterSpaces = hasAfterOnLine ? /^[ \t]+/.exec(afterSlice)?.[0].length ?? 0 : 0;
+  const replaceFrom = hasBeforeOnLine ? from - trailingBeforeSpaces : startLine.from;
+  const replaceTo = hasAfterOnLine ? to + leadingAfterSpaces : endLine.to;
 
   const linesBefore: string[] = [];
   if (hasBeforeOnLine) {

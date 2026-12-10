@@ -295,13 +295,18 @@ describe('insertHorizontalRule', () => {
 
     const midLine = editor('Hello world', 6);
     midLine.run(insertHorizontalRule);
-    expect(midLine.text).toBe('Hello \n\n---\n\nworld');
-    expect(caret(midLine.state)).toBe(12);
+    expect(midLine.text).toBe('Hello\n\n---\n\nworld');
+    expect(caret(midLine.state)).toBe(11);
+
+    const paddedMidLine = editor('Hello   \t    world', 9);
+    paddedMidLine.run(insertHorizontalRule);
+    expect(paddedMidLine.text).toBe('Hello\n\n---\n\nworld');
+    expect(caret(paddedMidLine.state)).toBe(11);
 
     const selection = editor('Alpha cut Beta', 6, 9);
     selection.run(insertHorizontalRule);
-    expect(selection.text).toBe('Alpha \n\n---\n\n Beta');
-    expect(caret(selection.state)).toBe(12);
+    expect(selection.text).toBe('Alpha\n\n---\n\nBeta');
+    expect(caret(selection.state)).toBe(11);
 
     const spaces = editor('    ', 4);
     spaces.run(insertHorizontalRule);

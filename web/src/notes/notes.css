@@ -1710,7 +1710,7 @@
 
   @media (forced-colors: active) {
     .notes-editor-host .cm-styled-divider::after {
-      border-block-start-color: GrayText;
+      border-block-start-color: CanvasText;
     }
   }
 
