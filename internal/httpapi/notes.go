@@ -112,7 +112,6 @@ func registerNotes(api huma.API, deps Dependencies) {
 	registerNoteFolderMutations(api, deps)
 	registerNoteAttachments(api, deps)
 	registerNoteLinks(api, deps)
-	registerToday(api, deps)
 	registerScratchpad(api, deps)
 	registerInsertTemplate(api, deps)
 
@@ -434,10 +433,6 @@ func mapNoteError(ctx context.Context, deps Dependencies, err error) error {
 		return p
 	case errors.Is(err, drive.ErrNoteTemplateNotFound):
 		p := NewProblem(http.StatusNotFound, "note_template_not_found", "Choose an available Markdown file in the configured Templates folder.")
-		p.RequestID = logging.RequestIDFromContext(ctx)
-		return p
-	case errors.Is(err, drive.ErrDailyNoteFolderUnavailable):
-		p := NewProblem(http.StatusNotFound, "daily_note_folder_unavailable", "The Daily Note folder is unavailable. Choose a folder in User Settings → Notes.")
 		p.RequestID = logging.RequestIDFromContext(ctx)
 		return p
 	case errors.Is(err, drive.ErrInvalidUTF8):

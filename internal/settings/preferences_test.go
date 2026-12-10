@@ -619,3 +619,40 @@ func TestLegacyNotesScratchpadIDIgnoredGracefully(t *testing.T) {
 		t.Fatalf("unexpected Preferences = %+v", got)
 	}
 }
+
+func TestLegacyNotesDailyPreferencesIgnoredGracefully(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	env := newPrefTestEnv(t)
+	alice := env.createWorkspace(t, "alice-legacy-daily")
+
+	env.saveRawPreferences(t, alice.WorkspaceID, `{"theme":"cobalt","notes_templates_folder_id":"itm_tpl_dir","notes_daily_folder_id":"itm_daily_dir","notes_daily_template_id":"itm_daily_tpl"}`, 3)
+	got, err := env.svc.Preferences(ctx, alice.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences with legacy notes_daily_* fields: %v", err)
+	}
+	if got.Theme != "cobalt" || got.NotesTemplatesFolderID != "itm_tpl_dir" || got.ETag != preferenceETag(3) {
+		t.Fatalf("unexpected Preferences = %+v", got)
+	}
+
+	dailyDir := "itm_other_daily_dir"
+	dailyTpl := "itm_other_daily_tpl"
+	updated, err := env.svc.UpdatePreferences(ctx, alice, got.ETag, PreferencePatch{
+		NotesDailyFolderID:   &dailyDir,
+		NotesDailyTemplateID: &dailyTpl,
+	}, nil)
+	if err != nil {
+		t.Fatalf("UpdatePreferences with legacy notes_daily_* patch: %v", err)
+	}
+	if updated.NotesTemplatesFolderID != "itm_tpl_dir" || updated.Theme != "cobalt" {
+		t.Fatalf("legacy patch mutated unrelated preferences: %+v", updated)
+	}
+
+	row, err := env.store.Queries().GetPreferences(ctx, alice.WorkspaceID)
+	if err != nil {
+		t.Fatalf("GetPreferences after legacy patch: %v", err)
+	}
+	if strings.Contains(row.Document, "notes_daily_folder_id") || strings.Contains(row.Document, "notes_daily_template_id") {
+		t.Fatalf("stored preferences JSON still contains deprecated notes_daily_* keys: %s", row.Document)
+	}
+}
