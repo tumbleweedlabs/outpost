@@ -12,12 +12,13 @@
  */
 import { useQuery } from '@tanstack/react-query';
 import { useLocation } from '@tanstack/react-router';
-import { X } from 'lucide-react';
+import { Pin, PinOff, X } from 'lucide-react';
 import {
   useCallback,
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -40,9 +41,11 @@ import { TaskPhoneQuickAddDialog } from './task-phone-quick-add';
 import { useWorkbenchTaskActions } from './use-workbench-task-actions';
 import { WorkbenchMiniCalendar } from './workbench-mini-calendar';
 import {
+  canDockWorkbench,
   clampWorkbenchWidth,
   effectiveWorkbenchTab,
   isTasksPath,
+  isWorkbenchDocked,
   useWorkbenchStore,
   WORKBENCH_DRAWER_ID,
   workbenchWidthBounds,
@@ -100,6 +103,7 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
   const pathname = useLocation({ select: (location) => location.pathname });
   const shortcuts = useContext(ShellShortcuts);
   const open = useWorkbenchStore((s) => s.open);
+  const pinned = useWorkbenchStore((s) => s.pinned);
   const activeTab = useWorkbenchStore((s) => s.activeTab);
   const width = useWorkbenchStore((s) => s.width);
   const openTaskRef = useWorkbenchStore((s) => s.openTaskRef);
@@ -108,6 +112,7 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
   const phoneQuickAddSeed = useWorkbenchStore((s) => s.phoneQuickAddSeed);
   const phoneQuickAddPrefill = useWorkbenchStore((s) => s.phoneQuickAddPrefill);
   const closeWorkbench = useWorkbenchStore((s) => s.closeWorkbench);
+  const togglePinned = useWorkbenchStore((s) => s.togglePinned);
   const setActiveTab = useWorkbenchStore((s) => s.setActiveTab);
   const setWidth = useWorkbenchStore((s) => s.setWidth);
   const resetWidth = useWorkbenchStore((s) => s.resetWidth);
@@ -122,6 +127,8 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
   const scratchpadPanelId = useId();
 
   const drawerRef = useRef<HTMLElement>(null);
+  const pinButtonRef = useRef<HTMLButtonElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
   const tasksTabRef = useRef<HTMLButtonElement>(null);
   const scratchpadTabRef = useRef<HTMLButtonElement>(null);
 
@@ -138,8 +145,24 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
   const inTasks = isTasksPath(pathname);
   const shownTab: WorkbenchTab = effectiveWorkbenchTab(activeTab, pathname);
   const showDrawer = open && !isPhone;
+  const canDock = canDockWorkbench(viewportWidth);
+  const isDocked = isWorkbenchDocked({ open, isPhone, pinned, viewportWidth });
   const showTasksPanel = showDrawer && !inTasks && shownTab === 'tasks';
   const toggleBinding = shortcutBinding('shell.toggleWorkbench', shortcuts);
+
+  // If the Pin button holds focus when the viewport narrows below 1440px and
+  // the button unmounts, move focus to the close button so focus never drops to <body>.
+  const shouldRestoreFocusToClose =
+    !canDock
+    && pinButtonRef.current !== null
+    && typeof document !== 'undefined'
+    && document.activeElement === pinButtonRef.current;
+
+  useLayoutEffect(() => {
+    if (shouldRestoreFocusToClose && showDrawer) {
+      closeButtonRef.current?.focus({ preventScroll: true });
+    }
+  }, [shouldRestoreFocusToClose, showDrawer]);
 
   const tasksTimezone = useTasksTimezone(userID);
   const today = useLocalToday(userID, tasksTimezone);
@@ -333,6 +356,7 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
           className="workbench-drawer"
           data-workbench="true"
           data-testid="workbench-drawer"
+          data-docked={isDocked ? 'true' : undefined}
           data-dragging={dragging ? 'true' : undefined}
           aria-labelledby={headingId}
           style={style}
@@ -364,17 +388,42 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
             <h2 id={headingId} className="workbench-title">
               Workbench
             </h2>
-            <Tip side="bottom" label="Close Workbench" shortcut={toggleBinding}>
-              <button
-                type="button"
-                className="icon-button workbench-close"
-                data-testid="workbench-close"
-                aria-label="Close Workbench"
-                onClick={closeWorkbench}
-              >
-                <X size={15} strokeWidth={1.75} aria-hidden="true" />
-              </button>
-            </Tip>
+            <div className="workbench-header-actions">
+              {canDock && (
+                <Tip
+                  side="bottom"
+                  label={pinned ? 'Unpin Workbench (float over page)' : 'Pin Workbench (dock beside page)'}
+                >
+                  <button
+                    ref={pinButtonRef}
+                    type="button"
+                    className="icon-button workbench-pin"
+                    data-testid="workbench-pin"
+                    aria-label="Pin Workbench"
+                    aria-pressed={pinned}
+                    onClick={() => togglePinned()}
+                  >
+                    {pinned ? (
+                      <PinOff size={15} strokeWidth={1.75} aria-hidden="true" />
+                    ) : (
+                      <Pin size={15} strokeWidth={1.75} aria-hidden="true" />
+                    )}
+                  </button>
+                </Tip>
+              )}
+              <Tip side="bottom" label="Close Workbench" shortcut={toggleBinding}>
+                <button
+                  ref={closeButtonRef}
+                  type="button"
+                  className="icon-button workbench-close"
+                  data-testid="workbench-close"
+                  aria-label="Close Workbench"
+                  onClick={() => closeWorkbench()}
+                >
+                  <X size={15} strokeWidth={1.75} aria-hidden="true" />
+                </button>
+              </Tip>
+            </div>
           </header>
 
           <div className="workbench-content">

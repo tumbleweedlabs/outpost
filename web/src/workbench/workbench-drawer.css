@@ -18,6 +18,11 @@
     overflow: hidden;
   }
 
+  .workbench-drawer[data-docked="true"] {
+    z-index: 5;
+    box-shadow: none;
+  }
+
   .workbench-drawer[data-dragging="true"] {
     -webkit-user-select: none;
     user-select: none;
@@ -80,6 +85,17 @@
     color: var(--text-primary);
   }
 
+  .workbench-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.125rem;
+  }
+
+  .workbench-pin[aria-pressed="true"] {
+    color: var(--accent-text);
+  }
+
+  .workbench-pin:hover,
   .workbench-close:hover {
     background: var(--bg-hover);
     color: var(--text-primary);
@@ -270,6 +286,10 @@
     .workbench-drawer {
       border-inline-start: 1px solid CanvasText;
       box-shadow: none;
+    }
+
+    .workbench-pin[aria-pressed="true"] {
+      color: Highlight;
     }
 
     .workbench-tab {
