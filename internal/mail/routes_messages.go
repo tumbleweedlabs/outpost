@@ -75,6 +75,16 @@ type mailMessageSourceOutput struct {
 	Body         MailMessageSourceResource
 }
 
+type getMailCalendarSuggestionInput struct {
+	ID       string `path:"id" doc:"Mail Message identifier (msg_...)."`
+	Timezone string `query:"timezone" maxLength:"128" required:"false" doc:"Optional viewer IANA timezone (e.g. America/New_York). Falls back to user CalendarTimezone preference, then UTC."`
+}
+
+type mailCalendarSuggestionOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         MailCalendarSuggestionResource
+}
+
 func registerMessageRoutes(deps RouteDeps) {
 	syncOp := mailOperation(
 		"syncMailAccount",
@@ -208,6 +218,26 @@ func registerMessageRoutes(deps RouteDeps) {
 		return &mailMessageSourceOutput{
 			CacheControl: privateNoStore,
 			Body:         src,
+		}, nil
+	})
+
+	huma.Register(deps.AuthedAPI, mailOperation(
+		"getMailCalendarSuggestion",
+		http.MethodGet,
+		mailMessagesPath+"/{id}/calendar-suggestion",
+		"Infer suggested calendar date/time, meeting/body URL, and labeled location from a mail message",
+	), func(ctx context.Context, in *getMailCalendarSuggestionInput) (*mailCalendarSuggestionOutput, error) {
+		svc, principal, err := requireMailService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		suggestion, err := svc.GetCalendarSuggestion(ctx, principal.WorkspaceID, in.ID, in.Timezone)
+		if err != nil {
+			return nil, mapMessageError(ctx, deps, err)
+		}
+		return &mailCalendarSuggestionOutput{
+			CacheControl: privateNoStore,
+			Body:         suggestion,
 		}, nil
 	})
 }

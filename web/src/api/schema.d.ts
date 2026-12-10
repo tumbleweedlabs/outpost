@@ -2559,6 +2559,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mail/messages/{id}/calendar-suggestion": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Infer suggested calendar date/time, meeting/body URL, and labeled location from a mail message */
+        get: operations["getMailCalendarSuggestion"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mail/messages/{id}/draft": {
         parameters: {
             query?: never;
@@ -7325,6 +7342,27 @@ export interface components {
             part_id: string;
             /** Format: int64 */
             size_bytes: number;
+        };
+        MailCalendarSuggestionResource: {
+            /** @description True when only a date (no explicit time) was inferred. */
+            all_day?: boolean;
+            /** @description Suggested wall-clock end in YYYY-MM-DDTHH:MM:SS (timed) or exclusive YYYY-MM-DD (all-day) in the resolved timezone. */
+            end?: string;
+            /** @description True when at least one field (date/time, url, or location) was inferred from the message. */
+            inferred: boolean;
+            /** @description Explicit labeled location line (Location:, Where:, Venue:), excluding values that only repeat url. */
+            location?: string;
+            /** @description Suggested wall-clock start in YYYY-MM-DDTHH:MM:SS (timed) or YYYY-MM-DD (all-day) in the resolved timezone. */
+            start?: string;
+            /** @description Resolved IANA timezone used for timed start/end values. */
+            timezone?: string;
+            /** @description Recognized conferencing link or first clean non-footer body link. */
+            url?: string;
+            /**
+             * @description Classification of url: conferencing or link.
+             * @enum {string}
+             */
+            url_kind?: "conferencing" | "link";
         };
         MailConversation: {
             account_id: string;
@@ -27353,6 +27391,123 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getMailCalendarSuggestion: {
+        parameters: {
+            query?: {
+                /** @description Optional viewer IANA timezone (e.g. America/New_York). Falls back to user CalendarTimezone preference, then UTC. */
+                timezone?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Mail Message identifier (msg_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailCalendarSuggestionResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
