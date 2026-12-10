@@ -32,27 +32,34 @@ import (
 )
 
 var (
-	ErrValidation          = errors.New("validation failed")
-	ErrInvalidRedirect     = errors.New("invalid redirect target")
-	ErrAlreadyInitialized  = errors.New("instance is already initialized")
-	ErrInvalidCredentials  = errors.New("invalid email, username, or password")
-	ErrUserSuspended       = errors.New("user is suspended")
-	ErrLoginModeDisabled   = errors.New("built-in password login is disabled")
-	ErrRateLimited         = errors.New("too many failed login attempts; please try again later")
-	ErrInvalidMFACode      = errors.New("invalid or already-used verification code")
-	ErrInvalidMFAChallenge = errors.New("invalid or expired MFA challenge")
-	ErrTOTPAlreadyEnabled  = errors.New("TOTP MFA is already enabled")
-	ErrTOTPNotEnabled      = errors.New("TOTP MFA is not enabled")
-	ErrTOTPNotEnrolled     = errors.New("no pending TOTP enrollment found")
-	ErrNotFound            = errors.New("resource not found")
+	ErrValidation            = errors.New("validation failed")
+	ErrInvalidRedirect       = errors.New("invalid redirect target")
+	ErrAlreadyInitialized    = errors.New("instance is already initialized")
+	ErrInvalidCredentials    = errors.New("invalid email, username, or password")
+	ErrUserSuspended         = errors.New("user is suspended")
+	ErrLoginModeDisabled     = errors.New("built-in password login is disabled")
+	ErrPasswordResetDisabled = errors.New("self-service password reset is disabled")
+	ErrRateLimited           = errors.New("too many failed login attempts; please try again later")
+	ErrInvalidMFACode        = errors.New("invalid or already-used verification code")
+	ErrInvalidMFAChallenge   = errors.New("invalid or expired MFA challenge")
+	ErrTOTPAlreadyEnabled    = errors.New("TOTP MFA is already enabled")
+	ErrTOTPNotEnabled        = errors.New("TOTP MFA is not enabled")
+	ErrTOTPNotEnrolled       = errors.New("no pending TOTP enrollment found")
+	ErrNotFound              = errors.New("resource not found")
 )
 
 // RateLimitedError carries the deterministic Retry-After duration for 429 responses.
 type RateLimitedError struct {
 	RetryAfter time.Duration
+	Message    string
 }
 
-func (e *RateLimitedError) Error() string { return ErrRateLimited.Error() }
+func (e *RateLimitedError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
+	return ErrRateLimited.Error()
+}
 func (e *RateLimitedError) Unwrap() error { return ErrRateLimited }
 
 // WorkspaceProvisioner gives a new Workspace one Pillar's starting data. It
@@ -109,20 +116,22 @@ type Options struct {
 	// Provisioners run in order for every new Workspace, whichever way its
 	// account is created: first-run setup, an Admin creating a User,
 	// registration, or a first single sign-on.
-	Provisioners       []WorkspaceProvisioner
-	Clock              clock.Clock
-	Config             func() *config.Config
-	ReloadConfig       func(ctx context.Context) error
-	ApplyConfig        func(*config.Config)
-	SettingsLock       OperationalSettingsLocker
-	Logger             *slog.Logger
-	Argon2Params       Argon2Params
-	RateLimit          RateLimitConfig
-	OnSessionRevoked   func(sessionID string)
-	OnWorkspaceRevoked func(workspaceID string)
-	OnAdminRevoked     func(workspaceID string)
-	OnWorkspaceChange  func(wsync.Change)
-	OIDCHTTPClient     *http.Client
+	Provisioners           []WorkspaceProvisioner
+	Clock                  clock.Clock
+	Config                 func() *config.Config
+	ReloadConfig           func(ctx context.Context) error
+	ApplyConfig            func(*config.Config)
+	SettingsLock           OperationalSettingsLocker
+	Logger                 *slog.Logger
+	Argon2Params           Argon2Params
+	RateLimit              RateLimitConfig
+	PasswordResetRateLimit PasswordResetRateLimitConfig
+	ResetRedeemRateLimit   IPRateLimitConfig
+	OnSessionRevoked       func(sessionID string)
+	OnWorkspaceRevoked     func(workspaceID string)
+	OnAdminRevoked         func(workspaceID string)
+	OnWorkspaceChange      func(wsync.Change)
+	OIDCHTTPClient         *http.Client
 }
 
 // User represents a public-safe view of an Outpost User.
@@ -168,6 +177,8 @@ type Service struct {
 	logger               *slog.Logger
 	argon2               Argon2Params
 	limiter              *LoginRateLimiter
+	resetRequestLimiter  *PasswordResetRateLimiter
+	resetRedeemLimiter   *IPRateLimiter
 	onSessionRevoked     func(sessionID string)
 	onWorkspaceRevoked   func(workspaceID string)
 	onAdminRevoked       func(workspaceID string)
@@ -214,23 +225,25 @@ func NewService(opts Options) (*Service, error) {
 	params := opts.Argon2Params.withDefaults()
 
 	svc := &Service{
-		store:              opts.Store,
-		crypto:             opts.Crypto,
-		drive:              opts.Drive,
-		provisioners:       opts.Provisioners,
-		clock:              clk,
-		cfgFn:              cfgFn,
-		reloadConfig:       opts.ReloadConfig,
-		applyConfig:        opts.ApplyConfig,
-		settingsLock:       settingsLock,
-		logger:             logger,
-		argon2:             params,
-		limiter:            NewLoginRateLimiter(clk, opts.RateLimit),
-		onSessionRevoked:   opts.OnSessionRevoked,
-		onWorkspaceRevoked: opts.OnWorkspaceRevoked,
-		onAdminRevoked:     opts.OnAdminRevoked,
-		onWorkspaceChange:  opts.OnWorkspaceChange,
-		oidcHTTPClient:     oidcHTTPClient(opts.OIDCHTTPClient),
+		store:               opts.Store,
+		crypto:              opts.Crypto,
+		drive:               opts.Drive,
+		provisioners:        opts.Provisioners,
+		clock:               clk,
+		cfgFn:               cfgFn,
+		reloadConfig:        opts.ReloadConfig,
+		applyConfig:         opts.ApplyConfig,
+		settingsLock:        settingsLock,
+		logger:              logger,
+		argon2:              params,
+		limiter:             NewLoginRateLimiter(clk, opts.RateLimit),
+		resetRequestLimiter: NewPasswordResetRateLimiter(clk, opts.PasswordResetRateLimit),
+		resetRedeemLimiter:  NewIPRateLimiter(clk, opts.ResetRedeemRateLimit),
+		onSessionRevoked:    opts.OnSessionRevoked,
+		onWorkspaceRevoked:  opts.OnWorkspaceRevoked,
+		onAdminRevoked:      opts.OnAdminRevoked,
+		onWorkspaceChange:   opts.OnWorkspaceChange,
+		oidcHTTPClient:      oidcHTTPClient(opts.OIDCHTTPClient),
 	}
 	if opts.AccountEmailQueue != nil {
 		svc.SetAccountEmailQueue(opts.AccountEmailQueue)

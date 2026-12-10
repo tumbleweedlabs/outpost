@@ -100,10 +100,49 @@ export function Login({ next }: { next: string }) {
           <SubmitButton pending={action.pending}>Sign in</SubmitButton>
         </form>
       )}
+      {builtIn && instance.forgot_password_enabled && (
+        <Link to="/forgot-password" search={{ next }}>Forgot password?</Link>
+      )}
       {oidcURL && <a className="secondary-button provider-button" href={oidcURL} data-testid="oidc-login">
         Sign in with {instance.oidc.display_name || 'your identity provider'}
       </a>}
       {builtIn && instance.registration_mode === 'open' && <Link to="/register" search={{ next }}>Create an account</Link>}
+    </Standalone>
+  );
+}
+
+export function ForgotPassword({ next }: { next: string }) {
+  const { data: instance } = useSuspenseQuery(instanceQuery);
+  const action = useAction();
+  const [confirmation, setConfirmation] = useState<string | null>(null);
+  const enabled = instance.initialized && instance.forgot_password_enabled;
+
+  return (
+    <Standalone title="Reset your password">
+      {confirmation ? (
+        <p role="status" data-testid="forgot-password-confirmation">{confirmation}</p>
+      ) : !enabled ? (
+        <p>Password reset emails are not available on this Instance. Ask an Admin for a reset link.</p>
+      ) : (
+        <>
+          <p>Enter your email address and we will send you a single-use password reset link.</p>
+          <form className="account-form" method="post" action="/api/v1/auth/password-reset/request" data-testid="forgot-password-form"
+            onSubmit={submit((form, element) => void action.run(async () => {
+              const result = requireData(await apiClient.POST('/api/v1/auth/password-reset/request', {
+                body: { email: value(form, 'email').trim() },
+              }));
+              element.reset();
+              setConfirmation(result.message);
+            }))}>
+            <Field label="Email" id="email" name="email" type="email" autoComplete="email"
+              autoCapitalize="none" autoCorrect="off" spellCheck={false} enterKeyHint="send"
+              maxLength={254} required />
+            <ActionError error={action.error} />
+            <SubmitButton pending={action.pending}>Send reset link</SubmitButton>
+          </form>
+        </>
+      )}
+      {!action.pending && <Link to="/login" search={{ next }} replace={Boolean(confirmation)}>Back to sign in</Link>}
     </Standalone>
   );
 }

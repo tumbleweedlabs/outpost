@@ -1339,6 +1339,7 @@ type UserResetLink struct {
 	ID        string `json:"id"`
 	UserID    string `json:"user_id"`
 	Kind      string `json:"kind"`
+	Source    string `json:"source"`
 	TokenHash string `json:"token_hash"`
 	ExpiresAt string `json:"expires_at"`
 }
