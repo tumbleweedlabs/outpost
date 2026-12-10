@@ -717,6 +717,10 @@ test('renders styled inline Markdown previews inside unfocused cells (styles, ex
   await expect(secondCell).toContainText(`[Maya Lin](outpost-item://contact/${contact.id})`);
   await page.keyboard.press('Escape');
   await expect(secondCell.getByRole('button', { name: 'Maya Lin' })).toBeVisible();
+  // Wait for autosave to flush before reloading in read-only mode so no unsaved draft carries over.
+  await expect.poll(() => readFile(tableNotePath, 'utf8')).toContain(
+    `| [Maya Lin](outpost-item://contact/${contact.id}) | [Maya Lin](outpost-item://contact/${contact.id}) |`,
+  );
 
   // 6. In a read-only Workspace, structural controls stay hidden while links inside cells remain clickable.
   await page.route('**/api/v1/me/capabilities', async (route) => {
