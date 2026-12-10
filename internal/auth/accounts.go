@@ -20,6 +20,7 @@ var (
 	ErrLastAdmin          = errors.New("at least one active Admin is required")
 	ErrRegistrationClosed = errors.New("open registration is disabled")
 	ErrInvalidAccountLink = errors.New("link is invalid, expired, or already used")
+	ErrInviteNotRenewable = errors.New("only pending or expired invites can be renewed")
 )
 
 type NewAccount struct {

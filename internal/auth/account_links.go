@@ -35,6 +35,38 @@ var (
 	}
 )
 
+type EmailDeliveryStatus string
+
+const (
+	EmailDeliveryQueued        EmailDeliveryStatus = "queued"
+	EmailDeliverySkipped       EmailDeliveryStatus = "skipped"
+	EmailDeliveryNotConfigured EmailDeliveryStatus = "not_configured"
+)
+
+type EmailDelivery struct {
+	Status EmailDeliveryStatus `json:"status" enum:"queued,skipped,not_configured" doc:"Whether Outpost queued an email for this link."`
+}
+
+type InviteEmailRequest struct {
+	InviteID       string
+	WorkspaceID    string
+	RecipientEmail string
+	LinkURL        string
+	ExpiresAt      time.Time
+	Source         string
+}
+
+type ResetLinkEmailRequest struct {
+	ResetLinkID    string
+	Kind           ResetKind
+	UserID         string
+	WorkspaceID    string
+	RecipientEmail string
+	LinkURL        string
+	ExpiresAt      time.Time
+	Source         string
+}
+
 type Invite struct {
 	ID        string     `json:"id"`
 	Email     string     `json:"email"`
@@ -47,17 +79,30 @@ type Invite struct {
 
 type CreatedInvite struct {
 	Invite
-	URL string `json:"url"`
+	URL           string        `json:"url"`
+	EmailDelivery EmailDelivery `json:"email_delivery"`
 }
 
 type ResetLink struct {
-	ID        string    `json:"id"`
-	Kind      ResetKind `json:"kind" enum:"password,totp"`
-	URL       string    `json:"url"`
-	ExpiresAt time.Time `json:"expires_at"`
+	ID            string        `json:"id"`
+	Kind          ResetKind     `json:"kind" enum:"password,totp"`
+	URL           string        `json:"url"`
+	ExpiresAt     time.Time     `json:"expires_at"`
+	EmailDelivery EmailDelivery `json:"email_delivery"`
 }
 
-func (s *Service) CreateInviteTx(ctx context.Context, q *sqlcgen.Queries, p *authctx.Principal, email, clientIP string) (CreatedInvite, error) {
+func (s *Service) resolveEmailDelivery(sendEmail *bool) (EmailDeliveryStatus, AccountEmailQueue) {
+	if sendEmail != nil && !*sendEmail {
+		return EmailDeliverySkipped, nil
+	}
+	queue := s.emailQueue()
+	if queue == nil || !queue.SMTPConfigured() {
+		return EmailDeliveryNotConfigured, nil
+	}
+	return EmailDeliveryQueued, queue
+}
+
+func (s *Service) CreateInviteTx(ctx context.Context, q *sqlcgen.Queries, p *authctx.Principal, email string, sendEmail *bool, clientIP string) (CreatedInvite, error) {
 	var out CreatedInvite
 	email, err := normalizeAndValidateEmail(email)
 	if err != nil {
@@ -79,9 +124,10 @@ func (s *Service) CreateInviteTx(ctx context.Context, q *sqlcgen.Queries, p *aut
 		return out, err
 	}
 	now := s.clock.Now().UTC()
+	expiresAt := now.Add(inviteTTL)
 	row, err := q.InsertInvite(ctx, sqlcgen.InsertInviteParams{
 		ID: inviteID, Email: email, TokenHash: hashOpaqueToken("invite", token),
-		CreatedAt: db.FormatTime(now), ExpiresAt: db.FormatTime(now.Add(inviteTTL)),
+		CreatedAt: db.FormatTime(now), ExpiresAt: db.FormatTime(expiresAt),
 	})
 	if err != nil {
 		return out, err
@@ -89,7 +135,114 @@ func (s *Service) CreateInviteTx(ctx context.Context, q *sqlcgen.Queries, p *aut
 	if err := insertAuditLog(ctx, q, db.FormatTime(now), inviteAudit(p, row.ID, "admin.invite_created", clientIP)); err != nil {
 		return out, err
 	}
-	return CreatedInvite{Invite: inviteView(row, now), URL: s.accountLink(token, "invite")}, nil
+	linkURL := s.accountLink(token, "invite")
+	deliveryStatus, queue := s.resolveEmailDelivery(sendEmail)
+	if deliveryStatus == EmailDeliveryQueued {
+		if err := queue.EnqueueInviteEmailTx(ctx, q, InviteEmailRequest{
+			InviteID:       row.ID,
+			WorkspaceID:    p.WorkspaceID,
+			RecipientEmail: row.Email,
+			LinkURL:        linkURL,
+			ExpiresAt:      expiresAt,
+			Source:         "create",
+		}); err != nil {
+			return out, err
+		}
+	}
+	return CreatedInvite{
+		Invite:        inviteView(row, now),
+		URL:           linkURL,
+		EmailDelivery: EmailDelivery{Status: deliveryStatus},
+	}, nil
+}
+
+func (s *Service) RenewInviteTx(ctx context.Context, q *sqlcgen.Queries, p *authctx.Principal, inviteID string, sendEmail *bool, clientIP string) (CreatedInvite, error) {
+	var out CreatedInvite
+	existing, err := q.GetInviteByID(ctx, inviteID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, ErrNotFound
+	}
+	if err != nil {
+		return out, err
+	}
+	now := s.clock.Now().UTC()
+	existingView := inviteView(existing, now)
+	if existingView.Status != "pending" && existingView.Status != "expired" {
+		return out, ErrInviteNotRenewable
+	}
+	identifier := sqlcgen.GetUserWithWorkspaceByIdentifierParams{Email: existing.Email, Username: existing.Email}
+	if _, err := q.GetUserWithWorkspaceByIdentifier(ctx, identifier); !errors.Is(err, sql.ErrNoRows) {
+		if err == nil {
+			return out, ErrAlreadyExists
+		}
+		return out, err
+	}
+	if existingView.Status == "pending" {
+		n, err := q.RevokeInvite(ctx, sqlcgen.RevokeInviteParams{
+			ID:        existing.ID,
+			RevokedAt: nullStr(db.FormatTime(now)),
+		})
+		if err != nil {
+			return out, err
+		}
+		if n == 0 {
+			return out, ErrInviteNotRenewable
+		}
+	} else {
+		pending, err := q.HasPendingInviteForEmail(ctx, sqlcgen.HasPendingInviteForEmailParams{
+			Email:     existing.Email,
+			ExpiresAt: db.FormatTime(now),
+		})
+		if err != nil {
+			return out, err
+		}
+		if pending > 0 {
+			return out, ErrInviteNotRenewable
+		}
+	}
+	newID, err := id.New(id.PrefixInvite)
+	if err != nil {
+		return out, err
+	}
+	token, err := generateOpaqueToken(32)
+	if err != nil {
+		return out, err
+	}
+	expiresAt := now.Add(inviteTTL)
+	row, err := q.InsertInvite(ctx, sqlcgen.InsertInviteParams{
+		ID: newID, Email: existing.Email, TokenHash: hashOpaqueToken("invite", token),
+		CreatedAt: db.FormatTime(now), ExpiresAt: db.FormatTime(expiresAt),
+	})
+	if err != nil {
+		return out, err
+	}
+	audit := inviteAudit(p, row.ID, "admin.invite_renewed", clientIP)
+	audit.Metadata = map[string]any{
+		"replaced_invite_id": existing.ID,
+		"previous_status":    existingView.Status,
+	}
+	if err := insertAuditLog(ctx, q, db.FormatTime(now), audit); err != nil {
+		return out, err
+	}
+	linkURL := s.accountLink(token, "invite")
+	deliveryStatus, queue := s.resolveEmailDelivery(sendEmail)
+	if deliveryStatus == EmailDeliveryQueued {
+		if err := queue.EnqueueInviteEmailTx(ctx, q, InviteEmailRequest{
+			InviteID:       row.ID,
+			WorkspaceID:    p.WorkspaceID,
+			RecipientEmail: row.Email,
+			LinkURL:        linkURL,
+			ExpiresAt:      expiresAt,
+			Source:         "renew",
+		}); err != nil {
+			return out, err
+		}
+	}
+	return CreatedInvite{
+		Invite:        inviteView(row, now),
+		URL:           linkURL,
+		EmailDelivery: EmailDelivery{Status: deliveryStatus},
+	}, nil
 }
 
 func (s *Service) ListInvites(ctx context.Context, cursor string, limit int) (pagination.Page[Invite], error) {
@@ -213,7 +366,7 @@ func (s *Service) liveAuthSetting(ctx context.Context, q *sqlcgen.Queries, key s
 	return fmt.Sprint(setting.Value), nil
 }
 
-func (s *Service) CreateResetLink(ctx context.Context, p *authctx.Principal, userID string, kind ResetKind, clientIP string) (ResetLink, error) {
+func (s *Service) CreateResetLink(ctx context.Context, p *authctx.Principal, userID string, kind ResetKind, sendEmail *bool, clientIP string) (ResetLink, error) {
 	var out ResetLink
 	if kind != ResetPassword && kind != ResetTOTP {
 		return out, fmt.Errorf("%w: invalid reset kind", ErrValidation)
@@ -244,7 +397,29 @@ func (s *Service) CreateResetLink(ctx context.Context, p *authctx.Principal, use
 		}); err != nil {
 			return err
 		}
-		out = ResetLink{ID: resetID, Kind: kind, URL: s.accountLink(token, "reset", string(kind)), ExpiresAt: expiry}
+		linkURL := s.accountLink(token, "reset", string(kind))
+		deliveryStatus, queue := s.resolveEmailDelivery(sendEmail)
+		if deliveryStatus == EmailDeliveryQueued {
+			if err := queue.EnqueueResetLinkEmailTx(ctx, q, ResetLinkEmailRequest{
+				ResetLinkID:    resetID,
+				Kind:           kind,
+				UserID:         user.ID,
+				WorkspaceID:    user.WorkspaceID,
+				RecipientEmail: user.Email,
+				LinkURL:        linkURL,
+				ExpiresAt:      expiry,
+				Source:         "admin_reset",
+			}); err != nil {
+				return err
+			}
+		}
+		out = ResetLink{
+			ID:            resetID,
+			Kind:          kind,
+			URL:           linkURL,
+			ExpiresAt:     expiry,
+			EmailDelivery: EmailDelivery{Status: deliveryStatus},
+		}
 		return insertAuditLog(ctx, q, db.FormatTime(now), userAudit(p.UserID, user.toPublic(), auditResetIssuedAction[kind], clientIP))
 	})
 	return out, err

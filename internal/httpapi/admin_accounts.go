@@ -52,7 +52,16 @@ type adminUserPageOutput struct {
 type createInviteInput struct {
 	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional retry key, retained for 24 hours."`
 	Body           struct {
-		Email string `json:"email" format:"email" maxLength:"254"`
+		Email     string `json:"email" format:"email" maxLength:"254"`
+		SendEmail *bool  `json:"send_email,omitempty" doc:"Whether to email the invite link when outbound SMTP is configured. Defaults to true when SMTP is configured."`
+	}
+}
+
+type renewInviteInput struct {
+	ID             string `path:"id"`
+	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional retry key, retained for 24 hours."`
+	Body           *struct {
+		SendEmail *bool `json:"send_email,omitempty" doc:"Whether to email the renewed invite link when outbound SMTP is configured. Defaults to true when SMTP is configured."`
 	}
 }
 
@@ -66,7 +75,8 @@ type inviteCreatedOutput struct {
 	ETag         string `header:"ETag"`
 	Body         struct {
 		InviteRepresentation
-		URL string `json:"url"`
+		URL           string             `json:"url"`
+		EmailDelivery auth.EmailDelivery `json:"email_delivery"`
 	}
 }
 
@@ -77,7 +87,8 @@ type invitePageOutput struct {
 type createResetLinkInput struct {
 	ID   string `path:"id"`
 	Body struct {
-		Kind string `json:"kind" enum:"password,totp"`
+		Kind      string `json:"kind" enum:"password,totp"`
+		SendEmail *bool  `json:"send_email,omitempty" doc:"Whether to email the reset link when outbound SMTP is configured. Defaults to true when SMTP is configured."`
 	}
 }
 
@@ -193,7 +204,7 @@ func registerAdminUsers(adminAPI, stepUpAPI huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		link, err := svc.CreateResetLink(ctx, p, input.ID, auth.ResetKind(input.Body.Kind), ClientInfoFromContext(ctx).IP)
+		link, err := svc.CreateResetLink(ctx, p, input.ID, auth.ResetKind(input.Body.Kind), input.Body.SendEmail, ClientInfoFromContext(ctx).IP)
 		if err != nil {
 			return nil, mapAuthError(ctx, deps.Logger, err)
 		}
@@ -242,15 +253,39 @@ func registerAdminInvites(adminAPI huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		invite, err := svc.CreateInviteTx(ctx, q, p, input.Body.Email, ClientInfoFromContext(ctx).IP)
+		invite, err := svc.CreateInviteTx(ctx, q, p, input.Body.Email, input.Body.SendEmail, ClientInfoFromContext(ctx).IP)
 		if err != nil {
 			return nil, mapAuthError(ctx, deps.Logger, err)
 		}
-		etag := resourceETag(invite.Invite)
-		out := &inviteCreatedOutput{CacheControl: "no-store", ETag: etag}
-		out.Body.InviteRepresentation = InviteRepresentation{Invite: invite.Invite, ETag: etag}
-		out.Body.URL = invite.URL
-		return out, nil
+		return inviteCreatedResponse(invite), nil
+	})
+
+	renew := accountOperation("renewAdminInvite", http.MethodPost, path+"/{id}/renew", "Renew a pending or expired invite", adminTag)
+	renew.DefaultStatus = http.StatusCreated
+	renew.Responses = map[string]*huma.Response{
+		"default": {Description: "Error", Content: problemContent},
+		"404":     {Description: "Not Found", Content: problemContent},
+		"409":     {Description: "Conflict", Content: problemContent},
+	}
+	renew.Middlewares = huma.Middlewares{transactionalCreation(deps, true, false)}
+	huma.Register(adminAPI, renew, func(ctx context.Context, input *renewInviteInput) (*inviteCreatedOutput, error) {
+		svc, p, err := accountService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
+		var sendEmail *bool
+		if input.Body != nil {
+			sendEmail = input.Body.SendEmail
+		}
+		invite, err := svc.RenewInviteTx(ctx, q, p, input.ID, sendEmail, ClientInfoFromContext(ctx).IP)
+		if err != nil {
+			return nil, mapAuthError(ctx, deps.Logger, err)
+		}
+		return inviteCreatedResponse(invite), nil
 	})
 
 	remove := accountOperation("revokeAdminInvite", http.MethodDelete, path+"/{id}", "Revoke a pending invite", adminTag)
@@ -265,6 +300,15 @@ func registerAdminInvites(adminAPI huma.API, deps Dependencies) {
 		}
 		return nil, nil
 	})
+}
+
+func inviteCreatedResponse(invite auth.CreatedInvite) *inviteCreatedOutput {
+	etag := resourceETag(invite.Invite)
+	out := &inviteCreatedOutput{CacheControl: "no-store", ETag: etag}
+	out.Body.InviteRepresentation = InviteRepresentation{Invite: invite.Invite, ETag: etag}
+	out.Body.URL = invite.URL
+	out.Body.EmailDelivery = invite.EmailDelivery
+	return out
 }
 
 func registerPublicAccountRoutes(api huma.API, deps Dependencies) {

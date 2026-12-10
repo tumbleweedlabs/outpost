@@ -289,6 +289,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/invites/{id}/renew": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Renew a pending or expired invite */
+        post: operations["renewAdminInvite"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/jobs": {
         parameters: {
             query?: never;
@@ -6297,6 +6314,8 @@ export interface components {
         CreateInviteInputBody: {
             /** Format: email */
             email: string;
+            /** @description Whether to email the invite link when outbound SMTP is configured. Defaults to true when SMTP is configured. */
+            send_email?: boolean;
         };
         CreateMailAccountInputBody: {
             /** @description Display color as #rrggbb. */
@@ -6383,6 +6402,8 @@ export interface components {
         CreateResetLinkInputBody: {
             /** @enum {string} */
             kind: "password" | "totp";
+            /** @description Whether to email the reset link when outbound SMTP is configured. Defaults to true when SMTP is configured. */
+            send_email?: boolean;
         };
         CreateShareLinkInputBody: {
             /**
@@ -6744,6 +6765,13 @@ export interface components {
             /** @description HTTP or HTTPS meeting URL. */
             url?: string;
         };
+        EmailDelivery: {
+            /**
+             * @description Whether Outpost queued an email for this link.
+             * @enum {string}
+             */
+            status: "queued" | "skipped" | "not_configured";
+        };
         EmptyMailFolderResult: {
             /**
              * Format: int64
@@ -6944,6 +6972,7 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             email: string;
+            email_delivery: components["schemas"]["EmailDelivery"];
             etag: string;
             /** Format: date-time */
             expires_at: string;
@@ -9170,6 +9199,10 @@ export interface components {
             size_bytes: number;
             starred: boolean;
         };
+        RenewInviteInputBody: {
+            /** @description Whether to email the renewed invite link when outbound SMTP is configured. Defaults to true when SMTP is configured. */
+            send_email?: boolean;
+        };
         ReorderMailAccountsInputBody: {
             /** @description Complete ordered list of Mail Account IDs in the Workspace. */
             account_ids: string[] | null;
@@ -9187,6 +9220,7 @@ export interface components {
             deliver_at: string;
         };
         ResetLink: {
+            email_delivery: components["schemas"]["EmailDelivery"];
             /** Format: date-time */
             expires_at: string;
             id: string;
@@ -12979,6 +13013,64 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    renewAdminInvite: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional retry key, retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RenewInviteInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InviteCreatedOutputBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
             };
             /** @description Error */
             default: {

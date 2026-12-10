@@ -426,3 +426,11 @@ WHERE (
   AND NOT EXISTS (SELECT 1 FROM sync_connections WHERE sync_connections.job_id = jobs.id)
   AND NOT EXISTS (SELECT 1 FROM mail_account_sync_state WHERE mail_account_sync_state.job_id = jobs.id)
   AND NOT EXISTS (SELECT 1 FROM backup_runs WHERE backup_runs.job_id = jobs.id);
+
+-- name: ClearJobPayload :exec
+UPDATE jobs SET payload_json = '{}' WHERE id = ?;
+
+-- name: DeleteUnreadableAccountEmailJobs :execrows
+DELETE FROM jobs
+WHERE kind IN ('auth.send_invite_email', 'auth.send_password_reset_email', 'auth.send_totp_reset_email')
+  AND status IN ('queued', 'running', 'failed', 'cancelled');

@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -69,6 +70,19 @@ type WorkspaceStorageLifecycle interface {
 	DeleteWorkspaceScratchpad(workspaceID string) error
 }
 
+// AccountEmailQueue is the narrow outbound email seam authentication uses to
+// enqueue encrypted invite and reset-link emails inside the link-creation
+// transaction without importing internal/jobs or internal/mailer.
+type AccountEmailQueue interface {
+	SMTPConfigured() bool
+	EnqueueInviteEmailTx(ctx context.Context, q *sqlcgen.Queries, req InviteEmailRequest) error
+	EnqueueResetLinkEmailTx(ctx context.Context, q *sqlcgen.Queries, req ResetLinkEmailRequest) error
+}
+
+type accountEmailQueueHolder struct {
+	queue AccountEmailQueue
+}
+
 // OperationalSettingsLocker serializes operational settings read-modify-write
 // transitions shared between OIDC settings in authentication and the Instance
 // settings module.
@@ -88,9 +102,10 @@ func (l *localSettingsLocker) WithOperationalSettingsLock(fn func() error) error
 
 // Options configures the auth Service.
 type Options struct {
-	Store  *db.Store
-	Crypto *crypto.Service
-	Drive  WorkspaceStorageLifecycle
+	Store             *db.Store
+	Crypto            *crypto.Service
+	Drive             WorkspaceStorageLifecycle
+	AccountEmailQueue AccountEmailQueue
 	// Provisioners run in order for every new Workspace, whichever way its
 	// account is created: first-run setup, an Admin creating a User,
 	// registration, or a first single sign-on.
@@ -143,6 +158,7 @@ type Service struct {
 	store                *db.Store
 	crypto               *crypto.Service
 	drive                WorkspaceStorageLifecycle
+	accountEmailQueue    atomic.Pointer[accountEmailQueueHolder]
 	provisioners         []WorkspaceProvisioner
 	clock                clock.Clock
 	cfgFn                func() *config.Config
@@ -197,7 +213,7 @@ func NewService(opts Options) (*Service, error) {
 	}
 	params := opts.Argon2Params.withDefaults()
 
-	return &Service{
+	svc := &Service{
 		store:              opts.Store,
 		crypto:             opts.Crypto,
 		drive:              opts.Drive,
@@ -215,7 +231,28 @@ func NewService(opts Options) (*Service, error) {
 		onAdminRevoked:     opts.OnAdminRevoked,
 		onWorkspaceChange:  opts.OnWorkspaceChange,
 		oidcHTTPClient:     oidcHTTPClient(opts.OIDCHTTPClient),
-	}, nil
+	}
+	if opts.AccountEmailQueue != nil {
+		svc.SetAccountEmailQueue(opts.AccountEmailQueue)
+	}
+	return svc, nil
+}
+
+// SetAccountEmailQueue binds the outbound account-email queue seam after the
+// durable job manager is constructed.
+func (s *Service) SetAccountEmailQueue(q AccountEmailQueue) {
+	if q == nil {
+		s.accountEmailQueue.Store(nil)
+		return
+	}
+	s.accountEmailQueue.Store(&accountEmailQueueHolder{queue: q})
+}
+
+func (s *Service) emailQueue() AccountEmailQueue {
+	if h := s.accountEmailQueue.Load(); h != nil {
+		return h.queue
+	}
+	return nil
 }
 
 func (s *Service) withSettingsLock(fn func() error) error {
