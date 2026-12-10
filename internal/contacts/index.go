@@ -12,6 +12,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/httpx"
+	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 )
 
@@ -36,7 +37,7 @@ type ContactJump struct {
 // (and optional Contact Group) without returning row payloads.
 type ContactsIndex struct {
 	TotalCount  int                   `json:"total_count" doc:"Total Contacts matching the Address Book and optional Contact Group."`
-	Sections    []ContactIndexSection `json:"sections" doc:"Contiguous letter runs in exact sort order."`
+	Sections    []ContactIndexSection `json:"sections" nullable:"false" doc:"Contiguous letter runs in exact sort order."`
 	ContactJump *ContactJump          `json:"contact_jump,omitempty" doc:"Position of contact_id when requested and present in this Address Book and optional Contact Group."`
 }
 
@@ -48,16 +49,47 @@ type ContactsIndexParams struct {
 	ContactID     string
 }
 
-// IndexLetter maps a Contact's primary sort key to A–Z (after Unicode NFD
-// accent folding) or # (digits, symbols, and non-Latin scripts).
+// foldLatinSpecial maps non-decomposing Latin letters to their base A–Z bucket.
+func foldLatinSpecial(r rune) (string, bool) {
+	switch r {
+	case 'Ł', 'ł':
+		return "L", true
+	case 'Ø', 'ø':
+		return "O", true
+	case 'Đ', 'đ', 'Ð', 'ð':
+		return "D", true
+	case 'Æ', 'æ':
+		return "A", true
+	case 'Œ', 'œ':
+		return "O", true
+	case 'ß', 'ẞ':
+		return "S", true
+	case 'Þ', 'þ':
+		return "T", true
+	case 'ı':
+		return "I", true
+	default:
+		return "", false
+	}
+}
+
+// IndexLetter maps a Contact's primary sort key to A–Z (after Unicode NFKD
+// accent/compatibility folding and common non-decomposing Latin letters) or #
+// (digits, symbols, and non-Latin scripts).
 func IndexLetter(sortKey string) string {
 	r, _ := utf8.DecodeRuneInString(sortKey)
 	if r == utf8.RuneError || r == 0 {
 		return "#"
 	}
-	for _, dr := range norm.NFD.String(string(r)) {
+	if letter, ok := foldLatinSpecial(r); ok {
+		return letter
+	}
+	for _, dr := range norm.NFKD.String(string(r)) {
 		if unicode.Is(unicode.Mn, dr) {
 			continue
+		}
+		if letter, ok := foldLatinSpecial(dr); ok {
+			return letter
 		}
 		if dr >= 'a' && dr <= 'z' {
 			return string(dr - ('a' - 'A'))
@@ -141,7 +173,17 @@ func (s *Service) GetContactsIndex(ctx context.Context, workspaceID string, para
 			}
 		}
 		if params.ContactID != "" {
-			if _, err := GetContactTx(ctx, q, workspaceID, params.ContactID); err != nil {
+			if !id.IsValid(id.PrefixContact, params.ContactID) {
+				return httpx.NewProblem(404, "not_found", "Contact not found")
+			}
+			_, err := q.CheckContactExists(ctx, sqlcgen.CheckContactExistsParams{
+				WorkspaceID: workspaceID,
+				ID:          params.ContactID,
+			})
+			if errors.Is(err, sql.ErrNoRows) {
+				return httpx.NewProblem(404, "not_found", "Contact not found")
+			}
+			if err != nil {
 				return err
 			}
 		}
