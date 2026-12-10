@@ -1,4 +1,10 @@
-# Outpost
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/outpost-logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/outpost-logo-light.svg">
+    <img alt="Outpost" src="docs/images/outpost-logo-light.svg" height="48">
+  </picture>
+</h1>
 
 *A small, distinctive place of refuge, connected to a much larger landscape of people, ideas, and possibilities.*
 
