@@ -1,7 +1,12 @@
 import { ArchiveRestore, RotateCcw, Trash2 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useState, useSyncExternalStore } from 'react';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
-import { todayDateString } from './api/counts';
+import {
+  formatMonthYear,
+  getDateTimePreferences,
+  subscribeDateTimePreferences,
+  toDayKey,
+} from '../lib/date-time';
 import { formatDueDate } from './api/format';
 import type { Task } from './api/types';
 import './list.css';
@@ -19,21 +24,8 @@ export interface ArchiveMonthGroup {
  */
 export function archiveMonthKey(task: Task, timeZone: string): string {
   const raw = task.completed_at ?? task.archived_at ?? task.updated_at;
-  const date = new Date(raw);
-  if (Number.isNaN(date.getTime())) return 'unknown';
-  try {
-    const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone,
-      year: 'numeric',
-      month: '2-digit',
-    }).formatToParts(date);
-    const year = parts.find((p) => p.type === 'year')?.value;
-    const month = parts.find((p) => p.type === 'month')?.value;
-    if (year && month) return `${year}-${month}`;
-  } catch {
-    // Fall back to UTC below.
-  }
-  return date.toISOString().slice(0, 7);
+  const dayKey = toDayKey(raw, { timezone: timeZone });
+  return dayKey ? dayKey.slice(0, 7) : 'unknown';
 }
 
 /** Formats a YYYY-MM archive bucket key as a readable month and year heading. */
@@ -43,11 +35,7 @@ export function formatArchiveMonthLabel(monthKey: string): string {
   const year = Number(match[1]);
   const month = Number(match[2]);
   if (!year || month < 1 || month > 12) return monthKey;
-  return new Intl.DateTimeFormat(undefined, {
-    month: 'long',
-    year: 'numeric',
-    timeZone: 'UTC',
-  }).format(new Date(Date.UTC(year, month - 1, 15)));
+  return formatMonthYear(`${monthKey}-15`) || monthKey;
 }
 
 /**
@@ -131,9 +119,8 @@ export async function runBatchedRequests(
 
 function formatTimestampDate(isoTimestamp: string | undefined, today: string, timeZone: string): string | null {
   if (!isoTimestamp) return null;
-  const date = new Date(isoTimestamp);
-  if (Number.isNaN(date.getTime())) return null;
-  const day = todayDateString(timeZone, date);
+  const day = toDayKey(isoTimestamp, { timezone: timeZone });
+  if (!day) return null;
   return formatDueDate(day, today);
 }
 
@@ -166,6 +153,11 @@ export function ArchiveView({
   onOpen,
   onUnarchive,
 }: ArchiveViewProps) {
+  useSyncExternalStore(
+    subscribeDateTimePreferences,
+    getDateTimePreferences,
+    getDateTimePreferences,
+  );
   const groups = useMemo(
     () => groupArchivedTasksByMonth(tasks, timezone),
     [tasks, timezone],
@@ -300,6 +292,11 @@ export function TrashView({
   onPermanentDelete,
   onEmptyTrash,
 }: TrashViewProps) {
+  useSyncExternalStore(
+    subscribeDateTimePreferences,
+    getDateTimePreferences,
+    getDateTimePreferences,
+  );
   const [confirmAction, setConfirmAction] = useState<TrashConfirmAction | null>(null);
   const busy = pendingRestore || pendingPermanentDelete || pendingEmptyTrash;
 
