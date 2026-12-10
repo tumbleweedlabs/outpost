@@ -1305,14 +1305,13 @@ test('aligns Contacts Pillar bars across panes, uses Lucide icons with tooltips,
   await page.getByTestId('sidebar-toggle').click();
   await expect(page.getByTestId('pillar-sidebar')).toBeVisible();
 
-  // Compact 30-32px desktop icon buttons use Lucide 16px / 1.5 stroke with hover-and-focus tooltips.
+  // Workspace Header + New uses the uniform 36px header control size; Pillar bar icon buttons stay compact 30-32px.
   const newBtn = page.getByTestId('header-new-primary');
   const moreListBtn = page.locator('.contacts-list-bar').getByRole('button', { name: 'More contact actions', exact: true });
   const editBtn = page.locator('.contacts-detail-bar').getByRole('button', { name: 'Edit', exact: true });
   const moreCardBtn = page.locator('.contacts-detail-bar').getByRole('button', { name: 'Actions for this contact', exact: true });
   const newBtnBox = (await newBtn.boundingBox())!;
-  expect(newBtnBox.height).toBeGreaterThanOrEqual(30);
-  expect(newBtnBox.height).toBeLessThanOrEqual(32);
+  expect(Math.round(newBtnBox.height)).toBe(36);
   for (const btn of [moreListBtn, editBtn, moreCardBtn]) {
     const box = (await btn.boundingBox())!;
     expect(box.height).toBeGreaterThanOrEqual(30);
