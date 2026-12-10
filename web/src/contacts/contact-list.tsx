@@ -316,12 +316,19 @@ export function ContactList({
   const viewport = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const [bounds, setBounds] = useState({ offset: 0, height: 480 });
-  const [focused, setFocused] = useState(-1);
+  const [focusedID, setFocusedID] = useState('');
   const [scrubbing, setScrubbing] = useState(false);
+  const [frozenIndexTop, setFrozenIndexTop] = useState<number | null>(null);
   const lastFocusedIDRef = useRef('');
-  const focusNext = useRef<number | null>(null);
+  const focusNextID = useRef<string | null>(null);
   const focusNextServerOffset = useRef<number | null>(null);
+  const pendingEdgeJumpRef = useRef<{ edge: 'start' | 'end'; select: boolean } | null>(null);
   const lastScrolledRevealSeqRef = useRef(0);
+
+  const focused = useMemo(
+    () => (focusedID ? rows.findIndex((row) => row.id === focusedID) : -1),
+    [focusedID, rows],
+  );
 
   const { entries, rowTops, rowDisplayIndices, letters, height, loadedTop, loadedBottom, totalVisibleCount } = useMemo(
     () => buildLayout({ rows, rawRows, heldDeletes, windowStartOffset, sections, totalCount, hasNextPage, sort }),
@@ -354,6 +361,31 @@ export function ContactList({
   }, [revealTarget, listHidden, entries, pageScroll, onRevealScrolled]);
 
   useLayoutEffect(() => {
+    const pendingEdge = pendingEdgeJumpRef.current;
+    if (pendingEdge && rows.length > 0) {
+      if (pendingEdge.edge === 'start' && windowStartOffset === 0) {
+        pendingEdgeJumpRef.current = null;
+        focusNextServerOffset.current = null;
+        const first = rows[0]!;
+        focusNextID.current = first.id;
+        setFocusedID(first.id);
+        lastFocusedIDRef.current = first.id;
+        if (pendingEdge.select) selection.select(first.id, 'replace');
+      } else if (pendingEdge.edge === 'end' && !hasNextPage) {
+        pendingEdgeJumpRef.current = null;
+        const last = rows[rows.length - 1]!;
+        const node = viewport.current;
+        if (node) {
+          if (pageScroll) window.scrollTo({ top: window.scrollY + (list.current?.getBoundingClientRect().top ?? 0) + height });
+          else node.scrollTop = height;
+          setBounds(measured.current());
+        }
+        focusNextID.current = last.id;
+        setFocusedID(last.id);
+        lastFocusedIDRef.current = last.id;
+        if (pendingEdge.select) selection.select(last.id, 'replace');
+      }
+    }
     const serverOffset = focusNextServerOffset.current;
     if (serverOffset !== null) {
       const targetEntry = entries.find((entry) => entry.kind === 'row' && entry.serverIndex === serverOffset);
@@ -366,11 +398,13 @@ export function ContactList({
         }
       }
     }
-    const index = focusNext.current;
-    if (index === null) return;
+    const targetID = focusNextID.current;
+    if (targetID === null) return;
+    const index = rows.findIndex((row) => row.id === targetID);
+    if (index < 0) return;
     const row = viewport.current?.querySelector<HTMLButtonElement>('[data-contact-index="' + index + '"]');
     if (row) {
-      focusNext.current = null;
+      focusNextID.current = null;
       row.focus();
     }
   });
@@ -490,9 +524,11 @@ export function ContactList({
   function move(target: number, options?: { extend?: boolean; fromIndex?: number }) {
     const node = viewport.current;
     if (target < 0 || target >= rows.length || !node || disabled) return;
-    focusNext.current = target;
-    setFocused(target);
-    lastFocusedIDRef.current = rows[target]!.id;
+    pendingEdgeJumpRef.current = null;
+    const targetID = rows[target]!.id;
+    focusNextID.current = targetID;
+    setFocusedID(targetID);
+    lastFocusedIDRef.current = targetID;
     if (!pageScroll) {
       const top = rowTops[target] ?? 0;
       // The pinned letter covers the top of the list.
@@ -505,10 +541,37 @@ export function ContactList({
       if (!selection.anchor && fromIndex >= 0 && rows[fromIndex]) {
         selection.setSingle(rows[fromIndex]!.id);
       }
-      selection.select(rows[target]!.id, 'range');
+      selection.select(targetID, 'range');
     } else if (!selection.touchMode && !assignmentMode) {
-      selection.select(rows[target]!.id, 'replace');
+      selection.select(targetID, 'replace');
     }
+  }
+
+  function jumpToEdge(edge: 'start' | 'end', options?: { extend?: boolean; fromIndex?: number }) {
+    if (disabled) return;
+    if (!options?.extend && onJumpTo) {
+      if (edge === 'start' && windowStartOffset > 0) {
+        pendingEdgeJumpRef.current = { edge: 'start', select: !selection.touchMode && !assignmentMode };
+        focusNextServerOffset.current = 0;
+        onJumpTo({ offset: 0 });
+        scrollTo(0);
+        return;
+      }
+      if (edge === 'end' && hasNextPage && letters.length > 0) {
+        const lastSection = letters[letters.length - 1]!;
+        pendingEdgeJumpRef.current = { edge: 'end', select: !selection.touchMode && !assignmentMode };
+        onJumpTo({
+          offset: lastSection.sectionOffset,
+          cursor: lastSection.startCursor,
+          letter: lastSection.letter,
+        });
+        scrollTo(height);
+        return;
+      }
+    }
+    if (rows.length === 0) return;
+    const target = edge === 'start' ? 0 : rows.length - 1;
+    move(target, options);
   }
 
   useImperativeHandle(handle, () => ({
@@ -521,20 +584,19 @@ export function ContactList({
       move(target, { extend: options?.extend, fromIndex: from });
     },
     jump: (edge, options) => {
-      if (rows.length === 0) return;
       const from = resolveFromIndex(options?.fromID);
-      const target = edge === 'start' ? 0 : rows.length - 1;
-      move(target, { extend: options?.extend, fromIndex: from });
+      jumpToEdge(edge, { extend: options?.extend, fromIndex: from });
     },
     // focus draws the row if it is out of view, then focuses it.
     focus: (id) => {
       const index = rows.findIndex((row) => row.id === id);
       if (index < 0) return;
-      focusNext.current = index;
-      setFocused(index);
+      pendingEdgeJumpRef.current = null;
+      focusNextID.current = id;
+      setFocusedID(id);
       lastFocusedIDRef.current = id;
     },
-    focusedID: () => (focused >= 0 ? rows[focused]?.id : undefined) || lastFocusedIDRef.current || undefined,
+    focusedID: () => focusedID || lastFocusedIDRef.current || undefined,
   }));
 
   function scrollTo(top: number) {
@@ -606,11 +668,11 @@ export function ContactList({
             onDragStart={onDragStart}
             onDragEnd={onDragEnd}
             onFocus={() => {
-              setFocused(entry.loadedIndex);
+              setFocusedID(entry.row.id);
               lastFocusedIDRef.current = entry.row.id;
             }}
             onBlur={(relatedTarget) => {
-              setFocused(-1);
+              setFocusedID((prev) => (prev === entry.row.id ? '' : prev));
               if (!(relatedTarget instanceof Element && relatedTarget.closest('#shortcut-guide'))) {
                 lastFocusedIDRef.current = '';
               }
@@ -620,7 +682,7 @@ export function ContactList({
               else selection.select(entry.row.id, 'replace');
             }}
             onArrow={(step, extend) => move(entry.loadedIndex + step, { extend, fromIndex: entry.loadedIndex })}
-            onJump={(edge, extend) => move(edge === 'start' ? 0 : rows.length - 1, { extend, fromIndex: entry.loadedIndex })}
+            onJump={(edge, extend) => jumpToEdge(edge, { extend, fromIndex: entry.loadedIndex })}
           />
         );
       })}
@@ -654,11 +716,15 @@ export function ContactList({
       <LetterRail
         sections={letters}
         activeLetter={pinned?.letter ?? letters[0]?.letter}
-        pageScroll={pageScroll}
-        // On a phone the index spans what shows of the list, from its top (or the screen's) to the tab bar.
-        style={pageScroll ? { '--index-top': Math.max(0, -bounds.offset) + 'px' } as CSSProperties : undefined}
-        onScrubChange={setScrubbing}
+        // On a phone the index spans what shows of the list, from its top (or the screen's) to the tab bar,
+        // staying frozen while dragging so scrolling mid-scrub never shifts letters under the finger.
+        style={pageScroll ? { '--index-top': (frozenIndexTop ?? Math.max(0, -bounds.offset)) + 'px' } as CSSProperties : undefined}
+        onScrubChange={(active) => {
+          setScrubbing(active);
+          setFrozenIndexTop(active && pageScroll ? Math.max(0, -measured.current().offset) : null);
+        }}
         onSelect={(section, options) => {
+          pendingEdgeJumpRef.current = null;
           if (options?.focusRow) focusNextServerOffset.current = section.sectionOffset;
           if (onJumpTo) {
             onJumpTo({

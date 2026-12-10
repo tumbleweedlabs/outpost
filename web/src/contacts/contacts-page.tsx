@@ -188,7 +188,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
         });
         if (idx.contact_jump) {
           listJumpTo(
-            { offset: idx.contact_jump.offset, cursor: idx.contact_jump.cursor },
+            { offset: idx.contact_jump.offset, cursor: idx.contact_jump.cursor, contactID: card.id },
             { bookID: targetBook, groupID: '', sort },
           );
           setRevealTarget({ contactID: card.id, serverOffset: idx.contact_jump.offset, seq });

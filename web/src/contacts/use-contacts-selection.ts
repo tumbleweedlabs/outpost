@@ -60,40 +60,6 @@ export function useContactsSelection({
   // captured ETag without refreshing ETags for contacts modified elsewhere.
   const [localMetaOverrides, setLocalMetaOverrides] = useState<Map<string, LocalMetaOverride>>(() => new Map());
 
-  // Retain ContactSummary entries for currently-selected IDs when a letter/search jump
-  // replaces the loaded window, so active multi-selections survive jumps cleanly.
-  const retainedRowsRef = useRef<{ resetKey: string; rows: Map<string, ContactSummary> }>({
-    resetKey: selectionResetKey,
-    rows: new Map(),
-  });
-  if (retainedRowsRef.current.resetKey !== selectionResetKey) {
-    retainedRowsRef.current = { resetKey: selectionResetKey, rows: new Map() };
-  }
-  const activeSelectedIds = selectionRef.current?.selectedIds;
-  const selectionItems = useMemo(() => {
-    const cache = retainedRowsRef.current.rows;
-    const loadedIds = new Set<string>();
-    for (const row of rows) {
-      loadedIds.add(row.id);
-      cache.set(row.id, row);
-    }
-    const offWindowSelected: ContactSummary[] = [];
-    if (activeSelectedIds && activeSelectedIds.size > 0) {
-      for (const id of activeSelectedIds) {
-        if (loadedIds.has(id) || heldDeletes.has(id)) continue;
-        const remembered = cache.get(id);
-        if (remembered) offWindowSelected.push(remembered);
-      }
-    }
-    // Prune non-selected, off-window entries so the map stays bounded.
-    for (const id of cache.keys()) {
-      if (!loadedIds.has(id) && !activeSelectedIds?.has(id)) {
-        cache.delete(id);
-      }
-    }
-    return offWindowSelected.length > 0 ? [...offWindowSelected, ...rows] : rows;
-  }, [rows, heldDeletes, activeSelectedIds]);
-
   const getContactKey = useCallback((row: ContactSummary) => row.id, []);
   const getContactMeta = useCallback(
     (row: ContactSummary): ContactMeta => ({ if_match: row.etag, name: displayName(row) }),
@@ -102,8 +68,10 @@ export function useContactsSelection({
 
   const selectionEnabled = !busy && !list.isRefetching && !searchShowing && Boolean(activeBook);
 
-  const selection = useSelectionController<ContactSummary, ContactMeta>({
-    items: selectionItems,
+  // Pass only the contiguous loaded window to useSelectionController so Shift-click
+  // range selection never bridges across unloaded gaps.
+  const baseSelection = useSelectionController<ContactSummary, ContactMeta>({
+    items: rows,
     getKey: getContactKey,
     getMeta: getContactMeta,
     resetKey: selectionResetKey,
@@ -123,6 +91,53 @@ export function useContactsSelection({
       onSelectContactRow(row.id);
     },
   });
+
+  // Retain ContactSummary entries for currently-selected IDs when a letter/search jump
+  // replaces the loaded window, so active multi-selections survive jumps cleanly.
+  const retainedRowsRef = useRef<{ resetKey: string; rows: Map<string, ContactSummary> }>({
+    resetKey: selectionResetKey,
+    rows: new Map(),
+  });
+  if (retainedRowsRef.current.resetKey !== selectionResetKey) {
+    retainedRowsRef.current = { resetKey: selectionResetKey, rows: new Map() };
+  }
+  const selectedItems = useMemo(() => {
+    const cache = retainedRowsRef.current.rows;
+    const loadedIds = new Set<string>();
+    for (const row of rows) {
+      loadedIds.add(row.id);
+      cache.set(row.id, row);
+    }
+    const offWindowSelected: ContactSummary[] = [];
+    if (baseSelection.selectedIds.size > 0) {
+      for (const id of baseSelection.selectedIds) {
+        if (loadedIds.has(id) || heldDeletes.has(id)) continue;
+        const remembered = cache.get(id);
+        if (remembered) offWindowSelected.push(remembered);
+      }
+    }
+    // Prune non-selected, off-window entries so the map stays bounded.
+    for (const id of cache.keys()) {
+      if (!loadedIds.has(id) && !baseSelection.selectedIds.has(id)) {
+        cache.delete(id);
+      }
+    }
+    return offWindowSelected.length > 0
+      ? [...offWindowSelected, ...baseSelection.selectedItems]
+      : baseSelection.selectedItems;
+  }, [rows, heldDeletes, baseSelection.selectedIds, baseSelection.selectedItems]);
+
+  const selection = useMemo<SelectionController<ContactSummary, ContactMeta>>(() => {
+    const count = selectedItems.length;
+    const bulkActive = count >= 2 || (baseSelection.touchMode && count > 0);
+    return {
+      ...baseSelection,
+      selectedItems,
+      count,
+      bulkActive,
+      hasSelection: count > 0,
+    };
+  }, [baseSelection, selectedItems]);
   selectionRef.current = selection;
 
   // Clear local save overrides whenever the list scope resets or selection empties.

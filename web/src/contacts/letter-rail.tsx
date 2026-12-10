@@ -85,14 +85,12 @@ export function nextPopulatedSlot(
 export function LetterRail({
   sections,
   activeLetter,
-  pageScroll = false,
   style,
   onSelect,
   onScrubChange,
 }: {
   sections: readonly RailSection[];
   activeLetter?: string;
-  pageScroll?: boolean;
   style?: CSSProperties;
   onSelect: (section: RailSection, options?: { focusRow?: boolean }) => void;
   onScrubChange?: (scrubbing: boolean) => void;
@@ -127,33 +125,46 @@ export function LetterRail({
     return firstPopulatedIndex;
   }, [rovingIndex, populated, activeLetter, firstPopulatedIndex]);
 
-  const hasRail = populated.size > 0;
-  useEffect(() => {
-    if (!hasRail) return;
-    const node = navRef.current;
-    if (!node) return;
-    const measure = () => setRailHeight(node.getBoundingClientRect().height);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [hasRail]);
-
-  const compact = pageScroll && shouldCompactLabels(railHeight);
-
   const pointerStateRef = useRef<{
     pointerId: number | null;
     startSlot: number;
     moved: boolean;
     lastLetter: string;
     handledViaPointer: boolean;
+    trackMetrics: { navTop: number; navHeight: number; trackTop: number; trackHeight: number } | null;
   }>({
     pointerId: null,
     startSlot: -1,
     moved: false,
     lastLetter: '',
     handledViaPointer: false,
+    trackMetrics: null,
   });
+  const clearHandledTimerRef = useRef<number | null>(null);
+
+  const hasRail = populated.size > 0;
+  useEffect(() => {
+    if (!hasRail) return;
+    const node = navRef.current;
+    if (!node) return;
+    const measure = () => {
+      if (pointerStateRef.current.pointerId !== null) return;
+      setRailHeight(node.getBoundingClientRect().height);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [hasRail]);
+
+  useEffect(() => () => {
+    if (clearHandledTimerRef.current !== null) {
+      window.clearTimeout(clearHandledTimerRef.current);
+      clearHandledTimerRef.current = null;
+    }
+  }, []);
+
+  const compact = shouldCompactLabels(railHeight);
 
   function announce(letter: string) {
     let message = `Jumped to ${letter === '#' ? 'symbols and numbers' : letter}`;
@@ -192,7 +203,7 @@ export function LetterRail({
   }
 
   function scrubAtClientY(clientY: number, allowSnap: boolean, focusRow: boolean) {
-    const metrics = measureTrack();
+    const metrics = pointerStateRef.current.trackMetrics ?? measureTrack();
     if (!metrics) return;
     const slotIndex = resolveSlotIndex(clientY, metrics.trackTop, metrics.trackHeight);
     const exact = populated.get(ALPHABET[slotIndex]!);
@@ -213,6 +224,10 @@ export function LetterRail({
 
   function handlePointerDown(event: PointerEvent<HTMLElement>) {
     if (event.pointerType === 'mouse' && event.button !== 0) return;
+    if (clearHandledTimerRef.current !== null) {
+      window.clearTimeout(clearHandledTimerRef.current);
+      clearHandledTimerRef.current = null;
+    }
     const node = navRef.current;
     const metrics = measureTrack();
     if (!node || !metrics) return;
@@ -223,6 +238,7 @@ export function LetterRail({
       moved: false,
       lastLetter: '',
       handledViaPointer: false,
+      trackMetrics: metrics,
     };
     try {
       node.setPointerCapture(event.pointerId);
@@ -239,7 +255,7 @@ export function LetterRail({
   function handlePointerMove(event: PointerEvent<HTMLElement>) {
     const state = pointerStateRef.current;
     if (state.pointerId !== event.pointerId) return;
-    const metrics = measureTrack();
+    const metrics = state.trackMetrics ?? measureTrack();
     if (!metrics) return;
     const slotIndex = resolveSlotIndex(event.clientY, metrics.trackTop, metrics.trackHeight);
     if (slotIndex !== state.startSlot) state.moved = true;
@@ -251,13 +267,25 @@ export function LetterRail({
     if (state.pointerId !== event.pointerId) return;
     const wasTap = !state.moved && !cancelled;
     const lastLetter = state.lastLetter;
+    const handledViaPointer = !cancelled && Boolean(lastLetter);
     pointerStateRef.current = {
       pointerId: null,
       startSlot: -1,
       moved: false,
       lastLetter: '',
-      handledViaPointer: !cancelled && Boolean(lastLetter),
+      handledViaPointer,
+      trackMetrics: null,
     };
+    if (clearHandledTimerRef.current !== null) {
+      window.clearTimeout(clearHandledTimerRef.current);
+      clearHandledTimerRef.current = null;
+    }
+    if (handledViaPointer) {
+      clearHandledTimerRef.current = window.setTimeout(() => {
+        pointerStateRef.current.handledViaPointer = false;
+        clearHandledTimerRef.current = null;
+      }, 0);
+    }
     try {
       if (event.currentTarget.hasPointerCapture(event.pointerId)) {
         event.currentTarget.releasePointerCapture(event.pointerId);
@@ -267,6 +295,9 @@ export function LetterRail({
     }
     setScrubState(null);
     onScrubChange?.(false);
+    if (navRef.current) {
+      setRailHeight(navRef.current.getBoundingClientRect().height);
+    }
     if (wasTap && lastLetter) {
       const target = populated.get(lastLetter);
       if (target) onSelect(target, { focusRow: true });
@@ -274,6 +305,7 @@ export function LetterRail({
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    pointerStateRef.current.handledViaPointer = false;
     let nextIndex = -1;
     if (event.key === 'ArrowDown') nextIndex = nextPopulatedSlot(index, 1, populated);
     else if (event.key === 'ArrowUp') nextIndex = nextPopulatedSlot(index, -1, populated);
