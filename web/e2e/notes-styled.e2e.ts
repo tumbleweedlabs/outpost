@@ -548,6 +548,37 @@ test('hides blockquote > markers in Notes and Scratchpad with nested quotes, cal
   // Obsidian callout retains its accent callout styling.
   await expect(editor.locator('.cm-styled-callout[data-kind="tip"]').first()).toBeVisible();
 
+  // Verify blockquote border, muted color, transparent background, and nested indent across all three Surface styles in light and dark modes.
+  for (const mode of ['light', 'dark'] as const) {
+    for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+      const m = await page.evaluate(({ nextMode, nextSurface }) => {
+        document.documentElement.dataset.mode = nextMode;
+        document.documentElement.dataset.surface = nextSurface;
+        const d1 = document.querySelector<HTMLElement>('.cm-styled-quote-line[data-quote-depth="1"]')!;
+        const d2 = document.querySelector<HTMLElement>('.cm-styled-quote-line[data-quote-depth="2"]')!;
+        const probe = document.createElement('div');
+        probe.style.color = 'var(--text-secondary)';
+        document.body.append(probe);
+        const expectedColor = getComputedStyle(probe).color;
+        probe.remove();
+        const s1 = getComputedStyle(d1);
+        const s2 = getComputedStyle(d2);
+        return {
+          borderLeftWidth: s1.borderLeftWidth,
+          color: s1.color,
+          expectedColor,
+          backgroundColor: s1.backgroundColor,
+          pad1: parseFloat(s1.paddingLeft),
+          pad2: parseFloat(s2.paddingLeft),
+        };
+      }, { nextMode: mode, nextSurface: surface });
+      expect(m.borderLeftWidth, `${mode}/${surface} quote border`).toBe('3px');
+      expect(m.color, `${mode}/${surface} quote color`).toBe(m.expectedColor);
+      expect(m.backgroundColor, `${mode}/${surface} quote bg`).toBe('rgba(0, 0, 0, 0)');
+      expect(m.pad2, `${mode}/${surface} nested indent`).toBeGreaterThan(m.pad1 + 8);
+    }
+  }
+
   // Pressing Return on `> Plain quote` continues the quote; a second Return exits cleanly without lazy continuation.
   await editor.click();
   await editor.press('ControlOrMeta+Home');
@@ -664,16 +695,39 @@ test('places the empty checklist caret at the exact post-checkbox text offset wi
   expect(firstCharLeft).toBeGreaterThan(0);
   expect(Math.abs(firstCharLeft - beforeTyping.caretLeft)).toBeLessThanOrEqual(1.5);
 
-  // Verify clean rendering across all three Surface styles (inset, hybrid, flat) in dark and light modes.
+  // Verify task box internal padding, zero checkbox margin, and box-to-text alignment across all three Surface styles in light and dark modes.
   for (const mode of ['light', 'dark'] as const) {
     for (const surface of ['inset', 'hybrid', 'flat'] as const) {
-      const boxWidth = await page.evaluate(({ nextMode, nextSurface }) => {
+      const m = await page.evaluate(({ nextMode, nextSurface }) => {
         document.documentElement.dataset.mode = nextMode;
         document.documentElement.dataset.surface = nextSurface;
-        const box = document.querySelector<HTMLElement>('.notes-editor-host .cm-styled-task-box');
-        return box ? box.getBoundingClientRect().width : 0;
+        const line = document.querySelector<HTMLElement>('.notes-editor-host .cm-line.cm-styled-list-line')!;
+        const box = line.querySelector<HTMLElement>('.cm-styled-task-box')!;
+        const input = box.querySelector<HTMLInputElement>('input.cm-styled-task')!;
+        const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+        let textLeft = -1;
+        while (walker.nextNode()) {
+          const node = walker.currentNode as Text;
+          if (node.data.trim().length > 0) {
+            const range = document.createRange();
+            range.setStart(node, 0);
+            range.setEnd(node, 1);
+            textLeft = range.getBoundingClientRect().left;
+            break;
+          }
+        }
+        return {
+          boxRight: box.getBoundingClientRect().right,
+          inputRight: input.getBoundingClientRect().right,
+          boxPaddingRight: parseFloat(getComputedStyle(box).paddingRight),
+          inputMarginRight: parseFloat(getComputedStyle(input).marginRight),
+          textLeft,
+        };
       }, { nextMode: mode, nextSurface: surface });
-      expect(boxWidth, `${mode}/${surface}`).toBeGreaterThan(16);
+      expect(m.boxPaddingRight, `${mode}/${surface} padding`).toBeGreaterThan(2);
+      expect(m.inputMarginRight, `${mode}/${surface} input margin`).toBe(0);
+      expect(m.boxRight, `${mode}/${surface} gap`).toBeGreaterThan(m.inputRight + 2);
+      expect(Math.abs(m.textLeft - m.boxRight), `${mode}/${surface} alignment`).toBeLessThanOrEqual(1.5);
     }
   }
 });

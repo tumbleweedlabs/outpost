@@ -515,6 +515,28 @@ describe('Styled-mode copy and cut line-marker preservation', () => {
     const crlfCopy = runStyledClipboard(crlfState, 'copy');
     expect(crlfCopy.handled).toBe(true);
     expect(crlfCopy.text).toBe('### First\r\n> Second');
+
+    // Multi-line selection ending right after the next line's concealed marker (e.g. Shift+Down from heading to `> Quoted`)
+    // pulls the end back to endLine.from so it does not copy a stray `> ` or unwrap the next line on cut.
+    const shiftDownDoc = '### Project Roadmap\n\n> Quoted line\n- Bullet item';
+    const line3 = makeStyledState(shiftDownDoc).doc.line(3);
+    const shiftDownState = makeStyledState(shiftDownDoc, { anchor: 4, head: line3.from + 2 });
+    const shiftDownCopy = runStyledClipboard(shiftDownState, 'copy');
+    expect(shiftDownCopy.handled).toBe(true);
+    expect(shiftDownCopy.text).toBe('### Project Roadmap\n\n');
+    const shiftDownCut = runStyledClipboard(shiftDownState, 'cut');
+    expect(shiftDownCut.handled).toBe(true);
+    expect(shiftDownCut.text).toBe('### Project Roadmap\n\n');
+    expect(serializeEditorDoc(shiftDownCut.state)).toBe('> Quoted line\n- Bullet item');
+
+    // Plain-line start + Shift+Down landing after the next line's hidden `- [ ] ` also avoids stealing that marker.
+    const plainToTask = 'Intro\n- [ ] Keep me';
+    const taskLine = makeStyledState(plainToTask).doc.line(2);
+    const plainToTaskState = makeStyledState(plainToTask, { anchor: 0, head: taskLine.from + 6 });
+    const plainToTaskCut = runStyledClipboard(plainToTaskState, 'cut');
+    expect(plainToTaskCut.handled).toBe(true);
+    expect(plainToTaskCut.text).toBe('Intro\n');
+    expect(serializeEditorDoc(plainToTaskCut.state)).toBe('- [ ] Keep me');
   });
 
   it('keeps partial intra-line selections plain text, ignores empty selections, and stays off in Raw mode', () => {
@@ -683,7 +705,8 @@ describe('Styled-mode blockquotes, Backspace unwrapping, and empty-line Return e
     expect(notesCSS).toContain('padding-inline: 0.1em 0.45em');
     expect(notesCSS).toMatch(/\.cm-styled-task\s*\{[^}]*margin:\s*0;/);
 
-    // TaskWidget wraps the checkbox input inside a span.cm-styled-task-box and updates it in place.
+    // TaskWidget wraps the checkbox input inside a span.cm-styled-task-box, updates it in place,
+    // and places the caret at the task text start when clicking the post-checkbox padding gap.
     interface FakeEl {
       tag: string;
       className: string;
@@ -693,8 +716,9 @@ describe('Styled-mode blockquotes, Backspace unwrapping, and empty-line Return e
       dataset: Record<string, string>;
       attrs: Record<string, string>;
       children: FakeEl[];
+      listeners: Map<string, Array<(event: unknown) => void>>;
       append: (...items: FakeEl[]) => void;
-      addEventListener: () => void;
+      addEventListener: (type: string, fn: (event: unknown) => void) => void;
       setAttribute: (name: string, value: string) => void;
       querySelector: (selector: string) => FakeEl | null;
     }
@@ -705,8 +729,13 @@ describe('Styled-mode blockquotes, Backspace unwrapping, and empty-line Return e
         dataset: {},
         attrs: {},
         children: [],
+        listeners: new Map(),
         append(...items) { this.children.push(...items); },
-        addEventListener() {},
+        addEventListener(type, fn) {
+          const list = this.listeners.get(type) ?? [];
+          list.push(fn);
+          this.listeners.set(type, list);
+        },
         setAttribute(name, value) { this.attrs[name] = value; },
         querySelector(selector) {
           if (selector === 'input.cm-styled-task') {
@@ -717,10 +746,17 @@ describe('Styled-mode blockquotes, Backspace unwrapping, and empty-line Return e
       };
       return el;
     };
+    let taskState = makeStyledState('- [ ] Check me');
+    let focused = false;
+    const dispatchedSpecs: Array<{ selection?: EditorSelection }> = [];
     const fakeView = {
       dom: { ownerDocument: { createElement: makeEl } },
-      state: makeStyledState('- [ ] Check me'),
-      dispatch() {},
+      get state() { return taskState; },
+      dispatch(spec: { selection?: EditorSelection }) {
+        dispatchedSpecs.push(spec);
+        taskState = taskState.update(spec).state;
+      },
+      focus() { focused = true; },
     } as unknown as EditorView;
 
     const widget = new TaskWidget(3, false, 'Check me');
@@ -732,6 +768,24 @@ describe('Styled-mode blockquotes, Backspace unwrapping, and empty-line Return e
     expect(input?.className).toBe('cm-styled-task');
     expect(input?.checked).toBe(false);
     expect(input?.attrs['aria-label']).toBe('Check me');
+
+    // Clicking the checkbox itself prevents default without overriding selection.
+    let prevented = false;
+    for (const fn of dom.listeners.get('mousedown') ?? []) {
+      fn({ button: 0, target: input, preventDefault: () => { prevented = true; } });
+    }
+    expect(prevented).toBe(true);
+    expect(dispatchedSpecs).toHaveLength(0);
+
+    // Clicking the box padding gap outside the checkbox focuses the editor and places the caret right after `- [ ] `.
+    prevented = false;
+    for (const fn of dom.listeners.get('mousedown') ?? []) {
+      fn({ button: 0, target: dom, preventDefault: () => { prevented = true; } });
+    }
+    expect(prevented).toBe(true);
+    expect(focused).toBe(true);
+    expect(dispatchedSpecs).toHaveLength(1);
+    expect(taskState.selection.main.head).toBe(6);
 
     const updated = new TaskWidget(5, true, 'Updated label');
     expect(updated.updateDOM(dom as unknown as HTMLElement, fakeView)).toBe(true);

@@ -193,7 +193,7 @@ export function concealedClosingHeadingEnd(state: EditorState, line: Line, selec
   return /^[ \t]*$/.test(trailing) ? line.to : null;
 }
 
-/** Counts non-callout `Blockquote` ancestors enclosing `pos` on its line. */
+/** Counts `Blockquote` ancestors (including callouts) enclosing `line`. */
 export function lineQuoteDepth(state: EditorState, line: Line): number {
   if (line.from < frontmatterEnd(state)) return 0;
   const tree = ensureSyntaxTree(state, line.to, 50) ?? syntaxTree(state);
