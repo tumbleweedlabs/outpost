@@ -1,4 +1,4 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, post, test } from './instance';
 
@@ -854,4 +854,247 @@ test('standardizes list Return and list Tab/Shift+Tab indentation with ordered r
   // Workbench Scratchpad leaves Tab for focus navigation rather than nesting the list.
   await expect(workbenchEditor).not.toBeFocused();
   await expect(workbenchHost.locator('.cm-styled-number')).toHaveText(['1.', '2.']);
+});
+
+test('inserts horizontal rules from the Formatting Bar in Notes, Scratchpad, and Workbench with crisp dividers', async ({ page, context, origin, dataDir }) => {
+  const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'HorizontalRule.md');
+  const driveDocsDir = join(dataDir, 'storage', 'users', 'drive-smoke', 'Documents');
+  const driveDocPath = join(driveDocsDir, 'DriveDivider.md');
+  await mkdir(driveDocsDir, { recursive: true });
+  await writeFile(path, 'First section\n');
+  await writeFile(driveDocPath, 'Drive top\n');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/drive/rescan');
+  await page.goto('/notes');
+  await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^HorizontalRule/ }).click();
+
+  const editor = page.getByRole('textbox', { name: 'Note editor' });
+  const bar = page.getByRole('toolbar', { name: 'Formatting', exact: true });
+  const saved = () => readFile(path, 'utf8');
+  await expect(editor).toContainText('First section');
+  await expect(bar).toHaveAttribute('data-overflow', 'expanded');
+
+  const hrButton = bar.getByRole('button', { name: 'Horizontal rule' });
+  await expect(hrButton).toBeVisible();
+
+  // Clicking Horizontal rule from Styled mode separates prose cleanly, keeps editor focus, and renders a crisp divider.
+  await editor.click();
+  await editor.press('ControlOrMeta+Home');
+  await editor.press('End');
+  await hrButton.click();
+  await expect(editor).toBeFocused();
+  await expect.poll(saved).toBe('First section\n\n---\n\n');
+  await expect(editor.locator('.cm-styled-divider')).toHaveCount(1);
+  await expect(editor).not.toContainText('---');
+
+  await page.keyboard.type('Second section');
+  await expect.poll(saved).toBe('First section\n\n---\n\nSecond section');
+
+  // Verify crisp 1px horizontal divider rendering across all three Surface styles in light and dark modes.
+  for (const mode of ['light', 'dark'] as const) {
+    for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+      const divider = await page.evaluate(({ nextMode, nextSurface }) => {
+        document.documentElement.dataset.mode = nextMode;
+        document.documentElement.dataset.surface = nextSurface;
+        const line = document.querySelector<HTMLElement>('.notes-editor-host .cm-styled-divider');
+        if (!line) return null;
+        const rect = line.getBoundingClientRect();
+        const after = getComputedStyle(line, '::after');
+        return {
+          width: rect.width,
+          height: rect.height,
+          borderTopWidth: after.borderTopWidth,
+          borderTopStyle: after.borderTopStyle,
+          borderTopColor: after.borderTopColor,
+        };
+      }, { nextMode: mode, nextSurface: surface });
+      expect(divider, `${mode}/${surface} divider present`).not.toBeNull();
+      expect(divider!.width, `${mode}/${surface} divider spans editor column`).toBeGreaterThan(100);
+      expect(divider!.borderTopWidth, `${mode}/${surface} crisp 1px rule`).toBe('1px');
+      expect(divider!.borderTopStyle, `${mode}/${surface} solid rule`).toBe('solid');
+      expect(divider!.borderTopColor, `${mode}/${surface} visible rule color`).not.toBe('rgba(0, 0, 0, 0)');
+    }
+  }
+
+  // Undo typing, then undo the horizontal rule in a single atomic Undo step.
+  await editor.press('ControlOrMeta+z');
+  await expect.poll(saved).toBe('First section\n\n---\n\n');
+  await editor.press('ControlOrMeta+z');
+  await expect.poll(saved).toBe('First section\n');
+
+  // Raw mode works identically through the same command.
+  await editor.press('ControlOrMeta+e');
+  await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await editor.press('ControlOrMeta+Home');
+  await editor.press('End');
+  await hrButton.click();
+  await expect(editor).toBeFocused();
+  await expect.poll(saved).toBe('First section\n\n---\n\n');
+  await expect(editor).toContainText('---');
+
+  // Narrowing a desktop viewport (still >= 768px) collapses secondary insert actions via ResizeObserver and re-expands when widened.
+  await page.setViewportSize({ width: 820, height: 900 });
+  await expect(bar).toHaveAttribute('data-overflow', 'compact');
+  await expect(bar.getByRole('button', { name: 'Insert' })).toBeVisible();
+  await expect(bar.getByRole('button', { name: 'Horizontal rule' })).toHaveCount(0);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(bar).toHaveAttribute('data-overflow', 'expanded');
+  await expect(hrButton).toBeVisible();
+
+  // Keyboard toolbar navigation moves across primary and insert buttons cleanly.
+  const textStyleBtn = bar.getByRole('button', { name: 'Text style' });
+  await textStyleBtn.focus();
+  await page.keyboard.press('End');
+  await expect(hrButton).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(bar.getByRole('button', { name: 'Link' })).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(hrButton).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(textStyleBtn).toBeFocused();
+
+  // Standalone Drive Markdown exposes Horizontal rule on desktop and inserts `---` cleanly.
+  await page.goto('/drive');
+  await page.getByTestId('drive-folder-tree').getByRole('link', { name: 'Documents' }).click();
+  await page.getByRole('link', { name: 'DriveDivider.md' }).click();
+  const driveBar = page.getByRole('toolbar', { name: 'Formatting', exact: true });
+  await expect(driveBar).toHaveAttribute('data-format-surface', 'drive');
+  await expect(driveBar).toHaveAttribute('data-overflow', 'expanded');
+  const driveEditor = page.getByRole('textbox', { name: 'Note editor' });
+  await expect(driveEditor).toContainText('Drive top');
+  await driveEditor.click();
+  await driveEditor.press('ControlOrMeta+Home');
+  await driveEditor.press('End');
+  await driveBar.getByRole('button', { name: 'Horizontal rule' }).click();
+  await expect(driveEditor).toBeFocused();
+  await expect.poll(() => readFile(driveDocPath, 'utf8')).toBe('Drive top\n\n---\n\n');
+  await expect(driveEditor.locator('.cm-styled-divider')).toHaveCount(1);
+
+  // Return to Notes to verify full-pane Scratchpad and Workbench Scratchpad.
+  await page.goto('/notes');
+
+  // Full-pane Scratchpad exposes Horizontal rule inline on desktop.
+  await page.getByTestId('notes-nav-scratchpad').click();
+  const scratchpadPane = page.getByTestId('notes-scratchpad-pane');
+  const scratchpadBar = scratchpadPane.getByRole('toolbar', { name: 'Formatting', exact: true });
+  await expect(scratchpadBar).toHaveAttribute('data-overflow', 'expanded');
+  const scratchpadEditor = page.getByTestId('notes-scratchpad-editor').locator('.cm-content');
+  await scratchpadEditor.click();
+  await page.keyboard.type('Scratch top');
+  await scratchpadBar.getByRole('button', { name: 'Horizontal rule' }).click();
+  await expect(scratchpadEditor).toBeFocused();
+  await expect(page.getByTestId('notes-scratchpad-editor').locator('.cm-styled-divider')).toHaveCount(1);
+
+  // Workbench Scratchpad collapses secondary insert actions into the Insert menu with zero clipping.
+  await page.getByTestId('workbench-toggle').click();
+  await page.getByTestId('workbench-tab-scratchpad').click();
+  const workbench = page.getByTestId('workbench-scratchpad');
+  const workbenchBar = workbench.getByRole('toolbar', { name: 'Formatting', exact: true });
+  await expect(workbenchBar).toHaveAttribute('data-overflow', 'compact');
+  await expect(workbenchBar.getByRole('button', { name: 'Horizontal rule' })).toHaveCount(0);
+
+  const wbMetrics = await workbenchBar.evaluate((el) => {
+    const slot = el.parentElement!;
+    const slotRect = slot.getBoundingClientRect();
+    const buttons = Array.from(el.querySelectorAll<HTMLButtonElement>('button')).map((b) => b.getBoundingClientRect());
+    return {
+      scrollWidth: slot.scrollWidth,
+      clientWidth: slot.clientWidth,
+      slotLeft: slotRect.left,
+      slotRight: slotRect.right,
+      buttons: buttons.map((r) => ({ left: r.left, right: r.right, top: r.top, width: r.width, height: r.height })),
+    };
+  });
+  expect(wbMetrics.scrollWidth).toBeLessThanOrEqual(wbMetrics.clientWidth + 1);
+  expect(wbMetrics.buttons.length).toBeGreaterThanOrEqual(6);
+  const wbFirstTop = wbMetrics.buttons[0]!.top;
+  for (const rect of wbMetrics.buttons) {
+    expect(rect.left).toBeGreaterThanOrEqual(wbMetrics.slotLeft - 1);
+    expect(rect.right).toBeLessThanOrEqual(wbMetrics.slotRight + 1);
+    expect(Math.abs(rect.top - wbFirstTop)).toBeLessThanOrEqual(4);
+  }
+
+  const workbenchEditor = page.getByTestId('workbench-scratchpad-editor').locator('.cm-content');
+  await workbenchEditor.click();
+  await workbenchEditor.press('ControlOrMeta+End');
+  await workbenchBar.getByRole('button', { name: 'Insert' }).click();
+  await page.getByRole('menuitem', { name: 'Horizontal rule' }).click();
+  await expect(workbenchEditor).toBeFocused();
+  await expect(page.getByTestId('workbench-scratchpad-editor').locator('.cm-styled-divider')).toHaveCount(2);
+});
+
+test('collapses secondary Formatting Bar controls cleanly on phone width across all three Surface styles', async ({ page, context, origin, dataDir }) => {
+  const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'PhoneFormatBar.md');
+  await writeFile(path, 'Mobile note\n');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/drive/rescan');
+  await page.goto('/notes');
+  await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^PhoneFormatBar/ }).click();
+
+  const editor = page.getByRole('textbox', { name: 'Note editor' });
+  const bar = page.getByRole('toolbar', { name: 'Formatting', exact: true });
+  const saved = () => readFile(path, 'utf8');
+  await expect(editor).toContainText('Mobile note');
+  await expect(bar).toHaveAttribute('data-overflow', 'compact');
+  await expect(bar.getByRole('button', { name: 'Horizontal rule' })).toHaveCount(0);
+
+  const insertBtn = bar.getByRole('button', { name: 'Insert' });
+  await expect(insertBtn).toBeVisible();
+
+  // Verify zero horizontal clipping, zero wrapping, and accessible touch targets across all 3 Surface styles in light & dark modes.
+  for (const mode of ['light', 'dark'] as const) {
+    for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+      const metrics = await page.evaluate(({ nextMode, nextSurface }) => {
+        document.documentElement.dataset.mode = nextMode;
+        document.documentElement.dataset.surface = nextSurface;
+        const toolbar = document.querySelector<HTMLElement>('[data-testid="notes-format-bar"]')!;
+        const slot = toolbar.parentElement!;
+        const slotRect = slot.getBoundingClientRect();
+        const buttons = Array.from(toolbar.querySelectorAll<HTMLButtonElement>('button')).map((btn) => {
+          const r = btn.getBoundingClientRect();
+          return { label: btn.getAttribute('aria-label'), left: r.left, right: r.right, top: r.top, width: r.width, height: r.height };
+        });
+        return {
+          overflow: toolbar.dataset.overflow,
+          scrollWidth: slot.scrollWidth,
+          clientWidth: slot.clientWidth,
+          slotLeft: slotRect.left,
+          slotRight: slotRect.right,
+          viewportWidth: window.innerWidth,
+          buttons,
+        };
+      }, { nextMode: mode, nextSurface: surface });
+
+      expect(metrics.overflow, `${mode}/${surface} uses compact overflow`).toBe('compact');
+      expect(metrics.scrollWidth, `${mode}/${surface} slot has no horizontal overflow`).toBeLessThanOrEqual(metrics.clientWidth + 1);
+      expect(metrics.buttons.length, `${mode}/${surface} renders primary + Insert trigger`).toBe(6);
+      const firstTop = metrics.buttons[0]!.top;
+      for (const btn of metrics.buttons) {
+        expect(btn.left, `${mode}/${surface} ${btn.label} inside viewport left`).toBeGreaterThanOrEqual(0);
+        expect(btn.right, `${mode}/${surface} ${btn.label} inside viewport right`).toBeLessThanOrEqual(metrics.viewportWidth + 1);
+        expect(btn.left, `${mode}/${surface} ${btn.label} inside slot left`).toBeGreaterThanOrEqual(metrics.slotLeft - 1);
+        expect(btn.right, `${mode}/${surface} ${btn.label} inside slot right`).toBeLessThanOrEqual(metrics.slotRight + 1);
+        expect(Math.abs(btn.top - firstTop), `${mode}/${surface} ${btn.label} stays on one row`).toBeLessThanOrEqual(4);
+        expect(btn.width, `${mode}/${surface} ${btn.label} min width`).toBeGreaterThanOrEqual(24);
+        expect(btn.height, `${mode}/${surface} ${btn.label} min height`).toBeGreaterThanOrEqual(24);
+      }
+    }
+  }
+
+  // Keyboard toolbar navigation reaches the Insert menu button cleanly on phone.
+  await bar.getByRole('button', { name: 'Text style' }).focus();
+  await page.keyboard.press('End');
+  await expect(insertBtn).toBeFocused();
+
+  // Inserting a horizontal rule via the phone Insert menu writes `---`, renders the divider, and returns focus to the editor.
+  await editor.click();
+  await editor.press('ControlOrMeta+Home');
+  await editor.press('End');
+  await insertBtn.click();
+  await page.getByRole('menuitem', { name: 'Horizontal rule' }).click();
+  await expect(editor).toBeFocused();
+  await expect.poll(saved).toBe('Mobile note\n\n---\n\n');
+  await expect(editor.locator('.cm-styled-divider')).toHaveCount(1);
 });

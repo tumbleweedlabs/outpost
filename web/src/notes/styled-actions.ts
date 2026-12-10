@@ -53,15 +53,36 @@ function createToolbar(view: EditorView) {
   return { dom, offset: { x: 0, y: 4 } };
 }
 
-export function installToolbarNavigation(toolbar: HTMLElement) {
-  const buttons = Array.from(toolbar.querySelectorAll('button'));
-  buttons.forEach((button, index) => { button.tabIndex = index === 0 ? 0 : -1; });
-  toolbar.addEventListener('focusin', (event) => {
-    buttons.forEach((button) => { button.tabIndex = event.target === button ? 0 : -1; });
-  });
-  toolbar.addEventListener('keydown', (event) => {
+export function syncToolbarTabStops(toolbar: HTMLElement) {
+  const buttons = Array.from(toolbar.querySelectorAll<HTMLButtonElement>('button:not([hidden])'));
+  const active = buttons.find((button) => !button.disabled && button.tabIndex === 0)
+    ?? buttons.find((button) => !button.disabled)
+    ?? buttons[0];
+  for (const button of buttons) {
+    button.tabIndex = button === active ? 0 : -1;
+  }
+}
+
+export function installToolbarNavigation(toolbar: HTMLElement): () => void {
+  const getButtons = () =>
+    Array.from(toolbar.querySelectorAll<HTMLButtonElement>('button:not([hidden])'))
+      .filter((button) => !button.disabled);
+
+  syncToolbarTabStops(toolbar);
+
+  const onFocusIn = (event: FocusEvent) => {
+    const buttons = getButtons();
+    const target = event.target;
+    if (!(target instanceof HTMLButtonElement) || !buttons.includes(target)) return;
+    for (const button of buttons) {
+      button.tabIndex = button === target ? 0 : -1;
+    }
+  };
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    const buttons = getButtons();
     const current = buttons.indexOf(event.target as HTMLButtonElement);
-    if (current < 0) return;
+    if (current < 0 || buttons.length === 0) return;
     const rtl = getComputedStyle(toolbar).direction === 'rtl';
     let next: number;
     switch (event.key) {
@@ -73,7 +94,14 @@ export function installToolbarNavigation(toolbar: HTMLElement) {
     }
     event.preventDefault();
     buttons[(next + buttons.length) % buttons.length]?.focus();
-  });
+  };
+
+  toolbar.addEventListener('focusin', onFocusIn);
+  toolbar.addEventListener('keydown', onKeyDown);
+  return () => {
+    toolbar.removeEventListener('focusin', onFocusIn);
+    toolbar.removeEventListener('keydown', onKeyDown);
+  };
 }
 
 function formattingTooltip(state: EditorState): Tooltip | null {
