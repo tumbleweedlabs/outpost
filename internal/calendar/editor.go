@@ -14,22 +14,23 @@ import (
 
 // Fields is a partial edit. An empty value clears an optional field.
 type Fields struct {
-	Summary      *string         `json:"summary,omitempty" maxLength:"255"`
-	Start        *string         `json:"start,omitempty" doc:"Start date or local wall time."`
-	End          *string         `json:"end,omitempty" doc:"Exclusive end date or local wall time. Empty clears the explicit end and duration."`
-	Timezone     *string         `json:"timezone,omitempty" doc:"IANA time zone for timed events. Empty means floating time."`
-	Location     *string         `json:"location,omitempty"`
-	URL          *string         `json:"url,omitempty" doc:"HTTP or HTTPS meeting URL."`
-	Description  *string         `json:"description,omitempty"`
-	Availability *string         `json:"availability,omitempty" enum:"busy,free"`
-	Recurrence   *RecurrenceRule `json:"recurrence,omitempty" doc:"Replace the recurrence schedule, including additional dates and exceptions. Omit to keep the existing pattern."`
-	AlarmOffsets []AlarmOffset   `json:"alarm_offsets,omitempty" doc:"Replace editable start-relative display alarms. Omit to preserve all alarms. An empty array removes editable alarms only. Series edits preserve alarms on detached occurrences."`
-	Attendees    []string        `json:"attendees,omitempty" doc:"Attendee email addresses. An empty list removes email attendees."`
+	Summary       *string         `json:"summary,omitempty" maxLength:"255"`
+	Start         *string         `json:"start,omitempty" doc:"Start date or local wall time."`
+	End           *string         `json:"end,omitempty" doc:"Exclusive end date or local wall time. Empty clears the explicit end and duration."`
+	Timezone      *string         `json:"timezone,omitempty" doc:"IANA time zone for timed events. Empty means floating time."`
+	Location      *string         `json:"location,omitempty"`
+	URL           *string         `json:"url,omitempty" doc:"HTTP or HTTPS event URL (generic link, separate from conference_url)."`
+	ConferenceURL *string         `json:"conference_url,omitempty" doc:"HTTP or HTTPS video meeting link stored as RFC 7986 CONFERENCE."`
+	Description   *string         `json:"description,omitempty"`
+	Availability  *string         `json:"availability,omitempty" enum:"busy,free"`
+	Recurrence    *RecurrenceRule `json:"recurrence,omitempty" doc:"Replace the recurrence schedule, including additional dates and exceptions. Omit to keep the existing pattern."`
+	AlarmOffsets  []AlarmOffset   `json:"alarm_offsets,omitempty" doc:"Replace editable start-relative display alarms. Omit to preserve all alarms. An empty array removes editable alarms only. Series edits preserve alarms on detached occurrences."`
+	Attendees     []string        `json:"attendees,omitempty" doc:"Attendee email addresses. An empty list removes email attendees."`
 }
 
 func (f Fields) empty() bool {
 	return f.Summary == nil && f.Start == nil && f.End == nil && f.Timezone == nil &&
-		f.Location == nil && f.URL == nil && f.Description == nil && f.Availability == nil && f.Attendees == nil && f.Recurrence == nil && f.AlarmOffsets == nil
+		f.Location == nil && f.URL == nil && f.ConferenceURL == nil && f.Description == nil && f.Availability == nil && f.Attendees == nil && f.Recurrence == nil && f.AlarmOffsets == nil
 }
 
 // Details exposes the editable fields without replacing the Agenda projections.
@@ -168,6 +169,72 @@ func httpConferenceURL(raw string) string {
 	return value
 }
 
+func isEditableConferenceLine(line string, delimiter int) bool {
+	features := headerParamValues(line[:delimiter], "FEATURE")
+	hasAudio := false
+	for _, feature := range features {
+		if strings.EqualFold(feature, "VIDEO") {
+			return true
+		}
+		if strings.EqualFold(feature, "AUDIO") {
+			hasAudio = true
+		}
+	}
+	return (len(features) == 0 || hasAudio) && httpConferenceURL(line[delimiter+1:]) != ""
+}
+
+func headerParamValues(header, param string) []string {
+	start := strings.IndexByte(header, ';')
+	if start < 0 {
+		return nil
+	}
+	var values []string
+	quoted := false
+	for end := start + 1; end <= len(header); end++ {
+		if end < len(header) {
+			if header[end] == '"' {
+				quoted = !quoted
+			}
+			if quoted || header[end] != ';' {
+				continue
+			}
+		}
+		name, rawVal, ok := strings.Cut(header[start+1:end], "=")
+		if ok && strings.EqualFold(strings.TrimSpace(name), param) {
+			values = append(values, splitParamValues(rawVal)...)
+		}
+		start = end
+	}
+	return values
+}
+
+func splitParamValues(raw string) []string {
+	var out []string
+	quoted := false
+	start := 0
+	for i := 0; i <= len(raw); i++ {
+		if i < len(raw) {
+			if raw[i] == '"' {
+				quoted = !quoted
+			}
+			if quoted || raw[i] != ',' {
+				continue
+			}
+		}
+		part := strings.TrimSpace(raw[start:i])
+		if len(part) >= 2 && part[0] == '"' && part[len(part)-1] == '"' {
+			part = part[1 : len(part)-1]
+		}
+		for _, token := range strings.Split(part, ",") {
+			if trimmed := strings.TrimSpace(token); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+		start = i + 1
+	}
+	return out
+}
+
 func projectDetails(event ical.Event, start *ical.Prop, startValue, endValue, endZone string) Details {
 	d := eventDetails(event)
 	d.WallStart, d.Timezone, d.EndTimezone = wallValue(start), propertyZone(start), propertyZone(start)
@@ -196,6 +263,8 @@ type contentEdit struct {
 	lines []string
 	// keep applies to existing content only, before adding new lines.
 	keep func(string) bool
+	// keepLine applies to the full unfolded content line (header and value) when set.
+	keepLine func(line string, delimiter int) bool
 	// keepHeader retains the original property's name and parameters.
 	keepHeader bool
 	// removeAltRep discards an alternate representation of the edited text.
@@ -240,10 +309,27 @@ func patch(event ical.Event, current Payload, fields Fields, raw string) (Payloa
 		} else {
 			uri, err := url.Parse(value)
 			if err != nil || (uri.Scheme != "https" && uri.Scheme != "http") || uri.Hostname() == "" || uri.User != nil {
-				return Payload{}, errors.New("enter an HTTP or HTTPS meeting URL")
+				return Payload{}, errors.New("enter an HTTP or HTTPS URL")
 			}
 			edits[ical.PropURL] = contentEdit{lines: []string{"URL:" + value}}
 		}
+	}
+	if fields.ConferenceURL != nil {
+		value := strings.TrimSpace(*fields.ConferenceURL)
+		edit := contentEdit{
+			keepLine: func(line string, delimiter int) bool {
+				return !isEditableConferenceLine(line, delimiter)
+			},
+		}
+		if value != "" {
+			cleaned := httpConferenceURL(value)
+			if cleaned == "" {
+				return Payload{}, errors.New("enter an HTTP or HTTPS video meeting link")
+			}
+			edit.lines = []string{"CONFERENCE;VALUE=URI;FEATURE=VIDEO:" + cleaned}
+		}
+		edits["CONFERENCE"] = edit
+		edits["X-GOOGLE-CONFERENCE"] = contentEdit{}
 	}
 	if fields.Availability != nil {
 		transparency := "OPAQUE"
@@ -373,7 +459,7 @@ func applyEventContentEdits(event ical.Event, raw string, edits map[string]conte
 		if name == "BEGIN" || name == "END" {
 			// New properties must precede any nested components, such as VALARM.
 			for _, field := range names {
-				if edits[field].keep == nil && event.Props.Get(field) != nil {
+				if edits[field].keep == nil && edits[field].keepLine == nil && event.Props.Get(field) != nil {
 					continue
 				}
 				for _, value := range remaining[field] {
@@ -387,10 +473,10 @@ func applyEventContentEdits(event ical.Event, raw string, edits map[string]conte
 			return false
 		}
 		edit, ok := edits[name]
-		if !ok || (edit.keep != nil && edit.keep(line[delimiter+1:])) {
+		if !ok || (edit.keep != nil && edit.keep(line[delimiter+1:])) || (edit.keepLine != nil && edit.keepLine(line, delimiter)) {
 			return false
 		}
-		if edit.keep == nil {
+		if edit.keep == nil && edit.keepLine == nil {
 			for _, value := range remaining[name] {
 				if edit.keepHeader {
 					header := line[:delimiter]

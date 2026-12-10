@@ -6246,6 +6246,8 @@ export interface components {
             /** @enum {string} */
             availability?: "busy" | "free";
             calendar_id: string;
+            /** @description HTTP or HTTPS video meeting link stored as RFC 7986 CONFERENCE. */
+            conference_url?: string;
             description?: string;
             /** @description Exclusive end date or local wall time. Empty clears the explicit end and duration. */
             end?: string;
@@ -6260,7 +6262,7 @@ export interface components {
             summary?: string;
             /** @description IANA time zone for timed events. Empty means floating time. */
             timezone?: string;
-            /** @description HTTP or HTTPS meeting URL. */
+            /** @description HTTP or HTTPS event URL (generic link, separate from conference_url). */
             url?: string;
         };
         CreateCalendarSubscriptionRequest: {
@@ -6728,6 +6730,8 @@ export interface components {
             availability?: "busy" | "free";
             /** @description Move the event to this local Calendar. */
             calendar_id?: string;
+            /** @description HTTP or HTTPS video meeting link stored as RFC 7986 CONFERENCE. */
+            conference_url?: string;
             description?: string;
             /** @description Exclusive end date or local wall time. Empty clears the explicit end and duration. */
             end?: string;
@@ -6741,7 +6745,7 @@ export interface components {
             summary?: string;
             /** @description IANA time zone for timed events. Empty means floating time. */
             timezone?: string;
-            /** @description HTTP or HTTPS meeting URL. */
+            /** @description HTTP or HTTPS event URL (generic link, separate from conference_url). */
             url?: string;
         };
         EmptyMailFolderResult: {
