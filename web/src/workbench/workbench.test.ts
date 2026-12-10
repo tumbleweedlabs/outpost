@@ -402,6 +402,14 @@ describe('workbench store & helpers', () => {
     expect(workbenchEscapeAction({ ...baseEvent, target: menuTarget }, { docked: true, doc: emptyDoc })).toBe('passthrough');
     expect(workbenchEscapeAction({ ...baseEvent, target: listboxTarget }, { docked: true, doc: emptyDoc })).toBe('passthrough');
 
+    // Open tooltips pass through Escape when docked so keyboard users can dismiss button tooltips
+    // (while floating mode closes the whole drawer, which unmounts the tooltip).
+    const tooltipDoc = {
+      querySelector: (selector: string) => (selector === '.ui-tooltip[data-open]' ? ({} as Element) : null),
+    };
+    expect(workbenchEscapeAction(baseEvent, { docked: true, doc: tooltipDoc })).toBe('passthrough');
+    expect(workbenchEscapeAction(baseEvent, { docked: false, doc: tooltipDoc })).toBe('close');
+
     // Every overlay selector must be scoped to [data-workbench] so page-level overlays
     // (reminder trays, Compose sheets, or Calendar's non-modal draft dialog) never match.
     let queriedSelector = '';

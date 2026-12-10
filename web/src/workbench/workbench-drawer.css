@@ -294,12 +294,12 @@
     }
 
     .workbench-tab {
-      border-block-start: 2px solid transparent;
+      border-block-start: 2px solid Canvas;
     }
 
     .workbench-tab[aria-selected="true"] {
       border-block-start: 2px solid Highlight;
-      border-block-end-color: transparent;
+      border-block-end-color: Canvas;
       box-shadow: none;
     }
   }

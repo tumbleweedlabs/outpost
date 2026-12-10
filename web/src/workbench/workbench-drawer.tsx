@@ -102,6 +102,9 @@ export function workbenchEscapeAction(
   if (doc?.querySelector(INNER_OVERLAY_SELECTOR)) {
     return 'passthrough';
   }
+  if (options?.docked && doc?.querySelector('.ui-tooltip[data-open]')) {
+    return 'passthrough';
+  }
   return options?.docked ? 'swallow' : 'close';
 }
 
@@ -269,6 +272,8 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
         { docked: isDocked },
       );
       if (action === 'passthrough') {
+        // Any inner Workbench overlay/search/tooltip relying on passthrough must
+        // consume Escape itself (preventDefault) so it does not leak to window listeners.
         return;
       }
       event.preventDefault();

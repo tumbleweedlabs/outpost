@@ -1642,6 +1642,19 @@ test('docked Workbench isolates Escape from Calendar search and frames Calendar 
   await expect(searchResults).toBeVisible();
   await expect(page).toHaveURL(/q=Roadmap/);
 
+  // Hovering/focusing a docked Workbench header button with a tooltip lets Escape dismiss the tooltip
+  // while keeping both Workbench and Calendar search open.
+  const closeBtn = page.getByTestId('workbench-close');
+  await closeBtn.hover();
+  const closeTooltip = page.locator('.ui-tooltip').filter({ hasText: 'Close Workbench' });
+  await expect(closeTooltip).toBeVisible();
+  await closeBtn.focus();
+  await page.keyboard.press('Escape');
+  await expect(closeTooltip).toHaveCount(0);
+  await expect(drawer).toBeVisible();
+  await expect(searchResults).toBeVisible();
+  await expect(page).toHaveURL(/q=Roadmap/);
+
   // Opening Workbench's Filter popover and pressing Escape closes only the popover;
   // Workbench and Calendar search both stay open.
   await page.getByTestId('workbench-tasks-filter-trigger').click();
