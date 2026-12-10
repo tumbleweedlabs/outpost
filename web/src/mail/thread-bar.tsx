@@ -6,6 +6,7 @@ import {
   Ellipsis,
   FolderInput,
   Forward,
+  Inbox,
   ListTodo,
   Reply,
   ReplyAll,
@@ -30,6 +31,7 @@ import {
   type ThreadBarGroup,
   type ThreadBarLayoutResult,
   type ThreadBarMeasureItem,
+  type ThreadBarTier,
 } from './thread-bar-overflow';
 import type { MailMessageAction } from './triage-api';
 import './thread-bar.css';
@@ -75,6 +77,7 @@ type Slot = { action: MailMessageAction; label: string; icon: LucideIcon; tone?:
 
 const archiveSlot: Slot = { action: 'archive', label: 'Archive', icon: Archive };
 const notSpamSlot: Slot = { action: 'not_spam', label: 'Not spam', icon: ShieldCheck };
+const moveToInboxSlot: Slot = { action: 'move_to_inbox', label: 'Move to Inbox', icon: Inbox };
 const trashSlot: Slot = { action: 'trash', label: 'Trash', icon: Trash2 };
 const deleteSlot: Slot = { action: 'delete', label: 'Delete forever', icon: XCircle, tone: 'danger' };
 
@@ -88,6 +91,7 @@ type DesktopActionID =
   | 'primary'
   | 'trash'
   | 'move'
+  | 'move_to_inbox'
   | 'snooze'
   | 'add_to_tasks'
   | 'add_to_calendar'
@@ -99,22 +103,34 @@ type DesktopActionID =
   | 'print'
   | 'view_source';
 
-interface DesktopAction {
-  id: DesktopActionID;
-  group: ThreadBarGroup;
-  labelled?: boolean;
-  renderInline: () => ReactNode;
-  renderMenuItem: () => ReactNode;
-}
+type DesktopAction =
+  | {
+      id: DesktopActionID;
+      group: ThreadBarGroup;
+      tier?: 'inline';
+      labelled?: boolean;
+      renderInline: () => ReactNode;
+      renderMenuItem: () => ReactNode;
+    }
+  | {
+      id: DesktopActionID;
+      group: ThreadBarGroup;
+      tier: 'menu-only';
+      labelled?: false;
+      renderMenuItem: () => ReactNode;
+    };
 
 /**
  * One row of icon buttons for the open conversation, or for the checked rows:
- * Archive, Trash, Move | Snooze, Star, Mark read | Spam, Print, View source.
- * Each button keeps its place in every folder, so a run of clicks never lands
- * on the wrong one: in Spam the first button is Not spam, and in Trash the
- * second is Delete forever. As the reader pane narrows, primary labels fold
- * away first and lower-priority actions move into `⋯` ("More actions") so no
- * control ever wraps or clips.
+ * Archive, Trash, Move | Snooze, Star, Mark read | Spam, Print | ⋯ (View source).
+ * Leading move slots stay predictable across folders: in Spam the first button
+ * is Not spam, in Archive it is Move to Inbox, and in Trash the second is
+ * Delete forever; in Trash, custom folders, and mixed views where both Archive
+ * and Move to Inbox apply, Move to Inbox appears at the end of the Move group.
+ * As the reader pane narrows, primary labels fold away first and lower-priority
+ * actions move into `⋯` ("More actions") so no control ever wraps or clips.
+ * Menu-only actions such as View source always live in `⋯` and reserve its
+ * width permanently.
  */
 export function MailThreadBar(props: MailThreadBarProps) {
   return props.phone ? <MailPhoneBar {...props} phone={props.phone} /> : <MailDesktopBar {...props} />;
@@ -142,8 +158,13 @@ function MailDesktopBar({
   const snoozeHostRef = useRef<HTMLSpanElement>(null);
   const addToTasksHostRef = useRef<HTMLSpanElement>(null);
 
-  const first = available.has('not_spam') ? notSpamSlot : archiveSlot;
+  const first = available.has('not_spam')
+    ? notSpamSlot
+    : !available.has('archive') && available.has('move_to_inbox')
+      ? moveToInboxSlot
+      : archiveSlot;
   const second = !available.has('trash') && available.has('delete') ? deleteSlot : trashSlot;
+  const hasExtraMoveToInbox = first !== moveToInboxSlot && available.has('move_to_inbox');
   const hasSpam = available.has('spam');
   const hasSecondaryDelete = second !== deleteSlot && available.has('delete');
 
@@ -232,6 +253,16 @@ function MailDesktopBar({
           Move to folder
         </MenuItem>
       ),
+    });
+  }
+
+  if (hasExtraMoveToInbox) {
+    actions.push({
+      id: 'move_to_inbox',
+      group: 'move',
+      labelled: true,
+      renderInline: () => slotButton(moveToInboxSlot, undefined, 'mail-bar-labelled'),
+      renderMenuItem: () => slotMenuItem(moveToInboxSlot),
     });
   }
 
@@ -396,7 +427,7 @@ function MailDesktopBar({
     actions.push({
       id: 'view_source',
       group: 'secondary',
-      renderInline: () => <IconButton icon={Code2} label="View source" onClick={onViewSource} />,
+      tier: 'menu-only',
       renderMenuItem: () => (
         <MenuItem key="view_source" className="menu-item" onClick={onViewSource}>
           <Code2 size={16} strokeWidth={1.5} aria-hidden="true" />
@@ -406,13 +437,23 @@ function MailDesktopBar({
     });
   }
 
+  const inlineCandidates = actions.filter((action): action is Extract<DesktopAction, { renderInline: () => ReactNode }> => action.tier !== 'menu-only');
+  const menuOnlyActions = actions.filter((action) => action.tier === 'menu-only');
+
   const actionSpec = useMemo(
-    () => actions.map((action) => ({ id: action.id, group: action.group, labelled: Boolean(action.labelled) })),
+    () =>
+      actions.map((action) => ({
+        id: action.id,
+        group: action.group,
+        labelled: Boolean(action.labelled),
+        tier: (action.tier ?? 'inline') as ThreadBarTier,
+      })),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       first.label,
       second.label,
       Boolean(onMove),
+      hasExtraMoveToInbox,
       Boolean(addToTasks),
       Boolean(onAddToCalendar),
       hasSpam,
@@ -423,9 +464,13 @@ function MailDesktopBar({
   );
 
   const [layout, setLayout] = useState<ThreadBarLayoutResult>(() => ({
-    inlineCount: actions.length,
+    inlineCount: inlineCandidates.length,
     showLabels: false,
-    separatorBeforeOverflow: false,
+    separatorBeforeOverflow:
+      menuOnlyActions.length > 0 &&
+      inlineCandidates.length > 0 &&
+      inlineCandidates[inlineCandidates.length - 1]!.group !== menuOnlyActions[0]!.group,
+    hasOverflow: menuOnlyActions.length > 0,
   }));
 
   const measure = useCallback(() => {
@@ -463,6 +508,7 @@ function MailDesktopBar({
         group: item.group,
         compactWidth: controlWidth,
         labelledWidth,
+        tier: item.tier,
       };
     });
 
@@ -476,7 +522,8 @@ function MailDesktopBar({
     setLayout((prev) =>
       prev.inlineCount === next.inlineCount &&
       prev.showLabels === next.showLabels &&
-      prev.separatorBeforeOverflow === next.separatorBeforeOverflow
+      prev.separatorBeforeOverflow === next.separatorBeforeOverflow &&
+      prev.hasOverflow === next.hasOverflow
         ? prev
         : next,
     );
@@ -503,13 +550,13 @@ function MailDesktopBar({
     };
   }, [measure]);
 
-  const inlineCount = Math.min(layout.inlineCount, actions.length);
-  const inlineActions = actions.slice(0, inlineCount);
-  const overflowActions = actions.slice(inlineCount);
+  const inlineCount = Math.min(layout.inlineCount, inlineCandidates.length);
+  const inlineActions = inlineCandidates.slice(0, inlineCount);
+  const overflowActions: DesktopAction[] = [...inlineCandidates.slice(inlineCount), ...menuOnlyActions];
   const snoozeInline = inlineActions.some((action) => action.id === 'snooze');
   const addToTasksInline = inlineActions.some((action) => action.id === 'add_to_tasks');
 
-  const inlineGroups: { group: ThreadBarGroup; items: DesktopAction[] }[] = [];
+  const inlineGroups: { group: ThreadBarGroup; items: Extract<DesktopAction, { renderInline: () => ReactNode }>[] }[] = [];
   for (const action of inlineActions) {
     const last = inlineGroups[inlineGroups.length - 1];
     if (last && last.group === action.group) {
@@ -549,6 +596,12 @@ function MailDesktopBar({
             <span className="ui-icon-button-label">Move</span>
           </span>
         )}
+        {hasExtraMoveToInbox && (
+          <span data-probe="move_to_inbox" className="ui-icon-button mail-bar-labelled">
+            <Inbox size={16} strokeWidth={1.5} />
+            <span className="ui-icon-button-label">{moveToInboxSlot.label}</span>
+          </span>
+        )}
       </div>
 
       {inlineGroups.map((section, index) => (
@@ -576,7 +629,7 @@ function MailDesktopBar({
         </span>
       )}
 
-      {overflowActions.length > 0 && (
+      {layout.hasOverflow && overflowActions.length > 0 && (
         <>
           {layout.separatorBeforeOverflow && (
             <span className="mail-thread-bar-sep" role="separator" aria-orientation="vertical" />
@@ -624,8 +677,13 @@ function MailPhoneBar({
   const reply = useReplyStarter(phone.userID, phone.threadID);
   const target = replyTarget(phone.messages);
   const canReply = reply.canSend && !reply.opening && target !== null;
-  const first = available.has('not_spam') ? notSpamSlot : archiveSlot;
+  const first = available.has('not_spam')
+    ? notSpamSlot
+    : !available.has('archive') && available.has('move_to_inbox')
+      ? moveToInboxSlot
+      : archiveSlot;
   const second = !available.has('trash') && available.has('delete') ? deleteSlot : trashSlot;
+  const hasExtraMoveToInbox = first !== moveToInboxSlot && available.has('move_to_inbox');
   const more: Slot[] = [];
   if (available.has('spam')) more.push({ action: 'spam', label: 'Spam', icon: ShieldAlert });
   if (second !== deleteSlot && available.has('delete')) more.push(deleteSlot);
@@ -692,6 +750,12 @@ function MailPhoneBar({
             )}
             <MenuSeparator className="menu-separator" />
           </>
+        )}
+        {hasExtraMoveToInbox && (
+          <MenuItem className="menu-item" disabled={pending} onClick={() => onAction('move_to_inbox')}>
+            <Inbox size={16} strokeWidth={1.5} aria-hidden="true" />
+            Move to Inbox
+          </MenuItem>
         )}
         {onMove && (
           <MenuItem className="menu-item" disabled={pending} onClick={onMove}>

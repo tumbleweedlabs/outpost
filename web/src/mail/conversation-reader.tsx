@@ -68,7 +68,7 @@ export type MarkReadDelay = 'short_pause' | 'immediate' | 'manual';
 
 export interface ConversationBarContext {
   /** The conversation's messages, newest first: Reply answers the newest. */
-  messages: readonly ReplySource[];
+  messages: readonly MailConversationMessage[];
   /** The specific message targeted by toolbar actions like "Add to Tasks". */
   targetMessage: MailConversationMessage | null;
   /** Some message in the conversation is pinned, once loaded. */

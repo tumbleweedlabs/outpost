@@ -22,18 +22,19 @@ import (
 
 // Message actions a User can take from the list or the reader.
 const (
-	ActionArchive    = "archive"
-	ActionTrash      = "trash"
-	ActionDelete     = "delete"
-	ActionSpam       = "spam"
-	ActionNotSpam    = "not_spam"
-	ActionMove       = "move"
-	ActionMarkRead   = "mark_read"
-	ActionMarkUnread = "mark_unread"
-	ActionFlag       = "flag"
-	ActionUnflag     = "unflag"
-	ActionPin        = "pin"
-	ActionUnpin      = "unpin"
+	ActionArchive     = "archive"
+	ActionTrash       = "trash"
+	ActionDelete      = "delete"
+	ActionSpam        = "spam"
+	ActionNotSpam     = "not_spam"
+	ActionMoveToInbox = "move_to_inbox"
+	ActionMove        = "move"
+	ActionMarkRead    = "mark_read"
+	ActionMarkUnread  = "mark_unread"
+	ActionFlag        = "flag"
+	ActionUnflag      = "unflag"
+	ActionPin         = "pin"
+	ActionUnpin       = "unpin"
 )
 
 // ErrActionNotAllowed rejects an action the folder does not allow, such as
@@ -181,7 +182,7 @@ func filingFlagChanges(action, destRole string, prefs filingMarkReadPrefs) (mark
 		return prefs.MailMarkReadOnTrash, true
 	case action == ActionArchive || destRole == RoleArchive:
 		return prefs.MailMarkReadOnArchive, false
-	case action == ActionNotSpam || action == actionSnooze || action == actionUnsnooze || destRole == RoleInbox || destRole == RoleSnoozed:
+	case action == ActionNotSpam || action == ActionMoveToInbox || action == actionSnooze || action == actionUnsnooze || destRole == RoleInbox || destRole == RoleSnoozed:
 		return false, false
 	case action == ActionMove:
 		return prefs.MailMarkReadOnMove, false
@@ -221,7 +222,7 @@ type triageRun struct {
 // queues the server write in the same transaction.
 func (s *Service) ActOnMessages(ctx context.Context, workspaceID, userID string, p MessageActionParams) (MailMessageActionResult, error) {
 	switch p.Action {
-	case ActionArchive, ActionTrash, ActionDelete, ActionSpam, ActionNotSpam, ActionMove,
+	case ActionArchive, ActionTrash, ActionDelete, ActionSpam, ActionNotSpam, ActionMoveToInbox, ActionMove,
 		ActionMarkRead, ActionMarkUnread, ActionFlag, ActionUnflag, ActionPin, ActionUnpin:
 	default:
 		return MailMessageActionResult{}, fmt.Errorf("%w: unknown action %q", ErrInvalidMessage, p.Action)
@@ -419,6 +420,8 @@ func moveSourceAllowed(action, role string) bool {
 		return role != RoleSpam && role != RoleSent && role != RoleDrafts
 	case ActionNotSpam:
 		return role == RoleSpam
+	case ActionMoveToInbox:
+		return role == RoleTrash || role == RoleArchive || role == ""
 	case actionSnooze:
 		return role != RoleSnoozed && role != RoleSent && role != RoleDrafts && !hiddenRole(role)
 	case actionUnsnooze:
@@ -436,7 +439,7 @@ func moveDestinationRole(action string) string {
 		return RoleTrash
 	case ActionSpam:
 		return RoleSpam
-	case ActionNotSpam, actionUnsnooze:
+	case ActionNotSpam, ActionMoveToInbox, actionUnsnooze:
 		return RoleInbox
 	case actionSnooze:
 		return RoleSnoozed

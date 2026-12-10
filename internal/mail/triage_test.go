@@ -3,6 +3,7 @@ package mail
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"slices"
 	"strconv"
@@ -124,8 +125,9 @@ func TestTriageFilingFlagChangesMatrix(t *testing.T) {
 		{"ActionMove to custom with allTrue", ActionMove, "", allTrue, true, false},
 		{"ActionMove to Sent with defaults", ActionMove, RoleSent, defaults, false, false},
 		{"ActionMove to Sent with allTrue", ActionMove, RoleSent, allTrue, true, false},
-		// NotSpam, Snooze, Unsnooze, and Move to Inbox never mark read or clear flag.
+		// NotSpam, MoveToInbox, Snooze, Unsnooze, and ActionMove to RoleInbox never mark read or clear flag.
 		{"ActionNotSpam with allTrue", ActionNotSpam, RoleInbox, allTrue, false, false},
+		{"ActionMoveToInbox with allTrue", ActionMoveToInbox, RoleInbox, allTrue, false, false},
 		{"actionSnooze with allTrue", actionSnooze, RoleSnoozed, allTrue, false, false},
 		{"actionUnsnooze with allTrue", actionUnsnooze, RoleInbox, allTrue, false, false},
 		{"ActionMove to RoleInbox with allTrue", ActionMove, RoleInbox, allTrue, false, false},
@@ -963,6 +965,359 @@ func TestMoveJobEmptyMessageIDGiveUpInverseFlagRollback(t *testing.T) {
 		}
 		if rowNormal.FolderID != env.inboxID || rowNormal.IsRead != 0 || rowNormal.Modseq <= m0 {
 			t.Fatalf("rowNormal = (folder=%s read=%d modseq=%d), want INBOX/0/>%d", rowNormal.FolderID, rowNormal.IsRead, rowNormal.Modseq, m0)
+		}
+	})
+}
+
+func TestMoveToInbox(t *testing.T) {
+	t.Parallel()
+
+	newSetup := func(t *testing.T) (*threadFixture, string) {
+		t.Helper()
+		f := newThreadFixture(t)
+		mgr, err := jobs.NewManager(jobs.Options{Store: f.store, Clock: f.svc.clock})
+		if err != nil {
+			t.Fatalf("jobs.NewManager: %v", err)
+		}
+		f.svc.jobs = mgr
+		var userID string
+		if err := f.store.Reader().QueryRowContext(t.Context(), `SELECT user_id FROM workspaces WHERE id = ?`, f.ws).Scan(&userID); err != nil {
+			t.Fatal(err)
+		}
+		// Enable every mark-read-on-filing preference to prove move_to_inbox never auto-marks read.
+		if err := f.store.WriteQueries().SavePreferences(t.Context(), sqlcgen.SavePreferencesParams{
+			WorkspaceID: f.ws,
+			Document:    `{"mail_mark_read_on_trash":true,"mail_mark_read_on_archive":true,"mail_mark_read_on_move":true}`,
+			Revision:    1,
+			UpdatedAt:   "2026-12-09T12:00:00Z",
+		}); err != nil {
+			t.Fatalf("SavePreferences: %v", err)
+		}
+		return f, userID
+	}
+
+	seedUnreadFlagged := func(t *testing.T, f *threadFixture, acctID, folderID, subject string) string {
+		t.Helper()
+		mid := f.insert(f.ws, acctID, folderID, seedMsg{subject: subject})[0]
+		f.exec(`UPDATE mail_messages SET is_read = 0, is_flagged = 1, flags_json = '["\\Flagged"]' WHERE id = ?`, mid)
+		return mid
+	}
+
+	getMsg := func(t *testing.T, f *threadFixture, mid string) sqlcgen.MailMessage {
+		t.Helper()
+		row, err := f.store.Queries().GetMailMessage(t.Context(), sqlcgen.GetMailMessageParams{WorkspaceID: f.ws, ID: mid})
+		if err != nil {
+			t.Fatalf("GetMailMessage(%s): %v", mid, err)
+		}
+		return row
+	}
+
+	t.Run("single messages from trash, archive, and custom folder move to inbox without marking read or unflagging", func(t *testing.T) {
+		t.Parallel()
+		f, userID := newSetup(t)
+		acctID := f.account(f.ws)
+		inboxID := f.folder(f.ws, acctID, "INBOX", RoleInbox)
+		trashID := f.folder(f.ws, acctID, "Trash", RoleTrash)
+		archiveID := f.folder(f.ws, acctID, "Archive", RoleArchive)
+		customID := f.folder(f.ws, acctID, "Projects", "")
+
+		for _, tc := range []struct {
+			name     string
+			folderID string
+		}{
+			{"trash", trashID},
+			{"archive", archiveID},
+			{"custom", customID},
+		} {
+			mid := seedUnreadFlagged(t, f, acctID, tc.folderID, "From "+tc.name)
+			res, err := f.svc.ActOnMessages(t.Context(), f.ws, userID, MessageActionParams{
+				Action: ActionMoveToInbox, MessageIDs: []string{mid}, FolderID: tc.folderID,
+			})
+			if err != nil {
+				t.Fatalf("%s: ActOnMessages: %v", tc.name, err)
+			}
+			if !slices.Equal(res.MessageIDs, []string{mid}) {
+				t.Fatalf("%s: MessageIDs = %v, want [%s]", tc.name, res.MessageIDs, mid)
+			}
+			if len(res.Moved) != 1 || res.Moved[0].MessageID != mid || res.Moved[0].FromFolderID != tc.folderID || !res.Moved[0].WasUnread || !res.Moved[0].WasFlagged {
+				t.Fatalf("%s: Moved = %+v, want from=%s WasUnread=true WasFlagged=true", tc.name, res.Moved, tc.folderID)
+			}
+			got := getMsg(t, f, mid)
+			if got.FolderID != inboxID || got.IsRead != 0 || got.IsFlagged != 1 {
+				t.Fatalf("%s: moved row = (folder=%s read=%d flagged=%d), want %s/0/1", tc.name, got.FolderID, got.IsRead, got.IsFlagged, inboxID)
+			}
+		}
+	})
+
+	t.Run("inbox is a no-op and sent, drafts, spam, snoozed are excluded", func(t *testing.T) {
+		t.Parallel()
+		f, userID := newSetup(t)
+		acctID := f.account(f.ws)
+		inboxID := f.folder(f.ws, acctID, "INBOX", RoleInbox)
+		sentID := f.folder(f.ws, acctID, "Sent", RoleSent)
+		draftsID := f.folder(f.ws, acctID, "Drafts", RoleDrafts)
+		spamID := f.folder(f.ws, acctID, "Junk", RoleSpam)
+		snoozedID := f.folder(f.ws, acctID, "Snoozed", RoleSnoozed)
+
+		for _, tc := range []struct {
+			name     string
+			folderID string
+		}{
+			{"inbox", inboxID},
+			{"sent", sentID},
+			{"drafts", draftsID},
+			{"spam", spamID},
+			{"snoozed", snoozedID},
+		} {
+			mid := seedUnreadFlagged(t, f, acctID, tc.folderID, "Stay in "+tc.name)
+			res, err := f.svc.ActOnMessages(t.Context(), f.ws, userID, MessageActionParams{
+				Action: ActionMoveToInbox, MessageIDs: []string{mid}, FolderID: tc.folderID,
+			})
+			if err != nil {
+				t.Fatalf("%s: ActOnMessages: %v", tc.name, err)
+			}
+			if len(res.MessageIDs) != 0 || len(res.Moved) != 0 {
+				t.Fatalf("%s: result = %+v, want empty no-op", tc.name, res)
+			}
+			if got := getMsg(t, f, mid); got.FolderID != tc.folderID || got.IsRead != 0 || got.IsFlagged != 1 {
+				t.Fatalf("%s: row changed unexpectedly = (folder=%s read=%d flagged=%d)", tc.name, got.FolderID, got.IsRead, got.IsFlagged)
+			}
+		}
+	})
+
+	t.Run("conversation moves only allowed copies in scope and skips inbox and sent", func(t *testing.T) {
+		t.Parallel()
+		f, userID := newSetup(t)
+		acctID := f.account(f.ws)
+		inboxID := f.folder(f.ws, acctID, "INBOX", RoleInbox)
+		archiveID := f.folder(f.ws, acctID, "Archive", RoleArchive)
+		customID := f.folder(f.ws, acctID, "Projects", "")
+		sentID := f.folder(f.ws, acctID, "Sent", RoleSent)
+
+		mArch := f.sync(f.ws, acctID, archiveID, seedMsg{messageID: "<t-root@example.test>", subject: "Thread start"})[0]
+		mCustom := f.sync(f.ws, acctID, customID, seedMsg{messageID: "<t-2@example.test>", inReplyTo: "<t-root@example.test>", subject: "Re: Thread start"})[0]
+		mSent := f.sync(f.ws, acctID, sentID, seedMsg{messageID: "<t-3@example.test>", inReplyTo: "<t-2@example.test>", subject: "Re: My reply"})[0]
+		mInbox := f.sync(f.ws, acctID, inboxID, seedMsg{messageID: "<t-4@example.test>", inReplyTo: "<t-3@example.test>", subject: "Re: Already in inbox"})[0]
+		for _, mid := range []string{mArch, mCustom, mSent, mInbox} {
+			f.exec(`UPDATE mail_messages SET is_read = 0, is_flagged = 1, flags_json = '["\\Flagged"]' WHERE id = ?`, mid)
+		}
+		tid := f.sameThread(mArch, mCustom, mSent, mInbox)
+
+		// Scoped to Archive folder: moves only mArch.
+		res, err := f.svc.ActOnMessages(t.Context(), f.ws, userID, MessageActionParams{
+			Action: ActionMoveToInbox, ConversationIDs: []string{tid}, FolderID: archiveID,
+		})
+		if err != nil {
+			t.Fatalf("folder-scoped conversation move_to_inbox: %v", err)
+		}
+		if !slices.Equal(res.MessageIDs, []string{mArch}) || len(res.Moved) != 1 || res.Moved[0].FromFolderID != archiveID {
+			t.Fatalf("folder-scoped result = %+v, want only %s from %s", res, mArch, archiveID)
+		}
+		if got := getMsg(t, f, mArch); got.FolderID != inboxID || got.IsRead != 0 || got.IsFlagged != 1 {
+			t.Fatalf("mArch after move = (folder=%s read=%d flagged=%d), want %s/0/1", got.FolderID, got.IsRead, got.IsFlagged, inboxID)
+		}
+		if got := getMsg(t, f, mCustom); got.FolderID != customID {
+			t.Fatalf("mCustom moved outside folder scope: folder=%s, want %s", got.FolderID, customID)
+		}
+
+		// Scoped to All Mail view: moves mCustom while leaving mSent and mInbox untouched.
+		res, err = f.svc.ActOnMessages(t.Context(), f.ws, userID, MessageActionParams{
+			Action: ActionMoveToInbox, ConversationIDs: []string{tid}, View: ViewAllMail,
+		})
+		if err != nil {
+			t.Fatalf("all_mail conversation move_to_inbox: %v", err)
+		}
+		if !slices.Equal(res.MessageIDs, []string{mCustom}) || len(res.Moved) != 1 || res.Moved[0].FromFolderID != customID {
+			t.Fatalf("all_mail result = %+v, want only %s from %s", res, mCustom, customID)
+		}
+		if got := getMsg(t, f, mCustom); got.FolderID != inboxID || got.IsRead != 0 || got.IsFlagged != 1 {
+			t.Fatalf("mCustom after move = (folder=%s read=%d flagged=%d), want %s/0/1", got.FolderID, got.IsRead, got.IsFlagged, inboxID)
+		}
+		if got := getMsg(t, f, mSent); got.FolderID != sentID {
+			t.Fatalf("mSent moved unexpectedly to %s", got.FolderID)
+		}
+		if got := getMsg(t, f, mInbox); got.FolderID != inboxID {
+			t.Fatalf("mInbox folder = %s, want %s", got.FolderID, inboxID)
+		}
+	})
+
+	t.Run("multi-account bulk selection routes each message to its own account inbox", func(t *testing.T) {
+		t.Parallel()
+		f, userID := newSetup(t)
+		acctA := f.account(f.ws)
+		acctB := f.account(f.ws)
+		inboxA := f.folder(f.ws, acctA, "INBOX", RoleInbox)
+		archiveA := f.folder(f.ws, acctA, "Archive", RoleArchive)
+		inboxB := f.folder(f.ws, acctB, "INBOX", RoleInbox)
+		customB := f.folder(f.ws, acctB, "Clients", "")
+		spamB := f.folder(f.ws, acctB, "Junk", RoleSpam)
+
+		mA := seedUnreadFlagged(t, f, acctA, archiveA, "Account A archived")
+		mB := seedUnreadFlagged(t, f, acctB, customB, "Account B custom")
+		mInboxA := seedUnreadFlagged(t, f, acctA, inboxA, "Account A already inbox")
+		mSpamB := seedUnreadFlagged(t, f, acctB, spamB, "Account B spam")
+
+		res, err := f.svc.ActOnMessages(t.Context(), f.ws, userID, MessageActionParams{
+			Action:     ActionMoveToInbox,
+			MessageIDs: []string{mA, mB, mInboxA, mSpamB},
+		})
+		if err != nil {
+			t.Fatalf("multi-account move_to_inbox: %v", err)
+		}
+		if !slices.Equal(res.MessageIDs, []string{mA, mB}) {
+			t.Fatalf("MessageIDs = %v, want [%s %s]", res.MessageIDs, mA, mB)
+		}
+		if len(res.Moved) != 2 {
+			t.Fatalf("Moved = %+v, want 2 entries", res.Moved)
+		}
+		if gotA := getMsg(t, f, mA); gotA.FolderID != inboxA || gotA.IsRead != 0 || gotA.IsFlagged != 1 {
+			t.Fatalf("mA = (folder=%s read=%d flagged=%d), want %s/0/1", gotA.FolderID, gotA.IsRead, gotA.IsFlagged, inboxA)
+		}
+		if gotB := getMsg(t, f, mB); gotB.FolderID != inboxB || gotB.IsRead != 0 || gotB.IsFlagged != 1 {
+			t.Fatalf("mB = (folder=%s read=%d flagged=%d), want %s/0/1", gotB.FolderID, gotB.IsRead, gotB.IsFlagged, inboxB)
+		}
+		if gotSpam := getMsg(t, f, mSpamB); gotSpam.FolderID != spamB {
+			t.Fatalf("mSpamB moved unexpectedly to %s", gotSpam.FolderID)
+		}
+
+		// Two separate move jobs queued (one per account/source/dest).
+		var jobCount int
+		if err := f.store.Reader().QueryRowContext(t.Context(),
+			`SELECT COUNT(*) FROM jobs WHERE workspace_id = ? AND kind = ?`, f.ws, KindMoveMessages).Scan(&jobCount); err != nil {
+			t.Fatal(err)
+		}
+		if jobCount != 2 {
+			t.Fatalf("queued move jobs = %d, want 2", jobCount)
+		}
+	})
+
+	t.Run("POP3 local account moves immediately without enqueueing IMAP jobs", func(t *testing.T) {
+		t.Parallel()
+		f, userID := newSetup(t)
+		acctID := f.account(f.ws)
+		f.exec(`UPDATE mail_accounts SET protocol = ? WHERE id = ?`, protocolPOP3, acctID)
+		inboxID := f.folder(f.ws, acctID, "INBOX", RoleInbox)
+		trashID := f.folder(f.ws, acctID, "Trash", RoleTrash)
+
+		mid := seedUnreadFlagged(t, f, acctID, trashID, "POP3 trashed note")
+		res, err := f.svc.ActOnMessages(t.Context(), f.ws, userID, MessageActionParams{
+			Action: ActionMoveToInbox, MessageIDs: []string{mid}, FolderID: trashID,
+		})
+		if err != nil {
+			t.Fatalf("POP3 move_to_inbox: %v", err)
+		}
+		if !slices.Equal(res.MessageIDs, []string{mid}) || len(res.Moved) != 1 || res.Moved[0].FromFolderID != trashID {
+			t.Fatalf("POP3 result = %+v, want moved from %s", res, trashID)
+		}
+		got := getMsg(t, f, mid)
+		if got.FolderID != inboxID || got.Uidvalidity != localUIDValidity || got.Uid <= 0 || got.IsRead != 0 || got.IsFlagged != 1 {
+			t.Fatalf("POP3 row = (folder=%s v=%d uid=%d read=%d flagged=%d), want %s/%d/>0/0/1",
+				got.FolderID, got.Uidvalidity, got.Uid, got.IsRead, got.IsFlagged, inboxID, localUIDValidity)
+		}
+		var jobCount int
+		if err := f.store.Reader().QueryRowContext(t.Context(),
+			`SELECT COUNT(*) FROM jobs WHERE workspace_id = ? AND kind = ?`, f.ws, KindMoveMessages).Scan(&jobCount); err != nil {
+			t.Fatal(err)
+		}
+		if jobCount != 0 {
+			t.Fatalf("POP3 queued move jobs = %d, want 0", jobCount)
+		}
+	})
+
+	t.Run("missing inbox role returns FolderRoleMissingError", func(t *testing.T) {
+		t.Parallel()
+		f, userID := newSetup(t)
+		acctID := f.account(f.ws)
+		archiveID := f.folder(f.ws, acctID, "Archive", RoleArchive)
+		mid := seedUnreadFlagged(t, f, acctID, archiveID, "No inbox role")
+
+		_, err := f.svc.ActOnMessages(t.Context(), f.ws, userID, MessageActionParams{
+			Action: ActionMoveToInbox, MessageIDs: []string{mid}, FolderID: archiveID,
+		})
+		var missing *FolderRoleMissingError
+		if !errors.As(err, &missing) || missing.Role != RoleInbox {
+			t.Fatalf("err = %v, want *FolderRoleMissingError{Role: inbox}", err)
+		}
+	})
+
+	t.Run("ListConversations sets CanMoveToInbox accurately in All Mail and Starred", func(t *testing.T) {
+		t.Parallel()
+		f, _ := newSetup(t)
+		acctID := f.account(f.ws)
+		inboxID := f.folder(f.ws, acctID, "INBOX", RoleInbox)
+		archiveID := f.folder(f.ws, acctID, "Archive", RoleArchive)
+		trashID := f.folder(f.ws, acctID, "Trash", RoleTrash)
+		sentID := f.folder(f.ws, acctID, "Sent", RoleSent)
+		customID := f.folder(f.ws, acctID, "Projects", "")
+
+		// 1. Inbox-only (flagged): not eligible in All Mail or Starred.
+		mInboxOnly := f.sync(f.ws, acctID, inboxID, seedMsg{messageID: "<c-inbox@example.test>", subject: "Inbox only"})[0]
+		f.exec(`UPDATE mail_messages SET is_flagged = 1 WHERE id = ?`, mInboxOnly)
+
+		// 2. Sent-only: not eligible in All Mail.
+		mSentOnly := f.sync(f.ws, acctID, sentID, seedMsg{messageID: "<c-sent@example.test>", subject: "Sent only"})[0]
+
+		// 3. Inbox + Trash copy: Trash is hidden from All Mail, so not eligible in All Mail.
+		mInboxTrash1 := f.sync(f.ws, acctID, inboxID, seedMsg{messageID: "<c-it1@example.test>", subject: "Inbox plus trash"})[0]
+		mInboxTrash2 := f.sync(f.ws, acctID, trashID, seedMsg{messageID: "<c-it2@example.test>", inReplyTo: "<c-it1@example.test>", subject: "Re: Inbox plus trash"})[0]
+		tidInboxTrash := f.sameThread(mInboxTrash1, mInboxTrash2)
+
+		// 4. Starred Inbox + unstarred Archive: eligible in All Mail, NOT eligible in Starred.
+		mStarInbox := f.sync(f.ws, acctID, inboxID, seedMsg{messageID: "<c-si1@example.test>", subject: "Starred inbox unstarred archive"})[0]
+		mUnstarArch := f.sync(f.ws, acctID, archiveID, seedMsg{messageID: "<c-si2@example.test>", inReplyTo: "<c-si1@example.test>", subject: "Re: Starred inbox unstarred archive"})[0]
+		f.exec(`UPDATE mail_messages SET is_flagged = 1 WHERE id = ?`, mStarInbox)
+		tidMixedStar := f.sameThread(mStarInbox, mUnstarArch)
+
+		// 5. Starred Archive: eligible in both All Mail and Starred.
+		mStarArch := f.sync(f.ws, acctID, archiveID, seedMsg{messageID: "<c-sa@example.test>", subject: "Starred archive"})[0]
+		f.exec(`UPDATE mail_messages SET is_flagged = 1 WHERE id = ?`, mStarArch)
+
+		// 6. Custom folder: eligible in All Mail.
+		mCustom := f.sync(f.ws, acctID, customID, seedMsg{messageID: "<c-custom@example.test>", subject: "Custom project"})[0]
+
+		allMail, err := f.svc.ListConversations(t.Context(), f.ws, ListConversationsParams{View: ViewAllMail, Limit: 50})
+		if err != nil {
+			t.Fatalf("ListConversations(all_mail): %v", err)
+		}
+		allMailByID := map[string]bool{}
+		for _, c := range allMail.Items {
+			allMailByID[c.ID] = c.CanMoveToInbox
+		}
+		if allMailByID[f.thread(mInboxOnly)] {
+			t.Fatal("All Mail: Inbox-only conversation marked CanMoveToInbox=true")
+		}
+		if allMailByID[f.thread(mSentOnly)] {
+			t.Fatal("All Mail: Sent-only conversation marked CanMoveToInbox=true")
+		}
+		if allMailByID[tidInboxTrash] {
+			t.Fatal("All Mail: Inbox+Trash conversation marked CanMoveToInbox=true")
+		}
+		if !allMailByID[tidMixedStar] {
+			t.Fatal("All Mail: Inbox+Archive conversation marked CanMoveToInbox=false")
+		}
+		if !allMailByID[f.thread(mStarArch)] {
+			t.Fatal("All Mail: Archive conversation marked CanMoveToInbox=false")
+		}
+		if !allMailByID[f.thread(mCustom)] {
+			t.Fatal("All Mail: Custom-folder conversation marked CanMoveToInbox=false")
+		}
+
+		starred, err := f.svc.ListConversations(t.Context(), f.ws, ListConversationsParams{View: ViewFlagged, Limit: 50})
+		if err != nil {
+			t.Fatalf("ListConversations(flagged): %v", err)
+		}
+		starredByID := map[string]bool{}
+		for _, c := range starred.Items {
+			starredByID[c.ID] = c.CanMoveToInbox
+		}
+		if starredByID[f.thread(mInboxOnly)] {
+			t.Fatal("Starred: Inbox-only conversation marked CanMoveToInbox=true")
+		}
+		if starredByID[tidMixedStar] {
+			t.Fatal("Starred: starred-Inbox + unstarred-Archive conversation marked CanMoveToInbox=true")
+		}
+		if !starredByID[f.thread(mStarArch)] {
+			t.Fatal("Starred: starred Archive conversation marked CanMoveToInbox=false")
 		}
 	})
 }

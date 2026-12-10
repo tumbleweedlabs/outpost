@@ -1399,3 +1399,126 @@ func TestInteropMailNewMailPushPOP3(t *testing.T) {
 		t.Fatalf("unexpected Dovecot POP3 push detail: %+v", detail)
 	}
 }
+
+// TestInteropMailMoveToInbox verifies move_to_inbox against real Dovecot IMAP:
+// unread flagged mail from Archive, Trash, and a custom folder moves to INBOX
+// via UID MOVE without setting \Seen or clearing \Flagged, INBOX and Junk stay
+// untouched, and Undo restores every message to its original folder.
+func TestInteropMailMoveToInbox(t *testing.T) {
+	t.Parallel()
+
+	stack := mailinterop.StartStack(t, map[string]string{interopAliceEmail: interopAlicePass}, false)
+	d := stack.Dovecot
+	d.CreateMailbox(t, interopAliceEmail, "Projects")
+
+	d.AppendMessage(t, interopAliceEmail, "Archive",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Archived draft plan", "From Archive.", localCopyRecent, ""),
+		localCopyRecent, imap.FlagFlagged)
+	d.AppendMessage(t, interopAliceEmail, "Trash",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Trashed invoice", "From Trash.", localCopyRecent, ""),
+		localCopyRecent, imap.FlagFlagged)
+	d.AppendMessage(t, interopAliceEmail, "Projects",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Project brief", "From Projects.", localCopyRecent, ""),
+		localCopyRecent, imap.FlagFlagged)
+	d.AppendMessage(t, interopAliceEmail, "INBOX",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Already in inbox", "Stays in INBOX.", localCopyRecent, ""),
+		localCopyRecent)
+	d.AppendMessage(t, interopAliceEmail, "Junk",
+		mailinterop.SeedMessage("Promo <promo@spam.example>", interopAliceEmail, "Spam stays put", "Excluded from move_to_inbox.", localCopyRecent, ""),
+		localCopyRecent)
+
+	f := newIsolationFixture(t, testutil.WithProviderNetwork(stack.ProviderNetwork(true)))
+	stream := openMailSSE(t, f, f.aliceCookie)
+	acct := createInteropIMAPAccount(t, f, false)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+
+	folders := listMailFoldersHTTP(t, f, f.aliceCookie, acct.ID)
+	archMsg := subjectsInFolder(t, f, f.aliceCookie, folders["Archive"].ID)["Archived draft plan"]
+	trashMsg := subjectsInFolder(t, f, f.aliceCookie, folders["Trash"].ID)["Trashed invoice"]
+	projMsg := subjectsInFolder(t, f, f.aliceCookie, folders["Projects"].ID)["Project brief"]
+	inboxMsg := subjectsInFolder(t, f, f.aliceCookie, folders["INBOX"].ID)["Already in inbox"]
+	spamMsg := subjectsInFolder(t, f, f.aliceCookie, folders["Junk"].ID)["Spam stays put"]
+	if archMsg.ID == "" || trashMsg.ID == "" || projMsg.ID == "" || inboxMsg.ID == "" || spamMsg.ID == "" {
+		t.Fatalf("missing synced messages: arch=%q trash=%q proj=%q inbox=%q spam=%q", archMsg.ID, trashMsg.ID, projMsg.ID, inboxMsg.ID, spamMsg.ID)
+	}
+
+	// Run move_to_inbox across all five messages: Archive, Trash, and Projects move; INBOX and Junk are skipped.
+	resp, raw := doJSONReq(t, f.ti, http.MethodPost, mailActionsPath, map[string]any{
+		"action":      "move_to_inbox",
+		"message_ids": []string{archMsg.ID, trashMsg.ID, projMsg.ID, inboxMsg.ID, spamMsg.ID},
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	var moveRes mail.MailMessageActionResult
+	if err := json.Unmarshal(raw, &moveRes); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(moveRes.MessageIDs, []string{archMsg.ID, trashMsg.ID, projMsg.ID}) {
+		t.Fatalf("move_to_inbox message_ids = %v, want [%s %s %s]", moveRes.MessageIDs, archMsg.ID, trashMsg.ID, projMsg.ID)
+	}
+	if len(moveRes.Moved) != 3 {
+		t.Fatalf("move_to_inbox moved = %+v, want 3 entries", moveRes.Moved)
+	}
+
+	// Three distinct source folders enqueue three move jobs.
+	for i := 0; i < 3; i++ {
+		stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+	}
+
+	// Verify directly on Dovecot: all three arrived in INBOX unread and flagged; sources emptied; Junk untouched.
+	wantInbox := []string{"Already in inbox", "Archived draft plan", "Project brief", "Trashed invoice"}
+	if got := dovecotSubjects(t, d, interopAliceEmail, "INBOX"); !slices.Equal(got, wantInbox) {
+		t.Fatalf("Dovecot INBOX after move_to_inbox = %v, want %v", got, wantInbox)
+	}
+	for _, subject := range []string{"Archived draft plan", "Trashed invoice", "Project brief"} {
+		stored, ok := dovecotMessageBySubject(t, d, interopAliceEmail, "INBOX", subject)
+		if !ok {
+			t.Fatalf("%q missing in Dovecot INBOX", subject)
+		}
+		if slices.Contains(stored.Flags, imap.FlagSeen) || !slices.Contains(stored.Flags, imap.FlagFlagged) {
+			t.Fatalf("Dovecot INBOX %q flags = %v, want \\Flagged without \\Seen", subject, stored.Flags)
+		}
+	}
+	for _, src := range []string{"Archive", "Trash", "Projects"} {
+		if got := dovecotSubjects(t, d, interopAliceEmail, src); len(got) != 0 {
+			t.Fatalf("Dovecot %s after move_to_inbox = %v, want empty", src, got)
+		}
+	}
+	if got := dovecotSubjects(t, d, interopAliceEmail, "Junk"); !slices.Equal(got, []string{"Spam stays put"}) {
+		t.Fatalf("Dovecot Junk after move_to_inbox = %v, want [Spam stays put]", got)
+	}
+
+	// Undo: move each message back to its recorded from_folder_id.
+	for _, moved := range moveRes.Moved {
+		actOnMailHTTP(t, f, f.aliceCookie, map[string]any{
+			"action":                "move",
+			"message_ids":           []string{moved.MessageID},
+			"destination_folder_id": moved.FromFolderID,
+		})
+		stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+	}
+
+	if got := dovecotSubjects(t, d, interopAliceEmail, "Archive"); !slices.Equal(got, []string{"Archived draft plan"}) {
+		t.Fatalf("Dovecot Archive after undo = %v, want [Archived draft plan]", got)
+	}
+	if got := dovecotSubjects(t, d, interopAliceEmail, "Trash"); !slices.Equal(got, []string{"Trashed invoice"}) {
+		t.Fatalf("Dovecot Trash after undo = %v, want [Trashed invoice]", got)
+	}
+	if got := dovecotSubjects(t, d, interopAliceEmail, "Projects"); !slices.Equal(got, []string{"Project brief"}) {
+		t.Fatalf("Dovecot Projects after undo = %v, want [Project brief]", got)
+	}
+	if got := dovecotSubjects(t, d, interopAliceEmail, "INBOX"); !slices.Equal(got, []string{"Already in inbox"}) {
+		t.Fatalf("Dovecot INBOX after undo = %v, want [Already in inbox]", got)
+	}
+
+	// Follow-up sync confirms Outpost IDs stay stable with no duplicates.
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	if got := subjectsInFolder(t, f, f.aliceCookie, folders["Archive"].ID); len(got) != 1 || got["Archived draft plan"].ID != archMsg.ID {
+		t.Fatalf("Archive after follow-up sync = %v, want %s", got, archMsg.ID)
+	}
+	if got := subjectsInFolder(t, f, f.aliceCookie, folders["Trash"].ID); len(got) != 1 || got["Trashed invoice"].ID != trashMsg.ID {
+		t.Fatalf("Trash after follow-up sync = %v, want %s", got, trashMsg.ID)
+	}
+	if got := subjectsInFolder(t, f, f.aliceCookie, folders["Projects"].ID); len(got) != 1 || got["Project brief"].ID != projMsg.ID {
+		t.Fatalf("Projects after follow-up sync = %v, want %s", got, projMsg.ID)
+	}
+}

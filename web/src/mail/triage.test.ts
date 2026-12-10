@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { resolveContextMenuEntries } from '../components/ui/context-menu-rules';
 import { availableActions, mailMessageContextActions, type MailContextMenuActions } from './triage';
+import { movedNotice } from './undo';
 
 function makeTarget(overrides: Partial<MailContextMenuActions> = {}): MailContextMenuActions {
   return {
@@ -9,7 +10,6 @@ function makeTarget(overrides: Partial<MailContextMenuActions> = {}): MailContex
     canAddToTasks: true,
     canAddToCalendar: true,
     canPrint: true,
-    canViewSource: true,
     allPinned: false,
     allFlagged: false,
     anyUnread: true,
@@ -20,6 +20,7 @@ function makeTarget(overrides: Partial<MailContextMenuActions> = {}): MailContex
     onReplyAll: vi.fn(),
     onForward: vi.fn(),
     onArchive: vi.fn(),
+    onMoveToInbox: vi.fn(),
     onPin: vi.fn(),
     onFlag: vi.fn(),
     onToggleRead: vi.fn(),
@@ -29,7 +30,6 @@ function makeTarget(overrides: Partial<MailContextMenuActions> = {}): MailContex
     onAddToTasksExisting: vi.fn(),
     onAddToCalendar: vi.fn(),
     onPrint: vi.fn(),
-    onViewSource: vi.fn(),
     onSpam: vi.fn(),
     onTrash: vi.fn(),
     onDelete: vi.fn(),
@@ -37,8 +37,24 @@ function makeTarget(overrides: Partial<MailContextMenuActions> = {}): MailContex
   };
 }
 
+describe('availableActions', () => {
+  it('offers move_to_inbox for Trash, Archive, custom folders, and mixed views, and excludes Inbox, Spam, Sent, Drafts, and Snoozed', () => {
+    expect(availableActions('trash').has('move_to_inbox')).toBe(true);
+    expect(availableActions('archive').has('move_to_inbox')).toBe(true);
+    expect(availableActions('').has('move_to_inbox')).toBe(true);
+    expect(availableActions(undefined).has('move_to_inbox')).toBe(true);
+
+    expect(availableActions('inbox').has('move_to_inbox')).toBe(false);
+    expect(availableActions('spam').has('move_to_inbox')).toBe(false);
+    expect(availableActions('spam').has('not_spam')).toBe(true);
+    expect(availableActions('sent').has('move_to_inbox')).toBe(false);
+    expect(availableActions('drafts').has('move_to_inbox')).toBe(false);
+    expect(availableActions('snoozed').has('move_to_inbox')).toBe(false);
+  });
+});
+
 describe('mailMessageContextActions', () => {
-  it('shows single-message reply, cross-pillar, utility, and inbox triage actions for a single item', () => {
+  it('shows single-message reply, cross-pillar, utility, and inbox triage actions without View source or Move to Inbox', () => {
     const entries = resolveContextMenuEntries(mailMessageContextActions, {
       target: makeTarget(),
       count: 1,
@@ -58,10 +74,11 @@ describe('mailMessageContextActions', () => {
       'Add to a task…',
       'Add to calendar',
       'Print',
-      'View source',
       'Spam',
       'Trash',
     ]);
+    expect(labels).not.toContain('View source');
+    expect(labels).not.toContain('Move to Inbox');
   });
 
   it('hides single-only actions for a multi-selection and collapses leading separators', () => {
@@ -74,7 +91,7 @@ describe('mailMessageContextActions', () => {
     expect(labels).toEqual(['Archive', 'Unpin', 'Unstar', 'Mark unread', 'Snooze', 'Move', 'Spam', 'Trash']);
   });
 
-  it('respects Trash, Spam, Sent, Drafts, and no-SMTP guards', () => {
+  it('exposes Move to Inbox in Trash, Archive, and custom folders, and respects Spam, Sent, Drafts, Snoozed, and no-SMTP guards', () => {
     const trashEntries = resolveContextMenuEntries(mailMessageContextActions, {
       target: makeTarget({ allowed: availableActions('trash'), canSnooze: false }),
       count: 1,
@@ -85,6 +102,7 @@ describe('mailMessageContextActions', () => {
       'Reply all',
       'Forward',
       'Archive',
+      'Move to Inbox',
       'Pin',
       'Star',
       'Mark read',
@@ -93,10 +111,23 @@ describe('mailMessageContextActions', () => {
       'Add to a task…',
       'Add to calendar',
       'Print',
-      'View source',
       'Spam',
       'Delete forever',
     ]);
+
+    const archiveEntries = resolveContextMenuEntries(mailMessageContextActions, {
+      target: makeTarget({ allowed: availableActions('archive') }),
+      count: 2,
+    });
+    const archiveLabels = archiveEntries.filter((e) => e.kind === 'item').map((e) => e.label);
+    expect(archiveLabels).toEqual(['Move to Inbox', 'Pin', 'Star', 'Mark read', 'Snooze', 'Move', 'Spam', 'Trash']);
+
+    const customEntries = resolveContextMenuEntries(mailMessageContextActions, {
+      target: makeTarget({ allowed: availableActions('') }),
+      count: 2,
+    });
+    const customLabels = customEntries.filter((e) => e.kind === 'item').map((e) => e.label);
+    expect(customLabels).toEqual(['Archive', 'Move to Inbox', 'Pin', 'Star', 'Mark read', 'Snooze', 'Move', 'Spam', 'Trash']);
 
     const spamEntries = resolveContextMenuEntries(mailMessageContextActions, {
       target: makeTarget({ allowed: availableActions('spam'), canSnooze: false }),
@@ -116,7 +147,14 @@ describe('mailMessageContextActions', () => {
       count: 1,
     });
     const draftLabels = draftEntries.filter((e) => e.kind === 'item').map((e) => e.label);
-    expect(draftLabels).toEqual(['Pin', 'Star', 'Mark read', 'Move', 'Print', 'View source', 'Trash']);
+    expect(draftLabels).toEqual(['Pin', 'Star', 'Mark read', 'Move', 'Print', 'Trash']);
+
+    const snoozedEntries = resolveContextMenuEntries(mailMessageContextActions, {
+      target: makeTarget({ allowed: availableActions('snoozed') }),
+      count: 2,
+    });
+    const snoozedLabels = snoozedEntries.filter((e) => e.kind === 'item').map((e) => e.label);
+    expect(snoozedLabels).not.toContain('Move to Inbox');
 
     const noSmtp = resolveContextMenuEntries(mailMessageContextActions, {
       target: makeTarget({ canSend: false }),
@@ -124,5 +162,10 @@ describe('mailMessageContextActions', () => {
     });
     const reply = noSmtp.find((e) => e.kind === 'item' && e.id === 'reply');
     expect(reply?.kind === 'item' && reply.disabled).toBe(true);
+  });
+
+  it('formats the Move to Inbox Undo toast notice', () => {
+    expect(movedNotice('move_to_inbox', 1, 'message')).toBe('Moved 1 message to Inbox');
+    expect(movedNotice('move_to_inbox', 3, 'conversation')).toBe('Moved 3 conversations to Inbox');
   });
 });
