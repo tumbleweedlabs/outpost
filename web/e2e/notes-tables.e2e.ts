@@ -264,6 +264,12 @@ test('supports inline table editing in Scratchpad and enforces read-only Workspa
   const afterPad = (await (await context.request.get(`${origin}/api/v1/notes/scratchpad`)).json()) as { content: string };
   expect(afterPad.content).toContain('| Draft | Done |');
 
+  // Verify the Scratchpad Formatting Bar Table button inserts a 2x2 table and focuses its first header cell.
+  const padFormatBar = page.getByRole('toolbar', { name: 'Formatting', exact: true });
+  await padFormatBar.getByRole('button', { name: 'Table', exact: true }).click();
+  await expect(padHost.getByRole('table')).toHaveCount(2);
+  await expect(padHost.getByRole('table').nth(1).locator('thead th .cm-table-cell-editor').first()).toBeFocused();
+
   // Now simulate a read-only Workspace and verify table editing is disabled on Notes.
   await page.route('**/api/v1/me/capabilities', async (route) => {
     const response = await route.fetch();
@@ -283,6 +289,7 @@ test('supports inline table editing in Scratchpad and enforces read-only Workspa
   const roWidget = roEditor.getByTestId('styled-table-editor');
   await expect(roWidget).toBeVisible();
   await expect(roWidget).toHaveAttribute('data-readonly', 'true');
+  await expect(roWidget.getByTestId('table-controls')).toHaveCount(0);
 
   const roCell = roWidget.locator('tbody td .cm-table-cell-editor').first();
   await expect(roCell).not.toHaveAttribute('contenteditable', /plaintext-only|true/);
@@ -325,9 +332,13 @@ test('renders cleanly across inset, hybrid, and flat surfaces in light and dark 
 
   const editor = page.getByRole('textbox', { name: 'Note editor' });
   const scrollWrap = editor.locator('.cm-table-editor-scroll');
+  const controlsBar = editor.getByTestId('table-controls');
   await expect(scrollWrap).toBeVisible();
+  // Focus the first cell so inline controls are active and visible across every surface check.
+  await editor.locator('thead th .cm-table-cell-editor').first().click();
+  await expect(controlsBar).toBeVisible();
 
-  const metrics: Record<string, { borderRadius: string; boxShadow: string; overflowsInsideScroll: boolean }> = {};
+  const metrics: Record<string, { borderRadius: string; boxShadow: string; controlsBorderRadius: string; controlsBoxShadow: string; overflowsInsideScroll: boolean }> = {};
 
   for (const mode of ['light', 'dark'] as const) {
     for (const surface of ['inset', 'hybrid', 'flat'] as const) {
@@ -343,9 +354,15 @@ test('renders cleanly across inset, hybrid, and flat surfaces in light and dark 
         const style = getComputedStyle(el);
         const rect = el.getBoundingClientRect();
         const hostRect = el.closest('.notes-editor-host')?.getBoundingClientRect();
+        const controls = el.parentElement?.querySelector('.cm-table-controls');
+        const controlsStyle = controls ? getComputedStyle(controls) : null;
+        const controlsRect = controls?.getBoundingClientRect();
         return {
           borderRadius: style.borderTopLeftRadius,
           boxShadow: style.boxShadow,
+          controlsBorderRadius: controlsStyle?.borderTopLeftRadius ?? '',
+          controlsBoxShadow: controlsStyle?.boxShadow ?? '',
+          controlsWithinHost: !controlsRect || !hostRect || controlsRect.right <= hostRect.right + 2,
           overflowX: style.overflowX,
           scrollWidth: el.scrollWidth,
           clientWidth: el.clientWidth,
@@ -355,11 +372,14 @@ test('renders cleanly across inset, hybrid, and flat surfaces in light and dark 
 
       expect(snapshot.overflowX).toBe('auto');
       expect(snapshot.withinHost).toBe(true);
+      expect(snapshot.controlsWithinHost).toBe(true);
       expect(snapshot.scrollWidth).toBeGreaterThan(snapshot.clientWidth);
 
       metrics[`${mode}:${surface}`] = {
         borderRadius: snapshot.borderRadius,
         boxShadow: snapshot.boxShadow,
+        controlsBorderRadius: snapshot.controlsBorderRadius,
+        controlsBoxShadow: snapshot.controlsBoxShadow,
         overflowsInsideScroll: snapshot.scrollWidth > snapshot.clientWidth,
       };
     }
@@ -369,9 +389,310 @@ test('renders cleanly across inset, hybrid, and flat surfaces in light and dark 
   for (const mode of ['light', 'dark'] as const) {
     expect(metrics[`${mode}:flat`]!.borderRadius).toBe('0px');
     expect(metrics[`${mode}:flat`]!.boxShadow).toBe('none');
+    expect(metrics[`${mode}:flat`]!.controlsBorderRadius).toBe('0px');
+    expect(metrics[`${mode}:flat`]!.controlsBoxShadow).toBe('none');
     expect(metrics[`${mode}:hybrid`]!.borderRadius).not.toBe('0px');
     expect(metrics[`${mode}:hybrid`]!.boxShadow).toBe('none');
+    expect(metrics[`${mode}:hybrid`]!.controlsBoxShadow).toBe('none');
     expect(metrics[`${mode}:inset`]!.borderRadius).not.toBe('0px');
     expect(metrics[`${mode}:inset`]!.boxShadow).not.toBe('none');
+    expect(metrics[`${mode}:inset`]!.controlsBoxShadow).not.toBe('none');
   }
+});
+
+test('inserts a table via Formatting Bar, runs row/column/alignment/delete controls with Undo/Redo and Raw parity', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
+  const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'TableControls.md');
+  await writeFile(path, '# Table Controls\n\nIntro');
+  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/drive/rescan');
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/notes');
+  await page.getByRole('link', { name: 'TableControls', exact: true }).click();
+
+  const editor = page.getByRole('textbox', { name: 'Note editor' });
+  const formatBar = page.getByRole('toolbar', { name: 'Formatting', exact: true });
+  await expect(editor).toContainText('Intro');
+
+  // Move caret to end of "Intro" and click the Formatting Bar Table button.
+  await editor.click();
+  await page.keyboard.press('ControlOrMeta+End');
+  await formatBar.getByRole('button', { name: 'Table', exact: true }).click();
+
+  const table = editor.getByRole('table');
+  await expect(table).toBeVisible();
+  const cellAt = (row: number, col: number) =>
+    (row === 0
+      ? table.locator('thead tr').nth(0).locator('th').nth(col)
+      : table.locator('tbody tr').nth(row - 1).locator('td').nth(col)
+    ).locator('.cm-table-cell-editor');
+
+  // First header cell is focused directly with "Column A" selected, so typing replaces it.
+  await expect(cellAt(0, 0)).toBeFocused();
+  await page.keyboard.type('Metric');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.type('Owner');
+  await page.keyboard.press('Tab');
+  await page.keyboard.type('Latency');
+  await page.keyboard.press('Tab');
+  await page.keyboard.type('Ada');
+
+  await expect.poll(() => readFile(path, 'utf8')).toBe([
+    '# Table Controls',
+    '',
+    'Intro',
+    '',
+    '| Metric | Owner |',
+    '| --- | --- |',
+    '| Latency | Ada |',
+  ].join('\n'));
+
+  // Inline structural controls on header row: insert-above and delete-row disabled; insert-below enabled.
+  const controls = editor.getByTestId('table-controls');
+  await cellAt(0, 0).click();
+  await expect(controls).toBeVisible();
+  await expect(controls.getByRole('button', { name: 'Insert row above' })).toHaveAttribute('aria-disabled', 'true');
+  await expect(controls.getByRole('button', { name: 'Delete row' })).toHaveAttribute('aria-disabled', 'true');
+
+  // Insert row below header -> inserts new row 1 and focuses (1, 0).
+  await controls.getByRole('button', { name: 'Insert row below' }).click();
+  await expect(table.locator('tbody tr')).toHaveCount(2);
+  await expect(cellAt(1, 0)).toBeFocused();
+  await page.keyboard.type('Uptime');
+
+  // On body row 1, Insert row above and Delete row are enabled.
+  await expect(controls.getByRole('button', { name: 'Insert row above' })).not.toHaveAttribute('aria-disabled', 'true');
+  await expect(controls.getByRole('button', { name: 'Delete row' })).not.toHaveAttribute('aria-disabled', 'true');
+  await controls.getByRole('button', { name: 'Insert row above' }).click();
+  await expect(table.locator('tbody tr')).toHaveCount(3);
+  await expect(cellAt(1, 0)).toBeFocused();
+  await page.keyboard.type('Errors');
+
+  // Delete body row 1 ("Errors") -> back to 2 body rows ("Uptime", "Latency").
+  await controls.getByRole('button', { name: 'Delete row' }).click();
+  await expect(table.locator('tbody tr')).toHaveCount(2);
+  await expect(cellAt(1, 0)).toHaveText('Uptime');
+
+  // Insert column right of col 0 -> new middle column at col 1; insert left of col 0; delete col 0.
+  await controls.getByRole('button', { name: 'Insert column right' }).click();
+  await expect(table.locator('thead th')).toHaveCount(3);
+  await expect(cellAt(1, 1)).toBeFocused();
+  await page.keyboard.type('99.9%');
+
+  await cellAt(0, 0).click();
+  await controls.getByRole('button', { name: 'Insert column left' }).click();
+  await expect(table.locator('thead th')).toHaveCount(4);
+  await expect(cellAt(0, 0)).toBeFocused();
+  await controls.getByRole('button', { name: 'Delete column' }).click();
+  await expect(table.locator('thead th')).toHaveCount(3);
+
+  // Toggle column alignment on col 1 (initially unaligned -> center -> right -> left -> toggle off -> Undo/Redo).
+  await cellAt(1, 1).click();
+  await expect(controls.getByRole('button', { name: 'Align column left' })).toHaveAttribute('aria-pressed', 'false');
+  await controls.getByRole('button', { name: 'Align column center' }).click();
+  await expect(controls.getByRole('button', { name: 'Align column center' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(table.locator('tbody tr').nth(0).locator('td').nth(1)).toHaveCSS('text-align', 'center');
+  await expect.poll(() => readFile(path, 'utf8')).toContain('| --- | :---: | --- |');
+
+  await controls.getByRole('button', { name: 'Align column right' }).click();
+  await expect(controls.getByRole('button', { name: 'Align column right' })).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => readFile(path, 'utf8')).toContain('| --- | ---: | --- |');
+
+  await controls.getByRole('button', { name: 'Align column left' }).click();
+  await expect(controls.getByRole('button', { name: 'Align column left' })).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => readFile(path, 'utf8')).toContain('| --- | :--- | --- |');
+
+  // Undo reverts alignment to right, Redo re-applies left, Undo returns to right.
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(() => readFile(path, 'utf8')).toContain('| --- | ---: | --- |');
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect.poll(() => readFile(path, 'utf8')).toContain('| --- | :--- | --- |');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(() => readFile(path, 'utf8')).toContain('| --- | ---: | --- |');
+
+  // Keyboard-only access to inline table controls via Alt+F10, arrow navigation, and Escape back to the cell.
+  await cellAt(1, 1).click();
+  await expect(cellAt(1, 1)).toBeFocused();
+  await page.keyboard.press('Alt+F10');
+  await expect(controls.getByRole('button', { name: 'Insert row above' })).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(controls.getByRole('button', { name: 'Insert row below' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(cellAt(1, 1)).toBeFocused();
+
+  // Delete entire table returns focus cleanly to CodeMirror prose, and Undo restores it in one step.
+  await controls.getByRole('button', { name: 'Delete table' }).click();
+  await expect(table).toHaveCount(0);
+  await expect(editor).toBeFocused();
+  await expect.poll(() => readFile(path, 'utf8')).toBe('# Table Controls\n\nIntro');
+
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(table).toBeVisible();
+  await expect(table.locator('thead th')).toHaveCount(3);
+  await expect(table.locator('tbody tr')).toHaveCount(2);
+
+  // Switch to Raw mode: verify exact GFM pipe Markdown parity and Raw-mode Table button insertion.
+  await page.getByRole('button', { name: 'Raw', exact: true }).click();
+  await expect(table).toHaveCount(0);
+  await expect(editor).toContainText('| --- | ---: | --- |');
+  await expect(editor).toContainText('| Uptime | 99.9% |  |');
+
+  await editor.click();
+  await page.keyboard.press('ControlOrMeta+End');
+  await formatBar.getByRole('button', { name: 'Table', exact: true }).click();
+  // First header cell ("Column A") is selected in Raw mode so typing replaces it cleanly.
+  await page.keyboard.type('RawCol');
+  await expect(editor).toContainText('| RawCol | Column B |');
+  // Undo the typing + Raw table insertion so Styled mode starts with 1 table.
+  await page.keyboard.press('ControlOrMeta+z');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(editor).not.toContainText('| RawCol | Column B |');
+
+  // Compact Insert menu at phone viewport also exposes Table and focuses first header cell.
+  await page.getByRole('button', { name: 'Styled', exact: true }).click();
+  await expect(table).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(formatBar).toHaveAttribute('data-overflow', 'compact');
+  await formatBar.getByTestId('notes-format-insert-trigger').click();
+  const insertMenu = page.getByTestId('notes-format-insert-menu');
+  await expect(insertMenu).toBeVisible();
+  await insertMenu.getByRole('menuitem', { name: 'Table', exact: true }).click();
+  await expect(editor.getByRole('table')).toHaveCount(2);
+  await expect(editor.getByRole('table').nth(1).locator('thead th .cm-table-cell-editor').first()).toBeFocused();
+});
+
+test('renders styled inline Markdown previews inside unfocused cells (styles, external links, wikilinks, @ Item Links) and reveals raw syntax only while editing', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
+  const notesDir = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+
+  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'TableContacts' });
+  const contact = await post<{ id: string }>(context, origin, `/address-books/${book.id}/contacts`, {
+    first_name: 'Maya',
+    last_name: 'Lin',
+    details: [{ kind: 'EMAIL', line: -1, label: 'Work', value: 'maya@example.test' }],
+  });
+
+  const externalUrl = `${origin}/healthz?from=table-cell`;
+  await writeFile(join(notesDir, 'TargetDoc.md'), '# Target Doc\n\nArrived from table wikilink.\n');
+  const tableNotePath = join(notesDir, 'RichTable.md');
+  await writeFile(tableNotePath, [
+    '# Rich Table',
+    '',
+    '| Feature | Links |',
+    '| --- | --- |',
+    `| **bold** *italic* ~~strike~~ \`code\` | [Health](${externalUrl}) [Bad](javascript:alert(1)) |`,
+    `| [[TargetDoc]] | [Maya Lin](outpost-item://contact/${contact.id}) |`,
+  ].join('\n'));
+  await post(context, origin, '/drive/rescan');
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/notes');
+  await page.getByRole('link', { name: 'RichTable', exact: true }).click();
+
+  const editor = page.getByRole('textbox', { name: 'Note editor' });
+  const table = editor.getByRole('table');
+  await expect(table).toBeVisible();
+
+  const cellAt = (row: number, col: number) =>
+    (row === 0
+      ? table.locator('thead tr').nth(0).locator('th').nth(col)
+      : table.locator('tbody tr').nth(row - 1).locator('td').nth(col)
+    ).locator('.cm-table-cell-editor');
+
+  // 1. Unfocused cells render styled strong/em/del/code (no raw syntax visible).
+  const styleCell = cellAt(1, 0);
+  await expect(styleCell.locator('strong')).toHaveText('bold');
+  await expect(styleCell.locator('em')).toHaveText('italic');
+  await expect(styleCell.locator('del')).toHaveText('strike');
+  await expect(styleCell.locator('code')).toHaveText('code');
+  await expect(styleCell).not.toContainText('**bold**');
+
+  // 2. External link renders clickable with target=_blank + noopener,noreferrer; dangerous scheme is inert.
+  const linkCell = cellAt(1, 1);
+  const extLink = linkCell.getByRole('link', { name: 'Health' });
+  await expect(extLink).toBeVisible();
+  await expect(extLink).toHaveAttribute('href', externalUrl);
+  await expect(extLink).toHaveAttribute('target', '_blank');
+  await expect(extLink).toHaveAttribute('rel', 'noopener noreferrer');
+  await expect(linkCell.getByRole('link', { name: 'Bad' })).toHaveCount(0);
+
+  // Clicking the external link opens it in a new tab with no opener and does NOT switch the cell to raw syntax.
+  const [popup] = await Promise.all([
+    context.waitForEvent('page'),
+    extLink.click(),
+  ]);
+  await popup.waitForLoadState('domcontentloaded');
+  expect(popup.url()).toBe(externalUrl);
+  expect(await popup.evaluate(() => window.opener)).toBeNull();
+  await popup.close();
+  await expect(linkCell).toHaveAttribute('data-editing', 'false');
+
+  // 3. Clicking the formatted cell reveals raw Markdown ONLY in that active cell; Tab restores styled preview immediately.
+  await styleCell.click();
+  await expect(styleCell).toBeFocused();
+  await expect(styleCell).toHaveAttribute('data-editing', 'true');
+  await expect(styleCell).toHaveText('**bold** *italic* ~~strike~~ `code`');
+  await expect(styleCell.locator('strong')).toHaveCount(0);
+  // Neighbor cell stays in styled preview while (1, 0) is edited.
+  await expect(linkCell.getByRole('link', { name: 'Health' })).toBeVisible();
+
+  await page.keyboard.press('Tab');
+  await expect(linkCell).toBeFocused();
+  await expect(styleCell).toHaveAttribute('data-editing', 'false');
+  await expect(styleCell.locator('strong')).toHaveText('bold');
+  await expect(linkCell).toHaveText(`[Health](${externalUrl}) [Bad](javascript:alert(1))`);
+
+  // Blur out of the table so all cells return to styled preview.
+  await page.keyboard.press('Escape');
+  await expect(linkCell.getByRole('link', { name: 'Health' })).toBeVisible();
+
+  // 4. Clicking [[TargetDoc]] wikilink inside an unfocused cell navigates to TargetDoc.
+  const wikiButton = cellAt(2, 0).getByRole('button', { name: 'TargetDoc' });
+  await expect(wikiButton).toBeVisible();
+  await wikiButton.click();
+  await expect(editor).toContainText('Arrived from table wikilink.');
+
+  // 5. Return to RichTable and click the @ outpost-item:// Item Link (with kind icon) to navigate to Contact.
+  await page.getByRole('link', { name: 'RichTable', exact: true }).click();
+  await expect(table).toBeVisible();
+  const itemButton = cellAt(2, 1).getByRole('button', { name: 'Maya Lin' });
+  await expect(itemButton).toBeVisible();
+  await expect(itemButton.locator('svg[data-item-icon="contact"]')).toBeVisible();
+  await itemButton.click();
+  await expect(page).toHaveURL(/\/contacts/);
+  await expect(page.getByText('maya@example.test')).toBeVisible();
+
+  // 6. In a read-only Workspace, structural controls stay hidden while links inside cells remain clickable.
+  await page.route('**/api/v1/me/capabilities', async (route) => {
+    const response = await route.fetch();
+    const body = (await response.json()) as {
+      features: { drive_write: boolean };
+      drive: { read_only: boolean; can_delete: boolean };
+    };
+    body.features.drive_write = false;
+    body.drive.read_only = true;
+    body.drive.can_delete = false;
+    await route.fulfill({ response, json: body });
+  });
+
+  await page.goto('/notes');
+  await page.getByRole('link', { name: 'RichTable', exact: true }).click();
+  const roWidget = editor.getByTestId('styled-table-editor');
+  await expect(roWidget).toHaveAttribute('data-readonly', 'true');
+  await expect(roWidget.getByTestId('table-controls')).toHaveCount(0);
+  const roWikiBtn = roWidget.locator('tbody tr').nth(1).locator('td').nth(0).getByRole('button', { name: 'TargetDoc' });
+  await expect(roWikiBtn).toBeVisible();
+  await roWikiBtn.click();
+  await expect(editor).toContainText('Arrived from table wikilink.');
 });

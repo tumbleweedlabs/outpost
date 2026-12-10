@@ -13,6 +13,120 @@
     white-space: normal;
   }
 
+  .outpost-cm-styled .cm-table-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.125rem;
+    inline-size: fit-content;
+    max-inline-size: 100%;
+    margin-block-end: 0.35rem;
+    padding: 0.2rem 0.25rem;
+    border-radius: 0.4375rem;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-subtle);
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .outpost-cm-styled .cm-table-editor:is([data-active="true"], :focus-within) .cm-table-controls {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  :root[data-surface="inset"] .outpost-cm-styled .cm-table-controls {
+    border-radius: 0.5rem;
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-sheet);
+    border-color: var(--border-hairline);
+  }
+
+  :root[data-surface="hybrid"] .outpost-cm-styled .cm-table-controls {
+    border-radius: 0.4375rem;
+    background: var(--bg-subtle);
+    box-shadow: none;
+    border-color: var(--border-hairline);
+  }
+
+  :root[data-surface="flat"] .outpost-cm-styled .cm-table-controls {
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    border-color: var(--border-strong);
+  }
+
+  .outpost-cm-styled .cm-table-controls-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.125rem;
+  }
+
+  .outpost-cm-styled .cm-table-controls-separator {
+    display: inline-block;
+    inline-size: 0;
+    block-size: 1.125rem;
+    margin-inline: 0.2rem;
+    border-inline-start: 1px solid var(--border-hairline);
+  }
+
+  .outpost-cm-styled .cm-table-control-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-inline-size: 1.625rem;
+    min-block-size: 1.625rem;
+    padding: 0.25rem;
+    border: 1px solid transparent;
+    border-radius: 0.3125rem;
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  :root[data-surface="flat"] .outpost-cm-styled .cm-table-control-button {
+    border-radius: 0;
+  }
+
+  .outpost-cm-styled .cm-table-control-button[aria-pressed="true"] {
+    background: var(--selection-bg);
+    border-color: var(--selection-border);
+    color: var(--accent-text);
+  }
+
+  .outpost-cm-styled .cm-table-control-button[aria-disabled="true"] {
+    opacity: 0.38;
+    cursor: not-allowed;
+  }
+
+  .outpost-cm-styled .cm-table-control-button:focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 1px;
+  }
+
+  .outpost-cm-styled .cm-table-control-icon {
+    display: block;
+    inline-size: 0.9375rem;
+    block-size: 0.9375rem;
+    pointer-events: none;
+  }
+
+  @media (hover: hover) {
+    .outpost-cm-styled .cm-table-control-button:not([aria-disabled="true"]):hover {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+
+    .outpost-cm-styled .cm-table-control-button[aria-pressed="true"]:not([aria-disabled="true"]):hover {
+      background: var(--selection-bg);
+      color: var(--accent-text);
+    }
+
+    .outpost-cm-styled .cm-table-control-danger:not([aria-disabled="true"]):hover {
+      color: var(--status-err);
+      background: color-mix(in oklab, var(--status-err) 10%, transparent);
+    }
+  }
+
   .outpost-cm-styled .cm-table-editor-scroll {
     max-inline-size: 100%;
     overflow-x: auto;
@@ -71,7 +185,6 @@
     border-inline-end: 1px solid var(--border-hairline);
     border-block-end: 1px solid var(--border-hairline);
     background: transparent;
-    transition: background-color 110ms ease;
   }
 
   .outpost-cm-styled .cm-table-editor-table :is(th, td):last-child {
@@ -111,11 +224,21 @@
     cursor: default;
   }
 
-  .outpost-cm-styled .cm-table-editor[data-readonly="false"] .cm-table-editor-table tbody td:hover {
-    background: var(--bg-hover);
+  .outpost-cm-styled .cm-table-editor[data-active="true"] .cm-table-editor-table thead th[data-active-col="true"] {
+    box-shadow: inset 0 -2px 0 var(--accent-text);
   }
 
-  .outpost-cm-styled .cm-table-editor-table :is(th, td):has(> .cm-table-cell-editor:focus) {
+  .outpost-cm-styled .cm-table-editor[data-active="true"] .cm-table-editor-table tbody tr[data-active-row="true"] > td {
+    background: color-mix(in oklab, var(--selection-bg) 35%, transparent);
+  }
+
+  @media (hover: hover) {
+    .outpost-cm-styled .cm-table-editor[data-readonly="false"] .cm-table-editor-table tbody td:hover {
+      background: var(--bg-hover);
+    }
+  }
+
+  .outpost-cm-styled .cm-table-editor-table :is(th, td):has(> .cm-table-cell-editor:is(:focus, [data-editing="true"])) {
     background: var(--selection-bg);
     box-shadow: inset 0 0 0 2px var(--accent-text);
   }
@@ -135,7 +258,51 @@
     user-select: text;
   }
 
+  .outpost-cm-styled .cm-table-cell-wikilink {
+    display: inline;
+    padding: 0;
+    border: 0;
+    border-radius: 0.1875rem;
+    background: transparent;
+    font: inherit;
+    text-align: inherit;
+    color: var(--accent-text);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+
+  .outpost-cm-styled .cm-table-cell-wikilink:focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 2px;
+  }
+
+  .outpost-cm-styled .cm-table-cell-wikilink[data-resolving="true"] {
+    opacity: 0.7;
+    cursor: progress;
+  }
+
+  .outpost-cm-styled .cm-table-cell-item-link {
+    line-height: 1.3;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .outpost-cm-styled .cm-table-controls {
+      transition: opacity 120ms ease;
+    }
+
+    .outpost-cm-styled .cm-table-control-button,
+    .outpost-cm-styled .cm-table-editor-table :is(th, td) {
+      transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
+    }
+  }
+
   @media (pointer: coarse) {
+    .outpost-cm-styled .cm-table-control-button {
+      min-inline-size: 2.25rem;
+      min-block-size: 2.25rem;
+    }
+
     .outpost-cm-styled .cm-table-cell-editor {
       min-block-size: 2.75rem;
       padding: 0.55rem 0.65rem;
@@ -143,16 +310,45 @@
   }
 
   @media (forced-colors: active) {
+    .outpost-cm-styled .cm-table-controls,
     .outpost-cm-styled .cm-table-editor-scroll {
       border-color: CanvasText;
       box-shadow: none;
+    }
+
+    .outpost-cm-styled .cm-table-controls-separator {
+      border-inline-start-color: CanvasText;
+    }
+
+    .outpost-cm-styled .cm-table-control-button {
+      color: ButtonText;
+    }
+
+    .outpost-cm-styled .cm-table-control-button[aria-pressed="true"] {
+      background: Highlight;
+      color: HighlightText;
+      border-color: Highlight;
+    }
+
+    .outpost-cm-styled .cm-table-control-button[aria-disabled="true"] {
+      color: GrayText;
+      opacity: 1;
+    }
+
+    .outpost-cm-styled .cm-table-control-button:focus-visible,
+    .outpost-cm-styled .cm-table-cell-wikilink:focus-visible {
+      outline: 2px solid Highlight;
+    }
+
+    .outpost-cm-styled .cm-table-cell-wikilink {
+      color: LinkText;
     }
 
     .outpost-cm-styled .cm-table-editor-table :is(th, td) {
       border-color: CanvasText;
     }
 
-    .outpost-cm-styled .cm-table-editor-table :is(th, td):has(> .cm-table-cell-editor:focus) {
+    .outpost-cm-styled .cm-table-editor-table :is(th, td):has(> .cm-table-cell-editor:is(:focus, [data-editing="true"])) {
       box-shadow: none;
       outline: 2px solid Highlight;
       outline-offset: -2px;
