@@ -3,6 +3,7 @@ package calendar
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -200,6 +201,41 @@ func (inv Invitation) Attendee(address string) (Party, bool) {
 		}
 	}
 	return Party{}, false
+}
+
+// AttendeeForOccurrence finds the attendee with this address on the matching
+// RECURRENCE-ID override first, falling back to the series master.
+func (inv Invitation) AttendeeForOccurrence(address, recurrenceID string) (Party, bool) {
+	if inv.cal != nil && strings.TrimSpace(recurrenceID) != "" {
+		if comp := componentForOccurrence(inv.cal, recurrenceID); comp != nil {
+			key := AttendeeKey(address)
+			for _, prop := range comp.Props.Values(ical.PropAttendee) {
+				email, ok := attendeeEmail(prop.Value)
+				if !ok || AttendeeKey(email) != key {
+					continue
+				}
+				return Party{
+					Name:    prop.Params.Get(ical.ParamCommonName),
+					Address: email,
+					Status:  participationName(prop.Params.Get(ical.ParamParticipationStatus)),
+				}, true
+			}
+		}
+	}
+	return inv.Attendee(address)
+}
+
+// OccurrenceSummary returns the SUMMARY on the matching RECURRENCE-ID override
+// when present, or the series summary otherwise.
+func (inv Invitation) OccurrenceSummary(recurrenceID string) string {
+	if inv.cal != nil && strings.TrimSpace(recurrenceID) != "" {
+		if comp := componentForOccurrence(inv.cal, recurrenceID); comp != nil {
+			if summary, err := comp.Props.Text(ical.PropSummary); err == nil && summary != "" {
+				return summary
+			}
+		}
+	}
+	return inv.Event.Summary
 }
 
 // IsOrganizer reports whether address is the invitation's organizer.
@@ -600,6 +636,224 @@ func BuildReply(inv Invitation, attendee Party, status string, now time.Time) ([
 		}
 	}
 	return encodeMessage(reply)
+}
+
+// BuildOccurrenceReply writes an RFC 5546 single-occurrence METHOD:REPLY for
+// one date of a saved recurring invitation. It carries RECURRENCE-ID
+// preserving the series' DTSTART value type, TZID, or UTC format (or copies
+// the matching detached RECURRENCE-ID override when present) along with any
+// required VTIMEZONE components.
+func BuildOccurrenceReply(inv Invitation, recurrenceID string, attendee Party, status string, now time.Time) ([]byte, error) {
+	partstat, ok := participationStatus[status]
+	if !ok || status == ParticipationNeedsAction || !ValidAttendee(attendee.Address) {
+		return nil, errors.New("choose accepted, tentative or declined for a valid address")
+	}
+	recurrenceID = strings.TrimSpace(recurrenceID)
+	if recurrenceID == "" || inv.cal == nil {
+		return nil, errors.New("supply an occurrence identity")
+	}
+	want := utcInstant(recurrenceID)
+	through, err := recurrenceKeyTime(want)
+	if err != nil {
+		return nil, errors.New("supply a valid occurrence identity")
+	}
+	clocks := newOccurrenceClocks(inv.cal, through.AddDate(0, 0, 2))
+	var master, exact *ical.Component
+	for _, event := range inv.cal.Events() {
+		rid := event.Props.Get(ical.PropRecurrenceID)
+		if rid == nil {
+			if master == nil {
+				master = event.Component
+			}
+			continue
+		}
+		if exact == nil {
+			if sameRecurrenceID(rid, want) {
+				exact = event.Component
+			} else if oid, err := clocks.parse(rid); err == nil && oid.key() == want {
+				exact = event.Component
+			}
+		}
+		if master != nil && exact != nil {
+			break
+		}
+	}
+
+	answer := ical.NewComponent(ical.CompEvent)
+	zones := map[string]bool{}
+	recordZones := func(props []ical.Prop) {
+		for _, prop := range props {
+			if zone := prop.Params.Get(ical.ParamTimezoneID); zone != "" {
+				zones[zone] = true
+			}
+		}
+	}
+
+	var firstAt, lastAt time.Time
+	recordRange := func(at time.Time) {
+		if at.IsZero() {
+			return
+		}
+		if firstAt.IsZero() || at.Before(firstAt) {
+			firstAt = at
+		}
+		if lastAt.IsZero() || at.After(lastAt) {
+			lastAt = at
+		}
+	}
+
+	if exact != nil {
+		for _, name := range replyProperties {
+			props := publicProps(exact.Props.Values(name))
+			if len(props) == 0 && master != nil && (name == ical.PropOrganizer || name == ical.PropSequence || name == ical.PropUID) {
+				props = publicProps(master.Props.Values(name))
+			}
+			if len(props) == 0 {
+				continue
+			}
+			if name == ical.PropRecurrenceID {
+				for i := range props {
+					props[i].Params.Del("RANGE")
+				}
+			}
+			answer.Props[name] = props
+			recordZones(props)
+		}
+		for _, name := range []string{ical.PropRecurrenceID, ical.PropDateTimeStart, ical.PropDateTimeEnd} {
+			if prop := answer.Props.Get(name); prop != nil {
+				if parsed, err := clocks.parse(prop); err == nil && parsed.absolute {
+					recordRange(parsed.at)
+				}
+			}
+		}
+	} else {
+		if master == nil {
+			return nil, ErrInvitation
+		}
+		startProp := master.Props.Get(ical.PropDateTimeStart)
+		if startProp == nil {
+			return nil, ErrInvitation
+		}
+		masterStart, err := clocks.parse(startProp)
+		if err != nil {
+			return nil, ErrInvitation
+		}
+		clock := clocks.forProperty(startProp)
+		occStart, err := occurrenceDateForKey(want, masterStart, clock)
+		if err != nil {
+			return nil, err
+		}
+		dur := clocks.duration(ical.Event{Component: master}, masterStart, clock)
+		occEnd := dur.apply(occStart, clock)
+		for _, name := range []string{ical.PropUID, ical.PropSequence, ical.PropOrganizer, ical.PropSummary} {
+			if props := publicProps(master.Props.Values(name)); len(props) > 0 {
+				answer.Props[name] = props
+			}
+		}
+		ridProp := propFromOccurrenceDate(ical.PropRecurrenceID, occStart)
+		dtStartProp := propFromOccurrenceDate(ical.PropDateTimeStart, occStart)
+		answer.Props.Set(ridProp)
+		answer.Props.Set(dtStartProp)
+		recordZones([]ical.Prop{*ridProp, *dtStartProp})
+		if master.Props.Get(ical.PropDateTimeEnd) != nil {
+			dtEndProp := propFromOccurrenceDate(ical.PropDateTimeEnd, occEnd)
+			answer.Props.Set(dtEndProp)
+			recordZones([]ical.Prop{*dtEndProp})
+		} else if props := publicProps(master.Props.Values(ical.PropDuration)); len(props) > 0 {
+			answer.Props[ical.PropDuration] = props
+		}
+		if occStart.absolute {
+			recordRange(occStart.at)
+		}
+		if occEnd.absolute {
+			recordRange(occEnd.at)
+		}
+	}
+
+	answer.Props.SetDateTime(ical.PropDateTimeStamp, now.UTC())
+	prop := ical.NewProp(ical.PropAttendee)
+	prop.Value = "mailto:" + attendee.Address
+	prop.Params.Set(ical.ParamParticipationStatus, partstat)
+	if name := paramText(attendee.Name); name != "" {
+		prop.Params.Set(ical.ParamCommonName, name)
+	}
+	answer.Props.Set(prop)
+
+	reply := ical.NewCalendar()
+	reply.Props.SetText(ical.PropProductID, "-//Outpost//Calendar//EN")
+	reply.Props.SetText(ical.PropVersion, "2.0")
+	reply.Props.SetText(ical.PropMethod, "REPLY")
+	includedZones := map[string]bool{}
+	for _, child := range inv.cal.Children {
+		if child.Name != ical.CompTimezone {
+			continue
+		}
+		if tzid, _ := child.Props.Text(ical.PropTimezoneID); zones[tzid] && !includedZones[tzid] {
+			includedZones[tzid] = true
+			reply.Children = append(reply.Children, publicComponent(child))
+		}
+	}
+	if !firstAt.IsZero() {
+		missing := make([]string, 0, len(zones))
+		for zone := range zones {
+			if !includedZones[zone] {
+				missing = append(missing, zone)
+			}
+		}
+		slices.Sort(missing)
+		for _, zone := range missing {
+			if def := TimezoneDefinition(zone, firstAt, lastAt, false); def != "" {
+				if tzCal, err := decodeCalendar("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n" + def + "END:VCALENDAR\r\n"); err == nil {
+					for _, child := range tzCal.Children {
+						if child.Name == ical.CompTimezone {
+							reply.Children = append(reply.Children, publicComponent(child))
+						}
+					}
+				}
+			}
+		}
+	}
+	reply.Children = append(reply.Children, answer)
+	return encodeMessage(reply)
+}
+
+func occurrenceDateForKey(want string, masterStart occurrenceDate, clock occurrenceClock) (occurrenceDate, error) {
+	if masterStart.date {
+		day, err := time.Parse(time.DateOnly, want)
+		if err != nil {
+			return occurrenceDate{}, errors.New("supply a date occurrence identity for an all-day series")
+		}
+		return occurrenceDate{wall: day, at: day, date: true, valid: true}, nil
+	}
+	if masterStart.absolute {
+		at, err := time.Parse(time.RFC3339, want)
+		if err != nil {
+			return occurrenceDate{}, errors.New("supply a timestamp occurrence identity")
+		}
+		return clock.fromInstant(at.UTC()), nil
+	}
+	wall, err := time.Parse("2006-01-02T15:04:05", want)
+	if err != nil {
+		return occurrenceDate{}, errors.New("supply a local wall time occurrence identity")
+	}
+	return occurrenceDate{wall: wall, at: wall, zone: masterStart.zone, valid: true}, nil
+}
+
+func propFromOccurrenceDate(name string, at occurrenceDate) *ical.Prop {
+	prop := ical.NewProp(name)
+	if at.date {
+		prop.SetDate(at.wall)
+		return prop
+	}
+	prop.Value = at.wall.Format(icalDateTime)
+	switch at.zone {
+	case "UTC":
+		prop.Value += "Z"
+	case "":
+	default:
+		prop.Params.Set(ical.ParamTimezoneID, at.zone)
+	}
+	return prop
 }
 
 // paramText makes a display name safe as a parameter value: no control

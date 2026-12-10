@@ -1164,6 +1164,40 @@
         ],
         "type": "object"
       },
+      "AttendeeStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "required",
+              "optional",
+              "chair",
+              "non_participant"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "accepted",
+              "tentative",
+              "declined",
+              "needs_action"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "status"
+        ],
+        "type": "object"
+      },
       "AudioCoverArt": {
         "additionalProperties": false,
         "properties": {
@@ -1468,6 +1502,16 @@
               "null"
             ]
           },
+          "attendee_statuses": {
+            "description": "Attendee participation statuses for the event or the requested recurrence_id occurrence.",
+            "items": {
+              "$ref": "#/components/schemas/AttendeeStatus"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "attendees": {
             "items": {
               "type": "string"
@@ -1542,7 +1586,7 @@
             "type": "integer"
           },
           "participation": {
-            "description": "On a synced Calendar whose account is invited: that account's response to the invitation.",
+            "description": "For an invitation on a synced Calendar or received by email: the account's response to the event or occurrence.",
             "enum": [
               "accepted",
               "tentative",
@@ -1644,6 +1688,16 @@
           },
           "occurrence_details": {
             "$ref": "#/components/schemas/Details"
+          },
+          "participation": {
+            "description": "For an invitation on a synced Calendar or received by email: the account's response to the event or occurrence.",
+            "enum": [
+              "accepted",
+              "tentative",
+              "declined",
+              "needs_action"
+            ],
+            "type": "string"
           },
           "recurrence_id": {
             "description": "Original instance start in the occurrence feed, even for moved exceptions.",
@@ -12051,8 +12105,21 @@
       "RespondToCalendarEventRequest": {
         "additionalProperties": false,
         "properties": {
+          "recurrence_id": {
+            "description": "Original occurrence identity from the occurrence list. Required when scope is occurrence.",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "scope": {
+            "description": "Whether the answer applies to the whole series (default) or a single occurrence.",
+            "enum": [
+              "series",
+              "occurrence"
+            ],
+            "type": "string"
+          },
           "status": {
-            "description": "The account's answer. It applies to every occurrence, and the provider tells the organizer.",
+            "description": "The account's answer.",
             "enum": [
               "accepted",
               "tentative",
@@ -24557,6 +24624,17 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Optional occurrence identity. When supplied, participation and attendee_statuses reflect that occurrence.",
+            "explode": false,
+            "in": "query",
+            "name": "recurrence_id",
+            "schema": {
+              "description": "Optional occurrence identity. When supplied, participation and attendee_statuses reflect that occurrence.",
+              "maxLength": 64,
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -25649,7 +25727,7 @@
             "oauthBearer": []
           }
         ],
-        "summary": "Answer an invitation as the synced Calendar's account, or by email for one received by email, for the whole series",
+        "summary": "Answer an invitation as the synced Calendar's account, or by email for one received by email, for the whole series or a single occurrence",
         "tags": [
           "Calendar"
         ]
