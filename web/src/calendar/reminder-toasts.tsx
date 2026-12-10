@@ -292,18 +292,39 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
   useLayoutEffect(() => {
     const element = tray.current;
     if (!element || !hasToasts) return;
+    const root = document.documentElement;
+    const syncOffset = () => {
+      if (element.matches(':popover-open') && !element.hidden) {
+        const rect = element.getBoundingClientRect();
+        if (rect.height > 0) {
+          root.style.setProperty('--calendar-tray-offset', `${Math.ceil(rect.height + 8)}px`);
+          return;
+        }
+      }
+      root.style.removeProperty('--calendar-tray-offset');
+    };
+    const resizeObserver = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(syncOffset)
+      : null;
+    resizeObserver?.observe(element);
+    element.addEventListener('toggle', syncOffset);
     function sync() {
       const blocked = reminderBlocked();
       setBlockedByModal(blocked);
-      if (!element?.showPopover) return;
-      if (blocked) element.hidePopover();
-      else if (!element.matches(':popover-open')) element.showPopover();
+      if (element?.showPopover) {
+        if (blocked) element.hidePopover();
+        else if (!element.matches(':popover-open')) element.showPopover();
+      }
+      syncOffset();
     }
     sync();
     const observer = new MutationObserver(sync);
     observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['open'] });
     return () => {
       observer.disconnect();
+      resizeObserver?.disconnect();
+      element.removeEventListener('toggle', syncOffset);
+      root.style.removeProperty('--calendar-tray-offset');
       element.hidePopover?.();
     };
   }, [hasToasts]);
