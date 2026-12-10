@@ -712,7 +712,7 @@ test.describe('Settings at desktop size', () => {
     // Pick UTC via the searchable combobox so live preview values are deterministic.
     let patch = waitPrefPatch();
     await zoneInput.fill('UTC');
-    await page.getByRole('option', { name: /Coordinated Universal Time — UTC/ }).click();
+    await page.getByRole('option', { name: /^Coordinated Universal Time — UTC/ }).click();
     await patch;
     await expect(zoneInput).toHaveValue('Coordinated Universal Time — UTC');
     await expect(page.locator('#date-time-zone .saved-mark-text')).toBeVisible();
@@ -888,7 +888,7 @@ test.describe('Settings at desktop size', () => {
     // 1. UTC + MM/DD/YYYY (mdy) + 12-hour clock.
     await setDateTimePrefsInUI({
       zoneQuery: 'UTC',
-      zoneOption: /Coordinated Universal Time — UTC/,
+      zoneOption: /^Coordinated Universal Time — UTC/,
       dateFormat: 'mdy',
       timeFormat: '12h',
     });

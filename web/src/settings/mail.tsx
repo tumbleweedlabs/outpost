@@ -593,10 +593,6 @@ export function MailSettings({ userID }: { userID: string }) {
         )}
       </section>
 
-      <MailSignatures userID={userID} />
-
-      <MailRules userID={userID} />
-
       <section className="settings-group" aria-labelledby="mail-reading-title" data-testid="mail-reading-sending">
         <h2 id="mail-reading-title">Reading &amp; sending</h2>
         <div id="startup-inbox">
@@ -607,6 +603,10 @@ export function MailSettings({ userID }: { userID: string }) {
         <div id="mark-read-on-filing"><MarkReadOnFilingSetting userID={userID} /></div>
         <div id="remote-images"><MailRemoteImageSenders userID={userID} /></div>
       </section>
+
+      <MailSignatures userID={userID} />
+
+      <MailRules userID={userID} />
 
       <MailtoHandlerSetting />
 
