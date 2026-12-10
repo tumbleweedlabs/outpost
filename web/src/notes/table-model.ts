@@ -432,7 +432,7 @@ export function updateTableCell(
   return { ...model, rows: nextRows };
 }
 
-/** Creates an empty body row matching the table's pipe style and indentation. */
+/** Creates an empty body row matching the table's indentation (always with outer pipes so empty edge cells stay valid GFM). */
 export function createEmptyTableRow(model: TableModel): TableRowModel {
   const colCount = tableColumnCount(model);
   const cells: TableCellModel[] = Array.from({ length: colCount }, () => ({
@@ -444,8 +444,8 @@ export function createEmptyTableRow(model: TableModel): TableRowModel {
     rawLine: '',
     indent: model.header.indent,
     trailingWhitespace: '',
-    hasLeadingPipe: model.header.hasLeadingPipe,
-    hasTrailingPipe: model.header.hasTrailingPipe,
+    hasLeadingPipe: true,
+    hasTrailingPipe: true,
     cells,
     extraRaw: '',
     dirty: true,
@@ -579,10 +579,14 @@ function removeCellInRow(row: TableRowModel, colIndex: number): TableRowModel {
     ...row.cells.slice(colIndex + 1),
   ];
   const needsOuterPipes = nextCells.length === 1;
+  // On borderless rows, an empty first/last remaining cell would be re-parsed
+  // as a leading/trailing pipe delimiter unless outer pipes are added.
+  const needsLeadingPipe = needsOuterPipes || nextCells[0]?.text === '';
+  const needsTrailingPipe = needsOuterPipes || nextCells[nextCells.length - 1]?.text === '';
   return {
     ...row,
-    hasLeadingPipe: needsOuterPipes ? true : row.hasLeadingPipe,
-    hasTrailingPipe: needsOuterPipes ? true : row.hasTrailingPipe,
+    hasLeadingPipe: row.hasLeadingPipe || needsLeadingPipe,
+    hasTrailingPipe: row.hasTrailingPipe || needsTrailingPipe,
     cells: nextCells,
     dirty: true,
   };

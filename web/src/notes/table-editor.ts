@@ -1431,9 +1431,21 @@ class TableDOMController {
     const alignLeftBtn = this.controlButtons.get('align-left');
     const alignCenterBtn = this.controlButtons.get('align-center');
     const alignRightBtn = this.controlButtons.get('align-right');
-    alignLeftBtn?.setAttribute('aria-pressed', alignment === 'left' || alignment === 'none' ? 'true' : 'false');
+    alignLeftBtn?.setAttribute('aria-pressed', alignment === 'left' ? 'true' : 'false');
     alignCenterBtn?.setAttribute('aria-pressed', alignment === 'center' ? 'true' : 'false');
     alignRightBtn?.setAttribute('aria-pressed', alignment === 'right' ? 'true' : 'false');
+  }
+
+  private focusControls(): boolean {
+    if (this.readOnly || !this.controlsEl) return false;
+    this.flushActiveCellDraft();
+    const button = this.controlsEl.querySelector<HTMLButtonElement>('button[tabindex="0"]')
+      ?? this.controlsEl.querySelector<HTMLButtonElement>('button');
+    if (!button) return false;
+    this.setTableActive(true);
+    this.syncControlStates();
+    button.focus();
+    return true;
   }
 
   private flushActiveCellDraft(): void {
@@ -1502,18 +1514,42 @@ class TableDOMController {
         result = buildDeleteColumnTransactionSpec(this.view.state, latest, row, col);
         focusCaret = 'end';
         break;
-      case 'align-left':
-        result = buildSetColumnAlignmentTransactionSpec(this.view.state, latest, row, col, 'left');
+      case 'align-left': {
+        const current = getTableColumnAlignment(latest.model, col);
+        result = buildSetColumnAlignmentTransactionSpec(
+          this.view.state,
+          latest,
+          row,
+          col,
+          current === 'left' ? 'none' : 'left',
+        );
         isAlignmentAction = true;
         break;
-      case 'align-center':
-        result = buildSetColumnAlignmentTransactionSpec(this.view.state, latest, row, col, 'center');
+      }
+      case 'align-center': {
+        const current = getTableColumnAlignment(latest.model, col);
+        result = buildSetColumnAlignmentTransactionSpec(
+          this.view.state,
+          latest,
+          row,
+          col,
+          current === 'center' ? 'none' : 'center',
+        );
         isAlignmentAction = true;
         break;
-      case 'align-right':
-        result = buildSetColumnAlignmentTransactionSpec(this.view.state, latest, row, col, 'right');
+      }
+      case 'align-right': {
+        const current = getTableColumnAlignment(latest.model, col);
+        result = buildSetColumnAlignmentTransactionSpec(
+          this.view.state,
+          latest,
+          row,
+          col,
+          current === 'right' ? 'none' : 'right',
+        );
         isAlignmentAction = true;
         break;
+      }
     }
 
     if (!result) return;
@@ -1560,8 +1596,10 @@ class TableDOMController {
     this.scrollEl.setAttribute('aria-label', this.readOnly ? 'Table' : 'Editable table');
     if (this.readOnly) {
       this.scrollEl.tabIndex = 0;
+      this.tableEl.removeAttribute('aria-keyshortcuts');
     } else {
       this.scrollEl.removeAttribute('tabindex');
+      this.tableEl.setAttribute('aria-keyshortcuts', 'Alt+F10');
     }
 
     const colCount = tableColumnCount(this.model);
@@ -1957,6 +1995,15 @@ class TableDOMController {
           event.stopPropagation();
           this.flushAndSyncSelection();
           toggleMode();
+          return;
+        }
+      }
+
+      // Move keyboard focus directly into this table's inline controls toolbar (matching Alt+F10 in styled-actions).
+      if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.key === 'F10') {
+        if (!this.readOnly && this.focusControls()) {
+          event.preventDefault();
+          event.stopPropagation();
           return;
         }
       }

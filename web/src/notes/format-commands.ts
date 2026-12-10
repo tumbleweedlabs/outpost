@@ -10,7 +10,7 @@ import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { isolateHistory } from '@codemirror/commands';
 import { EditorSelection, Text, type ChangeSpec, type EditorState, type SelectionRange, type StateCommand } from '@codemirror/state';
 import type { SyntaxNode } from '@lezer/common';
-import { focusTableCellEffect, interactiveTableEditorEnabled, tableEditorField } from './table-editor';
+import { focusTableCellEffect, interactiveTableEditorEnabled } from './table-editor';
 
 export const inlineFormats = {
   bold: { label: 'Bold', glyph: 'B', open: '**', close: '**', node: 'StrongEmphasis', shortcut: 'mod+b' },
@@ -257,6 +257,46 @@ const DEFAULT_TABLE_LINES = [
   '|  |  |',
 ] as const;
 
+function findEnclosingTableBlock(state: EditorState, from: number, to: number): { from: number; to: number } | null {
+  const syntax = tree(state);
+  let found: SyntaxNode | null = null;
+  syntax.iterate({
+    from,
+    to,
+    enter({ name, node }) {
+      if (name === 'Table') {
+        found = node;
+        return false;
+      }
+    },
+  });
+  if (!found) {
+    for (const pos of [from, to]) {
+      for (const side of [-1, 1] as const) {
+        for (let node: SyntaxNode | null = syntax.resolveInner(pos, side); node; node = node.parent) {
+          if (node.name === 'Table') {
+            found = node;
+            break;
+          }
+        }
+        if (found) break;
+      }
+      if (found) break;
+    }
+  }
+  if (!found) return null;
+  // If the table sits inside a container block (e.g. a blockquote), exit the
+  // enclosing container so inserting a new table never splits the container.
+  let block: SyntaxNode = found;
+  while (block.parent && block.parent.name !== 'Document') {
+    block = block.parent;
+  }
+  return {
+    from: state.doc.lineAt(block.from).from,
+    to: block.to,
+  };
+}
+
 /**
  * Inserts a clean 2x2 GFM Markdown table with blank-line separation from
  * adjacent content (preserving CRLF line endings) in a single Undo step,
@@ -269,8 +309,7 @@ export const insertTable: StateCommand = ({ state, dispatch }) => {
   const { from, to } = state.selection.main;
   const isBlank = (text: string) => text.replace(/\r$/, '').trim() === '';
 
-  const tables = state.field(tableEditorField, false)?.tables;
-  const hitTable = tables?.find((table) => from <= table.to && to >= table.from);
+  const hitTable = findEnclosingTableBlock(state, from, to);
 
   let replaceFrom: number;
   let replaceTo: number;

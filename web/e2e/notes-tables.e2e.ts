@@ -264,6 +264,12 @@ test('supports inline table editing in Scratchpad and enforces read-only Workspa
   const afterPad = (await (await context.request.get(`${origin}/api/v1/notes/scratchpad`)).json()) as { content: string };
   expect(afterPad.content).toContain('| Draft | Done |');
 
+  // Verify the Scratchpad Formatting Bar Table button inserts a 2x2 table and focuses its first header cell.
+  const padFormatBar = page.getByRole('toolbar', { name: 'Formatting', exact: true });
+  await padFormatBar.getByRole('button', { name: 'Table', exact: true }).click();
+  await expect(padHost.getByRole('table')).toHaveCount(2);
+  await expect(padHost.getByRole('table').nth(1).locator('thead th .cm-table-cell-editor').first()).toBeFocused();
+
   // Now simulate a read-only Workspace and verify table editing is disabled on Notes.
   await page.route('**/api/v1/me/capabilities', async (route) => {
     const response = await route.fetch();
@@ -486,8 +492,9 @@ test('inserts a table via Formatting Bar, runs row/column/alignment/delete contr
   await controls.getByRole('button', { name: 'Delete column' }).click();
   await expect(table.locator('thead th')).toHaveCount(3);
 
-  // Toggle column alignment on col 1 (center -> right -> left -> Undo back to right).
+  // Toggle column alignment on col 1 (initially unaligned -> center -> right -> left -> toggle off -> Undo/Redo).
   await cellAt(1, 1).click();
+  await expect(controls.getByRole('button', { name: 'Align column left' })).toHaveAttribute('aria-pressed', 'false');
   await controls.getByRole('button', { name: 'Align column center' }).click();
   await expect(controls.getByRole('button', { name: 'Align column center' })).toHaveAttribute('aria-pressed', 'true');
   await expect(table.locator('tbody tr').nth(0).locator('td').nth(1)).toHaveCSS('text-align', 'center');
@@ -501,9 +508,23 @@ test('inserts a table via Formatting Bar, runs row/column/alignment/delete contr
   await expect(controls.getByRole('button', { name: 'Align column left' })).toHaveAttribute('aria-pressed', 'true');
   await expect.poll(() => readFile(path, 'utf8')).toContain('| --- | :--- | --- |');
 
-  // Undo reverts alignment to right in one atomic step.
+  // Undo reverts alignment to right, Redo re-applies left, Undo returns to right.
   await page.keyboard.press('ControlOrMeta+z');
   await expect.poll(() => readFile(path, 'utf8')).toContain('| --- | ---: | --- |');
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect.poll(() => readFile(path, 'utf8')).toContain('| --- | :--- | --- |');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(() => readFile(path, 'utf8')).toContain('| --- | ---: | --- |');
+
+  // Keyboard-only access to inline table controls via Alt+F10, arrow navigation, and Escape back to the cell.
+  await cellAt(1, 1).click();
+  await expect(cellAt(1, 1)).toBeFocused();
+  await page.keyboard.press('Alt+F10');
+  await expect(controls.getByRole('button', { name: 'Insert row above' })).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(controls.getByRole('button', { name: 'Insert row below' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(cellAt(1, 1)).toBeFocused();
 
   // Delete entire table returns focus cleanly to CodeMirror prose, and Undo restores it in one step.
   await controls.getByRole('button', { name: 'Delete table' }).click();
@@ -516,11 +537,22 @@ test('inserts a table via Formatting Bar, runs row/column/alignment/delete contr
   await expect(table.locator('thead th')).toHaveCount(3);
   await expect(table.locator('tbody tr')).toHaveCount(2);
 
-  // Switch to Raw mode and verify exact GFM pipe Markdown parity + Raw Table button insertion.
+  // Switch to Raw mode: verify exact GFM pipe Markdown parity and Raw-mode Table button insertion.
   await page.getByRole('button', { name: 'Raw', exact: true }).click();
   await expect(table).toHaveCount(0);
   await expect(editor).toContainText('| --- | ---: | --- |');
   await expect(editor).toContainText('| Uptime | 99.9% |  |');
+
+  await editor.click();
+  await page.keyboard.press('ControlOrMeta+End');
+  await formatBar.getByRole('button', { name: 'Table', exact: true }).click();
+  // First header cell ("Column A") is selected in Raw mode so typing replaces it cleanly.
+  await page.keyboard.type('RawCol');
+  await expect(editor).toContainText('| RawCol | Column B |');
+  // Undo the typing + Raw table insertion so Styled mode starts with 1 table.
+  await page.keyboard.press('ControlOrMeta+z');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(editor).not.toContainText('| RawCol | Column B |');
 
   // Compact Insert menu at phone viewport also exposes Table and focuses first header cell.
   await page.getByRole('button', { name: 'Styled', exact: true }).click();

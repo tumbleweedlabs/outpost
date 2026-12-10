@@ -182,11 +182,13 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
           if (!view || disabled) return;
           flushActiveTableEditor(view);
           const interactive = view.state.facet(interactiveTableEditorEnabled);
+          const inserted = insertTable(view);
+          if (!inserted) return;
           if (interactive) {
-            skipInsertFinalFocusRef.current = true;
-          }
-          insertTable(view);
-          if (!interactive) {
+            if (useInsertMenuRef.current) {
+              skipInsertFinalFocusRef.current = true;
+            }
+          } else {
             view.focus();
           }
         },
@@ -343,7 +345,10 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
                 }
                 return editorFocus.current;
               }}
-              onOpenChange={syncEditorFocus}
+              onOpenChange={(open) => {
+                if (open) skipInsertFinalFocusRef.current = false;
+                syncEditorFocus();
+              }}
               popupProps={{ 'data-testid': 'notes-format-insert-menu' }}
               trigger={
                 <MenuTrigger
