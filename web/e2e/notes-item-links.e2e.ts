@@ -786,7 +786,7 @@ test.describe('@ Item Link autocomplete and Formatting Bar @ button', () => {
     const wbEditor = wbPanel.getByTestId('workbench-scratchpad-editor').locator('.cm-content');
     await wbEditor.click();
     await wbEditor.press('ControlOrMeta+End');
-    await wbBar.getByRole('button', { name: 'Insert' }).click();
+    await wbBar.getByRole('button', { name: 'Insert', exact: true }).click();
     const wbItemLinkMenuItem = page.getByRole('menuitem', { name: 'Link Outpost item' });
     await expect(wbItemLinkMenuItem).toBeVisible();
     await wbItemLinkMenuItem.click();

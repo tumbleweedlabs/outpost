@@ -247,6 +247,7 @@ test('supports inline table editing in Scratchpad and enforces read-only Workspa
   });
   expect(padPut.ok()).toBe(true);
 
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/notes?view=scratchpad');
   const padHost = page.getByTestId('notes-scratchpad-editor');
   const padTable = padHost.getByRole('table');
