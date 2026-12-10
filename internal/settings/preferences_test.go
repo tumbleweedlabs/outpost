@@ -202,8 +202,14 @@ func TestTasksAndTwoLevelCalendarPreferenceDefaults(t *testing.T) {
 	if prefs.TasksDesktopNotifications {
 		t.Errorf("TasksDesktopNotifications = true, want false")
 	}
-	if prefs.TasksBadgeMode != "count" {
-		t.Errorf("TasksBadgeMode = %q, want count", prefs.TasksBadgeMode)
+	if prefs.BadgeMode != "dot" {
+		t.Errorf("BadgeMode = %q, want dot", prefs.BadgeMode)
+	}
+	if prefs.MailBadgeMode != "dot" {
+		t.Errorf("MailBadgeMode = %q, want dot", prefs.MailBadgeMode)
+	}
+	if prefs.TasksBadgeMode != "dot" {
+		t.Errorf("TasksBadgeMode = %q, want dot", prefs.TasksBadgeMode)
 	}
 	if prefs.WorkbenchTaskScope != "columns" {
 		t.Errorf("WorkbenchTaskScope = %q, want columns", prefs.WorkbenchTaskScope)
@@ -328,7 +334,7 @@ func TestTasksPreferencesValidationAndFloatSource(t *testing.T) {
 		TasksFloatShown:           boolPtr(false),
 		TasksFloatSource:          strPtr(aliceCol),
 		TasksDesktopNotifications: boolPtr(true),
-		TasksBadgeMode:            strPtr("dot"),
+		TasksBadgeMode:            strPtr("count"),
 	}, nil)
 	if err != nil {
 		t.Fatalf("UpdatePreferences valid patch: %v", err)
@@ -342,7 +348,9 @@ func TestTasksPreferencesValidationAndFloatSource(t *testing.T) {
 		updated.TasksFloatShown ||
 		updated.TasksFloatSource != aliceCol ||
 		!updated.TasksDesktopNotifications ||
-		updated.TasksBadgeMode != "dot" {
+		updated.BadgeMode != "count" ||
+		updated.MailBadgeMode != "count" ||
+		updated.TasksBadgeMode != "count" {
 		t.Fatalf("unexpected updated preferences: %+v", updated)
 	}
 
@@ -392,18 +400,20 @@ func TestTasksPreferencesValidationAndFloatSource(t *testing.T) {
 
 	// Invalid enum / time / float source values return ErrValidation.
 	invalidPatches := map[string]PreferencePatch{
-		"bad auto archive":     {TasksAutoArchive: strPtr("3w")},
-		"bad timed reminder":   {TasksDefaultTimedReminder: strPtr("10m")},
-		"bad date reminder":    {TasksDefaultDateReminder: strPtr("at_time")},
-		"short time":           {TasksDateReminderTime: strPtr("9:00")},
-		"24:00 time":           {TasksDateReminderTime: strPtr("24:00")},
-		"bad minute":           {TasksDateReminderTime: strPtr("09:60")},
-		"space hour":           {TasksDateReminderTime: strPtr(" 9:00")},
-		"empty time":           {TasksDateReminderTime: strPtr("")},
-		"bad float source":     {TasksFloatSource: strPtr("archive")},
-		"empty float source":   {TasksFloatSource: strPtr("")},
-		"task id float source": {TasksFloatSource: strPtr(id.MustNew(id.PrefixTask))},
-		"bad badge mode":       {TasksBadgeMode: strPtr("number")},
+		"bad auto archive":       {TasksAutoArchive: strPtr("3w")},
+		"bad timed reminder":     {TasksDefaultTimedReminder: strPtr("10m")},
+		"bad date reminder":      {TasksDefaultDateReminder: strPtr("at_time")},
+		"short time":             {TasksDateReminderTime: strPtr("9:00")},
+		"24:00 time":             {TasksDateReminderTime: strPtr("24:00")},
+		"bad minute":             {TasksDateReminderTime: strPtr("09:60")},
+		"space hour":             {TasksDateReminderTime: strPtr(" 9:00")},
+		"empty time":             {TasksDateReminderTime: strPtr("")},
+		"bad float source":       {TasksFloatSource: strPtr("archive")},
+		"empty float source":     {TasksFloatSource: strPtr("")},
+		"task id float source":   {TasksFloatSource: strPtr(id.MustNew(id.PrefixTask))},
+		"bad badge mode":         {TasksBadgeMode: strPtr("number")},
+		"bad unified badge mode": {BadgeMode: strPtr("number")},
+		"bad mail badge mode":    {MailBadgeMode: strPtr("number")},
 	}
 	for name, patch := range invalidPatches {
 		t.Run(name, func(t *testing.T) {
@@ -617,5 +627,116 @@ func TestLegacyNotesScratchpadIDIgnoredGracefully(t *testing.T) {
 	}
 	if got.Theme != "cobalt" || got.ETag != preferenceETag(2) {
 		t.Fatalf("unexpected Preferences = %+v", got)
+	}
+}
+
+func TestUnifiedBadgeModeDefaultsUpgradeAndSync(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	env := newPrefTestEnv(t)
+	strPtr := func(s string) *string { return &s }
+
+	// 1. Brand-new Workspace with no saved row defaults to "dot" across all three fields.
+	fresh := env.createWorkspace(t, "fresh-badge")
+	gotFresh, err := env.svc.Preferences(ctx, fresh.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences(fresh): %v", err)
+	}
+	if gotFresh.BadgeMode != "dot" || gotFresh.MailBadgeMode != "dot" || gotFresh.TasksBadgeMode != "dot" {
+		t.Fatalf("fresh badge modes = (%q, %q, %q), want (dot, dot, dot)", gotFresh.BadgeMode, gotFresh.MailBadgeMode, gotFresh.TasksBadgeMode)
+	}
+
+	// 2. Explicit upgrade rules when loading existing rows.
+	readCases := []struct {
+		slug string
+		doc  string
+		want string
+	}{
+		{"legacy-both-count", `{"mail_badge_mode":"count","tasks_badge_mode":"count"}`, "count"},
+		{"legacy-mail-wins-over-tasks", `{"mail_badge_mode":"off","tasks_badge_mode":"count"}`, "off"},
+		{"legacy-tasks-fallback", `{"tasks_badge_mode":"count"}`, "count"},
+		{"legacy-neither-present", `{"theme":"cobalt"}`, "dot"},
+		{"explicit-badge-mode-wins", `{"badge_mode":"off","mail_badge_mode":"count","tasks_badge_mode":"dot"}`, "off"},
+	}
+	for _, tc := range readCases {
+		t.Run(tc.slug, func(t *testing.T) {
+			ws := env.createWorkspace(t, tc.slug)
+			env.saveRawPreferences(t, ws.WorkspaceID, tc.doc, 5)
+			got, err := env.svc.Preferences(ctx, ws.WorkspaceID)
+			if err != nil {
+				t.Fatalf("Preferences(%s): %v", tc.slug, err)
+			}
+			if got.BadgeMode != tc.want || got.MailBadgeMode != tc.want || got.TasksBadgeMode != tc.want {
+				t.Errorf("%s: badge modes = (%q, %q, %q), want all %q", tc.slug, got.BadgeMode, got.MailBadgeMode, got.TasksBadgeMode, tc.want)
+			}
+			if got.ETag != preferenceETag(5) {
+				t.Errorf("%s: ETag = %q, want %q", tc.slug, got.ETag, preferenceETag(5))
+			}
+			// Confirm read did not mutate the database row.
+			rawRow, err := env.store.Queries().GetPreferences(ctx, ws.WorkspaceID)
+			if err != nil {
+				t.Fatalf("GetPreferences(%s): %v", tc.slug, err)
+			}
+			if rawRow.Revision != 5 || rawRow.Document != tc.doc {
+				t.Errorf("%s: read mutated DB row: rev=%d doc=%s", tc.slug, rawRow.Revision, rawRow.Document)
+			}
+		})
+	}
+
+	// Unrelated PATCH on a legacy row persists the derived badge_mode across all three fields.
+	upgraded := env.createWorkspace(t, "legacy-upgrade-save")
+	env.saveRawPreferences(t, upgraded.WorkspaceID, `{"mail_badge_mode":"count","tasks_badge_mode":"count"}`, 2)
+	saved, err := env.svc.UpdatePreferences(ctx, upgraded, preferenceETag(2), PreferencePatch{Mode: strPtr("dark")}, nil)
+	if err != nil {
+		t.Fatalf("UpdatePreferences(upgraded): %v", err)
+	}
+	if saved.BadgeMode != "count" || saved.MailBadgeMode != "count" || saved.TasksBadgeMode != "count" {
+		t.Fatalf("saved legacy upgrade badge modes = (%q, %q, %q), want all count", saved.BadgeMode, saved.MailBadgeMode, saved.TasksBadgeMode)
+	}
+	rawUpgraded, err := env.store.Queries().GetPreferences(ctx, upgraded.WorkspaceID)
+	if err != nil {
+		t.Fatalf("GetPreferences(upgraded): %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(rawUpgraded.Document), &doc); err != nil {
+		t.Fatalf("unmarshal upgraded doc: %v", err)
+	}
+	if doc["badge_mode"] != "count" || doc["mail_badge_mode"] != "count" || doc["tasks_badge_mode"] != "count" {
+		t.Fatalf("persisted doc badge modes = (%v, %v, %v), want all count", doc["badge_mode"], doc["mail_badge_mode"], doc["tasks_badge_mode"])
+	}
+
+	// 3. Patching badge_mode or either legacy alias syncs all three fields; agreeing values succeed.
+	for _, step := range []struct {
+		name  string
+		patch PreferencePatch
+		want  string
+	}{
+		{"patch badge_mode count", PreferencePatch{BadgeMode: strPtr("count")}, "count"},
+		{"patch mail_badge_mode off", PreferencePatch{MailBadgeMode: strPtr("off")}, "off"},
+		{"patch tasks_badge_mode dot", PreferencePatch{TasksBadgeMode: strPtr("dot")}, "dot"},
+		{"patch agreeing all three", PreferencePatch{BadgeMode: strPtr("count"), MailBadgeMode: strPtr("count"), TasksBadgeMode: strPtr("count")}, "count"},
+	} {
+		got, err := env.svc.UpdatePreferences(ctx, fresh, "", step.patch, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if got.BadgeMode != step.want || got.MailBadgeMode != step.want || got.TasksBadgeMode != step.want {
+			t.Fatalf("%s: got (%q, %q, %q), want all %q", step.name, got.BadgeMode, got.MailBadgeMode, got.TasksBadgeMode, step.want)
+		}
+	}
+
+	// 4. Conflicting simultaneous values and invalid values return ErrValidation.
+	for name, patch := range map[string]PreferencePatch{
+		"badge_mode vs mail_badge_mode":       {BadgeMode: strPtr("dot"), MailBadgeMode: strPtr("count")},
+		"badge_mode vs tasks_badge_mode":      {BadgeMode: strPtr("off"), TasksBadgeMode: strPtr("dot")},
+		"mail_badge_mode vs tasks_badge_mode": {MailBadgeMode: strPtr("count"), TasksBadgeMode: strPtr("off")},
+		"empty badge_mode":                    {BadgeMode: strPtr("")},
+		"invalid badge_mode":                  {BadgeMode: strPtr("pill")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := env.svc.UpdatePreferences(ctx, fresh, "", patch, nil); !errors.Is(err, ErrValidation) {
+				t.Errorf("%s: err = %v, want ErrValidation", name, err)
+			}
+		})
 	}
 }
