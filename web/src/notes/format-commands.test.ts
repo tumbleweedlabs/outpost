@@ -331,6 +331,44 @@ describe('insertHorizontalRule', () => {
     expect(endCrlf.text).toBe('Alpha\r\n\r\n---\r\n\r\nNext');
   });
 
+  it('inserts cleanly below an existing table instead of splitting a row in both Styled and Raw modes (with single Undo and CRLF preservation)', () => {
+    const table = '| A | B |\n| --- | --- |\n| 1 | 2 |';
+    for (const mode of ['styled', 'raw'] as const) {
+      // Table at EOF.
+      const atEnd = editor(table, 4, 4, mode);
+      atEnd.run(insertHorizontalRule);
+      expect(atEnd.text).toBe(`${table}\n\n---\n\n`);
+      atEnd.type('After');
+      expect(atEnd.text).toBe(`${table}\n\n---\n\nAfter`);
+      atEnd.run(undo);
+      atEnd.run(undo);
+      expect(atEnd.text).toBe(table);
+
+      // Table followed immediately by a block (e.g. heading) with no blank line.
+      const beforeBlock = editor(`${table}\n# Next`, 4, 4, mode);
+      beforeBlock.run(insertHorizontalRule);
+      expect(beforeBlock.text).toBe(`${table}\n\n---\n\n# Next`);
+
+      // Table followed by blank line + prose.
+      const beforeBlankProse = editor(`${table}\n\nNext`, 4, 4, mode);
+      beforeBlankProse.run(insertHorizontalRule);
+      expect(beforeBlankProse.text).toBe(`${table}\n\n---\n\nNext`);
+    }
+
+    // Preserves CRLF line endings.
+    const crlfTable = '| A | B |\r\n| --- | --- |\r\n| 1 | 2 |';
+    const crlf = editor(crlfTable, 4, 4, 'styled');
+    crlf.run(insertHorizontalRule);
+    crlf.type('Below');
+    expect(crlf.text).toBe(`${crlfTable}\r\n\r\n---\r\n\r\nBelow`);
+
+    // Quoted table: inserts divider below the enclosing blockquote.
+    const quoted = '> | A | B |\n> | --- | --- |\n> | 1 | 2 |';
+    const q = editor(quoted, 6, 6, 'styled');
+    q.run(insertHorizontalRule);
+    expect(q.text).toBe(`${quoted}\n\n---\n\n`);
+  });
+
   it('does nothing when the editor is read-only', () => {
     const base = createMarkdownEditorState({
       doc: 'Locked',

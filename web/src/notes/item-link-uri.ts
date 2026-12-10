@@ -1,3 +1,5 @@
+import { decodeHtmlEntities, unescapeMarkdown } from './markdown-text';
+
 export const ITEM_LINK_SCHEME = 'outpost-item://';
 
 export const ITEM_LINK_KINDS = ['contact', 'email', 'task', 'event', 'file', 'note'] as const;
@@ -21,39 +23,6 @@ const WHITESPACE_RE = /\s/;
 const SCHEME_PREFIX_RE = /^outpost-item:\/\//i;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const KIND_SET = new Set<string>(ITEM_LINK_KINDS);
-
-const NAMED_ENTITIES: Record<string, string> = {
-  amp: '&',
-  lt: '<',
-  gt: '>',
-  quot: '"',
-  apos: '\'',
-  nbsp: '\u00A0',
-};
-
-function decodeHtmlEntities(text: string): string {
-  return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (match, body: string) => {
-    if (body.startsWith('#x') || body.startsWith('#X')) {
-      const code = Number.parseInt(body.slice(2), 16);
-      if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
-        return '\uFFFD';
-      }
-      return String.fromCodePoint(code);
-    }
-    if (body.startsWith('#')) {
-      const code = Number.parseInt(body.slice(1), 10);
-      if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
-        return '\uFFFD';
-      }
-      return String.fromCodePoint(code);
-    }
-    return NAMED_ENTITIES[body.toLowerCase()] ?? match;
-  });
-}
-
-function unescapeMarkdown(text: string): string {
-  return text.replace(/\\([!-/:-@[-`{-~])/g, '$1');
-}
 
 function normalizeMessageID(raw: string): string {
   let value = raw.trim();

@@ -20,13 +20,15 @@ export interface WorkspaceCapabilities {
   };
 }
 
-const PILLAR_DISPLAY_NAMES: Record<ItemLinkKind, string> = {
-  contact: 'Contacts',
-  email: 'Email',
-  task: 'Tasks',
-  event: 'Calendar',
-  file: 'Drive',
-  note: 'Notes',
+type CapabilityFeatureKey = keyof WorkspaceCapabilities['features'];
+
+export const ITEM_LINK_PILLAR_META: Record<ItemLinkKind, { feature?: CapabilityFeatureKey; displayName: string }> = {
+  contact: { feature: 'contacts', displayName: 'Contacts' },
+  email: { feature: 'mail', displayName: 'Email' },
+  task: { displayName: 'Tasks' },
+  event: { feature: 'calendar', displayName: 'Calendar' },
+  file: { feature: 'drive', displayName: 'Drive' },
+  note: { feature: 'drive', displayName: 'Notes' },
 };
 
 const KIND_NOUNS: Record<ItemLinkKind, string> = {
@@ -39,27 +41,16 @@ const KIND_NOUNS: Record<ItemLinkKind, string> = {
 };
 
 export function itemLinkPillarName(kind: ItemLinkKind): string {
-  return PILLAR_DISPLAY_NAMES[kind];
+  return ITEM_LINK_PILLAR_META[kind].displayName;
 }
 
 export function isPillarDisabledInCapabilities(
   capabilities: Pick<WorkspaceCapabilities, 'features'> | undefined,
   kind: ItemLinkKind,
 ): boolean {
-  if (!capabilities) return false;
-  switch (kind) {
-    case 'email':
-      return capabilities.features.mail === false;
-    case 'event':
-      return capabilities.features.calendar === false;
-    case 'contact':
-      return capabilities.features.contacts === false;
-    case 'file':
-    case 'note':
-      return capabilities.features.drive === false;
-    case 'task':
-      return false;
-  }
+  const feature = ITEM_LINK_PILLAR_META[kind].feature;
+  if (!capabilities || !feature) return false;
+  return capabilities.features[feature] === false;
 }
 
 /**
