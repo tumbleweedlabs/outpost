@@ -17,6 +17,7 @@ import { AddMailAccountDialog } from './mail-add-account';
 import { MailOAuthReturn, oauthCompany } from './mail-oauth';
 import { reconnectHash } from './mail-reconnect-hash';
 import { MailRemoteImageSenders } from './mail-remote-images';
+import { MailSignatures } from './mail-signatures';
 import { savePreferences } from './save-preferences';
 import './settings.css';
 
@@ -590,6 +591,8 @@ export function MailSettings({ userID }: { userID: string }) {
           </ul>
         )}
       </section>
+
+      <MailSignatures userID={userID} />
 
       <section className="settings-group" aria-labelledby="mail-reading-title" data-testid="mail-reading-sending">
         <h2 id="mail-reading-title">Reading &amp; sending</h2>

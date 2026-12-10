@@ -2,11 +2,12 @@ import { useRef } from 'react';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useReportOpenNotificationTarget } from '../notifications/web-push';
 import { apiClient } from '../api/client';
-import { requireData } from '../api/result';
+import { checkResponse, requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
 import { showToast } from '../components/ui/toast';
 import { mailAccountsKey, type MailAccount } from './accounts-query';
 import { applyAccountOrder } from './account-order';
+import { mailIdentitiesKey } from './identities';
 
 export type { MailAccount };
 export type MailFolder = components['schemas']['MailFolderResource'];
@@ -19,6 +20,7 @@ export type MailConversationMessage = components['schemas']['MailConversationMes
 export type MailAddress = components['schemas']['MailAddress'];
 export type MailFolderRole = components['schemas']['MailFolderRoleResource'];
 export type MailFolderRoleChoice = components['schemas']['FolderRoleChoice'];
+export type MailSignature = components['schemas']['MailSignatureResource'];
 export type MailView = NonNullable<NonNullable<operations['listMailConversations']['parameters']['query']>['view']>;
 export type MailMessageSort = NonNullable<NonNullable<operations['listMailMessages']['parameters']['query']>['sort']>;
 
@@ -45,6 +47,8 @@ export const mailMessageKey = (userID: string, messageID: string) =>
   ['mail', userID, 'message', messageID] as const;
 export const mailMessageSourceKey = (userID: string, messageID: string) =>
   ['mail', userID, 'message-source', messageID] as const;
+export const mailSignaturesKey = (userID: string) =>
+  ['mail-signatures', userID] as const;
 
 export function useMailFolders(userID: string) {
   return useQuery({
@@ -312,6 +316,82 @@ export function useUpdateMailMessageRead(userID: string) {
       void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'conversation'] });
       void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'search'] });
       void queryClient.invalidateQueries({ queryKey: mailFoldersKey(userID) });
+    },
+  });
+}
+
+export interface MailSignatureFields {
+  name: string;
+  body_html: string;
+}
+
+export function useMailSignatures(userID: string) {
+  return useQuery({
+    queryKey: mailSignaturesKey(userID),
+    queryFn: async ({ signal }) => {
+      const data = requireData(await apiClient.GET('/api/v1/mail/signatures', { signal }));
+      return data.items ?? [];
+    },
+  });
+}
+
+export function useCreateMailSignature(userID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (fields: MailSignatureFields) => {
+      return requireData(
+        await apiClient.POST('/api/v1/mail/signatures', {
+          body: fields,
+        }),
+      );
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: mailSignaturesKey(userID) });
+    },
+  });
+}
+
+export function useUpdateMailSignature(userID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      id,
+      etag,
+      patch,
+    }: {
+      id: string;
+      etag: string;
+      patch: Partial<MailSignatureFields>;
+    }) => {
+      return requireData(
+        await apiClient.PATCH('/api/v1/mail/signatures/{id}', {
+          params: { path: { id }, header: { 'If-Match': etag } },
+          body: patch,
+        }),
+      );
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: mailSignaturesKey(userID) });
+    },
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey: mailSignaturesKey(userID) });
+    },
+  });
+}
+
+export function useDeleteMailSignature(userID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (signature: MailSignature) => {
+      const result = await apiClient.DELETE('/api/v1/mail/signatures/{id}', {
+        params: { path: { id: signature.id }, header: { 'If-Match': signature.etag } },
+      });
+      if (result.response.status === 404) return;
+      checkResponse(result);
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: mailSignaturesKey(userID) });
+      void queryClient.invalidateQueries({ queryKey: mailIdentitiesKey(userID) });
     },
   });
 }
