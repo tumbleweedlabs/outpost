@@ -617,6 +617,67 @@
   .calendar-event-details { @apply grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm; }
   .calendar-event-details dt { color: var(--text-secondary); }
   .calendar-event-description { white-space: pre-wrap; }
+  .calendar-attendee-statuses { @apply m-0 grid min-w-0 list-none gap-1.5 p-0; }
+  .calendar-attendee-status-row {
+    @apply flex min-w-0 items-start justify-between gap-2;
+  }
+  .calendar-attendee-person {
+    @apply grid min-w-0;
+    overflow-wrap: anywhere;
+  }
+  .calendar-attendee-name {
+    @apply font-medium;
+    color: var(--text-primary);
+  }
+  .calendar-attendee-badge {
+    @apply shrink-0 rounded-full px-2 py-0.5 text-[0.6875rem] leading-tight font-medium whitespace-nowrap;
+    background: var(--badge-bg);
+    color: var(--badge-text);
+    border: 1px solid var(--border-hairline);
+  }
+  .calendar-attendee-badge[data-status="accepted"] {
+    background: color-mix(in oklab, var(--status-ok) 12%, transparent);
+    border-color: color-mix(in oklab, var(--status-ok) 28%, transparent);
+    color: var(--status-ok);
+  }
+  .calendar-attendee-badge[data-status="tentative"] {
+    background: color-mix(in oklab, var(--status-warn) 12%, transparent);
+    border-color: color-mix(in oklab, var(--status-warn) 28%, transparent);
+    color: var(--status-warn);
+  }
+  .calendar-attendee-badge[data-status="declined"] {
+    background: color-mix(in oklab, var(--status-err) 12%, transparent);
+    border-color: color-mix(in oklab, var(--status-err) 28%, transparent);
+    color: var(--status-err);
+  }
+  .calendar-event-response {
+    @apply grid gap-2 pt-2;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+  .calendar-event-response-label {
+    @apply m-0 text-xs font-medium;
+    color: var(--text-secondary);
+  }
+  .calendar-event-response-actions {
+    @apply flex flex-wrap justify-start gap-2;
+  }
+  .calendar-event-response-actions button[aria-pressed="true"] {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--text-primary);
+  }
+  .calendar-event-response-actions button[aria-disabled="true"] {
+    opacity: 0.6;
+    cursor: progress;
+  }
+  @media (forced-colors: active) {
+    .calendar-attendee-badge {
+      border-color: CanvasText;
+    }
+    .calendar-event-response-actions button[aria-pressed="true"] {
+      border-color: Highlight;
+    }
+  }
 
   /* Private Outpost-only Linked Email row in EventDialog form and details popover */
   .calendar-linked-email-field { @apply grid min-w-0 gap-1; }

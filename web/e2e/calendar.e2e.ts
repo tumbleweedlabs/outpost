@@ -667,7 +667,10 @@ test('suggests Contact addresses when adding event attendees', async ({ page, co
   await page.reload();
   await page.getByRole('button', { name: 'Standup', exact: true }).press('Enter');
   const details = page.getByRole('dialog', { name: 'Standup' });
-  await expect(details.getByText('alex.r@home.test, sam@example.test, lee@example.test')).toBeVisible();
+  const detailAttendees = details.getByRole('list', { name: 'Attendees' });
+  await expect(detailAttendees.getByRole('button', { name: 'alex.r@home.test', exact: true })).toBeVisible();
+  await expect(detailAttendees.getByRole('button', { name: 'sam@example.test', exact: true })).toBeVisible();
+  await expect(detailAttendees.getByRole('button', { name: 'lee@example.test', exact: true })).toBeVisible();
   await details.getByRole('button', { name: 'Edit event' }).press('Enter');
   await editor.getByRole('button', { name: 'More options' }).press('Enter');
   await expect(attendees.getByRole('listitem')).toHaveText(['alex.r@home.test', 'sam@example.test', 'lee@example.test']);
