@@ -822,4 +822,36 @@ describe('tasksSearchAdapter', () => {
       search: { view: 'trash' },
     });
   });
+
+  it('formats due date and time in search hits using dateFormat and timeFormat preferences', async () => {
+    const { resetDateTimePreferencesForTests, setDateTimePreferences } = await import('../lib/date-time');
+    try {
+      const navigate = vi.fn();
+      const adapter = createTasksSearchAdapter();
+      const hit = {
+        id: 'tsk_due',
+        task_number: 20,
+        ref: 'T-20',
+        column_id: 'col_todo',
+        column_name: 'To Do',
+        title: 'File taxes',
+        priority: 'none' as const,
+        has_recurrence: false,
+        is_done: false,
+        due_date: '2026-12-18',
+        due_time: '14:30',
+        title_highlight: { text: 'File taxes', spans: [] },
+      };
+
+      setDateTimePreferences({ dateFormat: 'dmy', timeFormat: '24h' });
+      const dmyEntries = adapter.mapHits([hit], { query: 'taxes', limit: 5, browserTimezone: 'UTC', navigate });
+      expect(dmyEntries[0]!.path).toBe('T-20 · To Do · Due 18 Dec 14:30');
+
+      setDateTimePreferences({ dateFormat: 'ymd', timeFormat: '12h' });
+      const ymdEntries = adapter.mapHits([hit], { query: 'taxes', limit: 5, browserTimezone: 'UTC', navigate });
+      expect(ymdEntries[0]!.path).toBe('T-20 · To Do · Due 2026-12-18 2:30 PM');
+    } finally {
+      resetDateTimePreferencesForTests();
+    }
+  });
 });

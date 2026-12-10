@@ -5,15 +5,18 @@ import { PillarBar, PillarBarLead } from '../shell/pillar-frame';
 import { AddToTasksMenu, type AddToTasksTarget, type useAddToTasksController } from '../tasks/add-to-tasks';
 import { LinkedTasksList } from '../tasks/linked-tasks';
 import { useAddMailToCalendar } from './add-to-calendar';
+import { useMailConversation } from './api';
 import { MailAttachments } from './attachments';
 import { MailBackButton } from './back-button';
 import { InlineReply, MessageReplyButtons, ReplyShortcuts, type ReplySource } from './compose/reply';
-import { ConversationReader } from './conversation-reader';
+import { ConversationReader, ThreadDraftCards } from './conversation-reader';
 import { senderInitial } from './format';
 import { MailHTMLBody } from './html-body';
 import { messageRow } from './mail-list-rows';
 import { MessageRecipients, MessageSender } from './message-header';
+import type { CreateRuleFromMessageRequest } from './rule-prefill';
 import { MailThreadBar, printReader, type ShortcutBindings } from './thread-bar';
+import type { MailMessageAction } from './triage-api';
 import type { MailReadingController } from './use-mail-reading';
 import type { MailTriageController } from './use-mail-triage';
 import type { MailViewData } from './use-mail-view-data';
@@ -32,6 +35,7 @@ interface MailReadingPaneProps {
   triage: MailTriageController;
   pendingPrintRowID?: string | null;
   onPrintHandled?: () => void;
+  onCreateRule: (request: CreateRuleFromMessageRequest) => void;
 }
 
 export function MailReadingPane({
@@ -48,6 +52,7 @@ export function MailReadingPane({
   triage,
   pendingPrintRowID,
   onPrintHandled,
+  onCreateRule,
 }: MailReadingPaneProps) {
   const { accountsByID, showMultipleAccounts, backTo, markReadDelay } = view;
   const {
@@ -64,6 +69,16 @@ export function MailReadingPane({
   const { selectedRow, readerActions, mailActionPending } = triage;
   const addMailToCalendar = useAddMailToCalendar();
   const activeAccount = activeMessage ? accountsByID.get(activeMessage.account_id) : undefined;
+  const flatDraftThreadID =
+    !readingConversation &&
+    activeMessage &&
+    !activeMessage.is_draft &&
+    activeMessage.thread_id &&
+    (activeMessage.has_draft || selectedRow?.hasDraft)
+      ? activeMessage.thread_id
+      : null;
+  const flatConversationQuery = useMailConversation(userID, flatDraftThreadID, view.includeTrash);
+  const flatDrafts = flatConversationQuery.data?.drafts ?? [];
   const phoneBar = (messages: readonly ReplySource[]) =>
     phone && selectedSummary ? { userID, threadID: selectedSummary.id, messages } : undefined;
   const printPendingForSelection = Boolean(pendingPrintRowID && selectedSummary?.id === pendingPrintRowID);
@@ -126,17 +141,39 @@ export function MailReadingPane({
               : null;
             const calendarTarget =
               reader.targetMessage && !reader.targetMessage.is_draft ? reader.targetMessage : null;
+            let conversationAvailable: ReadonlySet<MailMessageAction> = selectedRow ? readerActions : new Set();
+            if (selectedRow && triage.actionScopeRole === undefined && reader.messages.length > 0 && conversationAvailable.has('move_to_inbox')) {
+              const isStarredView = !view.search.active && view.selection.kind === 'unified' && view.selection.id === 'flagged';
+              const isAllMailView = !view.search.active && view.selection.kind === 'unified' && view.selection.id === 'all_mail';
+              const hasMovableNonInbox = reader.messages.some((msg) => {
+                const folder = view.folders.find((f) => f.id === msg.folder_id);
+                if (!folder) return false;
+                const role = folder.role ?? '';
+                if (isStarredView) {
+                  return msg.is_flagged && (role === 'archive' || role === '');
+                }
+                if (isAllMailView) {
+                  return role === 'archive' || role === '';
+                }
+                return role === 'trash' || role === 'archive' || role === '';
+              });
+              if (!hasMovableNonInbox) {
+                const next = new Set(conversationAvailable);
+                next.delete('move_to_inbox');
+                conversationAvailable = next;
+              }
+            }
             return (
               <MailThreadBar
                 phone={phoneBar(reader.messages)}
                 label="Conversation actions"
-                available={selectedRow ? readerActions : new Set()}
+                available={conversationAvailable}
                 pinned={reader.pinned ?? selectedRow?.isPinned ?? false}
                 flagged={selectedRow?.isFlagged ?? false}
                 unread={reader.unread}
                 pending={mailActionPending}
                 shortcuts={shortcutBindings}
-                onAction={(action) => selectedRow && triage.runAction(action, [selectedRow], readerActions)}
+                onAction={(action) => selectedRow && triage.runAction(action, [selectedRow], conversationAvailable)}
                 onToggleRead={reader.onToggleRead}
                 onMove={selectedRow ? () => triage.setMoveRows([selectedRow]) : undefined}
                 snooze={selectedRow ? triage.snoozeMenu('toolbar', [selectedRow]) : undefined}
@@ -152,6 +189,16 @@ export function MailReadingPane({
                 }
                 addToTasksPhoneItems={taskTarget ? renderAddToTasksPhoneItems(taskTarget) : undefined}
                 onAddToCalendar={calendarTarget ? () => addMailToCalendar(calendarTarget) : undefined}
+                onCreateRule={
+                  calendarTarget
+                    ? () =>
+                        onCreateRule({
+                          messageID: calendarTarget.id,
+                          accountID: calendarTarget.account_id,
+                          from: calendarTarget.from,
+                        })
+                    : undefined
+                }
                 onViewSource={reader.onViewSource}
                 onPrint={reader.onPrint}
               />
@@ -213,6 +260,17 @@ export function MailReadingPane({
               onAddToCalendar={
                 activeMessage && !activeMessage.is_draft ? () => addMailToCalendar(activeMessage) : undefined
               }
+              onCreateRule={
+                activeMessage && !activeMessage.is_draft
+                  ? () =>
+                      onCreateRule({
+                        messageID: activeMessage.id,
+                        accountID: activeMessage.account_id,
+                        from: activeMessage.from,
+                        listID: activeMessage.list_id ?? '',
+                      })
+                  : undefined
+              }
               onViewSource={
                 activeMessage
                   ? () => reading.openSource({ messageID: activeMessage.id, subject: activeMessage.subject })
@@ -237,6 +295,15 @@ export function MailReadingPane({
             </div>
           ) : (
             <div className="mail-reader-body">
+              {flatDraftThreadID && flatDrafts.length > 0 && (
+                <ThreadDraftCards
+                  userID={userID}
+                  threadID={flatDraftThreadID}
+                  inlineHostID={selectedSummary.id}
+                  activeMessageID={activeMessage.id}
+                  drafts={flatDrafts}
+                />
+              )}
               <header className="mail-message-header">
                 <h2 className="mail-message-subject">{activeMessage.subject || '(No subject)'}</h2>
                 <div className="mail-sender-bar">

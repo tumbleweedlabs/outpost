@@ -1,4 +1,9 @@
-import { formatMinutes, type TimeFormat } from '../../calendar/dates';
+import {
+  formatMinutesOfDay,
+  formatShortDate,
+  type DateTimePrefsInput,
+  type TimeFormat,
+} from '../../lib/date-time';
 import type { Task } from './types';
 
 export function hhmmToMinutes(hhmm: string): number | undefined {
@@ -17,10 +22,10 @@ export function minutesToHHMM(minutes: number): string {
   return `${hh}:${mm}`;
 }
 
-export function formatTaskTime(hhmm: string, timeFormat: TimeFormat = '12h'): string {
+export function formatTaskTime(hhmm: string, timeFormat?: TimeFormat): string {
   const mins = hhmmToMinutes(hhmm);
   if (mins === undefined) return hhmm;
-  return formatMinutes(mins, timeFormat);
+  return formatMinutesOfDay(mins, timeFormat ? { timeFormat } : undefined);
 }
 
 export function isTaskEffectivelyDone(task: Task, today: string): boolean {
@@ -34,11 +39,12 @@ export function effectiveShowDate(task: Task): string | undefined {
   return task.start_date;
 }
 
-export function formatDueDate(isoDate: string, today: string): string {
+export function formatDueDate(isoDate: string, today: string, prefs?: DateTimePrefsInput): string {
   if (isoDate === today) return 'Today';
   const [y, m, d] = isoDate.split('-').map(Number);
   if (!y || !m || !d) return isoDate;
   const date = new Date(Date.UTC(y, m - 1, d));
+  if (Number.isNaN(date.getTime())) return isoDate;
   const [ty, tm, td] = today.split('-').map(Number);
   if (ty && tm && td) {
     const todayUTC = Date.UTC(ty, tm - 1, td);
@@ -46,5 +52,6 @@ export function formatDueDate(isoDate: string, today: string): string {
     if (diffDays === 1) return 'Tomorrow';
     if (diffDays === -1) return 'Yesterday';
   }
-  return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(date);
+  const includeYear = Boolean(ty && y !== ty);
+  return formatShortDate(isoDate, prefs, { includeYear }) || isoDate;
 }

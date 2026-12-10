@@ -101,9 +101,21 @@ func TestMailReplyHTTP(t *testing.T) {
 			t.Fatalf("quote keeps %q: %s", bad, reply.QuoteHTML)
 		}
 	}
-	if !strings.Contains(reply.QuoteHTML, "<blockquote>") || !strings.Contains(reply.QuoteHTML, "<strong>Friday</strong>") || !strings.Contains(reply.QuoteHTML, "On Mon, 30 Nov 2026 at 09:00 UTC, Bob &lt;bob@example.test&gt; wrote:") {
+	if !strings.Contains(reply.QuoteHTML, "<blockquote>") || !strings.Contains(reply.QuoteHTML, "<strong>Friday</strong>") || !strings.Contains(reply.QuoteHTML, "On Mon, 30 Nov 2026 at 9:00 AM UTC, Bob &lt;bob@example.test&gt; wrote:") {
 		t.Fatalf("quote = %s", reply.QuoteHTML)
 	}
+
+	// Passing an explicit IANA timezone query param localizes the quote header.
+	respTZ, rawTZ := doJSONReq(t, f.ti, http.MethodGet, mailMessagesPath+"/"+original.ID+"/reply-seed?kind=reply&timezone=America/New_York", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, respTZ, rawTZ, http.StatusOK, "")
+	replyNY := decodeIsolation[mail.MailReplySeed](t, rawTZ)
+	if !strings.Contains(replyNY.QuoteHTML, "On Mon, 30 Nov 2026 at 4:00 AM EST, Bob &lt;bob@example.test&gt; wrote:") {
+		t.Fatalf("localized quote = %s", replyNY.QuoteHTML)
+	}
+
+	// OpenAPI maxLength (128) rejects overlong timezone parameters.
+	respLongTZ, rawLongTZ := doJSONReq(t, f.ti, http.MethodGet, mailMessagesPath+"/"+original.ID+"/reply-seed?kind=reply&timezone="+strings.Repeat("a", 129), nil, f.aliceCookie, nil)
+	assertAccountStatus(t, respLongTZ, rawLongTZ, http.StatusUnprocessableEntity, "")
 
 	all := f.replySeed(t, original.ID, mail.ReplyKindReplyAll)
 	if !slices.Equal(addressList(all.To), []string{"bob@example.test"}) || !slices.Equal(addressList(all.Cc), []string{"carol@example.test", "dave@example.test"}) {

@@ -570,7 +570,16 @@
     overflow-wrap: anywhere;
   }
   .calendar-event-dialog-full[open] { width: min(36rem, calc(100% - 2rem)); }
+  .calendar-event-dialog-head { @apply grid gap-1; }
   .calendar-event-dialog h2 { @apply text-lg font-semibold; }
+  .calendar-event-inferred-hint {
+    @apply m-0 flex items-center gap-1.5 text-xs;
+    color: var(--text-secondary);
+  }
+  .calendar-event-inferred-hint svg {
+    @apply shrink-0;
+    color: var(--text-muted);
+  }
   .calendar-event-dialog:modal { overscroll-behavior: contain; }
   .calendar-event-dialog::backdrop { background: var(--overlay-scrim); overflow: hidden; overscroll-behavior: contain; }
   .calendar-event-fields { @apply grid min-w-0 gap-3 text-sm; }

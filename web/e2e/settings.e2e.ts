@@ -1,3 +1,4 @@
+import { readdir, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Page } from '@playwright/test';
@@ -16,7 +17,7 @@ test.describe('Settings at desktop size', () => {
       await expect(nav.getByRole('heading', { name: group, exact: true })).toBeVisible();
     }
     await expect(nav.getByRole('link')).toHaveText([
-      'Profile & Appearance', 'Security', 'Mail', 'Calendar', 'Calendar & Contacts', 'Tasks', 'Notes', 'Notifications', 'Storage', 'Keyboard shortcuts',
+      'Profile & Appearance', 'Security', 'Mail', 'Calendar', 'Calendar & Contacts', 'Tasks', 'Notes', 'Date & time', 'Notifications', 'Storage', 'Keyboard shortcuts',
     ]);
     // The list route shows Profile beside the list on desktop.
     await expect(page.getByTestId('profile-settings')).toBeVisible();
@@ -41,7 +42,7 @@ test.describe('Settings at desktop size', () => {
     await expect(nav.getByRole('link', { name: 'Security' })).toHaveAttribute('aria-current', 'page');
     for (const [path, heading] of [
       ['/settings/storage', 'Storage'], ['/settings/mail', 'Mail'], ['/settings/calendar', 'Calendar'], ['/settings/tasks', 'Tasks'], ['/settings/notes', 'Notes'],
-      ['/settings/notifications', 'Notifications'], ['/settings/security', 'Security'], ['/settings/shortcuts', 'Keyboard shortcuts'],
+      ['/settings/date-time', 'Date & time'], ['/settings/notifications', 'Notifications'], ['/settings/security', 'Security'], ['/settings/shortcuts', 'Keyboard shortcuts'],
     ] as const) {
       await page.goto(path);
       await expect(page.getByRole('heading', { level: 1, name: heading, exact: true })).toBeVisible();
@@ -72,10 +73,18 @@ test.describe('Settings at desktop size', () => {
     await page.keyboard.press('Control+k');
     await searchInput.fill('week starts');
     await dropdown.getByRole('option', { name: /Week starts on/ }).click();
-    await expect(page).toHaveURL(origin + '/settings/calendar#calendar-week-start');
+    await expect(page).toHaveURL(origin + '/settings/date-time#date-time-week-start');
     const weekStart = page.getByRole('combobox', { name: 'Week starts on', exact: true });
     await expect(weekStart).toBeFocused();
     await expect(weekStart).toBeInViewport();
+
+    await page.keyboard.press('Control+k');
+    await searchInput.fill('date format');
+    await dropdown.getByRole('option', { name: /Date format/ }).click();
+    await expect(page).toHaveURL(origin + '/settings/date-time#date-time-date-format');
+    const dateFormat = page.getByRole('combobox', { name: 'Date format', exact: true });
+    await expect(dateFormat).toBeFocused();
+    await expect(dateFormat).toBeInViewport();
 
     await page.keyboard.press('Control+k');
     await searchInput.fill('settings: calendar');
@@ -652,6 +661,318 @@ test.describe('Settings at desktop size', () => {
     await dropdown.getByRole('option', { name: /Auto-archive finished tasks/ }).click();
     await expect(page).toHaveURL(origin + '/settings/tasks#tasks-auto-archive');
     await expect(autoArchive).toBeFocused();
+  });
+
+  test('Date & time settings configures time zone, date format, time format, and week start, redirects legacy anchors, and persists', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/setup', admin);
+    await page.clock.setFixedTime(new Date('2026-12-09T14:30:00Z'));
+
+    // Legacy Calendar anchors redirect cleanly to /settings/date-time and focus their controls.
+    await page.goto('/settings/calendar#calendar-time-zone');
+    await expect(page).toHaveURL(origin + '/settings/date-time#date-time-zone');
+    await expect(page.getByRole('heading', { level: 1, name: 'Date & time', exact: true })).toBeVisible();
+    await expect(page.getByTestId('date-time-zone-input')).toBeFocused();
+
+    await page.goto('/settings/calendar#calendar-time-format');
+    await expect(page).toHaveURL(origin + '/settings/date-time#date-time-time-format');
+    await expect(page.getByTestId('date-time-time-format-select')).toBeFocused();
+
+    await page.goto('/settings/calendar#calendar-week-start');
+    await expect(page).toHaveURL(origin + '/settings/date-time#date-time-week-start');
+    await expect(page.getByTestId('date-time-week-start-select')).toBeFocused();
+
+    // Calendar settings keeps Calendar-specific options and no longer renders moved Date & time controls.
+    await page.goto('/settings/calendar');
+    await expect(page.getByTestId('calendar-default-select')).toBeVisible();
+    await expect(page.getByRole('combobox', { name: 'Time zone', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('combobox', { name: 'Time format', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('combobox', { name: 'Week starts on', exact: true })).toHaveCount(0);
+    await page.getByRole('link', { name: 'Date & time', exact: true }).first().click();
+    await expect(page).toHaveURL(origin + '/settings/date-time');
+
+    const zoneInput = page.getByTestId('date-time-zone-input');
+    const dateFormatSelect = page.getByTestId('date-time-date-format-select');
+    const timeFormatSelect = page.getByTestId('date-time-time-format-select');
+    const weekStartSelect = page.getByTestId('date-time-week-start-select');
+    const previewShort = page.getByTestId('date-time-preview-short');
+    const previewNumeric = page.getByTestId('date-time-preview-numeric');
+    const previewTime = page.getByTestId('date-time-preview-time');
+    const previewDateTime = page.getByTestId('date-time-preview-datetime');
+
+    await expect(zoneInput).toBeEnabled();
+    await expect(zoneInput).toHaveValue(/Browser auto-detect/);
+    await expect(dateFormatSelect).toHaveValue('auto');
+    await expect(timeFormatSelect).toHaveValue('12h');
+    await expect(weekStartSelect).toHaveValue('sunday');
+
+    const waitPrefPatch = () => page.waitForResponse((response) =>
+      response.url().endsWith('/api/v1/me/preferences') && response.request().method() === 'PATCH' && response.ok(),
+    );
+
+    // Pick UTC via the searchable combobox so live preview values are deterministic.
+    let patch = waitPrefPatch();
+    await zoneInput.fill('UTC');
+    await page.getByRole('option', { name: /Coordinated Universal Time — UTC/ }).click();
+    await patch;
+    await expect(zoneInput).toHaveValue('Coordinated Universal Time — UTC');
+    await expect(page.locator('#date-time-zone .saved-mark-text')).toBeVisible();
+    await expect(previewTime).toHaveText('2:30 PM');
+
+    // Switch Date format to DD/MM/YYYY and Time format to 24h; live preview updates immediately.
+    patch = waitPrefPatch();
+    await dateFormatSelect.selectOption('dmy');
+    await patch;
+    await expect(previewShort).toHaveText('9 Dec');
+    await expect(previewNumeric).toHaveText('09/12/2026');
+
+    patch = waitPrefPatch();
+    await timeFormatSelect.selectOption('24h');
+    await patch;
+    await expect(previewTime).toHaveText('14:30');
+    await expect(previewDateTime).toHaveText('9 Dec 2026, 14:30');
+
+    // Switch Date format to YYYY-MM-DD and Week starts on to Monday.
+    patch = waitPrefPatch();
+    await dateFormatSelect.selectOption('ymd');
+    await patch;
+    await expect(previewShort).toHaveText('2026-12-09');
+    await expect(previewNumeric).toHaveText('2026-12-09');
+    await expect(previewDateTime).toHaveText('2026-12-09, 14:30');
+
+    patch = waitPrefPatch();
+    await weekStartSelect.selectOption('monday');
+    await patch;
+
+    // Reload and verify all preferences persist.
+    await page.reload();
+    await expect(zoneInput).toHaveValue('Coordinated Universal Time — UTC');
+    await expect(dateFormatSelect).toHaveValue('ymd');
+    await expect(timeFormatSelect).toHaveValue('24h');
+    await expect(weekStartSelect).toHaveValue('monday');
+    await expect(previewDateTime).toHaveText('2026-12-09, 14:30');
+
+    // Resetting to browser auto-detect clears calendar_timezone cleanly.
+    patch = waitPrefPatch();
+    await page.getByTestId('date-time-zone-reset').click();
+    await patch;
+    await expect(zoneInput).toHaveValue(/Browser auto-detect/);
+    await expect(page.getByTestId('date-time-zone-reset')).toHaveCount(0);
+
+    // Renders cleanly without horizontal overflow across all 3 Surface styles and Light/Dark modes.
+    for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+      for (const mode of ['light', 'dark'] as const) {
+        const res = await context.request.patch(origin + '/api/v1/me/preferences', {
+          headers: { Origin: origin },
+          data: { surface, mode },
+        });
+        expect(res.ok()).toBe(true);
+        await page.reload();
+        await expect(page.getByTestId('date-time-preview')).toBeVisible();
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+        expect(overflow).toBeLessThanOrEqual(1);
+      }
+    }
+  });
+
+  test('Date & time preferences propagate across Calendar, Tasks, Drive, and Notes including RelativeTime tooltips', async ({ page, context, origin, dataDir }) => {
+    await post(context, origin, '/auth/setup', admin);
+
+    // Seed one timed Calendar event, one timed Task, one Note, and two Drive files with deterministic timestamps.
+    const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Work' });
+    const icalendar = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Test//EN',
+      'BEGIN:VEVENT',
+      'UID:design-review-dt@example.test',
+      'DTSTAMP:20260101T000000Z',
+      'DTSTART:20261209T100000Z',
+      'DTEND:20261209T113000Z',
+      'SUMMARY:Design Review',
+      'END:VEVENT',
+      'END:VCALENDAR',
+      '',
+    ].join('\r\n');
+    await post(context, origin, '/calendar/events', { calendar_id: calendar.id, icalendar });
+
+    const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
+    await expect(colsRes).toBeOK();
+    const cols = ((await colsRes.json()) as { items: { id: string; name: string }[] }).items;
+    const todoCol = cols.find((c) => c.name === 'To Do')!;
+    const createdTask = await post<{ ref: string }>(context, origin, '/tasks', {
+      title: 'Ship release',
+      column_id: todoCol.id,
+      due_date: '2026-12-18',
+      due_time: '14:30',
+    });
+
+    await post(context, origin, '/notes', {
+      name: 'Launch Plan.md',
+      content: '# Launch Plan\n\nDate format propagation check.\n',
+    });
+
+    const usersDir = join(dataDir, 'storage', 'users');
+    const [userSlug] = await readdir(usersDir);
+    expect(userSlug).toBeTruthy();
+    const userRoot = join(usersDir, userSlug!);
+    const olderStamp = new Date('2026-01-15T14:30:00Z');
+    const todayStamp = new Date('2026-12-09T13:15:00Z');
+    await utimes(join(userRoot, 'Notes', 'Launch Plan.md'), olderStamp, olderStamp);
+    await writeFile(join(userRoot, 'Brief.txt'), 'Quarterly brief.\n');
+    await utimes(join(userRoot, 'Brief.txt'), olderStamp, olderStamp);
+    await writeFile(join(userRoot, 'Today Report.txt'), 'Daily summary.\n');
+    await utimes(join(userRoot, 'Today Report.txt'), todayStamp, todayStamp);
+    await post(context, origin, '/drive/rescan');
+
+    // Fix browser clock to 2026-12-09T14:30:00Z (same calendar day in both UTC and Asia/Tokyo).
+    await page.clock.setFixedTime(new Date('2026-12-09T14:30:00Z'));
+
+    const waitPrefPatch = () => page.waitForResponse((response) =>
+      response.url().endsWith('/api/v1/me/preferences') && response.request().method() === 'PATCH' && response.ok(),
+    );
+
+    // Load the SPA once and stay inside client-side navigation for every subsequent preference change
+    // and Pillar check, proving live snapshot reactivity without full-page reloads.
+    await page.goto('/settings/date-time');
+    await expect(page.getByTestId('date-time-settings')).toBeVisible();
+    await page.evaluate(() => {
+      (window as unknown as { __spaSession?: boolean }).__spaSession = true;
+    });
+
+    const openDateTimeSettingsClientSide = async () => {
+      if (new URL(page.url()).pathname !== '/settings/date-time') {
+        const menu = await openUserMenu(page);
+        await menu.getByRole('menuitem', { name: 'User Settings' }).click();
+        await sections(page).getByRole('link', { name: 'Date & time', exact: true }).click();
+      }
+      await expect(page.getByTestId('date-time-settings')).toBeVisible();
+    };
+
+    const setDateTimePrefsInUI = async (opts: {
+      zoneQuery?: string;
+      zoneOption?: RegExp;
+      dateFormat?: 'mdy' | 'dmy' | 'ymd';
+      timeFormat?: '12h' | '24h';
+    }) => {
+      await openDateTimeSettingsClientSide();
+      if (opts.zoneQuery && opts.zoneOption) {
+        const zoneInput = page.getByTestId('date-time-zone-input');
+        await expect(zoneInput).toBeEnabled();
+        const patch = waitPrefPatch();
+        await zoneInput.fill(opts.zoneQuery);
+        await page.getByRole('option', { name: opts.zoneOption }).click();
+        await patch;
+      }
+      if (opts.dateFormat) {
+        const patch = waitPrefPatch();
+        await page.getByTestId('date-time-date-format-select').selectOption(opts.dateFormat);
+        await patch;
+      }
+      if (opts.timeFormat) {
+        const patch = waitPrefPatch();
+        await page.getByTestId('date-time-time-format-select').selectOption(opts.timeFormat);
+        await patch;
+      }
+    };
+
+    const openCalendarDay = async () => {
+      await page.getByTestId('nav-calendar').click();
+      const dayBtn = page.getByRole('button', { name: 'Day', exact: true });
+      await expect(dayBtn).toBeVisible();
+      if ((await dayBtn.getAttribute('aria-pressed')) !== 'true') {
+        await dayBtn.click();
+      }
+      await expect(page.getByRole('button', { name: /Design Review/ }).first()).toBeVisible();
+    };
+
+    // 1. UTC + MM/DD/YYYY (mdy) + 12-hour clock.
+    await setDateTimePrefsInUI({
+      zoneQuery: 'UTC',
+      zoneOption: /Coordinated Universal Time — UTC/,
+      dateFormat: 'mdy',
+      timeFormat: '12h',
+    });
+
+    // Calendar: 10:00Z..11:30Z renders as 10:00 – 11:30 AM and Wednesday, December 9.
+    await openCalendarDay();
+    await page.getByRole('button', { name: /Design Review/ }).first().click();
+    const calDialog = page.getByRole('dialog');
+    await expect(calDialog).toContainText('Wednesday, December 9');
+    await expect(calDialog).toContainText('10:00 – 11:30 AM');
+
+    // Tasks: due chip shows Dec 18 2:30 PM.
+    await page.getByTestId('nav-tasks').click();
+    await expect(page.getByTestId(`task-card-${createdTask.ref}`).locator('.task-due')).toHaveText('Dec 18 2:30 PM');
+
+    // Drive: list RelativeTime (format="day") + tooltip + Details modifiedTime.
+    await page.getByTestId('nav-drive').click();
+    const driveTable = page.getByRole('table', { name: 'All files list' });
+    const todayRow = driveTable.getByRole('row', { name: /Today Report\.txt/ });
+    const todayRel = todayRow.getByTestId('relative-time');
+    await expect(todayRel).toHaveText('Today, 1:15 PM');
+    await expect(todayRel).toHaveAttribute('title', 'Wednesday, December 9, 2026, 1:15 PM');
+
+    const briefRow = driveTable.getByRole('row', { name: /Brief\.txt/ });
+    const briefRel = briefRow.getByTestId('relative-time');
+    await expect(briefRel).toHaveText('Jan 15');
+    await expect(briefRel).toHaveAttribute('title', 'Thursday, January 15, 2026, 2:30 PM');
+
+    await briefRow.click();
+    await page.getByRole('button', { name: 'Details', exact: true }).click();
+    const detailsPanel = page.getByRole('complementary', { name: 'Details' });
+    await expect(detailsPanel).toContainText('Jan 15, 2026, 2:30 PM');
+
+    // Notes: RelativeTime label and tooltip reflect mdy + 12h + UTC.
+    await page.getByTestId('nav-notes').click();
+    const notesList = page.getByRole('navigation', { name: 'Notes list' });
+    const planItem = notesList.getByRole('listitem').filter({ hasText: 'Launch Plan' });
+    const planRel = planItem.getByTestId('relative-time');
+    await expect(planRel).toHaveText('Jan 15');
+    await expect(planRel).toHaveAttribute('title', 'Thursday, January 15, 2026, 2:30 PM');
+
+    // 2. Switch to Asia/Tokyo (+9) + DD/MM/YYYY (dmy) + 24-hour clock without reloading the page.
+    await setDateTimePrefsInUI({
+      zoneQuery: 'Asia/Tokyo',
+      zoneOption: /Tokyo/,
+      dateFormat: 'dmy',
+      timeFormat: '24h',
+    });
+
+    // Calendar: 10:00Z..11:30Z shifts to 19:00 – 20:30 in Tokyo, and date becomes Wednesday, 9 December.
+    await openCalendarDay();
+    await page.getByRole('button', { name: /Design Review/ }).first().click();
+    await expect(page.getByRole('dialog')).toContainText('Wednesday, 9 December');
+    await expect(page.getByRole('dialog')).toContainText('19:00 – 20:30');
+
+    // Tasks: due chip updates to 18 Dec 14:30.
+    await page.getByTestId('nav-tasks').click();
+    await expect(page.getByTestId(`task-card-${createdTask.ref}`).locator('.task-due')).toHaveText('18 Dec 14:30');
+
+    // Drive: times shift +9h (13:15Z -> 22:15, 14:30Z -> 23:30) and dates switch to dmy + 24h.
+    await page.getByTestId('nav-drive').click();
+    await expect(todayRel).toHaveText('Today, 22:15');
+    await expect(todayRel).toHaveAttribute('title', 'Wednesday, 9 December 2026, 22:15');
+    await expect(briefRel).toHaveText('15 Jan');
+    await expect(briefRel).toHaveAttribute('title', 'Thursday, 15 January 2026, 23:30');
+    await briefRow.click();
+    await page.getByRole('button', { name: 'Details', exact: true }).click();
+    await expect(page.getByRole('complementary', { name: 'Details' })).toContainText('15 Jan 2026, 23:30');
+
+    // Notes: RelativeTime switches to 15 Jan and tooltip shifts to Tokyo 24h.
+    await page.getByTestId('nav-notes').click();
+    await expect(planRel).toHaveText('15 Jan');
+    await expect(planRel).toHaveAttribute('title', 'Thursday, 15 January 2026, 23:30');
+
+    // 3. Switch Date format to YYYY-MM-DD (ymd) and verify Tasks + Notes.
+    await setDateTimePrefsInUI({ dateFormat: 'ymd' });
+    await page.getByTestId('nav-tasks').click();
+    await expect(page.getByTestId(`task-card-${createdTask.ref}`).locator('.task-due')).toHaveText('2026-12-18 14:30');
+    await page.getByTestId('nav-notes').click();
+    await expect(planRel).toHaveText('2026-01-15');
+    await expect(planRel).toHaveAttribute('title', 'Thursday, 2026-01-15, 23:30');
+
+    // Confirm the entire sequence ran inside the same SPA session with zero reloads.
+    expect(await page.evaluate(() => (window as unknown as { __spaSession?: boolean }).__spaSession)).toBe(true);
   });
 
   test('Surface styles visibly differentiate Inset & Cards, Inset & Flat, and Flat Architectural on multi-pane Pillars', async ({ page, context, origin }) => {
