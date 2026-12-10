@@ -1,11 +1,13 @@
-import { autocompletion, pickedCompletion, type Completion, type CompletionSource } from '@codemirror/autocomplete';
+import { pickedCompletion, type Completion, type CompletionSource } from '@codemirror/autocomplete';
 import { isolateHistory } from '@codemirror/commands';
 import { StateEffect, StateField, Text, type EditorState } from '@codemirror/state';
 import { EditorView, getTooltip, keymap, showTooltip, type Tooltip } from '@codemirror/view';
+import { completeItemLink, notesAutocompletion } from './item-link-autocomplete';
 import { completeWikilink } from './wikilink-editor';
 import { completeNoteTag } from './tag-autocomplete';
-import { formatSelection, setBlockStyle, inlineFormats as formats, type InlineFormat as Format } from './format-commands';
+import { formatSelection, insertLink, setBlockStyle, inlineFormats as formats, type InlineFormat as Format } from './format-commands';
 import { attachmentActions, canCompleteInMarkdown, completeAttachment, openAttachmentPicker } from './attachment-actions';
+import { focusTableCellEffect, interactiveTableEditorEnabled } from './table-editor';
 
 export { formatSelection };
 
@@ -42,6 +44,37 @@ function createToolbar(view: EditorView) {
     dom.append(button);
   }
 
+  const linkButton = doc.createElement('button');
+  linkButton.type = 'button';
+  linkButton.dataset.format = 'link';
+  linkButton.setAttribute('aria-label', 'Link');
+  linkButton.title = 'Link';
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const linkIcon = doc.createElementNS(svgNS, 'svg');
+  linkIcon.setAttribute('viewBox', '0 0 24 24');
+  linkIcon.setAttribute('width', '14');
+  linkIcon.setAttribute('height', '14');
+  linkIcon.setAttribute('fill', 'none');
+  linkIcon.setAttribute('stroke', 'currentColor');
+  linkIcon.setAttribute('stroke-width', '2');
+  linkIcon.setAttribute('stroke-linecap', 'round');
+  linkIcon.setAttribute('stroke-linejoin', 'round');
+  linkIcon.setAttribute('aria-hidden', 'true');
+  for (const d of ['M9 17H7A5 5 0 0 1 7 7h2', 'M15 7h2a5 5 0 1 1 0 10h-2', 'M8 12h8']) {
+    const path = doc.createElementNS(svgNS, 'path');
+    path.setAttribute('d', d);
+    linkIcon.append(path);
+  }
+  linkButton.append(linkIcon);
+  linkButton.addEventListener('mousedown', (event) => {
+    if (event.button === 0) event.preventDefault();
+  });
+  linkButton.addEventListener('click', () => {
+    insertLink(view);
+    view.focus();
+  });
+  dom.append(linkButton);
+
   if (!('focusGroup' in dom)) installToolbarNavigation(dom);
   dom.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
@@ -53,15 +86,36 @@ function createToolbar(view: EditorView) {
   return { dom, offset: { x: 0, y: 4 } };
 }
 
-export function installToolbarNavigation(toolbar: HTMLElement) {
-  const buttons = Array.from(toolbar.querySelectorAll('button'));
-  buttons.forEach((button, index) => { button.tabIndex = index === 0 ? 0 : -1; });
-  toolbar.addEventListener('focusin', (event) => {
-    buttons.forEach((button) => { button.tabIndex = event.target === button ? 0 : -1; });
-  });
-  toolbar.addEventListener('keydown', (event) => {
+export function syncToolbarTabStops(toolbar: HTMLElement) {
+  const buttons = Array.from(toolbar.querySelectorAll<HTMLButtonElement>('button:not([hidden])'));
+  const active = buttons.find((button) => !button.disabled && button.tabIndex === 0)
+    ?? buttons.find((button) => !button.disabled)
+    ?? buttons[0];
+  for (const button of buttons) {
+    button.tabIndex = button === active ? 0 : -1;
+  }
+}
+
+export function installToolbarNavigation(toolbar: HTMLElement): () => void {
+  const getButtons = () =>
+    Array.from(toolbar.querySelectorAll<HTMLButtonElement>('button:not([hidden])'))
+      .filter((button) => !button.disabled);
+
+  syncToolbarTabStops(toolbar);
+
+  const onFocusIn = (event: FocusEvent) => {
+    const buttons = getButtons();
+    const target = event.target;
+    if (!(target instanceof HTMLButtonElement) || !buttons.includes(target)) return;
+    for (const button of buttons) {
+      button.tabIndex = button === target ? 0 : -1;
+    }
+  };
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    const buttons = getButtons();
     const current = buttons.indexOf(event.target as HTMLButtonElement);
-    if (current < 0) return;
+    if (current < 0 || buttons.length === 0) return;
     const rtl = getComputedStyle(toolbar).direction === 'rtl';
     let next: number;
     switch (event.key) {
@@ -73,7 +127,14 @@ export function installToolbarNavigation(toolbar: HTMLElement) {
     }
     event.preventDefault();
     buttons[(next + buttons.length) % buttons.length]?.focus();
-  });
+  };
+
+  toolbar.addEventListener('focusin', onFocusIn);
+  toolbar.addEventListener('keydown', onKeyDown);
+  return () => {
+    toolbar.removeEventListener('focusin', onFocusIn);
+    toolbar.removeEventListener('keydown', onKeyDown);
+  };
 }
 
 function formattingTooltip(state: EditorState): Tooltip | null {
@@ -93,7 +154,12 @@ const formatting = StateField.define<Tooltip | null>({
   provide: (field) => showTooltip.from(field),
 });
 
-function slashCommand(label: string, template: string, selection?: { from: number; to?: number }): Completion {
+function slashCommand(
+  label: string,
+  template: string,
+  selection?: { from: number; to?: number },
+  options?: { focusFirstTableCell?: boolean },
+): Completion {
   return {
     label,
     apply(view, completion, from, to) {
@@ -112,9 +178,11 @@ function slashCommand(label: string, template: string, selection?: { from: numbe
       const position = (offset: number) => start + offset + (template.slice(0, offset).match(/\n/g)?.length ?? 0) * indent;
       const anchor = position(selection?.from ?? template.length);
       const head = selection?.to === undefined ? anchor : position(selection.to);
+      const focusTable = options?.focusFirstTableCell && view.state.facet(interactiveTableEditorEnabled);
       view.dispatch({
         changes: { from, to, insert },
         selection: { anchor, head },
+        ...(focusTable ? { effects: focusTableCellEffect.of({ tablePos: start, row: 0, col: 0, caret: 'all' }) } : {}),
         annotations: [pickedCompletion.of(completion), isolateHistory.of('full')],
         userEvent: 'input.complete',
         scrollIntoView: true,
@@ -134,7 +202,7 @@ const slashCommands = [
   slashCommand('Note callout', '> [!note] Note\n> '),
   slashCommand('Danger callout', '> [!danger] Danger\n> '),
   slashCommand('Code block', '```\n\n```', { from: 4 }),
-  slashCommand('Table', '| Column A | Column B |\n| --- | --- |\n|  |  |', { from: 40 }),
+  slashCommand('Table', '| Column A | Column B |\n| --- | --- |\n|  |  |', { from: 2, to: 10 }, { focusFirstTableCell: true }),
   slashCommand('Divider', '---'),
 ];
 
@@ -188,7 +256,7 @@ const completeSlash = (openTemplate?: OpenTemplatePicker): CompletionSource => (
 
 export const styledActions = (openTemplate?: OpenTemplatePicker) => [
   formatting,
-  autocompletion({ override: [completeSlash(openTemplate), completeAttachment, completeWikilink, completeNoteTag], interactionDelay: 0 }),
+  notesAutocompletion([completeSlash(openTemplate), completeAttachment, completeWikilink, completeNoteTag, completeItemLink]),
   EditorView.contentAttributes.of({ 'aria-keyshortcuts': 'Alt+F10' }),
   keymap.of([
     {

@@ -24,6 +24,7 @@ function makePreferences(overrides: Partial<Preferences> = {}): Preferences {
     drive_root_layout: 'default',
     notes_layout: 'compact',
     notes_sort: 'modified',
+    notes_editor_width: 'standard',
     notes_attachment_destination: { location: 'note_folder' },
     notes_auto_update_links: true,
     notes_attachment_syntax: 'wiki',

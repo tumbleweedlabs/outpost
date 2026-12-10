@@ -144,7 +144,6 @@ export const SHELL_ALLOWED_SRC_IMPORTS = new Set([
   'src/notes/note-draft-store.ts',
   'src/notes/note-recovery.ts',
   'src/notes/search-adapter.ts',
-  'src/notes/today.ts',
   'src/notifications/web-push.ts',
   'src/realtime/use-workspace-events.ts',
   'src/routing/next.ts',

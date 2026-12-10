@@ -55,7 +55,7 @@ export const settingsGroups: { label: string; sections: SettingsSection[] }[] = 
         to: '/settings/calendar-contacts', keywords: ['sync', 'dav', 'caldav', 'carddav', 'google', 'icloud'] },
       { id: 'tasks', label: 'Tasks', icon: SquareCheckBig, to: '/settings/tasks',
         keywords: ['auto-archive', 'archive', 'reminders', 'board', 'columns', 'preferences'] },
-      { id: 'notes', label: 'Notes', icon: NotebookPen, to: '/settings/notes', keywords: ['note folders', 'attachments'] },
+      { id: 'notes', label: 'Notes', icon: NotebookPen, to: '/settings/notes', keywords: ['note folders', 'attachments', 'editor width'] },
     ],
   },
   {
@@ -100,6 +100,7 @@ export const settingsControls: SettingsControl[] = [
   { id: 'tasks-default-date-reminder', label: 'Default reminder for date-only tasks', section: 'tasks', hash: 'tasks-default-date-reminder', keywords: ['tasks', 'reminder', 'date-only', 'all-day'] },
   { id: 'tasks-date-reminder-time', label: 'Time of day for date-only reminders', section: 'tasks', hash: 'tasks-date-reminder-time', keywords: ['tasks', 'reminder', 'time', '9:00'] },
   { id: 'tasks-notifications', label: 'Tasks notifications', section: 'notifications', hash: 'tasks-notifications', keywords: ['tasks', 'reminders', 'desktop notifications', 'badge'] },
+  { id: 'notes-editor-width', label: 'Editor width', section: 'notes', hash: 'notes-editor-width', keywords: ['notes', 'editor', 'width', 'standard', 'wide', 'full width'] },
 ];
 
 export function settingsSection(id: string) {

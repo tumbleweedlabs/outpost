@@ -45,7 +45,7 @@ The non-modal, resizable right-edge drawer toggled with `Ctrl+]` that floats ove
 _Avoid_: Companion panel, productivity pane, right rail, sidecar, task drawer
 
 **Scratchpad**:
-The quick-capture Markdown pad available both inside Workbench and as a top-level entry in the Notes App Drawer. Stored privately on disk (`<data_dir>/scratchpads/<workspace_id>.md`) and mirrored in SQLite for backup/restore so it stays hidden from Drive and can never be accidentally deleted; edits stay live-synced across both views and across tabs, share the Notes rich-text formatting bar, and offer a one-click "Save as Note" action that promotes the Scratchpad into a new Note before clearing it.
+The quick-capture Markdown pad available both inside Workbench and as a top-level entry in the Notes App Drawer. Stored privately on disk (`<data_dir>/scratchpads/<workspace_id>.md`) and mirrored in SQLite for backup/restore so it stays hidden from Drive and can never be accidentally deleted; edits stay live-synced across both views and across tabs, share the Notes Markdown formatting bar (collapsing secondary insert controls like `@` Item Links, tables, and horizontal rules into a compact Insert menu inside Workbench), and offer a one-click "Save as Note" action that promotes the Scratchpad into a new Note before clearing it.
 _Avoid_: Scratch notes, sticky note, quick note
 
 **User Settings**:
@@ -99,6 +99,14 @@ The protected `Notes/` folder at the root of a Workspace’s active Storage Back
 A named field in a Note’s top-level YAML frontmatter. Notes search indexes property names, scalar values, and scalar list entries.
 _Avoid_: Vault, notebook
 
+**Pinned Notes**:
+The dedicated **Pinned** view in the Notes App Drawer (between **All notes** and **Scratchpad**) showing every live, non-trashed, non-hidden pinned Note across the Workspace's `Note Folder`s, paired with a live count badge. Pinning is stored in SQLite without modifying `.md` files, and pinned Notes also stay floated to the top of **All notes** and individual folder lists. Separate from **Pinned Message** in Mail.
+_Avoid_: Starred notes, favorite notes, sticky notes
+
+**Item Link**:
+An inline Markdown link (`[Label](outpost-item://<kind>/<id>)`) inserted via `@` autocomplete or the Formatting Bar `@` button in Notes, standalone Drive Markdown, and Scratchpad to reference a Contact, Email, Task, Calendar event, or Drive file. Distinct from MCP `outpost://` Resource URIs; picking a Note from `@` inside Notes or Scratchpad inserts a standard `[[Note]]` wikilink instead. Clicking an Item Link in Styled mode resolves live through the Workspace (healing moved Emails by Message-ID and Calendar events by UID), while public Share Links render it as inert plain text.
+_Avoid_: Smart link, mention link, cross-app wikilink
+
 **Calendar**:
 A collection of events inside a User's Workspace, either hosted locally by Outpost, synced from a Sync Connection, or subscribed via a read-only `.ics` feed URL.
 _Avoid_: Event store, schedule, feed
@@ -112,7 +120,7 @@ An external calendar and/or contact provider configuration (Google, iCloud, Fast
 _Avoid_: External account, provider account, integration, DAV source
 
 **Pinned Message**:
-A Mail conversation, or a single message when conversations aren't grouped, that a User has pinned so it stays at the top of the Inbox and All Inboxes. Kept only in Outpost, never synced over IMAP, and separate from Starred. Notes pinning is a different feature.
+A Mail conversation, or a single message when conversations aren't grouped, that a User has pinned so it stays at the top of the Inbox and All Inboxes. Kept only in Outpost, never synced over IMAP, and separate from Starred and **Pinned Notes**.
 _Avoid_: Starred, flagged, sticky
 
 **Sync Conflict**:
