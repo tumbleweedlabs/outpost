@@ -179,6 +179,9 @@ test.describe('Styled mode external links and autolinks', () => {
     const link = editor.getByRole('link', { name: 'Outpost Site' });
     await expect(link).toBeVisible();
 
+    const seenColorsByMode: Record<'light' | 'dark', Set<string>> = { light: new Set(), dark: new Set() };
+    const seenBgByMode: Record<'light' | 'dark', Set<string>> = { light: new Set(), dark: new Set() };
+
     for (const surface of ['inset', 'hybrid', 'flat'] as const) {
       for (const mode of ['light', 'dark'] as const) {
         await setPreferences(context, origin, { surface, mode });
@@ -189,21 +192,36 @@ test.describe('Styled mode external links and autolinks', () => {
         const metrics = await link.evaluate((el) => {
           const style = getComputedStyle(el);
           const rect = el.getBoundingClientRect();
+          const probe = document.createElement('span');
+          probe.style.color = 'var(--accent-text)';
+          document.body.append(probe);
+          const expectedAccent = getComputedStyle(probe).color;
+          probe.remove();
+          const editorSurface = el.closest('.notes-editor-surface');
+          const surfaceBg = editorSurface ? getComputedStyle(editorSurface).backgroundColor : '';
           return {
             width: rect.width,
             height: rect.height,
             textDecorationLine: style.textDecorationLine,
             color: style.color,
+            expectedAccent,
+            surfaceBg,
             docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
           };
         });
         expect(metrics.width).toBeGreaterThan(20);
         expect(metrics.height).toBeGreaterThan(10);
         expect(metrics.textDecorationLine).toContain('underline');
-        expect(metrics.color).toBeTruthy();
+        expect(metrics.color).toBe(metrics.expectedAccent);
+        expect(metrics.color).not.toBe(metrics.surfaceBg);
         expect(metrics.docOverflow).toBe(false);
+        seenColorsByMode[mode].add(metrics.color);
+        seenBgByMode[mode].add(metrics.surfaceBg);
       }
     }
+    // Light and dark modes resolve to distinct accent link colors and editor surface backgrounds.
+    expect([...seenColorsByMode.light][0]).not.toBe([...seenColorsByMode.dark][0]);
+    expect([...seenBgByMode.light][0]).not.toBe([...seenBgByMode.dark][0]);
 
     // Verify standalone Scratchpad also renders pretty clickable external links in Styled mode.
     await page.getByTestId('notes-nav-scratchpad').click();
