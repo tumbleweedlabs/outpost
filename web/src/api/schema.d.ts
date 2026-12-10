@@ -786,7 +786,10 @@ export interface paths {
         /** List Users */
         get: operations["listAdminUsers"];
         put?: never;
-        /** Create a User directly */
+        /**
+         * Create a User directly
+         * @description Requires recent Step-up Re-authentication. Optionally assigns a local directory or dedicated S3-compatible Storage Backend override at creation time. S3 assignments require ListBucket and GetObject at the effective prefix; Write and Delete are optional, and Delete requires Write.
+         */
         post: operations["createAdminUser"];
         delete?: never;
         options?: never;
@@ -8171,6 +8174,8 @@ export interface components {
             /** Format: email */
             email: string;
             password: string;
+            /** @description Optional Storage Backend override for the new Workspace. Omit or use backend "default" for the Instance default. */
+            storage?: components["schemas"]["StorageAssignment"];
             username?: string;
         };
         NoteAttachment: {
@@ -9846,6 +9851,17 @@ export interface components {
              */
             step_up_expires_at: string;
         };
+        StorageAssignment: {
+            /**
+             * @description Storage override mode. Omit to infer from local_root or s3.
+             * @enum {string}
+             */
+            backend?: "default" | "local" | "s3";
+            /** @description Existing absolute directory on the server. Leave empty to use the Instance default. */
+            local_root?: string;
+            /** @description Dedicated S3-compatible bucket/prefix override with credentials. */
+            s3?: components["schemas"]["StorageS3Assignment"];
+        };
         StorageBackendStatus: {
             /** @description Plain-language status or redacted failure summary. */
             detail: string;
@@ -9882,6 +9898,19 @@ export interface components {
             category: "files" | "photos" | "music" | "videos" | "notes" | "trash" | "root" | "custom";
             /** @description Custom top-level folder name, returned only to the Workspace owner. */
             folder_name?: string;
+        };
+        StorageS3Assignment: {
+            access_key_id?: string;
+            bucket: string;
+            /** @description Allow removals and relocations. Requires write. */
+            delete?: boolean;
+            endpoint: string;
+            path_style?: boolean;
+            prefix?: string;
+            region?: string;
+            secret_access_key?: string;
+            /** @description Allow uploads and edits. Read access is required. */
+            write?: boolean;
         };
         StorageSettingsPatch: {
             access_key_id?: string;
@@ -14807,8 +14836,44 @@ export interface operations {
                     "application/json": components["schemas"]["AdminUserRepresentation"];
                 };
             };
-            /** @description Error */
-            default: {
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
