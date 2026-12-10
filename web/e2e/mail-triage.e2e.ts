@@ -1292,3 +1292,149 @@ test('groups Inbox by collapsible Pinned and date headers, keeps collapsed rows 
   expect(searchUnread.subjectColor).toBe(searchUnread.accentText);
   expect(searchUnread.subjectIndent).toBe('0px');
 });
+
+test('toggles collapse/expand all date sections without collapsing Pinned, clears hidden selection, and hides when ineligible', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, {
+    mail_mark_read_delay: 'manual',
+    mail_conversation_grouping: false,
+    calendar_timezone: 'UTC',
+    calendar_week_start: 'sunday',
+  });
+
+  // Anchor dates to UTC calendar days, keeping Today rows in the past except in the first 2 minutes after UTC midnight.
+  const now = new Date();
+  const utcMidnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const olderDate1 = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 2, 16, 12, 0, 0));
+  const olderDate2 = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 2, 15, 12, 0, 0));
+
+  const inboxMessages = [
+    { subject: 'Today alpha', date: new Date(Math.max(utcMidnight + 2 * 60_000, now.getTime() - 60_000)).toISOString() },
+    { subject: 'Today beta', date: new Date(Math.max(utcMidnight + 1 * 60_000, now.getTime() - 120_000)).toISOString() },
+    { subject: 'Yesterday gamma', date: new Date(utcMidnight - 10 * 3_600_000).toISOString() },
+    { subject: 'Pinned older one', date: olderDate1.toISOString() },
+    { subject: 'Pinned older two', date: olderDate2.toISOString() },
+  ];
+  for (const [index, msg] of inboxMessages.entries()) {
+    await fakeMail.deliverMessage({
+      from: 'Rowan Park <rowan@grove.example>',
+      to: [fakeMail.username],
+      subject: msg.subject,
+      body: `Body for ${msg.subject}.`,
+      headers: { 'Message-ID': `<collapse-all-${index}@grove.example>` },
+      date: msg.date,
+    });
+  }
+  // Sent has only 1 date section so the toggle button must be hidden there.
+  await fakeMail.deliverMessage({
+    mailbox: 'Sent',
+    from: fakeMail.username,
+    to: ['rowan@grove.example'],
+    subject: 'Single date sent note',
+    body: 'Only today.',
+    headers: { 'Message-ID': '<collapse-all-sent@grove.example>' },
+    date: new Date(Math.max(utcMidnight + 3 * 60_000, now.getTime() - 30_000)).toISOString(),
+  });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  const readingPane = page.getByTestId('mail-reading-pane');
+  const rows = listPane.locator('.mail-message-row');
+  const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
+  const item = (subject: string) => listPane.locator('.mail-row-item', { hasText: subject });
+  const openRow = listPane.locator('.mail-message-row[aria-current="true"]');
+  const bulkBar = page.getByTestId('mail-bulk-bar');
+  const toggleAll = listPane.getByTestId('mail-toggle-all-date-sections');
+
+  await expect(rows).toHaveCount(5);
+  await expect(toggleAll).toBeVisible();
+  await expect(toggleAll).toHaveAccessibleName('Collapse all date sections');
+
+  // Verify the header toggle aligns cleanly on the same row as the other list header buttons.
+  const headingBox = (await listPane.getByRole('heading', { name: 'Inbox', exact: true }).boundingBox())!;
+  const toggleBox = (await toggleAll.boundingBox())!;
+  expect(Math.abs(Math.round(toggleBox.y + toggleBox.height / 2) - Math.round(headingBox.y + headingBox.height / 2))).toBeLessThanOrEqual(2);
+
+  // Pin both older messages so Inbox has Pinned + 2 date sections (Today, Yesterday).
+  const actions = readingPane.getByRole('toolbar', { name: 'Message actions' });
+  await row('Pinned older one').click();
+  await actions.getByRole('button', { name: 'Pin', exact: true }).click();
+  await row('Pinned older two').click();
+  await actions.getByRole('button', { name: 'Pin', exact: true }).click();
+  await expect(listPane.getByTestId('mail-group-toggle-pinned')).toHaveAttribute('aria-expanded', 'true');
+  await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveAttribute('aria-expanded', 'true');
+  await expect(listPane.getByTestId('mail-group-toggle-yesterday')).toHaveAttribute('aria-expanded', 'true');
+
+  // Select a row inside Today, then click Collapse all date sections.
+  await row('Today alpha').click();
+  await expect(item('Today alpha')).toHaveAttribute('data-selected', 'true');
+
+  await toggleAll.click();
+  await expect(toggleAll).toHaveAccessibleName('Expand all date sections');
+  await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveAttribute('aria-expanded', 'false');
+  await expect(listPane.getByTestId('mail-group-toggle-yesterday')).toHaveAttribute('aria-expanded', 'false');
+  // Pinned stays open, hidden date rows are gone, and hidden selection is cleared.
+  await expect(listPane.getByTestId('mail-group-toggle-pinned')).toHaveAttribute('aria-expanded', 'true');
+  await expect(rows).toHaveCount(2);
+  await expect(row('Pinned older one')).toBeVisible();
+  await expect(row('Pinned older two')).toBeVisible();
+  await expect(bulkBar).toHaveCount(0);
+
+  // j/k, Shift-range select, and Ctrl/Cmd+A operate strictly on visible Pinned rows, never hidden date rows.
+  await row('Pinned older two').click();
+  await expect(openRow).toContainText('Pinned older two');
+  await page.keyboard.press('j');
+  await expect(openRow).toContainText('Pinned older one');
+  await page.keyboard.press('j');
+  await expect(openRow).toContainText('Pinned older one');
+  await page.keyboard.press('k');
+  await expect(openRow).toContainText('Pinned older two');
+  await row('Pinned older one').click({ modifiers: ['Shift'] });
+  await expect(bulkBar).toContainText('2 selected');
+  await bulkBar.getByRole('button', { name: 'Clear selection' }).click();
+  await page.keyboard.press('ControlOrMeta+a');
+  await expect(bulkBar).toContainText('2 selected');
+  await bulkBar.getByRole('button', { name: 'Clear selection' }).click();
+
+  // Expand all date sections restores Today & Yesterday without resurrecting cleared selection.
+  await toggleAll.click();
+  await expect(toggleAll).toHaveAccessibleName('Collapse all date sections');
+  await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveAttribute('aria-expanded', 'true');
+  await expect(listPane.getByTestId('mail-group-toggle-yesterday')).toHaveAttribute('aria-expanded', 'true');
+  await expect(rows).toHaveCount(5);
+  await expect(item('Today alpha')).not.toHaveAttribute('data-selected', 'true');
+  await expect(item('Yesterday gamma')).not.toHaveAttribute('data-selected', 'true');
+
+  // Partially collapsing one date section keeps the button as "Collapse all date sections" until all are collapsed.
+  await listPane.getByTestId('mail-group-toggle-today').click();
+  await expect(toggleAll).toHaveAccessibleName('Collapse all date sections');
+  await toggleAll.click();
+  await expect(toggleAll).toHaveAccessibleName('Expand all date sections');
+  await expect(listPane.getByTestId('mail-group-toggle-yesterday')).toHaveAttribute('aria-expanded', 'false');
+
+  // Hidden in Search, single-date views (Sent), Drafts, and Scheduled.
+  await searchIn(page, 'mail', 'Today');
+  await expect(page.getByTestId('mail-search-results')).toBeVisible();
+  await expect(toggleAll).toHaveCount(0);
+
+  const sidebar = page.getByTestId('mail-sidebar');
+  const accountNav = sidebar.getByRole('navigation', { name: 'Mail Accounts' });
+  const unifiedNav = sidebar.getByRole('navigation', { name: 'Unified views' });
+
+  await accountNav.getByRole('button', { name: /^Sent\b/ }).click();
+  await expect(listPane.getByRole('button', { name: /Single date sent note/ })).toBeVisible();
+  await expect(toggleAll).toHaveCount(0);
+
+  await unifiedNav.getByRole('button', { name: /^Drafts\b/ }).click();
+  await expect(page.getByTestId('mail-toggle-all-date-sections')).toHaveCount(0);
+
+  await unifiedNav.getByRole('button', { name: /^Scheduled\b/ }).click();
+  await expect(page.getByTestId('mail-toggle-all-date-sections')).toHaveCount(0);
+});

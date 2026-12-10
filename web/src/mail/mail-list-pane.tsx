@@ -1,5 +1,15 @@
 import { Link } from '@tanstack/react-router';
-import { AlertTriangle, ChevronDown, ChevronRight, Paperclip, Pin, RefreshCw, Star } from 'lucide-react';
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Paperclip,
+  Pin,
+  RefreshCw,
+  Star,
+} from 'lucide-react';
 import { Fragment, useMemo, useRef, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import type { SelectionController } from '../components/selection';
 import { ContextMenu, ContextMenuActionList } from '../components/ui/context-menu';
@@ -44,6 +54,7 @@ interface MailListPaneProps {
   conversationToggleReadRef: RefObject<(() => void) | null>;
   onOpenFolderDialog: (state: FolderDialogState) => void;
   onToggleSection: (sectionKey: string) => void;
+  onToggleAllDateSections: () => void;
   onPrintRow: (row: ListRow) => void;
 }
 
@@ -66,6 +77,7 @@ export function MailListPane({
   conversationToggleReadRef,
   onOpenFolderDialog,
   onToggleSection,
+  onToggleAllDateSections,
   onPrintRow,
 }: MailListPaneProps) {
   const {
@@ -84,6 +96,8 @@ export function MailListPane({
     listQuery,
     grouped,
     sections,
+    dateSectionCount,
+    allDateSectionsCollapsed,
     collapsedSectionKeys,
     hasLoadedRows,
     visibleRows,
@@ -99,6 +113,13 @@ export function MailListPane({
   const senderPhotoTargets = useMemo(
     () => visibleRows.map((row) => ({ email: row.primarySender?.address, messageID: row.messageID })),
     [visibleRows],
+  );
+  // Pause automatic pagination while every date section is collapsed so
+  // shrinking the list never pulls `MailListEnd` into view and triggers
+  // background page loads of older mail.
+  const pagedList = useMemo(
+    () => (allDateSectionsCollapsed ? { ...listQuery, hasNextPage: false } : listQuery),
+    [allDateSectionsCollapsed, listQuery],
   );
   const senderPhotos = useMailSenderPhotos(
     userID,
@@ -231,6 +252,14 @@ export function MailListPane({
           }}
         />
         <MailDensityMenu prefs={rowDensity} />
+        {dateSectionCount >= 2 && (
+          <IconButton
+            icon={allDateSectionsCollapsed ? ChevronsUpDown : ChevronsDownUp}
+            label={allDateSectionsCollapsed ? 'Expand all date sections' : 'Collapse all date sections'}
+            data-testid="mail-toggle-all-date-sections"
+            onClick={onToggleAllDateSections}
+          />
+        )}
         <IconButton
           icon={RefreshCw}
           label="Sync now"
@@ -514,9 +543,9 @@ export function MailListPane({
               })()}
             </ul>
             <MailListEnd
-              list={listQuery}
+              list={pagedList}
               loading="Loading older mail…"
-              end={(listQuery.data?.pages.length ?? 0) > 1 ? 'No more mail' : undefined}
+              end={!allDateSectionsCollapsed && (listQuery.data?.pages.length ?? 0) > 1 ? 'No more mail' : undefined}
             />
           </div>
         )}
