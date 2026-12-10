@@ -95,16 +95,17 @@ type OAuthMeta struct {
 
 // MetaResponseBody is the payload of unauthenticated GET /api/v1/meta.
 type MetaResponseBody struct {
-	InstanceName        string    `json:"instance_name" doc:"Human-readable display name of the Instance."`
-	ServerVersion       string    `json:"server_version" doc:"Running Outpost server version."`
-	APIVersion          string    `json:"api_version" doc:"Current major HTTP API version."`
-	MinClientAPIVersion string    `json:"min_client_api_version" doc:"Minimum client API version supported by this Instance."`
-	Initialized         bool      `json:"initialized" doc:"True once initial Admin setup has been completed."`
-	LoginModes          []string  `json:"login_modes" doc:"Enabled login modes (built_in, oidc)."`
-	RegistrationMode    string    `json:"registration_mode" enum:"invite_only,open" doc:"Instance registration policy (invite_only or open)."`
-	OIDC                OIDCMeta  `json:"oidc" doc:"External OIDC availability and public display metadata."`
-	OAuth               OAuthMeta `json:"oauth" doc:"OAuth 2.0 PKCE discovery endpoints."`
-	InsecureHTTPWarning bool      `json:"insecure_http_warning" doc:"True when OUTPOST_PUBLIC_URL uses http:// on a non-loopback host."`
+	InstanceName          string    `json:"instance_name" doc:"Human-readable display name of the Instance."`
+	ServerVersion         string    `json:"server_version" doc:"Running Outpost server version."`
+	APIVersion            string    `json:"api_version" doc:"Current major HTTP API version."`
+	MinClientAPIVersion   string    `json:"min_client_api_version" doc:"Minimum client API version supported by this Instance."`
+	Initialized           bool      `json:"initialized" doc:"True once initial Admin setup has been completed."`
+	LoginModes            []string  `json:"login_modes" doc:"Enabled login modes (built_in, oidc)."`
+	ForgotPasswordEnabled bool      `json:"forgot_password_enabled" doc:"True when signed-out Users can request a password reset email from /login."`
+	RegistrationMode      string    `json:"registration_mode" enum:"invite_only,open" doc:"Instance registration policy (invite_only or open)."`
+	OIDC                  OIDCMeta  `json:"oidc" doc:"External OIDC availability and public display metadata."`
+	OAuth                 OAuthMeta `json:"oauth" doc:"OAuth 2.0 PKCE discovery endpoints."`
+	InsecureHTTPWarning   bool      `json:"insecure_http_warning" doc:"True when OUTPOST_PUBLIC_URL uses http:// on a non-loopback host."`
 }
 
 type OIDCMeta struct {
@@ -281,16 +282,19 @@ func NewRouter(deps Dependencies) (*Router, error) {
 		if initialized && cur != nil && cur.OIDCEnabled() {
 			oidcMeta = OIDCMeta{Available: true, DisplayName: cur.OIDC.DisplayName, StartEndpoint: baseURL + auth.OIDCStartPath}
 		}
+		forgotPasswordEnabled := initialized && cur != nil && cur.BuiltInLoginEnabled() &&
+			deps.Mailer != nil && deps.Mailer() != nil && deps.Mailer().Configured()
 		return &metaOutput{
 			Body: MetaResponseBody{
-				InstanceName:        instanceName,
-				ServerVersion:       version.ServerVersion,
-				APIVersion:          version.APIVersion,
-				MinClientAPIVersion: version.MinClientAPIVersion,
-				Initialized:         initialized,
-				LoginModes:          loginModes,
-				OIDC:                oidcMeta,
-				RegistrationMode:    registrationMode,
+				InstanceName:          instanceName,
+				ServerVersion:         version.ServerVersion,
+				APIVersion:            version.APIVersion,
+				MinClientAPIVersion:   version.MinClientAPIVersion,
+				Initialized:           initialized,
+				LoginModes:            loginModes,
+				ForgotPasswordEnabled: forgotPasswordEnabled,
+				OIDC:                  oidcMeta,
+				RegistrationMode:      registrationMode,
 				OAuth: OAuthMeta{
 					AuthorizationEndpoint: baseURL + auth.OAuthAuthorizePath,
 					TokenEndpoint:         baseURL + auth.OAuthTokenPath,

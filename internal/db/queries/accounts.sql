@@ -99,10 +99,19 @@ DELETE FROM invites WHERE email = ?;
 -- name: DeleteUserMFAChallenges :exec
 DELETE FROM mfa_challenges WHERE user_id = ?;
 
+-- name: GetUserWithWorkspaceByEmail :one
+SELECT u.id, u.email, u.username, u.display_name, u.password_hash,
+    u.is_admin, u.status, u.storage_slug, u.totp_enabled,
+    u.totp_secret_encrypted, u.totp_pending_secret_encrypted, u.totp_last_used_step,
+    u.created_at, u.updated_at, u.auth_generation, w.id AS workspace_id
+FROM users u
+JOIN workspaces w ON w.user_id = u.id
+WHERE u.email = ?;
+
 -- name: InsertResetLink :exec
-INSERT INTO user_reset_links (id, user_id, kind, token_hash, expires_at)
-VALUES (?, ?, ?, ?, ?)
-ON CONFLICT(user_id, kind) DO UPDATE SET
+INSERT INTO user_reset_links (id, user_id, kind, source, token_hash, expires_at)
+VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT(user_id, kind, source) DO UPDATE SET
     id = excluded.id, token_hash = excluded.token_hash, expires_at = excluded.expires_at;
 
 -- name: GetResetLinkByID :one

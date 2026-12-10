@@ -107,6 +107,18 @@ type registerUserInput struct {
 	}
 }
 
+type requestPasswordResetInput struct {
+	Body struct {
+		Email string `json:"email" format:"email" maxLength:"254" doc:"Account email address."`
+	}
+}
+
+type requestPasswordResetOutput struct {
+	Body struct {
+		Message string `json:"message" doc:"Uniform confirmation message."`
+	}
+}
+
 type redeemResetLinkInput struct {
 	Kind string `path:"kind" enum:"password,totp"`
 	Body struct {
@@ -331,9 +343,27 @@ func registerPublicAccountRoutes(api huma.API, deps Dependencies) {
 		return adminUserResponse(user), nil
 	})
 
+	requestReset := accountOperation("requestPasswordReset", http.MethodPost, "/api/v1/auth/password-reset/request", "Request a self-service password reset email", "Authentication")
+	requestReset.Security = nil
+	requestReset.DefaultStatus = http.StatusAccepted
+	requestReset.Errors = []int{http.StatusForbidden, http.StatusUnprocessableEntity, http.StatusTooManyRequests}
+	huma.Register(api, requestReset, func(ctx context.Context, input *requestPasswordResetInput) (*requestPasswordResetOutput, error) {
+		svc, err := availableAuth(deps)
+		if err != nil {
+			return nil, err
+		}
+		if err := svc.RequestPasswordReset(ctx, input.Body.Email, ClientInfoFromContext(ctx).IP); err != nil {
+			return nil, mapAuthError(ctx, deps.Logger, err)
+		}
+		out := &requestPasswordResetOutput{}
+		out.Body.Message = auth.PasswordResetRequestMessage
+		return out, nil
+	})
+
 	reset := accountOperation("redeemResetLink", http.MethodPost, "/api/v1/auth/reset/{kind}", "Redeem a password or TOTP reset link", "Authentication")
 	reset.Security = nil
 	reset.DefaultStatus = http.StatusNoContent
+	reset.Errors = []int{http.StatusUnprocessableEntity, http.StatusTooManyRequests}
 	huma.Register(api, reset, func(ctx context.Context, input *redeemResetLinkInput) (*struct{}, error) {
 		svc, err := availableAuth(deps)
 		if err != nil {

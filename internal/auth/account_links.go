@@ -16,11 +16,18 @@ import (
 
 type ResetKind string
 
+type ResetSource string
+
 const (
-	ResetPassword ResetKind = "password"
-	ResetTOTP     ResetKind = "totp"
-	inviteTTL               = 72 * time.Hour
-	resetTTL                = time.Hour
+	ResetPassword               ResetKind   = "password"
+	ResetTOTP                   ResetKind   = "totp"
+	ResetSourceAdmin            ResetSource = "admin"
+	ResetSourceSelf             ResetSource = "self"
+	ResetEmailSourceAdmin                   = "admin_reset"
+	ResetEmailSourceSelf                    = string(ResetSourceSelf)
+	PasswordResetRequestMessage             = "If an active account with a local password matches that address, we sent a password reset link."
+	inviteTTL                               = 72 * time.Hour
+	resetTTL                                = time.Hour
 )
 
 // The audit codes for reset links, spelled out so the audit label test sees them.
@@ -393,7 +400,7 @@ func (s *Service) CreateResetLink(ctx context.Context, p *authctx.Principal, use
 		now := s.clock.Now().UTC()
 		expiry := now.Add(resetTTL)
 		if err := q.InsertResetLink(ctx, sqlcgen.InsertResetLinkParams{
-			ID: resetID, UserID: userID, Kind: string(kind), TokenHash: hashOpaqueToken("reset:"+string(kind), token), ExpiresAt: db.FormatTime(expiry),
+			ID: resetID, UserID: userID, Kind: string(kind), Source: string(ResetSourceAdmin), TokenHash: hashOpaqueToken("reset:"+string(kind), token), ExpiresAt: db.FormatTime(expiry),
 		}); err != nil {
 			return err
 		}
@@ -408,7 +415,7 @@ func (s *Service) CreateResetLink(ctx context.Context, p *authctx.Principal, use
 				RecipientEmail: user.Email,
 				LinkURL:        linkURL,
 				ExpiresAt:      expiry,
-				Source:         "admin_reset",
+				Source:         ResetEmailSourceAdmin,
 			}); err != nil {
 				return err
 			}
@@ -425,7 +432,98 @@ func (s *Service) CreateResetLink(ctx context.Context, p *authctx.Principal, use
 	return out, err
 }
 
+func (s *Service) RequestPasswordReset(ctx context.Context, rawEmail, clientIP string) error {
+	cfg := s.cfgFn()
+	queue := s.emailQueue()
+	if !s.IsInitialized(ctx) || cfg == nil || !cfg.BuiltInLoginEnabled() || queue == nil || !queue.SMTPConfigured() {
+		return ErrPasswordResetDisabled
+	}
+	email, err := normalizeAndValidateEmail(rawEmail)
+	if err != nil {
+		return err
+	}
+	if allowed, retryAfter := s.resetRequestLimiter.Allow(clientIP, email); !allowed {
+		return &RateLimitedError{
+			RetryAfter: retryAfter,
+			Message:    "too many password reset requests; please try again later",
+		}
+	}
+	token, err := generateOpaqueToken(32)
+	if err != nil {
+		return err
+	}
+	resetID, err := id.New(id.PrefixResetToken)
+	if err != nil {
+		return err
+	}
+	return s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		initialized, err := q.HasBootstrapRecord(ctx)
+		if err != nil {
+			return err
+		}
+		loginMode, err := s.liveAuthSetting(ctx, q, "auth.login_mode")
+		if err != nil {
+			return err
+		}
+		liveQueue := s.emailQueue()
+		if initialized == 0 || loginMode == "oidc_only" || liveQueue == nil || !liveQueue.SMTPConfigured() {
+			return ErrPasswordResetDisabled
+		}
+		row, err := q.GetUserWithWorkspaceByEmail(ctx, email)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if row.Status != "active" || !row.PasswordHash.Valid || row.PasswordHash.String == "" {
+			return nil
+		}
+		now := s.clock.Now().UTC()
+		expiry := now.Add(resetTTL)
+		if err := q.InsertResetLink(ctx, sqlcgen.InsertResetLinkParams{
+			ID:        resetID,
+			UserID:    row.ID,
+			Kind:      string(ResetPassword),
+			Source:    string(ResetSourceSelf),
+			TokenHash: hashOpaqueToken("reset:"+string(ResetPassword), token),
+			ExpiresAt: db.FormatTime(expiry),
+		}); err != nil {
+			return err
+		}
+		linkURL := s.accountLink(token, "reset", string(ResetPassword))
+		if err := liveQueue.EnqueueResetLinkEmailTx(ctx, q, ResetLinkEmailRequest{
+			ResetLinkID:    resetID,
+			Kind:           ResetPassword,
+			UserID:         row.ID,
+			WorkspaceID:    row.WorkspaceID,
+			RecipientEmail: row.Email,
+			LinkURL:        linkURL,
+			ExpiresAt:      expiry,
+			Source:         ResetEmailSourceSelf,
+		}); err != nil {
+			return err
+		}
+		return insertAuditLog(ctx, q, db.FormatTime(now), auditEntry{
+			WorkspaceID: row.WorkspaceID,
+			ActorType:   "anonymous",
+			ActorID:     "anonymous",
+			Action:      "auth.password_reset_requested",
+			TargetType:  "user",
+			TargetID:    row.ID,
+			ClientIP:    clientIP,
+			Metadata:    map[string]any{"source": string(ResetSourceSelf)},
+		})
+	})
+}
+
 func (s *Service) RedeemResetLink(ctx context.Context, kind ResetKind, token, password, clientIP string) error {
+	if allowed, retryAfter := s.resetRedeemLimiter.Allow(clientIP); !allowed {
+		return &RateLimitedError{
+			RetryAfter: retryAfter,
+			Message:    "too many reset attempts; please try again later",
+		}
+	}
 	if kind != ResetPassword && kind != ResetTOTP {
 		return ErrInvalidAccountLink
 	}

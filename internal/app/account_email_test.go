@@ -773,3 +773,438 @@ func TestAccountEmailFailureAuditsAndCopyableURLStillWorks(t *testing.T) {
 		t.Fatalf("expected deleted user's reset-link email jobs to be removed, found %d", remaining)
 	}
 }
+
+const passwordResetRequestPath = "/api/v1/auth/password-reset/request"
+
+func extractResetTokenFromEmailBody(t *testing.T, body, linkPrefix string) string {
+	t.Helper()
+	prefix := linkPrefix + "#token="
+	_, rest, ok := strings.Cut(body, prefix)
+	if !ok {
+		t.Fatalf("reset email body missing link prefix %q:\n%s", prefix, body)
+	}
+	token := strings.Fields(rest)[0]
+	if token == "" {
+		t.Fatalf("reset email body had empty token after %q:\n%s", prefix, body)
+	}
+	return token
+}
+
+func TestAccountEmailForgotPasswordCapabilityAndUniformResponse(t *testing.T) {
+	t.Parallel()
+
+	// 1. Uninitialized Instance: forgot_password_enabled is false and request returns 403.
+	uninit := testutil.NewTestInstance(t)
+	resp, metaRaw := doJSONReq(t, uninit, http.MethodGet, "/api/v1/meta", nil, nil, nil)
+	assertAccountStatus(t, resp, metaRaw, http.StatusOK, "")
+	var meta httpapi.MetaResponseBody
+	if err := json.Unmarshal(metaRaw, &meta); err != nil {
+		t.Fatalf("decode uninit meta: %v", err)
+	}
+	if meta.ForgotPasswordEnabled {
+		t.Fatalf("expected forgot_password_enabled=false on uninitialized instance, got true")
+	}
+	resp, body := doJSONReq(t, uninit, http.MethodPost, passwordResetRequestPath, map[string]string{
+		"email": "someone@example.test",
+	}, nil, nil)
+	assertAccountStatus(t, resp, body, http.StatusForbidden, "password_reset_disabled")
+
+	// 2. Initialized Instance without SMTP: forgot_password_enabled is false and request returns 403.
+	fake, err := fakemail.Start(fakemail.Options{
+		EnablePlain:     true,
+		SMTPAllowNoAuth: true,
+	})
+	if err != nil {
+		t.Fatalf("fakemail.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = fake.Close() })
+	plainHost, plainPortRaw, err := net.SplitHostPort(fake.SMTPPlainAddr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainPort, _ := strconv.Atoi(plainPortRaw)
+
+	f := newIsolationFixture(
+		t,
+		testutil.WithEnv(map[string]string{
+			"OUTPOST_INSTANCE_NAME": "Northwind Outpost",
+			"OUTPOST_PUBLIC_URL":    "https://outpost.example.test",
+		}),
+	)
+
+	resp, metaRaw = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/meta", nil, nil, nil)
+	assertAccountStatus(t, resp, metaRaw, http.StatusOK, "")
+	meta = httpapi.MetaResponseBody{}
+	if err := json.Unmarshal(metaRaw, &meta); err != nil {
+		t.Fatalf("decode meta before smtp: %v", err)
+	}
+	if meta.ForgotPasswordEnabled {
+		t.Fatalf("expected forgot_password_enabled=false when SMTP is unconfigured")
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, passwordResetRequestPath, map[string]string{
+		"email": f.alice.Email,
+	}, nil, nil)
+	assertAccountStatus(t, resp, body, http.StatusForbidden, "password_reset_disabled")
+
+	// 3. Configure SMTP -> forgot_password_enabled becomes true without exposing raw SMTP config.
+	configureAccountEmailSMTP(t, f, plainHost, plainPort, "local_bridge", "", "")
+	resp, metaRaw = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/meta", nil, nil, nil)
+	assertAccountStatus(t, resp, metaRaw, http.StatusOK, "")
+	meta = httpapi.MetaResponseBody{}
+	if err := json.Unmarshal(metaRaw, &meta); err != nil {
+		t.Fatalf("decode meta after smtp: %v", err)
+	}
+	if !meta.ForgotPasswordEnabled {
+		t.Fatalf("expected forgot_password_enabled=true when built-in login and SMTP are enabled")
+	}
+	for _, secret := range []string{"outpost@example.test", "local_bridge", plainHost, strconv.Itoa(plainPort)} {
+		if strings.Contains(string(metaRaw), secret) {
+			t.Fatalf("GET /api/v1/meta exposed raw SMTP detail %q: %s", secret, metaRaw)
+		}
+	}
+
+	// 4. Built-in login disabled (oidc_only) -> forgot_password_enabled becomes false and request returns 403.
+	if err := f.ti.DB.SetOperationalSetting(t.Context(), "auth.oidc_issuer", "https://idp.example.test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ti.DB.SetOperationalSetting(t.Context(), "auth.oidc_client_id", "outpost-client"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ti.DB.SetOperationalSetting(t.Context(), "auth.oidc_client_secret", "outpost-secret"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ti.DB.SetOperationalSetting(t.Context(), "auth.login_mode", "oidc_only"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ti.Instance.ReloadConfig(t.Context()); err != nil {
+		t.Fatalf("ReloadConfig(oidc_only): %v", err)
+	}
+	resp, metaRaw = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/meta", nil, nil, nil)
+	assertAccountStatus(t, resp, metaRaw, http.StatusOK, "")
+	meta = httpapi.MetaResponseBody{}
+	if err := json.Unmarshal(metaRaw, &meta); err != nil {
+		t.Fatalf("decode meta oidc_only: %v", err)
+	}
+	if meta.ForgotPasswordEnabled {
+		t.Fatalf("expected forgot_password_enabled=false under oidc_only")
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, passwordResetRequestPath, map[string]string{
+		"email": f.alice.Email,
+	}, nil, nil)
+	assertAccountStatus(t, resp, body, http.StatusForbidden, "password_reset_disabled")
+
+	// Restore built_in login mode.
+	if err := f.ti.DB.SetOperationalSetting(t.Context(), "auth.login_mode", "built_in"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ti.Instance.ReloadConfig(t.Context()); err != nil {
+		t.Fatalf("ReloadConfig(built_in): %v", err)
+	}
+
+	// 5. Uniform 202 Accepted response for unknown, suspended, OIDC-only, and active local-password accounts.
+	watcher := newAccountEmailJobWatcher(t, f)
+	headers := sameOriginHeaders(f.ti)
+
+	suspendedUser := f.createUser(t, "suspended-reset")
+	resp, suspRaw := doJSONReq(t, f.ti, http.MethodPatch, adminUserPath+"/"+suspendedUser.ID, map[string]any{
+		"status": "suspended",
+	}, f.adminCookie, headers)
+	assertAccountStatus(t, resp, suspRaw, http.StatusOK, "")
+
+	oidcOnlyUser := f.createUser(t, "oidc-only-reset")
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `UPDATE users SET password_hash = NULL WHERE id = ?`, oidcOnlyUser.ID); err != nil {
+		t.Fatalf("clear password_hash for OIDC-only user: %v", err)
+	}
+
+	wantBody := map[string]string{"message": auth.PasswordResetRequestMessage}
+	for _, tc := range []struct {
+		name  string
+		email string
+	}{
+		{"unknown", "nobody@example.test"},
+		{"suspended", suspendedUser.Email},
+		{"oidc_only", oidcOnlyUser.Email},
+	} {
+		resp, raw := doJSONReq(t, f.ti, http.MethodPost, passwordResetRequestPath, map[string]string{
+			"email": tc.email,
+		}, nil, nil)
+		assertAccountStatus(t, resp, raw, http.StatusAccepted, "")
+		var got map[string]string
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatalf("%s: decode 202 body: %v", tc.name, err)
+		}
+		if got["message"] != wantBody["message"] {
+			t.Fatalf("%s: message = %q, want %q", tc.name, got["message"], wantBody["message"])
+		}
+	}
+	if got := countAccountEmailJobs(t, f.ti, app.JobKindSendPasswordResetEmail); got != 0 {
+		t.Fatalf("expected 0 password reset email jobs for non-eligible accounts, got %d", got)
+	}
+	if len(fake.SMTPMessages()) != 0 {
+		t.Fatalf("expected 0 SMTP messages for non-eligible accounts, got %d", len(fake.SMTPMessages()))
+	}
+
+	// Active local-password user (case-insensitive email): 202, job queued, audit logged, email delivered & redeemable.
+	resp, activeRaw := doJSONReq(t, f.ti, http.MethodPost, passwordResetRequestPath, map[string]string{
+		"email": strings.ToUpper(f.alice.Email),
+	}, nil, nil)
+	assertAccountStatus(t, resp, activeRaw, http.StatusAccepted, "")
+	var activeResp map[string]string
+	if err := json.Unmarshal(activeRaw, &activeResp); err != nil {
+		t.Fatalf("decode active 202 body: %v", err)
+	}
+	if activeResp["message"] != wantBody["message"] {
+		t.Fatalf("active message = %q, want %q", activeResp["message"], wantBody["message"])
+	}
+	if n, metaJSON := countAuditActionForTarget(t, f.ti, "auth.password_reset_requested", "user", f.alice.ID); n != 1 || !strings.Contains(metaJSON, `"self"`) {
+		t.Fatalf("unexpected auth.password_reset_requested audit: count=%d meta=%s", n, metaJSON)
+	}
+
+	msgs, err := fake.WaitSMTPMessages(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(msgs[0].To, []string{f.alice.Email}) {
+		t.Fatalf("unexpected SMTP recipient: %+v", msgs[0].To)
+	}
+	_, emailBody := decodeSMTPBody(t, msgs[0].Data)
+	token := extractResetTokenFromEmailBody(t, emailBody, "https://outpost.example.test/reset/password")
+
+	jobID := latestAccountEmailJobID(t, f.ti, app.JobKindSendPasswordResetEmail)
+	_, _, jobPayload, _ := watcher.wait(t, jobID, "succeeded", 1)
+	if jobPayload != "{}" {
+		t.Fatalf("expected succeeded self-service reset job payload cleared, got %q", jobPayload)
+	}
+
+	// Redeem the emailed link and confirm the new password works while the old one fails.
+	const newPassword = "new self-service password 123"
+	resp, redeemRaw := doJSONReq(t, f.ti, http.MethodPost, "/api/v1/auth/reset/password", map[string]string{
+		"token":    token,
+		"password": newPassword,
+	}, nil, nil)
+	assertAccountStatus(t, resp, redeemRaw, http.StatusNoContent, "")
+
+	resp, oldLoginRaw := doJSONReq(t, f.ti, http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"identifier": f.alice.Email,
+		"password":   isolationPassword,
+	}, nil, nil)
+	assertAccountStatus(t, resp, oldLoginRaw, http.StatusUnauthorized, "invalid_credentials")
+
+	resp, newLoginRaw := doJSONReq(t, f.ti, http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"identifier": f.alice.Email,
+		"password":   newPassword,
+	}, nil, nil)
+	assertAccountStatus(t, resp, newLoginRaw, http.StatusOK, "")
+}
+
+func TestAccountEmailForgotPasswordDoesNotOverwriteAdminResetLink(t *testing.T) {
+	t.Parallel()
+
+	fake, err := fakemail.Start(fakemail.Options{
+		EnablePlain:     true,
+		SMTPAllowNoAuth: true,
+	})
+	if err != nil {
+		t.Fatalf("fakemail.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = fake.Close() })
+	plainHost, plainPortRaw, err := net.SplitHostPort(fake.SMTPPlainAddr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainPort, _ := strconv.Atoi(plainPortRaw)
+
+	f := newIsolationFixture(
+		t,
+		testutil.WithEnv(map[string]string{
+			"OUTPOST_PUBLIC_URL": "https://outpost.example.test",
+		}),
+	)
+	configureAccountEmailSMTP(t, f, plainHost, plainPort, "local_bridge", "", "")
+	headers := sameOriginHeaders(f.ti)
+	adminResetPath := adminUserPath + "/" + f.alice.ID + "/reset-links"
+
+	// 1. Admin issues a password reset link (source='admin').
+	resp, adminRaw := doJSONReq(t, f.ti, http.MethodPost, adminResetPath, map[string]any{
+		"kind":       "password",
+		"send_email": false,
+	}, f.adminCookie, headers)
+	assertAccountStatus(t, resp, adminRaw, http.StatusCreated, "")
+	adminToken := linkToken(t, adminRaw, "https://outpost.example.test/reset/password")
+
+	// 2. Self-service forgot-password requests insert/replace source='self' without disturbing source='admin'.
+	resp, reqRaw := doJSONReq(t, f.ti, http.MethodPost, passwordResetRequestPath, map[string]string{
+		"email": f.alice.Email,
+	}, nil, nil)
+	assertAccountStatus(t, resp, reqRaw, http.StatusAccepted, "")
+	msgs, err := fake.WaitSMTPMessages(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, selfBody := decodeSMTPBody(t, msgs[0].Data)
+	selfToken := extractResetTokenFromEmailBody(t, selfBody, "https://outpost.example.test/reset/password")
+	if selfToken == adminToken {
+		t.Fatalf("expected distinct self-service and admin reset tokens")
+	}
+
+	var sourceCount int
+	if err := f.ti.DB.Reader().QueryRowContext(
+		t.Context(),
+		`SELECT COUNT(*) FROM user_reset_links WHERE user_id = ? AND kind = 'password'`,
+		f.alice.ID,
+	).Scan(&sourceCount); err != nil {
+		t.Fatal(err)
+	}
+	if sourceCount != 2 {
+		t.Fatalf("expected 2 isolated password reset links (admin + self), got %d", sourceCount)
+	}
+
+	// 3. Admin link still redeems cleanly and revokes BOTH links on redemption.
+	resp, redeemAdminRaw := doJSONReq(t, f.ti, http.MethodPost, "/api/v1/auth/reset/password", map[string]string{
+		"token":    adminToken,
+		"password": "admin redeemed password 1",
+	}, nil, nil)
+	assertAccountStatus(t, resp, redeemAdminRaw, http.StatusNoContent, "")
+
+	resp, redeemSelfAfterRaw := doJSONReq(t, f.ti, http.MethodPost, "/api/v1/auth/reset/password", map[string]string{
+		"token":    selfToken,
+		"password": "should fail after admin redeem",
+	}, nil, nil)
+	assertAccountStatus(t, resp, redeemSelfAfterRaw, http.StatusUnprocessableEntity, "invalid_account_link")
+
+	// 4. Reverse direction: redeeming a self-service link also revokes any active Admin link.
+	resp, adminRaw2 := doJSONReq(t, f.ti, http.MethodPost, adminResetPath, map[string]any{
+		"kind":       "password",
+		"send_email": false,
+	}, f.adminCookie, headers)
+	assertAccountStatus(t, resp, adminRaw2, http.StatusCreated, "")
+	adminToken2 := linkToken(t, adminRaw2, "https://outpost.example.test/reset/password")
+
+	resp, reqRaw2 := doJSONReq(t, f.ti, http.MethodPost, passwordResetRequestPath, map[string]string{
+		"email": f.alice.Email,
+	}, nil, nil)
+	assertAccountStatus(t, resp, reqRaw2, http.StatusAccepted, "")
+	msgs, err = fake.WaitSMTPMessages(t.Context(), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, selfBody2 := decodeSMTPBody(t, msgs[1].Data)
+	selfToken2 := extractResetTokenFromEmailBody(t, selfBody2, "https://outpost.example.test/reset/password")
+
+	resp, redeemSelfRaw := doJSONReq(t, f.ti, http.MethodPost, "/api/v1/auth/reset/password", map[string]string{
+		"token":    selfToken2,
+		"password": "self redeemed password 2",
+	}, nil, nil)
+	assertAccountStatus(t, resp, redeemSelfRaw, http.StatusNoContent, "")
+
+	resp, redeemAdminAfterRaw := doJSONReq(t, f.ti, http.MethodPost, "/api/v1/auth/reset/password", map[string]string{
+		"token":    adminToken2,
+		"password": "should fail after self redeem",
+	}, nil, nil)
+	assertAccountStatus(t, resp, redeemAdminAfterRaw, http.StatusUnprocessableEntity, "invalid_account_link")
+}
+
+func TestAccountEmailPasswordResetRateLimits(t *testing.T) {
+	t.Parallel()
+
+	fake, err := fakemail.Start(fakemail.Options{
+		EnablePlain:     true,
+		SMTPAllowNoAuth: true,
+	})
+	if err != nil {
+		t.Fatalf("fakemail.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = fake.Close() })
+	plainHost, plainPortRaw, err := net.SplitHostPort(fake.SMTPPlainAddr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainPort, _ := strconv.Atoi(plainPortRaw)
+
+	f := newIsolationFixture(
+		t,
+		testutil.WithEnv(map[string]string{
+			"OUTPOST_PUBLIC_URL":      "https://outpost.example.test",
+			"OUTPOST_TRUSTED_PROXIES": "127.0.0.1/32",
+		}),
+	)
+	configureAccountEmailSMTP(t, f, plainHost, plainPort, "local_bridge", "", "")
+
+	assertRateLimited := func(t *testing.T, resp *http.Response, body []byte) {
+		t.Helper()
+		assertAccountStatus(t, resp, body, http.StatusTooManyRequests, "rate_limited")
+		retryAfter, convErr := strconv.Atoi(resp.Header.Get("Retry-After"))
+		if convErr != nil || retryAfter < 1 {
+			t.Fatalf("expected positive integer Retry-After header, got %q (err=%v)", resp.Header.Get("Retry-After"), convErr)
+		}
+	}
+
+	// 1. Per-(clientIP, normalizedEmail): 3 / 15m allowed, 4th -> 429 + Retry-After.
+	for i := 0; i < 3; i++ {
+		resp, body := doJSONReq(t, f.ti, http.MethodPost, passwordResetRequestPath, map[string]string{
+			"email": "ratelimit-target@example.test",
+		}, nil, map[string]string{"X-Forwarded-For": "198.51.100.1"})
+		assertAccountStatus(t, resp, body, http.StatusAccepted, "")
+	}
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, passwordResetRequestPath, map[string]string{
+		"email": "RATELIMIT-TARGET@example.test",
+	}, nil, map[string]string{"X-Forwarded-For": "198.51.100.1"})
+	assertRateLimited(t, resp, body)
+
+	// 2. Per-normalizedEmail across IPs: 2 more from second IP reach 5 total; 6th from third IP -> 429.
+	for i := 0; i < 2; i++ {
+		resp, body = doJSONReq(t, f.ti, http.MethodPost, passwordResetRequestPath, map[string]string{
+			"email": "ratelimit-target@example.test",
+		}, nil, map[string]string{"X-Forwarded-For": "198.51.100.2"})
+		assertAccountStatus(t, resp, body, http.StatusAccepted, "")
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, passwordResetRequestPath, map[string]string{
+		"email": "ratelimit-target@example.test",
+	}, nil, map[string]string{"X-Forwarded-For": "198.51.100.3"})
+	assertRateLimited(t, resp, body)
+
+	// 3. Per-clientIP across distinct emails: 10 / 15m allowed, 11th -> 429.
+	for i := 0; i < 10; i++ {
+		resp, body = doJSONReq(t, f.ti, http.MethodPost, passwordResetRequestPath, map[string]string{
+			"email": "ip-burst-" + strconv.Itoa(i) + "@example.test",
+		}, nil, map[string]string{"X-Forwarded-For": "198.51.100.10"})
+		assertAccountStatus(t, resp, body, http.StatusAccepted, "")
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, passwordResetRequestPath, map[string]string{
+		"email": "ip-burst-overflow@example.test",
+	}, nil, map[string]string{"X-Forwarded-For": "198.51.100.10"})
+	assertRateLimited(t, resp, body)
+
+	// 4. POST /api/v1/auth/reset/{kind}: per-clientIP 10 / 15m allowed, 11th -> 429 + Retry-After.
+	for i := 0; i < 10; i++ {
+		resp, body = doJSONReq(t, f.ti, http.MethodPost, "/api/v1/auth/reset/password", map[string]string{
+			"token":    "invalid-token-" + strconv.Itoa(i),
+			"password": "a valid new password",
+		}, nil, map[string]string{"X-Forwarded-For": "198.51.100.20"})
+		assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "invalid_account_link")
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, "/api/v1/auth/reset/password", map[string]string{
+		"token":    "invalid-token-11",
+		"password": "a valid new password",
+	}, nil, map[string]string{"X-Forwarded-For": "198.51.100.20"})
+	assertRateLimited(t, resp, body)
+
+	// Different IP is unaffected on /reset/{kind}.
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, "/api/v1/auth/reset/totp", map[string]string{
+		"token": "invalid-totp-token",
+	}, nil, map[string]string{"X-Forwarded-For": "198.51.100.21"})
+	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "invalid_account_link")
+
+	// 5. Advancing the fake clock past the 15-minute window restores both endpoints.
+	f.ti.Clock.Advance(15*time.Minute + time.Second)
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, passwordResetRequestPath, map[string]string{
+		"email": "ratelimit-target@example.test",
+	}, nil, map[string]string{"X-Forwarded-For": "198.51.100.1"})
+	assertAccountStatus(t, resp, body, http.StatusAccepted, "")
+
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, "/api/v1/auth/reset/password", map[string]string{
+		"token":    "invalid-token-after-window",
+		"password": "a valid new password",
+	}, nil, map[string]string{"X-Forwarded-For": "198.51.100.20"})
+	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "invalid_account_link")
+}
