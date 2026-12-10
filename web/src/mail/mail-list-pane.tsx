@@ -114,6 +114,13 @@ export function MailListPane({
     () => visibleRows.map((row) => ({ email: row.primarySender?.address, messageID: row.messageID })),
     [visibleRows],
   );
+  // Pause automatic pagination while every date section is collapsed so
+  // shrinking the list never pulls `MailListEnd` into view and triggers
+  // background page loads of older mail.
+  const pagedList = useMemo(
+    () => (allDateSectionsCollapsed ? { ...listQuery, hasNextPage: false } : listQuery),
+    [allDateSectionsCollapsed, listQuery],
+  );
   const senderPhotos = useMailSenderPhotos(
     userID,
     senderPhotoTargets,
@@ -536,9 +543,9 @@ export function MailListPane({
               })()}
             </ul>
             <MailListEnd
-              list={listQuery}
+              list={pagedList}
               loading="Loading older mail…"
-              end={(listQuery.data?.pages.length ?? 0) > 1 ? 'No more mail' : undefined}
+              end={!allDateSectionsCollapsed && (listQuery.data?.pages.length ?? 0) > 1 ? 'No more mail' : undefined}
             />
           </div>
         )}

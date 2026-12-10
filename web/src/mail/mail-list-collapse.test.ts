@@ -13,9 +13,13 @@ import {
   visibleRowsFromSections,
 } from './mail-list-groups';
 import {
-  collapseDateSectionKeys,
-  expandDateSectionKeys,
+  collapseAllDateSectionsState,
+  expandAllDateSectionsState,
+  expandSectionState,
+  INITIAL_DATE_COLLAPSE_STATE,
+  resolveCollapsedSectionKeys,
   summarizeDateSections,
+  toggleSectionState,
 } from './use-mail-view-data';
 
 interface StubRow {
@@ -73,9 +77,10 @@ describe('mail list date section collapse/expand all', () => {
   });
 
   it('collapses all date sections while keeping Pinned open and returns only date row IDs', () => {
-    const collapsed = collapseDateSectionKeys(sections, new Set());
-    expect([...collapsed.keys].sort()).toEqual(['month:2026-10', 'today', 'yesterday']);
-    expect(collapsed.keys.has('pinned')).toBe(false);
+    const collapsed = collapseAllDateSectionsState(sections, INITIAL_DATE_COLLAPSE_STATE);
+    const collapsedKeys = resolveCollapsedSectionKeys(sections, collapsed.state);
+    expect([...collapsedKeys].sort()).toEqual(['month:2026-10', 'today', 'yesterday']);
+    expect(collapsedKeys.has('pinned')).toBe(false);
     expect(collapsed.rowIDs).toEqual(['today_1', 'today_2', 'yesterday_1', 'oct_1']);
 
     // Partial collapse keeps allDateSectionsCollapsed false; collapsing all flips it true.
@@ -83,14 +88,14 @@ describe('mail list date section collapse/expand all', () => {
       dateSectionCount: 3,
       allDateSectionsCollapsed: false,
     });
-    expect(summarizeDateSections(sections, collapsed.keys)).toEqual({
+    expect(summarizeDateSections(sections, collapsedKeys)).toEqual({
       dateSectionCount: 3,
       allDateSectionsCollapsed: true,
     });
 
     // Visible rows after collapse-all contain only the open Pinned section.
-    expect(visibleRowsFromSections(sections, collapsed.keys).map((r) => r.id)).toEqual(['pin_1']);
-    expect([...collapsedRowIDsFromSections(sections, collapsed.keys)]).toEqual([
+    expect(visibleRowsFromSections(sections, collapsedKeys).map((r) => r.id)).toEqual(['pin_1']);
+    expect([...collapsedRowIDsFromSections(sections, collapsedKeys)]).toEqual([
       'today_1',
       'today_2',
       'yesterday_1',
@@ -98,16 +103,55 @@ describe('mail list date section collapse/expand all', () => {
     ]);
   });
 
-  it('expands all date sections while leaving a manually collapsed Pinned section untouched', () => {
-    const afterCollapseAll = collapseDateSectionKeys(sections, new Set(['pinned']));
-    expect(afterCollapseAll.keys.has('pinned')).toBe(true);
-    expect(summarizeDateSections(sections, afterCollapseAll.keys).allDateSectionsCollapsed).toBe(true);
+  it('keeps newly loaded older date sections collapsed in collapse-all mode and supports single-section toggles', () => {
+    const { state: collapsedAll } = collapseAllDateSectionsState(sections, INITIAL_DATE_COLLAPSE_STATE);
 
-    // Include a stale date key to verify expand-all also clears stale non-pinned keys.
-    const withStale = new Set([...afterCollapseAll.keys, 'month:2025-11']);
-    const expanded = expandDateSectionKeys(sections, withStale);
-    expect([...expanded]).toEqual(['pinned']);
-    expect(summarizeDateSections(sections, expanded)).toEqual({
+    // A later page arrives with an older month section while in collapse-all mode: it starts collapsed.
+    const withOlderPage = groupMailListRows(
+      [...rows, row('aug_1', '2026-08-10T10:00:00Z')],
+      { pinnedFirst: true, zone: 'UTC', weekStart: 'sunday', now },
+    );
+    const resolvedAfterPage = resolveCollapsedSectionKeys(withOlderPage, collapsedAll);
+    expect([...resolvedAfterPage].sort()).toEqual(['month:2026-08', 'month:2026-10', 'today', 'yesterday']);
+    expect(summarizeDateSections(withOlderPage, resolvedAfterPage)).toEqual({
+      dateSectionCount: 4,
+      allDateSectionsCollapsed: true,
+    });
+
+    // Expanding one date section individually opens only that section and flips allDateSectionsCollapsed to false.
+    const openedToday = toggleSectionState(withOlderPage, collapsedAll, 'today');
+    expect(openedToday.nowCollapsed).toBe(false);
+    expect(openedToday.rowIDs).toEqual([]);
+    const keysAfterOpenToday = resolveCollapsedSectionKeys(withOlderPage, openedToday.state);
+    expect(keysAfterOpenToday.has('today')).toBe(false);
+    expect(keysAfterOpenToday.has('month:2026-08')).toBe(true);
+    expect(summarizeDateSections(withOlderPage, keysAfterOpenToday).allDateSectionsCollapsed).toBe(false);
+
+    // Re-collapsing Today returns its row IDs and restores allDateSectionsCollapsed to true.
+    const recollapsedToday = toggleSectionState(withOlderPage, openedToday.state, 'today');
+    expect(recollapsedToday.nowCollapsed).toBe(true);
+    expect(recollapsedToday.rowIDs).toEqual(['today_1', 'today_2']);
+    expect(
+      summarizeDateSections(withOlderPage, resolveCollapsedSectionKeys(withOlderPage, recollapsedToday.state))
+        .allDateSectionsCollapsed,
+    ).toBe(true);
+
+    // expandSectionState (e.g. unpinning an open row into a collapsed date section) opens that section.
+    const expandedYesterday = expandSectionState(withOlderPage, recollapsedToday.state, 'yesterday');
+    expect(resolveCollapsedSectionKeys(withOlderPage, expandedYesterday).has('yesterday')).toBe(false);
+  });
+
+  it('expands all date sections while leaving a manually collapsed Pinned section untouched', () => {
+    const collapsedPinned = toggleSectionState(sections, INITIAL_DATE_COLLAPSE_STATE, 'pinned').state;
+    const afterCollapseAll = collapseAllDateSectionsState(sections, collapsedPinned).state;
+    const resolvedCollapsed = resolveCollapsedSectionKeys(sections, afterCollapseAll);
+    expect(resolvedCollapsed.has('pinned')).toBe(true);
+    expect(summarizeDateSections(sections, resolvedCollapsed).allDateSectionsCollapsed).toBe(true);
+
+    const expanded = expandAllDateSectionsState(sections, afterCollapseAll);
+    const resolvedExpanded = resolveCollapsedSectionKeys(sections, expanded);
+    expect([...resolvedExpanded]).toEqual(['pinned']);
+    expect(summarizeDateSections(sections, resolvedExpanded)).toEqual({
       dateSectionCount: 3,
       allDateSectionsCollapsed: false,
     });
@@ -121,7 +165,8 @@ describe('mail list date section collapse/expand all', () => {
     selection = selectToggle(selection, 'yesterday_1', rows, itemConfig);
     expect([...selection.ids].sort()).toEqual(['pin_1', 'today_1', 'yesterday_1']);
 
-    const { keys, rowIDs } = collapseDateSectionKeys(sections, new Set());
+    const { state, rowIDs } = collapseAllDateSectionsState(sections, INITIAL_DATE_COLLAPSE_STATE);
+    const keys = resolveCollapsedSectionKeys(sections, state);
     for (const id of rowIDs) {
       selection = deselectItem(selection, id);
     }

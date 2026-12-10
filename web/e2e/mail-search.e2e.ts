@@ -504,4 +504,21 @@ test('clears active search and resets header search bar when clicking Inbox, ano
   await expect(results).toHaveCount(0);
   await expect(page.getByTestId('mail-outbox')).toBeVisible();
   await expect(page.getByTestId('mail-outbox-row').filter({ hasText: 'Outbox queued note' })).toBeVisible();
+
+  // 5. At phone width, opening Mailboxes from an active search and tapping Inbox clears ?q= after history.back().
+  await accountNav.getByRole('button', { name: /^Inbox\b/ }).click();
+  await expect(listPane.getByRole('button', { name: /Workshop lunch/ })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await searchIn(page, 'mail', 'permit');
+  await expect(page).toHaveURL((url) => url.searchParams.get('q') === 'permit');
+  await expect(results.getByRole('button', { name: /Quarterly permit renewal/ })).toBeVisible();
+
+  await listPane.getByRole('button', { name: 'Mailboxes' }).click();
+  await expect(page.getByTestId('pillar-sidebar')).toBeVisible();
+  await accountNav.getByRole('button', { name: /^Inbox\b/ }).click();
+  await expect(page.getByTestId('pillar-sidebar')).toBeHidden();
+  await expect(page).toHaveURL((url) => url.pathname === '/mail' && !url.searchParams.has('q') && !url.searchParams.has('view'));
+  await expect(search).toBeHidden();
+  await expect(results).toHaveCount(0);
+  await expect(listPane.getByRole('button', { name: /Workshop lunch/ })).toBeVisible();
 });
