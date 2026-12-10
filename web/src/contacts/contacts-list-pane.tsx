@@ -391,7 +391,6 @@ export function ContactsListPane({
           userID={userID}
           books={addressBooks.filter(({ writable }) => writable)}
           activeBook={activeBook}
-          loadBooks={books.hasNextPage ? () => void books.fetchNextPage() : undefined}
           imported={onImported}
         />
         <ContactSearch
@@ -402,7 +401,6 @@ export function ContactsListPane({
           setDraft={onQueryChange}
           allBooks={allBooks}
           onAllBooksTaken={onAllBooksTaken}
-          moreBooks={books.hasNextPage && !books.isFetchingNextPage ? () => void books.fetchNextPage() : undefined}
           selected={contactID}
           disabled={busy}
           canDrag={!phone}

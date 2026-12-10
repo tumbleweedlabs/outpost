@@ -536,6 +536,13 @@
   gap: .375rem;
   margin-block-end: .5rem;
 }
+.contacts-search[data-showing="true"] {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  margin-block-end: 0;
+}
 .contacts-search-filters {
   display: flex;
   flex-wrap: wrap;
@@ -586,9 +593,30 @@
 }
 .contacts-hits {
   display: grid;
+  align-content: start;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
   margin: 0;
   padding: 0;
   list-style: none;
+}
+.contacts-search-end,
+.contacts-inline-retry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  padding: .5rem .75rem;
+  font-size: .8125rem;
+  color: var(--text-muted);
+}
+.contacts-surface :is(.contacts-search-end, .contacts-inline-retry) .contacts-retry-button {
+  width: auto;
+  flex: none;
+  min-height: 1.75rem;
+  padding: .1875rem .625rem;
+  font-size: .8125rem;
 }
 .contacts-surface .contacts-hits button {
   display: flex;
@@ -1117,9 +1145,13 @@
     .contacts-surface, .contacts-panes {
       overflow: clip visible;
     }
-    .contacts-list, .contacts-list-body, .contacts-detail, .contacts-detail-body, .contact-card-pane {
+    .contacts-list, .contacts-list-body, .contacts-detail, .contacts-detail-body, .contact-card-pane,
+    .contacts-search[data-showing="true"], .contacts-hits {
       overflow: visible;
       border: 0;
+    }
+    .contacts-search[data-showing="true"], .contacts-hits {
+      flex: none;
     }
     .contacts-list-body, .contacts-detail-body {
       padding: .5rem .75rem;

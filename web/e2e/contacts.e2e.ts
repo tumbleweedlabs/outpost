@@ -2218,3 +2218,31 @@ test('scrubs A–Z + # rail on desktop and phone past page 1, loads bidirectiona
   await page.mouse.up();
   await expect(list.getByRole('button', { name: 'Noah 00', exact: true })).toBeVisible();
 });
+
+test('auto-loads Contact search results on scroll with no Load more matches button', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const book = await startingAddressBook(context, origin, 'Team');
+  // Seed 60 contacts sharing a search term so search results span multiple pages (default limit 50).
+  for (let i = 0; i < 60; i++) {
+    await post(context, origin, '/address-books/' + book.id + '/contacts', {
+      first_name: 'Match', last_name: String(i).padStart(2, '0'),
+    });
+  }
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/contacts?q=Match');
+  const search = page.getByRole('search', { name: 'Search Contacts' });
+  await expect(search.getByRole('status').first()).toHaveText('60 matching contacts');
+  await expect(page.getByRole('button', { name: 'Load more matches' })).toHaveCount(0);
+
+  const hits = search.locator('.contacts-hits');
+  const nextPage = page.waitForResponse((res) =>
+    res.url().includes('/api/v1/contacts/search?') &&
+    res.url().includes('cursor=') &&
+    res.status() === 200,
+  );
+  await hits.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await nextPage;
+  await expect(hits.locator('li[data-contact-id]')).toHaveCount(60);
+  await expect(page.getByRole('button', { name: 'Load more matches' })).toHaveCount(0);
+});
