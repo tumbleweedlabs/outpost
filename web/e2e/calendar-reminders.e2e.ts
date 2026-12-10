@@ -98,6 +98,11 @@ test('edits Calendar alarms and links recurring toasts and desktop notifications
   await expect(reminderTray).toBeHidden();
   await advanceToReminder(page, 75_000);
   await expect(reminderTray.getByRole('link', { name: series.summary })).toBeVisible();
+  const desktop = page.viewportSize()!;
+  const trayBox = (await reminderTray.boundingBox())!;
+  expect(Math.abs((trayBox.x + trayBox.width / 2) - desktop.width / 2)).toBeLessThanOrEqual(2);
+  expect(trayBox.y + trayBox.height).toBeLessThanOrEqual(desktop.height);
+  expect(desktop.height - (trayBox.y + trayBox.height)).toBeLessThanOrEqual(32);
   expect(await notificationCounts(page)).toEqual({ prompts: 0, alerts: [] });
   // A pending reminder beyond the usual two-minute overlap survives reload.
   await page.clock.fastForward(180_000);
@@ -184,6 +189,66 @@ for (const permission of ['denied', 'unsupported'] as const) {
     await expect(tray).toBeHidden();
   });
 }
+
+test('positions Calendar reminder tray bottom-center across desktop, Workbench, and phone viewports', async ({
+  page,
+  context,
+  origin,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
+  await post(context, origin, '/calendar/events', {
+    calendar_id: calendar.id,
+    summary: 'Center aligned alarm',
+    start: '2027-03-10T10:00:00',
+    timezone: 'UTC',
+    alarm_offsets: [{ minutes_before: 15 }],
+  });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.clock.install({ time: new Date('2027-03-10T09:44:00Z') });
+  const initialPoll = reminderPoll(page);
+  await page.goto('/drive');
+  await initialPoll;
+
+  const tray = page.getByRole('region', { name: 'Due Calendar reminders' });
+  await advanceToReminder(page, 75_000);
+  await expect(tray.getByRole('link', { name: 'Center aligned alarm' })).toBeVisible();
+
+  const desktopBox = (await tray.boundingBox())!;
+  expect(Math.abs((desktopBox.x + desktopBox.width / 2) - 720)).toBeLessThanOrEqual(2);
+  expect(desktopBox.y + desktopBox.height).toBeLessThanOrEqual(900);
+  expect(900 - (desktopBox.y + desktopBox.height)).toBeLessThanOrEqual(32);
+
+  // Opening Workbench shifts the tray left so it stays centered in the remaining space.
+  await page.getByTestId('workbench-toggle').click();
+  await expect.poll(async () => {
+    const offset = await page.evaluate(() => Number.parseFloat(
+      getComputedStyle(document.documentElement).getPropertyValue('--workbench-offset') || '0',
+    ));
+    const box = await tray.boundingBox();
+    if (!box || offset <= 0) return false;
+    const expectedCenter = (1440 - offset) / 2;
+    return Math.abs((box.x + box.width / 2) - expectedCenter) <= 2 && box.x + box.width <= 1440 - offset;
+  }).toBe(true);
+  await page.getByTestId('workbench-toggle').click();
+
+  // On phone the tray stays centered and clears the bottom tab bar.
+  const phone = { width: 390, height: 844 };
+  await page.setViewportSize(phone);
+  const tabBar = page.getByRole('navigation', { name: 'Workspace navigation' });
+  await expect(tabBar).toBeVisible();
+  await expect.poll(async () => {
+    const [tabBox, box] = await Promise.all([tabBar.boundingBox(), tray.boundingBox()]);
+    if (!tabBox || !box) return false;
+    return (
+      Math.abs((box.x + box.width / 2) - phone.width / 2) <= 2
+      && box.x >= 0
+      && box.x + box.width <= phone.width
+      && box.y + box.height <= tabBox.y
+    );
+  }).toBe(true);
+});
 
 async function installFakePushManagerAndTabSpy(page: Page, endpoint: string) {
   await page.addInitScript(({ subEndpoint }) => {

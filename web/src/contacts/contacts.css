@@ -69,20 +69,6 @@
   border-radius: 0.5rem;
   background: var(--bg-subtle);
 }
-/* On desktop an Undo toast sits over the card pane, clear of the list, so
-   it never covers the row it is about. Activity and a docked compose window
-   keep the shared placement (toast.css). */
-@supports (anchor-name: --a) {
-  @media (width >= 768px) {
-    .contacts-detail { anchor-name: --contacts-detail; }
-    :root:has(.contacts-detail):not(:has(.upload-tray, .compose-sheet:popover-open)) .toast-viewport {
-      position-anchor: --contacts-detail;
-      inset-inline: calc(anchor(left) + 1rem) calc(anchor(right) + 1rem);
-      inline-size: auto;
-      max-inline-size: 26rem;
-    }
-  }
-}
 .contacts-list {
   position: relative;
 }

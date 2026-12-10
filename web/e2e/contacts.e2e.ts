@@ -929,9 +929,13 @@ test('deletes a Contact at once and Undo brings it back untouched', async ({ pag
   await expect(bookCount).toHaveAccessibleDescription('1 contact');
   await expect(listCount).toHaveText('1 contact');
   const toast = page.getByTestId('toast').filter({ hasText: 'Deleted Ada Lovelace' });
-  // The toast settles fully opaque over the card pane, clear of the list.
+  // The toast settles fully opaque at bottom-center across the viewport.
   await expect(toast).toHaveCSS('opacity', '1');
-  expect((await toast.boundingBox())!.x).toBeGreaterThanOrEqual((await page.locator('.contacts-detail').boundingBox())!.x);
+  const viewport = page.viewportSize()!;
+  const toastBox = (await toast.boundingBox())!;
+  expect(Math.abs((toastBox.x + toastBox.width / 2) - viewport.width / 2)).toBeLessThanOrEqual(2);
+  expect(toastBox.y + toastBox.height).toBeLessThanOrEqual(viewport.height);
+  expect(viewport.height - (toastBox.y + toastBox.height)).toBeLessThanOrEqual(32);
   await toast.getByRole('button', { name: 'Undo' }).click();
   await expect(list.getByRole('button', { name: 'Ada Lovelace' })).toBeVisible();
   await expect(bookCount).toHaveAccessibleDescription('2 contacts');
