@@ -16,12 +16,21 @@ import (
 )
 
 var (
-	ErrAlreadyExists      = errors.New("email or username already exists")
-	ErrLastAdmin          = errors.New("at least one active Admin is required")
-	ErrRegistrationClosed = errors.New("open registration is disabled")
-	ErrInvalidAccountLink = errors.New("link is invalid, expired, or already used")
-	ErrInviteNotRenewable = errors.New("only pending or expired invites can be renewed")
+	ErrAlreadyExists            = errors.New("email or username already exists")
+	ErrLastAdmin                = errors.New("at least one active Admin is required")
+	ErrRegistrationClosed       = errors.New("open registration is disabled")
+	ErrInvalidAccountLink       = errors.New("link is invalid, expired, or already used")
+	ErrInviteNotRenewable       = errors.New("only pending or expired invites can be renewed")
+	ErrInviteStoragePurged      = errors.New("invite storage assignment was purged")
+	ErrInviteStorageUnavailable = errors.New("invite storage unavailable")
 )
+
+type storageProvisionError struct {
+	err error
+}
+
+func (e *storageProvisionError) Error() string { return e.err.Error() }
+func (e *storageProvisionError) Unwrap() error { return e.err }
 
 type NewAccount struct {
 	Email       string             `json:"email" format:"email" maxLength:"254"`
@@ -133,7 +142,7 @@ func (s *Service) provisionAccountWithStorage(ctx context.Context, q *sqlcgen.Qu
 		if preparedStorage != nil {
 			postCommit, err = s.drive.ProvisionNewWithStorageTx(ctx, q, input.ID, workspace.ID, input.StorageSlug, preparedStorage)
 			if err != nil {
-				return User{}, nil, err
+				return User{}, nil, &storageProvisionError{err: err}
 			}
 		} else if err := s.drive.ProvisionNewTx(ctx, q, workspace.ID, input.StorageSlug); err != nil {
 			return User{}, nil, err
@@ -405,6 +414,9 @@ func (s *Service) DeleteUser(ctx context.Context, p *authctx.Principal, userID, 
 			if err := s.drive.DeleteWorkspaceSearchIndexTx(ctx, q, workspaceID); err != nil {
 				return err
 			}
+		}
+		if err := q.DeleteUserInviteStorageAssignments(ctx, row.Email); err != nil {
+			return err
 		}
 		if err := q.DeleteUserInvites(ctx, row.Email); err != nil {
 			return err

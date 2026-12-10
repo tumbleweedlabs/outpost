@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/tumbleweedlabs/outpost/internal/config"
+	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
@@ -226,11 +227,72 @@ func (s *Service) checkOtherStorageRoots(dir localDirectory, workspaceID string,
 }
 
 // PreparedWorkspaceStorage holds a validated and pre-verified initial storage
-// override ready to be persisted during Workspace provisioning.
+// override ready to be persisted during Workspace provisioning or Invite creation.
 type PreparedWorkspaceStorage struct {
-	mode     string
-	localDir localDirectory
-	s3Target s3WorkspaceTarget
+	mode            string
+	localDir        localDirectory
+	s3Target        s3WorkspaceTarget
+	excludeInviteID string
+	verified        bool
+}
+
+// Backend returns the effective storage backend ("default", "local", or "s3").
+func (p *PreparedWorkspaceStorage) Backend() string {
+	if p == nil || p.mode == "" {
+		return "default"
+	}
+	return p.mode
+}
+
+// Verified reports whether live local/S3 verification ran when preparing p.
+func (p *PreparedWorkspaceStorage) Verified() bool {
+	return p != nil && p.verified
+}
+
+// StorageView returns the non-secret InviteStorageView for p.
+func (p *PreparedWorkspaceStorage) StorageView() config.InviteStorageView {
+	if p == nil || p.mode == "" || p.mode == "default" {
+		return config.InviteStorageView{Backend: "default"}
+	}
+	switch p.mode {
+	case StorageBackendLocal:
+		return config.InviteStorageView{
+			Backend:   StorageBackendLocal,
+			LocalRoot: p.localDir.path,
+		}
+	case StorageBackendS3:
+		return config.InviteStorageView{
+			Backend: StorageBackendS3,
+			S3:      s3View(p.s3Target.cfg, p.s3Target.prefix, p.s3Target.permissions),
+		}
+	default:
+		return config.InviteStorageView{Backend: "default"}
+	}
+}
+
+func (s *Service) listActiveInviteLocalAssignments(ctx context.Context, q *sqlcgen.Queries) ([]sqlcgen.ListActiveInviteLocalStorageAssignmentsRow, error) {
+	rows, err := q.ListActiveInviteLocalStorageAssignments(ctx, db.FormatTime(s.clock.Now()))
+	if err != nil {
+		// Allow pre-migration upgrade fixtures running an older schema to boot.
+		if strings.Contains(err.Error(), "no such table: invite_storage_assignments") {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return rows, nil
+}
+
+func checkInviteLocalOverlap(dir localDirectory, excludeInviteID string, rows []sqlcgen.ListActiveInviteLocalStorageAssignmentsRow) error {
+	for _, row := range rows {
+		if excludeInviteID != "" && row.InviteID == excludeInviteID {
+			continue
+		}
+		other, _ := inspectDirectory(row.LocalRoot)
+		if directoriesOverlap(dir, other) {
+			return ErrStorageOverlap
+		}
+	}
+	return nil
 }
 
 func validateLocalDirectory(path string) (localDirectory, error) {
@@ -260,6 +322,15 @@ func validateLocalDirectory(path string) (localDirectory, error) {
 func (s *Service) WithStorageUpdateLock(workspaceID string, fn func() error) error {
 	unlock := s.lockWorkspace(workspaceID)
 	defer unlock()
+	s.storageUpdates.Lock()
+	defer s.storageUpdates.Unlock()
+	return fn()
+}
+
+// WithGlobalStorageLock serializes global storage overlap checks (such as
+// persisting Invite storage reservations) with Workspace storage updates.
+// Callers acquiring both settingsMu and this lock must acquire settingsMu first.
+func (s *Service) WithGlobalStorageLock(fn func() error) error {
 	s.storageUpdates.Lock()
 	defer s.storageUpdates.Unlock()
 	return fn()
@@ -396,6 +467,13 @@ func (s *Service) updateWorkspaceStorageToLocalOrDefault(ctx context.Context, wo
 				return err
 			}
 			if err := s.checkStorageOverlap(dir, workspaceID, nextDefault, rows); err != nil {
+				return err
+			}
+			inviteRows, err := s.listActiveInviteLocalAssignments(ctx, q)
+			if err != nil {
+				return err
+			}
+			if err := checkInviteLocalOverlap(dir, "", inviteRows); err != nil {
 				return err
 			}
 		}
