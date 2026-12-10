@@ -544,18 +544,60 @@ func (s *Service) syncFolderChanges(ctx context.Context, run *accountSyncRun, f 
 		return res, err
 	}
 	var arrivalFloor time.Time
+	hasRules := false
+	fetchAllBodies := false
 	if len(delta.newUIDs) > 0 && f.Role == RoleInbox {
 		arrivalFloor, err = inboxArrivalFloor(ctx, s.store.Queries(), ws, f.ID)
 		if err != nil {
 			return res, err
 		}
+		hasRules, fetchAllBodies = s.enabledRuleProfileForAccount(ctx, ws, run.acct.ID)
 	}
 	var runArrivals []stagedArrival
+	var runRuleEligible []stagedRuleArrival
+	var pendingBatchChanges []wsync.Change
+	deltaNotified := false
 	defer func() {
-		if len(runArrivals) == 0 {
+		var ruleRes arrivalRuleResult
+		if len(runRuleEligible) > 0 {
+			slices.SortFunc(runRuleEligible, func(a, b stagedRuleArrival) int {
+				switch {
+				case a.uid < b.uid:
+					return -1
+				case a.uid > b.uid:
+					return 1
+				default:
+					return strings.Compare(a.messageID, b.messageID)
+				}
+			})
+			msgIDs := make([]string, len(runRuleEligible))
+			for i, r := range runRuleEligible {
+				msgIDs[i] = r.messageID
+			}
+			ruleRes = s.executeRulesOnArrivals(ctx, ws, msgIDs)
+		}
+		if !ruleRes.notified && !deltaNotified && s.syncSvc != nil {
+			for _, ch := range pendingBatchChanges {
+				s.syncSvc.NotifyChange(ch)
+			}
+		}
+		if ctx.Err() != nil || len(runArrivals) == 0 {
 			return
 		}
-		slices.SortFunc(runArrivals, func(a, b stagedArrival) int {
+		filtered := make([]stagedArrival, 0, len(runArrivals))
+		for _, a := range runArrivals {
+			if ruleRes.suppressed[a.arrival.MessageID] {
+				continue
+			}
+			if movedTo, ok := ruleRes.movedFolder[a.arrival.MessageID]; ok {
+				a.arrival.FolderID = movedTo
+			}
+			filtered = append(filtered, a)
+		}
+		if len(filtered) == 0 {
+			return
+		}
+		slices.SortFunc(filtered, func(a, b stagedArrival) int {
 			switch {
 			case a.uid < b.uid:
 				return -1
@@ -565,8 +607,8 @@ func (s *Service) syncFolderChanges(ctx context.Context, run *accountSyncRun, f 
 				return strings.Compare(a.arrival.MessageID, b.arrival.MessageID)
 			}
 		})
-		out := make([]NewMailArrival, len(runArrivals))
-		for i, a := range runArrivals {
+		out := make([]NewMailArrival, len(filtered))
+		for i, a := range filtered {
 			out[i] = a.arrival
 		}
 		s.emitNewMail(ctx, out)
@@ -582,16 +624,25 @@ func (s *Service) syncFolderChanges(ctx context.Context, run *accountSyncRun, f 
 		batch := delta.newUIDs[start:min(start+syncBatchSize, len(delta.newUIDs))]
 		_ = run.conn.SetDeadline(time.Now().Add(defaultIMAPBatchTimeout))
 		cutoff := localCopyCutoff(run.acct.LocalCopyWindow, s.clock.Now().UTC())
+		if fetchAllBodies {
+			// Ensure body-matching rules can evaluate late-delivered arrivals
+			// even when their INTERNALDATE predates the local-copy window.
+			cutoff = time.Time{}
+		}
 		authserv := AuthservMatcherForAccount(run.acct.Provider, run.acct.ImapHost)
 		staged, err := s.fetchMessageBatch(run.client, bs, ws, uidValidity, batch, cutoff, authserv)
 		if err != nil {
 			return res, err
 		}
-		batchArrivals, err := s.commitMessageBatch(ctx, ws, run.acct.ID, f.ID, false, true, arrivalFloor, staged)
+		batchRes, err := s.commitMessageBatch(ctx, ws, run.acct.ID, f.ID, false, true, hasRules, arrivalFloor, staged)
 		if err != nil {
 			return res, err
 		}
-		runArrivals = append(runArrivals, batchArrivals...)
+		runArrivals = append(runArrivals, batchRes.arrivals...)
+		runRuleEligible = append(runRuleEligible, batchRes.ruleEligible...)
+		if batchRes.deferredChange.Seq != 0 {
+			pendingBatchChanges = append(pendingBatchChanges, batchRes.deferredChange)
+		}
 		res.progressMade = true
 	}
 
@@ -603,9 +654,15 @@ func (s *Service) syncFolderChanges(ctx context.Context, run *accountSyncRun, f 
 	if run.mode == syncPlain {
 		highestModSeq = 0
 	}
-	changed, heldBack, err := s.applyFolderDelta(ctx, run.acct, f, uidValidity, local, delta, !res.hasMore, highestModSeq, int64(lastUID))
+	deferDeltaNotify := len(runRuleEligible) > 0
+	changed, heldBack, deltaChange, err := s.applyFolderDelta(ctx, run.acct, f, uidValidity, local, delta, !res.hasMore, highestModSeq, int64(lastUID), deferDeltaNotify)
 	if err != nil {
 		return res, err
+	}
+	if deltaChange.Seq != 0 {
+		pendingBatchChanges = append(pendingBatchChanges, deltaChange)
+	} else {
+		deltaNotified = changed
 	}
 	res.progressMade = res.progressMade || changed
 	res.heldBack = heldBack
@@ -722,7 +779,8 @@ func (s *Service) applyFolderDelta(
 	complete bool,
 	highestModSeq uint64,
 	lastUID int64,
-) (bool, bool, error) {
+	deferNotify bool,
+) (bool, bool, wsync.Change, error) {
 	ws := acct.WorkspaceID
 	if s.beforeApplyDeltaTx != nil {
 		s.beforeApplyDeltaTx()
@@ -880,17 +938,20 @@ func (s *Service) applyFolderDelta(
 		return nil
 	})
 	if err != nil {
-		return false, false, err
+		return false, false, wsync.Change{}, err
 	}
+	var deferredChange wsync.Change
 	if changed {
 		if applied > 0 {
 			s.recordSyncActivity(applied, 0)
 		}
-		if s.syncSvc != nil {
+		if deferNotify {
+			deferredChange = change
+		} else if s.syncSvc != nil {
 			s.syncSvc.NotifyChange(change)
 		}
 	}
-	return changed, heldBack, nil
+	return changed, heldBack, deferredChange, nil
 }
 
 // touchFolderSynced records a sync that found nothing new.
@@ -1025,6 +1086,6 @@ func (s *Service) reconcileStoredMessages(
 	if err != nil {
 		return false, err
 	}
-	_, heldBack, err := s.applyFolderDelta(ctx, acct, f, uidValidity, local, delta, false, 0, 0)
+	_, heldBack, _, err := s.applyFolderDelta(ctx, acct, f, uidValidity, local, delta, false, 0, 0, false)
 	return heldBack, err
 }

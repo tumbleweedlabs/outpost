@@ -3,6 +3,7 @@ import {
   connectLocalBridgeMailAccount,
   expect,
   post,
+  setPreferences,
   test,
 } from './instance';
 import type { Locator, Page } from '@playwright/test';
@@ -397,4 +398,235 @@ test('creates rules from Mail right-click and reading pane overflow menus and ap
   await expect(listPane).toContainText('January invoice');
   await expect(listPane).toContainText('Coffee chat');
   await expect(listPane).not.toContainText('Weekly engineering digest');
+});
+
+test('automatically executes enabled rules on newly arrived mail, updates match counts, and suppresses desktop notifications for read/archived/trashed arrivals', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await fakeMail.addAccount('work@example.test', 'work-secret', ['Archive', 'Trash', 'Receipts']);
+  await fakeMail.deliverMessage({
+    username: 'work@example.test',
+    from: 'Welcome <welcome@example.test>',
+    to: ['work@example.test'],
+    subject: 'Initial welcome',
+    body: 'Already in Inbox before rules exist.',
+    headers: { 'Message-ID': '<e2e-rules-init@example.test>' },
+  });
+
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Work',
+    email: 'work@example.test',
+    username: 'work@example.test',
+    password: 'work-secret',
+  });
+
+  const initSync = await context.request.post(`${origin}/api/v1/mail/accounts/${account.id}/sync`, {
+    headers: { Origin: origin },
+  });
+  expect(initSync.status()).toBe(202);
+  await expect
+    .poll(async () => {
+      const res = await context.request.get(`${origin}/api/v1/mail/messages?view=all_inboxes&sort=newest`);
+      const body = (await res.json()) as { items?: { subject: string }[] };
+      return (body.items ?? []).some((m) => m.subject === 'Initial welcome');
+    })
+    .toBe(true);
+
+  await setPreferences(context, origin, { mail_desktop_notifications: true });
+
+  // Capture in-tab desktop notifications deterministically (no Web Push subscribed).
+  await page.addInitScript(() => {
+    const win = window as unknown as {
+      __tabNotifications: Array<{ title: string; body: string; tag: string }>;
+    };
+    win.__tabNotifications = [];
+    const Wrapped = function (this: unknown, title: string, options?: NotificationOptions) {
+      win.__tabNotifications.push({
+        title,
+        body: options?.body ?? '',
+        tag: options?.tag ?? '',
+      });
+      return {
+        title,
+        body: options?.body ?? '',
+        tag: options?.tag ?? '',
+        onclick: null,
+        close() {},
+      };
+    } as unknown as typeof Notification;
+    Object.defineProperty(Wrapped, 'permission', {
+      configurable: true,
+      get: () => 'granted' as NotificationPermission,
+    });
+    Wrapped.requestPermission = async () => 'granted';
+    Object.defineProperty(window, 'Notification', {
+      configurable: true,
+      writable: true,
+      value: Wrapped,
+    });
+  });
+
+  // Load /mail and wait for MailLiveHost's initial newest-mail baseline request.
+  const baselineFetch = page.waitForResponse(
+    (res) =>
+      res.url().includes('/api/v1/mail/messages') &&
+      res.url().includes('view=all_inboxes') &&
+      res.url().includes('sort=newest') &&
+      res.ok(),
+  );
+  await page.goto('/mail');
+  await baselineFetch;
+  const listPane = page.getByTestId('mail-list-pane');
+  await expect(listPane).toContainText('Initial welcome');
+
+  // Create enabled rules: archive+mark_read, trash, mark_read, and star-only.
+  for (const rule of [
+    {
+      name: 'Archive invoices',
+      match_mode: 'all',
+      conditions: [{ field: 'from', operator: 'contains', value: 'billing@acme.test' }],
+      actions: [{ type: 'archive' }, { type: 'mark_read' }],
+    },
+    {
+      name: 'Trash promos',
+      match_mode: 'all',
+      conditions: [{ field: 'subject', operator: 'contains', value: 'Flash Promo' }],
+      actions: [{ type: 'trash' }],
+    },
+    {
+      name: 'Mark alerts read',
+      match_mode: 'all',
+      conditions: [{ field: 'subject', operator: 'contains', value: 'Quiet alert' }],
+      actions: [{ type: 'mark_read' }],
+    },
+    {
+      name: 'Star VIP',
+      match_mode: 'all',
+      conditions: [{ field: 'subject', operator: 'contains', value: 'VIP check-in' }],
+      actions: [{ type: 'star' }],
+    },
+  ]) {
+    const res = await context.request.post(`${origin}/api/v1/mail/rules`, {
+      headers: { Origin: origin },
+      data: rule,
+    });
+    expect(res.status()).toBe(201);
+  }
+
+  // Deliver 5 new arrivals: 3 suppressed (archive+read, trash, mark_read) and 2 notifying (star, unmatched).
+  for (const msg of [
+    {
+      from: 'Acme Billing <billing@acme.test>',
+      subject: 'Monthly invoice',
+      body: 'Auto-archived and read.',
+      id: '<e2e-rules-inv@acme.test>',
+    },
+    {
+      from: 'Shop Ads <ads@shop.test>',
+      subject: 'Flash Promo',
+      body: 'Auto-trashed.',
+      id: '<e2e-rules-promo@shop.test>',
+    },
+    {
+      from: 'Ops Bot <bot@ops.test>',
+      subject: 'Quiet alert',
+      body: 'Auto-marked read.',
+      id: '<e2e-rules-alert@ops.test>',
+    },
+    {
+      from: 'CEO <ceo@company.test>',
+      subject: 'VIP check-in',
+      body: 'Starred and should notify.',
+      id: '<e2e-rules-vip@company.test>',
+    },
+    {
+      from: 'Teammate <teammate@example.test>',
+      subject: 'Team lunch',
+      body: 'Plain arrival that should notify.',
+      id: '<e2e-rules-lunch@example.test>',
+    },
+  ]) {
+    await fakeMail.deliverMessage({
+      username: 'work@example.test',
+      from: msg.from,
+      to: ['work@example.test'],
+      subject: msg.subject,
+      body: msg.body,
+      headers: { 'Message-ID': msg.id },
+    });
+  }
+
+  const syncRes = await context.request.post(`${origin}/api/v1/mail/accounts/${account.id}/sync`, {
+    headers: { Origin: origin },
+  });
+  expect(syncRes.status()).toBe(202);
+
+  // Wait for both notifying messages to appear in Inbox and trigger desktop notifications.
+  await expect(listPane).toContainText('VIP check-in');
+  await expect(listPane).toContainText('Team lunch');
+  await expect(listPane).toContainText('Quiet alert');
+  await expect(listPane).not.toContainText('Monthly invoice');
+  await expect(listPane).not.toContainText('Flash Promo');
+
+  const getTabNotifications = () =>
+    page.evaluate(() => {
+      const win = window as unknown as {
+        __tabNotifications: Array<{ title: string; body: string; tag: string }>;
+      };
+      return win.__tabNotifications.map((n) => n.body).sort();
+    });
+  await expect.poll(getTabNotifications).toEqual(['Team lunch', 'VIP check-in']);
+
+  // Verify folder placement and read/star flags via API.
+  const foldersRes = await context.request.get(`${origin}/api/v1/mail/folders`);
+  const foldersBody = (await foldersRes.json()) as {
+    items?: Array<{ id: string; account_id: string; role: string }>;
+  };
+  const byRole = new Map(
+    (foldersBody.items ?? []).filter((f) => f.account_id === account.id).map((f) => [f.role, f.id]),
+  );
+
+  const listFolder = async (folderId: string) => {
+    const res = await context.request.get(`${origin}/api/v1/mail/messages?folder_id=${folderId}`);
+    const body = (await res.json()) as {
+      items?: Array<{ subject: string; is_read: boolean; is_flagged: boolean }>;
+    };
+    return body.items ?? [];
+  };
+
+  await expect
+    .poll(async () => {
+      const archived = await listFolder(byRole.get('archive')!);
+      const inv = archived.find((m) => m.subject === 'Monthly invoice');
+      return Boolean(inv && inv.is_read);
+    })
+    .toBe(true);
+
+  await expect
+    .poll(async () => {
+      const trashed = await listFolder(byRole.get('trash')!);
+      return trashed.some((m) => m.subject === 'Flash Promo');
+    })
+    .toBe(true);
+
+  const inboxItems = await listFolder(byRole.get('inbox')!);
+  const quiet = inboxItems.find((m) => m.subject === 'Quiet alert');
+  const vip = inboxItems.find((m) => m.subject === 'VIP check-in');
+  expect(quiet?.is_read).toBe(true);
+  expect(vip?.is_flagged).toBe(true);
+  expect(vip?.is_read).toBe(false);
+
+  // Re-verify no late desktop notifications fired after Archive/Trash moves settled.
+  expect(await getTabNotifications()).toEqual(['Team lunch', 'VIP check-in']);
+
+  // Confirm match_count incremented for every rule in Settings → Mail → Rules.
+  const section = await openMailRulesSection(page);
+  for (const name of ['Archive invoices', 'Trash promos', 'Mark alerts read', 'Star VIP']) {
+    const row = section.locator('[data-testid="mail-rule-item"]', { hasText: name });
+    await expect(row.getByTestId('mail-rule-stats')).toContainText('Matched 1 time');
+  }
 });

@@ -1522,3 +1522,161 @@ func TestInteropMailMoveToInbox(t *testing.T) {
 		t.Fatalf("Projects after follow-up sync = %v, want %s", got, projMsg.ID)
 	}
 }
+
+// TestInteropMailRulesAutoExecAndPushSuppressionDovecot verifies automatic
+// Mail Rules execution and Web Push suppression against a real Dovecot IMAP
+// server (CONDSTORE/QRESYNC + IDLE): initial sync is untouched, live IDLE
+// arrivals execute rules with durable UID MOVE and CONDSTORE flag write-back
+// directly on Dovecot, and notifications are suppressed for archive+mark_read
+// while star and custom move_to_folder still push.
+func TestInteropMailRulesAutoExecAndPushSuppressionDovecot(t *testing.T) {
+	t.Parallel()
+
+	stack := mailinterop.StartStack(t, map[string]string{interopAliceEmail: interopAlicePass}, false)
+	d := stack.Dovecot
+	d.CreateMailbox(t, interopAliceEmail, "Receipts")
+
+	// Seed an initial matching message before Outpost connects: initial sync must NOT trigger rules.
+	d.AppendMessage(t, interopAliceEmail, "INBOX",
+		mailinterop.SeedMessage("Alerts <alerts@studio.example>", interopAliceEmail, "Initial Dovecot alert", "Already in inbox before initial sync.", localCopyRecent, ""),
+		localCopyRecent)
+
+	pushHosts := []string{"fcm.googleapis.com"}
+	fakePush := newFakePushService(t, pushHosts, nil)
+	mergedNet := fakePush.mergeNetwork(stack.ProviderNetwork(true), pushHosts)
+
+	f := newIsolationFixture(t, testutil.WithProviderNetwork(mergedNet))
+	setMailDesktopNotificationsHTTP(t, f.ti, f.aliceCookie, true)
+	_, alicePriv, aliceAuth := createTestPushSubscriptionHTTP(t, f.ti, f.aliceCookie, "https://fcm.googleapis.com/fcm/send/dovecot-rules", "Dovecot Rules Chrome")
+
+	stream := openMailSSE(t, f, f.aliceCookie)
+	acct := createInteropIMAPAccount(t, f, false)
+
+	archiveRule := createMailRuleHTTP(t, f, f.aliceCookie, map[string]any{
+		"name":       "Dovecot archive alerts",
+		"match_mode": "all",
+		"conditions": []map[string]any{
+			{"field": "from", "operator": "contains", "value": "alerts@studio.example"},
+		},
+		"actions": []map[string]any{
+			{"type": "archive"},
+			{"type": "mark_read"},
+		},
+	}, http.StatusCreated, "")
+
+	// 1. Initial sync imports the seeded alert without running rules or pushing.
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	folders := listMailFoldersHTTP(t, f, f.aliceCookie, acct.ID)
+	if _, ok := subjectsInFolder(t, f, f.aliceCookie, folders["INBOX"].ID)["Initial Dovecot alert"]; !ok {
+		t.Fatal("initial Dovecot message should stay in INBOX")
+	}
+
+	starRule := createMailRuleHTTP(t, f, f.aliceCookie, map[string]any{
+		"name":       "Dovecot star urgent",
+		"match_mode": "all",
+		"conditions": []map[string]any{
+			{"field": "subject", "operator": "contains", "value": "Urgent"},
+		},
+		"actions": []map[string]any{
+			{"type": "star"},
+		},
+	}, http.StatusCreated, "")
+	receiptsRule := createMailRuleHTTP(t, f, f.aliceCookie, map[string]any{
+		"name":            "Dovecot file receipts",
+		"mail_account_id": acct.ID,
+		"match_mode":      "all",
+		"conditions": []map[string]any{
+			{"field": "subject", "operator": "contains", "value": "Invoice"},
+		},
+		"actions": []map[string]any{
+			{"type": "move_to_folder", "folder_id": folders["Receipts"].ID},
+		},
+	}, http.StatusCreated, "")
+
+	// 2. Wait for live IDLE session on Dovecot INBOX, then deliver three messages.
+	d.WaitIMAPSession(t, interopAliceEmail)
+	d.AppendMessage(t, interopAliceEmail, "INBOX",
+		mailinterop.SeedMessage("Alerts <alerts@studio.example>", interopAliceEmail, "Automated Dovecot alert", "Should archive, mark read, and suppress push.", localCopyRecent, ""),
+		localCopyRecent)
+	d.AppendMessage(t, interopAliceEmail, "INBOX",
+		mailinterop.SeedMessage("Lead <lead@studio.example>", interopAliceEmail, "Urgent Dovecot review", "Should star on Dovecot and still push.", localCopyRecent, ""),
+		localCopyRecent)
+	d.AppendMessage(t, interopAliceEmail, "INBOX",
+		mailinterop.SeedMessage("Vendor <billing@vendor.example>", interopAliceEmail, "Q4 Invoice #900", "Should move to Receipts on Dovecot and still push.", localCopyRecent, ""),
+		localCopyRecent)
+
+	// Wait for the durable move jobs (Archive + Receipts) and flag write-back job (Star)
+	// to settle on Dovecot in any completion order.
+	waitMailJobsSucceeded(t, f, stream, map[string]int{
+		mail.KindMoveMessages: 2,
+		mail.KindStoreFlags:   1,
+	})
+
+	// Wait for the exact 2 expected pushes (Urgent + Invoice); Automated alert must be suppressed.
+	reqs := fakePush.waitForPath(t, "/fcm/send/dovecot-rules", 2)
+	if len(reqs) != 2 || fakePush.count() != 2 {
+		t.Fatalf("expected 2 Dovecot pushes, got path=%d total=%d", len(reqs), fakePush.count())
+	}
+	var pushJobCount int
+	if err := f.ti.DB.Reader().QueryRowContext(t.Context(),
+		`SELECT COUNT(*) FROM jobs WHERE kind = ?`, webpush.JobKindDeliverPush).Scan(&pushJobCount); err != nil {
+		t.Fatalf("count Dovecot webpush jobs: %v", err)
+	}
+	if pushJobCount != 2 {
+		t.Fatalf("Dovecot webpush.deliver jobs = %d, want 2", pushJobCount)
+	}
+	pushedSubjects := make([]string, 0, len(reqs))
+	for _, req := range reqs {
+		p := decodeMailPushPayload(t, alicePriv, aliceAuth, req, "Automated Dovecot alert")
+		resp, raw := doJSONReq(t, f.ti, http.MethodGet, pushNotificationsPath+"/"+p.ID+"?type=mail", nil, f.aliceCookie, nil)
+		assertAccountStatus(t, resp, raw, http.StatusOK, "")
+		detail := decodeIsolation[httpapi.PushNotificationDetail](t, raw)
+		pushedSubjects = append(pushedSubjects, detail.Body)
+	}
+	slices.Sort(pushedSubjects)
+	wantPushed := []string{"Q4 Invoice #900", "Urgent Dovecot review"}
+	if !slices.Equal(pushedSubjects, wantPushed) {
+		t.Fatalf("Dovecot pushed subjects = %v, want %v", pushedSubjects, wantPushed)
+	}
+
+	// 3. Verify directly on Dovecot that moves and CONDSTORE flag writes succeeded without reverting.
+	if got := dovecotSubjects(t, d, interopAliceEmail, "Archive"); !slices.Equal(got, []string{"Automated Dovecot alert"}) {
+		t.Fatalf("Dovecot Archive = %v, want [Automated Dovecot alert]", got)
+	}
+	archivedMsg, ok := dovecotMessageBySubject(t, d, interopAliceEmail, "Archive", "Automated Dovecot alert")
+	if !ok || !slices.Contains(archivedMsg.Flags, imap.FlagSeen) {
+		t.Fatalf("Dovecot Archive alert flags = %v (ok=%v), want \\Seen", archivedMsg.Flags, ok)
+	}
+	if got := dovecotSubjects(t, d, interopAliceEmail, "Receipts"); !slices.Equal(got, []string{"Q4 Invoice #900"}) {
+		t.Fatalf("Dovecot Receipts = %v, want [Q4 Invoice #900]", got)
+	}
+	receiptMsg, ok := dovecotMessageBySubject(t, d, interopAliceEmail, "Receipts", "Q4 Invoice #900")
+	if !ok || slices.Contains(receiptMsg.Flags, imap.FlagSeen) {
+		t.Fatalf("Dovecot Receipts invoice flags = %v (ok=%v), want unread", receiptMsg.Flags, ok)
+	}
+	urgentMsg, ok := dovecotMessageBySubject(t, d, interopAliceEmail, "INBOX", "Urgent Dovecot review")
+	if !ok || !slices.Contains(urgentMsg.Flags, imap.FlagFlagged) || slices.Contains(urgentMsg.Flags, imap.FlagSeen) {
+		t.Fatalf("Dovecot INBOX urgent flags = %v (ok=%v), want \\Flagged without \\Seen", urgentMsg.Flags, ok)
+	}
+	if got := dovecotSubjects(t, d, interopAliceEmail, "INBOX"); !slices.Equal(got, []string{"Initial Dovecot alert", "Urgent Dovecot review"}) {
+		t.Fatalf("Dovecot INBOX = %v, want [Initial Dovecot alert, Urgent Dovecot review]", got)
+	}
+
+	// Verify match_count incremented once for each rule.
+	rulesByID := map[string]mail.MailRuleResource{}
+	for _, r := range listMailRulesHTTP(t, f, f.aliceCookie) {
+		rulesByID[r.ID] = r
+	}
+	for _, tc := range []struct {
+		name string
+		id   string
+	}{
+		{"archive", archiveRule.ID},
+		{"star", starRule.ID},
+		{"receipts", receiptsRule.ID},
+	} {
+		if rulesByID[tc.id].MatchCount != 1 || rulesByID[tc.id].LastMatchedAt == nil {
+			t.Fatalf("Dovecot rule %s stats = %+v, want match_count=1", tc.name, rulesByID[tc.id])
+		}
+	}
+}
