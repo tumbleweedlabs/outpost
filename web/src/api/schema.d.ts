@@ -8604,6 +8604,8 @@ export interface components {
             /** @description Deprecated no-op (Daily Notes removed); accepted and ignored for backward compatibility. */
             notes_daily_template_id?: string;
             /** @enum {string} */
+            notes_editor_width?: "standard" | "wide" | "full";
+            /** @enum {string} */
             notes_layout?: "compact" | "comfortable";
             /** @enum {string} */
             notes_sort?: "modified" | "name" | "created";
@@ -8710,6 +8712,11 @@ export interface components {
             notes_attachment_syntax: "wiki" | "markdown";
             /** @description Update incoming links when renaming or moving items in Outpost. */
             notes_auto_update_links: boolean;
+            /**
+             * @description Reading column width for Notes, standalone Drive Markdown, and full-pane Scratchpad.
+             * @enum {string}
+             */
+            notes_editor_width: "standard" | "wide" | "full";
             /** @enum {string} */
             notes_layout: "compact" | "comfortable";
             /** @enum {string} */
