@@ -83,6 +83,7 @@ import {
 import { searchHighlight, searchTerms } from './search-highlight';
 import { formattingKeys, type OpenTemplatePicker } from './styled-actions';
 import { styledMarkdown } from './styled-markdown';
+import { flushActiveTableEditor, styledTableEditor } from './table-editor';
 import { fetchSharedTags } from '../tasks/api/queries';
 import { noteTagAutocompleteScope } from './tag-autocomplete';
 import { useAttachments } from './use-attachments';
@@ -497,7 +498,7 @@ export function createStandaloneMarkdownState({
     outpostSyntaxTheme,
     standaloneEditorTheme,
     styledMarkdown,
-    ...(enableItemLinks ? [itemLinkWidgets] : []),
+    ...(enableItemLinks ? [styledTableEditor, itemLinkWidgets] : []),
     formattingKeys,
     markdownReturnKeymap,
     ...(surface === 'scratchpad' ? [listIndentKeymap] : []),
@@ -1102,7 +1103,7 @@ function NoteMarkdownEditor({
   const [formatState, setFormatState] = useState<FormatState>(emptyFormatState);
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const { canWrite } = useDriveUploads();
+  const { canWrite, readOnly } = useDriveUploads();
   const openingLine = useSearch({ strict: false, select: (search) => search.line });
   const [outlineOpen, setOutlineOpen] = useState(false);
   const outlineSource = useDeferredValue(outlineOpen ? source : '');
@@ -1163,6 +1164,9 @@ function NoteMarkdownEditor({
     }) : [],
   ], [attachments.scope, canWrite, navigate, note.id, note.in_note_folder, note.path, openLink, queryClient, userID]);
   const scopeCompartment = useRef(new Compartment());
+  const readOnlyCompartment = useRef(new Compartment());
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
   const highlightKey = searchTerms(highlight).join('\u0000');
   const highlightExtension = useMemo(() => searchHighlight(highlightKey ? highlightKey.split('\u0000') : []), [highlightKey]);
   const highlightCompartment = useRef(new Compartment());
@@ -1213,6 +1217,10 @@ function NoteMarkdownEditor({
       resourceExtensions: [
         attachments.extensions,
         scopeCompartment.current.of(scopeRef.current),
+        readOnlyCompartment.current.of([
+          EditorState.readOnly.of(readOnlyRef.current),
+          EditorView.editable.of(!readOnlyRef.current),
+        ]),
         highlightCompartment.current.of(highlightRef.current),
         EditorView.updateListener.of((update) => {
           positionControllerRef.current?.onEditorUpdate(update);
@@ -1333,12 +1341,30 @@ function NoteMarkdownEditor({
     if (previous && previous.mode === mode && previous.openTemplate === openTemplate) return;
     configuredModeRef.current = { mode, openTemplate };
 
+    const hadTableFocus = flushActiveTableEditor(view);
+    const hadEditorFocus = hadTableFocus
+      || view.hasFocus
+      || Boolean(view.root.activeElement && view.dom.contains(view.root.activeElement));
+
     view.dispatch({
       effects: compartment.reconfigure(
         mode === 'styled' ? createStyledExtension(openTemplate) : createRawExtension(),
       ),
     });
+
+    if (hadEditorFocus && mode === 'raw') {
+      view.focus();
+    }
   }, [mode, openTemplate]);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: readOnlyCompartment.current.reconfigure([
+        EditorState.readOnly.of(readOnly),
+        EditorView.editable.of(!readOnly),
+      ]),
+    });
+  }, [readOnly]);
 
   useEffect(() => {
     if (autoFocusTitle) {
@@ -1447,8 +1473,8 @@ function NoteMarkdownEditor({
       )}
       {linkNotice && <p className="notes-editor-status drive-error" role="status">{linkNotice}</p>}
       {attachments.notice && <p className="notes-editor-status drive-error" role="status">{attachments.notice}</p>}
-      {formatSlot ? createPortal(<FormatBar viewRef={viewRef} active={formatState} surface={surface} />, formatSlot)
-        : <FormatBar viewRef={viewRef} active={formatState} surface={surface} />}
+      {formatSlot ? createPortal(<FormatBar viewRef={viewRef} active={formatState} surface={surface} disabled={readOnly} />, formatSlot)
+        : <FormatBar viewRef={viewRef} active={formatState} surface={surface} disabled={readOnly} />}
       <div ref={hostRef} className="notes-editor-host" data-testid="markdown-editor" data-mode={mode} />
       {attachments.picker && (
         <AttachmentPicker userID={userID} initialQuery={attachments.picker.query}

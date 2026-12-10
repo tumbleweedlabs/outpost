@@ -1,0 +1,165 @@
+@reference "../styles.css";
+
+@layer components.notes {
+  .outpost-cm-styled .cm-content {
+    min-inline-size: 0;
+  }
+
+  .outpost-cm-styled .cm-table-editor {
+    inline-size: 100%;
+    max-inline-size: 100%;
+    min-inline-size: 0;
+    margin-block: 0.5rem;
+    white-space: normal;
+  }
+
+  .outpost-cm-styled .cm-table-editor-scroll {
+    max-inline-size: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    border-radius: 0.5rem;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+  }
+
+  .outpost-cm-styled .cm-table-editor-scroll:focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 2px;
+  }
+
+  /* Inset & Cards: elevated card surface with crisp sheet shadow. */
+  :root[data-surface="inset"] .outpost-cm-styled .cm-table-editor-scroll {
+    border-radius: 0.625rem;
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-sheet);
+    border-color: var(--border-hairline);
+  }
+
+  /* Inset & Flat (hybrid): subtle rounded table frame on canvas. */
+  :root[data-surface="hybrid"] .outpost-cm-styled .cm-table-editor-scroll {
+    border-radius: 0.5rem;
+    background: var(--bg-canvas);
+    box-shadow: none;
+    border-color: var(--border-hairline);
+  }
+
+  /* Flat Architectural: square corners, stronger hairline grid, no shadow. */
+  :root[data-surface="flat"] .outpost-cm-styled .cm-table-editor-scroll {
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    border-color: var(--border-strong);
+  }
+
+  .outpost-cm-styled .cm-table-editor-table {
+    inline-size: 100%;
+    min-inline-size: max-content;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: 0.875rem;
+    line-height: 1.5;
+    color: var(--text-primary);
+  }
+
+  .outpost-cm-styled .cm-table-editor-table :is(th, td) {
+    position: relative;
+    min-inline-size: 6rem;
+    max-inline-size: 28rem;
+    padding: 0;
+    vertical-align: top;
+    border-inline-end: 1px solid var(--border-hairline);
+    border-block-end: 1px solid var(--border-hairline);
+    background: transparent;
+    transition: background-color 110ms ease;
+  }
+
+  .outpost-cm-styled .cm-table-editor-table :is(th, td):last-child {
+    border-inline-end: 0;
+  }
+
+  .outpost-cm-styled .cm-table-editor-table tbody tr:last-child td {
+    border-block-end: 0;
+  }
+
+  .outpost-cm-styled .cm-table-editor-table thead:last-child tr:last-child th {
+    border-block-end: 0;
+  }
+
+  .outpost-cm-styled .cm-table-editor-table thead th {
+    background: var(--bg-subtle);
+    font-weight: 650;
+    color: var(--text-primary);
+    border-block-end-color: var(--border-strong);
+  }
+
+  :root[data-surface="flat"] .outpost-cm-styled .cm-table-editor-table :is(th, td) {
+    border-inline-end-color: var(--border-hairline);
+    border-block-end-color: var(--border-hairline);
+  }
+
+  :root[data-surface="flat"] .outpost-cm-styled .cm-table-editor-table thead th {
+    background: color-mix(in oklab, var(--bg-subtle) 75%, transparent);
+    border-block-end: 1px solid var(--border-strong);
+  }
+
+  .outpost-cm-styled .cm-table-editor[data-readonly="false"] .cm-table-editor-table :is(th, td) {
+    cursor: text;
+  }
+
+  .outpost-cm-styled .cm-table-editor[data-readonly="true"] .cm-table-editor-table :is(th, td) {
+    cursor: default;
+  }
+
+  .outpost-cm-styled .cm-table-editor[data-readonly="false"] .cm-table-editor-table tbody td:hover {
+    background: var(--bg-hover);
+  }
+
+  .outpost-cm-styled .cm-table-editor-table :is(th, td):has(> .cm-table-cell-editor:focus) {
+    background: var(--selection-bg);
+    box-shadow: inset 0 0 0 2px var(--accent-text);
+  }
+
+  .outpost-cm-styled .cm-table-cell-editor {
+    display: block;
+    inline-size: 100%;
+    min-block-size: calc(1.5em + 0.7rem);
+    padding: 0.35rem 0.6rem;
+    overflow-wrap: anywhere;
+    word-break: normal;
+    caret-color: var(--accent);
+    outline: none;
+  }
+
+  .outpost-cm-styled .cm-table-editor[data-readonly="true"] .cm-table-cell-editor {
+    user-select: text;
+  }
+
+  @media (pointer: coarse) {
+    .outpost-cm-styled .cm-table-cell-editor {
+      min-block-size: 2.75rem;
+      padding: 0.55rem 0.65rem;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .outpost-cm-styled .cm-table-editor-scroll {
+      border-color: CanvasText;
+      box-shadow: none;
+    }
+
+    .outpost-cm-styled .cm-table-editor-table :is(th, td) {
+      border-color: CanvasText;
+    }
+
+    .outpost-cm-styled .cm-table-editor-table :is(th, td):has(> .cm-table-cell-editor:focus) {
+      box-shadow: none;
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
+
+    .outpost-cm-styled .cm-table-cell-editor {
+      caret-color: auto;
+    }
+  }
+}

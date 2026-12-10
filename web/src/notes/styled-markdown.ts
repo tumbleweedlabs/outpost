@@ -9,6 +9,7 @@ import { calloutPrefix, concealedLineMarkers, isCalloutHeaderQuoteMark, isInside
 import { listPaste } from './list-paste';
 import { frontmatterEnd } from './obsidian-syntax';
 import { styledClipboard } from './styled-clipboard';
+import { interactiveTableEditorEnabled } from './table-editor';
 import {
   BULLET_MARKER_WIDTH_EM,
   CalloutLabel,
@@ -91,15 +92,18 @@ function tableWidget(state: EditorState, node: MarkdownNode): TableWidget | unde
 const idleWidgets = idleSourceDecorations((state) => {
   const decorations: Range<Decoration>[] = [];
   const markdownStart = frontmatterEnd(state);
+  const useInteractiveTables = state.facet(interactiveTableEditorEnabled);
   syntaxTree(state).iterate({
     from: markdownStart,
     enter(ref) {
       const { from, to, name, node } = ref;
       if (to <= markdownStart || name === 'Frontmatter') return false;
       if (name === 'Table') {
-        const widget = tableWidget(state, node);
-        if (widget) {
-          decorations.push(Decoration.replace({ widget, block: true }).range(state.doc.lineAt(from).from, to));
+        if (!useInteractiveTables) {
+          const widget = tableWidget(state, node);
+          if (widget) {
+            decorations.push(Decoration.replace({ widget, block: true }).range(state.doc.lineAt(from).from, to));
+          }
         }
         return false;
       }
@@ -110,7 +114,7 @@ const idleWidgets = idleSourceDecorations((state) => {
     },
   });
   return decorations;
-});
+}, (before, after) => before.facet(interactiveTableEditorEnabled) !== after.facet(interactiveTableEditorEnabled));
 
 /*
  * Styled mode hides Markdown's markers (`**`, `*`, `~~`, `# `, `- `) even

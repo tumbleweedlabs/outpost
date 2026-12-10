@@ -27,10 +27,13 @@ test('reads and edits Styled Markdown widgets without rewriting the source', asy
   await expect(editor.getByRole('checkbox', { name: 'Hidden task' })).toHaveCount(0);
   await expect(editor).toContainText('Visible after the comment.');
 
-  await table.getByRole('cell', { name: 'crlf' }).click();
-  await expect(table).toHaveCount(0);
-  await expect(editor).toContainText('| eol   | crlf  |');
-  await editor.press('ControlOrMeta+Home');
+  const crlfCell = table.getByRole('cell', { name: 'crlf' });
+  await crlfCell.click();
+  await expect(table).toBeVisible();
+  await expect(crlfCell.locator('.cm-table-cell-editor')).toBeFocused();
+  await expect(editor).not.toContainText('| eol   | crlf  |');
+  await page.keyboard.press('Escape');
+  await expect(editor).toBeFocused();
   await expect(table).toBeVisible();
 
   await editor.getByRole('button', { name: 'Edit hidden comment' }).first().click();

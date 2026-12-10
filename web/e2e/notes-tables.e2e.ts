@@ -1,0 +1,369 @@
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { expect, post, test } from './instance';
+
+const account = { email: 'admin@example.test', password: 'outpost smoke admin password' };
+test.use({ driveSeed: account });
+
+test('edits table cells inline with stable DOM, pipe escaping, CRLF preservation, Undo/Redo, and Raw parity', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
+  const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'TableCore.md');
+  const initial = [
+    '# Table Core',
+    '',
+    '| Key   | Value | Notes     |',
+    '| :---- | ----: | :-------: |',
+    '| eol   | crlf  | keep\\|it  |',
+    '| stay  | exact | untouched |',
+  ].join('\r\n');
+  await writeFile(path, initial);
+  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/drive/rescan');
+
+  await page.goto('/notes');
+  await page.getByRole('link', { name: 'TableCore', exact: true }).click();
+
+  const editor = page.getByRole('textbox', { name: 'Note editor' });
+  const table = editor.getByRole('table');
+  await expect(table).toBeVisible();
+  await expect(table.getByRole('columnheader', { name: 'Key' })).toBeVisible();
+  await expect(table.getByRole('cell', { name: 'crlf' })).toBeVisible();
+
+  // Tag the DOM table instance so we can verify inline commits never recreate it.
+  await table.evaluate((el) => {
+    (el as HTMLElement & { __stableMarker?: string }).__stableMarker = 'same-table-dom';
+  });
+
+  const valueCell = table.locator('tbody tr').nth(0).locator('td').nth(1).locator('.cm-table-cell-editor');
+  await valueCell.click();
+  await expect(valueCell).toBeFocused();
+  await expect(table).toBeVisible();
+
+  // Select all inside the cell and replace with text containing a literal pipe.
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.type('a|b');
+
+  // Table DOM node and cell focus must remain intact after committing edits.
+  await expect(valueCell).toBeFocused();
+  const stillSameDOM = await table.evaluate(
+    (el) => (el as HTMLElement & { __stableMarker?: string }).__stableMarker === 'same-table-dom',
+  );
+  expect(stillSameDOM).toBe(true);
+
+  const expectedAfterPipe = [
+    '# Table Core',
+    '',
+    '| Key   | Value | Notes     |',
+    '| :---- | ----: | :-------: |',
+    '| eol   | a\\|b | keep\\|it  |',
+    '| stay  | exact | untouched |',
+  ].join('\r\n');
+  await expect.poll(() => readFile(path, 'utf8')).toBe(expectedAfterPipe);
+
+  // Pasting multiline text into a cell replaces newlines with spaces (never breaks the pipe row).
+  const notesCell = table.locator('tbody tr').nth(1).locator('td').nth(1).locator('.cm-table-cell-editor');
+  await notesCell.click();
+  await expect(notesCell).toBeFocused();
+  await page.keyboard.press('ControlOrMeta+a');
+  await notesCell.evaluate((el) => {
+    const dt = new DataTransfer();
+    dt.setData('text/plain', 'line one\nline two\r\nline three');
+    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+  });
+  await expect(notesCell).toHaveText('line one line two line three');
+  const expectedAfterPaste = [
+    '# Table Core',
+    '',
+    '| Key   | Value | Notes     |',
+    '| :---- | ----: | :-------: |',
+    '| eol   | a\\|b | keep\\|it  |',
+    '| stay  | line one line two line three | untouched |',
+  ].join('\r\n');
+  await expect.poll(() => readFile(path, 'utf8')).toBe(expectedAfterPaste);
+
+  // Undo reverts the pasted cell edit while keeping focus inside the table cell.
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(notesCell).toHaveText('exact');
+  await expect(notesCell).toBeFocused();
+  await expect.poll(() => readFile(path, 'utf8')).toBe(expectedAfterPipe);
+
+  // Redo restores the pasted edit.
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect(notesCell).toHaveText('line one line two line three');
+  await expect.poll(() => readFile(path, 'utf8')).toBe(expectedAfterPaste);
+
+  // Undo twice returns to the exact original CRLF bytes.
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(() => readFile(path, 'utf8')).toBe(expectedAfterPipe);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(() => readFile(path, 'utf8')).toBe(initial);
+
+  // Re-apply one edit and press Cmd/Ctrl+E while focused inside a cell to switch to Raw mode.
+  await valueCell.click();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.type('lf');
+  await expect(valueCell).toHaveText('lf');
+  await page.keyboard.press('ControlOrMeta+e');
+
+  await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(table).toHaveCount(0);
+  await expect(editor).toBeFocused();
+  await expect(editor).toContainText('| eol   | lf | keep\\|it  |');
+
+  // Switch back to Styled mode: table renders again with the updated cell.
+  await editor.press('ControlOrMeta+e');
+  await expect(page.getByRole('button', { name: 'Styled', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(table.getByRole('cell', { name: 'lf' })).toBeVisible();
+});
+
+test('navigates cells with Tab, Shift+Tab, Enter, Shift+Enter, Arrow keys, and Escape including EOF blank-line exit', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
+  const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'TableNav.md');
+  const initial = [
+    'Above prose',
+    '',
+    '| Name | Role |',
+    '| --- | --- |',
+    '| Ada | Eng |',
+  ].join('\n');
+  await writeFile(path, initial);
+  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/drive/rescan');
+
+  await page.goto('/notes');
+  await page.getByRole('link', { name: 'TableNav', exact: true }).click();
+
+  const editor = page.getByRole('textbox', { name: 'Note editor' });
+  const table = editor.getByRole('table');
+  await expect(table).toBeVisible();
+
+  const cellAt = (row: number, col: number) =>
+    (row === 0
+      ? table.locator('thead tr').nth(0).locator('th').nth(col)
+      : table.locator('tbody tr').nth(row - 1).locator('td').nth(col)
+    ).locator('.cm-table-cell-editor');
+
+  // Click (0, 0) and Tab through header and body to append a new row on the last body cell.
+  await cellAt(0, 0).click();
+  await expect(cellAt(0, 0)).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(cellAt(0, 1)).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(cellAt(1, 0)).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(cellAt(1, 1)).toBeFocused();
+
+  // Tab on last body cell appends a new empty row and focuses its first cell.
+  await page.keyboard.press('Tab');
+  await expect(table.locator('tbody tr')).toHaveCount(2);
+  await expect(cellAt(2, 0)).toBeFocused();
+  await page.keyboard.type('Grace');
+  await page.keyboard.press('Tab');
+  await expect(cellAt(2, 1)).toBeFocused();
+  await page.keyboard.type('Lead');
+
+  // Shift+Tab moves back to (2, 0).
+  await page.keyboard.press('Shift+Tab');
+  await expect(cellAt(2, 0)).toBeFocused();
+
+  // Enter on last row appends a new row in the same column; Shift+Enter moves up.
+  await page.keyboard.press('Enter');
+  await expect(table.locator('tbody tr')).toHaveCount(3);
+  await expect(cellAt(3, 0)).toBeFocused();
+  await page.keyboard.type('Linus');
+  await page.keyboard.press('Shift+Enter');
+  await expect(cellAt(2, 0)).toBeFocused();
+
+  // ArrowRight at end of (2, 0) moves to start of (2, 1); ArrowLeft at start of (2, 1) moves back to (2, 0).
+  await page.keyboard.press('ArrowRight');
+  await expect(cellAt(2, 1)).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(cellAt(2, 0)).toBeFocused();
+
+  // ArrowUp on row 0 exits cleanly into prose above.
+  await cellAt(0, 0).click();
+  await page.keyboard.press('ArrowUp');
+  await expect(editor).toBeFocused();
+
+  // ArrowDown on the last row at EOF inserts a trailing blank line and focuses CodeMirror prose below.
+  await cellAt(3, 0).click();
+  await expect(cellAt(3, 0)).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(editor).toBeFocused();
+  await page.keyboard.type('After table');
+
+  await expect.poll(() => readFile(path, 'utf8')).toBe([
+    'Above prose',
+    '',
+    '| Name | Role |',
+    '| --- | --- |',
+    '| Ada | Eng |',
+    '| Grace | Lead |',
+    '| Linus |  |',
+    '',
+    'After table',
+  ].join('\n'));
+  // Ensure the trailing prose stayed outside the table (still 3 body rows).
+  await expect(table.locator('tbody tr')).toHaveCount(3);
+
+  // Escape exits cleanly back into prose below.
+  await cellAt(1, 0).click();
+  await expect(cellAt(1, 0)).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(editor).toBeFocused();
+});
+
+test('supports inline table editing in Scratchpad and enforces read-only Workspaces', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
+  const notePath = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'ReadOnlyTable.md');
+  await writeFile(notePath, '| Col A | Col B |\n| --- | --- |\n| one | two |\n');
+  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/drive/rescan');
+
+  // Seed Scratchpad with a Markdown table via API and edit it inline in full-pane Scratchpad.
+  const padGet = await context.request.get(`${origin}/api/v1/notes/scratchpad`);
+  expect(padGet.ok()).toBe(true);
+  const padData = (await padGet.json()) as { etag: string };
+  const padPut = await context.request.put(`${origin}/api/v1/notes/scratchpad`, {
+    headers: {
+      'If-Match': padData.etag,
+      Origin: origin,
+    },
+    data: {
+      content: '| Item | Status |\n| --- | --- |\n| Draft | Open |\n',
+    },
+  });
+  expect(padPut.ok()).toBe(true);
+
+  await page.goto('/notes?view=scratchpad');
+  const padHost = page.getByTestId('notes-scratchpad-editor');
+  const padTable = padHost.getByRole('table');
+  await expect(padTable).toBeVisible();
+
+  const statusCell = padTable.locator('tbody tr').nth(0).locator('td').nth(1).locator('.cm-table-cell-editor');
+  await statusCell.click();
+  await page.keyboard.press('ControlOrMeta+a');
+  const saveResp = page.waitForResponse(
+    (r) => r.url().endsWith('/api/v1/notes/scratchpad') && r.request().method() === 'PUT' && r.ok(),
+  );
+  await page.keyboard.type('Done');
+  await saveResp;
+
+  const afterPad = (await (await context.request.get(`${origin}/api/v1/notes/scratchpad`)).json()) as { content: string };
+  expect(afterPad.content).toContain('| Draft | Done |');
+
+  // Now simulate a read-only Workspace and verify table editing is disabled on Notes.
+  await page.route('**/api/v1/me/capabilities', async (route) => {
+    const response = await route.fetch();
+    const body = (await response.json()) as {
+      features: { drive_write: boolean };
+      drive: { read_only: boolean; can_delete: boolean };
+    };
+    body.features.drive_write = false;
+    body.drive.read_only = true;
+    body.drive.can_delete = false;
+    await route.fulfill({ response, json: body });
+  });
+
+  await page.goto('/notes');
+  await page.getByRole('link', { name: 'ReadOnlyTable', exact: true }).click();
+  const roEditor = page.getByRole('textbox', { name: 'Note editor' });
+  const roWidget = roEditor.getByTestId('styled-table-editor');
+  await expect(roWidget).toBeVisible();
+  await expect(roWidget).toHaveAttribute('data-readonly', 'true');
+
+  const roCell = roWidget.locator('tbody td .cm-table-cell-editor').first();
+  await expect(roCell).not.toHaveAttribute('contenteditable', /plaintext-only|true/);
+  await roCell.click();
+  await page.keyboard.type('nope');
+  await page.keyboard.press('Tab');
+  await expect(roWidget.locator('tbody tr')).toHaveCount(1);
+  expect(await readFile(notePath, 'utf8')).toBe('| Col A | Col B |\n| --- | --- |\n| one | two |\n');
+});
+
+test('renders cleanly across inset, hybrid, and flat surfaces in light and dark modes with wide horizontal scroll', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
+  const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'WideTable.md');
+  const wide = [
+    '# Surface Matrix',
+    '',
+    '| Col 1 | Col 2 | Col 3 | Col 4 | Col 5 | Col 6 | Col 7 | Col 8 |',
+    '| :--- | :---: | ---: | --- | --- | --- | --- | --- |',
+    '| Alpha value | Beta value | Gamma value | Delta value | Epsilon value | Zeta value | Eta value | Theta value |',
+  ].join('\n');
+  await writeFile(path, wide);
+  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/drive/rescan');
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/notes');
+  await page.getByRole('link', { name: 'WideTable', exact: true }).click();
+
+  const editor = page.getByRole('textbox', { name: 'Note editor' });
+  const scrollWrap = editor.locator('.cm-table-editor-scroll');
+  await expect(scrollWrap).toBeVisible();
+
+  const metrics: Record<string, { borderRadius: string; boxShadow: string; overflowsInsideScroll: boolean }> = {};
+
+  for (const mode of ['light', 'dark'] as const) {
+    for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+      await page.evaluate(
+        ({ nextMode, nextSurface }) => {
+          document.documentElement.dataset.mode = nextMode;
+          document.documentElement.dataset.surface = nextSurface;
+        },
+        { nextMode: mode, nextSurface: surface },
+      );
+
+      const snapshot = await scrollWrap.evaluate((el) => {
+        const style = getComputedStyle(el);
+        const rect = el.getBoundingClientRect();
+        const hostRect = el.closest('.notes-editor-host')?.getBoundingClientRect();
+        return {
+          borderRadius: style.borderTopLeftRadius,
+          boxShadow: style.boxShadow,
+          overflowX: style.overflowX,
+          scrollWidth: el.scrollWidth,
+          clientWidth: el.clientWidth,
+          withinHost: !hostRect || rect.right <= hostRect.right + 2,
+        };
+      });
+
+      expect(snapshot.overflowX).toBe('auto');
+      expect(snapshot.withinHost).toBe(true);
+      expect(snapshot.scrollWidth).toBeGreaterThan(snapshot.clientWidth);
+
+      metrics[`${mode}:${surface}`] = {
+        borderRadius: snapshot.borderRadius,
+        boxShadow: snapshot.boxShadow,
+        overflowsInsideScroll: snapshot.scrollWidth > snapshot.clientWidth,
+      };
+    }
+  }
+
+  // Verify the three Surface styles remain visually distinct in both light and dark modes.
+  for (const mode of ['light', 'dark'] as const) {
+    expect(metrics[`${mode}:flat`]!.borderRadius).toBe('0px');
+    expect(metrics[`${mode}:flat`]!.boxShadow).toBe('none');
+    expect(metrics[`${mode}:hybrid`]!.borderRadius).not.toBe('0px');
+    expect(metrics[`${mode}:hybrid`]!.boxShadow).toBe('none');
+    expect(metrics[`${mode}:inset`]!.borderRadius).not.toBe('0px');
+    expect(metrics[`${mode}:inset`]!.boxShadow).not.toBe('none');
+  }
+});
