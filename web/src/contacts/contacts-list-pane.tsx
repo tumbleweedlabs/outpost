@@ -169,6 +169,7 @@ export interface ContactsListPaneProps {
   revealTarget?: ContactRevealTarget;
   revealedID?: string;
   onRevealScrolled?: (seq: number) => void;
+  listHidden?: boolean;
 }
 
 export function ContactsListPane({
@@ -208,6 +209,7 @@ export function ContactsListPane({
   revealTarget,
   revealedID,
   onRevealScrolled,
+  listHidden = false,
 }: ContactsListPaneProps) {
   const {
     books,
@@ -469,6 +471,7 @@ export function ContactsListPane({
             revealTarget={revealTarget}
             revealedID={revealedID}
             onRevealScrolled={onRevealScrolled}
+            listHidden={listHidden}
             sort={sort}
             selected={contactID}
             disabled={busy || list.isRefetching}

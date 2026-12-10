@@ -155,13 +155,18 @@
   }
 }
 .contacts-surface .contacts-list-scroll li[data-revealed="true"] > button {
-  box-shadow: inset 0 0 0 2px var(--accent);
-  animation: contacts-row-reveal-pulse 1.5s ease-out 1;
+  animation: contacts-row-reveal-pulse 1.5s ease-out 1 forwards;
 }
 @media (prefers-reduced-motion: reduce) {
   .contacts-surface .contacts-list-scroll li[data-revealed="true"] > button {
     animation: none;
     box-shadow: inset 0 0 0 2px var(--accent);
+  }
+}
+@media (forced-colors: active) {
+  .contacts-surface .contacts-list-scroll li[data-revealed="true"] > button {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
   }
 }
 .contacts-list-scroll [aria-current] .contact-list-name {

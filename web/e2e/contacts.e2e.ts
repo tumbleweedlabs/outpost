@@ -2276,6 +2276,9 @@ test('follows selected contact from universal search and cold deep links across 
   const targetZebra = await post<{ id: string }>(context, origin, '/address-books/' + work.id + '/contacts', {
     first_name: 'Target', last_name: 'Zebra',
   });
+  const ghostContact = await post<{ id: string }>(context, origin, '/address-books/' + work.id + '/contacts', {
+    first_name: 'Ghost', last_name: 'Vanished',
+  });
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/contacts');
@@ -2306,7 +2309,9 @@ test('follows selected contact from universal search and cold deep links across 
   const zebraBtn = list.getByRole('button', { name: 'Target Zebra', exact: true });
   await expect(zebraBtn).toBeVisible();
   await expect(zebraBtn).toHaveAttribute('aria-current', 'true');
-  await expect(list.locator('li[data-contact-id="' + targetZebra.id + '"]')).toHaveAttribute('data-selected', 'true');
+  const zebraRow = list.locator('li[data-contact-id="' + targetZebra.id + '"]');
+  await expect(zebraRow).toHaveAttribute('data-selected', 'true');
+  await expect(zebraRow).toHaveAttribute('data-revealed', 'true');
   await expect.poll(() => new URL(page.url()).search).toBe('?contact=' + targetZebra.id);
 
   // Confirm Target Zebra is cleanly inside the scroll viewport and clear of the 28px pinned letter header.
@@ -2314,6 +2319,8 @@ test('follows selected contact from universal search and cold deep links across 
   const zebraBox = (await zebraBtn.boundingBox())!;
   expect(zebraBox.y).toBeGreaterThanOrEqual(listBox.y + 28 - 1);
   expect(zebraBox.y + zebraBox.height).toBeLessThanOrEqual(listBox.y + listBox.height + 1);
+  // Temporary arrival highlight clears cleanly after settling.
+  await expect(zebraRow).not.toHaveAttribute('data-revealed', 'true');
 
   // Universal search to another contact in the SAME book overrides the previous selection cleanly.
   await headerSearch.click();
@@ -2324,13 +2331,20 @@ test('follows selected contact from universal search and cold deep links across 
   await expect(list.locator('li[data-selected="true"]')).toHaveCount(1);
   await expect(page.getByTestId('contacts-bulk-bar')).toHaveCount(0);
 
-  // A 404 contact with ?reveal=1 strips reveal and leaves the current Address Book & Group untouched.
+  // An in-app universal search whose contact GET returns 404 strips reveal and leaves Personal -> Team untouched.
   await sidebar.getByRole('button', { name: 'Personal', exact: true }).click();
   await sidebar.getByRole('button', { name: 'Team', exact: true }).click();
   await expect(sidebar.getByRole('button', { name: 'Team', exact: true })).toHaveAttribute('aria-current', 'true');
-  await page.goto('/contacts?contact=cnt_00000000-0000-7000-8000-000000000000&reveal=1');
+  await page.route('**/api/v1/contacts/' + ghostContact.id, async (route) => {
+    await route.fulfill({ status: 404, contentType: 'application/json', body: '{"detail":"Contact not found","code":"not_found"}' });
+  });
+  await headerSearch.click();
+  await headerSearch.fill('Ghost Vanished');
+  await page.getByRole('option', { name: /Ghost Vanished/ }).click();
   await expect.poll(() => new URL(page.url()).searchParams.has('reveal')).toBe(false);
+  await expect(sidebar.getByRole('button', { name: 'Team', exact: true })).toHaveAttribute('aria-current', 'true');
   await expect(page.getByRole('alert')).toBeVisible();
+  await page.unroute('**/api/v1/contacts/' + ghostContact.id);
 
   // Cold deep link directly to /contacts?contact=<id> (without reveal=1) jumps past page 1 and selects the contact.
   await page.goto('/contacts?contact=' + targetZebra.id);
@@ -2338,4 +2352,13 @@ test('follows selected contact from universal search and cold deep links across 
   await expect(sidebar.getByRole('button', { name: 'Work', exact: true })).toHaveAttribute('aria-current', 'true');
   await expect(list.getByRole('button', { name: 'Target Zebra', exact: true })).toBeVisible();
   await expect(list.locator('li[data-contact-id="' + targetZebra.id + '"]')).toHaveAttribute('data-selected', 'true');
+
+  // On a phone viewport, opening a contact past page 1 via deep link keeps the full-screen card at scrollY=0,
+  // and tapping Back reveals the contact scrolled into view in the list.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/contacts?contact=' + targetZebra.id + '&reveal=1');
+  await expect(detailRegion.getByRole('heading', { name: 'Target Zebra', exact: true })).toBeVisible();
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  await page.getByRole('button', { name: 'Back to Contacts', exact: true }).click();
+  await expect(list.getByRole('button', { name: 'Target Zebra', exact: true })).toBeInViewport();
 });
