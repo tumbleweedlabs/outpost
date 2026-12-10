@@ -730,8 +730,11 @@ test('lists Contacts with a second line, letter headers and shared selection wit
   await expect.poll(order).toEqual(['#A', 'ada Byron', '#S', 'Sam Lee', 'Sam Lee', '#Y', 'Yuri Gold', '#Z', '[UI test] Zed']);
   await page.getByRole('combobox', { name: 'Sort contacts' }).selectOption('last');
   await expect.poll(order).toEqual(['#B', 'ada Byron', '#G', 'Yuri Gold', '#L', 'Sam Lee', 'Sam Lee', '#Z', '[UI test] Zed']);
-  // The letter index is only for phones.
-  await expect(page.getByRole('navigation', { name: 'Jump to letter' })).toBeHidden();
+  // The 27-slot A–Z + # scrubber rail is visible on desktop too, with empty letters dimmed.
+  const desktopIndex = page.getByRole('navigation', { name: 'Jump to letter' });
+  await expect(desktopIndex).toBeVisible();
+  await expect(desktopIndex.getByRole('button')).toHaveCount(27);
+  await expect(desktopIndex.locator('button:not([aria-disabled="true"])')).toHaveText(['B', 'G', 'L', 'Z']);
 
   // Single click selects and opens the contact with no bulk bar; avatars stay visible.
   const listBarBox = (await page.locator('.contacts-list-bar').boundingBox())!;
@@ -765,7 +768,8 @@ test('lists Contacts with a second line, letter headers and shared selection wit
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/contacts');
   const index = page.getByRole('navigation', { name: 'Jump to letter' });
-  await expect(index.getByRole('button')).toHaveText(['A', 'B', 'S', 'Y', 'Z']);
+  await expect(index.getByRole('button')).toHaveCount(27);
+  await expect(index.locator('button:not([aria-disabled="true"])')).toHaveText(['A', 'B', 'S', 'Y', 'Z']);
   await index.getByRole('button', { name: 'S', exact: true }).click();
   await expect(page.locator('.contacts-letter-pinned')).toHaveText('S');
   await expect(list.getByRole('button', { name: 'Sam Lee' }).first()).toBeInViewport();
@@ -2103,4 +2107,114 @@ test('completes a held Contact delete when signing out before its Undo toast clo
   await page.goto('/contacts');
   await expect(list.getByRole('button', { name: 'Grace Hopper' })).toBeVisible();
   await expect(list.getByRole('button', { name: 'Ada Lovelace' })).toHaveCount(0);
+});
+
+test('scrubs A–Z + # rail on desktop and phone past page 1, loads bidirectionally, and works across Surface styles', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const book = await startingAddressBook(context, origin, 'Directory');
+  // Seed 65 contacts so M, N, and O live past page 1 (50 rows).
+  for (let i = 0; i < 48; i++) {
+    await post(context, origin, '/address-books/' + book.id + '/contacts', {
+      first_name: 'Alice', last_name: String(i).padStart(2, '0'),
+    });
+  }
+  for (let i = 0; i < 5; i++) {
+    await post(context, origin, '/address-books/' + book.id + '/contacts', {
+      first_name: 'Mia', last_name: String(i).padStart(2, '0'),
+    });
+  }
+  for (let i = 0; i < 5; i++) {
+    await post(context, origin, '/address-books/' + book.id + '/contacts', {
+      first_name: 'Noah', last_name: String(i).padStart(2, '0'),
+    });
+  }
+  for (let i = 0; i < 5; i++) {
+    await post(context, origin, '/address-books/' + book.id + '/contacts', {
+      first_name: 'Owen', last_name: String(i).padStart(2, '0'),
+    });
+  }
+  await post(context, origin, '/address-books/' + book.id + '/contacts', {
+    first_name: 'Zara', last_name: 'Last',
+  });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/contacts');
+  const list = page.locator('.contacts-list-scroll');
+  const rail = page.getByRole('navigation', { name: 'Jump to letter' });
+  await expect(rail).toBeVisible();
+  await expect(rail.getByRole('button')).toHaveCount(27);
+  await expect(rail.locator('button[tabindex="0"]')).toHaveCount(1);
+  // Desktop hides native vertical scrollbar on the list container while keeping wheel/trackpad scrolling.
+  expect(await list.evaluate((el) => getComputedStyle(el).scrollbarWidth)).toBe('none');
+
+  // Press and drag from A down to N: floating callout appears and jumps straight to Noah past page 1.
+  const aBox = (await rail.getByRole('button', { name: 'A', exact: true }).boundingBox())!;
+  const nBox = (await rail.getByRole('button', { name: 'N', exact: true }).boundingBox())!;
+  const callout = page.getByTestId('contacts-letter-callout');
+  await page.mouse.move(aBox.x + aBox.width / 2, aBox.y + aBox.height / 2);
+  await page.mouse.down();
+  await expect(callout).toHaveText('A');
+  const jumpResp = page.waitForResponse((res) =>
+    res.url().includes('/api/v1/address-books/' + book.id + '/contacts?') &&
+    res.url().includes('direction=after') &&
+    res.url().includes('cursor=') &&
+    res.status() === 200,
+  );
+  await page.mouse.move(nBox.x + nBox.width / 2, nBox.y + nBox.height / 2, { steps: 6 });
+  await expect(callout).toHaveText('N');
+  await page.mouse.up();
+  await expect(callout).toHaveCount(0);
+  await jumpResp;
+  await expect(list.getByRole('button', { name: 'Noah 00', exact: true })).toBeVisible();
+
+  // After landing on N, scrolling up auto-loads M (direction=before) and scrolling down reaches O seamlessly.
+  const beforeResp = page.waitForResponse((res) =>
+    res.url().includes('/api/v1/address-books/' + book.id + '/contacts?') &&
+    res.url().includes('direction=before') &&
+    res.status() === 200,
+  ).catch(() => null);
+  await list.evaluate((el) => { el.scrollTop = Math.max(0, el.scrollTop - 280); });
+  await beforeResp;
+  await expect(list.getByRole('button', { name: 'Mia 04', exact: true })).toBeVisible();
+  await list.evaluate((el) => { el.scrollTop = el.scrollTop + 620; });
+  await expect(list.getByRole('button', { name: 'Owen 00', exact: true })).toBeVisible();
+
+  // Keyboard roving tabindex steps across populated letters only (A -> M -> N -> O -> Z).
+  const firstTabStop = rail.locator('button[tabindex="0"]');
+  await firstTabStop.focus();
+  await page.keyboard.press('Home');
+  await expect(rail.getByRole('button', { name: 'A', exact: true })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(rail.getByRole('button', { name: 'M', exact: true })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(rail.getByRole('button', { name: 'N', exact: true })).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(rail.getByRole('button', { name: 'Z', exact: true })).toBeFocused();
+
+  // Verify the rail and callout style cleanly across all 3 Surface styles in Light and Dark modes.
+  for (const theme of ['light', 'dark'] as const) {
+    for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+      await page.evaluate(({ theme, surface }) => {
+        document.documentElement.dataset.theme = theme;
+        document.documentElement.dataset.surface = surface;
+      }, { theme, surface });
+      await expect(rail).toBeVisible();
+      const box = (await rail.boundingBox())!;
+      expect(box.width).toBeGreaterThanOrEqual(18);
+      expect(box.height).toBeGreaterThan(200);
+    }
+  }
+
+  // Phone viewport: compact dots on short screen, zero horizontal overflow, scrub to N works.
+  await page.setViewportSize({ width: 390, height: 520 });
+  await page.goto('/contacts');
+  await expect(rail).toBeVisible();
+  await expect(rail).toHaveAttribute('data-compact', 'true');
+  expect(await page.evaluate(() => document.scrollingElement!.scrollWidth <= innerWidth)).toBe(true);
+  const phoneNBox = (await rail.getByRole('button', { name: 'N', exact: true }).boundingBox())!;
+  await page.mouse.move(phoneNBox.x + phoneNBox.width / 2, phoneNBox.y + phoneNBox.height / 2);
+  await page.mouse.down();
+  await expect(callout).toHaveText('N');
+  await page.mouse.up();
+  await expect(list.getByRole('button', { name: 'Noah 00', exact: true })).toBeVisible();
 });

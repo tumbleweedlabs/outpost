@@ -13,6 +13,7 @@ import {
 import type { components } from '../api/schema';
 import type { SelectionController, SelectionItemProps } from '../components/selection';
 import { ContactAvatar } from './contact-photo';
+import { LetterRail } from './letter-rail';
 import type { ContactIndexSection, WindowAnchor } from './use-contacts-window';
 
 type Summary = components['schemas']['ContactSummary'];
@@ -301,6 +302,7 @@ export function ContactList({
   const list = useRef<HTMLUListElement>(null);
   const [bounds, setBounds] = useState({ offset: 0, height: 480 });
   const [focused, setFocused] = useState(-1);
+  const [scrubbing, setScrubbing] = useState(false);
   const lastFocusedIDRef = useRef('');
   const focusNext = useRef<number | null>(null);
   const focusNextServerOffset = useRef<number | null>(null);
@@ -360,7 +362,7 @@ export function ContactList({
 
   // Auto-load adjacent pages when the viewport approaches either edge of the loaded window.
   useEffect(() => {
-    if (isLoadingWindow || isRefetching) return;
+    if (isLoadingWindow || isRefetching || scrubbing) return;
     if (
       hasNextPage &&
       !isFetchingNextPage &&
@@ -392,6 +394,7 @@ export function ContactList({
     isFetchingPreviousPage,
     isLoadingWindow,
     isRefetching,
+    scrubbing,
     nextError,
     previousError,
     onLoadNext,
@@ -606,21 +609,25 @@ export function ContactList({
         )}
         {wrapList ? wrapList(listNode) : listNode}
       </div>
-      {letters.length > 1 && (
-        <nav className="contacts-letter-index" aria-label="Jump to letter"
-          // On a phone the index spans what shows of the list, from its top (or the screen's) to the tab bar.
-          style={pageScroll ? { '--index-top': Math.max(0, -bounds.offset) + 'px' } as CSSProperties : undefined}>
-          {/* The server sorts accented names after Z, so a letter can head two sections; the index jumps to the first. */}
-          {letters.filter(({ letter }, i) => letters.findIndex((other) => other.letter === letter) === i).map(({ letter, top, sectionOffset, startCursor }) => (
-            <button key={letter} type="button" onClick={() => {
-              // Focus follows the jump, so the keyboard carries on from the section.
-              focusNextServerOffset.current = sectionOffset;
-              if (onJumpTo) onJumpTo({ offset: sectionOffset, cursor: startCursor, letter });
-              scrollTo(top);
-            }}>{letter}</button>
-          ))}
-        </nav>
-      )}
+      <LetterRail
+        sections={letters}
+        activeLetter={pinned?.letter ?? letters[0]?.letter}
+        pageScroll={pageScroll}
+        // On a phone the index spans what shows of the list, from its top (or the screen's) to the tab bar.
+        style={pageScroll ? { '--index-top': Math.max(0, -bounds.offset) + 'px' } as CSSProperties : undefined}
+        onScrubChange={setScrubbing}
+        onSelect={(section, options) => {
+          if (options?.focusRow) focusNextServerOffset.current = section.sectionOffset;
+          if (onJumpTo) {
+            onJumpTo({
+              offset: section.sectionOffset,
+              cursor: section.startCursor,
+              letter: section.letter,
+            });
+          }
+          scrollTo(section.top);
+        }}
+      />
     </div>
   );
 }
