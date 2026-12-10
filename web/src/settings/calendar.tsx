@@ -27,6 +27,7 @@ type CalendarPreferencePatch = Pick<
   | 'calendar_tasks_enabled'
   | 'calendar_tasks_dav_exposed'
   | 'calendar_default_id'
+  | 'calendar_auto_apply_trusted_mail_updates'
 >;
 
 const WEBCAL_HANDLER_STORAGE_KEY = 'outpost.protocolHandler.webcal';
@@ -214,6 +215,8 @@ export function CalendarSettings({ userID }: { userID: string }) {
   const birthdaysDAVExposed = draft.calendar_birthdays_dav_exposed ?? prefs?.calendar_birthdays_dav_exposed ?? true;
   const tasksEnabled = draft.calendar_tasks_enabled ?? prefs?.calendar_tasks_enabled ?? true;
   const tasksDAVExposed = draft.calendar_tasks_dav_exposed ?? prefs?.calendar_tasks_dav_exposed ?? true;
+  const autoApplyTrustedMailUpdates =
+    draft.calendar_auto_apply_trusted_mail_updates ?? prefs?.calendar_auto_apply_trusted_mail_updates ?? false;
   const [importOpen, setImportOpen] = useState(false);
   const importButton = useRef<HTMLButtonElement>(null);
   const retry = useRef<{ body: string; key: string } | undefined>(undefined);
@@ -247,7 +250,10 @@ export function CalendarSettings({ userID }: { userID: string }) {
       || 'calendar_tasks_dav_exposed' in change.variables
     ),
   );
-  const displaySectionError = Boolean(change.error && !calendarsSectionError);
+  const invitationsSectionError = Boolean(
+    change.error && change.variables && 'calendar_auto_apply_trusted_mail_updates' in change.variables,
+  );
+  const displaySectionError = Boolean(change.error && !calendarsSectionError && !invitationsSectionError);
 
   function save(patch: CalendarPreferencePatch) {
     setDraft((current) => ({ ...current, ...patch }));
@@ -372,6 +378,25 @@ export function CalendarSettings({ userID }: { userID: string }) {
           )}
         </div>
         {calendarsSectionError && change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
+      </section>
+
+      <section
+        className="settings-group"
+        aria-labelledby="settings-calendar-invitations"
+        data-testid="calendar-invitations-section"
+      >
+        <h2 id="settings-calendar-invitations">Email invitations</h2>
+        <div id="calendar-auto-apply-trusted-mail-updates">
+          <SwitchRow
+            label="Automatically apply trusted invite updates"
+            description="Apply verified email updates, cancellations, and guest replies automatically to events already in your local Calendars. Brand-new invites and time proposals wait for your review."
+            checked={autoApplyTrustedMailUpdates}
+            disabled={!prefs}
+            saved={marks.count('calendar_auto_apply_trusted_mail_updates')}
+            onChange={(on) => save({ calendar_auto_apply_trusted_mail_updates: on })}
+          />
+        </div>
+        {invitationsSectionError && change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
       </section>
 
       <section
