@@ -1,9 +1,9 @@
 import { apiClient } from '../../api/client';
 import { requireData, checkResponse } from '../../api/result';
 import type { components } from '../../api/schema';
-import type { MailIdentity } from '../identities';
+import { resolveDateTimePrefs } from '../../lib/date-time';
 import { addressOf } from './recipient-field';
-import { withoutSignatureHTML, withoutSignatureText } from './signature';
+import { withoutSignatureHTML, withoutSignatureText, type SignatureContent } from './signature';
 
 export type MailDraft = components['schemas']['MailDraftResource'];
 export type MailOutboxEntry = components['schemas']['MailOutboxResource'];
@@ -132,7 +132,7 @@ export function keptFiles(fields: ComposeFields, stored: MailDraft | null): Comp
 
 // An editor with nothing typed still holds an empty paragraph, and a new
 // message holds its identity's signature (signature, while untouched).
-export function isBlank(fields: ComposeFields, signature?: MailIdentity): boolean {
+export function isBlank(fields: ComposeFields, signature?: SignatureContent): boolean {
   const strippedHTML = fields.plainText ? '' : withoutSignatureHTML(fields.bodyHTML, signature);
   const text = fields.plainText
     ? withoutSignatureText(fields.bodyText, signature).trim()
@@ -158,7 +158,7 @@ export function isDiscardableNewDraft({
   isReopenedDraft: boolean;
   isReplyOrForward: boolean;
   fields: ComposeFields;
-  signature?: MailIdentity;
+  signature?: SignatureContent;
   hasUncommittedRecipients: boolean;
   hasUploads: boolean;
 }): boolean {
@@ -190,9 +190,17 @@ function draftBody(fields: ComposeFields) {
 // getReplySeed asks the server what a reply, reply all or forward starts
 // with: the account that received the message, the recipients, the subject
 // and the cleaned quote.
-export async function getReplySeed(messageID: string, kind: 'reply' | 'reply_all' | 'forward'): Promise<MailReplySeed> {
+export async function getReplySeed(
+  messageID: string,
+  kind: 'reply' | 'reply_all' | 'forward',
+  timezone?: string,
+): Promise<MailReplySeed> {
+  const resolvedTimezone = timezone ?? resolveDateTimePrefs().timezone;
   return requireData(await apiClient.GET('/api/v1/mail/messages/{id}/reply-seed', {
-    params: { path: { id: messageID }, query: { kind } },
+    params: {
+      path: { id: messageID },
+      query: { kind, ...(resolvedTimezone ? { timezone: resolvedTimezone } : {}) },
+    },
   }));
 }
 

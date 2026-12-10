@@ -44,6 +44,7 @@ type Preferences struct {
 	CalendarWeekStart            string                     `json:"calendar_week_start" enum:"sunday,monday"`
 	CalendarTimeFormat           string                     `json:"calendar_time_format" enum:"12h,24h"`
 	CalendarTimezone             string                     `json:"calendar_timezone" doc:"IANA time zone name. An empty string uses the browser time zone."`
+	DateFormat                   string                     `json:"date_format" enum:"auto,mdy,dmy,ymd" doc:"Date display format across the Workspace: auto (browser locale), mdy (MM/DD/YYYY), dmy (DD/MM/YYYY), or ymd (YYYY-MM-DD)."`
 	CalendarBirthdaysEnabled     bool                       `json:"calendar_birthdays_enabled" doc:"Enable the local read-only Birthdays Calendar in Settings."`
 	CalendarBirthdaysVisible     bool                       `json:"calendar_birthdays_visible" doc:"Show the Birthdays Calendar on the Calendar grid when enabled."`
 	CalendarTasksEnabled         bool                       `json:"calendar_tasks_enabled" doc:"Enable the local read-only Tasks Calendar in Settings."`
@@ -54,6 +55,9 @@ type Preferences struct {
 	MailDensity                  string                     `json:"mail_density" enum:"compact,comfortable" doc:"Email message list row density."`
 	MailConversationGrouping     bool                       `json:"mail_conversation_grouping" doc:"Group replies into conversations in Email."`
 	MailMarkReadDelay            string                     `json:"mail_mark_read_delay" enum:"short_pause,immediate,manual" doc:"When opening an unread email marks it read."`
+	MailMarkReadOnTrash          bool                       `json:"mail_mark_read_on_trash" doc:"Mark unread messages as read when moving them to Trash."`
+	MailMarkReadOnArchive        bool                       `json:"mail_mark_read_on_archive" doc:"Mark unread messages as read when archiving them."`
+	MailMarkReadOnMove           bool                       `json:"mail_mark_read_on_move" doc:"Mark unread messages as read when moving them to another folder."`
 	MailUndoSendSeconds          int                        `json:"mail_undo_send_seconds" enum:"0,5,10,30" doc:"Undo Send hold duration in seconds (0, 5, 10, or 30)."`
 	MailBadgeMode                string                     `json:"mail_badge_mode" enum:"count,dot,off" doc:"Email rail unread badge style."`
 	MailTabTitleCount            bool                       `json:"mail_tab_title_count" doc:"Show the Unified Inbox unread count in the browser tab title."`
@@ -95,6 +99,7 @@ type PreferencePatch struct {
 	CalendarWeekStart            *string                     `json:"calendar_week_start,omitempty" enum:"sunday,monday"`
 	CalendarTimeFormat           *string                     `json:"calendar_time_format,omitempty" enum:"12h,24h"`
 	CalendarTimezone             *string                     `json:"calendar_timezone,omitempty" maxLength:"128" doc:"IANA time zone name. An empty string restores the browser time zone."`
+	DateFormat                   *string                     `json:"date_format,omitempty" enum:"auto,mdy,dmy,ymd" doc:"Date display format across the Workspace."`
 	CalendarBirthdaysEnabled     *bool                       `json:"calendar_birthdays_enabled,omitempty"`
 	CalendarBirthdaysVisible     *bool                       `json:"calendar_birthdays_visible,omitempty"`
 	CalendarTasksEnabled         *bool                       `json:"calendar_tasks_enabled,omitempty"`
@@ -105,6 +110,9 @@ type PreferencePatch struct {
 	MailDensity                  *string                     `json:"mail_density,omitempty" enum:"compact,comfortable"`
 	MailConversationGrouping     *bool                       `json:"mail_conversation_grouping,omitempty"`
 	MailMarkReadDelay            *string                     `json:"mail_mark_read_delay,omitempty" enum:"short_pause,immediate,manual"`
+	MailMarkReadOnTrash          *bool                       `json:"mail_mark_read_on_trash,omitempty"`
+	MailMarkReadOnArchive        *bool                       `json:"mail_mark_read_on_archive,omitempty"`
+	MailMarkReadOnMove           *bool                       `json:"mail_mark_read_on_move,omitempty"`
 	MailUndoSendSeconds          *int                        `json:"mail_undo_send_seconds,omitempty" enum:"0,5,10,30"`
 	MailBadgeMode                *string                     `json:"mail_badge_mode,omitempty" enum:"count,dot,off"`
 	MailTabTitleCount            *bool                       `json:"mail_tab_title_count,omitempty"`
@@ -141,6 +149,7 @@ func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string
 		NotesAutoUpdateLinks:       true,
 		CalendarWeekStart:          "sunday",
 		CalendarTimeFormat:         "12h",
+		DateFormat:                 "auto",
 		CalendarBirthdaysEnabled:   true,
 		CalendarBirthdaysVisible:   true,
 		CalendarTasksEnabled:       true,
@@ -149,6 +158,9 @@ func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string
 		MailDensity:                "compact",
 		MailConversationGrouping:   true,
 		MailMarkReadDelay:          "short_pause",
+		MailMarkReadOnTrash:        true,
+		MailMarkReadOnArchive:      true,
+		MailMarkReadOnMove:         false,
 		MailUndoSendSeconds:        5,
 		MailBadgeMode:              "count",
 		TasksAutoArchive:           "2w",
@@ -177,6 +189,9 @@ func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string
 	case "standard", "wide", "full":
 	default:
 		prefs.NotesEditorWidth = "standard"
+	}
+	if prefs.DateFormat == "" {
+		prefs.DateFormat = "auto"
 	}
 	if prefs.WorkbenchTaskColumns == nil {
 		prefs.WorkbenchTaskColumns = []string{}
@@ -361,6 +376,14 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 			}
 			prefs.CalendarTimezone = *zone
 		}
+		if patch.DateFormat != nil {
+			switch *patch.DateFormat {
+			case "auto", "mdy", "dmy", "ymd":
+				prefs.DateFormat = *patch.DateFormat
+			default:
+				return fmt.Errorf("%w: invalid date format", ErrValidation)
+			}
+		}
 		if patch.CalendarBirthdaysEnabled != nil {
 			prefs.CalendarBirthdaysEnabled = *patch.CalendarBirthdaysEnabled
 		}
@@ -417,6 +440,15 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 			default:
 				return fmt.Errorf("%w: invalid Mail mark-as-read delay", ErrValidation)
 			}
+		}
+		if patch.MailMarkReadOnTrash != nil {
+			prefs.MailMarkReadOnTrash = *patch.MailMarkReadOnTrash
+		}
+		if patch.MailMarkReadOnArchive != nil {
+			prefs.MailMarkReadOnArchive = *patch.MailMarkReadOnArchive
+		}
+		if patch.MailMarkReadOnMove != nil {
+			prefs.MailMarkReadOnMove = *patch.MailMarkReadOnMove
 		}
 		if patch.MailUndoSendSeconds != nil {
 			switch *patch.MailUndoSendSeconds {

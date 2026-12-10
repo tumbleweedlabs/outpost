@@ -3,6 +3,7 @@ import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { isIndexing } from '../drive/listing';
+import { resolveDateTimePrefs } from '../lib/date-time';
 
 export type NoteFolder = components['schemas']['NoteFolder'];
 export type ListedNote = components['schemas']['ListedNote'];
@@ -154,7 +155,7 @@ export async function getNoteRequest(itemID: string, signal?: AbortSignal): Prom
 }
 
 function localTimeZone(): string {
-  return Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return resolveDateTimePrefs().timezone;
 }
 
 export interface CreateNoteRequestParams {

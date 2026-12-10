@@ -8,6 +8,12 @@ import { Dialog } from '../components/ui/dialog';
 import { IconButton, Tip } from '../components/ui/icon-button';
 import { Menu, MenuItem, MenuLinkItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
 import { showToast } from '../components/ui/toast';
+import {
+  formatLongDate,
+  resolveDateTimePrefs,
+  useDateTimePreferences,
+  type DateTimePrefsInput,
+} from '../lib/date-time';
 import { formatRecipient } from '../mail/compose/recipient-suggestions';
 import { openCompose } from '../mail/compose/store';
 import { PillarBar } from '../shell/pillar-frame';
@@ -68,15 +74,34 @@ function webHref(value: string) {
 }
 
 // Dates come as 1815-12-10, 18151210 or --1210 (no year).
-function dateText(value: string) {
+function dateText(value: string, prefs?: DateTimePrefsInput) {
   const match = /^(\d{4}|--)-?(\d{2})-?(\d{2})$/.exec(value.trim());
   if (!match) return value;
   const [, year, month, day] = match;
-  const date = new Date(Date.UTC(year === '--' ? 2000 : Number(year), Number(month) - 1, Number(day)));
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleDateString(undefined, year === '--'
-    ? { month: 'long', day: 'numeric', timeZone: 'UTC' }
-    : { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' });
+  const numericYear = year === '--' ? 2000 : Number(year);
+  const numericMonth = Number(month);
+  const numericDay = Number(day);
+  const date = new Date(Date.UTC(numericYear, numericMonth - 1, numericDay));
+  if (
+    Number.isNaN(date.getTime())
+    || date.getUTCFullYear() !== numericYear
+    || date.getUTCMonth() !== numericMonth - 1
+    || date.getUTCDate() !== numericDay
+  ) {
+    return value;
+  }
+  if (year !== '--') {
+    return formatLongDate(`${year}-${month}-${day}`, prefs) || value;
+  }
+  const resolved = resolveDateTimePrefs(prefs);
+  if (resolved.dateFormat === 'ymd') {
+    return `${month}-${day}`;
+  }
+  if (resolved.dateFormat === 'auto') {
+    return new Intl.DateTimeFormat(resolved.locale, { month: 'long', day: 'numeric', timeZone: 'UTC' }).format(date);
+  }
+  const monthLabel = new Intl.DateTimeFormat(resolved.locale, { month: 'long', timeZone: 'UTC' }).format(date);
+  return resolved.dateFormat === 'dmy' ? `${numericDay} ${monthLabel}` : `${monthLabel} ${numericDay}`;
 }
 
 function compose(address: string, name: string) {
@@ -84,7 +109,7 @@ function compose(address: string, name: string) {
 }
 
 // What a field shows, and what its copy button copies.
-function fieldValue(detail: Detail, name: string): { node: ReactNode; text: string } {
+function fieldValue(detail: Detail, name: string, dateTimePrefs?: DateTimePrefsInput): { node: ReactNode; text: string } {
   if (detail.address) {
     const text = addressText(detail);
     return {
@@ -116,7 +141,7 @@ function fieldValue(detail: Detail, name: string): { node: ReactNode; text: stri
     }
     case 'BDAY':
     case 'ANNIVERSARY':
-      return { text, node: dateText(text) };
+      return { text, node: dateText(text, dateTimePrefs) };
     default:
       return { text, node: text };
   }
@@ -169,6 +194,7 @@ export function ContactCard({ userID, card, readOnly, busy, back, editShortcut, 
   /** Moves the Contact to another Address Book; absent when there is none. */
   move?: () => void;
 }) {
+  const dateTimePrefs = useDateTimePreferences(userID);
   const name = displayName(card);
   const more = useRef<HTMLButtonElement>(null);
   const [dialog, setDialog] = useState<'vcard' | 'groups'>();
@@ -234,7 +260,7 @@ export function ContactCard({ userID, card, readOnly, busy, back, editShortcut, 
             assigning={dialog === 'groups'} doneAssigning={() => setDialog(undefined)} finalFocus={more} />
           {fields.length > 0 && <dl className="contact-fields">{fields.map((detail) => {
             const label = detailName(detail);
-            const { node, text } = fieldValue(detail, name);
+            const { node, text } = fieldValue(detail, name, dateTimePrefs);
             return (
               <div key={detail.line} className="contact-field">
                 <dt>{label}{detail.label && <span> · {detail.label}</span>}</dt>

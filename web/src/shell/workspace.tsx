@@ -10,6 +10,7 @@ import { endSession, instanceQuery, preferencesQuery, profileQuery, useCapabilit
 import { CalendarReminderToasts } from '../calendar/reminder-toasts';
 import { applyAppearance } from '../appearance/use-appearance';
 import { DriveUploads } from '../drive/uploads';
+import { resolveTimeZone } from '../lib/date-time';
 import { MailLiveHost, mailTabTitle } from '../mail/live-mail';
 import { MailDockedComposerMount, useMailShellSlots } from '../mail/shell-slots';
 import { clearNoteDrafts } from '../notes/note-recovery';
@@ -191,10 +192,10 @@ function WorkspaceChrome({ user }: { user: User }) {
             <MailDockedComposerMount userID={user.id} />
             {capabilities?.features.mail && <MailLiveHost userID={user.id} />}
             {capabilities?.features.calendar && prefs && <CalendarReminderToasts userID={user.id}
-              timezone={prefs.calendar_timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'}
+              timezone={resolveTimeZone(prefs.calendar_timezone)}
               desktop={prefs.calendar_desktop_notifications} />}
             {prefs && <TaskReminderToasts userID={user.id}
-              timezone={prefs.calendar_timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'}
+              timezone={resolveTimeZone(prefs.calendar_timezone)}
               desktop={prefs.tasks_desktop_notifications} />}
             <ToastHost shortcuts={shortcuts} />
             {shortcutCardOpen && <ShortcutCard shortcuts={shortcuts} path={path} close={() => setShortcutCardOpen(false)} />}

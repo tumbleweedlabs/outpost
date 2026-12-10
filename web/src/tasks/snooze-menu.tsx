@@ -7,12 +7,20 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
 } from 'react';
 import '../calendar/mini-month.css';
-import { addDays, addMonths, formatDate, type TimeFormat, type WeekStart } from '../calendar/dates';
+import { addDays, addMonths, type TimeFormat, type WeekStart } from '../calendar/dates';
 import { MiniMonth } from '../calendar/mini-month';
 import { parseClockTime, startSuggestions } from '../calendar/quick-time';
+import {
+  formatWeekdayDate,
+  getDateTimePreferences,
+  subscribeDateTimePreferences,
+  toWallClock,
+  type DateFormat,
+} from '../lib/date-time';
 import { formatTaskTime, hhmmToMinutes, minutesToHHMM } from './api/format';
 import type { Task } from './api/types';
 import './dialog/dialog.css';
@@ -48,36 +56,34 @@ function nextMondayDate(todayISO: string): string {
 }
 
 function localTimeParts(now: Date, timeZone: string): { date: string; hour: number; minute: number; second: number } {
-  try {
-    const parts = new Intl.DateTimeFormat('en-CA', {
-      timeZone,
-      hourCycle: 'h23',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    }).formatToParts(now);
-    const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+  const wall = toWallClock(now, { timezone: timeZone });
+  if (wall) {
     return {
-      date: `${get('year')}-${get('month')}-${get('day')}`,
-      hour: Number(get('hour')) % 24,
-      minute: Number(get('minute')),
-      second: Number(get('second')),
-    };
-  } catch {
-    return {
-      date: now.toISOString().slice(0, 10),
-      hour: now.getUTCHours(),
-      minute: now.getUTCMinutes(),
-      second: now.getUTCSeconds(),
+      date: wall.slice(0, 10),
+      hour: Number(wall.slice(11, 13)),
+      minute: Number(wall.slice(14, 16)),
+      second: Number(wall.slice(17, 19)),
     };
   }
+  return {
+    date: now.toISOString().slice(0, 10),
+    hour: now.getUTCHours(),
+    minute: now.getUTCMinutes(),
+    second: now.getUTCSeconds(),
+  };
 }
 
-function formatPresetHint(isoDate: string, dueTime: string | undefined, timeFormat: TimeFormat): string {
-  const datePart = formatDate(isoDate, { weekday: 'short', month: 'short', day: 'numeric' });
+function formatPresetHint(
+  isoDate: string,
+  dueTime: string | undefined,
+  timeFormat: TimeFormat,
+  dateFormat?: DateFormat,
+): string {
+  const datePart = formatWeekdayDate(
+    isoDate,
+    dateFormat ? { dateFormat } : undefined,
+    { weekday: 'short', month: 'short' },
+  );
   if (!dueTime) return datePart;
   return `${datePart}, ${formatTaskTime(dueTime, timeFormat)}`;
 }
@@ -92,6 +98,7 @@ export function buildTaskSnoozePresets({
   now = new Date(),
   timezone,
   timeFormat = '12h',
+  dateFormat,
   taskDueDate,
   taskDueTime,
 }: {
@@ -99,6 +106,7 @@ export function buildTaskSnoozePresets({
   now?: Date;
   timezone: string;
   timeFormat?: TimeFormat;
+  dateFormat?: DateFormat;
   taskDueDate?: string;
   taskDueTime?: string;
 }): TaskSnoozePreset[] {
@@ -153,31 +161,31 @@ export function buildTaskSnoozePresets({
       id: 'tomorrow',
       label: 'Tomorrow',
       dueDate: tomorrow,
-      hint: formatPresetHint(tomorrow, taskDueTime, timeFormat),
+      hint: formatPresetHint(tomorrow, taskDueTime, timeFormat, dateFormat),
     },
     {
       id: 'in_3_days',
       label: 'In 3 days',
       dueDate: in3Days,
-      hint: formatPresetHint(in3Days, taskDueTime, timeFormat),
+      hint: formatPresetHint(in3Days, taskDueTime, timeFormat, dateFormat),
     },
     {
       id: 'next_week',
       label: 'Next week',
       dueDate: nextWeek,
-      hint: formatPresetHint(nextWeek, taskDueTime, timeFormat),
+      hint: formatPresetHint(nextWeek, taskDueTime, timeFormat, dateFormat),
     },
     {
       id: 'in_2_weeks',
       label: 'In 2 weeks',
       dueDate: in2Weeks,
-      hint: formatPresetHint(in2Weeks, taskDueTime, timeFormat),
+      hint: formatPresetHint(in2Weeks, taskDueTime, timeFormat, dateFormat),
     },
     {
       id: 'next_month',
       label: 'Next month',
       dueDate: nextMonth,
-      hint: formatPresetHint(nextMonth, taskDueTime, timeFormat),
+      hint: formatPresetHint(nextMonth, taskDueTime, timeFormat, dateFormat),
     },
   );
 
@@ -207,16 +215,22 @@ export function TaskSnoozeSubmenu({
   onSnooze,
   onPickDate,
 }: TaskSnoozeSubmenuProps) {
+  const { dateFormat } = useSyncExternalStore(
+    subscribeDateTimePreferences,
+    getDateTimePreferences,
+    getDateTimePreferences,
+  );
   const presets = useMemo(
     () =>
       buildTaskSnoozePresets({
         today,
         timezone,
         timeFormat,
+        dateFormat,
         taskDueDate: task.due_date,
         taskDueTime: task.due_time,
       }),
-    [task.due_date, task.due_time, timeFormat, timezone, today],
+    [dateFormat, task.due_date, task.due_time, timeFormat, timezone, today],
   );
 
   return (
@@ -308,16 +322,22 @@ export function TaskSnoozeDialog({
   );
   const [timeError, setTimeError] = useState('');
 
+  const { dateFormat } = useSyncExternalStore(
+    subscribeDateTimePreferences,
+    getDateTimePreferences,
+    getDateTimePreferences,
+  );
   const presets = useMemo(
     () =>
       buildTaskSnoozePresets({
         today,
         timezone,
         timeFormat,
+        dateFormat,
         taskDueDate: task.due_date,
         taskDueTime: task.due_time,
       }),
-    [task.due_date, task.due_time, timeFormat, timezone, today],
+    [dateFormat, task.due_date, task.due_time, timeFormat, timezone, today],
   );
   const timeOptions = useMemo(() => startSuggestions(timeFormat), [timeFormat]);
 

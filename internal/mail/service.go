@@ -112,6 +112,13 @@ type Service struct {
 	// beforeApplyDeltaTx is a test hook invoked inside applyFolderDelta just
 	// before opening its WriteTx, to exercise interleaving with a User action.
 	beforeApplyDeltaTx func()
+	// beforeExecArrivalRules is a test hook invoked by executeRulesOnArrivals
+	// before ExecuteRulesOnMessages, to exercise error isolation during sync.
+	beforeExecArrivalRules func(workspaceID string, messageIDs []string) error
+	// noListHeaders remembers cached raw blob SHAs already checked for List-Id /
+	// List-Unsubscribe and found to have neither, so repeat opens avoid disk I/O.
+	noListHeadersMu sync.Mutex
+	noListHeaders   map[string]struct{}
 }
 
 // NewService constructs a Mail service bound to an Instance's collaborators.

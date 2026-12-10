@@ -339,13 +339,15 @@ SET snippet = ?1,
     has_attachments = ?4,
     attachments_json = ?5,
     raw_blob_sha256 = ?6,
+    list_id = CASE WHEN mail_messages.list_id = '' THEN ?7 ELSE mail_messages.list_id END,
+    list_unsubscribe = CASE WHEN mail_messages.list_unsubscribe = '' THEN ?8 ELSE mail_messages.list_unsubscribe END,
     body_fetched = 1,
     version = version + 1,
-    updated_at = ?7
-WHERE workspace_id = ?8
-  AND id = ?9
-  AND uidvalidity = ?10
-  AND uid = ?11
+    updated_at = ?9
+WHERE workspace_id = ?10
+  AND id = ?11
+  AND uidvalidity = ?12
+  AND uid = ?13
 `
 
 type SetMailMessageBodyParams struct {
@@ -355,6 +357,8 @@ type SetMailMessageBodyParams struct {
 	HasAttachments  int64  `json:"has_attachments"`
 	AttachmentsJson string `json:"attachments_json"`
 	RawBlobSha256   string `json:"raw_blob_sha256"`
+	ListID          string `json:"list_id"`
+	ListUnsubscribe string `json:"list_unsubscribe"`
 	UpdatedAt       string `json:"updated_at"`
 	WorkspaceID     string `json:"workspace_id"`
 	ID              string `json:"id"`
@@ -372,6 +376,8 @@ func (q *Queries) SetMailMessageBody(ctx context.Context, arg SetMailMessageBody
 		arg.HasAttachments,
 		arg.AttachmentsJson,
 		arg.RawBlobSha256,
+		arg.ListID,
+		arg.ListUnsubscribe,
 		arg.UpdatedAt,
 		arg.WorkspaceID,
 		arg.ID,

@@ -806,6 +806,10 @@ func TestMailTriageFlagWriteBackGuardsHTTP(t *testing.T) {
 		a := newTriageAccount(t, fakemail.Options{DisableIdle: true}, func(s *fakemail.Account) {
 			deliverSubject(t, s, "INBOX", "Moved flag race")
 		}, testutil.WithJobBaseBackoff(time.Hour))
+		// Keep archived mail unread so this test exercises the post-move mark_read flag write.
+		resp, raw := doJSONReq(t, a.f.ti, http.MethodPatch, "/api/v1/me/preferences",
+			map[string]any{"mail_mark_read_on_archive": false}, a.f.aliceCookie, sameOriginHeaders(a.f.ti))
+		assertAccountStatus(t, resp, raw, http.StatusOK, "")
 		msg := a.local(t, "INBOX")["Moved flag race"]
 
 		// Pause the account so the INBOX flag job backs off instead of running
@@ -860,6 +864,10 @@ func TestMailTriageFlagWriteBackGuardsHTTP(t *testing.T) {
 		a := newTriageAccount(t, fakemail.Options{DisableIdle: true}, func(s *fakemail.Account) {
 			deliverSubject(t, s, "INBOX", "Moved gap race")
 		}, testutil.WithJobBaseBackoff(time.Hour))
+		// Keep archived mail unread so job1's mark_read still needs to STORE \Seen in Archive.
+		resp, raw := doJSONReq(t, a.f.ti, http.MethodPatch, "/api/v1/me/preferences",
+			map[string]any{"mail_mark_read_on_archive": false}, a.f.aliceCookie, sameOriginHeaders(a.f.ti))
+		assertAccountStatus(t, resp, raw, http.StatusOK, "")
 		msg := a.local(t, "INBOX")["Moved gap race"]
 
 		setAccountState(t, a, "reauthorization_required")
@@ -1033,8 +1041,8 @@ func TestMailTriageMovedAndPlainGuardsHTTP(t *testing.T) {
 		if !ok {
 			t.Fatal("moved message missing from server Archive")
 		}
-		if flags := sortedFlags(moved.Flags); len(flags) != 0 {
-			t.Fatalf("server Archive flags = %v, want empty (other device's pre-move unflag must win)", flags)
+		if flags := sortedFlags(moved.Flags); !slices.Equal(flags, []imap.Flag{imap.FlagSeen}) {
+			t.Fatalf("server Archive flags = %v, want [\\Seen] (other device's pre-move unflag must win)", flags)
 		}
 		got := a.local(t, "Archive")["Pre-move toggle"]
 		if got.IsFlagged {
@@ -1075,8 +1083,8 @@ func TestMailTriageMovedAndPlainGuardsHTTP(t *testing.T) {
 		a.stream.waitJob(t, job1ID, mail.KindStoreFlags, "succeeded")
 
 		moved, _ = serverMessage(t, a.server, "Archive", "Post-move toggle")
-		if flags := sortedFlags(moved.Flags); len(flags) != 0 {
-			t.Fatalf("server Archive flags = %v, want empty (other device's post-move unflag must win)", flags)
+		if flags := sortedFlags(moved.Flags); !slices.Equal(flags, []imap.Flag{imap.FlagSeen}) {
+			t.Fatalf("server Archive flags = %v, want [\\Seen] (other device's post-move unflag must win)", flags)
 		}
 		got := a.local(t, "Archive")["Post-move toggle"]
 		if got.IsFlagged {
@@ -1129,8 +1137,8 @@ func TestMailTriageMovedAndPlainGuardsHTTP(t *testing.T) {
 		if !ok {
 			t.Fatal("message missing from Projects")
 		}
-		if flags := sortedFlags(inProjects.Flags); len(flags) != 0 {
-			t.Fatalf("server Projects flags = %v, want empty (other device's toggle in Archive must win)", flags)
+		if flags := sortedFlags(inProjects.Flags); !slices.Equal(flags, []imap.Flag{imap.FlagSeen}) {
+			t.Fatalf("server Projects flags = %v, want [\\Seen] (other device's toggle in Archive must win)", flags)
 		}
 		got := a.local(t, "Projects")["Two-hop toggle"]
 		if got.IsFlagged {
@@ -1160,8 +1168,8 @@ func TestMailTriageMovedAndPlainGuardsHTTP(t *testing.T) {
 		if !ok {
 			t.Fatal("moved message missing from server Archive")
 		}
-		if flags := sortedFlags(moved.Flags); !slices.Equal(flags, []imap.Flag{imap.FlagFlagged}) {
-			t.Fatalf("server Archive flags = %v, want [\\Flagged]", flags)
+		if flags := sortedFlags(moved.Flags); !slices.Equal(flags, []imap.Flag{imap.FlagFlagged, imap.FlagSeen}) {
+			t.Fatalf("server Archive flags = %v, want [\\Flagged \\Seen]", flags)
 		}
 		got := a.local(t, "Archive")["Clean move flag"]
 		if !got.IsFlagged {
@@ -1675,8 +1683,9 @@ func TestMailTriageSpamMarksReadHTTP(t *testing.T) {
 
 // TestMailTriageTrashAndMoveHiddenClearsFlagsHTTP checks that moving mail to
 // Trash or Spam via Trash or explicit Move marks it read, clears flags and
-// pin, restores unread and flagged (without re-pinning) on Undo, and leaves
-// non-hidden moves (Archive) untouched.
+// pin, restores unread and flagged (without re-pinning) on Undo; moving to
+// Archive marks it read by default while preserving flags; and moving to a
+// custom folder preserves both unread and flagged by default.
 func TestMailTriageTrashAndMoveHiddenClearsFlagsHTTP(t *testing.T) {
 	t.Parallel()
 
@@ -1764,17 +1773,19 @@ func TestMailTriageTrashAndMoveHiddenClearsFlagsHTTP(t *testing.T) {
 		}
 	})
 
-	t.Run("explicit move to Trash or Spam clears flags and marks read; Archive preserves them", func(t *testing.T) {
+	t.Run("explicit move to Trash or Spam clears flags and marks read; Archive marks read keeping flag; custom folder preserves both", func(t *testing.T) {
 		t.Parallel()
 		a := newTriageAccount(t, fakemail.Options{}, func(s *fakemail.Account) {
 			deliverSubject(t, s, "INBOX", "Move to Trash", imap.FlagFlagged)
 			deliverSubject(t, s, "INBOX", "Move to Junk", imap.FlagSeen, imap.FlagFlagged)
 			deliverSubject(t, s, "INBOX", "Move to Archive", imap.FlagFlagged)
+			deliverSubject(t, s, "INBOX", "Move to Projects", imap.FlagFlagged)
 		})
 		inbox := a.local(t, "INBOX")
 		toTrash := inbox["Move to Trash"]
 		toJunk := inbox["Move to Junk"]
 		toArchive := inbox["Move to Archive"]
+		toProjects := inbox["Move to Projects"]
 
 		resTrash := actOnMailResultHTTP(t, a, map[string]any{
 			"action":                "move",
@@ -1806,6 +1817,16 @@ func TestMailTriageTrashAndMoveHiddenClearsFlagsHTTP(t *testing.T) {
 		}
 		a.stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
 
+		resProj := actOnMailResultHTTP(t, a, map[string]any{
+			"action":                "move",
+			"message_ids":           []string{toProjects.ID},
+			"destination_folder_id": a.folders["Projects"].ID,
+		})
+		if want := []mail.MovedMessage{{MessageID: toProjects.ID, FromFolderID: a.folders["INBOX"].ID, WasUnread: true, WasFlagged: true}}; !slices.Equal(resProj.Moved, want) {
+			t.Fatalf("move to Projects moved = %+v, want %+v", resProj.Moved, want)
+		}
+		a.stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+
 		if m := a.local(t, "Trash")["Move to Trash"]; !m.IsRead || m.IsFlagged {
 			t.Fatalf("local Trash = %+v, want read=true flagged=false", m)
 		}
@@ -1818,11 +1839,17 @@ func TestMailTriageTrashAndMoveHiddenClearsFlagsHTTP(t *testing.T) {
 		if s, ok := serverMessage(t, a.server, "Junk", "Move to Junk"); !ok || !slices.Equal(sortedFlags(s.Flags), []imap.Flag{imap.FlagSeen}) {
 			t.Fatalf("server Junk = (ok=%v flags=%v), want [\\Seen]", ok, s.Flags)
 		}
-		if m := a.local(t, "Archive")["Move to Archive"]; m.IsRead || !m.IsFlagged {
-			t.Fatalf("local Archive = %+v, want read=false flagged=true preserved", m)
+		if m := a.local(t, "Archive")["Move to Archive"]; !m.IsRead || !m.IsFlagged {
+			t.Fatalf("local Archive = %+v, want read=true flagged=true", m)
 		}
-		if s, ok := serverMessage(t, a.server, "Archive", "Move to Archive"); !ok || !slices.Equal(sortedFlags(s.Flags), []imap.Flag{imap.FlagFlagged}) {
-			t.Fatalf("server Archive = (ok=%v flags=%v), want [\\Flagged]", ok, s.Flags)
+		if s, ok := serverMessage(t, a.server, "Archive", "Move to Archive"); !ok || !slices.Equal(sortedFlags(s.Flags), []imap.Flag{imap.FlagFlagged, imap.FlagSeen}) {
+			t.Fatalf("server Archive = (ok=%v flags=%v), want [\\Flagged \\Seen]", ok, s.Flags)
+		}
+		if m := a.local(t, "Projects")["Move to Projects"]; m.IsRead || !m.IsFlagged {
+			t.Fatalf("local Projects = %+v, want read=false flagged=true preserved", m)
+		}
+		if s, ok := serverMessage(t, a.server, "Projects", "Move to Projects"); !ok || !slices.Equal(sortedFlags(s.Flags), []imap.Flag{imap.FlagFlagged}) {
+			t.Fatalf("server Projects = (ok=%v flags=%v), want [\\Flagged]", ok, s.Flags)
 		}
 	})
 }

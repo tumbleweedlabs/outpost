@@ -739,3 +739,164 @@ func TestNotesEditorWidthPreferences(t *testing.T) {
 		})
 	}
 }
+
+func TestDateTimePreferencesDefaultValidationAndBackwardCompatibility(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	env := newPrefTestEnv(t)
+	alice := env.createWorkspace(t, "alice-datetime")
+	legacy := env.createWorkspace(t, "legacy-datetime")
+
+	// OpenAPI enum tags on Preferences and PreferencePatch stay aligned.
+	for _, typ := range []reflect.Type{reflect.TypeOf(Preferences{}), reflect.TypeOf(PreferencePatch{})} {
+		field, ok := typ.FieldByName("DateFormat")
+		if !ok {
+			t.Fatalf("%s.DateFormat field not found", typ.Name())
+		}
+		if got := field.Tag.Get("enum"); got != "auto,mdy,dmy,ymd" {
+			t.Errorf("%s.DateFormat enum = %q, want auto,mdy,dmy,ymd", typ.Name(), got)
+		}
+	}
+
+	// Fresh workspace defaults.
+	defaults, err := env.svc.Preferences(ctx, alice.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences defaults: %v", err)
+	}
+	if defaults.DateFormat != "auto" {
+		t.Errorf("default DateFormat = %q, want auto", defaults.DateFormat)
+	}
+	if defaults.CalendarWeekStart != "sunday" || defaults.CalendarTimeFormat != "12h" || defaults.CalendarTimezone != "" {
+		t.Errorf("unexpected calendar date/time defaults: week_start=%q time_format=%q timezone=%q",
+			defaults.CalendarWeekStart, defaults.CalendarTimeFormat, defaults.CalendarTimezone)
+	}
+
+	// Legacy stored preferences without date_format (or with empty string) default to "auto" without mutating ETag.
+	env.saveRawPreferences(t, legacy.WorkspaceID, `{"calendar_timezone":"America/New_York","calendar_time_format":"24h","calendar_week_start":"monday"}`, 5)
+	legacyPrefs, err := env.svc.Preferences(ctx, legacy.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences(legacy): %v", err)
+	}
+	if legacyPrefs.DateFormat != "auto" {
+		t.Errorf("legacy DateFormat = %q, want auto", legacyPrefs.DateFormat)
+	}
+	if legacyPrefs.CalendarTimezone != "America/New_York" || legacyPrefs.CalendarTimeFormat != "24h" || legacyPrefs.CalendarWeekStart != "monday" {
+		t.Errorf("legacy calendar fields lost: %+v", legacyPrefs)
+	}
+	if legacyPrefs.ETag != preferenceETag(5) {
+		t.Errorf("legacy ETag = %q, want %q", legacyPrefs.ETag, preferenceETag(5))
+	}
+
+	strPtr := func(s string) *string { return &s }
+
+	// Valid date_format values persist alongside existing calendar_* fields.
+	for _, fmtVal := range []string{"mdy", "dmy", "ymd", "auto"} {
+		updated, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{
+			DateFormat:         strPtr(fmtVal),
+			CalendarTimezone:   strPtr("Asia/Tokyo"),
+			CalendarTimeFormat: strPtr("24h"),
+			CalendarWeekStart:  strPtr("monday"),
+		}, nil)
+		if err != nil {
+			t.Fatalf("UpdatePreferences(date_format=%q): %v", fmtVal, err)
+		}
+		if updated.DateFormat != fmtVal {
+			t.Errorf("updated DateFormat = %q, want %q", updated.DateFormat, fmtVal)
+		}
+		reloaded, err := env.svc.Preferences(ctx, alice.WorkspaceID)
+		if err != nil {
+			t.Fatalf("Preferences reload(%q): %v", fmtVal, err)
+		}
+		if reloaded.DateFormat != fmtVal ||
+			reloaded.CalendarTimezone != "Asia/Tokyo" ||
+			reloaded.CalendarTimeFormat != "24h" ||
+			reloaded.CalendarWeekStart != "monday" {
+			t.Fatalf("reloaded mismatch for %q: %+v", fmtVal, reloaded)
+		}
+	}
+
+	// Clearing timezone back to browser auto-detect ("") succeeds.
+	clearedTZ, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{CalendarTimezone: strPtr("")}, nil)
+	if err != nil {
+		t.Fatalf("clear CalendarTimezone: %v", err)
+	}
+	if clearedTZ.CalendarTimezone != "" {
+		t.Errorf("cleared CalendarTimezone = %q, want empty", clearedTZ.CalendarTimezone)
+	}
+
+	// Invalid date_format values return ErrValidation.
+	for _, bad := range []string{"", "iso", "us", "eu", "MDY", "yyyy-mm-dd", "dd/mm/yyyy"} {
+		if _, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{DateFormat: strPtr(bad)}, nil); !errors.Is(err, ErrValidation) {
+			t.Errorf("DateFormat=%q err = %v, want ErrValidation", bad, err)
+		}
+	}
+}
+
+func TestMailFilingMarkReadPreferencesDefaultsAndPatch(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	env := newPrefTestEnv(t)
+	alice := env.createWorkspace(t, "alice-mail-filing")
+	legacy := env.createWorkspace(t, "legacy-mail-filing")
+
+	// Fresh workspace defaults: Trash=true, Archive=true, Move=false.
+	defaults, err := env.svc.Preferences(ctx, alice.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences defaults: %v", err)
+	}
+	if !defaults.MailMarkReadOnTrash || !defaults.MailMarkReadOnArchive || defaults.MailMarkReadOnMove {
+		t.Errorf("defaults = (trash=%v, archive=%v, move=%v), want (true, true, false)",
+			defaults.MailMarkReadOnTrash, defaults.MailMarkReadOnArchive, defaults.MailMarkReadOnMove)
+	}
+
+	// Legacy stored preferences document without the new keys inherits defaults without bumping ETag.
+	env.saveRawPreferences(t, legacy.WorkspaceID, `{"mail_layout":"list","mail_mark_read_delay":"manual"}`, 4)
+	legacyPrefs, err := env.svc.Preferences(ctx, legacy.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences(legacy): %v", err)
+	}
+	if !legacyPrefs.MailMarkReadOnTrash || !legacyPrefs.MailMarkReadOnArchive || legacyPrefs.MailMarkReadOnMove {
+		t.Errorf("legacy defaults = (trash=%v, archive=%v, move=%v), want (true, true, false)",
+			legacyPrefs.MailMarkReadOnTrash, legacyPrefs.MailMarkReadOnArchive, legacyPrefs.MailMarkReadOnMove)
+	}
+	if legacyPrefs.ETag != preferenceETag(4) {
+		t.Errorf("legacy ETag = %q, want %q", legacyPrefs.ETag, preferenceETag(4))
+	}
+
+	boolPtr := func(b bool) *bool { return &b }
+
+	// Explicit overrides (including false overriding true defaults) persist and survive reload.
+	updated, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{
+		MailMarkReadOnTrash:   boolPtr(false),
+		MailMarkReadOnArchive: boolPtr(false),
+		MailMarkReadOnMove:    boolPtr(true),
+	}, nil)
+	if err != nil {
+		t.Fatalf("UpdatePreferences overrides: %v", err)
+	}
+	if updated.MailMarkReadOnTrash || updated.MailMarkReadOnArchive || !updated.MailMarkReadOnMove {
+		t.Fatalf("updated = (trash=%v, archive=%v, move=%v), want (false, false, true)",
+			updated.MailMarkReadOnTrash, updated.MailMarkReadOnArchive, updated.MailMarkReadOnMove)
+	}
+
+	reloaded, err := env.svc.Preferences(ctx, alice.WorkspaceID)
+	if err != nil {
+		t.Fatalf("Preferences reload: %v", err)
+	}
+	if reloaded.MailMarkReadOnTrash || reloaded.MailMarkReadOnArchive || !reloaded.MailMarkReadOnMove {
+		t.Fatalf("reloaded = (trash=%v, archive=%v, move=%v), want (false, false, true)",
+			reloaded.MailMarkReadOnTrash, reloaded.MailMarkReadOnArchive, reloaded.MailMarkReadOnMove)
+	}
+
+	// Partial patch updates only the named preference and leaves the others alone.
+	partial, err := env.svc.UpdatePreferences(ctx, alice, reloaded.ETag, PreferencePatch{
+		MailMarkReadOnArchive: boolPtr(true),
+	}, nil)
+	if err != nil {
+		t.Fatalf("UpdatePreferences partial: %v", err)
+	}
+	if partial.MailMarkReadOnTrash || !partial.MailMarkReadOnArchive || !partial.MailMarkReadOnMove {
+		t.Fatalf("partial = (trash=%v, archive=%v, move=%v), want (false, true, true)",
+			partial.MailMarkReadOnTrash, partial.MailMarkReadOnArchive, partial.MailMarkReadOnMove)
+	}
+}
