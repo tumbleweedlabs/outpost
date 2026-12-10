@@ -25,6 +25,8 @@ import type { LinkedEmailSeed } from '../shell/create-actions';
 import { AlarmEditor, type AlarmDraft } from './alarm-editor';
 import { AttendeeField } from './attendee-field';
 import { addAttendees, splitAddresses } from './attendees';
+import { CounterProposalForm } from './counter-proposal-form';
+import type { CounterProposalPayload, CounterProposalSource } from './counter-proposal';
 import { EventUrlText, JoinMeetingButton, LinkedText } from './event-links';
 import { safeHttpURL } from './links';
 import {
@@ -189,19 +191,42 @@ function respondScopeTitle(status?: Answer) {
  */
 function InvitationResponse({
   event,
+  source,
+  seriesSource,
+  timezone,
   recurrenceID,
   pending,
+  proposing,
+  onProposingChange,
+  statusMessage,
   respond,
+  counter,
   buttonRef,
+  proposeButtonRef,
 }: {
   event: EventDocument;
+  source: CounterProposalSource;
+  seriesSource?: CounterProposalSource;
+  timezone: string;
   recurrenceID?: string;
   pending: boolean;
+  proposing: boolean;
+  onProposingChange: (open: boolean) => void;
+  statusMessage?: string;
   respond: (status: Answer) => void;
+  counter: (payload: CounterProposalPayload) => void;
   buttonRef?: (status: Answer, element: HTMLButtonElement | null) => void;
+  proposeButtonRef?: (element: HTMLButtonElement | null) => void;
 }) {
   const id = useId();
+  const counterFormID = `${id}-counter-form`;
+  const counterBlockedID = `${id}-counter-blocked`;
+  const localProposeButtonRef = useRef<HTMLButtonElement | null>(null);
   const asksScope = needsRecurringResponseScope(event, recurrenceID);
+  const showCounterButton = event.can_counter || Boolean(event.counter_blocked_reason);
+  const showCounterForm = proposing && event.can_counter;
+  const blockedNote = !event.can_counter ? event.counter_blocked_reason : undefined;
+
   return <div className="calendar-event-response">
     <p id={id} className="calendar-event-response-label">
       {event.participation === 'needs_action' ? 'You have not answered this invitation.' : 'Your answer'}
@@ -211,7 +236,56 @@ function InvitationResponse({
       {answers.map(({ status, label }) => <button key={status} ref={(element) => buttonRef?.(status, element)} type="button" className="secondary-button"
         aria-pressed={event.participation === status} aria-disabled={pending || undefined}
         onClick={() => { if (!pending && (asksScope || event.participation !== status)) respond(status); }}>{label}</button>)}
+      {showCounterButton && (
+        <button
+          ref={(element) => {
+            localProposeButtonRef.current = element;
+            proposeButtonRef?.(element);
+          }}
+          type="button"
+          className="secondary-button"
+          aria-expanded={showCounterForm}
+          aria-controls={showCounterForm ? counterFormID : undefined}
+          aria-disabled={pending || !event.can_counter || undefined}
+          aria-describedby={blockedNote ? counterBlockedID : undefined}
+          data-blocked={!pending && !event.can_counter ? 'true' : undefined}
+          onClick={() => {
+            if (!pending && event.can_counter) {
+              onProposingChange(!proposing);
+            }
+          }}
+        >
+          Propose new time
+        </button>
+      )}
     </div>
+    {showCounterForm && (
+      <CounterProposalForm
+        key={`${event.etag}:${recurrenceID ?? ''}`}
+        id={counterFormID}
+        source={source}
+        seriesSource={seriesSource}
+        timezone={timezone}
+        recurrenceID={asksScope ? recurrenceID : undefined}
+        allowScopeChoice={asksScope}
+        pending={pending}
+        onSubmit={counter}
+        onCancel={() => {
+          onProposingChange(false);
+          localProposeButtonRef.current?.focus();
+        }}
+      />
+    )}
+    {blockedNote && (
+      <p id={counterBlockedID} className="calendar-event-counter-note" data-testid="calendar-event-counter-blocked">
+        {blockedNote}
+      </p>
+    )}
+    {statusMessage && (
+      <p className="calendar-event-counter-status" role="status" data-testid="calendar-event-counter-status">
+        {statusMessage}
+      </p>
+    )}
   </div>;
 }
 
@@ -269,6 +343,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   const editButton = useRef<HTMLButtonElement>(null);
   const deleteButton = useRef<HTMLButtonElement>(null);
   const responseButtons = useRef<Partial<Record<Answer, HTMLButtonElement | null>>>({});
+  const proposeCounterButton = useRef<HTMLButtonElement | null>(null);
   const lastRespondedStatus = useRef<Answer | null>(null);
   const cancelledAction = useRef<'edit' | 'delete' | 'respond' | null>(null);
   const errorMessage = useRef<HTMLParagraphElement>(null);
@@ -306,6 +381,9 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   ));
   const [scope, setScope] = useState<RecurrenceScope>(() => restoredDraft?.scope ?? 'occurrence');
   const [pendingResponse, setPendingResponse] = useState<Answer>();
+  const [proposingCounter, setProposingCounter] = useState(false);
+  const [counterStatus, setCounterStatus] = useState('');
+  const returnFocusAfterCounterRef = useRef(false);
   const [sendStep, setSendStep] = useState<{
     from: SavingMode;
     plan: InvitationPlan;
@@ -321,6 +399,18 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   useReportOpenNotificationTarget(
     selection === 'new' ? null : calendarNotificationTarget(selection.id, selection.recurrence_id),
   );
+  useEffect(() => {
+    setProposingCounter(false);
+    setCounterStatus('');
+  }, [eventID, recurrenceID]);
+
+  useLayoutEffect(() => {
+    if (!proposingCounter && returnFocusAfterCounterRef.current) {
+      returnFocusAfterCounterRef.current = false;
+      proposeCounterButton.current?.focus();
+    }
+  }, [proposingCounter]);
+
   const details = useQuery({
     queryKey: detailsQueryKey,
     enabled: !!eventID,
@@ -609,6 +699,11 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   function popoverClosed(open: boolean, reason?: string, triggerEvent?: Event) {
     if (open || pending) return;
     if (confirmReplaceDraft || confirmingReplace) return;
+    if (mode === 'details' && proposingCounter && reason === 'escape-key') {
+      setProposingCounter(false);
+      proposeCounterButton.current?.focus();
+      return;
+    }
     if (mode === 'quickEdit') {
       // Clicking or focusing the Workspace Header or Navigation Rail preserves the draft.
       if (isShellNavigationEvent(reason, triggerEvent)) return;
@@ -707,6 +802,8 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
 
   function handleRespondClick(status: Answer) {
     if (!event || pending) return;
+    setProposingCounter(false);
+    setCounterStatus('');
     lastRespondedStatus.current = status;
     if (needsRecurringResponseScope(event, recurrenceID)) {
       setPendingResponse(status);
@@ -714,6 +811,27 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       return;
     }
     submitResponse(status);
+  }
+
+  function submitCounter(payload: CounterProposalPayload) {
+    if (!event || pending) return;
+    let succeeded = false;
+    setCounterStatus('');
+    const { calendar_id: _calendarID, ...body } = payload;
+    void save(async () => {
+      const countered = requireData(await apiClient.POST('/api/v1/calendar/events/{id}/counter', {
+        params: { path: { id: event.id }, header: { 'If-Match': event.etag } },
+        body,
+      }));
+      onResponded?.(countered);
+      succeeded = true;
+    }, 'response').then(() => {
+      if (succeeded) {
+        returnFocusAfterCounterRef.current = true;
+        setProposingCounter(false);
+        setCounterStatus('Time proposal sent.');
+      }
+    });
   }
 
   function submit(formEvent: FormEvent<HTMLFormElement>) {
@@ -970,10 +1088,29 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     {event?.participation && !readOnly && !staleSelection && (
       <InvitationResponse
         event={event}
+        source={{
+          start: shown?.start ?? (selection === 'new' ? '' : selection.start),
+          end: shown?.end ?? (selection === 'new' ? '' : selection.end),
+          allDay: (shown?.start ?? (selection === 'new' ? '' : selection.start)).length === 10,
+        }}
+        seriesSource={{
+          start: event.start,
+          end: event.end,
+          allDay: event.start.length === 10,
+        }}
+        timezone={timezone}
         recurrenceID={recurrenceID}
         pending={pending}
+        proposing={proposingCounter}
+        onProposingChange={(open) => {
+          setCounterStatus('');
+          setProposingCounter(open);
+        }}
+        statusMessage={counterStatus || undefined}
         respond={handleRespondClick}
+        counter={submitCounter}
         buttonRef={(status, element) => { responseButtons.current[status] = element; }}
+        proposeButtonRef={(element) => { proposeCounterButton.current = element; }}
       />
     )}
     {event?.linked_email && (

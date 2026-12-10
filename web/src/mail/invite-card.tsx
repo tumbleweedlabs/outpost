@@ -1,6 +1,20 @@
-import { CalendarCheck, CalendarDays, CalendarX2, Link2, MapPin, ShieldAlert, TriangleAlert, User } from 'lucide-react';
-import { useId, useMemo } from 'react';
+import {
+  CalendarCheck,
+  CalendarClock,
+  CalendarDays,
+  CalendarX2,
+  Check,
+  Link2,
+  MapPin,
+  ShieldAlert,
+  TriangleAlert,
+  User,
+  X,
+} from 'lucide-react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { components } from '../api/schema';
+import { CounterProposalForm } from '../calendar/counter-proposal-form';
+import type { CounterProposalPayload } from '../calendar/counter-proposal';
 import { preferredCalendarClock } from '../calendar/dates';
 import { EventUrlText, JoinMeetingButton, LinkedText } from '../calendar/event-links';
 import { findMeetingLink, safeHttpURL } from '../calendar/links';
@@ -63,10 +77,18 @@ export interface InviteCardState {
   choosing: boolean;
   noCalendar: boolean;
   canAnswer: boolean;
+  canCounter: boolean;
+  showCounterButton: boolean;
+  counterBlockedNote?: string;
   canApply: boolean;
   applyLabel: string;
+  canAcceptCounter: boolean;
+  canDeclineCounter: boolean;
+  counterDecisionLabel?: string;
+  counterOutdated: boolean;
   occurrenceIndicator: boolean;
   responseNote?: string;
+  untrustedWarning?: string;
 }
 
 /** Derives UI state, action availability, and guidance copy for a Mail invitation card. */
@@ -76,16 +98,23 @@ export function getInviteCardState(
 ): InviteCardState {
   const { method } = invitation;
   const cancelled = method === 'cancel';
-  const choosing = method === 'request' && !invitation.saved && invitation.can_reply;
+  const choosing = method === 'request' && !invitation.saved && (invitation.can_reply || invitation.can_counter);
   const noCalendar = choosing && calendars.length === 0;
   const canAnswer = method === 'request' && invitation.can_reply && !noCalendar;
+  const canCounter = method === 'request' && invitation.can_counter && !noCalendar;
+  const showCounterButton =
+    method === 'request' && (canCounter || Boolean(invitation.counter_blocked_reason) || (noCalendar && invitation.can_counter));
   const kind = cancelled
     ? 'Cancelled event'
     : method === 'reply'
       ? 'Answer to your invitation'
-      : invitation.state === 'newer' && invitation.saved
-        ? 'Updated invitation'
-        : 'Invitation';
+      : method === 'counter'
+        ? 'New time proposed'
+        : method === 'declinecounter'
+          ? 'Time proposal declined'
+          : invitation.state === 'newer' && invitation.saved
+            ? 'Updated invitation'
+            : 'Invitation';
   const applyLabel = cancelled
     ? 'Remove from Calendar'
     : method === 'reply'
@@ -107,15 +136,67 @@ export function getInviteCardState(
     }
   }
 
+  let counterBlockedNote: string | undefined;
+  if (
+    method === 'request' &&
+    !canCounter &&
+    !noCalendar &&
+    invitation.counter_blocked_reason &&
+    invitation.counter_blocked_reason !== responseNote
+  ) {
+    counterBlockedNote = invitation.counter_blocked_reason;
+  }
+
+  const counterDecisionLabel =
+    method === 'counter' && invitation.counter_decision === 'accepted'
+      ? 'Accepted new time'
+      : method === 'counter' && invitation.counter_decision === 'declined'
+        ? 'Declined proposal'
+        : undefined;
+
+  const canAcceptCounter = method === 'counter' && !invitation.counter_decision && invitation.can_accept_counter;
+  const canDeclineCounter = method === 'counter' && !invitation.counter_decision && invitation.can_decline_counter;
+  const counterOutdated =
+    method === 'counter' &&
+    !invitation.counter_decision &&
+    invitation.trusted &&
+    Boolean(invitation.saved) &&
+    !canAcceptCounter &&
+    !canDeclineCounter &&
+    invitation.state === 'outdated';
+
+  let untrustedWarning: string | undefined;
+  if (!invitation.trusted) {
+    if (method === 'request') {
+      if (invitation.state === 'newer' && invitation.saved) {
+        untrustedWarning = 'This update isn’t from the event’s organizer. Answering keeps the event as it is in your Calendar.';
+      }
+    } else if (method === 'counter') {
+      untrustedWarning = 'This message isn’t from the guest who proposed the new time, so it can’t change your Calendar.';
+    } else if (method === 'declinecounter') {
+      untrustedWarning = 'This message isn’t from the event’s organizer, so it may not be genuine.';
+    } else {
+      untrustedWarning = 'This message isn’t from the event’s organizer, so it can’t change your Calendar.';
+    }
+  }
+
   return {
     kind,
     choosing,
     noCalendar,
     canAnswer,
+    canCounter,
+    showCounterButton,
+    counterBlockedNote,
     canApply: invitation.can_apply,
     applyLabel,
+    canAcceptCounter,
+    canDeclineCounter,
+    counterDecisionLabel,
+    counterOutdated,
     occurrenceIndicator: invitation.occurrence,
     responseNote,
+    untrustedWarning,
   };
 }
 
@@ -127,8 +208,12 @@ export function InviteCard({
   onCalendarChange,
   pending = false,
   error,
+  statusMessage,
   onRespond,
   onApply,
+  onCounter,
+  onAcceptCounter,
+  onDeclineCounter,
 }: {
   invitation: InvitationView;
   timezone?: string;
@@ -138,23 +223,95 @@ export function InviteCard({
   onCalendarChange?: (id: string) => void;
   pending?: boolean;
   error?: string;
+  statusMessage?: string;
   onRespond?: (status: Answer) => void;
   onApply?: () => void;
+  onCounter?: (payload: CounterProposalPayload, callbacks?: { onSuccess?: () => void }) => void;
+  onAcceptCounter?: () => void;
+  onDeclineCounter?: (comment: string, callbacks?: { onSuccess?: () => void }) => void;
 }) {
   const id = useId();
+  const counterFormID = `${id}-counter-form`;
+  const counterBlockedID = `${id}-counter-blocked`;
+  const declineFormID = `${id}-decline-form`;
+  const declineHeadingID = `${id}-decline-heading`;
+  const declineNoteID = `${id}-decline-note`;
+
+  const proposeButtonRef = useRef<HTMLButtonElement>(null);
+  const declineButtonRef = useRef<HTMLButtonElement>(null);
+  const declineNoteRef = useRef<HTMLTextAreaElement>(null);
+  const decisionRef = useRef<HTMLParagraphElement>(null);
+  const returnFocusAfterProposeRef = useRef(false);
+  const focusDecisionRef = useRef(false);
+
+  const [proposing, setProposing] = useState(false);
+  const [declining, setDeclining] = useState(false);
+  const [declineComment, setDeclineComment] = useState('');
+
+  useEffect(() => {
+    if (declining) {
+      declineNoteRef.current?.focus();
+    }
+  }, [declining]);
+
+  useLayoutEffect(() => {
+    if (!proposing && returnFocusAfterProposeRef.current) {
+      returnFocusAfterProposeRef.current = false;
+      proposeButtonRef.current?.focus();
+    }
+  }, [proposing]);
+
+  useLayoutEffect(() => {
+    if (invitation.counter_decision && focusDecisionRef.current) {
+      focusDecisionRef.current = false;
+      decisionRef.current?.focus();
+    }
+  }, [invitation.counter_decision]);
+
   const zone = useMemo(
     () => preferredCalendarClock(timezone, Intl.DateTimeFormat().resolvedOptions().timeZone).zone,
     [timezone],
   );
   const { method } = invitation;
   const cancelled = method === 'cancel';
-  const when = formatInvitationTime(invitation.start, invitation.end, invitation.all_day, zone);
-  const join = cancelled ? undefined : findMeetingLink(invitation);
+  const isCounter = method === 'counter';
+  const isDeclineCounter = method === 'declinecounter';
+  const when = invitation.start ? formatInvitationTime(invitation.start, invitation.end, invitation.all_day, zone) : '';
+  const hasProposedTime = isCounter && Boolean(invitation.proposed_start);
+  const proposedWhen = hasProposedTime
+    ? formatInvitationTime(invitation.proposed_start!, invitation.proposed_end ?? '', invitation.proposed_all_day, zone)
+    : '';
+  const proposedTimeDiffers =
+    hasProposedTime &&
+    (invitation.start !== invitation.proposed_start ||
+      invitation.end !== (invitation.proposed_end ?? '') ||
+      invitation.all_day !== invitation.proposed_all_day);
+  const showOriginalTime = hasProposedTime && Boolean(invitation.start) && (Boolean(invitation.saved) || proposedTimeDiffers);
+  const strikeOriginalTime = showOriginalTime && proposedTimeDiffers && invitation.counter_decision !== 'declined';
+
+  const join = cancelled || isDeclineCounter ? undefined : findMeetingLink(invitation);
   const urlHref = safeHttpURL(invitation.url);
   const showUrl = Boolean(invitation.url) && (!join || urlHref !== join.href);
   const clashes = invitation.clashes ?? [];
-  const changes = invitation.changes ?? [];
+  const rawChanges = invitation.changes ?? [];
+  const changes = isCounter
+    ? rawChanges.filter((c) => c.field !== 'start' && c.field !== 'end' && c.field !== 'timezone')
+    : rawChanges;
   const state = getInviteCardState(invitation, calendars);
+  const showProposeForm = proposing && state.canCounter;
+  const showDeclineForm = declining && state.canDeclineCounter;
+
+  function handleDeclineSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending || !state.canDeclineCounter) return;
+    focusDecisionRef.current = true;
+    onDeclineCounter?.(declineComment.trim(), {
+      onSuccess: () => {
+        setDeclining(false);
+        setDeclineComment('');
+      },
+    });
+  }
 
   return (
     <section
@@ -165,7 +322,13 @@ export function InviteCard({
       data-testid="mail-invite-card"
     >
       <header className="mail-invite-header">
-        {cancelled ? <CalendarX2 size={18} aria-hidden="true" /> : <CalendarDays size={18} aria-hidden="true" />}
+        {cancelled || isDeclineCounter ? (
+          <CalendarX2 size={18} aria-hidden="true" />
+        ) : isCounter ? (
+          <CalendarClock size={18} aria-hidden="true" />
+        ) : (
+          <CalendarDays size={18} aria-hidden="true" />
+        )}
         <div className="mail-invite-title">
           <div className="mail-invite-kind-row">
             <p className="mail-invite-kind">{state.kind}</p>
@@ -178,25 +341,67 @@ export function InviteCard({
           <h3 id={id}>{invitation.summary || '(No title)'}</h3>
         </div>
       </header>
-      {invitation.replier && (
+
+      {method === 'reply' && invitation.replier && (
         <p className="mail-invite-reply">
           {partyLabel(invitation.replier)} {replyVerbs[invitation.replier.status ?? ''] ?? 'answered'}{' '}
           {invitation.occurrence ? 'one occurrence of this event.' : 'this event.'}
         </p>
       )}
+
+      {isCounter && invitation.replier && (
+        <p className="mail-invite-reply">
+          {partyLabel(invitation.replier)}{' '}
+          {invitation.replier.status === 'declined'
+            ? 'declined the original time and proposed a new time for '
+            : invitation.replier.status === 'tentative'
+              ? 'said maybe to the original time and proposed a new time for '
+              : 'proposed a new time for '}
+          {invitation.occurrence ? 'one occurrence of this event.' : 'this event.'}
+        </p>
+      )}
+
       <dl className="mail-invite-details">
-        <dt>When</dt>
-        <dd>
-          <time dateTime={invitation.start}>{when}</time>
-          {invitation.recurrence_summary && <span className="muted"> · {invitation.recurrence_summary}</span>}
-        </dd>
+        {hasProposedTime ? (
+          <>
+            {showOriginalTime && (
+              <>
+                <dt>Original time</dt>
+                <dd
+                  className="mail-invite-original-time"
+                  data-superseded={strikeOriginalTime ? 'true' : undefined}
+                  data-testid="mail-invite-original-time"
+                >
+                  <time dateTime={invitation.start}>{when}</time>
+                  {invitation.recurrence_summary && <span className="muted"> · {invitation.recurrence_summary}</span>}
+                </dd>
+              </>
+            )}
+            <dt>Proposed time</dt>
+            <dd className="mail-invite-proposed-time" data-testid="mail-invite-proposed-time">
+              <time dateTime={invitation.proposed_start}>{proposedWhen}</time>
+            </dd>
+          </>
+        ) : (
+          when && (
+            <>
+              <dt>{isDeclineCounter ? 'Original time' : 'When'}</dt>
+              <dd data-testid={isDeclineCounter ? 'mail-invite-original-time' : undefined}>
+                <time dateTime={invitation.start}>{when}</time>
+                {invitation.recurrence_summary && <span className="muted"> · {invitation.recurrence_summary}</span>}
+              </dd>
+            </>
+          )
+        )}
         {invitation.location && (
           <>
             <dt>
               <MapPin size={14} aria-hidden="true" />
               <span className="sr-only">Where</span>
             </dt>
-            <dd><LinkedText text={invitation.location} /></dd>
+            <dd>
+              <LinkedText text={invitation.location} />
+            </dd>
           </>
         )}
         {showUrl && invitation.url && (
@@ -205,7 +410,9 @@ export function InviteCard({
               <Link2 size={14} aria-hidden="true" />
               <span className="sr-only">Link</span>
             </dt>
-            <dd><EventUrlText value={invitation.url} /></dd>
+            <dd>
+              <EventUrlText value={invitation.url} />
+            </dd>
           </>
         )}
         {invitation.organizer.address && (
@@ -218,25 +425,38 @@ export function InviteCard({
           </>
         )}
       </dl>
+
+      {(isCounter || isDeclineCounter) && invitation.comment && (
+        <div className="mail-invite-comment" data-testid="mail-invite-comment">
+          <p className="mail-invite-comment-label">{isCounter ? 'Guest note' : 'Organizer note'}</p>
+          <p className="mail-invite-comment-body">{invitation.comment}</p>
+        </div>
+      )}
+
       {join && (
         <div className="mail-invite-join">
           <JoinMeetingButton href={join.href} />
         </div>
       )}
+
       {invitation.description && (
-        <p className="mail-invite-description"><LinkedText text={invitation.description} /></p>
+        <p className="mail-invite-description">
+          <LinkedText text={invitation.description} />
+        </p>
       )}
+
       {clashes.length > 0 && (
-        <p className="mail-invite-clash">
+        <p className="mail-invite-clash" data-testid="mail-invite-clash">
           <TriangleAlert size={14} aria-hidden="true" />
           <span>
-            Clashes with{' '}
+            {isCounter ? 'Proposed time clashes with ' : 'Clashes with '}
             {clashes
               .map((c) => `${c.summary || '(No title)'} (${formatInvitationTime(c.start, c.end, c.all_day, zone)})`)
               .join(', ')}
           </span>
         </p>
       )}
+
       {changes.length > 0 && (
         <div className="mail-invite-changes">
           <p>What changed</p>
@@ -250,18 +470,14 @@ export function InviteCard({
           </ul>
         </div>
       )}
-      {!invitation.trusted && method !== 'request' && (
-        <p className="mail-invite-warning">
+
+      {state.untrustedWarning && (
+        <p className="mail-invite-warning" data-testid="mail-invite-untrusted-warning">
           <ShieldAlert size={14} aria-hidden="true" />
-          <span>This message isn’t from the event’s organizer, so it can’t change your Calendar.</span>
+          <span>{state.untrustedWarning}</span>
         </p>
       )}
-      {!invitation.trusted && method === 'request' && invitation.state === 'newer' && invitation.saved && (
-        <p className="mail-invite-warning">
-          <ShieldAlert size={14} aria-hidden="true" />
-          <span>This update isn’t from the event’s organizer. Answering keeps the event as it is in your Calendar.</span>
-        </p>
-      )}
+
       {invitation.saved && method === 'request' && invitation.state !== 'newer' && (
         <p className="mail-invite-saved muted">
           <CalendarCheck size={14} aria-hidden="true" />
@@ -270,6 +486,118 @@ export function InviteCard({
           </span>
         </p>
       )}
+
+      {state.counterDecisionLabel && (
+        <p
+          ref={decisionRef}
+          tabIndex={-1}
+          className="mail-invite-counter-decision"
+          data-decision={invitation.counter_decision}
+          data-testid="mail-invite-counter-decision"
+        >
+          {invitation.counter_decision === 'accepted' ? (
+            <Check size={14} aria-hidden="true" />
+          ) : (
+            <X size={14} aria-hidden="true" />
+          )}
+          <span>{state.counterDecisionLabel}</span>
+        </p>
+      )}
+
+      {state.counterOutdated && !error && (
+        <p className="mail-invite-warning" data-testid="mail-invite-counter-outdated">
+          <TriangleAlert size={14} aria-hidden="true" />
+          <span>This event has moved since this time was proposed, so this proposal is outdated.</span>
+        </p>
+      )}
+
+      {(state.canAcceptCounter || state.canDeclineCounter) && (
+        <div className="mail-invite-respond">
+          <div className="mail-invite-actions">
+            {state.canAcceptCounter && (
+              <button
+                type="button"
+                className="primary-button"
+                aria-disabled={pending || undefined}
+                onClick={() => {
+                  if (!pending) {
+                    setDeclining(false);
+                    focusDecisionRef.current = true;
+                    onAcceptCounter?.();
+                  }
+                }}
+              >
+                Accept new time
+              </button>
+            )}
+            {state.canDeclineCounter && (
+              <button
+                ref={declineButtonRef}
+                type="button"
+                className="secondary-button"
+                aria-expanded={showDeclineForm}
+                aria-controls={showDeclineForm ? declineFormID : undefined}
+                aria-disabled={pending || undefined}
+                onClick={() => {
+                  if (!pending) setDeclining((open) => !open);
+                }}
+              >
+                Decline proposal
+              </button>
+            )}
+          </div>
+          {showDeclineForm && (
+            <form
+              id={declineFormID}
+              className="mail-invite-decline-form"
+              aria-labelledby={declineHeadingID}
+              aria-busy={pending || undefined}
+              data-testid="mail-invite-decline-form"
+              onSubmit={handleDeclineSubmit}
+            >
+              <p id={declineHeadingID} className="mail-invite-decline-heading">
+                Decline time proposal
+              </p>
+              <div className="mail-invite-decline-field">
+                <label htmlFor={declineNoteID}>Note for guest (optional)</label>
+                <textarea
+                  ref={declineNoteRef}
+                  id={declineNoteID}
+                  name="comment"
+                  rows={2}
+                  maxLength={2000}
+                  readOnly={pending}
+                  aria-disabled={pending || undefined}
+                  value={declineComment}
+                  placeholder="Let them know why this time doesn’t work"
+                  onChange={(event) => {
+                    if (!pending) setDeclineComment(event.currentTarget.value);
+                  }}
+                />
+              </div>
+              <div className="mail-invite-actions">
+                <button type="submit" className="primary-button" aria-disabled={pending || undefined}>
+                  Send decline
+                </button>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  aria-disabled={pending || undefined}
+                  onClick={() => {
+                    if (!pending) {
+                      setDeclining(false);
+                      declineButtonRef.current?.focus();
+                    }
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      )}
+
       {state.canApply && (
         <div className="mail-invite-actions">
           <button
@@ -284,6 +612,7 @@ export function InviteCard({
           </button>
         </div>
       )}
+
       {method === 'request' && (
         <div className="mail-invite-respond">
           {state.choosing && calendars.length > 0 && (
@@ -310,8 +639,10 @@ export function InviteCard({
                 className="secondary-button"
                 aria-pressed={invitation.status === status}
                 aria-disabled={pending || !state.canAnswer || undefined}
+                data-blocked={!pending && !state.canAnswer ? 'true' : undefined}
                 onClick={() => {
                   if (!pending && state.canAnswer && (!invitation.saved || invitation.status !== status)) {
+                    setProposing(false);
                     onRespond?.(status);
                   }
                 }}
@@ -319,10 +650,64 @@ export function InviteCard({
                 {label}
               </button>
             ))}
+            {state.showCounterButton && (
+              <button
+                ref={proposeButtonRef}
+                type="button"
+                className="secondary-button"
+                aria-expanded={showProposeForm}
+                aria-controls={showProposeForm ? counterFormID : undefined}
+                aria-disabled={pending || !state.canCounter || undefined}
+                aria-describedby={!state.canCounter && state.counterBlockedNote ? counterBlockedID : undefined}
+                data-blocked={!pending && !state.canCounter ? 'true' : undefined}
+                onClick={() => {
+                  if (!pending && state.canCounter) {
+                    setProposing((open) => !open);
+                  }
+                }}
+              >
+                Propose new time
+              </button>
+            )}
           </div>
+          {showProposeForm && (
+            <CounterProposalForm
+              id={counterFormID}
+              source={{ start: invitation.start, end: invitation.end, allDay: invitation.all_day }}
+              timezone={zone}
+              calendarID={state.choosing && calendarID ? calendarID : undefined}
+              recurrenceID={invitation.occurrence ? invitation.recurrence_id : undefined}
+              occurrenceNote={invitation.occurrence ? 'Your proposed time applies to this occurrence only.' : undefined}
+              pending={pending}
+              onSubmit={(payload) => {
+                onCounter?.(payload, {
+                  onSuccess: () => {
+                    returnFocusAfterProposeRef.current = true;
+                    setProposing(false);
+                  },
+                });
+              }}
+              onCancel={() => {
+                setProposing(false);
+                proposeButtonRef.current?.focus();
+              }}
+            />
+          )}
           {state.responseNote && <p className="mail-invite-note muted">{state.responseNote}</p>}
+          {state.counterBlockedNote && (
+            <p id={counterBlockedID} className="mail-invite-note muted" data-testid="mail-invite-counter-blocked">
+              {state.counterBlockedNote}
+            </p>
+          )}
         </div>
       )}
+
+      {statusMessage && (
+        <p className="mail-invite-note mail-invite-status" role="status" data-testid="mail-invite-status">
+          {statusMessage}
+        </p>
+      )}
+
       {error && (
         <p className="mail-invite-note inline-error" role="alert">
           {error}
