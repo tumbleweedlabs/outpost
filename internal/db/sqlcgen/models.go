@@ -798,6 +798,8 @@ type MailMessage struct {
 	AuthBimiSelector  string `json:"auth_bimi_selector"`
 	PinnedAt          string `json:"pinned_at"`
 	DraftBumpedAt     string `json:"draft_bumped_at"`
+	ListID            string `json:"list_id"`
+	ListUnsubscribe   string `json:"list_unsubscribe"`
 }
 
 type MailMessageRef struct {
@@ -854,6 +856,24 @@ type MailRemoteImageSender struct {
 	WorkspaceID string `json:"workspace_id"`
 	Address     string `json:"address"`
 	CreatedAt   string `json:"created_at"`
+}
+
+type MailRule struct {
+	ID             string         `json:"id"`
+	WorkspaceID    string         `json:"workspace_id"`
+	MailAccountID  string         `json:"mail_account_id"`
+	Name           string         `json:"name"`
+	Enabled        bool           `json:"enabled"`
+	Position       int64          `json:"position"`
+	MatchMode      string         `json:"match_mode"`
+	ConditionsJson string         `json:"conditions_json"`
+	ActionsJson    string         `json:"actions_json"`
+	StopProcessing bool           `json:"stop_processing"`
+	MatchCount     int64          `json:"match_count"`
+	LastMatchedAt  sql.NullString `json:"last_matched_at"`
+	Version        int64          `json:"version"`
+	CreatedAt      string         `json:"created_at"`
+	UpdatedAt      string         `json:"updated_at"`
 }
 
 type MailSearchUpdate struct {

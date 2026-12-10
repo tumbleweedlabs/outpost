@@ -2976,6 +2976,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mail/rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List every Mail Rule in the Workspace in priority order */
+        get: operations["listMailRules"];
+        put?: never;
+        /** Create a Mail Rule in the Workspace */
+        post: operations["createMailRule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/rules/order": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set the evaluation priority order of every Mail Rule in the Workspace */
+        put: operations["reorderMailRules"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/rules/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete a Mail Rule from the Workspace */
+        delete: operations["deleteMailRule"];
+        options?: never;
+        head?: never;
+        /** Update a Mail Rule. If-Match is required */
+        patch: operations["updateMailRule"];
+        trace?: never;
+    };
     "/api/v1/mail/scheduled": {
         parameters: {
             query?: never;
@@ -6407,6 +6460,25 @@ export interface components {
             /** @description The Reply-To address, or empty for none. */
             reply_to?: string;
         };
+        CreateMailRuleBody: {
+            /** @description Between 1 and 6 actions to perform when the rule matches. */
+            actions: components["schemas"]["MailRuleAction"][] | null;
+            /** @description Between 1 and 20 matching conditions. */
+            conditions: components["schemas"]["MailRuleCondition"][] | null;
+            /** @description Whether the rule runs automatically on incoming mail (defaults to true). */
+            enabled?: boolean;
+            /** @description Target Mail Account identifier (mac_...), or empty string for all accounts. Required when using move_to_folder. */
+            mail_account_id?: string;
+            /**
+             * @description Whether all conditions or any single condition must match.
+             * @enum {string}
+             */
+            match_mode: "all" | "any";
+            /** @description User-chosen name for the rule (up to 100 characters after trimming). */
+            name: string;
+            /** @description Stop evaluating lower-priority rules when this rule matches. */
+            stop_processing?: boolean;
+        };
         CreateMailSignatureBody: {
             /** @description The signature as HTML. It is cleaned like a composed body. */
             body_html?: string;
@@ -8043,6 +8115,70 @@ export interface components {
             subject: string;
             to: components["schemas"]["MailAddress"][] | null;
         };
+        MailRuleAction: {
+            /** @description Target folder identifier (mfl_...). Required for move_to_folder and forbidden for other actions. */
+            folder_id?: string;
+            /**
+             * @description Action to perform on a matching message.
+             * @enum {string}
+             */
+            type: "move_to_folder" | "archive" | "trash" | "mark_read" | "star" | "pin";
+        };
+        MailRuleCondition: {
+            /**
+             * @description Message field to inspect.
+             * @enum {string}
+             */
+            field: "from" | "to_cc" | "subject" | "body" | "has_attachment" | "mailing_list";
+            /**
+             * @description Comparison operator for the field.
+             * @enum {string}
+             */
+            operator: "contains" | "not_contains" | "equals" | "starts_with" | "ends_with" | "is_true" | "is_false";
+            /** @description Case-insensitive text to match (required for text operators; omitted for boolean operators). */
+            value?: string;
+        };
+        MailRuleListOutputBody: {
+            items: components["schemas"]["MailRuleResource"][];
+        };
+        MailRuleResource: {
+            /** @description Actions applied when the rule matches. */
+            actions: components["schemas"]["MailRuleAction"][];
+            /** @description Conditions evaluated against each message. */
+            conditions: components["schemas"]["MailRuleCondition"][];
+            created_at: string;
+            /** @description Whether the rule runs automatically on incoming mail. */
+            enabled: boolean;
+            etag: string;
+            /** @description Mail Rule identifier (mrl_...). */
+            id: string;
+            /** @description Timestamp of the most recent match, or null if never matched. */
+            last_matched_at: string | null;
+            /** @description Target Mail Account identifier (mac_...), or empty string for all accounts. */
+            mail_account_id: string;
+            /**
+             * Format: int64
+             * @description Total messages matched by this rule.
+             */
+            match_count: number;
+            /**
+             * @description Whether all conditions or any single condition must match.
+             * @enum {string}
+             */
+            match_mode: "all" | "any";
+            /** @description True when a move_to_folder target folder no longer exists or cannot hold messages. */
+            missing_folder: boolean;
+            /** @description User-chosen name for the rule. */
+            name: string;
+            /**
+             * Format: int64
+             * @description Zero-based evaluation priority order.
+             */
+            position: number;
+            /** @description Stop evaluating lower-priority rules when this rule matches. */
+            stop_processing: boolean;
+            updated_at: string;
+        };
         MailScheduledPage: {
             /** @description True when additional items exist beyond this page. */
             has_more: boolean;
@@ -9350,6 +9486,10 @@ export interface components {
         ReorderMailAccountsInputBody: {
             /** @description Complete ordered list of Mail Account IDs in the Workspace. */
             account_ids: string[] | null;
+        };
+        ReorderMailRulesInputBody: {
+            /** @description Complete ordered list of Mail Rule IDs in the Workspace. */
+            rule_ids: string[] | null;
         };
         ReplaceShortcutsInputBody: {
             shortcuts: {
@@ -11216,6 +11356,25 @@ export interface components {
         UpdateMailMessageInputBody: {
             /** @description Set to true to mark read (\Seen) or false to mark unread. */
             is_read?: boolean;
+        };
+        UpdateMailRuleBody: {
+            /** @description Replacement action list (1 to 6 items). */
+            actions?: components["schemas"]["MailRuleAction"][];
+            /** @description Replacement condition list (1 to 20 items). */
+            conditions?: components["schemas"]["MailRuleCondition"][];
+            /** @description Updated enabled state. */
+            enabled?: boolean;
+            /** @description Updated Mail Account scope (mac_... or empty string for all accounts). */
+            mail_account_id?: string;
+            /**
+             * @description Updated match mode.
+             * @enum {string}
+             */
+            match_mode?: "all" | "any";
+            /** @description Updated rule name (up to 100 characters after trimming). */
+            name?: string;
+            /** @description Updated stop_processing flag. */
+            stop_processing?: boolean;
         };
         UpdateMailSignatureBody: {
             /** @description Updated signature HTML. An empty value clears the body. */
@@ -30399,6 +30558,594 @@ export interface operations {
             };
             /** @description Unprocessable Entity */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listMailRules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailRuleListOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createMailRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateMailRuleBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailRuleResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    reorderMailRules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReorderMailRulesInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailRuleListOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteMailRule: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional ETag; when set, the rule is only removed if it still matches. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Mail Rule identifier (mrl_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    updateMailRule: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The rule's current ETag. Required: a change without it is refused with 428. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Mail Rule identifier (mrl_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateMailRuleBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailRuleResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
                 headers: {
                     [name: string]: unknown;
                 };

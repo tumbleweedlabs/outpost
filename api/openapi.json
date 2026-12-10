@@ -3349,6 +3349,69 @@
         ],
         "type": "object"
       },
+      "CreateMailRuleBody": {
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "description": "Between 1 and 6 actions to perform when the rule matches.",
+            "items": {
+              "$ref": "#/components/schemas/MailRuleAction"
+            },
+            "maxItems": 6,
+            "minItems": 1,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "conditions": {
+            "description": "Between 1 and 20 matching conditions.",
+            "items": {
+              "$ref": "#/components/schemas/MailRuleCondition"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "enabled": {
+            "description": "Whether the rule runs automatically on incoming mail (defaults to true).",
+            "type": "boolean"
+          },
+          "mail_account_id": {
+            "description": "Target Mail Account identifier (mac_...), or empty string for all accounts. Required when using move_to_folder.",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "match_mode": {
+            "description": "Whether all conditions or any single condition must match.",
+            "enum": [
+              "all",
+              "any"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "description": "User-chosen name for the rule (up to 100 characters after trimming).",
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "stop_processing": {
+            "description": "Stop evaluating lower-priority rules when this rule matches.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "match_mode",
+          "conditions",
+          "actions"
+        ],
+        "type": "object"
+      },
       "CreateMailSignatureBody": {
         "additionalProperties": false,
         "properties": {
@@ -8230,6 +8293,182 @@
         ],
         "type": "object"
       },
+      "MailRuleAction": {
+        "additionalProperties": false,
+        "properties": {
+          "folder_id": {
+            "description": "Target folder identifier (mfl_...). Required for move_to_folder and forbidden for other actions.",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "type": {
+            "description": "Action to perform on a matching message.",
+            "enum": [
+              "move_to_folder",
+              "archive",
+              "trash",
+              "mark_read",
+              "star",
+              "pin"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "type": "object"
+      },
+      "MailRuleCondition": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "description": "Message field to inspect.",
+            "enum": [
+              "from",
+              "to_cc",
+              "subject",
+              "body",
+              "has_attachment",
+              "mailing_list"
+            ],
+            "type": "string"
+          },
+          "operator": {
+            "description": "Comparison operator for the field.",
+            "enum": [
+              "contains",
+              "not_contains",
+              "equals",
+              "starts_with",
+              "ends_with",
+              "is_true",
+              "is_false"
+            ],
+            "type": "string"
+          },
+          "value": {
+            "description": "Case-insensitive text to match (required for text operators; omitted for boolean operators).",
+            "maxLength": 500,
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "operator"
+        ],
+        "type": "object"
+      },
+      "MailRuleListOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MailRuleResource"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "MailRuleResource": {
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "description": "Actions applied when the rule matches.",
+            "items": {
+              "$ref": "#/components/schemas/MailRuleAction"
+            },
+            "type": "array"
+          },
+          "conditions": {
+            "description": "Conditions evaluated against each message.",
+            "items": {
+              "$ref": "#/components/schemas/MailRuleCondition"
+            },
+            "type": "array"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "enabled": {
+            "description": "Whether the rule runs automatically on incoming mail.",
+            "type": "boolean"
+          },
+          "etag": {
+            "type": "string"
+          },
+          "id": {
+            "description": "Mail Rule identifier (mrl_...).",
+            "type": "string"
+          },
+          "last_matched_at": {
+            "description": "Timestamp of the most recent match, or null if never matched.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mail_account_id": {
+            "description": "Target Mail Account identifier (mac_...), or empty string for all accounts.",
+            "type": "string"
+          },
+          "match_count": {
+            "description": "Total messages matched by this rule.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "match_mode": {
+            "description": "Whether all conditions or any single condition must match.",
+            "enum": [
+              "all",
+              "any"
+            ],
+            "type": "string"
+          },
+          "missing_folder": {
+            "description": "True when a move_to_folder target folder no longer exists or cannot hold messages.",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "User-chosen name for the rule.",
+            "type": "string"
+          },
+          "position": {
+            "description": "Zero-based evaluation priority order.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "stop_processing": {
+            "description": "Stop evaluating lower-priority rules when this rule matches.",
+            "type": "boolean"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "mail_account_id",
+          "name",
+          "enabled",
+          "position",
+          "match_mode",
+          "conditions",
+          "actions",
+          "stop_processing",
+          "match_count",
+          "last_matched_at",
+          "missing_folder",
+          "etag",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "MailScheduledPage": {
         "additionalProperties": false,
         "properties": {
@@ -12231,6 +12470,27 @@
         },
         "required": [
           "account_ids"
+        ],
+        "type": "object"
+      },
+      "ReorderMailRulesInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "rule_ids": {
+            "description": "Complete ordered list of Mail Rule IDs in the Workspace.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "rule_ids"
         ],
         "type": "object"
       },
@@ -16778,6 +17038,56 @@
         "properties": {
           "is_read": {
             "description": "Set to true to mark read (\\Seen) or false to mark unread.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateMailRuleBody": {
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "description": "Replacement action list (1 to 6 items).",
+            "items": {
+              "$ref": "#/components/schemas/MailRuleAction"
+            },
+            "maxItems": 6,
+            "minItems": 1,
+            "type": "array"
+          },
+          "conditions": {
+            "description": "Replacement condition list (1 to 20 items).",
+            "items": {
+              "$ref": "#/components/schemas/MailRuleCondition"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "type": "array"
+          },
+          "enabled": {
+            "description": "Updated enabled state.",
+            "type": "boolean"
+          },
+          "mail_account_id": {
+            "description": "Updated Mail Account scope (mac_... or empty string for all accounts).",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "match_mode": {
+            "description": "Updated match mode.",
+            "enum": [
+              "all",
+              "any"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "description": "Updated rule name (up to 100 characters after trimming).",
+            "maxLength": 256,
+            "type": "string"
+          },
+          "stop_processing": {
+            "description": "Updated stop_processing flag.",
             "type": "boolean"
           }
         },
@@ -45241,6 +45551,765 @@
           }
         ],
         "summary": "Stop always loading remote images from a sender",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/rules": {
+      "get": {
+        "operationId": "listMailRules",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailRuleListOutputBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "List every Mail Rule in the Workspace in priority order",
+        "tags": [
+          "Mail"
+        ]
+      },
+      "post": {
+        "operationId": "createMailRule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateMailRuleBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailRuleResource"
+                }
+              }
+            },
+            "description": "Created",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Create a Mail Rule in the Workspace",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/rules/order": {
+      "put": {
+        "operationId": "reorderMailRules",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReorderMailRulesInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailRuleListOutputBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Set the evaluation priority order of every Mail Rule in the Workspace",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/rules/{id}": {
+      "delete": {
+        "operationId": "deleteMailRule",
+        "parameters": [
+          {
+            "description": "Mail Rule identifier (mrl_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Mail Rule identifier (mrl_...).",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional ETag; when set, the rule is only removed if it still matches.",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "description": "Optional ETag; when set, the rule is only removed if it still matches.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Delete a Mail Rule from the Workspace",
+        "tags": [
+          "Mail"
+        ]
+      },
+      "patch": {
+        "operationId": "updateMailRule",
+        "parameters": [
+          {
+            "description": "Mail Rule identifier (mrl_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Mail Rule identifier (mrl_...).",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The rule's current ETag. Required: a change without it is refused with 428.",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "description": "The rule's current ETag. Required: a change without it is refused with 428.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMailRuleBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailRuleResource"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Update a Mail Rule. If-Match is required",
         "tags": [
           "Mail"
         ]
