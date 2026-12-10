@@ -1438,3 +1438,220 @@ test('toggles collapse/expand all date sections without collapsing Pinned, clear
   await unifiedNav.getByRole('button', { name: /^Scheduled\b/ }).click();
   await expect(page.getByTestId('mail-toggle-all-date-sections')).toHaveCount(0);
 });
+
+test('controls mark-as-read when filing for Trash, Archive, and Move to folder, and Undo restores unread state', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, { mail_mark_read_delay: 'manual', mail_conversation_grouping: false });
+  await fakeMail.createMailbox('Projects');
+
+  for (const [index, subject, flags] of [
+    [1, 'Archive default msg', ['\\Flagged']],
+    [2, 'Move default msg', []],
+    [3, 'Trash keep-unread msg', []],
+    [4, 'Archive keep-unread msg', []],
+    [5, 'Move mark-read msg', []],
+  ] as const) {
+    await fakeMail.deliverMessage({
+      from: 'Rowan Park <rowan@grove.example>',
+      to: [fakeMail.username],
+      subject,
+      body: `Body for ${subject}.`,
+      flags: [...flags],
+      headers: { 'Message-ID': `<filing-pref-${index}@grove.example>` },
+      date: hoursAgo(index),
+    });
+  }
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+  async function folderByName(name: string): Promise<{ id: string; unread_count: number; total_count: number }> {
+    const res = await context.request.get(`${origin}/api/v1/mail/folders?account_id=${account.id}`);
+    await expect(res).toBeOK();
+    const body = await res.json() as {
+      items: { id: string; imap_name: string; display_name: string; unread_count: number; total_count: number }[];
+    };
+    const found = body.items.find((f) => f.imap_name === name || f.display_name === name);
+    if (!found) throw new Error(`folder ${name} not found`);
+    return found;
+  }
+  async function settledUID(folderID: string, subject: string): Promise<number> {
+    const res = await context.request.get(`${origin}/api/v1/mail/messages?folder_id=${folderID}`);
+    await expect(res).toBeOK();
+    const body = await res.json() as { items: { subject: string; uid: number }[] };
+    return body.items.find((m) => m.subject === subject)?.uid ?? 0;
+  }
+
+  // 1. Verify Ctrl+K discovery and defaults in User Settings -> Mail -> Reading & sending.
+  await page.goto('/settings/profile');
+  await expect(page.getByTestId('profile-settings')).toBeVisible();
+  await page.keyboard.press('Control+k');
+  await page.getByTestId('header-search-input').fill('mark as read when filing');
+  await page.getByTestId('header-search-dropdown').getByRole('option', { name: /Mark as read when filing/ }).click();
+  await expect(page).toHaveURL(origin + '/settings/mail#mark-read-on-filing');
+
+  const filingGroup = page.getByRole('group', { name: 'Mark as read when filing' });
+  await expect(filingGroup).toBeVisible();
+  const trashBox = filingGroup.getByRole('checkbox', { name: 'Trash', exact: true });
+  const archiveBox = filingGroup.getByRole('checkbox', { name: 'Archive', exact: true });
+  const moveBox = filingGroup.getByRole('checkbox', { name: 'Move to folder', exact: true });
+  await expect(trashBox).toBeChecked();
+  await expect(archiveBox).toBeChecked();
+  await expect(moveBox).not.toBeChecked();
+
+  // 2. Default behavior: Archive marks read (preserving Star) and Undo restores unread; Move keeps unread.
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  const readingPane = page.getByTestId('mail-reading-pane');
+  const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
+  const item = (subject: string) => listPane.locator('.mail-row-item', { hasText: subject });
+  const actions = readingPane.getByRole('toolbar', { name: 'Message actions' });
+  const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+
+  await expect(row('Archive default msg')).toHaveAttribute('data-unread', 'true');
+  await row('Archive default msg').click();
+  await actions.getByRole('button', { name: 'Archive', exact: true }).click();
+  await expect(row('Archive default msg')).toHaveCount(0);
+
+  const archToast = page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: 'Archived 1 message' });
+  await expect(archToast).toBeVisible();
+  await archToast.hover();
+
+  const archiveFolder = await folderByName('Archive');
+  expect(archiveFolder.total_count).toBe(1);
+  expect(archiveFolder.unread_count).toBe(0);
+  let archUID = 0;
+  await expect.poll(async () => {
+    archUID = await settledUID(archiveFolder.id, 'Archive default msg');
+    return archUID;
+  }).toBeGreaterThan(0);
+  await expect.poll(async () => {
+    const { flags } = await fakeMail.messageFlags(archUID, { mailbox: 'Archive' });
+    return flags.includes('\\Seen') && flags.includes('\\Flagged');
+  }).toBe(true);
+
+  // Undo restores unread + starred locally and on the server.
+  await archToast.getByRole('button', { name: 'Undo' }).click();
+  await expect(row('Archive default msg')).toHaveAttribute('data-unread', 'true');
+  await expect(item('Archive default msg').getByLabel('Starred')).toBeVisible();
+  const inboxFolder = await folderByName('INBOX');
+  let restoredArchUID = 0;
+  await expect.poll(async () => {
+    restoredArchUID = await settledUID(inboxFolder.id, 'Archive default msg');
+    return restoredArchUID;
+  }).toBeGreaterThan(0);
+  await expect.poll(async () => {
+    const { flags } = await fakeMail.messageFlags(restoredArchUID, { mailbox: 'INBOX' });
+    return !flags.includes('\\Seen') && flags.includes('\\Flagged');
+  }).toBe(true);
+
+  // Move to custom folder under defaults keeps the message unread.
+  await row('Move default msg').click();
+  await actions.getByRole('button', { name: 'Move to folder' }).click();
+  await page.getByTestId('mail-move-picker').getByRole('option', { name: /Projects/ }).click();
+  await expect(row('Move default msg')).toHaveCount(0);
+  const projectsFolder = await folderByName('Projects');
+  await expect.poll(async () => (await folderByName('Projects')).unread_count).toBe(1);
+  let projDefaultUID = 0;
+  await expect.poll(async () => {
+    projDefaultUID = await settledUID(projectsFolder.id, 'Move default msg');
+    return projDefaultUID;
+  }).toBeGreaterThan(0);
+  await expect.poll(async () => {
+    const { flags } = await fakeMail.messageFlags(projDefaultUID, { mailbox: 'Projects' });
+    return !flags.includes('\\Seen');
+  }).toBe(true);
+
+  // 3. Flip all three preferences in Settings -> Mail and verify reload persistence.
+  await page.goto('/settings/mail');
+  await expect(trashBox).toBeChecked();
+  await trashBox.uncheck();
+  await expect(trashBox).not.toBeChecked();
+  await expect(archiveBox).toBeEnabled();
+  await archiveBox.uncheck();
+  await expect(archiveBox).not.toBeChecked();
+  await expect(moveBox).toBeEnabled();
+  await moveBox.check();
+  await expect(moveBox).toBeChecked();
+
+  await page.reload();
+  await expect(trashBox).not.toBeChecked();
+  await expect(archiveBox).not.toBeChecked();
+  await expect(moveBox).toBeChecked();
+
+  // 4. Verify inverted behavior in /mail.
+  await page.goto('/mail');
+
+  // Trash keeps unread when mail_mark_read_on_trash is false.
+  await row('Trash keep-unread msg').click();
+  await actions.getByRole('button', { name: 'Trash', exact: true }).click();
+  await expect(row('Trash keep-unread msg')).toHaveCount(0);
+  const trashFolder = await folderByName('Trash');
+  await expect.poll(async () => (await folderByName('Trash')).unread_count).toBe(1);
+  let trashUID = 0;
+  await expect.poll(async () => {
+    trashUID = await settledUID(trashFolder.id, 'Trash keep-unread msg');
+    return trashUID;
+  }).toBeGreaterThan(0);
+  await expect.poll(async () => {
+    const { flags } = await fakeMail.messageFlags(trashUID, { mailbox: 'Trash' });
+    return !flags.includes('\\Seen');
+  }).toBe(true);
+
+  // Archive keeps unread when mail_mark_read_on_archive is false.
+  await row('Archive keep-unread msg').click();
+  await actions.getByRole('button', { name: 'Archive', exact: true }).click();
+  await expect(row('Archive keep-unread msg')).toHaveCount(0);
+  const archiveAfter = await folderByName('Archive');
+  await expect.poll(async () => (await folderByName('Archive')).unread_count).toBe(1);
+  let archKeepUID = 0;
+  await expect.poll(async () => {
+    archKeepUID = await settledUID(archiveAfter.id, 'Archive keep-unread msg');
+    return archKeepUID;
+  }).toBeGreaterThan(0);
+  await expect.poll(async () => {
+    const { flags } = await fakeMail.messageFlags(archKeepUID, { mailbox: 'Archive' });
+    return !flags.includes('\\Seen');
+  }).toBe(true);
+
+  // Move to folder marks read when mail_mark_read_on_move is true, and Undo restores unread.
+  await row('Move mark-read msg').click();
+  await actions.getByRole('button', { name: 'Move to folder' }).click();
+  await page.getByTestId('mail-move-picker').getByRole('option', { name: /Projects/ }).click();
+  await expect(row('Move mark-read msg')).toHaveCount(0);
+  const moveToast = page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: 'Moved 1 message to Projects' });
+  await expect(moveToast).toBeVisible();
+  await moveToast.hover();
+
+  let movedReadUID = 0;
+  await expect.poll(async () => {
+    movedReadUID = await settledUID(projectsFolder.id, 'Move mark-read msg');
+    return movedReadUID;
+  }).toBeGreaterThan(0);
+  await expect.poll(async () => {
+    const { flags } = await fakeMail.messageFlags(movedReadUID, { mailbox: 'Projects' });
+    return flags.includes('\\Seen');
+  }).toBe(true);
+
+  // Undo restores it back to Inbox as unread locally and on the server.
+  await moveToast.getByRole('button', { name: 'Undo' }).click();
+  await expect(row('Move mark-read msg')).toHaveAttribute('data-unread', 'true');
+  let restoredMoveUID = 0;
+  await expect.poll(async () => {
+    restoredMoveUID = await settledUID(inboxFolder.id, 'Move mark-read msg');
+    return restoredMoveUID;
+  }).toBeGreaterThan(0);
+  await expect.poll(async () => {
+    const { flags } = await fakeMail.messageFlags(restoredMoveUID, { mailbox: 'INBOX' });
+    return !flags.includes('\\Seen');
+  }).toBe(true);
+
+  // Verify Trash and Archive rows visually show unread in the list.
+  await accountNav.getByRole('button', { name: /^Trash\b/ }).click();
+  await expect(row('Trash keep-unread msg')).toHaveAttribute('data-unread', 'true');
+  await accountNav.getByRole('button', { name: /^Archive\b/ }).click();
+  await expect(row('Archive keep-unread msg')).toHaveAttribute('data-unread', 'true');
+});

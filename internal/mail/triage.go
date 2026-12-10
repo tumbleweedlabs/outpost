@@ -124,6 +124,72 @@ func (sc triageScope) holds(m sqlcgen.MailMessage, role string) bool {
 
 func hiddenRole(role string) bool { return role == RoleTrash || role == RoleSpam }
 
+// filingMarkReadPrefs holds the subset of user_preferences controlling whether
+// filing actions mark unread mail as read. Defaults match internal/settings/preferences.go.
+type filingMarkReadPrefs struct {
+	MailMarkReadOnTrash   bool `json:"mail_mark_read_on_trash"`
+	MailMarkReadOnArchive bool `json:"mail_mark_read_on_archive"`
+	MailMarkReadOnMove    bool `json:"mail_mark_read_on_move"`
+}
+
+func defaultFilingMarkReadPrefs() filingMarkReadPrefs {
+	return filingMarkReadPrefs{
+		MailMarkReadOnTrash:   true,
+		MailMarkReadOnArchive: true,
+		MailMarkReadOnMove:    false,
+	}
+}
+
+// filingMarkReadPrefsTx reads mail_mark_read_on_trash, mail_mark_read_on_archive,
+// and mail_mark_read_on_move from the Workspace's user_preferences document.
+func filingMarkReadPrefsTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) (filingMarkReadPrefs, error) {
+	prefs := defaultFilingMarkReadPrefs()
+	row, err := q.GetPreferences(ctx, workspaceID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return prefs, nil
+	case err != nil:
+		return prefs, err
+	default:
+		var doc struct {
+			MailMarkReadOnTrash   *bool `json:"mail_mark_read_on_trash"`
+			MailMarkReadOnArchive *bool `json:"mail_mark_read_on_archive"`
+			MailMarkReadOnMove    *bool `json:"mail_mark_read_on_move"`
+		}
+		if json.Unmarshal([]byte(row.Document), &doc) == nil {
+			if doc.MailMarkReadOnTrash != nil {
+				prefs.MailMarkReadOnTrash = *doc.MailMarkReadOnTrash
+			}
+			if doc.MailMarkReadOnArchive != nil {
+				prefs.MailMarkReadOnArchive = *doc.MailMarkReadOnArchive
+			}
+			if doc.MailMarkReadOnMove != nil {
+				prefs.MailMarkReadOnMove = *doc.MailMarkReadOnMove
+			}
+		}
+		return prefs, nil
+	}
+}
+
+// filingFlagChanges returns whether moving mail with action into a folder of
+// destRole marks it read and/or clears its flagged state.
+func filingFlagChanges(action, destRole string, prefs filingMarkReadPrefs) (markRead, clearFlag bool) {
+	switch {
+	case action == ActionSpam || destRole == RoleSpam:
+		return true, true
+	case action == ActionTrash || destRole == RoleTrash:
+		return prefs.MailMarkReadOnTrash, true
+	case action == ActionArchive || destRole == RoleArchive:
+		return prefs.MailMarkReadOnArchive, false
+	case action == ActionNotSpam || action == actionSnooze || action == actionUnsnooze || destRole == RoleInbox || destRole == RoleSnoozed:
+		return false, false
+	case action == ActionMove:
+		return prefs.MailMarkReadOnMove, false
+	default:
+		return false, false
+	}
+}
+
 // triageRow is one stored message an action touches.
 type triageRow struct {
 	m        sqlcgen.MailMessage
@@ -418,6 +484,10 @@ func (r *triageRun) move(ctx context.Context, p MessageActionParams, rows []tria
 			return err
 		}
 	}
+	prefs, err := filingMarkReadPrefsTx(ctx, r.q, r.ws)
+	if err != nil {
+		return err
+	}
 	dests := map[string]sqlcgen.MailFolder{}
 	groups := map[string]*moveJobPayload{}
 	var order []string
@@ -442,8 +512,7 @@ func (r *triageRun) move(ctx context.Context, p MessageActionParams, rows []tria
 		if m.Uidvalidity == 0 {
 			return ErrMessageMoving
 		}
-		markRead := hiddenRole(dest.Role)
-		clearFlag := hiddenRole(dest.Role)
+		markRead, clearFlag := filingFlagChanges(p.Action, dest.Role, prefs)
 		if local, err := r.localAccount(ctx, m.MailAccountID); err != nil || local != nil {
 			if err == nil {
 				err = r.moveLocal(ctx, m, dest, markRead, clearFlag)
