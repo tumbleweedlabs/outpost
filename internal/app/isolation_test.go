@@ -47,10 +47,11 @@ type isolationTarget struct {
 }
 
 type idIsolationCase struct {
-	target    func(*testing.T, isolationFixture) isolationTarget
-	adminOnly bool
-	queryID   string
-	allowed   int
+	target       func(*testing.T, isolationFixture) isolationTarget
+	adminOnly    bool
+	queryID      string
+	allowed      int
+	assertDenied func(*testing.T, *http.Response, []byte)
 }
 
 // isolationRegistry holds the cross-Workspace case for each authenticated
@@ -153,8 +154,15 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 				check(f.adminCookie, test.allowed, "")
 				return
 			}
-			check(f.bobCookie, http.StatusNotFound, "not_found")
-			check(f.adminCookie, http.StatusNotFound, "not_found")
+			if test.assertDenied != nil {
+				for _, cookie := range []*http.Cookie{f.bobCookie, f.adminCookie} {
+					resp, body := doJSONReq(t, f.ti, operation.method, path, target.payload, cookie, reqHeaders)
+					test.assertDenied(t, resp, body)
+				}
+			} else {
+				check(f.bobCookie, http.StatusNotFound, "not_found")
+				check(f.adminCookie, http.StatusNotFound, "not_found")
+			}
 			if target.assertUnchanged != nil {
 				target.assertUnchanged(t)
 			}
@@ -251,7 +259,7 @@ func authenticatedIDOperations(t *testing.T) map[isolationOperation]bool {
 			}
 			bodyRef := strings.TrimPrefix(op.RequestBody.Content["application/json"].Schema.Ref, "#/components/schemas/")
 			bodyProps := spec.Components.Schemas[bodyRef].Properties
-			for _, key := range []string{"item_ids", "calendar_id", "item_id", "address_book_id", "contact_ids", "connection_id", "message_ids", "draft_ids", "account_id", "account_ids", "task_ids", "column_id", "linked_email_id"} {
+			for _, key := range []string{"item_ids", "calendar_id", "item_id", "address_book_id", "contact_ids", "connection_id", "message_ids", "draft_ids", "account_id", "account_ids", "task_ids", "column_id", "linked_email_id", "target_id"} {
 				if _, ok := bodyProps[key]; ok {
 					hasResourceID = true
 				}

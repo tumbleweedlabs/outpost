@@ -56,6 +56,8 @@ import {
 import { emptyFormatState, FormatBar, readFormatState, sameFormatState, type FormatState } from './format-bar';
 import { frontmatterRange, leadingHeading } from './frontmatter';
 import { idleSourceDecorations, revealSource } from './idle-source';
+import { openItemLink } from './item-link-api';
+import { itemLinkScope, itemLinkWidgets, type ItemLinkScope } from './item-links';
 import { isPlainLinkClick, noteLinkHref, resolveWikilink, suggestWikilinks } from './link-api';
 import { listIndentKeymap, markdownReturnKeymap } from './list-editing';
 import { NoteOutline } from './note-outline';
@@ -425,6 +427,7 @@ export interface StandaloneMarkdownStateConfig {
   doc: string;
   surface?: StandaloneEditorSurface;
   scope?: StandaloneWikilinkScope;
+  itemLinks?: ItemLinkScope;
   scopeCompartment?: Compartment;
   readOnly?: boolean;
   readOnlyCompartment?: Compartment;
@@ -441,6 +444,7 @@ export function createStandaloneMarkdownState({
   doc,
   surface = 'task',
   scope,
+  itemLinks,
   scopeCompartment,
   readOnly = false,
   readOnlyCompartment,
@@ -453,7 +457,11 @@ export function createStandaloneMarkdownState({
   onViewUpdate,
 }: StandaloneMarkdownStateConfig): EditorState {
   const lineSeparator = detectLineSeparator(doc);
-  const scopeExtension = scope ? standaloneWikilinkScope.of(scope) : [];
+  const enableItemLinks = surface !== 'task';
+  const scopeExtension = [
+    ...(scope ? [standaloneWikilinkScope.of(scope)] : []),
+    ...(enableItemLinks && itemLinks ? [itemLinkScope.of(itemLinks)] : []),
+  ];
   const readOnlyExtension = [
     EditorState.readOnly.of(readOnly),
     EditorView.editable.of(!readOnly),
@@ -476,6 +484,7 @@ export function createStandaloneMarkdownState({
     outpostSyntaxTheme,
     standaloneEditorTheme,
     styledMarkdown,
+    ...(enableItemLinks ? [itemLinkWidgets] : []),
     formattingKeys,
     markdownReturnKeymap,
     ...(surface === 'scratchpad' ? [listIndentKeymap] : []),
@@ -788,6 +797,15 @@ function StandaloneMarkdownEditor({
     openTask,
   }), [enableTaskLinks, openNote, openTask, queryClient, userID]);
 
+  const itemLinksScope = useMemo<ItemLinkScope | undefined>(
+    () => surface === 'task'
+      ? undefined
+      : { open: (parsed) => openItemLink({ userID, queryClient, navigate, parsed }) },
+    [navigate, queryClient, surface, userID],
+  );
+  const itemLinksScopeRef = useRef(itemLinksScope);
+  itemLinksScopeRef.current = itemLinksScope;
+
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
 
@@ -796,6 +814,7 @@ function StandaloneMarkdownEditor({
       doc,
       surface,
       scope: scopeRef.current,
+      itemLinks: itemLinksScopeRef.current,
       scopeCompartment: scopeCompartment.current,
       readOnly: readOnlyRef.current,
       readOnlyCompartment: readOnlyCompartment.current,
@@ -914,9 +933,12 @@ function StandaloneMarkdownEditor({
 
   useEffect(() => {
     viewRef.current?.dispatch({
-      effects: scopeCompartment.current.reconfigure(standaloneWikilinkScope.of(scope)),
+      effects: scopeCompartment.current.reconfigure([
+        standaloneWikilinkScope.of(scope),
+        ...(itemLinksScope ? [itemLinkScope.of(itemLinksScope)] : []),
+      ]),
     });
-  }, [scope]);
+  }, [itemLinksScope, scope]);
 
   useEffect(() => {
     viewRef.current?.dispatch({
@@ -1009,6 +1031,9 @@ function NoteMarkdownEditor({
 
   const scopes = useMemo(() => [
     attachments.scope,
+    itemLinkScope.of({
+      open: (parsed) => openItemLink({ userID, queryClient, navigate, parsed }),
+    }),
     noteTagAutocompleteScope.of({
       suggestTags: (prefix, signal) => fetchSharedTags(prefix, 8, signal),
     }),
@@ -1016,7 +1041,7 @@ function NoteMarkdownEditor({
       queryClient, userID, noteID: note.id, notePath: note.path, canCreate: canWrite,
       open: openLink, announce: setLinkNotice,
     }) : [],
-  ], [attachments.scope, canWrite, note.id, note.in_note_folder, note.path, openLink, queryClient, userID]);
+  ], [attachments.scope, canWrite, navigate, note.id, note.in_note_folder, note.path, openLink, queryClient, userID]);
   const scopeCompartment = useRef(new Compartment());
   const highlightKey = searchTerms(highlight).join('\u0000');
   const highlightExtension = useMemo(() => searchHighlight(highlightKey ? highlightKey.split('\u0000') : []), [highlightKey]);
