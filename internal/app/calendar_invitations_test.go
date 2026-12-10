@@ -1,17 +1,24 @@
 package app_test
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/emersion/go-message"
+
+	"github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
+	"github.com/tumbleweedlabs/outpost/internal/settings"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
 )
 
@@ -514,5 +521,502 @@ func TestCalendarInvitationsSingleOccurrenceRSVPHTTP(t *testing.T) {
 		if item.Participation != "accepted" {
 			t.Fatalf("after series accept, occurrence %s participation = %q, want accepted", item.RecurrenceID, item.Participation)
 		}
+	}
+}
+
+// inspectMIMEParts collects all leaf MIME parts from a raw RFC 5322 message.
+type rawMIMELeaf struct {
+	contentType string
+	params      map[string]string
+	disposition string
+	filename    string
+	data        string
+}
+
+func collectMIMELeaves(t *testing.T, raw []byte) (string, []rawMIMELeaf) {
+	t.Helper()
+	entity, err := message.Read(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("message.Read: %v", err)
+	}
+	var leaves []rawMIMELeaf
+	var walk func(e *message.Entity) string
+	walk = func(e *message.Entity) string {
+		ct, params, err := e.Header.ContentType()
+		if err != nil {
+			t.Fatalf("ContentType: %v", err)
+		}
+		mr := e.MultipartReader()
+		if mr == nil {
+			b, err := io.ReadAll(e.Body)
+			if err != nil {
+				t.Fatalf("ReadAll: %v", err)
+			}
+			disp, dparams, _ := e.Header.ContentDisposition()
+			leaves = append(leaves, rawMIMELeaf{
+				contentType: ct,
+				params:      params,
+				disposition: disp,
+				filename:    dparams["filename"],
+				data:        string(b),
+			})
+			return ct
+		}
+		var kids []string
+		for {
+			p, err := mr.NextPart()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatalf("NextPart: %v", err)
+			}
+			kids = append(kids, walk(p))
+		}
+		return ct + "(" + strings.Join(kids, ",") + ")"
+	}
+	tree := walk(entity)
+	return tree, leaves
+}
+
+func listCalendarEventsHTTP(t *testing.T, f isolationFixture) []httpapi.CalendarEventResource {
+	t.Helper()
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	return decodeIsolation[struct {
+		Items []httpapi.CalendarEventResource `json:"items"`
+	}](t, body).Items
+}
+
+// TestCalendarInvitationsMailFirstFlowHTTP exercises the complete Mail-first
+// invite flow ("Outlook flow"): draft invite validation & persistence, To/Cc/Bcc
+// mapping, Outpost signature stripped from DESCRIPTION while kept in the email,
+// consistent text/calendar + invite.ics MIME alongside user attachments (for
+// both Mail-first and Calendar-originated invites), identical canonical .ics
+// between SMTP and Calendar, private linked_email resolution, and Bcc RSVP
+// rejection.
+func TestCalendarInvitationsMailFirstFlowHTTP(t *testing.T) {
+	t.Parallel()
+	f := newComposeFixture(t, nil)
+	cal := createCalendarHTTP(t, f.isolationFixture)
+	roCal := createCalendarHTTP(t, f.isolationFixture)
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `UPDATE calendars SET read_only = 1 WHERE id = ?`, roCal.ID); err != nil {
+		t.Fatalf("mark read-only calendar: %v", err)
+	}
+
+	// Validation on save: read-only calendar, bad conference_url, invalid time range -> 422.
+	for name, inv := range map[string]map[string]any{
+		"read-only calendar": {
+			"calendar_id": roCal.ID, "start": "2026-12-20T10:00:00", "end": "2026-12-20T11:00:00", "timezone": "UTC",
+		},
+		"conference_url with creds": {
+			"calendar_id": cal.ID, "start": "2026-12-20T10:00:00", "end": "2026-12-20T11:00:00", "timezone": "UTC",
+			"conference_url": "https://user:pass@meet.example.test/room",
+		},
+		"end before start": {
+			"calendar_id": cal.ID, "start": "2026-12-20T11:00:00", "end": "2026-12-20T10:00:00", "timezone": "UTC",
+		},
+	} {
+		resp, body := doJSONReq(t, f.ti, http.MethodPost, mailDraftsPath, map[string]any{
+			"account_id":      f.account.ID,
+			"to":              []map[string]string{{"address": "bob@example.org"}},
+			"subject":         "Bad " + name,
+			"calendar_invite": inv,
+		}, f.aliceCookie, f.headers())
+		assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "validation_failed")
+	}
+
+	// Validation on send: Bcc-only draft with invite -> 422.
+	bccDraft := f.createDraft(t, map[string]any{
+		"bcc":     []map[string]string{{"address": "secret@example.org"}},
+		"subject": "Bcc Only",
+		"calendar_invite": map[string]any{
+			"calendar_id": cal.ID, "start": "2026-12-20T10:00:00", "end": "2026-12-20T11:00:00", "timezone": "UTC",
+		},
+	})
+	f.send(t, bccDraft.ID, "", http.StatusUnprocessableEntity, "validation_failed")
+
+	// Create draft with invite, attach a user file, save via PUT, then send.
+	draft := f.createDraft(t, map[string]any{
+		"to":        []map[string]string{{"name": "Bob", "address": "bob@example.org"}},
+		"cc":        []map[string]string{{"name": "Carol", "address": "carol@example.org"}},
+		"bcc":       []map[string]string{{"name": "Hidden", "address": "hidden@example.org"}},
+		"subject":   "Q1 Planning",
+		"body_html": `<p>Let's align on Q1 goals.</p><div data-signature=""><p>Best,<br>Alice</p></div>`,
+		"calendar_invite": map[string]any{
+			"calendar_id":    cal.ID,
+			"start":          "2026-12-20T09:00:00",
+			"end":            "2026-12-20T10:00:00",
+			"timezone":       "America/New_York",
+			"location":       "Room 5",
+			"conference_url": "https://meet.example.test/q1-plan",
+			"recurrence":     map[string]any{"frequency": "weekly", "count": 2},
+		},
+	})
+	if draft.CalendarInvite == nil || draft.CalendarInvite.CalendarID != cal.ID || draft.CalendarInvite.ConferenceURL != "https://meet.example.test/q1-plan" {
+		t.Fatalf("saved draft calendar_invite = %+v", draft.CalendarInvite)
+	}
+	// PUT omitting calendar_invite preserves the saved invite; explicit null clears it.
+	resp, raw := doJSONReq(t, f.ti, http.MethodPut, mailDraftsPath+"/"+draft.ID, map[string]any{
+		"account_id": f.account.ID,
+		"to":         draft.To,
+		"cc":         draft.Cc,
+		"bcc":        draft.Bcc,
+		"subject":    "Q1 Planning",
+		"body_html":  draft.BodyHTML,
+	}, f.aliceCookie, f.headers("If-Match", draft.ETag))
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	draft = decodeIsolation[mail.MailDraftResource](t, raw)
+	if draft.CalendarInvite == nil || draft.CalendarInvite.CalendarID != cal.ID {
+		t.Fatalf("PUT without calendar_invite dropped invite: %+v", draft.CalendarInvite)
+	}
+	savedInvite := draft.CalendarInvite
+	resp, raw = doJSONReq(t, f.ti, http.MethodPut, mailDraftsPath+"/"+draft.ID, map[string]any{
+		"account_id":      f.account.ID,
+		"to":              draft.To,
+		"cc":              draft.Cc,
+		"bcc":             draft.Bcc,
+		"subject":         draft.Subject,
+		"body_html":       draft.BodyHTML,
+		"calendar_invite": nil,
+	}, f.aliceCookie, f.headers("If-Match", draft.ETag))
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	draft = decodeIsolation[mail.MailDraftResource](t, raw)
+	if draft.CalendarInvite != nil {
+		t.Fatalf("PUT with calendar_invite: null kept invite: %+v", draft.CalendarInvite)
+	}
+
+	attID := uploadDraftAttachmentHTTP(t, f.isolationFixture, f.aliceCookie, draft.ID, "agenda.txt", "Agenda notes")
+	resp, raw = doJSONReq(t, f.ti, http.MethodPut, mailDraftsPath+"/"+draft.ID, map[string]any{
+		"account_id":      f.account.ID,
+		"to":              draft.To,
+		"cc":              draft.Cc,
+		"bcc":             draft.Bcc,
+		"subject":         draft.Subject,
+		"body_html":       draft.BodyHTML,
+		"attachments":     []map[string]string{{"id": attID}},
+		"calendar_invite": savedInvite,
+	}, f.aliceCookie, f.headers("If-Match", draft.ETag))
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	draft = decodeIsolation[mail.MailDraftResource](t, raw)
+
+	outbox := f.send(t, draft.ID, "11111111-2222-4333-8444-555555555555", http.StatusAccepted, "")
+	if outbox.CalendarEventState != mail.CalendarEventStatePending {
+		t.Fatalf("queued outbox calendar_event_state = %q, want pending", outbox.CalendarEventState)
+	}
+	waitSendAndFollowupSync(t, f.stream)
+
+	sentOutbox := f.outbox(t, outbox.ID)
+	if sentOutbox.Status != mail.OutboxSent || sentOutbox.CalendarEventState != mail.CalendarEventStateCreated {
+		t.Fatalf("final outbox = %+v, want sent + created", sentOutbox)
+	}
+
+	// Verify exactly one SMTP email went out (no organizer re-mail) to To, Cc, and Bcc.
+	smtpMsgs := f.fake.SMTPMessages()
+	if len(smtpMsgs) != 1 {
+		t.Fatalf("SMTP received %d messages, want 1", len(smtpMsgs))
+	}
+	gotRcpts := slices.Clone(smtpMsgs[0].To)
+	slices.Sort(gotRcpts)
+	wantRcpts := []string{"bob@example.org", "carol@example.org", "hidden@example.org"}
+	if !slices.Equal(gotRcpts, wantRcpts) {
+		t.Fatalf("SMTP recipients = %v, want %v", gotRcpts, wantRcpts)
+	}
+
+	// Verify consistent MIME: multipart/mixed(multipart/alternative(text/plain, text/html, text/calendar), invite.ics, agenda.txt).
+	tree, leaves := collectMIMELeaves(t, smtpMsgs[0].Data)
+	wantTree := "multipart/mixed(multipart/alternative(text/plain,text/html,text/calendar),application/ics,text/plain)"
+	if tree != wantTree {
+		t.Fatalf("MIME structure = %s, want %s", tree, wantTree)
+	}
+	var htmlBody, calPart, icsAttachment, userFile string
+	for _, leaf := range leaves {
+		switch {
+		case leaf.contentType == "text/html":
+			htmlBody = leaf.data
+		case leaf.contentType == "text/calendar":
+			if leaf.params["method"] != "REQUEST" {
+				t.Fatalf("text/calendar method = %q, want REQUEST", leaf.params["method"])
+			}
+			calPart = leaf.data
+		case leaf.contentType == "application/ics":
+			if leaf.disposition != "attachment" || leaf.filename != "invite.ics" || leaf.params["name"] != "invite.ics" {
+				t.Fatalf("invite.ics leaf = %+v", leaf)
+			}
+			icsAttachment = leaf.data
+		case leaf.filename == "agenda.txt":
+			userFile = leaf.data
+		}
+	}
+	if !strings.Contains(htmlBody, "Best,") {
+		t.Fatalf("sent email HTML lost signature:\n%s", htmlBody)
+	}
+	if calPart == "" || calPart != icsAttachment {
+		t.Fatalf("text/calendar and invite.ics payloads differ or empty")
+	}
+	if userFile != "Agenda notes" {
+		t.Fatalf("user attachment = %q, want Agenda notes", userFile)
+	}
+
+	unfoldedIMIP := strings.ReplaceAll(calPart, "\r\n ", "")
+	assertICal(t, "mail-first iMIP", unfoldedIMIP,
+		"METHOD:REQUEST",
+		"SEQUENCE:0",
+		"SUMMARY:Q1 Planning",
+		"LOCATION:Room 5",
+		"DESCRIPTION:Let's align on Q1 goals.",
+		"CONFERENCE;FEATURE=VIDEO;VALUE=URI:https://meet.example.test/q1-plan",
+		"ORGANIZER;CN=alice:mailto:alice@example.test",
+		"ATTENDEE;CN=Bob;PARTSTAT=NEEDS-ACTION;ROLE=REQ-PARTICIPANT;RSVP=TRUE:mailto:bob@example.org",
+		"ATTENDEE;CN=Carol;PARTSTAT=NEEDS-ACTION;ROLE=OPT-PARTICIPANT;RSVP=TRUE:mailto:carol@example.org",
+		"RRULE:FREQ=WEEKLY;COUNT=2",
+	)
+	if strings.Contains(unfoldedIMIP, "hidden@example.org") {
+		t.Fatalf("Bcc address leaked into iMIP:\n%s", unfoldedIMIP)
+	}
+	if strings.Contains(unfoldedIMIP, "Best,") {
+		t.Fatalf("signature leaked into iMIP DESCRIPTION:\n%s", unfoldedIMIP)
+	}
+
+	// Verify local Calendar event was created with matching UID, ORGANIZER, SEQUENCE:0, and resolved linked_email.
+	events := listCalendarEventsHTTP(t, f.isolationFixture)
+	if len(events) != 1 || events[0].CalendarID != cal.ID {
+		t.Fatalf("calendar events = %+v, want 1 event on %s", events, cal.ID)
+	}
+	evDoc := getCalendarEventDoc(t, f.isolationFixture, events[0].ID, http.StatusOK)
+	imipInv, err := calendar.ParseInvitation([]byte(calPart))
+	if err != nil {
+		t.Fatalf("ParseInvitation: %v", err)
+	}
+	evPayload, err := calendar.Inspect(evDoc.ICalendar)
+	if err != nil {
+		t.Fatalf("Inspect event: %v", err)
+	}
+	if evPayload.UID != imipInv.UID || evPayload.Organizer != "alice@example.test" || evDoc.ConferenceURL != "https://meet.example.test/q1-plan" {
+		t.Fatalf("calendar event mismatch: uid=%q (want %q), org=%q, conf=%q", evPayload.UID, imipInv.UID, evPayload.Organizer, evDoc.ConferenceURL)
+	}
+	if !strings.Contains(evDoc.ICalendar, "SEQUENCE:0") {
+		t.Fatalf("stored event missing SEQUENCE:0:\n%s", evDoc.ICalendar)
+	}
+	if strings.Contains(evDoc.ICalendar, "hidden@example.org") || strings.Contains(evDoc.ICalendar, "Best,") {
+		t.Fatalf("stored event leaked Bcc or signature:\n%s", evDoc.ICalendar)
+	}
+	if evDoc.LinkedEmail == nil || evDoc.LinkedEmail.Status != calendar.LinkedEmailStatusLive ||
+		evDoc.LinkedEmail.MessageIDHeader == nil || *evDoc.LinkedEmail.MessageIDHeader != sentOutbox.MessageID {
+		t.Fatalf("linked_email = %+v, want live link for Message-ID %q", evDoc.LinkedEmail, sentOutbox.MessageID)
+	}
+
+	// Bcc recipient trying to RSVP is treated as uninvited (cannot apply).
+	bccReply := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nMETHOD:REPLY\r\nBEGIN:VEVENT\r\nUID:" + imipInv.UID +
+		"\r\nDTSTAMP:20301201T090000Z\r\nSEQUENCE:0\r\nDTSTART:20261220T140000Z\r\nORGANIZER:mailto:alice@example.test\r\n" +
+		"ATTENDEE;PARTSTAT=ACCEPTED:mailto:hidden@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	bccMsgID := f.deliverInvitation(t, "Hidden <hidden@example.org>", "Accepted: Q1 Planning", "bcc-reply@example.org", "REPLY", bccReply)
+	if v := getMailInvitation(t, f.isolationFixture, bccMsgID); v.CanApply {
+		t.Fatalf("Bcc recipient RSVP should not be applicable: %+v", v)
+	}
+
+	// Calendar-originated invites also emit the consistent text/calendar + invite.ics MIME shape.
+	idResp, idBody := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/mail/identities", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, idResp, idBody, http.StatusOK, "")
+	identities := decodeIsolation[struct {
+		Items []mail.MailIdentityResource `json:"items"`
+	}](t, idBody).Items
+	resp, raw = doJSONReq(t, f.ti, http.MethodPost, eventWithInvitations(calendarEventsPath, identities[0].ID), map[string]any{
+		"calendar_id": cal.ID,
+		"summary":     "Calendar Originated",
+		"start":       "2026-12-21T10:00:00",
+		"end":         "2026-12-21T11:00:00",
+		"timezone":    "UTC",
+		"attendees":   []string{"bob@example.org"},
+	}, f.aliceCookie, f.headers("Idempotency-Key", "22222222-3333-4444-8555-666666666666"))
+	assertAccountStatus(t, resp, raw, http.StatusCreated, "")
+	waitSends(t, f.stream, 1)
+	calSent := f.fake.SMTPMessages()[1]
+	calTree, calLeaves := collectMIMELeaves(t, calSent.Data)
+	wantCalTree := "multipart/mixed(multipart/alternative(text/plain,text/html,text/calendar),application/ics)"
+	if calTree != wantCalTree {
+		t.Fatalf("Calendar-originated MIME = %s, want %s", calTree, wantCalTree)
+	}
+	var hasICS bool
+	for _, l := range calLeaves {
+		if l.contentType == "application/ics" && l.filename == "invite.ics" {
+			hasICS = true
+		}
+	}
+	if !hasICS {
+		t.Fatalf("Calendar-originated invite missing companion invite.ics: %+v", calLeaves)
+	}
+}
+
+// TestCalendarInvitationsMailFirstUndoAndScheduleHTTP verifies Undo Send and
+// Schedule Send cancel leave zero orphan Calendar events, while scheduled
+// delivery creates the event with the exact canonical UID.
+func TestCalendarInvitationsMailFirstUndoAndScheduleHTTP(t *testing.T) {
+	t.Parallel()
+	f := newComposeFixture(t, nil)
+	cal := createCalendarHTTP(t, f.isolationFixture)
+	f.setUndoDelay(t, 30)
+
+	// 1. Undo Send restores full calendar_invite and creates zero Calendar events.
+	draft := f.createDraft(t, map[string]any{
+		"to":      []map[string]string{{"address": "bob@example.org"}},
+		"subject": "Undoable Invite",
+		"calendar_invite": map[string]any{
+			"calendar_id":    cal.ID,
+			"start":          "2026-12-22T15:00:00",
+			"end":            "2026-12-22T16:00:00",
+			"timezone":       "UTC",
+			"location":       "Cafe",
+			"conference_url": "https://meet.example.test/undo",
+		},
+	})
+	outbox := f.send(t, draft.ID, "", http.StatusAccepted, "")
+	if len(listCalendarEventsHTTP(t, f.isolationFixture)) != 0 {
+		t.Fatal("Calendar event was created before SMTP delivery during Undo delay")
+	}
+	restored := f.undo(t, outbox.ID, http.StatusOK, "")
+	f.stream.waitJob(t, "", mail.KindSendMessage, "cancelled")
+	if restored.CalendarInvite == nil || restored.CalendarInvite.Location != "Cafe" ||
+		restored.CalendarInvite.ConferenceURL != "https://meet.example.test/undo" {
+		t.Fatalf("UndoSend did not restore calendar_invite: %+v", restored.CalendarInvite)
+	}
+	if len(listCalendarEventsHTTP(t, f.isolationFixture)) != 0 || len(f.fake.SMTPMessages()) != 0 {
+		t.Fatal("UndoSend left orphan Calendar event or sent email")
+	}
+
+	// 2. Schedule Send cancel (discard) leaves zero orphan Calendar events.
+	deliverAt := f.ti.Clock.Now().UTC().Add(2 * time.Hour)
+	resp, raw := doJSONReq(t, f.ti, http.MethodPost, mailDraftsPath+"/"+restored.ID+"/send", map[string]any{
+		"deliver_at": deliverAt.Format(time.RFC3339),
+	}, f.aliceCookie, f.headers())
+	assertAccountStatus(t, resp, raw, http.StatusAccepted, "")
+	schedOutbox := decodeIsolation[mail.MailOutboxResource](t, raw)
+	if !schedOutbox.Scheduled || schedOutbox.CalendarEventState != mail.CalendarEventStatePending {
+		t.Fatalf("scheduled outbox = %+v", schedOutbox)
+	}
+	f.discardOutbox(t, schedOutbox.ID, http.StatusNoContent, "")
+	f.stream.waitJob(t, "", mail.KindSendMessage, "cancelled")
+	if len(listCalendarEventsHTTP(t, f.isolationFixture)) != 0 {
+		t.Fatal("cancelled scheduled invite left an orphan Calendar event")
+	}
+
+	// 3. Schedule Send delivery creates the local Calendar event once deliver_at arrives.
+	draft2 := f.createDraft(t, map[string]any{
+		"to":      []map[string]string{{"address": "bob@example.org"}},
+		"subject": "Scheduled Invite",
+		"calendar_invite": map[string]any{
+			"calendar_id": cal.ID,
+			"start":       "2026-12-23T15:00:00",
+			"end":         "2026-12-23T16:00:00",
+			"timezone":    "UTC",
+		},
+	})
+	resp, raw = doJSONReq(t, f.ti, http.MethodPost, mailDraftsPath+"/"+draft2.ID+"/send", map[string]any{
+		"deliver_at": deliverAt.Format(time.RFC3339),
+	}, f.aliceCookie, f.headers())
+	assertAccountStatus(t, resp, raw, http.StatusAccepted, "")
+	sched2 := decodeIsolation[mail.MailOutboxResource](t, raw)
+	if len(listCalendarEventsHTTP(t, f.isolationFixture)) != 0 {
+		t.Fatal("scheduled invite created event prematurely")
+	}
+	f.ti.Clock.Advance(3 * time.Hour)
+	waitSendAndFollowupSync(t, f.stream)
+
+	done2 := f.outbox(t, sched2.ID)
+	if done2.Status != mail.OutboxSent || done2.CalendarEventState != mail.CalendarEventStateCreated {
+		t.Fatalf("delivered scheduled outbox = %+v", done2)
+	}
+	events := listCalendarEventsHTTP(t, f.isolationFixture)
+	if len(events) != 1 {
+		t.Fatalf("expected 1 calendar event after scheduled delivery, got %d", len(events))
+	}
+	smtpMsgs := f.fake.SMTPMessages()
+	if len(smtpMsgs) != 1 {
+		t.Fatalf("expected 1 SMTP message, got %d", len(smtpMsgs))
+	}
+	sentPart, _ := sentCalendarPart(t, smtpMsgs[0].Data)
+	sentUID := uidLine.FindStringSubmatch(sentPart)
+	evDoc := getCalendarEventDoc(t, f.isolationFixture, events[0].ID, http.StatusOK)
+	evPayload, err := calendar.Inspect(evDoc.ICalendar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sentUID == nil || evPayload.UID != sentUID[1] {
+		t.Fatalf("scheduled invite UID mismatch: event=%q smtp=%v", evPayload.UID, sentUID)
+	}
+}
+
+// TestCalendarInvitationsMailFirstFallbackAndSkippedHTTP verifies fallback to
+// the default/first local writable Calendar if the target Calendar is deleted
+// before dispatch, and calendar_event_state="skipped" if none remain.
+func TestCalendarInvitationsMailFirstFallbackAndSkippedHTTP(t *testing.T) {
+	t.Parallel()
+	f := newComposeFixture(t, nil)
+	targetCal := createCalendarHTTP(t, f.isolationFixture)
+	defaultCal := createCalendarHTTP(t, f.isolationFixture)
+
+	// Set calendar_default_id = defaultCal.ID and hold sends behind Undo delay.
+	resp, raw := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/me/preferences", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	prefs := decodeIsolation[settings.Preferences](t, raw)
+	resp, raw = doJSONReq(t, f.ti, http.MethodPatch, "/api/v1/me/preferences", map[string]any{
+		"calendar_default_id":    defaultCal.ID,
+		"mail_undo_send_seconds": 30,
+	}, f.aliceCookie, f.headers("If-Match", prefs.ETag))
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+
+	// 1. Queue targeting targetCal, delete targetCal before dispatch -> falls back to defaultCal.
+	draft1 := f.createDraft(t, map[string]any{
+		"to":      []map[string]string{{"address": "bob@example.org"}},
+		"subject": "Fallback Invite",
+		"calendar_invite": map[string]any{
+			"calendar_id": targetCal.ID,
+			"start":       "2026-12-24T10:00:00",
+			"end":         "2026-12-24T11:00:00",
+			"timezone":    "UTC",
+		},
+	})
+	o1 := f.send(t, draft1.ID, "", http.StatusAccepted, "")
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `DELETE FROM calendars WHERE id = ?`, targetCal.ID); err != nil {
+		t.Fatalf("delete target calendar: %v", err)
+	}
+	f.sendNow(t, o1.ID, http.StatusOK, "")
+	waitSendAndFollowupSync(t, f.stream)
+
+	got1 := f.outbox(t, o1.ID)
+	if got1.Status != mail.OutboxSent || got1.CalendarEventState != mail.CalendarEventStateCreated {
+		t.Fatalf("fallback outbox = %+v, want sent + created", got1)
+	}
+	events := listCalendarEventsHTTP(t, f.isolationFixture)
+	if len(events) != 1 || events[0].CalendarID != defaultCal.ID {
+		t.Fatalf("fallback created event on %+v, want %s", events, defaultCal.ID)
+	}
+
+	// 2. Queue targeting defaultCal, mark every remaining calendar in Alice's Workspace
+	// read-only before dispatch -> email sends, calendar_event_state="skipped".
+	draft2 := f.createDraft(t, map[string]any{
+		"to":      []map[string]string{{"address": "bob@example.org"}},
+		"subject": "Skipped Invite",
+		"calendar_invite": map[string]any{
+			"calendar_id": defaultCal.ID,
+			"start":       "2026-12-25T10:00:00",
+			"end":         "2026-12-25T11:00:00",
+			"timezone":    "UTC",
+		},
+	})
+	o2 := f.send(t, draft2.ID, "", http.StatusAccepted, "")
+	wsID, _ := lookupWorkspaceForMailAccount(t, f.isolationFixture, f.account.ID)
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `UPDATE calendars SET read_only = 1 WHERE workspace_id = ?`, wsID); err != nil {
+		t.Fatalf("make calendars read-only: %v", err)
+	}
+	f.sendNow(t, o2.ID, http.StatusOK, "")
+	waitSendAndFollowupSync(t, f.stream)
+
+	got2 := f.outbox(t, o2.ID)
+	if got2.Status != mail.OutboxSent || got2.CalendarEventState != mail.CalendarEventStateSkipped {
+		t.Fatalf("skipped outbox = %+v, want sent + skipped", got2)
+	}
+	if len(listCalendarEventsHTTP(t, f.isolationFixture)) != 1 {
+		t.Fatalf("expected still 1 calendar event after skipped invite")
 	}
 }

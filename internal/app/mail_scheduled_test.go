@@ -352,19 +352,20 @@ func TestMailScheduleRescheduleAndActionsHTTP(t *testing.T) {
 	nowStr := db.FormatTime(f.ti.Clock.Now().UTC())
 	if err := f.ti.DB.WriteTx(t.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
 		_, err := q.CreateMailOutbox(ctx, sqlcgen.CreateMailOutboxParams{
-			ID:              noDraftOutboxID,
-			WorkspaceID:     wsID,
-			MailAccountID:   f.account.ID,
-			DraftID:         "",
-			MessageIDHeader: "imip-reply@example.test",
-			Subject:         "Accepted: Design sync",
-			EnvelopeFrom:    "alice@example.test",
-			RecipientsJson:  `["organizer@example.test"]`,
-			RawMessage:      []byte("Subject: Accepted: Design sync\r\n\r\nAccepted"),
-			DraftJson:       "{}",
-			DeliverAt:       nowStr,
-			CreatedAt:       nowStr,
-			UpdatedAt:       nowStr,
+			ID:                 noDraftOutboxID,
+			WorkspaceID:        wsID,
+			MailAccountID:      f.account.ID,
+			DraftID:            "",
+			MessageIDHeader:    "imip-reply@example.test",
+			Subject:            "Accepted: Design sync",
+			EnvelopeFrom:       "alice@example.test",
+			RecipientsJson:     `["organizer@example.test"]`,
+			RawMessage:         []byte("Subject: Accepted: Design sync\r\n\r\nAccepted"),
+			DraftJson:          "{}",
+			DeliverAt:          nowStr,
+			CalendarEventState: mail.CalendarEventStateNone,
+			CreatedAt:          nowStr,
+			UpdatedAt:          nowStr,
 		})
 		return err
 	}); err != nil {
