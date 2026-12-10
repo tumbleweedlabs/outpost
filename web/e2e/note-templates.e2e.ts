@@ -32,10 +32,12 @@ test('configures Markdown templates, creates and inserts them, and omits Daily N
   await expect(page.getByLabel('Daily Note starter')).toHaveCount(0);
   await notesLink.click();
   const drawer = page.getByRole('navigation', { name: 'Note Folders' });
+  await expect(drawer.getByRole('button', { name: 'All notes', exact: true })).toBeVisible();
   await expect(drawer.getByRole('button', { name: 'Today', exact: true })).toHaveCount(0);
 
   // Command Palette no longer offers a Notes Today command.
   await page.keyboard.press('ControlOrMeta+k');
+  await expect(page.getByRole('option', { name: 'Keyboard shortcuts', exact: true })).toBeVisible();
   await expect(page.getByRole('option', { name: 'Today', exact: true })).toHaveCount(0);
   await page.keyboard.press('Escape');
 
