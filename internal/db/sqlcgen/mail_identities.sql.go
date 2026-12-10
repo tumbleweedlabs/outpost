@@ -12,27 +12,26 @@ import (
 const createMailIdentity = `-- name: CreateMailIdentity :one
 INSERT INTO mail_identities (
     id, workspace_id, mail_account_id, is_primary, email, display_name, reply_to,
-    signature_html, signature_text, signature_on_replies, version, created_at, updated_at
+    new_signature_id, reply_signature_id, version, created_at, updated_at
 ) VALUES (
     ?1, ?2, ?3, FALSE, ?4,
     ?5, ?6, ?7, ?8,
-    ?9, 1, ?10, ?11
+    1, ?9, ?10
 )
 RETURNING id, workspace_id, mail_account_id, is_primary, email, display_name, reply_to, signature_html, signature_text, signature_on_replies, version, created_at, updated_at, new_signature_id, reply_signature_id
 `
 
 type CreateMailIdentityParams struct {
-	ID                 string `json:"id"`
-	WorkspaceID        string `json:"workspace_id"`
-	MailAccountID      string `json:"mail_account_id"`
-	Email              string `json:"email"`
-	DisplayName        string `json:"display_name"`
-	ReplyTo            string `json:"reply_to"`
-	SignatureHtml      string `json:"signature_html"`
-	SignatureText      string `json:"signature_text"`
-	SignatureOnReplies bool   `json:"signature_on_replies"`
-	CreatedAt          string `json:"created_at"`
-	UpdatedAt          string `json:"updated_at"`
+	ID               string `json:"id"`
+	WorkspaceID      string `json:"workspace_id"`
+	MailAccountID    string `json:"mail_account_id"`
+	Email            string `json:"email"`
+	DisplayName      string `json:"display_name"`
+	ReplyTo          string `json:"reply_to"`
+	NewSignatureID   string `json:"new_signature_id"`
+	ReplySignatureID string `json:"reply_signature_id"`
+	CreatedAt        string `json:"created_at"`
+	UpdatedAt        string `json:"updated_at"`
 }
 
 func (q *Queries) CreateMailIdentity(ctx context.Context, arg CreateMailIdentityParams) (MailIdentity, error) {
@@ -43,9 +42,8 @@ func (q *Queries) CreateMailIdentity(ctx context.Context, arg CreateMailIdentity
 		arg.Email,
 		arg.DisplayName,
 		arg.ReplyTo,
-		arg.SignatureHtml,
-		arg.SignatureText,
-		arg.SignatureOnReplies,
+		arg.NewSignatureID,
+		arg.ReplySignatureID,
 		arg.CreatedAt,
 		arg.UpdatedAt,
 	)
@@ -263,33 +261,117 @@ func (q *Queries) ListMailIdentitiesForAccount(ctx context.Context, arg ListMail
 	return items, nil
 }
 
+const listMailIdentitiesWithSignatures = `-- name: ListMailIdentitiesWithSignatures :many
+SELECT
+    i.id,
+    i.workspace_id,
+    i.mail_account_id,
+    i.is_primary,
+    i.email,
+    i.display_name,
+    i.reply_to,
+    i.new_signature_id,
+    i.reply_signature_id,
+    i.version,
+    i.created_at,
+    i.updated_at,
+    CAST(COALESCE(ns.body_html, '') AS TEXT) AS new_signature_html,
+    CAST(COALESCE(ns.body_text, '') AS TEXT) AS new_signature_text,
+    CAST(COALESCE(rs.body_html, '') AS TEXT) AS reply_signature_html,
+    CAST(COALESCE(rs.body_text, '') AS TEXT) AS reply_signature_text
+FROM mail_identities i
+JOIN mail_accounts a ON a.workspace_id = i.workspace_id AND a.id = i.mail_account_id
+LEFT JOIN mail_signatures ns ON ns.workspace_id = i.workspace_id AND ns.id = i.new_signature_id
+LEFT JOIN mail_signatures rs ON rs.workspace_id = i.workspace_id AND rs.id = i.reply_signature_id
+WHERE i.workspace_id = ?1
+ORDER BY a.sort_position ASC, a.created_at ASC, a.id ASC, i.is_primary DESC, i.created_at, i.id
+`
+
+type ListMailIdentitiesWithSignaturesRow struct {
+	ID                 string `json:"id"`
+	WorkspaceID        string `json:"workspace_id"`
+	MailAccountID      string `json:"mail_account_id"`
+	IsPrimary          bool   `json:"is_primary"`
+	Email              string `json:"email"`
+	DisplayName        string `json:"display_name"`
+	ReplyTo            string `json:"reply_to"`
+	NewSignatureID     string `json:"new_signature_id"`
+	ReplySignatureID   string `json:"reply_signature_id"`
+	Version            int64  `json:"version"`
+	CreatedAt          string `json:"created_at"`
+	UpdatedAt          string `json:"updated_at"`
+	NewSignatureHtml   string `json:"new_signature_html"`
+	NewSignatureText   string `json:"new_signature_text"`
+	ReplySignatureHtml string `json:"reply_signature_html"`
+	ReplySignatureText string `json:"reply_signature_text"`
+}
+
+// Every identity in the Workspace with its resolved default signatures, each account's primary first.
+func (q *Queries) ListMailIdentitiesWithSignatures(ctx context.Context, workspaceID string) ([]ListMailIdentitiesWithSignaturesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listMailIdentitiesWithSignatures, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMailIdentitiesWithSignaturesRow{}
+	for rows.Next() {
+		var i ListMailIdentitiesWithSignaturesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.MailAccountID,
+			&i.IsPrimary,
+			&i.Email,
+			&i.DisplayName,
+			&i.ReplyTo,
+			&i.NewSignatureID,
+			&i.ReplySignatureID,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.NewSignatureHtml,
+			&i.NewSignatureText,
+			&i.ReplySignatureHtml,
+			&i.ReplySignatureText,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const updateMailIdentity = `-- name: UpdateMailIdentity :one
 UPDATE mail_identities
 SET email = ?1,
     display_name = ?2,
     reply_to = ?3,
-    signature_html = ?4,
-    signature_text = ?5,
-    signature_on_replies = ?6,
+    new_signature_id = ?4,
+    reply_signature_id = ?5,
     version = version + 1,
-    updated_at = ?7
-WHERE workspace_id = ?8
-  AND id = ?9
-  AND version = ?10
+    updated_at = ?6
+WHERE workspace_id = ?7
+  AND id = ?8
+  AND version = ?9
 RETURNING id, workspace_id, mail_account_id, is_primary, email, display_name, reply_to, signature_html, signature_text, signature_on_replies, version, created_at, updated_at, new_signature_id, reply_signature_id
 `
 
 type UpdateMailIdentityParams struct {
-	Email              string `json:"email"`
-	DisplayName        string `json:"display_name"`
-	ReplyTo            string `json:"reply_to"`
-	SignatureHtml      string `json:"signature_html"`
-	SignatureText      string `json:"signature_text"`
-	SignatureOnReplies bool   `json:"signature_on_replies"`
-	UpdatedAt          string `json:"updated_at"`
-	WorkspaceID        string `json:"workspace_id"`
-	ID                 string `json:"id"`
-	Version            int64  `json:"version"`
+	Email            string `json:"email"`
+	DisplayName      string `json:"display_name"`
+	ReplyTo          string `json:"reply_to"`
+	NewSignatureID   string `json:"new_signature_id"`
+	ReplySignatureID string `json:"reply_signature_id"`
+	UpdatedAt        string `json:"updated_at"`
+	WorkspaceID      string `json:"workspace_id"`
+	ID               string `json:"id"`
+	Version          int64  `json:"version"`
 }
 
 func (q *Queries) UpdateMailIdentity(ctx context.Context, arg UpdateMailIdentityParams) (MailIdentity, error) {
@@ -297,9 +379,8 @@ func (q *Queries) UpdateMailIdentity(ctx context.Context, arg UpdateMailIdentity
 		arg.Email,
 		arg.DisplayName,
 		arg.ReplyTo,
-		arg.SignatureHtml,
-		arg.SignatureText,
-		arg.SignatureOnReplies,
+		arg.NewSignatureID,
+		arg.ReplySignatureID,
 		arg.UpdatedAt,
 		arg.WorkspaceID,
 		arg.ID,
