@@ -5,7 +5,7 @@ import { EditorView, getTooltip, keymap, showTooltip, type Tooltip } from '@code
 import { completeItemLink, notesAutocompletion } from './item-link-autocomplete';
 import { completeWikilink } from './wikilink-editor';
 import { completeNoteTag } from './tag-autocomplete';
-import { formatSelection, setBlockStyle, inlineFormats as formats, type InlineFormat as Format } from './format-commands';
+import { formatSelection, insertLink, setBlockStyle, inlineFormats as formats, type InlineFormat as Format } from './format-commands';
 import { attachmentActions, canCompleteInMarkdown, completeAttachment, openAttachmentPicker } from './attachment-actions';
 import { focusTableCellEffect, interactiveTableEditorEnabled } from './table-editor';
 
@@ -43,6 +43,37 @@ function createToolbar(view: EditorView) {
     });
     dom.append(button);
   }
+
+  const linkButton = doc.createElement('button');
+  linkButton.type = 'button';
+  linkButton.dataset.format = 'link';
+  linkButton.setAttribute('aria-label', 'Link');
+  linkButton.title = 'Link';
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const linkIcon = doc.createElementNS(svgNS, 'svg');
+  linkIcon.setAttribute('viewBox', '0 0 24 24');
+  linkIcon.setAttribute('width', '14');
+  linkIcon.setAttribute('height', '14');
+  linkIcon.setAttribute('fill', 'none');
+  linkIcon.setAttribute('stroke', 'currentColor');
+  linkIcon.setAttribute('stroke-width', '2');
+  linkIcon.setAttribute('stroke-linecap', 'round');
+  linkIcon.setAttribute('stroke-linejoin', 'round');
+  linkIcon.setAttribute('aria-hidden', 'true');
+  for (const d of ['M9 17H7A5 5 0 0 1 7 7h2', 'M15 7h2a5 5 0 1 1 0 10h-2', 'M8 12h8']) {
+    const path = doc.createElementNS(svgNS, 'path');
+    path.setAttribute('d', d);
+    linkIcon.append(path);
+  }
+  linkButton.append(linkIcon);
+  linkButton.addEventListener('mousedown', (event) => {
+    if (event.button === 0) event.preventDefault();
+  });
+  linkButton.addEventListener('click', () => {
+    insertLink(view);
+    view.focus();
+  });
+  dom.append(linkButton);
 
   if (!('focusGroup' in dom)) installToolbarNavigation(dom);
   dom.addEventListener('keydown', (event) => {

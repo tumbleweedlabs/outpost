@@ -2,7 +2,7 @@ import { completionStatus } from '@codemirror/autocomplete';
 import { syntaxTree } from '@codemirror/language';
 import { EditorSelection, EditorState as State, findClusterBreak, Prec, type ChangeSpec, type Transaction, type EditorState, type Range, type RangeSet } from '@codemirror/state';
 import { Decoration, EditorView, keymap, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view';
-import { externalLinkWidgets } from './external-links';
+import { externalLinkWidgets, relativeLinkDecorations } from './external-links';
 import { pendingStart } from './format-commands';
 import { idleSourceDecorations, selectionTouches } from './idle-source';
 import { calloutPrefix, concealedLineMarkers, isCalloutHeaderQuoteMark, isInsideCodeBlock, lineQuoteDepth } from './line-markers';
@@ -683,6 +683,7 @@ export const styledMarkdown = [
   styledListTheme,
   idleWidgets,
   externalLinkWidgets,
+  relativeLinkDecorations,
   inlinePreview,
   caretAfterLineMarker,
   styledClipboard,

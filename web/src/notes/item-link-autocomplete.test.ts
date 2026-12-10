@@ -10,6 +10,7 @@ import {
   completeItemLink,
   enabledItemLinkKinds,
   findItemLinkTrigger,
+  findItemLinkTriggerInText,
   formatImmediateItemLink,
   formatNoteWikilink,
   insertItemLinkTrigger,
@@ -710,5 +711,54 @@ describe('standalone surface gating (Scratchpad & Workbench vs Task descriptions
     });
     expect(taskState.facet(itemLinkAutocompleteScope)).toBeUndefined();
     expect(await completeItemLink(new CompletionContext(taskState, 5, false))).toBeNull();
+  });
+});
+
+describe('@ Item Links inside table cells', () => {
+  it('matches @ triggers in cell text, respects pipe boundaries in tables only, and escapes pipes when inserting in Raw tables', async () => {
+    expect(findItemLinkTriggerInText('@maya', 5)).toEqual({ from: 0, to: 5, query: 'maya' });
+    expect(findItemLinkTriggerInText('Owner: @maya', 12)).toEqual({ from: 7, to: 12, query: 'maya' });
+    expect(findItemLinkTriggerInText('|@maya', 6, { inTable: true })).toEqual({ from: 1, to: 6, query: 'maya' });
+    expect(findItemLinkTriggerInText('a|@maya', 7, { inTable: false })).toBeNull();
+    expect(findItemLinkTriggerInText('@maya | other', 13, { inTable: true })).toBeNull();
+    expect(findItemLinkTriggerInText('alice@example.com', 17)).toBeNull();
+
+    // Ordinary prose with `a|@maya` must not open the picker, while a Raw Markdown table `|@maya` does.
+    const prosePipe = makeNoteState('a|@maya', 7);
+    expect(findItemLinkTrigger(prosePipe, 7)).toBeNull();
+    const rawTablePipeDoc = '| A | B |\n| --- | --- |\n|@maya | B |';
+    const rawTablePipePos = rawTablePipeDoc.indexOf('@maya') + 5;
+    const rawTablePipeState = makeNoteState(rawTablePipeDoc, rawTablePipePos);
+    expect(findItemLinkTrigger(rawTablePipeState, rawTablePipePos)).toEqual({
+      from: rawTablePipePos - 5,
+      to: rawTablePipePos,
+      query: 'maya',
+    });
+
+    const scope = makeScope({
+      getRecentItems: () => [
+        { kind: 'contact', id: 'cnt_pipe', title: 'Ops | Lead', subtitle: 'ops@example.test', openedAt: 20 },
+      ],
+    });
+    const doc = '| Col A | Col B |\n| --- | --- |\n| @ | done |';
+    const atEnd = doc.indexOf('@') + 1;
+    let state = createMarkdownEditorState({
+      doc,
+      mode: 'raw',
+      modeCompartment: new Compartment(),
+      resourceExtensions: [itemLinkAutocompleteScope.of(scope)],
+    }).update({ selection: EditorSelection.cursor(atEnd) }).state;
+
+    const result = await completeItemLink(new CompletionContext(state, atEnd, false));
+    expect(result?.options).toHaveLength(1);
+    const option = result!.options[0]!;
+    const apply = option.apply as (view: EditorView, c: Completion, from: number, to: number) => void;
+    const fakeView = {
+      get state() { return state; },
+      dom: { isConnected: true },
+      dispatch: (spec: Parameters<EditorState['update']>[0]) => { state = state.update(spec).state; },
+    } as unknown as EditorView;
+    apply(fakeView, option, result!.from, result!.to ?? atEnd);
+    expect(state.doc.toString()).toBe('| Col A | Col B |\n| --- | --- |\n| [Ops \\| Lead](outpost-item://contact/cnt_pipe) | done |');
   });
 });

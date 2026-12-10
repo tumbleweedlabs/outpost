@@ -6,7 +6,10 @@ import { admin, expect, post, setPreferences, test } from './instance';
 const LONG_BODY =
   '# Width Check\n\n' +
   'Outpost renders calm reading columns across Notes, standalone Drive Markdown files, and the full-pane Scratchpad. ' +
-  'Switching between Standard, Wide, and Full width updates the column immediately and keeps comfortable side gutters even on ultrawide monitors.\n';
+  'Switching between Standard, Wide, and Full width updates the column immediately and keeps comfortable side gutters even on ultrawide monitors.\n\n' +
+  '| Column 1 | Column 2 | Column 3 |\n' +
+  '| --- | --- | --- |\n' +
+  '| First long cell that should wrap inside the selected editor width | Second long cell with plenty of prose so it never runs past the column | Third cell wrapping cleanly |\n';
 
 async function measureColumn(column: Locator) {
   return column.evaluate((el) => {
@@ -57,6 +60,11 @@ test.describe('Notes editor width preference', () => {
     await expect(editorColumn).toHaveAttribute('data-editor-width', 'standard');
 
     const standardBox = await measureColumn(editorColumn);
+    const styledTable = editorPane.getByTestId('styled-table-editor');
+    await expect(styledTable).toBeVisible();
+    const standardTableBox = await styledTable.boundingBox();
+    expect(standardTableBox).not.toBeNull();
+    expect(standardTableBox!.x + standardTableBox!.width).toBeLessThanOrEqual(standardBox.right + 1);
 
     // Switch to Wide from Notes' View Options menu.
     const viewMenuButton = page.getByTestId('notes-view-menu');
@@ -68,6 +76,10 @@ test.describe('Notes editor width preference', () => {
 
     const wideBox = await measureColumn(editorColumn);
     expect(wideBox.width).toBeGreaterThan(standardBox.width + 80);
+    const wideTableBox = await styledTable.boundingBox();
+    expect(wideTableBox).not.toBeNull();
+    expect(wideTableBox!.x + wideTableBox!.width).toBeLessThanOrEqual(wideBox.right + 1);
+    expect(wideTableBox!.width).toBeGreaterThan(standardTableBox!.width + 40);
 
     // Persists across reload.
     await page.reload();
@@ -83,6 +95,9 @@ test.describe('Notes editor width preference', () => {
     expect(fullBox.width).toBeGreaterThan(wideBox.width + 40);
     expect(fullBox.paddingLeft).toBeGreaterThanOrEqual(20);
     expect(fullBox.paddingRight).toBeGreaterThanOrEqual(20);
+    const fullTableBox = await styledTable.boundingBox();
+    expect(fullTableBox).not.toBeNull();
+    expect(fullTableBox!.x + fullTableBox!.width).toBeLessThanOrEqual(fullBox.right + 1);
 
     await page.setViewportSize({ width: 2200, height: 900 });
     const ultrawideBox = await measureColumn(editorColumn);

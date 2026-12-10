@@ -2,10 +2,12 @@
 
 @layer components.notes {
   .outpost-cm-styled .cm-styled-external-link {
+    position: relative;
     display: inline;
   }
 
-  .outpost-cm-styled .cm-styled-external-link-anchor {
+  .outpost-cm-styled .cm-styled-external-link-anchor,
+  .outpost-cm-styled .cm-styled-relative-link {
     color: var(--accent-text);
     text-decoration: underline;
     text-decoration-thickness: 1px;
@@ -15,7 +17,8 @@
     overflow-wrap: anywhere;
   }
 
-  .outpost-cm-styled .cm-styled-external-link-anchor:hover {
+  .outpost-cm-styled .cm-styled-external-link-anchor:hover,
+  .outpost-cm-styled .cm-styled-relative-link:hover {
     color: var(--accent-hover);
     text-decoration-thickness: 2px;
   }
@@ -26,19 +29,47 @@
   }
 
   .outpost-cm-styled .cm-styled-external-link-edit {
-    padding-inline: 0.25em;
-    margin-inline-start: 0.2em;
-    border-radius: 0.25rem;
-    font-size: 0.75em;
-    line-height: 1.2;
+    position: absolute;
+    inset-block-end: calc(100% + 2px);
+    inset-inline-end: 0;
+    z-index: 4;
+    padding: 0.1rem 0.35rem;
+    border: 1px solid var(--border-hairline);
+    border-radius: 0.3125rem;
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-sheet);
+    font-size: 0.72rem;
+    line-height: 1.25;
     color: var(--text-secondary);
+    white-space: nowrap;
     opacity: 0;
+    pointer-events: none;
     cursor: pointer;
-    vertical-align: baseline;
+  }
+
+  .outpost-cm-styled .cm-styled-external-link-edit::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    inset-block-start: 100%;
+    block-size: 0.5rem;
+  }
+
+  :root[data-surface="hybrid"] .outpost-cm-styled .cm-styled-external-link-edit {
+    background: var(--bg-subtle);
+    box-shadow: none;
+  }
+
+  :root[data-surface="flat"] .outpost-cm-styled .cm-styled-external-link-edit {
+    border-radius: 0;
+    background: var(--bg-canvas);
+    border-color: var(--border-strong);
+    box-shadow: none;
   }
 
   .outpost-cm-styled .cm-styled-external-link:is(:hover, :focus-within) .cm-styled-external-link-edit {
     opacity: 1;
+    pointer-events: auto;
   }
 
   .outpost-cm-styled .cm-styled-external-link-edit:hover {
@@ -52,19 +83,38 @@
 
   .outpost-cm-styled .cm-styled-external-link-edit:focus-visible {
     opacity: 1;
+    pointer-events: auto;
     outline: 2px solid var(--accent-text);
     outline-offset: 1px;
   }
 
   @media (hover: none) {
     .outpost-cm-styled .cm-styled-external-link-edit {
+      position: static;
+      padding-inline: 0.25em;
+      margin-inline-start: 0.2em;
+      border: 0;
+      background: transparent;
+      box-shadow: none;
       opacity: 1;
+      pointer-events: auto;
+      vertical-align: baseline;
+    }
+
+    .outpost-cm-styled .cm-styled-external-link-edit::after {
+      display: none;
     }
   }
 
   @media (forced-colors: active) {
-    .outpost-cm-styled .cm-styled-external-link-anchor {
+    .outpost-cm-styled .cm-styled-external-link-anchor,
+    .outpost-cm-styled .cm-styled-relative-link {
       color: LinkText;
+    }
+
+    .outpost-cm-styled .cm-styled-external-link-edit {
+      border-color: CanvasText;
+      box-shadow: none;
     }
 
     .outpost-cm-styled .cm-styled-external-link-anchor:focus-visible,

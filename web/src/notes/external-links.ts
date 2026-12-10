@@ -1,8 +1,8 @@
 import { syntaxTree } from '@codemirror/language';
-import type { EditorState, Range } from '@codemirror/state';
-import { Decoration, type EditorView, WidgetType } from '@codemirror/view';
+import { StateField, type EditorState, type Range } from '@codemirror/state';
+import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
-import { idleSourceDecorations, revealSource } from './idle-source';
+import { idleSourceDecorations, revealSource, selectionTouches } from './idle-source';
 import { decodeHtmlEntities, parseLinkTitle, unescapeMarkdown } from './markdown-text';
 import { frontmatterEnd } from './obsidian-syntax';
 import './external-links.css';
@@ -527,3 +527,137 @@ export const externalLinkWidgets = idleSourceDecorations(
   collectExternalLinkDecorations,
   (before, after) => before.readOnly !== after.readOnly,
 );
+
+const URI_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
+
+/**
+ * Validates a relative or fragment Markdown link destination (such as
+ * `docs/adr/0025-foo.md`, `./notes.md`, `../README.md`, `/guide`, or `#intro`)
+ * for path collapsing in Styled mode. Rejects every URI scheme (including
+ * `http:`, `https:`, `mailto:`, `outpost-item:`, `javascript:`, `data:`,
+ * `vbscript:`), protocol-relative URLs (`//...`), and control characters.
+ */
+export function parseSafeRelativeLinkDestination(
+  raw: string,
+  options: { unescapeMarkdown?: boolean } = {},
+): string | null {
+  if (!raw || ASCII_CONTROL_RE.test(raw)) return null;
+
+  let candidate = raw.trim();
+  if (options.unescapeMarkdown && candidate.startsWith('<') && candidate.endsWith('>')) {
+    candidate = candidate.slice(1, -1).trim();
+  }
+  if (!candidate || candidate.includes('<') || candidate.includes('>') || ASCII_CONTROL_RE.test(candidate)) {
+    return null;
+  }
+
+  if (options.unescapeMarkdown) {
+    candidate = unescapeMarkdown(candidate);
+    if (!candidate || ASCII_CONTROL_RE.test(candidate)) return null;
+    if (candidate.includes('&')) {
+      candidate = decodeHtmlEntities(candidate);
+      if (!candidate || ASCII_CONTROL_RE.test(candidate)) return null;
+    }
+  }
+
+  if (candidate.startsWith('//') || URI_SCHEME_RE.test(candidate)) return null;
+  return candidate;
+}
+
+export interface RelativeLinkCandidate {
+  from: number;
+  to: number;
+  labelFrom: number;
+  labelTo: number;
+  destination: string;
+  tooltip: string;
+}
+
+export function collectRelativeLinkCandidates(state: EditorState): RelativeLinkCandidate[] {
+  const start = frontmatterEnd(state);
+  const tree = syntaxTree(state);
+  const parseEnd = Math.min(state.doc.length, tree.length);
+  if (start >= parseEnd) return [];
+
+  const candidates: RelativeLinkCandidate[] = [];
+
+  tree.iterate({
+    from: start,
+    to: parseEnd,
+    enter({ node, name, from, to }) {
+      if (to <= start) return false;
+      if (EXCLUDED_SUBTREE_NODES.has(name) || SEGMENT_BREAK_NODES.has(name)) return false;
+      if (name !== 'Link') return;
+      if (node.getChild('Image')) return false;
+      const urlNode = node.getChild('URL');
+      if (!urlNode) return false;
+      const rawUrl = state.sliceDoc(urlNode.from, urlNode.to);
+      const destination = parseSafeRelativeLinkDestination(rawUrl, { unescapeMarkdown: true });
+      if (!destination) return false;
+
+      const marks = node.getChildren('LinkMark');
+      const openBracket = marks.find((mark) => mark.from === from && state.sliceDoc(mark.from, mark.to) === '[');
+      let closeBracket: SyntaxNode | undefined;
+      for (const mark of marks) {
+        if (mark.to <= urlNode.from && state.sliceDoc(mark.from, mark.to) === ']') {
+          closeBracket = mark;
+        }
+      }
+      if (!openBracket || !closeBracket || closeBracket.from <= openBracket.to) return false;
+      if (!state.sliceDoc(openBracket.to, closeBracket.from).trim()) return false;
+
+      const linkTitle = parseLinkTitle(state, node);
+      candidates.push({
+        from,
+        to,
+        labelFrom: openBracket.to,
+        labelTo: closeBracket.from,
+        destination,
+        tooltip: linkTitle ? `${linkTitle} — ${destination}` : destination,
+      });
+      return false;
+    },
+  });
+
+  return candidates;
+}
+
+const hiddenRelativeLinkMark = Decoration.replace({});
+
+function buildRelativeLinkDecorations(state: EditorState, candidates: readonly RelativeLinkCandidate[]): DecorationSet {
+  const ranges: Range<Decoration>[] = [];
+  for (const candidate of candidates) {
+    if (selectionTouches(state, candidate.from, candidate.to)) continue;
+    ranges.push(
+      hiddenRelativeLinkMark.range(candidate.from, candidate.labelFrom),
+      Decoration.mark({
+        class: 'cm-styled-relative-link',
+        attributes: { title: candidate.tooltip },
+      }).range(candidate.labelFrom, candidate.labelTo),
+      hiddenRelativeLinkMark.range(candidate.labelTo, candidate.to),
+    );
+  }
+  return Decoration.set(ranges, true);
+}
+
+export const relativeLinkDecorations = StateField.define<{
+  candidates: RelativeLinkCandidate[];
+  visible: DecorationSet;
+}>({
+  create(state) {
+    const candidates = collectRelativeLinkCandidates(state);
+    return { candidates, visible: buildRelativeLinkDecorations(state, candidates) };
+  },
+  update(value, transaction) {
+    const { startState, state } = transaction;
+    if (transaction.docChanged || syntaxTree(startState) !== syntaxTree(state)) {
+      const candidates = collectRelativeLinkCandidates(state);
+      return { candidates, visible: buildRelativeLinkDecorations(state, candidates) };
+    }
+    if (!startState.selection.eq(state.selection)) {
+      return { candidates: value.candidates, visible: buildRelativeLinkDecorations(state, value.candidates) };
+    }
+    return value;
+  },
+  provide: (field) => EditorView.decorations.from(field, (value) => value.visible),
+});

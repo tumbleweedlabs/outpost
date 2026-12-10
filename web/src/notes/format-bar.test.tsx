@@ -184,7 +184,7 @@ describe('FormatBar active Styled table cell state', () => {
     vi.restoreAllMocks();
   });
 
-  it('disables Text style, Checklist, and @ Link Outpost item while keeping Bold, Italic, Link, Table, and Horizontal rule enabled', () => {
+  it('disables Text style and Checklist while keeping Bold, Italic, Link, @ Link Outpost item, Table, and Horizontal rule enabled', () => {
     vi.spyOn(tableEditor, 'hasActiveTableCell').mockReturnValue(true);
 
     const html = renderToStaticMarkup(
@@ -203,13 +203,13 @@ describe('FormatBar active Styled table cell state', () => {
     expect(buttonTag('Text style')).toContain('disabled=""');
     expect(buttonTag('Checklist')).toContain('disabled=""');
     expect(buttonTag('Checklist')).toContain('aria-pressed="false"');
-    expect(buttonTag('Link Outpost item')).toContain('disabled=""');
 
     expect(buttonTag('Bold')).not.toContain('disabled=');
     expect(buttonTag('Bold')).toContain('aria-pressed="false"');
     expect(buttonTag('Italic')).not.toContain('disabled=');
     expect(buttonTag('Italic')).toContain('aria-pressed="false"');
     expect(buttonTag('Link')).not.toContain('disabled=');
+    expect(buttonTag('Link Outpost item')).not.toContain('disabled=');
     expect(buttonTag('Table')).not.toContain('disabled=');
     expect(buttonTag('Horizontal rule')).not.toContain('disabled=');
   });
