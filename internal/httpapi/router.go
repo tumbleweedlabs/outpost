@@ -31,6 +31,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
+	"github.com/tumbleweedlabs/outpost/internal/mailer"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/provideroauth"
 	"github.com/tumbleweedlabs/outpost/internal/settings"
@@ -64,6 +65,7 @@ type Dependencies struct {
 	DAV             func() *dav.Handler
 	SyncConn        func() *syncconn.Service
 	Mail            func() *mail.Service
+	Mailer          func() *mailer.Sender
 	Shares          func() *shares.Service
 	Store           func() *db.Store
 	Crypto          func() *crypto.Service

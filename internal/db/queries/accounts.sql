@@ -45,6 +45,13 @@ DELETE FROM idempotency_keys WHERE workspace_id = ?;
 INSERT INTO invites (id, email, token_hash, created_at, expires_at)
 VALUES (?, ?, ?, ?, ?) RETURNING *;
 
+-- name: GetInviteByID :one
+SELECT * FROM invites WHERE id = ?;
+
+-- name: HasPendingInviteForEmail :one
+SELECT count(*) FROM invites
+WHERE email = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?;
+
 -- name: ListInvites :many
 SELECT * FROM invites
 WHERE (created_at, id) < (sqlc.arg(before_time), sqlc.arg(before_id))
@@ -97,6 +104,9 @@ INSERT INTO user_reset_links (id, user_id, kind, token_hash, expires_at)
 VALUES (?, ?, ?, ?, ?)
 ON CONFLICT(user_id, kind) DO UPDATE SET
     id = excluded.id, token_hash = excluded.token_hash, expires_at = excluded.expires_at;
+
+-- name: GetResetLinkByID :one
+SELECT * FROM user_reset_links WHERE id = ?;
 
 -- name: ConsumeResetLink :one
 DELETE FROM user_reset_links WHERE token_hash = ? AND kind = ? AND expires_at > ?

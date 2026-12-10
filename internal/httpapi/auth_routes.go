@@ -890,6 +890,8 @@ func mapAuthError(ctx context.Context, logger *slog.Logger, err error) *Problem 
 		p = NewProblem(http.StatusForbidden, "registration_closed", err.Error())
 	case errors.Is(err, auth.ErrInvalidAccountLink):
 		p = NewProblem(http.StatusUnprocessableEntity, "invalid_account_link", err.Error())
+	case errors.Is(err, auth.ErrInviteNotRenewable):
+		p = NewProblem(http.StatusConflict, "invite_not_renewable", err.Error())
 	case errors.Is(err, auth.ErrAlreadyInitialized):
 		p = NewProblem(http.StatusConflict, "already_initialized", err.Error())
 	case errors.Is(err, auth.ErrInvalidCredentials):
