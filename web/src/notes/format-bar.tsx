@@ -11,7 +11,7 @@
  */
 import type { EditorState, StateCommand } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
-import { AtSign, Bold, CaseSensitive, Check, Italic, Link2, ListChecks, Minus, Plus, type LucideIcon } from 'lucide-react';
+import { AtSign, Bold, CaseSensitive, Check, Italic, Link2, ListChecks, Minus, Plus, Table2, type LucideIcon } from 'lucide-react';
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { IconButton } from '../components/ui/icon-button';
 import {
@@ -32,11 +32,13 @@ import {
   inlineActive,
   insertHorizontalRule,
   insertLink,
+  insertTable,
   setBlockStyle,
   type BlockStyle,
 } from './format-commands';
 import { openItemLinkPicker } from './item-link-autocomplete';
 import { installToolbarNavigation, syncToolbarTabStops } from './styled-actions';
+import { flushActiveTableEditor, interactiveTableEditorEnabled } from './table-editor';
 import { useMediaQuery } from './use-media-query';
 
 export interface FormatState {
@@ -61,7 +63,9 @@ export type FormatBarSurface = 'notes' | 'drive' | 'scratchpad' | 'workbench' | 
 export interface FormatBarCapabilities {
   /** Exposes the @ ("Link Outpost item") insert control. */
   insertItemLink: boolean;
-  /** Exposes block-insert controls (Horizontal rule, and upcoming Table). */
+  /** Exposes the Table insert control. */
+  insertTable: boolean;
+  /** Exposes the Horizontal rule insert control. */
   insertHorizontalRule: boolean;
   /** Prefer collapsing secondary insert controls into the Insert menu on narrow surfaces. */
   compactInsert: boolean;
@@ -70,13 +74,13 @@ export interface FormatBarCapabilities {
 export function formatBarCapabilities(surface: FormatBarSurface): FormatBarCapabilities {
   switch (surface) {
     case 'task':
-      return { insertItemLink: false, insertHorizontalRule: false, compactInsert: false };
+      return { insertItemLink: false, insertTable: false, insertHorizontalRule: false, compactInsert: false };
     case 'workbench':
-      return { insertItemLink: true, insertHorizontalRule: true, compactInsert: true };
+      return { insertItemLink: true, insertTable: true, insertHorizontalRule: true, compactInsert: true };
     case 'notes':
     case 'drive':
     case 'scratchpad':
-      return { insertItemLink: true, insertHorizontalRule: true, compactInsert: false };
+      return { insertItemLink: true, insertTable: true, insertHorizontalRule: true, compactInsert: false };
   }
 }
 
@@ -147,6 +151,7 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
 }) {
   const barRef = useRef<HTMLDivElement | null>(null);
   const editorFocus = useRef<HTMLElement | null>(null);
+  const skipInsertFinalFocusRef = useRef(false);
   const expandedWidthRef = useRef(0);
 
   const capabilities = formatBarCapabilities(surface);
@@ -167,6 +172,26 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
         },
       });
     }
+    if (capabilities.insertTable) {
+      actions.push({
+        id: 'table',
+        label: 'Table',
+        icon: Table2,
+        run: () => {
+          const view = viewRef.current;
+          if (!view || disabled) return;
+          flushActiveTableEditor(view);
+          const interactive = view.state.facet(interactiveTableEditorEnabled);
+          if (interactive) {
+            skipInsertFinalFocusRef.current = true;
+          }
+          insertTable(view);
+          if (!interactive) {
+            view.focus();
+          }
+        },
+      });
+    }
     if (capabilities.insertHorizontalRule) {
       actions.push({
         id: 'horizontal-rule',
@@ -184,7 +209,7 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
       actions.push(...extraInsertActions);
     }
     return actions;
-  }, [capabilities.insertHorizontalRule, capabilities.insertItemLink, disabled, extraInsertActions, viewRef]);
+  }, [capabilities.insertHorizontalRule, capabilities.insertItemLink, capabilities.insertTable, disabled, extraInsertActions, viewRef]);
 
   const useInsertMenu = insertActions.length > 0 && (capabilities.compactInsert || isPhone || containerOverflow);
   const useInsertMenuRef = useRef(useInsertMenu);
@@ -311,7 +336,13 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
               side="bottom"
               align="end"
               label="Insert"
-              finalFocus={editorFocus}
+              finalFocus={() => {
+                if (skipInsertFinalFocusRef.current) {
+                  skipInsertFinalFocusRef.current = false;
+                  return false;
+                }
+                return editorFocus.current;
+              }}
               onOpenChange={syncEditorFocus}
               popupProps={{ 'data-testid': 'notes-format-insert-menu' }}
               trigger={

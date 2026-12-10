@@ -84,7 +84,7 @@ import {
 import { searchHighlight, searchTerms } from './search-highlight';
 import { formattingKeys, type OpenTemplatePicker } from './styled-actions';
 import { styledMarkdown } from './styled-markdown';
-import { flushActiveTableEditor, styledTableEditor } from './table-editor';
+import { flushActiveTableEditor, styledTableEditor, tableWikilinkHandler, type TableWikilinkHandler } from './table-editor';
 import { fetchSharedTags } from '../tasks/api/queries';
 import { noteTagAutocompleteScope } from './tag-autocomplete';
 import { useAttachments } from './use-attachments';
@@ -453,6 +453,37 @@ export interface StandaloneMarkdownStateConfig {
   onViewUpdate?: (update: ViewUpdate) => void;
 }
 
+function createStandaloneTableWikilinkHandler(scope: StandaloneWikilinkScope): TableWikilinkHandler {
+  return async (target) => {
+    const taskRef = scope.enableTaskLinks ? parseTaskWikilinkRef(target) : null;
+    if (taskRef) {
+      try {
+        const data = await scope.queryClient.fetchQuery({
+          queryKey: ['tasks', scope.userID, 'wikilink-ref', taskRef],
+          queryFn: ({ signal }) => scope.resolveTask(taskRef, signal),
+          staleTime: 30_000,
+        });
+        if (data) scope.openTask(data.ref);
+      } catch {
+        // Ignore unresolvable task wikilink in standalone table cells.
+      }
+      return;
+    }
+    try {
+      const data = await scope.queryClient.fetchQuery({
+        queryKey: ['notes', scope.userID, 'standalone-wikilink', target],
+        queryFn: ({ signal }) => scope.resolveNote(target, signal),
+        staleTime: 30_000,
+      });
+      if (data?.target && data.target.in_note_folder) {
+        scope.openNote(data.target.id, data.heading_line);
+      }
+    } catch {
+      // Ignore unresolvable note wikilink in standalone table cells.
+    }
+  };
+}
+
 export function createStandaloneMarkdownState({
   doc,
   surface = 'task',
@@ -474,6 +505,7 @@ export function createStandaloneMarkdownState({
   const enableItemLinks = surface !== 'task';
   const scopeExtension = [
     ...(scope ? [standaloneWikilinkScope.of(scope)] : []),
+    ...(enableItemLinks && scope ? [tableWikilinkHandler.of(createStandaloneTableWikilinkHandler(scope))] : []),
     ...(enableItemLinks && itemLinks ? [itemLinkScope.of(itemLinks)] : []),
     ...(enableItemLinks && itemLinkAutocomplete ? [itemLinkAutocompleteScope.of(itemLinkAutocomplete)] : []),
   ];
@@ -1058,11 +1090,12 @@ function StandaloneMarkdownEditor({
     viewRef.current?.dispatch({
       effects: scopeCompartment.current.reconfigure([
         standaloneWikilinkScope.of(scope),
+        ...(surface !== 'task' ? [tableWikilinkHandler.of(createStandaloneTableWikilinkHandler(scope))] : []),
         ...(itemLinksScope ? [itemLinkScope.of(itemLinksScope)] : []),
         ...(itemAutocomplete ? [itemLinkAutocompleteScope.of(itemAutocomplete)] : []),
       ]),
     });
-  }, [itemAutocomplete, itemLinksScope, scope]);
+  }, [itemAutocomplete, itemLinksScope, scope, surface]);
 
   useEffect(() => {
     viewRef.current?.dispatch({

@@ -461,6 +461,194 @@ export function appendTableRow(model: TableModel): TableModel {
 }
 
 /**
+ * Inserts a new empty body row above logical `rowIndex` (must be a body row,
+ * `>= 1`). Header row (`0`) cannot have a row inserted above it in GFM.
+ * Untouched rows stay byte-for-byte intact.
+ */
+export function insertTableRowAbove(model: TableModel, rowIndex: number): TableModel {
+  if (!Number.isInteger(rowIndex) || rowIndex < 1 || rowIndex > model.rows.length) return model;
+  const bodyIndex = rowIndex - 1;
+  const nextRows = [
+    ...model.rows.slice(0, bodyIndex),
+    createEmptyTableRow(model),
+    ...model.rows.slice(bodyIndex),
+  ];
+  return { ...model, rows: nextRows };
+}
+
+/**
+ * Inserts a new empty body row below logical `rowIndex` (`0` inserts as the
+ * first body row; `>= 1` inserts immediately below that body row). Untouched
+ * rows stay byte-for-byte intact.
+ */
+export function insertTableRowBelow(model: TableModel, rowIndex: number): TableModel {
+  if (!Number.isInteger(rowIndex) || rowIndex < 0 || rowIndex > model.rows.length) return model;
+  const insertAt = rowIndex;
+  const nextRows = [
+    ...model.rows.slice(0, insertAt),
+    createEmptyTableRow(model),
+    ...model.rows.slice(insertAt),
+  ];
+  return { ...model, rows: nextRows };
+}
+
+/**
+ * Deletes the body row at logical `rowIndex` (`>= 1`). The header row (`0`)
+ * cannot be deleted. Remaining rows stay byte-for-byte intact.
+ */
+export function deleteTableRow(model: TableModel, rowIndex: number): TableModel {
+  if (!Number.isInteger(rowIndex) || rowIndex < 1 || rowIndex > model.rows.length) return model;
+  const bodyIndex = rowIndex - 1;
+  const nextRows = [
+    ...model.rows.slice(0, bodyIndex),
+    ...model.rows.slice(bodyIndex + 1),
+  ];
+  return { ...model, rows: nextRows };
+}
+
+function insertCellInRow(row: TableRowModel, atColIndex: number): TableRowModel {
+  const newCell: TableCellModel = { raw: '  ', text: '', dirty: true };
+  const nextCells = [
+    ...row.cells.slice(0, atColIndex),
+    newCell,
+    ...row.cells.slice(atColIndex),
+  ];
+  // Inserting an empty column at an outer edge of a borderless pipe row needs
+  // an explicit outer pipe so GFM does not drop the empty edge cell on re-parse.
+  const hasLeadingPipe = row.hasLeadingPipe || atColIndex === 0;
+  const hasTrailingPipe = row.hasTrailingPipe || atColIndex === row.cells.length;
+  return {
+    ...row,
+    hasLeadingPipe,
+    hasTrailingPipe,
+    cells: nextCells,
+    dirty: true,
+  };
+}
+
+/**
+ * Inserts a new empty column at `atColIndex` (`0..columnCount`), preserving
+ * untouched cells and untouched delimiter cells byte-for-byte.
+ */
+export function insertTableColumn(model: TableModel, atColIndex: number): TableModel {
+  const colCount = tableColumnCount(model);
+  if (!Number.isInteger(atColIndex) || atColIndex < 0 || atColIndex > colCount) return model;
+
+  const nextDelimiterCell: TableDelimiterCell = {
+    raw: ' --- ',
+    alignment: 'none',
+    dirty: true,
+  };
+  const nextDelimiter: TableDelimiterRowModel = {
+    ...model.delimiter,
+    hasLeadingPipe: model.delimiter.hasLeadingPipe || atColIndex === 0,
+    hasTrailingPipe: model.delimiter.hasTrailingPipe || atColIndex === colCount,
+    cells: [
+      ...model.delimiter.cells.slice(0, atColIndex),
+      nextDelimiterCell,
+      ...model.delimiter.cells.slice(atColIndex),
+    ],
+    dirty: true,
+  };
+
+  return {
+    ...model,
+    header: insertCellInRow(model.header, atColIndex),
+    delimiter: nextDelimiter,
+    rows: model.rows.map((row) => insertCellInRow(row, atColIndex)),
+  };
+}
+
+/** Inserts a new empty column immediately to the left of `colIndex`. */
+export function insertTableColumnLeft(model: TableModel, colIndex: number): TableModel {
+  const colCount = tableColumnCount(model);
+  if (!Number.isInteger(colIndex) || colIndex < 0 || colIndex >= colCount) return model;
+  return insertTableColumn(model, colIndex);
+}
+
+/** Inserts a new empty column immediately to the right of `colIndex`. */
+export function insertTableColumnRight(model: TableModel, colIndex: number): TableModel {
+  const colCount = tableColumnCount(model);
+  if (!Number.isInteger(colIndex) || colIndex < 0 || colIndex >= colCount) return model;
+  return insertTableColumn(model, colIndex + 1);
+}
+
+function removeCellInRow(row: TableRowModel, colIndex: number): TableRowModel {
+  const nextCells = [
+    ...row.cells.slice(0, colIndex),
+    ...row.cells.slice(colIndex + 1),
+  ];
+  const needsOuterPipes = nextCells.length === 1;
+  return {
+    ...row,
+    hasLeadingPipe: needsOuterPipes ? true : row.hasLeadingPipe,
+    hasTrailingPipe: needsOuterPipes ? true : row.hasTrailingPipe,
+    cells: nextCells,
+    dirty: true,
+  };
+}
+
+/**
+ * Deletes column `colIndex` when more than one column exists, preserving
+ * untouched cells and untouched delimiter cells byte-for-byte.
+ */
+export function deleteTableColumn(model: TableModel, colIndex: number): TableModel {
+  const colCount = tableColumnCount(model);
+  if (colCount <= 1 || !Number.isInteger(colIndex) || colIndex < 0 || colIndex >= colCount) {
+    return model;
+  }
+
+  const nextDelimiterCells = [
+    ...model.delimiter.cells.slice(0, colIndex),
+    ...model.delimiter.cells.slice(colIndex + 1),
+  ];
+  const needsOuterPipes = nextDelimiterCells.length === 1;
+  const nextDelimiter: TableDelimiterRowModel = {
+    ...model.delimiter,
+    hasLeadingPipe: needsOuterPipes ? true : model.delimiter.hasLeadingPipe,
+    hasTrailingPipe: needsOuterPipes ? true : model.delimiter.hasTrailingPipe,
+    cells: nextDelimiterCells,
+    dirty: true,
+  };
+
+  return {
+    ...model,
+    header: removeCellInRow(model.header, colIndex),
+    delimiter: nextDelimiter,
+    rows: model.rows.map((row) => removeCellInRow(row, colIndex)),
+  };
+}
+
+/**
+ * Updates column `colIndex`'s alignment in the delimiter row (`:---`, `:---:`,
+ * `---:`, or `---`), leaving the header, every body row, and all other
+ * delimiter cells untouched byte-for-byte.
+ */
+export function setTableColumnAlignment(
+  model: TableModel,
+  colIndex: number,
+  alignment: TableAlignment,
+): TableModel {
+  if (!Number.isInteger(colIndex) || colIndex < 0 || colIndex >= model.delimiter.cells.length) {
+    return model;
+  }
+  const existing = model.delimiter.cells[colIndex]!;
+  if (existing.alignment === alignment) return model;
+
+  const nextCells = model.delimiter.cells.map((cell, index) =>
+    index === colIndex ? { ...cell, alignment, dirty: true } : cell,
+  );
+  return {
+    ...model,
+    delimiter: {
+      ...model.delimiter,
+      cells: nextCells,
+      dirty: true,
+    },
+  };
+}
+
+/**
  * Computes the character offset of cell `(rowIndex, colIndex)`'s content start
  * relative to the start of the serialized table. Pass `lineBreakLength = 1` for
  * CodeMirror `EditorState` document offsets (which always represent line breaks
