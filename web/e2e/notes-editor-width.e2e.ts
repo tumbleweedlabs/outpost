@@ -143,14 +143,20 @@ test.describe('Notes editor width preference', () => {
       }
     }
 
-    // Workbench Scratchpad drawer stays unaffected by notes_editor_width.
+    // Workbench Scratchpad drawer stays unaffected when switching between Full width and Standard.
     await page.getByTestId('workbench-toggle').click();
     await expect(page.getByTestId('workbench-drawer')).toBeVisible();
     await page.getByTestId('workbench-tab-scratchpad').click();
-    const workbenchScratchpad = page.getByTestId('workbench-scratchpad');
-    await expect(workbenchScratchpad).toBeVisible();
-    await expect(workbenchScratchpad.locator('[data-editor-width]')).toHaveCount(0);
-    await expect(workbenchScratchpad.locator('.notes-editor-column')).toHaveCount(0);
+    const workbenchEditor = page.getByTestId('workbench-scratchpad-editor');
+    await expect(workbenchEditor).toBeVisible();
+    const workbenchWidthAtFull = Math.round((await workbenchEditor.boundingBox())?.width ?? 0);
+    expect(workbenchWidthAtFull).toBeGreaterThan(200);
+
+    await viewMenuButton.click();
+    await page.getByRole('group', { name: 'Editor width' }).getByRole('menuitemradio', { name: 'Standard' }).click();
+    await expect(editorColumn).toHaveAttribute('data-editor-width', 'standard');
+    const workbenchWidthAtStandard = Math.round((await workbenchEditor.boundingBox())?.width ?? 0);
+    expect(workbenchWidthAtStandard).toBe(workbenchWidthAtFull);
     await page.getByTestId('workbench-toggle').click();
 
     // Narrow mobile viewport: Standard, Wide, and Full width are visual no-ops with identical column width & padding.
@@ -159,8 +165,10 @@ test.describe('Notes editor width preference', () => {
     for (const width of ['standard', 'wide', 'full'] as const) {
       await setPreferences(context, origin, { notes_editor_width: width });
       await page.reload();
+      await expect(editorColumn).toBeVisible();
       await expect(editorColumn).toHaveAttribute('data-editor-width', width);
       const box = await measureColumn(editorColumn);
+      expect(box.width).toBeGreaterThan(300);
       expect(box.docScrollWidth).toBeLessThanOrEqual(box.docClientWidth);
       mobileBoxes.push({ width: Math.round(box.width), paddingLeft: box.paddingLeft, paddingRight: box.paddingRight });
     }
