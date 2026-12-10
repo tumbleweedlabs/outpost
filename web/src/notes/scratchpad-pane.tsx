@@ -275,6 +275,7 @@ export function NotesScratchpadPane({ userID, back }: NotesScratchpadPaneProps) 
         <Suspense fallback={<p className="notes-editor-status" role="status">Loading editor…</p>}>
           <MarkdownEditor
             standalone
+            surface="scratchpad"
             docKey={`${doc.id}:${session.source.revision}`}
             userID={userID}
             initialContent={session.draftContent}

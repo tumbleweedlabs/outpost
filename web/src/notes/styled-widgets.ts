@@ -1,6 +1,8 @@
 import { isolateHistory } from '@codemirror/commands';
+import { EditorSelection } from '@codemirror/state';
 import { EditorView, WidgetType } from '@codemirror/view';
 import { revealSource } from './idle-source';
+import { concealedLineMarkers } from './line-markers';
 
 export class CommentWidget extends WidgetType {
   constructor(readonly from: number) {
@@ -33,11 +35,30 @@ export class TaskWidget extends WidgetType {
   }
 
   toDOM(view: EditorView) {
-    const input = view.dom.ownerDocument.createElement('input');
+    const doc = view.dom.ownerDocument;
+    const box = doc.createElement('span');
+    box.className = 'cm-styled-task-box';
+    const input = doc.createElement('input');
     input.type = 'checkbox';
     input.className = 'cm-styled-task';
-    this.updateDOM(input, view);
-    input.addEventListener('mousedown', keepSelection);
+    box.append(input);
+    this.updateDOM(box, view);
+    box.addEventListener('mousedown', (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      if (event.target === input) return;
+      const from = Number(input.dataset.taskPosition);
+      if (!Number.isFinite(from) || from < 0 || from > view.state.doc.length) return;
+      const line = view.state.doc.lineAt(from);
+      const markers = concealedLineMarkers(view.state, line);
+      const targetPos = markers.at(-1)?.end ?? line.to;
+      view.dispatch({
+        selection: EditorSelection.cursor(targetPos),
+        scrollIntoView: true,
+        userEvent: 'select.pointer',
+      });
+      view.focus();
+    });
     input.addEventListener('change', () => {
       const from = Number(input.dataset.taskPosition);
       const current = view.state.sliceDoc(from, from + 1);
@@ -51,10 +72,12 @@ export class TaskWidget extends WidgetType {
         annotations: isolateHistory.of('full'),
       });
     });
-    return input;
+    return box;
   }
 
-  updateDOM(input: HTMLInputElement, view: EditorView) {
+  updateDOM(dom: HTMLElement, view: EditorView) {
+    const input = dom.querySelector<HTMLInputElement>('input.cm-styled-task');
+    if (!input) return false;
     input.dataset.taskPosition = String(this.position);
     input.checked = this.checked;
     input.disabled = view.state.readOnly;
