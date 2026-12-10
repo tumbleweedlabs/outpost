@@ -68,7 +68,7 @@ type Mode = keyof typeof editorTitles | 'details' | 'editScope' | 'invite';
 export type CreateDetails = CalendarCreateDetails;
 type SavingMode = 'quick' | 'create' | 'edit' | 'delete';
 // Changes attendees are told about: when, where, what, and who.
-const noticedChanges = ['summary', 'start', 'end', 'timezone', 'location', 'url', 'recurrence', 'attendees'];
+const noticedChanges = ['summary', 'start', 'end', 'timezone', 'location', 'conference_url', 'url', 'recurrence', 'attendees'];
 const scopeOptions: [RecurrenceScope, string][] = [
   ['occurrence', 'This occurrence'],
   ['following', 'This and following occurrences'],
@@ -129,6 +129,7 @@ function payload(draft: Draft, original?: Draft) {
     ...(!original || original.timezone !== draft.timezone || original.allDay !== draft.allDay
       ? { timezone: draft.allDay ? '' : draft.timezone } : {}),
     ...(!original || original.location !== draft.location ? { location: draft.location } : {}),
+    ...(!original || original.conference_url !== draft.conference_url ? { conference_url: draft.conference_url } : {}),
     ...(!original || original.url !== draft.url ? { url: draft.url } : {}),
     ...(!original || original.description !== draft.description ? { description: draft.description } : {}),
     ...(!original || original.availability !== draft.availability ? { availability: draft.availability } : {}),
@@ -1080,7 +1081,8 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
                   <AlarmEditor alarms={draft.alarms} otherAlarms={alarmEditSource?.other_alarms ?? 0}
                     onChange={(alarms) => update('alarms', alarms)} />
                   {mode === 'edit' && (wholeSeries || scope === 'following') && <p>Occurrences with their own reminders keep those reminders.</p>}
-                  <label>Meeting URL<input inputMode="url" value={draft.url} onChange={(change) => update('url', change.currentTarget.value)} /></label>
+                  <label>Video meeting link<input inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="https://" value={draft.conference_url} onChange={(change) => update('conference_url', change.currentTarget.value)} /></label>
+                  <label>URL<input inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="https://" value={draft.url} onChange={(change) => update('url', change.currentTarget.value)} /></label>
                   <label>Description<textarea rows={3} value={draft.description} onChange={(change) => update('description', change.currentTarget.value)} /></label>
                   {draft.linkedEmail && (
                     <div className="calendar-linked-email-field" data-testid="calendar-form-linked-email">
