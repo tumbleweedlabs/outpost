@@ -128,8 +128,8 @@ func TestDAVExposureConnectedCollectionsHTTP(t *testing.T) {
 	if got := davChildren(t, native, cards.contacts); !slices.Contains(got, peoplePath) || !slices.Contains(got, workPath) || !slices.Contains(got, archivePath) {
 		t.Fatalf("exposed Address Books missing from discovery: %v", got)
 	}
-	if got := davChildren(t, native, native.home); !slices.Contains(got, calPath) {
-		t.Fatalf("the exposed Calendar is missing from discovery: %v", got)
+	if got := davChildren(t, native, native.home); !slices.Contains(got, calPath) || !slices.Contains(got, native.home+"_birthdays/") {
+		t.Fatalf("the exposed Calendar or virtual Birthdays is missing from discovery: %v", got)
 	}
 
 	// Cards and groups are served as the provider stored them.

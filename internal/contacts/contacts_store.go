@@ -375,6 +375,9 @@ func (s *Service) InsertContactTx(ctx context.Context, q *sqlcgen.Queries, origi
 	if err := s.RecordContactChangeTx(ctx, q, row, wsync.OpUpsert); err != nil {
 		return row, err
 	}
+	if err := s.syncBirthdayDAVTx(ctx, q, row, false); err != nil {
+		return row, err
+	}
 	if hook := s.getContactFollowHook(); hook != nil {
 		if err := hook.OnContactUpsertTx(ctx, q, origin, row); err != nil {
 			return row, err
@@ -420,6 +423,9 @@ func (s *Service) ReplaceContactTx(ctx context.Context, q *sqlcgen.Queries, orig
 		}
 	}
 	if err := s.RecordContactChangeTx(ctx, q, row, wsync.OpUpsert); err != nil {
+		return row, err
+	}
+	if err := s.syncBirthdayDAVTx(ctx, q, row, false); err != nil {
 		return row, err
 	}
 	if hook := s.getContactFollowHook(); hook != nil {
@@ -486,6 +492,9 @@ func (s *Service) deleteContactRowTx(ctx context.Context, q *sqlcgen.Queries, or
 		return err
 	}
 	if err := s.RecordContactChangeTx(ctx, q, row, wsync.OpDelete); err != nil {
+		return err
+	}
+	if err := s.syncBirthdayDAVTx(ctx, q, row, true); err != nil {
 		return err
 	}
 	if hook := s.getContactFollowHook(); hook != nil {
