@@ -286,6 +286,14 @@ async function dispatchPlainPaste(editor: import('@playwright/test').Locator, te
   }, text);
 }
 
+async function dispatchClipboard(editor: import('@playwright/test').Locator, type: 'copy' | 'cut'): Promise<string> {
+  return editor.evaluate((el, eventType) => {
+    const data = new DataTransfer();
+    el.dispatchEvent(new ClipboardEvent(eventType, { clipboardData: data, bubbles: true, cancelable: true }));
+    return data.getData('text/plain');
+  }, type);
+}
+
 test('pastes bullets without duplicating markers in Styled mode while keeping Raw mode literal', async ({ page, context, origin, dataDir }) => {
   const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'ListPaste.md');
   await writeFile(path, '- \r\n- [ ] \r\n');
@@ -427,4 +435,245 @@ test('uses the theme accent color for CodeMirror and native input cursors in dar
   await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(cursor).toBeVisible();
   expect(await cursor.evaluate((el) => getComputedStyle(el).borderLeftColor)).toBe(expectedAccent);
+});
+
+test('preserves heading and line-marker formatting on full-line copy/cut in Styled mode while keeping partial copies plain', async ({ page, context, origin, dataDir }) => {
+  const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'StyledCopy.md');
+  await writeFile(path, '### Project Roadmap\n\n> Quoted line\n- Bullet item\n- [ ] Task item\n\n');
+  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/drive/rescan');
+  await page.goto('/notes');
+  await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^StyledCopy/ }).click();
+
+  const editor = page.getByRole('textbox', { name: 'Note editor' });
+  const saved = () => readFile(path, 'utf8');
+  await expect(editor.locator('.cm-styled-h3')).toHaveText('Project Roadmap');
+
+  // Partial word selection inside heading copies plain text without `### `.
+  await editor.click();
+  await editor.press('ControlOrMeta+Home');
+  for (let i = 0; i < 'Project'.length; i++) await editor.press('Shift+ArrowRight');
+  expect(await dispatchClipboard(editor, 'copy')).toBe('Project');
+
+  // Full visible heading line selection copies `### Project Roadmap`, and pasting reproduces an H3.
+  await editor.press('Home');
+  await editor.press('Shift+End');
+  const copiedHeading = await dispatchClipboard(editor, 'copy');
+  expect(copiedHeading).toBe('### Project Roadmap');
+
+  await editor.press('ControlOrMeta+End');
+  await dispatchPlainPaste(editor, copiedHeading);
+  await expect.poll(saved).toBe('### Project Roadmap\n\n> Quoted line\n- Bullet item\n- [ ] Task item\n\n### Project Roadmap');
+  await expect(editor.locator('.cm-styled-h3')).toHaveCount(2);
+
+  // Cutting a full visible heading line copies `### Project Roadmap` and leaves no orphaned `### `.
+  await editor.press('ControlOrMeta+Home');
+  await editor.press('Shift+End');
+  expect(await dispatchClipboard(editor, 'cut')).toBe('### Project Roadmap');
+  await expect.poll(saved).toBe('\n\n> Quoted line\n- Bullet item\n- [ ] Task item\n\n### Project Roadmap');
+  await expect(editor.locator('.cm-styled-h3')).toHaveCount(1);
+
+  // Raw mode stays literal: selecting just `Project Roadmap` after `### ` copies plain text.
+  await editor.press('ControlOrMeta+e');
+  await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await editor.press('ControlOrMeta+End');
+  await editor.press('Home');
+  for (let i = 0; i < 4; i++) await editor.press('ArrowRight');
+  await editor.press('Shift+End');
+  expect(await dispatchClipboard(editor, 'copy')).toBe('Project Roadmap');
+});
+
+test('hides blockquote > markers in Notes and Scratchpad with nested quotes, callouts, Backspace unwrap, and Return exit', async ({ page, context, origin, dataDir }) => {
+  const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'Quotes.md');
+  const source = [
+    '> Plain quote',
+    '',
+    '> > Nested quote',
+    '',
+    '> First lazy line',
+    'lazy continuation line',
+    '',
+    '- List parent',
+    '  > Quoted in list',
+    '',
+    '> [!tip] Custom tip',
+    '> Callout body line',
+    '',
+  ].join('\n');
+  await writeFile(path, source);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/drive/rescan');
+  await page.goto('/notes');
+  await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Quotes/ }).click();
+
+  const editor = page.getByRole('textbox', { name: 'Note editor' });
+  const saved = () => readFile(path, 'utf8');
+  await expect(editor).toContainText('Callout body line');
+
+  // No literal `>` markers show in Styled mode across regular quotes, nested quotes, list quotes, or callouts.
+  await expect(editor).not.toContainText('>');
+  await expect(editor).not.toContainText('[!tip]');
+
+  // Regular quotes match Email Compose's border-only muted style, and nested quotes step further inward.
+  const depth1 = editor.locator('.cm-styled-quote-line[data-quote-depth="1"]').first();
+  const depth2 = editor.locator('.cm-styled-quote-line[data-quote-depth="2"]').first();
+  await expect(depth1).toBeVisible();
+  await expect(depth2).toBeVisible();
+
+  const quoteMetrics = await page.evaluate(() => {
+    const d1 = document.querySelector<HTMLElement>('.cm-styled-quote-line[data-quote-depth="1"]')!;
+    const d2 = document.querySelector<HTMLElement>('.cm-styled-quote-line[data-quote-depth="2"]')!;
+    const probe = document.createElement('div');
+    probe.style.color = 'var(--text-secondary)';
+    document.body.append(probe);
+    const expectedColor = getComputedStyle(probe).color;
+    probe.remove();
+    const s1 = getComputedStyle(d1);
+    const s2 = getComputedStyle(d2);
+    return {
+      borderLeftWidth: s1.borderLeftWidth,
+      color: s1.color,
+      expectedColor,
+      backgroundColor: s1.backgroundColor,
+      pad1: parseFloat(s1.paddingLeft),
+      pad2: parseFloat(s2.paddingLeft),
+    };
+  });
+  expect(quoteMetrics.borderLeftWidth).toBe('3px');
+  expect(quoteMetrics.color).toBe(quoteMetrics.expectedColor);
+  expect(quoteMetrics.backgroundColor).toBe('rgba(0, 0, 0, 0)');
+  expect(quoteMetrics.pad2).toBeGreaterThan(quoteMetrics.pad1 + 8);
+
+  // Obsidian callout retains its accent callout styling.
+  await expect(editor.locator('.cm-styled-callout[data-kind="tip"]').first()).toBeVisible();
+
+  // Pressing Return on `> Plain quote` continues the quote; a second Return exits cleanly without lazy continuation.
+  await editor.click();
+  await editor.press('ControlOrMeta+Home');
+  await editor.press('End');
+  await editor.press('Enter');
+  await editor.press('Enter');
+  await page.keyboard.type('Outside text');
+  await expect.poll(saved).toContain('> Plain quote\n\nOutside text\n');
+  await expect(editor.locator('.cm-line', { hasText: 'Outside text' })).not.toHaveClass(/cm-styled-quote-line/);
+
+  // Backspace at the start of `> > Nested quote` unwraps one quote level at a time.
+  const nestedLine = editor.locator('.cm-line', { hasText: 'Nested quote' });
+  await nestedLine.click();
+  await editor.press('Home');
+  await editor.press('Backspace');
+  await expect.poll(saved).toContain('\n> Nested quote\n');
+  await expect(editor.locator('.cm-line', { hasText: 'Nested quote' })).toHaveAttribute('data-quote-depth', '1');
+  await editor.press('Backspace');
+  await expect.poll(saved).toContain('\nNested quote\n');
+  await expect(editor.locator('.cm-line', { hasText: 'Nested quote' })).not.toHaveClass(/cm-styled-quote-line/);
+
+  // Scratchpad (standalone editor with explicit surface="scratchpad") hides `> ` identically and exits on empty Return.
+  await page.getByTestId('notes-nav-scratchpad').click();
+  const scratchpadHost = page.getByTestId('notes-scratchpad-editor');
+  await expect(scratchpadHost).toHaveAttribute('data-editor-surface', 'scratchpad');
+  const scratchpad = scratchpadHost.locator('.cm-content');
+  await scratchpad.click();
+  await page.keyboard.type('> Scratchpad quote');
+  await expect(scratchpadHost.locator('.cm-styled-quote-line')).toContainText('Scratchpad quote');
+  await expect(scratchpad).not.toContainText('>');
+  await scratchpad.press('Enter');
+  await scratchpad.press('Enter');
+  await page.keyboard.type('Plain scratchpad');
+  await expect(scratchpadHost.locator('.cm-line', { hasText: 'Plain scratchpad' })).not.toHaveClass(/cm-styled-quote-line/);
+
+  // Workbench Scratchpad (explicit surface="workbench") also renders the quote without `>`.
+  await page.getByTestId('workbench-toggle').click();
+  await page.getByTestId('workbench-tab-scratchpad').click();
+  const workbenchHost = page.getByTestId('workbench-scratchpad-editor');
+  await expect(workbenchHost).toHaveAttribute('data-editor-surface', 'workbench');
+  await expect(workbenchHost.locator('.cm-styled-quote-line')).toContainText('Scratchpad quote');
+  await expect(workbenchHost.locator('.cm-content')).not.toContainText('>');
+});
+
+test('places the empty checklist caret at the exact post-checkbox text offset with zero sideways jump', async ({ page, context, origin, dataDir }) => {
+  const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'ChecklistCaret.md');
+  await writeFile(path, '- [ ] \n');
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/drive/rescan');
+  await page.goto('/notes');
+  await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^ChecklistCaret/ }).click();
+
+  const editor = page.getByRole('textbox', { name: 'Note editor' });
+  const saved = () => readFile(path, 'utf8');
+  await expect(editor.locator('.cm-styled-task-box input.cm-styled-task')).toBeVisible();
+
+  await editor.click();
+  await editor.press('ControlOrMeta+Home');
+  const cursor = page.locator('.notes-editor-host .cm-cursor-primary');
+  await expect(cursor).toBeVisible();
+
+  // Wait for CodeMirror's measure frame to paint the caret on line 1 (the checklist line), not stale line 2.
+  await expect.poll(() =>
+    page.evaluate(() => {
+      const line = document.querySelector<HTMLElement>('.notes-editor-host .cm-line.cm-styled-list-line');
+      const caret = document.querySelector<HTMLElement>('.notes-editor-host .cm-cursor-primary');
+      if (!line || !caret) return false;
+      const lineRect = line.getBoundingClientRect();
+      const caretRect = caret.getBoundingClientRect();
+      return caretRect.height > 0 && caretRect.top >= lineRect.top - 2 && caretRect.bottom <= lineRect.bottom + 2;
+    }),
+  ).toBe(true);
+
+  const beforeTyping = await page.evaluate(() => {
+    const box = document.querySelector<HTMLElement>('.notes-editor-host .cm-styled-task-box')!;
+    const input = box.querySelector<HTMLInputElement>('input.cm-styled-task')!;
+    const caret = document.querySelector<HTMLElement>('.notes-editor-host .cm-cursor-primary')!;
+    const boxStyle = getComputedStyle(box);
+    const inputStyle = getComputedStyle(input);
+    return {
+      boxRight: box.getBoundingClientRect().right,
+      inputRight: input.getBoundingClientRect().right,
+      caretLeft: caret.getBoundingClientRect().left,
+      boxPaddingRight: parseFloat(boxStyle.paddingRight),
+      inputMarginRight: parseFloat(inputStyle.marginRight),
+    };
+  });
+
+  // Spacing lives in .cm-styled-task-box padding (not outer margin on the checkbox), so the empty-line caret sits past the gap.
+  expect(beforeTyping.boxPaddingRight).toBeGreaterThan(2);
+  expect(beforeTyping.inputMarginRight).toBe(0);
+  expect(beforeTyping.caretLeft).toBeGreaterThan(beforeTyping.inputRight + 2);
+  expect(Math.abs(beforeTyping.caretLeft - beforeTyping.boxRight)).toBeLessThanOrEqual(1.5);
+
+  // Typing the first character must not shift the text start sideways relative to the empty-line caret.
+  await page.keyboard.type('Ship polish');
+  await expect.poll(saved).toBe('- [ ] Ship polish\n');
+
+  const firstCharLeft = await editor.locator('.cm-line.cm-styled-list-line').first().evaluate((line) => {
+    const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode as Text;
+      if (node.data.trim().length > 0) {
+        const range = document.createRange();
+        range.setStart(node, 0);
+        range.setEnd(node, 1);
+        return range.getBoundingClientRect().left;
+      }
+    }
+    return -1;
+  });
+
+  expect(firstCharLeft).toBeGreaterThan(0);
+  expect(Math.abs(firstCharLeft - beforeTyping.caretLeft)).toBeLessThanOrEqual(1.5);
+
+  // Verify clean rendering across all three Surface styles (inset, hybrid, flat) in dark and light modes.
+  for (const mode of ['light', 'dark'] as const) {
+    for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+      const boxWidth = await page.evaluate(({ nextMode, nextSurface }) => {
+        document.documentElement.dataset.mode = nextMode;
+        document.documentElement.dataset.surface = nextSurface;
+        const box = document.querySelector<HTMLElement>('.notes-editor-host .cm-styled-task-box');
+        return box ? box.getBoundingClientRect().width : 0;
+      }, { nextMode: mode, nextSurface: surface });
+      expect(boxWidth, `${mode}/${surface}`).toBeGreaterThan(16);
+    }
+  }
 });

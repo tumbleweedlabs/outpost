@@ -1600,14 +1600,29 @@
     font-weight: 700;
   }
 
+  .notes-editor-host .cm-styled-task-box {
+    display: inline-flex;
+    align-items: center;
+    box-sizing: border-box;
+    inline-size: var(--cm-list-marker, 1.6em);
+    padding-inline: 0.1em 0.45em;
+    margin: 0;
+    text-indent: 0;
+    vertical-align: -0.15em;
+  }
+
   .notes-editor-host .cm-styled-task {
     font-size: inherit;
     inline-size: 1.05em;
     block-size: 1.05em;
-    margin-inline: 0.1em 0.45em;
-    vertical-align: -0.15em;
+    margin: 0;
     accent-color: var(--accent);
     cursor: pointer;
+  }
+
+  .notes-editor-host .cm-styled-task:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
   }
 
   .notes-editor-host .cm-styled-list-mark {
