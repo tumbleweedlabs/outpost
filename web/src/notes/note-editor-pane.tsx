@@ -99,6 +99,7 @@ export function NoteEditorPane({
   const [mode, setMode] = useState<EditorMode>('styled');
   const [moveOpen, setMoveOpen] = useState(false);
   const { data: prefs } = useQuery(preferencesQuery(userID));
+  const editorWidth = prefs?.notes_editor_width ?? 'standard';
   const [insertTemplate, setInsertTemplate] = useState<(source: string) => void>();
   const openTemplate = useCallback((insert: (source: string) => void) => {
     setInsertTemplate(() => insert);
@@ -602,7 +603,7 @@ export function NoteEditorPane({
         <p className="notes-error-banner" role="alert">This browser could not store a recovery draft. Keep this note open until it saves.</p>
       )}
 
-      <div className="notes-editor-column" data-title-in-body={titleInBody || undefined}
+      <div className="notes-editor-column" data-editor-width={editorWidth} data-title-in-body={titleInBody || undefined}
         onBlur={(event) => {
           if (titleInBody && !event.currentTarget.contains(event.relatedTarget)) void renameFromHeading();
         }}>

@@ -36,6 +36,7 @@ type Preferences struct {
 	DriveRootLayout              string                     `json:"drive_root_layout" enum:"default,list,grid" doc:"Layout override for All Files."`
 	NotesLayout                  string                     `json:"notes_layout" enum:"compact,comfortable"`
 	NotesSort                    string                     `json:"notes_sort" enum:"modified,name,created"`
+	NotesEditorWidth             string                     `json:"notes_editor_width" enum:"standard,wide,full" doc:"Reading column width for Notes, standalone Drive Markdown, and full-pane Scratchpad."`
 	NotesAttachmentDestination   NotesAttachmentDestination `json:"notes_attachment_destination"`
 	NotesAutoUpdateLinks         bool                       `json:"notes_auto_update_links" doc:"Update incoming links when renaming or moving items in Outpost."`
 	NotesAttachmentSyntax        string                     `json:"notes_attachment_syntax" enum:"wiki,markdown"`
@@ -84,6 +85,7 @@ type PreferencePatch struct {
 	DriveRootLayout              *string                     `json:"drive_root_layout,omitempty" enum:"default,list,grid"`
 	NotesLayout                  *string                     `json:"notes_layout,omitempty" enum:"compact,comfortable"`
 	NotesSort                    *string                     `json:"notes_sort,omitempty" enum:"modified,name,created"`
+	NotesEditorWidth             *string                     `json:"notes_editor_width,omitempty" enum:"standard,wide,full"`
 	NotesAttachmentDestination   *NotesAttachmentDestination `json:"notes_attachment_destination,omitempty"`
 	NotesAutoUpdateLinks         *bool                       `json:"notes_auto_update_links,omitempty"`
 	NotesAttachmentSyntax        *string                     `json:"notes_attachment_syntax,omitempty" enum:"wiki,markdown"`
@@ -133,7 +135,7 @@ func (e *PreferenceConflict) Error() string { return "preferences have changed" 
 func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string) (Preferences, int64, error) {
 	prefs := Preferences{
 		Theme: "graphite", Mode: "system", Surface: "inset", DriveLayout: "list", DriveRootLayout: "default",
-		NotesLayout: "compact", NotesSort: "modified",
+		NotesLayout: "compact", NotesSort: "modified", NotesEditorWidth: "standard",
 		NotesAttachmentDestination: NotesAttachmentDestination{Location: "note_folder"},
 		NotesAttachmentSyntax:      "wiki",
 		NotesAutoUpdateLinks:       true,
@@ -170,6 +172,11 @@ func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string
 	}
 	if err := json.Unmarshal([]byte(row.Document), &prefs); err != nil {
 		return prefs, 0, err
+	}
+	switch prefs.NotesEditorWidth {
+	case "standard", "wide", "full":
+	default:
+		prefs.NotesEditorWidth = "standard"
 	}
 	if prefs.WorkbenchTaskColumns == nil {
 		prefs.WorkbenchTaskColumns = []string{}
@@ -299,6 +306,14 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 		}
 		if patch.NotesSort != nil {
 			prefs.NotesSort = *patch.NotesSort
+		}
+		if patch.NotesEditorWidth != nil {
+			switch *patch.NotesEditorWidth {
+			case "standard", "wide", "full":
+				prefs.NotesEditorWidth = *patch.NotesEditorWidth
+			default:
+				return fmt.Errorf("%w: invalid Notes editor width", ErrValidation)
+			}
 		}
 		if destination := patch.NotesAttachmentDestination; destination != nil {
 			switch destination.Location {
