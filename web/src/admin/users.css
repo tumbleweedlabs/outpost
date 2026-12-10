@@ -47,6 +47,11 @@
   .admin-users-phone-email { display: none; }
   .admin-users-email { overflow-wrap: anywhere; color: var(--text-secondary); }
   .admin-users-storage { @apply whitespace-nowrap tabular-nums; color: var(--text-secondary); }
+  .admin-users-storage[data-kind="invite"] {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    max-inline-size: 18rem;
+  }
   .admin-users-actions { @apply text-end; }
   .admin-users-chevron { @apply w-8 text-end; color: var(--text-muted); }
   .admin-users-chevron > svg { @apply inline-block; }
@@ -119,6 +124,50 @@
     color: var(--accent-text);
     text-decoration: underline;
     text-underline-offset: 2px;
+  }
+
+  .admin-users-storage-details {
+    @apply rounded-lg;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+  }
+  .admin-users-storage-details > summary {
+    @apply flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium;
+    min-block-size: var(--control-size);
+    list-style: none;
+    color: var(--text-primary);
+  }
+  .admin-users-storage-details > summary::-webkit-details-marker { display: none; }
+  .admin-users-storage-details > summary:hover { background: var(--bg-hover); }
+  .admin-users-storage-details > summary:focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: -2px;
+  }
+  .admin-users-storage-chevron {
+    @apply shrink-0;
+    color: var(--text-secondary);
+  }
+  .admin-users-storage-details[open] > summary .admin-users-storage-chevron {
+    rotate: 90deg;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .admin-users-storage-chevron { transition: rotate 0.15s ease; }
+  }
+  .admin-users-storage-summary-label { @apply min-w-0 flex-1; }
+  .admin-users-storage-summary-value {
+    @apply text-xs font-normal;
+    color: var(--text-secondary);
+  }
+  .admin-users-storage-summary-value[data-custom="true"] {
+    @apply font-medium;
+    color: var(--accent-text);
+  }
+  .admin-users-storage-body {
+    @apply grid min-w-0 gap-3 px-3 pb-3 pt-2.5;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+  .admin-users-storage-body .storage-fieldset {
+    background: var(--bg-canvas);
   }
 
   .admin-user-sheet { @apply grid gap-5; }

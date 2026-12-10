@@ -1,6 +1,26 @@
-import { admin, expect, openAdminUser, post, regularUser, test } from './instance';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { admin, blockExternalRequests, expect, openAdminUser, post, regularUser, test } from './instance';
+import { FakeS3Fixture } from './s3-fixture';
 
 const second = { email: 'second@example.test', password: 'outpost second user password', display_name: 'Second Person' };
+
+function invitePath(url: string) {
+  const parsed = new URL(url);
+  return parsed.pathname + parsed.hash;
+}
+
+function expireStepUp(dataDir: string) {
+  const database = new DatabaseSync(join(dataDir, 'outpost.db'));
+  try {
+    database.exec('PRAGMA busy_timeout = 5000');
+    database.prepare('UPDATE sessions SET step_up_at = ?').run(new Date(Date.now() - 16 * 60_000).toISOString());
+  } finally {
+    database.close();
+  }
+}
 
 function decodeQuotedPrintable(raw: string) {
   const split = raw.indexOf('\r\n\r\n');
@@ -37,6 +57,7 @@ test.describe('Users & invites at desktop size', () => {
     await expect(add.getByRole('radio', { name: /Create invite link/ })).toBeChecked();
     await expect(add.getByRole('checkbox', { name: 'Email invite link to user' })).toHaveCount(0);
     await expect(add.getByTestId('invite-email-off-note')).toContainText('Email delivery');
+    await expect(add.getByTestId('add-user-storage-details')).not.toHaveAttribute('open', '');
     await add.getByLabel('Their email').fill('invitee@example.test');
     await add.getByRole('button', { name: 'Create invite link' }).click();
     const result = page.getByTestId('invite-link-result');
@@ -47,6 +68,7 @@ test.describe('Users & invites at desktop size', () => {
     await result.getByRole('button', { name: 'Done' }).click();
     const invite = page.getByTestId('admin-invite-row').filter({ hasText: 'invitee@example.test' });
     await expect(invite).toContainText('Pending');
+    await expect(invite).toContainText('Instance default');
 
     // A lost link is renewed atomically through /renew, replacing the old invite.
     const renewResponse = page.waitForResponse(
@@ -121,6 +143,293 @@ test.describe('Users & invites at desktop size', () => {
     await other.getByRole('button', { name: 'Make admin' }).click();
     await page.getByRole('alertdialog').getByRole('button', { name: 'Make admin' }).click();
     await expect(other.getByRole('button', { name: 'Revoke admin' })).toBeEnabled();
+  });
+
+  test('assigns Local and S3 storage on invites, handles step-up, renews without losing storage, and redeems onto pre-populated files', async ({ page, context, browser, origin, dataDir }) => {
+    await post(context, origin, '/auth/setup', admin);
+    const localDir = await mkdtemp(join(tmpdir(), 'outpost-invite-local-'));
+    const s3 = new FakeS3Fixture();
+    await s3.start();
+    const localUserContext = await browser.newContext({ baseURL: origin, serviceWorkers: 'block' });
+    const s3UserContext = await browser.newContext({ baseURL: origin, serviceWorkers: 'block' });
+    try {
+      await blockExternalRequests(localUserContext, origin);
+      await blockExternalRequests(s3UserContext, origin);
+      await mkdir(join(localDir, 'Reports'));
+      await writeFile(join(localDir, 'Reports', 'LocalWelcome.txt'), 'Pre-populated local invite file');
+      s3.put('invited/Notes/S3Welcome.txt', 'Pre-populated S3 invite object');
+
+      await page.goto('/admin/users');
+
+      // 1. Default-storage invites and renewals stay step-up-free even when step-up has expired.
+      expireStepUp(dataDir);
+      await page.getByRole('button', { name: 'Add user' }).click();
+      const add = page.getByTestId('add-user-dialog');
+      await expect(add.getByTestId('add-user-storage-details')).not.toHaveAttribute('open', '');
+      await add.getByLabel('Their email').fill('plain-invitee@example.test');
+      await add.getByRole('button', { name: 'Create invite link' }).click();
+      await expect(page.getByTestId('step-up-dialog')).toHaveCount(0);
+      await expect(page.getByTestId('invite-link-result')).toBeVisible();
+      await page.getByTestId('invite-link-result').getByRole('button', { name: 'Done' }).click();
+      const plainRow = page.getByTestId('admin-invite-row').filter({ hasText: 'plain-invitee@example.test' });
+      await expect(plainRow).toContainText('Instance default');
+
+      const plainRenew = page.waitForResponse(
+        (res) => res.request().method() === 'POST' && /\/api\/v1\/admin\/invites\/[^/]+\/renew$/.test(new URL(res.url()).pathname),
+      );
+      await plainRow.getByRole('button', { name: 'New link' }).click();
+      expect((await plainRenew).status()).toBe(201);
+      await expect(page.getByTestId('step-up-dialog')).toHaveCount(0);
+      await page.getByTestId('invite-link-result').getByRole('button', { name: 'Done' }).click();
+
+      // 2. Local directory invite prompts for step-up when aged, surfaces validation & overlap errors, renews with step-up, and redeems onto files.
+      await page.getByRole('button', { name: 'Add user' }).click();
+      await add.getByLabel('Their email').fill('local-invitee@example.test');
+      const details = add.getByTestId('add-user-storage-details');
+      await details.locator('summary').click();
+      await expect(details.getByRole('radio', { name: 'Instance default' })).toBeChecked();
+      await details.getByRole('radio', { name: 'Local directory' }).check();
+      const pathInput = details.getByLabel('Local directory override');
+      await pathInput.fill('relative-path');
+      await add.getByRole('button', { name: 'Create invite link' }).click();
+
+      // Step-up prompts seamlessly before the custom-storage invite request runs.
+      const stepUp = page.getByTestId('step-up-dialog');
+      await expect(stepUp).toBeVisible();
+      await stepUp.getByLabel('Current password').fill(admin.password);
+      await stepUp.getByRole('button', { name: 'Verify and continue' }).click();
+      await expect(stepUp).toHaveCount(0);
+
+      // Invalid relative path surfaces inline (422) and focuses the path field.
+      await expect(pathInput).toBeFocused();
+      await expect(pathInput).toHaveAttribute('aria-invalid', 'true');
+      await expect(add.getByRole('alert')).toContainText(/absolute path/i);
+
+      // Valid local directory succeeds.
+      await pathInput.fill(localDir);
+      await add.getByRole('button', { name: 'Create invite link' }).click();
+      const result = page.getByTestId('invite-link-result');
+      const firstLocalLink = await result.getByLabel('Copy invite link').inputValue();
+      expect(firstLocalLink).toMatch(/\/invite#/);
+      await result.getByRole('button', { name: 'Done' }).click();
+
+      const localRow = page.getByTestId('admin-invite-row').filter({ hasText: 'local-invitee@example.test' });
+      await expect(localRow).toContainText(`Local: ${localDir}`);
+
+      // Overlapping local directory surfaces 409 inline in the dialog.
+      await page.getByRole('button', { name: 'Add user' }).click();
+      await add.getByLabel('Their email').fill('overlap-invitee@example.test');
+      await add.getByTestId('add-user-storage-details').locator('summary').click();
+      await add.getByRole('radio', { name: 'Local directory' }).check();
+      const overlapPathInput = add.getByLabel('Local directory override');
+      await overlapPathInput.fill(localDir);
+      const overlapResp = page.waitForResponse(
+        (res) => res.request().method() === 'POST' && new URL(res.url()).pathname === '/api/v1/admin/invites',
+      );
+      await add.getByRole('button', { name: 'Create invite link' }).click();
+      expect((await overlapResp).status()).toBe(409);
+      await expect(overlapPathInput).toBeFocused();
+      await expect(overlapPathInput).toHaveAttribute('aria-invalid', 'true');
+      await expect(overlapPathInput).toHaveAccessibleDescription(/overlap/i);
+      await expect(add.getByRole('alert')).toContainText(/overlap/i);
+      await page.keyboard.press('Escape');
+      await expect(add).toHaveCount(0);
+
+      // Renewing a custom-storage invite prompts for step-up when aged and preserves the assigned storage.
+      expireStepUp(dataDir);
+      await localRow.getByRole('button', { name: 'New link' }).click();
+      await expect(stepUp).toBeVisible();
+      await stepUp.getByLabel('Current password').fill(admin.password);
+      const localRenew = page.waitForResponse(
+        (res) => res.request().method() === 'POST' && /\/api\/v1\/admin\/invites\/[^/]+\/renew$/.test(new URL(res.url()).pathname),
+      );
+      await stepUp.getByRole('button', { name: 'Verify and continue' }).click();
+      expect((await localRenew).status()).toBe(201);
+      const renewedLocalLink = await result.getByLabel('Copy invite link').inputValue();
+      expect(renewedLocalLink).toMatch(/\/invite#/);
+      expect(renewedLocalLink).not.toBe(firstLocalLink);
+      await result.getByRole('button', { name: 'Done' }).click();
+      await expect(localRow).toContainText(`Local: ${localDir}`);
+
+      // Redeem the renewed local invite and verify pre-populated files are browsable in Drive.
+      const localUserPage = await localUserContext.newPage();
+      await localUserPage.goto(invitePath(renewedLocalLink));
+      const inviteForm = localUserPage.getByTestId('invite-form');
+      await inviteForm.getByLabel('Password').fill('local invitee password');
+      await inviteForm.getByRole('button', { name: 'Accept invitation' }).click();
+      await expect(localUserPage.getByRole('status')).toContainText('Your account is ready.');
+      await post(localUserContext, origin, '/auth/login', { identifier: 'local-invitee@example.test', password: 'local invitee password' });
+      await localUserPage.goto('/drive');
+      await localUserPage.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
+      await expect(localUserPage.getByRole('cell', { name: 'LocalWelcome.txt', exact: true })).toBeVisible();
+
+      // 3. S3 invite verifies live preview, ADR-0021 permissions, 502 error handling, Storage column summary, renewal, and redemption.
+      await page.getByRole('button', { name: 'Add user' }).click();
+      await add.getByLabel('Their email').fill('s3-invitee@example.test');
+      await add.getByTestId('add-user-storage-details').locator('summary').click();
+      await add.getByRole('radio', { name: 'S3-compatible storage' }).check();
+      await add.getByLabel('Endpoint URL').fill(s3.endpoint);
+      await add.getByLabel('Region').fill(s3.region);
+      await add.getByLabel('Bucket', { exact: true }).fill(s3.bucket);
+      await expect(add.getByText(`${s3.bucket}/ (bucket root)`, { exact: true })).toBeVisible();
+      await add.getByLabel('Prefix (optional)').fill('invited');
+      await expect(add.getByText(`${s3.bucket}/invited`, { exact: true })).toBeVisible();
+      const write = add.getByRole('checkbox', { name: 'Write', exact: true });
+      const remove = add.getByRole('checkbox', { name: 'Delete', exact: true });
+      await expect(remove).toBeDisabled();
+      await write.check();
+      await remove.check();
+      await write.uncheck();
+      await expect(remove).not.toBeChecked();
+      await expect(remove).toBeDisabled();
+      await write.check();
+      await add.getByRole('checkbox', { name: 'Use path-style bucket URLs' }).check();
+
+      // Invalid S3 credentials surface 502 verification error inline without falsely flagging Endpoint URL.
+      await add.getByLabel('Access key ID').fill('INVALIDKEY');
+      await add.getByLabel('Secret access key').fill('invalid-secret');
+      const badS3Resp = page.waitForResponse(
+        (res) => res.request().method() === 'POST' && new URL(res.url()).pathname === '/api/v1/admin/invites',
+      );
+      await add.getByRole('button', { name: 'Create invite link' }).click();
+      expect((await badS3Resp).status()).toBe(502);
+      await expect(add.getByRole('alert')).toContainText(/S3|connect|read|permission|denied/i);
+      await expect(add.getByLabel('Endpoint URL')).not.toHaveAttribute('aria-invalid', 'true');
+
+      // Valid S3 credentials create the invite.
+      await add.getByLabel('Access key ID').fill(s3.accessKey);
+      await add.getByLabel('Secret access key').fill(s3.secretKey);
+      await add.getByRole('button', { name: 'Create invite link' }).click();
+      const firstS3Link = await result.getByLabel('Copy invite link').inputValue();
+      expect(firstS3Link).toMatch(/\/invite#/);
+      await result.getByRole('button', { name: 'Done' }).click();
+
+      const s3Row = page.getByTestId('admin-invite-row').filter({ hasText: 's3-invitee@example.test' });
+      await expect(s3Row).toContainText(`S3: ${s3.bucket}/invited`);
+
+      // Renew S3 invite without losing its storage assignment.
+      const s3Renew = page.waitForResponse(
+        (res) => res.request().method() === 'POST' && /\/api\/v1\/admin\/invites\/[^/]+\/renew$/.test(new URL(res.url()).pathname),
+      );
+      await s3Row.getByRole('button', { name: 'New link' }).click();
+      expect((await s3Renew).status()).toBe(201);
+      const renewedS3Link = await result.getByLabel('Copy invite link').inputValue();
+      expect(renewedS3Link).toMatch(/\/invite#/);
+      expect(renewedS3Link).not.toBe(firstS3Link);
+      await result.getByRole('button', { name: 'Done' }).click();
+      await expect(s3Row).toContainText(`S3: ${s3.bucket}/invited`);
+
+      // Redeem S3 invite and verify pre-populated objects are browsable in Drive.
+      const s3UserPage = await s3UserContext.newPage();
+      await s3UserPage.goto(invitePath(renewedS3Link));
+      const s3InviteForm = s3UserPage.getByTestId('invite-form');
+      await s3InviteForm.getByLabel('Password').fill('s3 invitee password');
+      await s3InviteForm.getByRole('button', { name: 'Accept invitation' }).click();
+      await expect(s3UserPage.getByRole('status')).toContainText('Your account is ready.');
+      await post(s3UserContext, origin, '/auth/login', { identifier: 's3-invitee@example.test', password: 's3 invitee password' });
+      await s3UserPage.goto('/drive');
+      await s3UserPage.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Notes', exact: true }).click();
+      await expect(s3UserPage.getByRole('cell', { name: 'S3Welcome.txt', exact: true })).toBeVisible();
+
+      // Empty-prefix S3 invite renders cleanly as "S3: <bucket>" (without a trailing slash).
+      const rootS3 = new FakeS3Fixture();
+      await rootS3.start();
+      try {
+        await page.getByRole('button', { name: 'Add user' }).click();
+        await add.getByLabel('Their email').fill('s3-root-invitee@example.test');
+        await add.getByTestId('add-user-storage-details').locator('summary').click();
+        await add.getByRole('radio', { name: 'S3-compatible storage' }).check();
+        await add.getByLabel('Endpoint URL').fill(rootS3.endpoint);
+        await add.getByLabel('Region').fill(rootS3.region);
+        await add.getByLabel('Bucket', { exact: true }).fill(rootS3.bucket);
+        await add.getByRole('checkbox', { name: 'Use path-style bucket URLs' }).check();
+        await add.getByLabel('Access key ID').fill(rootS3.accessKey);
+        await add.getByLabel('Secret access key').fill(rootS3.secretKey);
+        await add.getByRole('button', { name: 'Create invite link' }).click();
+        await expect(result.getByLabel('Copy invite link')).toHaveValue(/\/invite#/);
+        await result.getByRole('button', { name: 'Done' }).click();
+        const rootS3Row = page.getByTestId('admin-invite-row').filter({ hasText: 's3-root-invitee@example.test' });
+        await expect(rootS3Row.locator('.admin-users-storage')).toHaveText(`S3: ${rootS3.bucket}`);
+      } finally {
+        await rootS3.close();
+      }
+    } finally {
+      await localUserContext.close();
+      await s3UserContext.close();
+      await s3.close();
+      await rm(localDir, { force: true, recursive: true });
+    }
+  });
+
+  test('creates a direct user with a custom local storage location and verifies immediate Drive access', async ({ page, context, browser, origin }) => {
+    await post(context, origin, '/auth/setup', admin);
+    const directDir = await mkdtemp(join(tmpdir(), 'outpost-direct-local-'));
+    const userContext = await browser.newContext({ baseURL: origin, serviceWorkers: 'block' });
+    try {
+      await blockExternalRequests(userContext, origin);
+      await mkdir(join(directDir, 'Projects'));
+      await writeFile(join(directDir, 'Projects', 'DirectPlan.txt'), 'Pre-populated direct user file');
+
+      await page.goto('/admin/users');
+      await page.getByRole('button', { name: 'Add user' }).click();
+      const add = page.getByTestId('add-user-dialog');
+      await add.getByRole('radio', { name: /Create with a password/ }).check();
+      const form = add.getByTestId('create-user-form');
+      await form.getByLabel('Email').fill('direct-storage@example.test');
+      await form.getByLabel('Display name (optional)').fill('Direct Storage User');
+      await form.getByLabel('Password').fill('direct storage password');
+
+      const details = form.getByTestId('add-user-storage-details');
+      await expect(details).not.toHaveAttribute('open', '');
+      await details.locator('summary').click();
+      await expect(details.getByRole('radio', { name: 'Instance default' })).toBeChecked();
+      await details.getByRole('radio', { name: 'Local directory' }).check();
+      await details.getByLabel('Local directory override').fill(directDir);
+      await form.getByRole('button', { name: 'Create user' }).click();
+      await expect(add).toHaveCount(0);
+      await expect(page.getByTestId('admin-user-row').filter({ hasText: 'direct-storage@example.test' })).toBeVisible();
+
+      // Verify Add user storage disclosure renders cleanly across all three Surface styles in light and dark mode.
+      await page.getByRole('button', { name: 'Add user' }).click();
+      const surfaceDetails = add.getByTestId('add-user-storage-details');
+      await surfaceDetails.locator('summary').click();
+      await surfaceDetails.getByRole('radio', { name: 'S3-compatible storage' }).check();
+      const modeBackgrounds = new Map<string, string>();
+      for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+        for (const colorMode of ['light', 'dark'] as const) {
+          await page.evaluate(({ s, m }) => {
+            document.documentElement.dataset.surface = s;
+            document.documentElement.dataset.mode = m;
+          }, { s: surface, m: colorMode });
+          await expect(surfaceDetails).toBeVisible();
+          const metrics = await surfaceDetails.evaluate((el) => {
+            const style = getComputedStyle(el);
+            const summaryStyle = getComputedStyle(el.querySelector('summary')!);
+            return {
+              overflow: el.scrollWidth > el.clientWidth + 1,
+              background: style.backgroundColor,
+              color: summaryStyle.color,
+            };
+          });
+          expect(metrics.overflow, `${surface}/${colorMode} should not overflow horizontally`).toBe(false);
+          expect(metrics.color, `${surface}/${colorMode} summary text should differ from background`).not.toBe(metrics.background);
+          modeBackgrounds.set(`${surface}:${colorMode}`, metrics.background);
+        }
+        expect(modeBackgrounds.get(`${surface}:light`), `${surface} light and dark backgrounds should differ`).not.toBe(modeBackgrounds.get(`${surface}:dark`));
+      }
+      await page.keyboard.press('Escape');
+      await expect(add).toHaveCount(0);
+
+      // New user immediately sees pre-populated files in Drive.
+      await post(userContext, origin, '/auth/login', { identifier: 'direct-storage@example.test', password: 'direct storage password' });
+      const userPage = await userContext.newPage();
+      await userPage.goto('/drive');
+      await userPage.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Projects', exact: true }).click();
+      await expect(userPage.getByRole('cell', { name: 'DirectPlan.txt', exact: true })).toBeVisible();
+    } finally {
+      await userContext.close();
+      await rm(directDir, { force: true, recursive: true });
+    }
   });
 });
 
