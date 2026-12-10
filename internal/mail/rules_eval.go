@@ -61,6 +61,7 @@ type RuleEvalMessage struct {
 	Cc              []MailAddress
 	Subject         string
 	TextBody        string
+	BodyUnavailable bool
 	HasAttachments  bool
 	ListID          string
 	ListUnsubscribe string
@@ -118,6 +119,9 @@ func EvaluateRuleCondition(cond MailRuleCondition, msg RuleEvalMessage) bool {
 	case RuleFieldSubject:
 		return matchTextValue(msg.Subject, cond.Operator, cond.Value)
 	case RuleFieldBody:
+		if msg.BodyUnavailable {
+			return false
+		}
 		return matchTextValue(msg.TextBody, cond.Operator, cond.Value)
 	case RuleFieldHasAttachment:
 		return matchBoolOperator(msg.HasAttachments, cond.Operator)

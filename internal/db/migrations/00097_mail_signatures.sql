@@ -1,8 +1,8 @@
 -- +goose Up
 -- Workspace-wide named email signatures (sig_...). Sending Identities point to
 -- signatures for new messages and replies/forwards via new_signature_id and
--- reply_signature_id; the legacy signature_* columns on mail_identities stay
--- dormant until Part 2 switches reads and writes over.
+-- reply_signature_id; the legacy signature_* columns on mail_identities remain
+-- unused and are kept only to avoid a SQLite table rebuild / preserve rollback.
 CREATE TABLE mail_signatures (
     id TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,

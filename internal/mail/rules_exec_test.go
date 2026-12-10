@@ -901,3 +901,93 @@ func TestRulesExecGetMessageOnDemandListID(t *testing.T) {
 		t.Fatal("expected plain message blob SHA to be cached in noListHeaders after first open")
 	}
 }
+
+func TestRulesExecUnfetchedBodyNeverMatches(t *testing.T) {
+	f := newRuleExecFixture(t)
+	acct := f.account("imap", "Primary", "imap-unfetched@example.test")
+	inbox := f.folder(acct, "INBOX", RoleInbox, true)
+	trash := f.folder(acct, "Trash", RoleTrash, true)
+
+	// Seed an older message whose body was never fetched (body_fetched = 0, text_body = '').
+	unfetchedID := f.message(seedMsgOpts{
+		accountID: acct,
+		folderID:  inbox,
+		fromAddr:  "archive@example.test",
+		subject:   "Old unfetched email",
+		body:      "",
+	})
+	f.exec(`UPDATE mail_messages SET body_fetched = 0 WHERE id = ?`, unfetchedID)
+
+	// Seed a fetched message whose body is genuinely empty (body_fetched = 1, text_body = '').
+	fetchedEmptyID := f.message(seedMsgOpts{
+		accountID: acct,
+		folderID:  inbox,
+		fromAddr:  "empty@example.test",
+		subject:   "Fetched empty email",
+		body:      "",
+	})
+
+	// Seed a fetched message containing "keep".
+	keepID := f.message(seedMsgOpts{
+		accountID: acct,
+		folderID:  inbox,
+		fromAddr:  "keep@example.test",
+		subject:   "Keep me",
+		body:      "Please keep this receipt",
+	})
+
+	// Destructive not_contains rule must NOT match or trash the unfetched message,
+	// while still matching the genuinely fetched empty-body message.
+	notContainsRule, err := f.svc.CreateRule(t.Context(), f.wsID, f.userID, CreateMailRuleParams{
+		Name:       "Trash unless body says keep",
+		MatchMode:  RuleMatchAll,
+		Conditions: []MailRuleCondition{{Field: RuleFieldBody, Operator: RuleOpNotContains, Value: "keep"}},
+		Actions:    []MailRuleAction{{Type: RuleActionTrash}},
+	})
+	if err != nil {
+		t.Fatalf("CreateRule not_contains: %v", err)
+	}
+
+	dry, err := f.svc.RunRule(t.Context(), f.wsID, f.userID, notContainsRule.ID, true)
+	if err != nil {
+		t.Fatalf("RunRule dry_run: %v", err)
+	}
+	if dry.MatchedCount != 1 {
+		t.Fatalf("dry.MatchedCount = %d, want 1 (only fetchedEmptyID; unfetchedID must not match)", dry.MatchedCount)
+	}
+
+	res, err := f.svc.RunRule(t.Context(), f.wsID, f.userID, notContainsRule.ID, false)
+	if err != nil {
+		t.Fatalf("RunRule apply: %v", err)
+	}
+	if res.MatchedCount != 1 || res.AppliedCount != 1 {
+		t.Fatalf("RunRule apply = %+v, want matched=1 applied=1", res)
+	}
+	if got := f.mustGetMessage(unfetchedID).FolderID; got != inbox {
+		t.Fatalf("unfetched message moved to %s, want it left safely in inbox %s", got, inbox)
+	}
+	if got := f.mustGetMessage(fetchedEmptyID).FolderID; got != trash {
+		t.Fatalf("fetchedEmptyID folder = %s, want trash %s", got, trash)
+	}
+	if got := f.mustGetMessage(keepID).FolderID; got != inbox {
+		t.Fatalf("keepID folder = %s, want inbox %s", got, inbox)
+	}
+
+	// contains rule must also return false for unfetched bodies.
+	containsRule, err := f.svc.CreateRule(t.Context(), f.wsID, f.userID, CreateMailRuleParams{
+		Name:       "Star receipts",
+		MatchMode:  RuleMatchAll,
+		Conditions: []MailRuleCondition{{Field: RuleFieldBody, Operator: RuleOpContains, Value: "receipt"}},
+		Actions:    []MailRuleAction{{Type: RuleActionStar}},
+	})
+	if err != nil {
+		t.Fatalf("CreateRule contains: %v", err)
+	}
+	dryContains, err := f.svc.RunRule(t.Context(), f.wsID, f.userID, containsRule.ID, true)
+	if err != nil {
+		t.Fatalf("RunRule contains dry_run: %v", err)
+	}
+	if dryContains.MatchedCount != 1 {
+		t.Fatalf("dryContains.MatchedCount = %d, want 1 (only keepID)", dryContains.MatchedCount)
+	}
+}
