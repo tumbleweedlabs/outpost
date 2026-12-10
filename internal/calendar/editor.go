@@ -148,6 +148,12 @@ func conferenceHasFeature(params ical.Params, feature string) bool {
 	return false
 }
 
+// CleanConferenceURL validates and returns a trimmed HTTP or HTTPS meeting URL
+// without embedded credentials or control characters, or empty when invalid.
+func CleanConferenceURL(raw string) string {
+	return httpConferenceURL(raw)
+}
+
 func httpConferenceURL(raw string) string {
 	value := strings.TrimSpace(raw)
 	if value == "" || strings.ContainsAny(value, "\r\n\t ") {

@@ -649,6 +649,7 @@ type MailDraft struct {
 	PendingSyncMessageID string `json:"pending_sync_message_id"`
 	PlainText            bool   `json:"plain_text"`
 	IdentityID           string `json:"identity_id"`
+	CalendarInviteJson   string `json:"calendar_invite_json"`
 }
 
 type MailDraftAttachment struct {
@@ -831,6 +832,8 @@ type MailOutbox struct {
 	RemoteDraftMessageID        string `json:"remote_draft_message_id"`
 	RemoteDraftPendingMessageID string `json:"remote_draft_pending_message_id"`
 	Scheduled                   bool   `json:"scheduled"`
+	CalendarEventState          string `json:"calendar_event_state"`
+	CalendarEventIcal           string `json:"calendar_event_ical"`
 }
 
 type MailPop3Seen struct {
