@@ -2185,7 +2185,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get every message of a mail conversation once, newest first */
+        /** Get every non-draft message of a mail conversation once and its linked drafts, newest first */
         get: operations["getMailConversation"];
         put?: never;
         post?: never;
@@ -7328,6 +7328,8 @@ export interface components {
         };
         MailConversation: {
             account_id: string;
+            /** @description Deduplicated drafts linked to this conversation, newest first. */
+            drafts: components["schemas"]["MailThreadDraftResource"][];
             id: string;
             messages: components["schemas"]["MailConversationMessage"][] | null;
             subject: string;
@@ -7476,6 +7478,8 @@ export interface components {
             /** @description The message this draft replies to or forwards (msg_...), or empty. */
             source_message_id: string;
             subject: string;
+            /** @description Conversation this draft belongs to (thr_...), or empty for a standalone draft. */
+            thread_id?: string;
             to: components["schemas"]["MailAddress"][] | null;
             updated_at: string;
         };
@@ -8021,6 +8025,25 @@ export interface components {
             moved: components["schemas"]["MovedMessage"][] | null;
             /** @description When the conversations come back to the Inbox. */
             wake_at?: string;
+        };
+        MailThreadDraftResource: {
+            cc: components["schemas"]["MailAddress"][];
+            /** @description Draft identifier (drf_...) for kind=draft or synced message identifier (msg_...) for kind=message. */
+            id: string;
+            /**
+             * @description Whether this draft lives in Outpost (draft) or is an unowned remote copy in Drafts (message).
+             * @enum {string}
+             */
+            kind: "draft" | "message";
+            snippet: string;
+            /**
+             * @description reply, reply_all, forward, or empty for a remote draft.
+             * @enum {string}
+             */
+            source_kind: "" | "reply" | "reply_all" | "forward";
+            subject: string;
+            to: components["schemas"]["MailAddress"][];
+            updated_at: string;
         };
         MailUnsnoozeRequest: {
             /** @description Snoozed conversations (thr_...). */

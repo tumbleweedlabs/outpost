@@ -649,6 +649,7 @@ type MailDraft struct {
 	PendingSyncMessageID string `json:"pending_sync_message_id"`
 	PlainText            bool   `json:"plain_text"`
 	IdentityID           string `json:"identity_id"`
+	ThreadID             string `json:"thread_id"`
 }
 
 type MailDraftAttachment struct {
