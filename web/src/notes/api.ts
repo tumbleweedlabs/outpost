@@ -176,10 +176,6 @@ export async function saveScratchpadRequest(content: string, etag: string): Prom
   return requireData(result);
 }
 
-export async function openTodayRequest(): Promise<NoteDocument> {
-  return requireData(await apiClient.POST('/api/v1/notes/today', { body: { time_zone: localTimeZone() } }));
-}
-
 export async function renderNoteTemplate(itemID: string, templateID: string): Promise<string> {
   const data = requireData(await apiClient.POST('/api/v1/notes/{id}/template', {
     params: { path: { id: itemID } },

@@ -43,7 +43,7 @@ var (
 		"meridian", "northstar", "orchard", "pinnacle", "redwood",
 	}
 	seedNoteFolders = []string{
-		"Projects", "Daily", "People", "Reference", "Meetings",
+		"Projects", "People", "Reference", "Meetings",
 		"Architecture", "Journal", "Ideas", "Playbooks", "Archive",
 	}
 	seedNoteTags = []string{

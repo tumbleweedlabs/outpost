@@ -3594,23 +3594,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/notes/today": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Open or create the Note for the current local date */
-        post: operations["openTodayNote"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/notes/{id}": {
         parameters: {
             query?: never;
@@ -8391,10 +8374,6 @@ export interface components {
         OidcStartOutputBody: {
             authorization_url: string;
         };
-        OpenTodayInputBody: {
-            /** @description IANA time zone for the local calendar day. Defaults to UTC. */
-            time_zone?: string;
-        };
         PageAddressBook: {
             /** @description True when additional items exist beyond this page. */
             has_more: boolean;
@@ -8615,9 +8594,9 @@ export interface components {
             /** @enum {string} */
             notes_attachment_syntax?: "wiki" | "markdown";
             notes_auto_update_links?: boolean;
-            /** @description Daily Note destination ID. An empty string restores the default. */
+            /** @description Deprecated no-op (Daily Notes removed); accepted and ignored for backward compatibility. */
             notes_daily_folder_id?: string;
-            /** @description Starter template ID. An empty string clears the starter. */
+            /** @description Deprecated no-op (Daily Notes removed); accepted and ignored for backward compatibility. */
             notes_daily_template_id?: string;
             /** @enum {string} */
             notes_layout?: "compact" | "comfortable";
@@ -8726,10 +8705,6 @@ export interface components {
             notes_attachment_syntax: "wiki" | "markdown";
             /** @description Update incoming links when renaming or moving items in Outpost. */
             notes_auto_update_links: boolean;
-            /** @description Destination inside a registered Note Folder. Defaults to the first registered Note Folder. */
-            notes_daily_folder_id?: string;
-            /** @description Markdown template used to start a new Daily Note. */
-            notes_daily_template_id?: string;
             /** @enum {string} */
             notes_layout: "compact" | "comfortable";
             /** @enum {string} */
@@ -32631,86 +32606,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NoteTagList"];
-                };
-            };
-            /** @description Unprocessable Entity */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Internal Server Error */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Service Unavailable */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-        };
-    };
-    openTodayNote: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["OpenTodayInputBody"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    "Cache-Control"?: string;
-                    ETag?: string;
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NoteDocument"];
-                };
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Request Entity Too Large */
-            413: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             /** @description Unprocessable Entity */

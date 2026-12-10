@@ -34,8 +34,6 @@ export function useNotesPreferences(userID: string) {
       save.mutateAsync({ notes_attachment_destination: destination }),
     setAttachmentSyntax: (syntax: AttachmentSyntax) => save.mutate({ notes_attachment_syntax: syntax }),
     templatesFolderID: preferences?.notes_templates_folder_id,
-    dailyFolderID: preferences?.notes_daily_folder_id,
-    dailyTemplateID: preferences?.notes_daily_template_id ?? '',
     disabled: !preferences || save.isPending,
     error: save.error ?? error,
     setLayout: (layout: NotesLayout) => save.mutate({ notes_layout: layout }),

@@ -42,7 +42,6 @@ import { TagBrowser } from './tag-browser';
 import { isNoteSearchActive, NoteSearchResultList, type NoteSearchParams } from './search';
 import { toggleNoteSearchTag } from './search-query';
 import { NoteTemplateDialog } from './templates';
-import { useToday } from './today';
 import { useMediaQuery } from './use-media-query';
 import '../drive/drive.css';
 import './notes.css';
@@ -126,7 +125,6 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
 
   const indexing = isIndexing(foldersQuery.error);
   const searching = isNoteSearchActive(search);
-  const today = useToday(userID);
 
   const listParentID = view.kind === 'folder' ? view.folder.id : undefined;
   const notesQuery = useNotesList(userID, prefs.sort, listParentID, Boolean(listParentID), true, Boolean(root) && !deletedView);
@@ -318,7 +316,6 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const notesCreateRef = useRef({
     newNote: (_seed?: CreateActionSeed) => {},
     newFolder: (_seed?: CreateActionSeed) => {},
-    today: () => {},
     fromTemplate: () => {},
   });
   notesCreateRef.current = {
@@ -334,12 +331,6 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
         setNewFolderDialog({ parent: folderTargetParent, title: 'New folder' });
       }
     },
-    today: () => {
-      if ((canWrite || readOnly) && root && !today.isPending && !indexing) {
-        setPickerOpen(false);
-        today.mutate();
-      }
-    },
     fromTemplate: () => {
       if (canWrite && prefs.templatesFolderID && noteTargetParent && !indexing) {
         setTemplateParent(noteTargetParent.id);
@@ -349,7 +340,6 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   useEffect(() => registerCreateHandlers({
     'notes.newNote': (seed) => notesCreateRef.current.newNote(seed),
     'notes.newFolder': (seed) => notesCreateRef.current.newFolder(seed),
-    'notes.today': () => notesCreateRef.current.today(),
     'notes.fromTemplate': () => notesCreateRef.current.fromTemplate(),
   }), []);
 
@@ -357,13 +347,12 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     useCreateRegistry.getState().setPillarAvailability('notes', {
       'notes.newNote': { disabled: !canWrite || !noteTargetParent || createNote.isPending || indexing },
       'notes.newFolder': { disabled: !canWrite || !folderTargetParent || indexing },
-      'notes.today': { disabled: !(canWrite || readOnly) || !root || today.isPending || indexing },
       'notes.fromTemplate': {
         hidden: !prefs.templatesFolderID,
         disabled: !canWrite || !noteTargetParent || indexing,
       },
     });
-  }, [canWrite, readOnly, root, noteTargetParent, folderTargetParent, createNote.isPending, today.isPending, indexing, prefs.templatesFolderID]);
+  }, [canWrite, noteTargetParent, folderTargetParent, createNote.isPending, indexing, prefs.templatesFolderID]);
   useEffect(() => () => useCreateRegistry.getState().clearPillarAvailability('notes'), []);
 
   const pendingCreate = useCreateRegistry((s) => s.pendingRequest);
@@ -375,9 +364,6 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     } else if (pendingCreate.action === 'notes.newFolder') {
       useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
       notesCreateRef.current.newFolder(pendingCreate.seed);
-    } else if (pendingCreate.action === 'notes.today') {
-      useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
-      notesCreateRef.current.today();
     } else if (pendingCreate.action === 'notes.fromTemplate') {
       useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
       notesCreateRef.current.fromTemplate();
@@ -976,8 +962,6 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
       scratchpadSelected={scratchpadView && !foldersScreen}
       onScratchpad={openScratchpad}
       deletedSelected={deletedView && !foldersScreen} onDeleted={root ? () => showView('deleted') : undefined}
-      today={(canWrite || readOnly) && root ? () => { setPickerOpen(false); today.mutate(); } : undefined}
-      todayPending={today.isPending || indexing}
       newFolderParent={canWrite ? folderParent : undefined}
       onFolderCreated={(folder) => {
         void refresh();
@@ -997,7 +981,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   // While searching, the list shows results, not the selected folder's notes.
   const title = deletedView ? 'Recently deleted' : searching ? 'Search' : view.kind === 'all' ? 'All notes' : view.folder.name;
   const count = view.kind === 'all' ? totalCount : counts.get(view.folder.id) ?? 0;
-  const error = today.error ?? createNote.error ?? pin.error ?? batchPin.error ?? dropMove.error ?? duplicate.error ?? prefs.error;
+  const error = createNote.error ?? pin.error ?? batchPin.error ?? dropMove.error ?? duplicate.error ?? prefs.error;
   const allSelectedPinned = selection.selectedItems.length > 0 && selection.selectedItems.every((note) => note.pinned);
   const settingsFooter = <SidebarSettingsLink to="/settings/notes" label="Notes settings" testID="notes-settings-link" />;
   const listPane = (
