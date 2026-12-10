@@ -61,23 +61,26 @@ type Authenticator interface {
 }
 
 // Options configures the embedded CalDAV and CardDAV Handler. All collaborators
-// except Logger (which defaults to slog.Default) are required.
+// except Logger (which defaults to slog.Default) and VirtualCalendarPreferences
+// (optional; nil leaves virtual calendars hidden) are required.
 type Options struct {
-	Store    *db.Store
-	Auth     Authenticator
-	Calendar *calendar.Service
-	Contacts *contacts.Service
-	Logger   *slog.Logger
+	Store                      *db.Store
+	Auth                       Authenticator
+	Calendar                   *calendar.Service
+	Contacts                   *contacts.Service
+	VirtualCalendarPreferences VirtualCalendarPreferencesFunc
+	Logger                     *slog.Logger
 }
 
 // Handler serves the embedded CalDAV and CardDAV HTTP protocol surface on top
 // of Calendar, Contacts, and a narrow Authenticator.
 type Handler struct {
-	store    *db.Store
-	auth     Authenticator
-	calendar *calendar.Service
-	contacts *contacts.Service
-	logger   *slog.Logger
+	store        *db.Store
+	auth         Authenticator
+	calendar     *calendar.Service
+	contacts     *contacts.Service
+	virtualPrefs VirtualCalendarPreferencesFunc
+	logger       *slog.Logger
 }
 
 // NewHandler constructs an embedded CalDAV/CardDAV Handler with explicit typed
@@ -100,11 +103,12 @@ func NewHandler(opts Options) (*Handler, error) {
 		logger = slog.Default()
 	}
 	return &Handler{
-		store:    opts.Store,
-		auth:     opts.Auth,
-		calendar: opts.Calendar,
-		contacts: opts.Contacts,
-		logger:   logger,
+		store:        opts.Store,
+		auth:         opts.Auth,
+		calendar:     opts.Calendar,
+		contacts:     opts.Contacts,
+		virtualPrefs: opts.VirtualCalendarPreferences,
+		logger:       logger,
 	}, nil
 }
 
@@ -241,6 +245,9 @@ func ContactsHomePath(handle string) string { return PrincipalPath(handle) + "co
 // MemberSegment escapes a DAV collection member filename for use in a URL path.
 func MemberSegment(name string) string { return url.PathEscape(name) }
 
+// CalendarPath returns the stable CalDAV collection URL path for handle and slug.
+func CalendarPath(handle, slug string) string { return davCalendarPath(handle, slug) }
+
 func davCalendarPath(handle, slug string) string {
 	return CalendarHomePath(handle) + url.PathEscape(slug) + "/"
 }
@@ -373,22 +380,27 @@ type calDAVRequest struct {
 }
 
 func (d calDAVRequest) serve(w http.ResponseWriter, r *http.Request) error {
+	virtual := d.isVirtualCalendar()
 	allow := "OPTIONS, PROPFIND"
 	if d.target.kind == davCalendarResource {
 		allow += ", REPORT"
-		if d.caller.canWrite {
+		if d.caller.canWrite && !virtual {
 			allow += ", PROPPATCH"
 		}
 	}
 	if d.target.kind == davEventResource {
 		allow = "OPTIONS, PROPFIND, REPORT, GET, HEAD"
-		if d.caller.canWrite {
+		if d.caller.canWrite && !virtual {
 			allow += ", PUT, DELETE"
 		}
 	}
 	switch r.Method {
 	case http.MethodOptions:
-		if d.target.kind >= davCalendarResource {
+		if virtual {
+			if err := d.checkVirtualVisible(r.Context()); err != nil {
+				return err
+			}
+		} else if d.target.kind >= davCalendarResource {
 			cal, err := d.calendar(r.Context(), d.handler.store.Queries())
 			if err != nil {
 				return err
@@ -408,6 +420,12 @@ func (d calDAVRequest) serve(w http.ResponseWriter, r *http.Request) error {
 		}
 	case "PROPPATCH":
 		if d.target.kind == davCalendarResource {
+			if virtual {
+				if err := d.checkVirtualVisible(r.Context()); err != nil {
+					return err
+				}
+				return davFailure{status: http.StatusForbidden}
+			}
 			if !d.caller.canWrite {
 				return davFailure{status: http.StatusForbidden}
 			}
@@ -415,10 +433,19 @@ func (d calDAVRequest) serve(w http.ResponseWriter, r *http.Request) error {
 		}
 	case http.MethodGet, http.MethodHead:
 		if d.target.kind == davEventResource {
+			if virtual {
+				return d.readVirtualEvent(w, r)
+			}
 			return d.readEvent(w, r)
 		}
 	case http.MethodPut, http.MethodDelete:
 		if d.target.kind == davEventResource {
+			if virtual {
+				if err := d.checkVirtualVisible(r.Context()); err != nil {
+					return err
+				}
+				return davFailure{status: http.StatusForbidden}
+			}
 			if !d.caller.canWrite {
 				return davFailure{status: http.StatusForbidden}
 			}

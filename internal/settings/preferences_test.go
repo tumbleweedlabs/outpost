@@ -18,6 +18,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/virtualdav"
 )
 
 func TestThemeValidationMatchesOpenAPIEnum(t *testing.T) {
@@ -175,11 +176,13 @@ func TestTasksAndTwoLevelCalendarPreferenceDefaults(t *testing.T) {
 		t.Fatalf("Preferences: %v", err)
 	}
 
-	if !prefs.CalendarBirthdaysEnabled || !prefs.CalendarBirthdaysVisible {
-		t.Errorf("Birthdays defaults = (enabled=%v, visible=%v), want (true, true)", prefs.CalendarBirthdaysEnabled, prefs.CalendarBirthdaysVisible)
+	if !prefs.CalendarBirthdaysEnabled || !prefs.CalendarBirthdaysVisible || !prefs.CalendarBirthdaysDAVExposed {
+		t.Errorf("Birthdays defaults = (enabled=%v, visible=%v, dav=%v), want (true, true, true)",
+			prefs.CalendarBirthdaysEnabled, prefs.CalendarBirthdaysVisible, prefs.CalendarBirthdaysDAVExposed)
 	}
-	if !prefs.CalendarTasksEnabled || !prefs.CalendarTasksVisible {
-		t.Errorf("Tasks calendar defaults = (enabled=%v, visible=%v), want (true, true)", prefs.CalendarTasksEnabled, prefs.CalendarTasksVisible)
+	if !prefs.CalendarTasksEnabled || !prefs.CalendarTasksVisible || !prefs.CalendarTasksDAVExposed {
+		t.Errorf("Tasks calendar defaults = (enabled=%v, visible=%v, dav=%v), want (true, true, true)",
+			prefs.CalendarTasksEnabled, prefs.CalendarTasksVisible, prefs.CalendarTasksDAVExposed)
 	}
 	if prefs.TasksAutoArchive != "2w" {
 		t.Errorf("TasksAutoArchive = %q, want 2w", prefs.TasksAutoArchive)
@@ -617,5 +620,94 @@ func TestLegacyNotesScratchpadIDIgnoredGracefully(t *testing.T) {
 	}
 	if got.Theme != "cobalt" || got.ETag != preferenceETag(2) {
 		t.Fatalf("unexpected Preferences = %+v", got)
+	}
+}
+
+func TestVirtualDAVExposurePreferencesRotateTokenEpoch(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	env := newPrefTestEnv(t)
+	alice := env.createWorkspace(t, "alice-vdav")
+
+	boolPtr := func(b bool) *bool { return &b }
+	strPtr := func(s string) *string { return &s }
+
+	readState := func(kind string) virtualdav.State {
+		t.Helper()
+		var st virtualdav.State
+		if err := env.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			var err error
+			st, err = virtualdav.ReadStateTx(ctx, q, alice.WorkspaceID, kind)
+			return err
+		}); err != nil {
+			t.Fatalf("ReadStateTx(%s): %v", kind, err)
+		}
+		return st
+	}
+
+	if b := readState(virtualdav.KindBirthdays); b.TokenEpoch != 1 || b.Revision != 0 {
+		t.Fatalf("initial birthdays state = %+v, want epoch=1 rev=0", b)
+	}
+
+	// Unrelated preference patch must not rotate either virtual collection.
+	if _, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{Mode: strPtr("dark")}, nil); err != nil {
+		t.Fatalf("unrelated patch: %v", err)
+	}
+	if b := readState(virtualdav.KindBirthdays); b.TokenEpoch != 1 || b.Revision != 0 {
+		t.Fatalf("unrelated patch moved birthdays state: %+v", b)
+	}
+	if ts := readState(virtualdav.KindTasks); ts.TokenEpoch != 1 || ts.Revision != 0 {
+		t.Fatalf("unrelated patch moved tasks state: %+v", ts)
+	}
+
+	// Toggling calendar_birthdays_dav_exposed rotates birthdays epoch only.
+	updated, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{CalendarBirthdaysDAVExposed: boolPtr(false)}, nil)
+	if err != nil {
+		t.Fatalf("disable birthdays dav: %v", err)
+	}
+	if updated.CalendarBirthdaysDAVExposed {
+		t.Fatal("CalendarBirthdaysDAVExposed stayed true")
+	}
+	if b := readState(virtualdav.KindBirthdays); b.TokenEpoch != 2 || b.Revision != 1 {
+		t.Fatalf("birthdays after dav toggle = %+v, want epoch=2 rev=1", b)
+	}
+	if ts := readState(virtualdav.KindTasks); ts.TokenEpoch != 1 || ts.Revision != 0 {
+		t.Fatalf("birthdays toggle rotated tasks: %+v", ts)
+	}
+
+	// Re-applying same value does not rotate again.
+	if _, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{CalendarBirthdaysDAVExposed: boolPtr(false)}, nil); err != nil {
+		t.Fatalf("repeat birthdays dav false: %v", err)
+	}
+	if b := readState(virtualdav.KindBirthdays); b.TokenEpoch != 2 {
+		t.Fatalf("no-op patch rotated birthdays: %+v", b)
+	}
+
+	// Toggling calendar_birthdays_enabled rotates birthdays again.
+	if _, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{CalendarBirthdaysEnabled: boolPtr(false)}, nil); err != nil {
+		t.Fatalf("disable birthdays enabled: %v", err)
+	}
+	if b := readState(virtualdav.KindBirthdays); b.TokenEpoch != 3 {
+		t.Fatalf("birthdays after enabled toggle = %+v, want epoch=3", b)
+	}
+
+	// Toggling calendar_tasks_dav_exposed, calendar_tasks_enabled, and calendar_timezone rotates tasks.
+	if _, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{CalendarTasksDAVExposed: boolPtr(false)}, nil); err != nil {
+		t.Fatalf("disable tasks dav: %v", err)
+	}
+	if ts := readState(virtualdav.KindTasks); ts.TokenEpoch != 2 {
+		t.Fatalf("tasks after dav toggle = %+v, want epoch=2", ts)
+	}
+	if _, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{CalendarTasksEnabled: boolPtr(false)}, nil); err != nil {
+		t.Fatalf("disable tasks enabled: %v", err)
+	}
+	if ts := readState(virtualdav.KindTasks); ts.TokenEpoch != 3 {
+		t.Fatalf("tasks after enabled toggle = %+v, want epoch=3", ts)
+	}
+	if _, err := env.svc.UpdatePreferences(ctx, alice, "", PreferencePatch{CalendarTimezone: strPtr("America/Los_Angeles")}, nil); err != nil {
+		t.Fatalf("change timezone: %v", err)
+	}
+	if ts := readState(virtualdav.KindTasks); ts.TokenEpoch != 4 {
+		t.Fatalf("tasks after timezone change = %+v, want epoch=4", ts)
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/notemeta"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+	"github.com/tumbleweedlabs/outpost/internal/virtualdav"
 )
 
 const (
@@ -47,8 +48,10 @@ type Preferences struct {
 	CalendarTimezone             string                     `json:"calendar_timezone" doc:"IANA time zone name. An empty string uses the browser time zone."`
 	CalendarBirthdaysEnabled     bool                       `json:"calendar_birthdays_enabled" doc:"Enable the local read-only Birthdays Calendar in Settings."`
 	CalendarBirthdaysVisible     bool                       `json:"calendar_birthdays_visible" doc:"Show the Birthdays Calendar on the Calendar grid when enabled."`
+	CalendarBirthdaysDAVExposed  bool                       `json:"calendar_birthdays_dav_exposed" doc:"Expose the read-only Birthdays Calendar over CalDAV when enabled."`
 	CalendarTasksEnabled         bool                       `json:"calendar_tasks_enabled" doc:"Enable the local read-only Tasks Calendar in Settings."`
 	CalendarTasksVisible         bool                       `json:"calendar_tasks_visible" doc:"Show the Tasks Calendar on the Calendar grid when enabled."`
+	CalendarTasksDAVExposed      bool                       `json:"calendar_tasks_dav_exposed" doc:"Expose the read-only Tasks Calendar over CalDAV when enabled."`
 	CalendarDesktopNotifications bool                       `json:"calendar_desktop_notifications" doc:"Allow desktop Calendar reminders while an Outpost tab is open and browser permission is granted."`
 	CalendarDefaultID            string                     `json:"calendar_default_id,omitempty" doc:"Default Calendar ID for new events and email invitations. Empty uses the first writable Calendar."`
 	MailLayout                   string                     `json:"mail_layout" enum:"right_split,bottom_split,list" doc:"Desktop Email reading-pane layout."`
@@ -97,8 +100,10 @@ type PreferencePatch struct {
 	CalendarTimezone             *string                     `json:"calendar_timezone,omitempty" maxLength:"128" doc:"IANA time zone name. An empty string restores the browser time zone."`
 	CalendarBirthdaysEnabled     *bool                       `json:"calendar_birthdays_enabled,omitempty"`
 	CalendarBirthdaysVisible     *bool                       `json:"calendar_birthdays_visible,omitempty"`
+	CalendarBirthdaysDAVExposed  *bool                       `json:"calendar_birthdays_dav_exposed,omitempty"`
 	CalendarTasksEnabled         *bool                       `json:"calendar_tasks_enabled,omitempty"`
 	CalendarTasksVisible         *bool                       `json:"calendar_tasks_visible,omitempty"`
+	CalendarTasksDAVExposed      *bool                       `json:"calendar_tasks_dav_exposed,omitempty"`
 	CalendarDesktopNotifications *bool                       `json:"calendar_desktop_notifications,omitempty"`
 	CalendarDefaultID            *string                     `json:"calendar_default_id,omitempty" maxLength:"64" doc:"Default Calendar ID for new events and email invitations. An empty string restores automatic selection."`
 	MailLayout                   *string                     `json:"mail_layout,omitempty" enum:"right_split,bottom_split,list"`
@@ -141,10 +146,12 @@ func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string
 		NotesAutoUpdateLinks:       true,
 		CalendarWeekStart:          "sunday",
 		CalendarTimeFormat:         "12h",
-		CalendarBirthdaysEnabled:   true,
-		CalendarBirthdaysVisible:   true,
-		CalendarTasksEnabled:       true,
-		CalendarTasksVisible:       true,
+		CalendarBirthdaysEnabled:    true,
+		CalendarBirthdaysVisible:    true,
+		CalendarBirthdaysDAVExposed: true,
+		CalendarTasksEnabled:        true,
+		CalendarTasksVisible:        true,
+		CalendarTasksDAVExposed:     true,
 		MailLayout:                 "right_split",
 		MailDensity:                "compact",
 		MailConversationGrouping:   true,
@@ -249,6 +256,13 @@ func (s *Service) Preferences(ctx context.Context, workspaceID string) (Preferen
 	return prefs, err
 }
 
+// PreferencesTx loads Workspace preferences inside the caller's existing
+// transaction (for example a strict DAV ReadTx).
+func (s *Service) PreferencesTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) (Preferences, error) {
+	prefs, _, err := readPreferences(ctx, q, workspaceID)
+	return prefs, err
+}
+
 func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, ifMatch string, patch PreferencePatch, shortcuts *map[string]string) (Preferences, error) {
 	if shortcuts != nil {
 		if strings.TrimSpace(ifMatch) == "" {
@@ -278,6 +292,11 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 		if ifMatch != "" && !matchesPreferences(ifMatch, prefs.ETag) {
 			return &PreferenceConflict{ETag: prefs.ETag, UpdatedAt: prefs.UpdatedAt}
 		}
+		prevBirthdaysEnabled := prefs.CalendarBirthdaysEnabled
+		prevBirthdaysDAVExposed := prefs.CalendarBirthdaysDAVExposed
+		prevTasksEnabled := prefs.CalendarTasksEnabled
+		prevTasksDAVExposed := prefs.CalendarTasksDAVExposed
+		prevCalendarTimezone := prefs.CalendarTimezone
 		if patch.Theme != nil {
 			if !isValidTheme(*patch.Theme) {
 				return fmt.Errorf("%w: invalid theme", ErrValidation)
@@ -359,11 +378,17 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 		if patch.CalendarBirthdaysVisible != nil {
 			prefs.CalendarBirthdaysVisible = *patch.CalendarBirthdaysVisible
 		}
+		if patch.CalendarBirthdaysDAVExposed != nil {
+			prefs.CalendarBirthdaysDAVExposed = *patch.CalendarBirthdaysDAVExposed
+		}
 		if patch.CalendarTasksEnabled != nil {
 			prefs.CalendarTasksEnabled = *patch.CalendarTasksEnabled
 		}
 		if patch.CalendarTasksVisible != nil {
 			prefs.CalendarTasksVisible = *patch.CalendarTasksVisible
+		}
+		if patch.CalendarTasksDAVExposed != nil {
+			prefs.CalendarTasksDAVExposed = *patch.CalendarTasksDAVExposed
 		}
 		if patch.CalendarDesktopNotifications != nil {
 			prefs.CalendarDesktopNotifications = *patch.CalendarDesktopNotifications
@@ -577,10 +602,21 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 		if err != nil {
 			return err
 		}
+		nowStr := db.FormatTime(now)
 		if err := q.SavePreferences(ctx, sqlcgen.SavePreferencesParams{
-			WorkspaceID: p.WorkspaceID, Document: string(raw), Revision: revision + 1, UpdatedAt: db.FormatTime(now),
+			WorkspaceID: p.WorkspaceID, Document: string(raw), Revision: revision + 1, UpdatedAt: nowStr,
 		}); err != nil {
 			return err
+		}
+		if prefs.CalendarBirthdaysEnabled != prevBirthdaysEnabled || prefs.CalendarBirthdaysDAVExposed != prevBirthdaysDAVExposed {
+			if _, err := virtualdav.RotateEpochTx(ctx, q, p.WorkspaceID, virtualdav.KindBirthdays, nowStr); err != nil {
+				return err
+			}
+		}
+		if prefs.CalendarTasksEnabled != prevTasksEnabled || prefs.CalendarTasksDAVExposed != prevTasksDAVExposed || prefs.CalendarTimezone != prevCalendarTimezone {
+			if _, err := virtualdav.RotateEpochTx(ctx, q, p.WorkspaceID, virtualdav.KindTasks, nowStr); err != nil {
+				return err
+			}
 		}
 		change, err = wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
 			WorkspaceID: p.WorkspaceID, Pillar: "settings", ResourceType: "preferences", ResourceID: p.UserID,
