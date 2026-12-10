@@ -1,5 +1,6 @@
 import { CalendarClock, ChevronDown } from 'lucide-react';
 import { useId, useRef, useState, type KeyboardEvent } from 'react';
+import { useDateTimePreferences } from '../../lib/date-time';
 import {
   customZonedTime,
   formatScheduledTime,
@@ -33,6 +34,7 @@ export function ScheduleMenu({
 }: ScheduleMenuProps) {
   const menuID = useId();
   const triggerID = useId();
+  const dateTimePrefs = useDateTimePreferences();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -173,7 +175,7 @@ export function ScheduleMenu({
         <div role="menu" aria-labelledby={triggerID} onKeyDown={onMenuKeyDown}>
           <p className="mail-schedule-heading">
             {currentDeliverAt
-              ? `Scheduled for ${formatScheduledTime(new Date(currentDeliverAt), zone)}`
+              ? `Scheduled for ${formatScheduledTime(new Date(currentDeliverAt), zone, dateTimePrefs)}`
               : 'Schedule send…'}
           </p>
           {presets.map((p) => (
@@ -187,7 +189,7 @@ export function ScheduleMenu({
               onPointerMove={(event) => event.currentTarget.focus()}
             >
               <span>{p.label}</span>
-              <small>{p.at ? formatScheduledTime(p.at, zone) : p.note}</small>
+              <small>{p.at ? formatScheduledTime(p.at, zone, dateTimePrefs) : p.note}</small>
             </button>
           ))}
           <button
