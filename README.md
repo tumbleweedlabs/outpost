@@ -91,7 +91,7 @@ Outpost is built on open standards, fitting naturally into the world you already
       </td>
       <td valign="top" width="50%">
         <img src="docs/images/outpost-workspace.png" alt="Outpost Notes showing folders, note list, and Styled Markdown editor" />
-        <p>A native Markdown editor with Styled and Raw views that saves ordinary <code>.md</code> files right inside your Drive storage — compatible with Obsidian and any text editor. Includes wikilinks, <code>#tags</code> shared with Tasks, Daily Notes, YAML properties, and a private Scratchpad.</p>
+        <p>A native Markdown editor with Styled and Raw views that saves ordinary <code>.md</code> files right inside your Drive storage — compatible with Obsidian and any text editor. Includes wikilinks, <code>@</code> Item Links across apps, inline tables, <code>#tags</code> shared with Tasks, Pinned Notes, YAML properties, and a private Scratchpad.</p>
       </td>
     </tr>
     <tr>
