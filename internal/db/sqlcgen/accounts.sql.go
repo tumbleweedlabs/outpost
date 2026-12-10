@@ -240,6 +240,25 @@ func (q *Queries) GetDAVCredential(ctx context.Context, arg GetDAVCredentialPara
 	return i, err
 }
 
+const getInviteByID = `-- name: GetInviteByID :one
+SELECT id, email, token_hash, created_at, expires_at, used_at, revoked_at FROM invites WHERE id = ?
+`
+
+func (q *Queries) GetInviteByID(ctx context.Context, id string) (Invite, error) {
+	row := q.db.QueryRowContext(ctx, getInviteByID, id)
+	var i Invite
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.TokenHash,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.UsedAt,
+		&i.RevokedAt,
+	)
+	return i, err
+}
+
 const getPreferences = `-- name: GetPreferences :one
 SELECT document, revision, updated_at FROM user_preferences WHERE workspace_id = ?
 `
@@ -254,6 +273,23 @@ func (q *Queries) GetPreferences(ctx context.Context, workspaceID string) (GetPr
 	row := q.db.QueryRowContext(ctx, getPreferences, workspaceID)
 	var i GetPreferencesRow
 	err := row.Scan(&i.Document, &i.Revision, &i.UpdatedAt)
+	return i, err
+}
+
+const getResetLinkByID = `-- name: GetResetLinkByID :one
+SELECT id, user_id, kind, token_hash, expires_at FROM user_reset_links WHERE id = ?
+`
+
+func (q *Queries) GetResetLinkByID(ctx context.Context, id string) (UserResetLink, error) {
+	row := q.db.QueryRowContext(ctx, getResetLinkByID, id)
+	var i UserResetLink
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.Kind,
+		&i.TokenHash,
+		&i.ExpiresAt,
+	)
 	return i, err
 }
 
@@ -293,6 +329,23 @@ SELECT count(*) FROM instance_bootstrap WHERE id = 1
 
 func (q *Queries) HasBootstrapRecord(ctx context.Context) (int64, error) {
 	row := q.db.QueryRowContext(ctx, hasBootstrapRecord)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const hasPendingInviteForEmail = `-- name: HasPendingInviteForEmail :one
+SELECT count(*) FROM invites
+WHERE email = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?
+`
+
+type HasPendingInviteForEmailParams struct {
+	Email     string `json:"email"`
+	ExpiresAt string `json:"expires_at"`
+}
+
+func (q *Queries) HasPendingInviteForEmail(ctx context.Context, arg HasPendingInviteForEmailParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, hasPendingInviteForEmail, arg.Email, arg.ExpiresAt)
 	var count int64
 	err := row.Scan(&count)
 	return count, err

@@ -1,8 +1,12 @@
 package mailer_test
 
 import (
+	"bytes"
 	"errors"
+	"io"
+	"mime/quotedprintable"
 	"net"
+	netmail "net/mail"
 	"strconv"
 	"strings"
 	"testing"
@@ -230,4 +234,120 @@ func TestSenderReportsRefusalsAuthAndPolicyErrors(t *testing.T) {
 			t.Fatalf("err = %v, want TLS certificate verification failure", err)
 		}
 	})
+}
+
+func TestComposeAccountEmailTemplatesAndDelivery(t *testing.T) {
+	t.Parallel()
+
+	expiresAt := time.Date(2026, 12, 12, 19, 30, 0, 0, time.FixedZone("EST", -5*3600))
+	wantExpiry := "2026-12-13 00:30 UTC"
+
+	inviteURL := "https://outpost.example.test/invite#token=inv_secret_token_abcdefghijklmnopqrstuvwxyz1234567890"
+	pwResetURL := "https://outpost.example.test/reset/password#token=pw_secret_token_abcdefghijklmnopqrstuvwxyz1234567890"
+	totpResetURL := "https://outpost.example.test/reset/totp#token=totp_secret_token_abcdefghijklmnopqrstuvwxyz1234567890"
+
+	cases := []struct {
+		name        string
+		msg         mailer.Message
+		wantSubject string
+		wantURL     string
+		wantSnips   []string
+	}{
+		{
+			name:        "invite email",
+			msg:         mailer.ComposeInviteEmail("Northwind Outpost", "newuser@example.test", inviteURL, expiresAt),
+			wantSubject: "You're invited to Northwind Outpost",
+			wantURL:     inviteURL,
+			wantSnips:   []string{"Northwind Outpost", wantExpiry, "single-use", "safely ignore"},
+		},
+		{
+			name:        "invite email fallback instance name",
+			msg:         mailer.ComposeInviteEmail("   ", "newuser@example.test", inviteURL, expiresAt),
+			wantSubject: "You're invited to Outpost",
+			wantURL:     inviteURL,
+			wantSnips:   []string{"Outpost", wantExpiry, "safely ignore"},
+		},
+		{
+			name:        "password reset email",
+			msg:         mailer.ComposePasswordResetEmail("Northwind Outpost", "alice@example.test", pwResetURL, expiresAt),
+			wantSubject: "Reset your Northwind Outpost password",
+			wantURL:     pwResetURL,
+			wantSnips:   []string{"Northwind Outpost", wantExpiry, "password", "safely ignore"},
+		},
+		{
+			name:        "totp reset email",
+			msg:         mailer.ComposeTOTPResetEmail("Northwind Outpost", "alice@example.test", totpResetURL, expiresAt),
+			wantSubject: "Reset your Northwind Outpost two-step verification",
+			wantURL:     totpResetURL,
+			wantSnips:   []string{"Northwind Outpost", wantExpiry, "two-step verification", "safely ignore"},
+		},
+	}
+
+	fake, err := fakemail.Start(fakemail.Options{
+		EnablePlain:     true,
+		SMTPAllowNoAuth: true,
+	})
+	if err != nil {
+		t.Fatalf("fakemail.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = fake.Close() })
+
+	plainHost, plainPortRaw, _ := net.SplitHostPort(fake.SMTPPlainAddr())
+	cfg, err := config.Resolve(config.Input{Env: map[string]string{
+		"OUTPOST_INSTANCE_NAME":     "Northwind Outpost",
+		"OUTPOST_SMTP_HOST":         plainHost,
+		"OUTPOST_SMTP_PORT":         plainPortRaw,
+		"OUTPOST_SMTP_SECURITY":     "local_bridge",
+		"OUTPOST_SMTP_FROM_ADDRESS": "outpost@example.test",
+	}})
+	if err != nil {
+		t.Fatalf("config.Resolve: %v", err)
+	}
+	sender := mailer.New(mailer.Options{
+		Config: func() *config.Config { return cfg },
+		Clock:  clock.NewFake(time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)),
+	})
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.msg.Subject != tc.wantSubject {
+				t.Fatalf("Subject = %q, want %q", tc.msg.Subject, tc.wantSubject)
+			}
+			if !strings.Contains(tc.msg.TextBody, tc.wantURL) {
+				t.Fatalf("TextBody missing URL %q:\n%s", tc.wantURL, tc.msg.TextBody)
+			}
+			for _, snip := range tc.wantSnips {
+				if !strings.Contains(tc.msg.TextBody, snip) {
+					t.Fatalf("TextBody missing %q:\n%s", snip, tc.msg.TextBody)
+				}
+			}
+
+			before := len(fake.SMTPMessages())
+			if _, err := sender.Send(t.Context(), tc.msg); err != nil {
+				t.Fatalf("sender.Send: %v", err)
+			}
+			msgs, err := fake.WaitSMTPMessages(t.Context(), before+1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := msgs[len(msgs)-1]
+			parsed, err := netmail.ReadMessage(bytes.NewReader(got.Data))
+			if err != nil {
+				t.Fatalf("ReadMessage: %v", err)
+			}
+			if parsed.Header.Get("Auto-Submitted") != "auto-generated" {
+				t.Fatalf("Auto-Submitted = %q, want auto-generated", parsed.Header.Get("Auto-Submitted"))
+			}
+			if parsed.Header.Get("Message-ID") == "" || parsed.Header.Get("Date") == "" {
+				t.Fatalf("missing RFC 5322 headers: Message-ID=%q Date=%q", parsed.Header.Get("Message-ID"), parsed.Header.Get("Date"))
+			}
+			decodedBody, err := io.ReadAll(quotedprintable.NewReader(parsed.Body))
+			if err != nil {
+				t.Fatalf("decode quoted-printable body: %v", err)
+			}
+			if !strings.Contains(string(decodedBody), tc.wantURL) {
+				t.Fatalf("decoded SMTP body missing URL %q:\n%s", tc.wantURL, decodedBody)
+			}
+		})
+	}
 }

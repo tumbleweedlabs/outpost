@@ -416,6 +416,15 @@ func (q *Queries) ClaimJob(ctx context.Context, arg ClaimJobParams) (Job, error)
 	return i, err
 }
 
+const clearJobPayload = `-- name: ClearJobPayload :exec
+UPDATE jobs SET payload_json = '{}' WHERE id = ?
+`
+
+func (q *Queries) ClearJobPayload(ctx context.Context, id string) error {
+	_, err := q.db.ExecContext(ctx, clearJobPayload, id)
+	return err
+}
+
 const completeJob = `-- name: CompleteJob :execrows
 UPDATE jobs
 SET status = 'succeeded',
@@ -574,6 +583,20 @@ func (q *Queries) DelayQueuedJobByDedupeKey(ctx context.Context, arg DelayQueued
 		return nil, err
 	}
 	return items, nil
+}
+
+const deleteUnreadableAccountEmailJobs = `-- name: DeleteUnreadableAccountEmailJobs :execrows
+DELETE FROM jobs
+WHERE kind IN ('auth.send_invite_email', 'auth.send_password_reset_email', 'auth.send_totp_reset_email')
+  AND status IN ('queued', 'running', 'failed', 'cancelled')
+`
+
+func (q *Queries) DeleteUnreadableAccountEmailJobs(ctx context.Context) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteUnreadableAccountEmailJobs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const failExpiredLeasedJobsAtMaxAttempts = `-- name: FailExpiredLeasedJobsAtMaxAttempts :many
