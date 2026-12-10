@@ -1,0 +1,323 @@
+@reference "../../styles.css";
+
+@layer components.mail {
+  .compose-invite-toggle[aria-pressed="true"] {
+    background: var(--bg-active);
+    color: var(--accent-text);
+  }
+
+  .compose-invite-warning {
+    @apply flex shrink-0 flex-wrap items-center gap-2 px-3 py-2 text-sm;
+    border-block-end: 1px solid var(--border-hairline);
+    border-inline-start: 3px solid var(--status-warn);
+    background: var(--bg-subtle);
+  }
+
+  .compose-invite-warning p { @apply m-0 min-w-0 flex-1; }
+  .compose-invite-warning-actions { @apply flex flex-wrap gap-1.5; }
+  .compose-invite-warning .secondary-button { @apply min-h-8 py-1; }
+
+  .compose-invite-strip {
+    @apply flex shrink-0 flex-col;
+    background: var(--bg-subtle);
+    border-block-end: 1px solid var(--border-hairline);
+    max-block-size: 46%;
+    min-block-size: 0;
+  }
+
+  .compose-invite-strip[data-collapsed] {
+    max-block-size: none;
+  }
+
+  .compose-sheet[data-view="expanded"] .compose-invite-strip,
+  .compose-sheet[data-view="window"] .compose-invite-strip {
+    max-block-size: 55%;
+  }
+
+  .compose-sheet[data-view="inline"] .compose-invite-strip {
+    max-block-size: none;
+  }
+
+  /* Surface style adaptations (Inset & Cards, Inset & Flat, Flat Architectural). */
+  :root[data-surface="inset"] .compose-invite-strip {
+    margin: 0.5rem 0.75rem 0.25rem;
+    border: 1px solid var(--border-hairline);
+    border-radius: 0.5rem;
+    background: var(--bg-subtle);
+  }
+
+  :root[data-surface="hybrid"] .compose-invite-strip {
+    border-radius: 0;
+    background: var(--bg-subtle);
+  }
+
+  :root[data-surface="flat"] .compose-invite-strip {
+    border-radius: 0;
+    background: var(--bg-chrome);
+  }
+
+  .compose-invite-header {
+    @apply flex shrink-0 items-center gap-1 ps-3 pe-1 py-1;
+  }
+
+  .compose-invite-strip:not([data-collapsed]) .compose-invite-header {
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .compose-invite-collapse {
+    @apply flex min-w-0 flex-1 items-center gap-1.5 rounded-md py-1 pe-1.5 text-start text-xs;
+    color: var(--text-primary);
+  }
+
+  .compose-invite-collapse:hover {
+    color: var(--accent-text);
+  }
+
+  .compose-invite-icon {
+    flex-shrink: 0;
+    color: var(--accent-text);
+  }
+
+  .compose-invite-heading {
+    @apply shrink-0 font-semibold;
+  }
+
+  .compose-invite-summary {
+    @apply min-w-0 flex-1 truncate;
+    color: var(--text-secondary);
+  }
+
+  .compose-invite-badge {
+    @apply inline-flex shrink-0 items-center;
+    color: var(--accent-text);
+  }
+
+  .compose-invite-chevron {
+    @apply inline-flex shrink-0 items-center;
+    color: var(--text-muted);
+  }
+
+  .compose-invite-remove {
+    min-inline-size: 1.75rem;
+    min-block-size: 1.75rem;
+  }
+
+  .compose-invite-body {
+    @apply flex flex-col gap-2.5 overflow-y-auto px-3 py-2.5;
+    min-block-size: 0;
+  }
+
+  .compose-invite-body[hidden] {
+    display: none;
+  }
+
+  .compose-invite-row {
+    @apply flex flex-wrap items-end gap-2.5;
+  }
+
+  .compose-invite-row-calendar > .compose-invite-field {
+    @apply min-w-40 flex-1;
+  }
+
+  .compose-invite-grid {
+    @apply grid gap-2.5;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  @media (max-width: 34rem) {
+    .compose-invite-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  .compose-invite-field {
+    @apply flex min-w-0 flex-col gap-1;
+  }
+
+  .compose-invite-label {
+    @apply text-xs font-medium;
+    color: var(--text-secondary);
+  }
+
+  .compose-invite-control {
+    @apply w-full min-w-0 rounded-md px-2 py-1.5 text-xs;
+    min-block-size: 1.875rem;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+    color: var(--text-primary);
+  }
+
+  .compose-invite-control:focus {
+    border-color: var(--border-strong);
+  }
+
+  .compose-invite-control[aria-invalid="true"] {
+    border-color: var(--status-err);
+  }
+
+  :root[data-surface="flat"] .compose-invite-control {
+    border-radius: 0.25rem;
+  }
+
+  .compose-invite-allday {
+    @apply inline-flex shrink-0 cursor-pointer items-center gap-1.5 pb-1.5 text-xs;
+    color: var(--text-primary);
+  }
+
+  .compose-invite-allday input[type="checkbox"] {
+    accent-color: var(--accent);
+  }
+
+  .compose-invite-no-calendar {
+    @apply m-0 flex items-start gap-1.5 rounded-md px-2 py-1.5 text-xs;
+    background: var(--bg-canvas);
+    border: 1px solid var(--status-warn);
+    color: var(--text-primary);
+  }
+
+  .compose-invite-no-calendar > svg {
+    flex-shrink: 0;
+    margin-block-start: 0.1rem;
+    color: var(--status-warn);
+  }
+
+  .compose-invite-hint {
+    @apply text-xs;
+    color: var(--text-muted);
+  }
+
+  .compose-invite-error {
+    @apply m-0 text-xs;
+    color: var(--status-err);
+  }
+
+  .compose-invite-zone {
+    @apply min-w-0;
+  }
+
+  .compose-invite-recurrence {
+    @apply min-w-0;
+  }
+
+  .compose-invite-mapping-note {
+    @apply m-0 text-[0.7rem];
+    color: var(--text-muted);
+  }
+}
+
+/*
+ * Cross-feature overrides for Calendar's TimeZoneField and RecurrenceEditor
+ * inside Mail's InviteStrip live in `components.calendar-invitations` (after
+ * `components.calendar` in styles.css) so visiting Calendar never overrides
+ * the strip's compact layout or hides/unhides its legend.
+ */
+@layer components.calendar-invitations {
+  .compose-invite-strip .calendar-zone-field {
+    @apply relative grid min-w-0 gap-1;
+  }
+
+  .compose-invite-strip .calendar-zone-field > label {
+    @apply text-xs font-medium;
+    color: var(--text-secondary);
+  }
+
+  .compose-invite-strip .calendar-zone-field input,
+  .compose-invite-strip .calendar-event-recurrence select,
+  .compose-invite-strip .calendar-event-recurrence input:not([type="checkbox"]) {
+    @apply w-full min-w-0 rounded-md px-2 py-1.5 text-xs;
+    min-block-size: 1.875rem;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+    color: var(--text-primary);
+  }
+
+  .compose-invite-strip .calendar-zone-field input:focus,
+  .compose-invite-strip .calendar-event-recurrence select:focus,
+  .compose-invite-strip .calendar-event-recurrence input:not([type="checkbox"]):focus {
+    border-color: var(--border-strong);
+  }
+
+  :root[data-surface="flat"] .compose-invite-strip .calendar-zone-field input,
+  :root[data-surface="flat"] .compose-invite-strip .calendar-event-recurrence select,
+  :root[data-surface="flat"] .compose-invite-strip .calendar-event-recurrence input:not([type="checkbox"]) {
+    border-radius: 0.25rem;
+  }
+
+  .calendar-zone-popover[popover] {
+    position: fixed;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    overflow: visible;
+  }
+
+  .calendar-zone-popover:not(:popover-open) {
+    display: none;
+  }
+
+  .calendar-zone-popover .calendar-zone-suggestions {
+    position: static;
+    max-block-size: 12rem;
+    overflow-y: auto;
+    padding: 0.25rem;
+    border: 1px solid var(--border-hairline);
+    border-radius: 0.5rem;
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-overlay);
+  }
+
+  .calendar-zone-popover .calendar-zone-suggestions:empty {
+    display: none;
+  }
+
+  .calendar-zone-popover .calendar-attendee-suggestion {
+    @apply flex cursor-default flex-col rounded-md px-2 py-1 text-xs;
+    color: var(--text-primary);
+  }
+
+  .calendar-zone-popover .calendar-attendee-suggestion small {
+    color: var(--text-muted);
+  }
+
+  .calendar-zone-popover .calendar-attendee-suggestion[data-highlighted] {
+    background: var(--selection-bg);
+    outline: 1px solid var(--accent-text);
+    outline-offset: -1px;
+  }
+
+  .compose-invite-strip .calendar-event-recurrence {
+    @apply m-0 grid min-w-0 gap-2 border-0 p-0;
+  }
+
+  .compose-invite-strip .calendar-event-recurrence > legend {
+    @apply sr-only m-0;
+  }
+
+  .compose-invite-strip .calendar-event-recurrence label {
+    @apply flex min-w-0 flex-col gap-1 text-xs font-medium;
+    color: var(--text-secondary);
+  }
+
+  .compose-invite-strip .calendar-event-times {
+    @apply grid gap-2 sm:grid-cols-2;
+  }
+
+  .compose-invite-strip .calendar-event-weekdays {
+    @apply m-0 flex flex-wrap gap-x-3 gap-y-1.5 border-0 p-0;
+  }
+
+  .compose-invite-strip .calendar-event-weekdays > legend {
+    @apply mb-1 text-xs font-medium;
+    color: var(--text-secondary);
+  }
+
+  .compose-invite-strip .calendar-event-weekdays label {
+    @apply inline-flex flex-row items-center gap-1 font-normal;
+    color: var(--text-primary);
+  }
+
+  .compose-invite-strip .calendar-event-weekdays input[type="checkbox"] {
+    accent-color: var(--accent);
+  }
+}

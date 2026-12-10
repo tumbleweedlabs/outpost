@@ -59,6 +59,10 @@ describe('Universal Create actions', () => {
     const tasks = getCreateMenuSections('tasks');
     expect(tasks.active.map((a) => a.label)).toEqual(['New task']);
     expect(tasks.other.map((a) => a.pillar)).toEqual(['mail', 'calendar', 'contacts', 'drive', 'notes']);
+
+    const mail = getCreateMenuSections('mail');
+    expect(mail.active.map((a) => a.label)).toEqual(['Compose', 'Meeting invite']);
+    expect(mail.other.map((a) => a.pillar)).toEqual(['calendar', 'contacts', 'tasks', 'drive', 'notes']);
   });
 
   it('lists all six primary create actions in Navigation Rail order outside any Pillar', () => {
@@ -230,6 +234,14 @@ describe('Universal Create actions', () => {
 
       // Contacts address book aliases.
       expect(matchCreateActions('create:addressbook Clients', 'contacts')?.actions[0]?.id).toBe('contacts.newAddressBook');
+
+      // Mail meeting invite aliases on Mail.
+      const mailInvite = matchCreateActions('create:invite Weekly sync', 'mail')!;
+      expect(mailInvite.parsed.title).toBe('Weekly sync');
+      expect(mailInvite.actions[0]?.id).toBe('mail.meetingInvite');
+      const mailMeetingInvite = matchCreateActions('create:meeting invite Roadmap review', 'mail')!;
+      expect(mailMeetingInvite.parsed.title).toBe('Roadmap review');
+      expect(mailMeetingInvite.actions[0]?.id).toBe('mail.meetingInvite');
 
       // Partial prefix preserves active-Pillar-first order.
       const partialNew = matchCreateActions('create:new', 'drive')!;

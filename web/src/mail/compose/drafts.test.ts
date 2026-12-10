@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MailIdentity } from '../identities';
-import { isBlank, isDiscardableNewDraft, type ComposeFields } from './drafts';
+import { cleanDraftCalendarInvite, draftBody, fieldsFromDraft, isBlank, isDiscardableNewDraft, type ComposeFields, type MailDraft } from './drafts';
 import { withoutSignatureHTML } from './signature';
 
 const VOID_TAGS = new Set(['BR', 'HR', 'IMG']);
@@ -143,6 +143,7 @@ function emptyFields(patch: Partial<ComposeFields> = {}): ComposeFields {
     inlineImages: [],
     plainText: null,
     bodyText: '',
+    calendarInvite: null,
     ...patch,
   };
 }
@@ -339,5 +340,135 @@ describe('isDiscardableNewDraft', () => {
     };
     expect(isDiscardableNewDraft({ ...base, isReopenedDraft: true, isReplyOrForward: false })).toBe(false);
     expect(isDiscardableNewDraft({ ...base, isReopenedDraft: false, isReplyOrForward: true })).toBe(false);
+  });
+
+  it('treats a draft with a calendarInvite as non-blank and non-discardable', () => {
+    const fields = emptyFields({
+      calendarInvite: {
+        calendar_id: 'cal_1',
+        start: '2026-12-15T10:00:00',
+        end: '2026-12-15T11:00:00',
+        all_day: false,
+        timezone: 'America/New_York',
+      },
+    });
+    expect(isBlank(fields, signature)).toBe(false);
+    expect(isDiscardableNewDraft({
+      isReopenedDraft: false,
+      isReplyOrForward: false,
+      fields,
+      signature,
+      hasUncommittedRecipients: false,
+      hasUploads: false,
+    })).toBe(false);
+  });
+});
+
+describe('calendar_invite draft serialization and restoration', () => {
+  it('sends explicit null in draftBody when calendarInvite is cleared (tri-state PUT contract)', () => {
+    const body = draftBody(emptyFields({ calendarInvite: null }));
+    expect('calendar_invite' in body).toBe(true);
+    expect(body.calendar_invite).toBeNull();
+  });
+
+  it('serializes timed and all-day calendar invites cleanly and strips none recurrence', () => {
+    const timed = draftBody(emptyFields({
+      calendarInvite: {
+        calendar_id: ' cal_1 ',
+        start: '2026-12-15T10:00:00',
+        end: '2026-12-15T11:00:00',
+        all_day: false,
+        timezone: 'America/New_York',
+        location: ' Room 4B ',
+        conference_url: ' https://meet.example/abc ',
+        recurrence: { frequency: 'none' },
+      },
+    }));
+    expect(timed.calendar_invite).toEqual({
+      calendar_id: 'cal_1',
+      start: '2026-12-15T10:00:00',
+      end: '2026-12-15T11:00:00',
+      all_day: false,
+      timezone: 'America/New_York',
+      location: 'Room 4B',
+      conference_url: 'https://meet.example/abc',
+    });
+
+    const allDay = cleanDraftCalendarInvite({
+      calendar_id: 'cal_1',
+      start: '2026-12-15',
+      end: '2026-12-16',
+      all_day: true,
+      timezone: 'America/New_York',
+      recurrence: { frequency: 'weekly', interval: 1, weekdays: ['TU'] },
+    });
+    expect(allDay).toEqual({
+      calendar_id: 'cal_1',
+      start: '2026-12-15',
+      end: '2026-12-16',
+      all_day: true,
+      recurrence: { frequency: 'weekly', interval: 1, weekdays: ['TU'] },
+    });
+
+    // Unfinished/invalid sub-fields (half-typed URL, inverted end, invalid recurrence)
+    // are omitted during draft save so autosave never fails and drops body/subject edits.
+    const partial = draftBody(emptyFields({
+      subject: 'Draft in progress',
+      bodyHTML: '<p>Important notes</p>',
+      calendarInvite: {
+        calendar_id: 'cal_1',
+        start: '2026-12-15T14:00:00',
+        end: '2026-12-15T13:00:00',
+        all_day: false,
+        timezone: 'America/New_York',
+        location: 'Room 2A',
+        conference_url: 'https:/',
+        recurrence: { frequency: 'daily', interval: 0 },
+      },
+    }));
+    expect(partial.subject).toBe('Draft in progress');
+    expect(partial.calendar_invite).toEqual({
+      calendar_id: 'cal_1',
+      start: '2026-12-15T14:00:00',
+      all_day: false,
+      timezone: 'America/New_York',
+      location: 'Room 2A',
+    });
+  });
+
+  it('restores calendarInvite via fieldsFromDraft and sets null when omitted', () => {
+    const baseDraft: MailDraft = {
+      id: 'drf_1',
+      account_id: 'acc_1',
+      identity_id: '',
+      to: [{ address: 'bob@example.test' }],
+      cc: [],
+      bcc: [],
+      subject: 'Kickoff',
+      body_html: '<p>See you there</p>',
+      quote_html: '',
+      source_message_id: '',
+      source_kind: '',
+      attachments: [],
+      plain_text: false,
+      etag: '"drf_1-1"',
+      created_at: '2026-12-09T00:00:00Z',
+      updated_at: '2026-12-09T00:00:00Z',
+    };
+    expect(fieldsFromDraft(baseDraft).calendarInvite).toBeNull();
+
+    const withInvite: MailDraft = {
+      ...baseDraft,
+      calendar_invite: {
+        calendar_id: 'cal_1',
+        start: '2026-12-15T14:00:00',
+        end: '2026-12-15T15:00:00',
+        all_day: false,
+        timezone: 'America/Chicago',
+        location: 'Boardroom',
+        conference_url: 'https://meet.example/kickoff',
+      },
+    };
+    expect(fieldsFromDraft(withInvite).calendarInvite).toEqual(withInvite.calendar_invite);
   });
 });
