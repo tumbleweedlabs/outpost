@@ -696,3 +696,125 @@ test('renders styled inline Markdown previews inside unfocused cells (styles, ex
   await roWikiBtn.click();
   await expect(editor).toContainText('Arrived from table wikilink.');
 });
+
+test('Formatting Bar formats active Styled table cells, inserts Horizontal rule below the table, and disables block/item-link controls', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'TableFormatBar.md');
+  const initialTable = [
+    '| Topic | Details |',
+    '| --- | --- |',
+    '| Alpha | Beta |',
+    '| Gamma | Delta |',
+  ].join('\n');
+  await writeFile(path, initialTable);
+  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/drive/rescan');
+
+  await page.goto('/notes');
+  await page.getByRole('link', { name: 'TableFormatBar', exact: true }).click();
+  const editor = page.getByTestId('markdown-editor');
+  const table = editor.getByTestId('styled-table-editor');
+  await expect(table).toBeVisible();
+
+  const formatBar = page.getByTestId('notes-format-bar');
+  const textStyleBtn = formatBar.getByRole('button', { name: 'Text style', exact: true });
+  const boldBtn = formatBar.getByRole('button', { name: 'Bold', exact: true });
+  const italicBtn = formatBar.getByRole('button', { name: 'Italic', exact: true });
+  const checklistBtn = formatBar.getByRole('button', { name: 'Checklist', exact: true });
+  const linkBtn = formatBar.getByRole('button', { name: 'Link', exact: true });
+  const itemLinkBtn = formatBar.getByRole('button', { name: 'Link Outpost item', exact: true });
+  const tableBtn = formatBar.getByRole('button', { name: 'Table', exact: true });
+  const hrBtn = formatBar.getByRole('button', { name: 'Horizontal rule', exact: true });
+
+  const cellAt = (row: number, col: number) =>
+    row === 0
+      ? table.locator('thead tr').first().locator('th').nth(col).locator('.cm-table-cell-editor')
+      : table.locator('tbody tr').nth(row - 1).locator('td').nth(col).locator('.cm-table-cell-editor');
+
+  // 1. Focusing a table cell disables Text style, Checklist, and @ while keeping Bold, Italic, Link, Table, and HR enabled.
+  const alphaCell = cellAt(1, 0);
+  await alphaCell.click();
+  await expect(alphaCell).toBeFocused();
+  await expect(textStyleBtn).toBeDisabled();
+  await expect(checklistBtn).toBeDisabled();
+  await expect(itemLinkBtn).toBeDisabled();
+  await expect(boldBtn).toBeEnabled();
+  await expect(italicBtn).toBeEnabled();
+  await expect(linkBtn).toBeEnabled();
+  await expect(tableBtn).toBeEnabled();
+  await expect(hrBtn).toBeEnabled();
+
+  // 2. Bold wraps the active cell's selection, keeps focus in the cell, and undoes cleanly in one step.
+  await page.keyboard.press('ControlOrMeta+a');
+  await boldBtn.click();
+  await expect(alphaCell).toBeFocused();
+  await expect(alphaCell).toHaveText('**Alpha**');
+
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(alphaCell).toBeFocused();
+  await expect(alphaCell).toHaveText('Alpha');
+
+  await page.keyboard.press('ControlOrMeta+a');
+  await boldBtn.click();
+  await expect(alphaCell).toHaveText('**Alpha**');
+
+  // 3. Italic wraps the active cell's selection while keeping focus in the cell (and previous cell renders styled <strong>).
+  await page.keyboard.press('Tab');
+  const betaCell = cellAt(1, 1);
+  await expect(betaCell).toBeFocused();
+  await expect(alphaCell.locator('strong')).toHaveText('Alpha');
+
+  await page.keyboard.press('ControlOrMeta+a');
+  await italicBtn.click();
+  await expect(betaCell).toBeFocused();
+  await expect(betaCell).toHaveText('*Beta*');
+
+  // 4. Link wraps the active cell's selection and selects https:// so typing replaces the URL in place.
+  await page.keyboard.press('Tab');
+  const gammaCell = cellAt(2, 0);
+  await expect(gammaCell).toBeFocused();
+  await expect(betaCell.locator('em')).toHaveText('Beta');
+
+  await page.keyboard.press('ControlOrMeta+a');
+  await linkBtn.click();
+  await expect(gammaCell).toBeFocused();
+  await expect(gammaCell).toHaveText('[Gamma](https://)');
+  await page.keyboard.type('https://outpost.example');
+  await expect(gammaCell).toHaveText('[Gamma](https://outpost.example)');
+
+  // 5. Horizontal rule flushes the cell, inserts --- cleanly below the table, moves focus to prose, and re-enables block controls.
+  await page.keyboard.press('Tab');
+  const deltaCell = cellAt(2, 1);
+  await expect(deltaCell).toBeFocused();
+  await expect(gammaCell.getByRole('link', { name: 'Gamma' })).toHaveAttribute('href', 'https://outpost.example/');
+
+  await hrBtn.click();
+  await expect(textStyleBtn).toBeEnabled();
+  await expect(checklistBtn).toBeEnabled();
+  await expect(itemLinkBtn).toBeEnabled();
+  await expect(editor.locator('.cm-styled-divider')).toHaveCount(1);
+  await page.keyboard.type('After divider');
+
+  const expectedMarkdown = [
+    '| Topic | Details |',
+    '| --- | --- |',
+    '| **Alpha** | *Beta* |',
+    '| [Gamma](https://outpost.example) | Delta |',
+    '',
+    '---',
+    '',
+    'After divider',
+  ].join('\n');
+  await expect.poll(() => readFile(path, 'utf8')).toBe(expectedMarkdown);
+
+  // Verify exact clean Markdown in Raw mode as well (no corrupted table pipes).
+  await page.getByRole('button', { name: 'Raw', exact: true }).click();
+  await expect(editor).toHaveAttribute('data-mode', 'raw');
+  const rawLines = await editor.locator('.cm-line').allTextContents();
+  expect(rawLines.map((line) => line.replace(/\u200B/g, ''))).toEqual(expectedMarkdown.split('\n'));
+});

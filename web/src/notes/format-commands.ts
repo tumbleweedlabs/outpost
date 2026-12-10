@@ -10,7 +10,12 @@ import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { isolateHistory } from '@codemirror/commands';
 import { EditorSelection, Text, type ChangeSpec, type EditorState, type SelectionRange, type StateCommand } from '@codemirror/state';
 import type { SyntaxNode } from '@lezer/common';
-import { focusTableCellEffect, interactiveTableEditorEnabled } from './table-editor';
+import {
+  focusTableCellEffect,
+  interactiveTableEditorEnabled,
+  isPosInInteractiveTable,
+  isSelectionInInteractiveTable,
+} from './table-editor';
 
 export const inlineFormats = {
   bold: { label: 'Bold', glyph: 'B', open: '**', close: '**', node: 'StrongEmphasis', shortcut: 'mod+b' },
@@ -82,7 +87,7 @@ function codeDelimiters(text: string) {
 
 export function formatSelection(format: InlineFormat): StateCommand {
   return ({ state, dispatch }) => {
-    if (state.readOnly) return false;
+    if (state.readOnly || isSelectionInInteractiveTable(state)) return false;
     const spec = inlineFormats[format];
     const transaction = state.changeByRange((range) => {
       const node = format === 'wikilink' ? null : enclosing(state, range, spec.node);
@@ -155,7 +160,7 @@ export function formatSelection(format: InlineFormat): StateCommand {
 
 /** A Markdown link: wraps the selection as the link text and selects the address to type. */
 export const insertLink: StateCommand = ({ state, dispatch }) => {
-  if (state.readOnly) return false;
+  if (state.readOnly || isSelectionInInteractiveTable(state)) return false;
   const transaction = state.changeByRange((range) => {
     const text = range.empty ? 'link text' : state.sliceDoc(range.from, range.to);
     const address = 'https://';
@@ -180,10 +185,73 @@ export const insertHorizontalRule: StateCommand = ({ state, dispatch }) => {
   if (state.readOnly) return false;
   const { doc } = state;
   const { from, to } = state.selection.main;
+  const isBlank = (text: string) => text.replace(/\r$/, '').trim() === '';
+
+  const hitTable = findEnclosingTableBlock(state, from, to);
+  if (hitTable) {
+    const tableEndLine = doc.lineAt(hitTable.to);
+    let replaceFrom: number;
+    let replaceTo: number;
+    let linesBefore: string[];
+    let linesAfter: string[];
+    let caretAdvanceAfterHR: number;
+
+    if (tableEndLine.number === doc.lines) {
+      replaceFrom = hitTable.to;
+      replaceTo = hitTable.to;
+      linesBefore = ['', ''];
+      linesAfter = ['', ''];
+      caretAdvanceAfterHR = 2;
+    } else {
+      const nextLine = doc.line(tableEndLine.number + 1);
+      if (isBlank(nextLine.text)) {
+        replaceFrom = nextLine.from;
+        replaceTo = nextLine.to;
+        linesBefore = [''];
+        if (nextLine.number < doc.lines) {
+          const afterBlank = doc.line(nextLine.number + 1);
+          if (isBlank(afterBlank.text)) {
+            if (afterBlank.number === doc.lines) {
+              linesAfter = [''];
+              caretAdvanceAfterHR = 2;
+            } else {
+              linesAfter = [];
+              caretAdvanceAfterHR = 1;
+            }
+          } else {
+            linesAfter = [''];
+            caretAdvanceAfterHR = 1;
+          }
+        } else {
+          linesAfter = ['', ''];
+          caretAdvanceAfterHR = 2;
+        }
+      } else {
+        replaceFrom = hitTable.to;
+        replaceTo = hitTable.to;
+        linesBefore = ['', ''];
+        linesAfter = [''];
+        caretAdvanceAfterHR = 1;
+      }
+    }
+
+    const insert = Text.of([...linesBefore, '---', ...linesAfter]);
+    const hrEnd = replaceFrom + linesBefore.length + 3;
+    const caret = hrEnd + caretAdvanceAfterHR;
+
+    dispatch(state.update({
+      changes: { from: replaceFrom, to: replaceTo, insert },
+      selection: EditorSelection.cursor(caret),
+      userEvent: 'input',
+      annotations: isolateHistory.of('full'),
+      scrollIntoView: true,
+    }));
+    return true;
+  }
+
   const startLine = doc.lineAt(from);
   const endLine = doc.lineAt(to);
 
-  const isBlank = (text: string) => text.replace(/\r$/, '').trim() === '';
   const beforeSlice = doc.sliceString(startLine.from, from);
   const afterSlice = doc.sliceString(to, endLine.to);
   const hasBeforeOnLine = !isBlank(beforeSlice);
@@ -439,6 +507,7 @@ export function setBlockStyle(style: BlockStyle): StateCommand {
     if (state.readOnly) return false;
     const lines = selectedLines(state);
     if (style === 'code') {
+      if (lines.some((line) => isPosInInteractiveTable(state, line.from))) return false;
       const fence = inCodeBlock(state, state.selection.main.head);
       if (fence) {
         // Leave the code block: drop its fence lines and keep the code.
@@ -465,9 +534,11 @@ export function setBlockStyle(style: BlockStyle): StateCommand {
       }));
       return true;
     }
-    // Lines of a code block are code: a `# ` there is text, not a heading.
-    const styled = lines.filter((line) => !inCodeBlock(state, line.from));
-    if (!styled.length) return true;
+    // Lines of a code block or interactive Styled table are never converted into headings/lists/checklists.
+    const styled = lines.filter((line) => !inCodeBlock(state, line.from) && !isPosInInteractiveTable(state, line.from));
+    if (!styled.length) {
+      return lines.some((line) => isPosInInteractiveTable(state, line.from)) ? false : true;
+    }
     const target = styled.every((line) => lineStyle(line.text) === style) ? 'body' : style;
     const changes: ChangeSpec[] = [];
     styled.forEach((line, index) => {

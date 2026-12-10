@@ -1571,11 +1571,10 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await page.getByTestId('sidebar-toggle').click();
     await expect(page.getByTestId('pillar-sidebar')).toBeVisible();
 
-    // Compact desktop toolbar sizing (30–32px).
+    // Compact desktop Notes-pane toolbar sizing (30–32px) and standardized 36px Workspace Header primary button.
     for (const el of [
       page.getByTestId('sidebar-toggle'),
       page.getByTestId('notes-view-menu'),
-      page.getByTestId('header-new-primary'),
       page.getByRole('button', { name: 'Bold', exact: true }),
       page.getByRole('button', { name: 'Note info', exact: true }),
       page.getByRole('group', { name: 'Editor mode', exact: true }),
@@ -1585,6 +1584,8 @@ test.describe('Notes and standalone Drive Markdown', () => {
       expect(box.height).toBeGreaterThanOrEqual(30);
       expect(box.height).toBeLessThanOrEqual(32);
     }
+    const headerNewBox = (await page.getByTestId('header-new-primary').boundingBox())!;
+    expect(headerNewBox.height).toBe(36);
 
     // Hover-and-focus tooltips show labels (and existing shortcut badges where bound).
     const tip = (text: string) => page.locator('.ui-tooltip').filter({ hasText: text });
