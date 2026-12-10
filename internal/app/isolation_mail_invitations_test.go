@@ -19,6 +19,24 @@ func init() {
 		}, allowed: http.StatusConflict},
 		// Nothing is saved yet, so there is nothing to apply.
 		{http.MethodPost, mailMessagesPath + "/{id}/invitation/apply"}: {target: mailInvitationIsolationTarget, allowed: http.StatusConflict},
+		// Alice's seeded account can't send, so proposing a new time is refused.
+		{http.MethodPost, mailMessagesPath + "/{id}/invitation/counter"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
+			target := mailInvitationIsolationTarget(t, f)
+			target.payload = map[string]any{
+				"start":    "2026-12-03T11:00:00",
+				"end":      "2026-12-03T12:00:00",
+				"timezone": "Europe/Oslo",
+				"status":   "tentative",
+			}
+			return target
+		}, allowed: http.StatusConflict},
+		// The seeded message is a REQUEST, not a COUNTER, so accept/decline return 409 for Alice and 404 for Bob/Admin.
+		{http.MethodPost, mailMessagesPath + "/{id}/invitation/counter/accept"}: {target: mailInvitationIsolationTarget, allowed: http.StatusConflict},
+		{http.MethodPost, mailMessagesPath + "/{id}/invitation/counter/decline"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
+			target := mailInvitationIsolationTarget(t, f)
+			target.payload = map[string]any{"comment": "Cannot move"}
+			return target
+		}, allowed: http.StatusConflict},
 	})
 }
 
