@@ -1307,15 +1307,15 @@ test('toggles collapse/expand all date sections without collapsing Pinned, clear
     calendar_week_start: 'sunday',
   });
 
-  // Anchor dates to UTC calendar days so the test never flakes near midnight.
+  // Anchor dates to UTC calendar days, keeping Today rows in the past except in the first 2 minutes after UTC midnight.
   const now = new Date();
   const utcMidnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
   const olderDate1 = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 2, 16, 12, 0, 0));
   const olderDate2 = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 2, 15, 12, 0, 0));
 
   const inboxMessages = [
-    { subject: 'Today alpha', date: new Date(utcMidnight + 2 * 60_000).toISOString() },
-    { subject: 'Today beta', date: new Date(utcMidnight + 1 * 60_000).toISOString() },
+    { subject: 'Today alpha', date: new Date(Math.max(utcMidnight + 2 * 60_000, now.getTime() - 60_000)).toISOString() },
+    { subject: 'Today beta', date: new Date(Math.max(utcMidnight + 1 * 60_000, now.getTime() - 120_000)).toISOString() },
     { subject: 'Yesterday gamma', date: new Date(utcMidnight - 10 * 3_600_000).toISOString() },
     { subject: 'Pinned older one', date: olderDate1.toISOString() },
     { subject: 'Pinned older two', date: olderDate2.toISOString() },
@@ -1338,7 +1338,7 @@ test('toggles collapse/expand all date sections without collapsing Pinned, clear
     subject: 'Single date sent note',
     body: 'Only today.',
     headers: { 'Message-ID': '<collapse-all-sent@grove.example>' },
-    date: new Date(utcMidnight + 3 * 60_000).toISOString(),
+    date: new Date(Math.max(utcMidnight + 3 * 60_000, now.getTime() - 30_000)).toISOString(),
   });
   await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
 
