@@ -1,9 +1,10 @@
 import { skipToken, useInfiniteQuery } from '@tanstack/react-query';
 import { ChevronDown, ListFilter, X } from 'lucide-react';
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { APIError } from '../api/result';
 import { HighlightedTextView } from '../components/ui/highlighted-text';
 import { IconButton } from '../components/ui/icon-button';
+import { ListEnd } from '../components/ui/list-end';
 import { registerSearchFocusFirstResult } from '../shell/search-adapter';
 import { useShellState } from '../shell/state';
 import { calendarColor } from './color';
@@ -76,6 +77,7 @@ export function CalendarSearchPanel({ userID, timezone, calendars, query, format
   const needsDate = Boolean(start) !== Boolean(through);
   const active = !!(q || calendarID || start && through);
   const ready = active && settled === q && !rangeError && !needsDate;
+  const searchKey = [q, calendarID, start, through, timezone].join('\0');
   const title = useId();
   const results = useInfiniteQuery({
     queryKey: ['calendar', userID, 'search', q, calendarID, start, through, timezone],
@@ -91,6 +93,11 @@ export function CalendarSearchPanel({ userID, timezone, calendars, query, format
     const timer = window.setTimeout(() => setSettled(q), 180);
     return () => window.clearTimeout(timer);
   }, [q]);
+
+  useLayoutEffect(() => {
+    if (panelRef.current) panelRef.current.scrollTop = 0;
+    setExpanded((current) => (current.size === 0 ? current : new Set()));
+  }, [searchKey]);
 
   const pages = ready ? results.data?.pages : undefined;
   // Events deleted a moment ago stay out while their Undo toasts are open.
@@ -177,11 +184,11 @@ export function CalendarSearchPanel({ userID, timezone, calendars, query, format
       {rangeError && <p role="alert">Choose a date range of 1 to 93 days.</p>}
       {!active && <p role="status">Type to search event titles, places, people and notes.</p>}
       {active && !needsDate && !rangeError && (!ready || results.isPending) && <p role="status">Searching…</p>}
-      {ready && results.isError && <p role="alert">
+      {ready && results.isError && !pages && <p role="alert">
         {results.error instanceof APIError ? results.error.message : 'Could not search Calendar.'}
       </p>}
       {pages?.some((page) => page.incomplete) && <p role="status">Some imported series may be incomplete in this period.</p>}
-      {pages && hits.length === 0 && <p role="status">No matching events</p>}
+      {pages && hits.length === 0 && !results.hasNextPage && !results.isFetchNextPageError && <p role="status">No matching events</p>}
       {groups.length > 0 && <ul className="calendar-search-results" aria-label="Matching events" onKeyDown={onListKey}>
         {groups.map(({ id, hits: [first, ...rest] }) => {
           if (rest.length === 0) return <li key={hitKey(first!)}>{pick(first!)}{meta(first!)}</li>;
@@ -208,8 +215,18 @@ export function CalendarSearchPanel({ userID, timezone, calendars, query, format
           </li>;
         })}
       </ul>}
-      {ready && results.hasNextPage && <button type="button" className="secondary-button" disabled={results.isFetchingNextPage}
-        onClick={() => void results.fetchNextPage()}>Load more matches</button>}
+      {ready && pages && (groups.length > 0 || results.hasNextPage || results.isFetchNextPageError) && (
+        <ListEnd
+          key={searchKey}
+          list={results}
+          loading="Loading more matches…"
+          error="More matches could not be loaded."
+          end={pages.length > 1 ? 'No more matches' : undefined}
+          compact
+          scrollMargin="240px"
+          testID="calendar-search-list-end"
+        />
+      )}
     </section>
   );
 }
