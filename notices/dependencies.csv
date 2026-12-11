@@ -15,8 +15,8 @@ go,github.com/fsnotify/fsnotify,v1.10.1,BSD-3-Clause
 go,github.com/gen2brain/gav1d,v0.3.0,BSD-2-Clause
 go,github.com/gen2brain/vpx,v0.3.0,BSD-3-Clause
 go,github.com/go-chi/chi/v5,v5.5.0,MIT
-go,github.com/go-jose/go-jose/v4,v4.1.4,Apache-2.0
-go,github.com/go-jose/go-jose/v4/json,v4.1.4,BSD-3-Clause
+go,github.com/go-jose/go-jose/v4,v4.1.6,Apache-2.0
+go,github.com/go-jose/go-jose/v4/json,v4.1.6,BSD-3-Clause
 go,github.com/google/uuid,v1.6.0,BSD-3-Clause
 go,github.com/klauspost/compress,v1.20.5,"Apache-2.0, BSD-3-Clause, MIT"
 go,github.com/klauspost/compress/internal/snapref,v1.20.5,BSD-3-Clause
@@ -37,9 +37,9 @@ go,github.com/teambition/rrule-go,v1.8.2,MIT
 go,github.com/yuin/goldmark,v1.8.7,MIT
 go,go.uber.org/multierr,v1.11.0,MIT
 go,go.yaml.in/yaml/v3,v3.0.6,MIT
-go,golang.org/x/crypto,v0.59.0,BSD-3-Clause
+go,golang.org/x/crypto,v0.60.0,BSD-3-Clause
 go,golang.org/x/image,v0.48.0,BSD-3-Clause
-go,golang.org/x/net,v0.63.0,BSD-3-Clause
+go,golang.org/x/net,v0.64.0,BSD-3-Clause
 go,golang.org/x/oauth2,v0.38.0,BSD-3-Clause
 go,golang.org/x/sync/errgroup,v0.25.0,BSD-3-Clause
 go,golang.org/x/sys,v0.50.0,BSD-3-Clause
