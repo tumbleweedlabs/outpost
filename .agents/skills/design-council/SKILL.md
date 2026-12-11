@@ -97,7 +97,7 @@ Synthesize the council's outcome into one concise, plain-language message in cha
 3. **Where the council differed & how it resolved** — brief recap of the notable debates, trade-offs, and concessions, now attributing **Neon**, **Opus**, and **Astra** by name.
 4. **Unresolved splits** *(include only if the council remained split after Round 3)* — present each unresolved decision plainly with each model's position and practical trade-off so the user can make the call.
 5. **Open questions / assumptions** *(include only if relevant)* — anything the council flagged that depends on user preference or missing context.
-6. **Next step** — ask the user directly if they want the recommendations acted on (all of them or selected numbers), and in what form (for example: updating specs, ADRs, or issues; kicking off `/spec-to-tickets`; or implementing the changes).
+6. **Next step** — ask the user directly if they want the recommendations acted on (all of them or selected numbers), and in what form (for example: updating specs, ADRs, or issues; kicking off `/spec-to-tickets`; or implementing the changes). Finish by asking: *"Would you like me to run an exec summary?"* (so they can review the recommendations and any unresolved splits in `/exec-summary`).
 
 ### 7. Act only after user confirmation
 
