@@ -1973,14 +1973,19 @@ test.describe('Drive', () => {
       return recent.ok() ? ((await recent.json()) as { items: { name: string }[] }).items.map(({ name }) => name) : [];
     }).toEqual(expect.arrayContaining(['01-alpha.txt', '02-beta.txt', '03-gamma.txt', '04-delta.txt']));
 
-    // Force small pages in Reports so "Load more" is exercised deterministically.
+    // Force small pages in Reports and gate page 2 so auto-load while a row is selected is exercised deterministically.
     const rootListing = await context.request.get(origin + '/api/v1/drive/items');
     const filesID = ((await rootListing.json()).items as components['schemas']['Item'][]).find(({ name }) => name === 'Files')!.id;
     const filesListing = await context.request.get(origin + '/api/v1/drive/items', { params: { parent_id: filesID } });
     const reportsID = ((await filesListing.json()).items as components['schemas']['Item'][]).find(({ name }) => name === 'Reports')!.id;
+    let releasePage2!: () => void;
+    const page2Gate = new Promise<void>((resolve) => { releasePage2 = resolve; });
     await page.route((url) => url.pathname === '/api/v1/drive/items' && url.searchParams.get('parent_id') === reportsID && url.searchParams.get('folders_only') !== 'true', async (route) => {
       const url = new URL(route.request().url());
       url.searchParams.set('limit', '2');
+      if (url.searchParams.has('cursor')) {
+        await page2Gate;
+      }
       await route.continue({ url: url.href });
     });
 
@@ -2020,8 +2025,9 @@ test.describe('Drive', () => {
     expect(highlight.uniqueBackgrounds).toHaveLength(1);
     expect(highlight.uniqueBackgrounds[0]).not.toBe('rgba(0, 0, 0, 0)');
 
-    // Selection is kept when more items load into the same list.
-    await page.getByRole('button', { name: 'Load more', exact: true }).click();
+    // Selection is kept when more items auto-load into the same list without a Load more button.
+    await expect(page.getByRole('button', { name: 'Load more', exact: true })).toHaveCount(0);
+    releasePage2();
     await expect(rowOf('04-delta.txt')).toBeVisible();
     await expect(rowOf('01-alpha.txt')).toHaveAttribute('data-selected', 'true');
     await expect(selection.getByText('1 selected', { exact: true })).toBeVisible();
@@ -2315,5 +2321,125 @@ test.describe('Drive', () => {
     await expect(page.getByTestId('drive-lightbox')).toHaveCount(0);
     page.off('request', onRequest);
     expect(listRequests).toBe(2);
+  });
+
+  test('auto-loads Drive browser and search results on scroll, preserves multi-selection, and recovers via Try again', async ({ page, context, origin, dataDir }) => {
+    const scrollDir = join(dataDir, 'storage', 'users', 'drive-smoke', 'Files', 'ScrollBatch');
+    await mkdir(scrollDir, { recursive: true });
+    for (let i = 1; i <= 102; i++) {
+      await writeFile(join(scrollDir, `ScrollDoc ${String(i).padStart(3, '0')}.txt`), `Scroll body ${i}\n`);
+    }
+
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    const rootListing = await context.request.get(origin + '/api/v1/drive/items');
+    const filesID = ((await rootListing.json()).items as components['schemas']['Item'][]).find(({ name }) => name === 'Files')!.id;
+    let scrollDirID = '';
+    await expect.poll(async () => {
+      const filesListing = await context.request.get(origin + '/api/v1/drive/items', { params: { parent_id: filesID } });
+      if (!filesListing.ok()) return '';
+      scrollDirID = ((await filesListing.json()).items as components['schemas']['Item'][]).find(({ name }) => name === 'ScrollBatch')?.id ?? '';
+      return scrollDirID;
+    }).not.toBe('');
+    await expect.poll(async () => {
+      const searchRes = await context.request.get(origin + '/api/v1/drive/search', { params: { q: 'ScrollDoc' } });
+      if (!searchRes.ok()) return 0;
+      return ((await searchRes.json()) as { total_count: number }).total_count;
+    }).toBe(102);
+
+    let page3Cursor: string | null = null;
+    let failPage3 = true;
+    let page3FailureCount = 0;
+    let listRequestCount = 0;
+
+    await page.route(
+      (url) => url.pathname === '/api/v1/drive/items'
+        && url.searchParams.get('parent_id') === scrollDirID
+        && url.searchParams.get('folders_only') !== 'true',
+      async (route) => {
+        const url = new URL(route.request().url());
+        listRequestCount += 1;
+        const cursor = url.searchParams.get('cursor');
+        if (!cursor) {
+          await route.continue();
+          return;
+        }
+        if (page3Cursor === null) {
+          const response = await route.fetch();
+          const json = (await response.json()) as { next_cursor?: string | null };
+          page3Cursor = json.next_cursor ?? null;
+          await route.fulfill({ response });
+          return;
+        }
+        if (cursor === page3Cursor && failPage3) {
+          page3FailureCount += 1;
+          await route.fulfill({
+            status: 500,
+            contentType: 'application/problem+json',
+            body: '{"title":"Internal Server Error","status":500}',
+          });
+          return;
+        }
+        await route.continue().catch(() => {});
+      },
+    );
+
+    await page.setViewportSize({ width: 1280, height: 700 });
+    await page.goto('/drive?folder=' + encodeURIComponent(scrollDirID));
+
+    const table = page.getByRole('table', { name: 'ScrollBatch list' });
+    const rows = table.locator('tbody tr');
+    const listEnd = page.getByTestId('drive-list-end');
+    const selection = page.getByRole('group', { name: 'Selection actions' });
+
+    // Initial page loads 50 rows without eagerly fetching page 2 or rendering a Load more button.
+    await expect(rows).toHaveCount(50);
+    await expect(page.getByRole('button', { name: 'Load more' })).toHaveCount(0);
+    await expect(listEnd).toHaveText('Loading more files…');
+    expect(listRequestCount).toBe(1);
+
+    // Select two rows on page 1 before scrolling.
+    const row001 = table.getByRole('row').filter({ has: page.getByRole('link', { name: 'ScrollDoc 001.txt', exact: true }) });
+    const row002 = table.getByRole('row').filter({ has: page.getByRole('link', { name: 'ScrollDoc 002.txt', exact: true }) });
+    await row001.getByRole('cell').nth(1).click();
+    await row002.getByRole('cell').nth(1).click({ modifiers: ['ControlOrMeta'] });
+    await expect(selection.getByText('2 selected', { exact: true })).toBeVisible();
+
+    // Scrolling to the end auto-loads page 2 (50 -> 100 rows) while preserving active multi-selection.
+    await listEnd.scrollIntoViewIfNeeded();
+    await expect(rows).toHaveCount(100);
+    await expect(selection.getByText('2 selected', { exact: true })).toBeVisible();
+    await expect(row001).toHaveAttribute('data-selected', 'true');
+    await expect(row002).toHaveAttribute('data-selected', 'true');
+    expect(page3Cursor).toBeTruthy();
+    expect(page3FailureCount).toBe(0);
+
+    // Scrolling to the end of page 2 triggers page 3, which fails: loaded rows stay intact with inline Try again and no retry loop.
+    await listEnd.scrollIntoViewIfNeeded();
+    await expect(listEnd).toContainText('Could not load more files.');
+    await expect(listEnd.getByRole('button', { name: 'Try again' })).toBeVisible();
+    await expect(rows).toHaveCount(100);
+    expect(page3FailureCount).toBe(2);
+
+    // Clicking Try again after recovery loads the remaining 2 files and keeps the active selection intact.
+    failPage3 = false;
+    await listEnd.getByRole('button', { name: 'Try again' }).click();
+    await expect(rows).toHaveCount(102);
+    await expect(listEnd).toHaveText('No more files');
+    await expect(selection.getByText('2 selected', { exact: true })).toBeVisible();
+
+    // Drive search results also auto-load on scroll without a manual Load more button.
+    await searchIn(page, 'drive', 'ScrollDoc');
+    const searchTable = page.getByRole('table', { name: 'Drive search results' });
+    const searchRows = searchTable.locator('tbody tr');
+    const searchListEnd = page.getByTestId('drive-search-list-end');
+    await expect(searchRows).toHaveCount(50);
+    await expect(page.getByRole('button', { name: 'Load more' })).toHaveCount(0);
+    await searchListEnd.scrollIntoViewIfNeeded();
+    await expect(searchRows).toHaveCount(100);
+    await searchListEnd.scrollIntoViewIfNeeded();
+    await expect(searchRows).toHaveCount(102);
+    await expect(searchListEnd).toHaveText('No more results');
   });
 });

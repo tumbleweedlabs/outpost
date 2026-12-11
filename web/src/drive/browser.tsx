@@ -8,6 +8,7 @@ import { APIError, checkResponse, requireData } from '../api/result';
 import { SelectionCount, useSelectionController } from '../components/selection';
 import { defineContextMenuActions } from '../components/ui/context-menu';
 import { IconButton, IconToolbar, Tip } from '../components/ui/icon-button';
+import { ListEnd } from '../components/ui/list-end';
 import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
 import { Sheet } from '../components/ui/sheet';
 import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
@@ -73,10 +74,6 @@ function FolderLink({ folder, view, className, children, dropTarget, dropScope, 
       {children}
     </Link>
   );
-}
-
-function PageButton({ pending, onClick }: { pending: boolean; onClick: () => void }) {
-  return <button type="button" className="secondary-button" disabled={pending} onClick={onClick}>{pending ? 'Loading…' : 'Load more'}</button>;
 }
 
 /*
@@ -1354,9 +1351,16 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
                       cancel={() => setEditing(undefined)} />
                   </div>
                 ) : undefined} />
-            ) : <p>{view === 'starred' ? 'No starred items yet.' : view === 'recent' ? 'No recent files yet.' : 'This folder is empty.'}</p>)}
-            {showListing && query.isFetchNextPageError && <p role="status">Could not load more files.</p>}
-            {showListing && query.hasNextPage && <PageButton pending={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()} />}
+            ) : !query.hasNextPage && <p>{view === 'starred' ? 'No starred items yet.' : view === 'recent' ? 'No recent files yet.' : 'This folder is empty.'}</p>)}
+            {showListing && (
+              <ListEnd
+                list={query}
+                loading="Loading more files…"
+                error="Could not load more files."
+                end={query.data.pages.length > 1 ? 'No more files' : undefined}
+                testID="drive-list-end"
+              />
+            )}
           </div>
           {detailsOpen && <DetailsInspector id={detailsID} userID={userID} item={singleItem} close={closeDetails}
             onShare={(item) => setShareDialog({ location: selectionLocation, item })} footer={

@@ -1,6 +1,7 @@
 import { ArrowLeft, ChevronRight, File as FileIcon, Folder } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { APIError } from '../api/result';
+import { ListEnd } from '../components/ui/list-end';
 import { isIndexing, useListing, type Item } from './listing';
 import { formatSize } from './views';
 import './drive.css';
@@ -101,12 +102,12 @@ export function DriveItemPicker({
         </div>
       )}
       {query.isPending && <p className="muted" role="status">Loading Drive…</p>}
-      {query.isError && (
+      {query.isError && !query.data && (
         isIndexing(query.error)
           ? <p className="muted" role="status">Drive is indexing your files…</p>
           : <button type="button" className="secondary-button" onClick={() => void query.refetch()}>Reload Drive</button>
       )}
-      {query.isSuccess && items.length === 0 && (
+      {query.isSuccess && items.length === 0 && !query.hasNextPage && (
         <p className="muted">{folder ? 'This folder is empty.' : 'No files in Drive yet.'}</p>
       )}
       {items.length > 0 && (
@@ -183,15 +184,15 @@ export function DriveItemPicker({
           })}
         </ul>
       )}
-      {query.hasNextPage && (
-        <button
-          type="button"
-          className="secondary-button"
-          disabled={pending || query.isFetchingNextPage}
-          onClick={() => void query.fetchNextPage()}
-        >
-          {query.isFetchingNextPage ? 'Loading…' : 'Load more'}
-        </button>
+      {query.data && (
+        <ListEnd
+          list={pending ? { ...query, isFetching: true } : query}
+          loading="Loading more items…"
+          error="Could not load more items."
+          compact
+          scrollMargin="160px"
+          testID="drive-item-picker-list-end"
+        />
       )}
       {error && <p className="drive-error" role="alert">{error}</p>}
       <div className="account-actions">
