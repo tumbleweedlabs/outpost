@@ -225,8 +225,8 @@ func memberUIDs(card string) []string {
 	return uids
 }
 
-// withMembers rewrites a group card's members as Apple Contacts does,
-// keeping every other line.
+// withMembers rewrites a group card's members as Apple Contacts does
+// (X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:<raw-uid>), keeping every other line.
 func withMembers(card string, uids ...string) string {
 	var lines []string
 	for line := range strings.SplitSeq(strings.TrimSuffix(card, "\r\n"), "\r\n") {
@@ -235,7 +235,8 @@ func withMembers(card string, uids ...string) string {
 		}
 		if line == "END:VCARD" {
 			for _, uid := range uids {
-				lines = append(lines, "X-ADDRESSBOOKSERVER-MEMBER:"+uid)
+				uid = strings.TrimPrefix(uid, "urn:uuid:")
+				lines = append(lines, "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:"+uid)
 			}
 		}
 		lines = append(lines, line)
@@ -294,15 +295,23 @@ func TestGoogleContactsOverDAVHTTP(t *testing.T) {
 		t.Fatalf("the exposed Google Address Book is missing from discovery: %v", got)
 	}
 
-	// Google's own group is a member-UID group card naming Ada by her UID.
+	// Google's own group is an Apple-style group card: person cards carry bare
+	// UIDs (no urn:uuid: prefix) and X-ADDRESSBOOKSERVER-MEMBER carries
+	// urn:uuid:<exact-raw-person-UID>, matching iOS 27.2.1 rules.
 	served := nativeCardsByName(t, cards, book)
 	adaUID, bobUID := cardUID(t, served["Ada Lovelace"].Card), cardUID(t, served["Bob Byron"].Card)
-	bothUIDs := []string{adaUID, bobUID}
-	slices.Sort(bothUIDs)
+	if strings.HasPrefix(strings.ToLower(adaUID), "urn:uuid:") || strings.HasPrefix(strings.ToLower(bobUID), "urn:uuid:") {
+		t.Fatalf("served Google contact cards must carry bare UIDs, got %q and %q", adaUID, bobUID)
+	}
+	bothMembers := []string{"urn:uuid:" + adaUID, "urn:uuid:" + bobUID}
+	slices.Sort(bothMembers)
 	club := served["Book club"]
 	assertCardLines(t, "Book club", club.Card, "X-ADDRESSBOOKSERVER-KIND:group")
-	if got := memberUIDs(club.Card); !slices.Equal(got, []string{adaUID}) || len(served) != 4 || served["Starred"].Href != "" {
-		t.Fatalf("Book club should list Ada by UID, and system groups stay out: %v %+v", got, served)
+	if got := memberUIDs(club.Card); !slices.Equal(got, []string{"urn:uuid:" + adaUID}) || len(served) != 4 || served["Starred"].Href != "" {
+		t.Fatalf("Book club should list Ada as urn:uuid:<raw-uid>, and system groups stay out: %v %+v", got, served)
+	}
+	if strings.TrimPrefix(memberUIDs(club.Card)[0], "urn:uuid:") != adaUID {
+		t.Fatalf("stripping urn:uuid: from group member must match person card raw UID")
 	}
 
 	// A native member change reaches Google's memberships.
@@ -380,7 +389,7 @@ func TestGoogleContactsOverDAVHTTP(t *testing.T) {
 	if got := f.google.groupMembersOf("contactGroups/5a1b"); !slices.Contains(got, "people/c1001") {
 		t.Fatalf("an iOS edit of Ada's card dropped her group on Google: %v", got)
 	}
-	if got := memberUIDs(nativeCardsByName(t, cards, book)["Readers"].Card); !slices.Equal(got, bothUIDs) {
+	if got := memberUIDs(nativeCardsByName(t, cards, book)["Readers"].Card); !slices.Equal(got, bothMembers) {
 		t.Fatalf("an iOS edit of Ada's card dropped her from the group card: %v", got)
 	}
 	f.settled(t, "the iOS edit")
@@ -392,9 +401,10 @@ func TestGoogleContactsOverDAVHTTP(t *testing.T) {
 	}
 
 	// DAVx5 writes a vCard 4.0 KIND:group card: Google gets the group with
-	// its member, and native clients read it back as a member-UID group card.
+	// its member, and native clients read it back as an Apple-style group card
+	// with X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:<raw-uid>.
 	cards.put(t, book+"neighbours.vcf", "BEGIN:VCARD\r\nVERSION:4.0\r\nKIND:group\r\nUID:urn:uuid:6f1f4a32-0000-4000-8000-0000000000f3\r\n"+
-		"FN:Neighbours\r\nMEMBER:"+bobUID+"\r\nEND:VCARD\r\n", map[string]string{"If-None-Match": "*"}, 201)
+		"FN:Neighbours\r\nMEMBER:urn:uuid:"+bobUID+"\r\nEND:VCARD\r\n", map[string]string{"If-None-Match": "*"}, 201)
 	w.awaitIdle(t)
 	neighbours := f.google.groupByName("Neighbours")
 	if neighbours == nil || !slices.Equal(f.google.groupMembersOf(neighbours["resourceName"].(string)), []string{"people/c1002"}) {
@@ -403,9 +413,36 @@ func TestGoogleContactsOverDAVHTTP(t *testing.T) {
 	f.syncNow(t, "succeeded")
 	w.awaitIdle(t)
 	f.settled(t, "the DAVx5 group")
-	if got := nativeCardsByName(t, cards, book)["Neighbours"]; got.Href != book+"neighbours.vcf" || !slices.Equal(memberUIDs(got.Card), []string{bobUID}) {
+	if got := nativeCardsByName(t, cards, book)["Neighbours"]; got.Href != book+"neighbours.vcf" || !slices.Equal(memberUIDs(got.Card), []string{"urn:uuid:" + bobUID}) {
 		t.Fatalf("the DAVx5 group should be served as a member-UID group card: %+v", got)
 	}
+
+	// iOS 27.2.1 writes a person card with a bare uppercase UUID and adds it
+	// to a Google group: both the served person card and the served group
+	// member reference preserve exact uppercase casing without doubling urn:uuid:.
+	const iosUpperUID = "A1B2C3D4-E5F6-4789-ABCD-0123456789AB"
+	cards.put(t, book+"ios-upper.vcf", "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:"+iosUpperUID+"\r\nFN:Alice Upper\r\nN:Upper;Alice;;;\r\nEND:VCARD\r\n",
+		map[string]string{"If-None-Match": "*"}, 201)
+	w.awaitIdle(t)
+	neighboursCard := nativeCardsByName(t, cards, book)["Neighbours"]
+	cards.put(t, neighboursCard.Href, withMembers(neighboursCard.Card, bobUID, iosUpperUID), map[string]string{"If-Match": neighboursCard.ETag}, 204)
+	w.awaitIdle(t)
+	f.syncNow(t, "succeeded")
+	w.awaitIdle(t)
+	f.settled(t, "the iOS uppercase UUID contact and group member")
+	served = nativeCardsByName(t, cards, book)
+	if gotUID := cardUID(t, served["Alice Upper"].Card); gotUID != iosUpperUID {
+		t.Fatalf("iOS uppercase person UID = %q, want %q", gotUID, iosUpperUID)
+	}
+	wantNeighbours := []string{"urn:uuid:" + bobUID, "urn:uuid:" + iosUpperUID}
+	slices.Sort(wantNeighbours)
+	if got := memberUIDs(served["Neighbours"].Card); !slices.Equal(got, wantNeighbours) {
+		t.Fatalf("Neighbours members = %v, want %v", got, wantNeighbours)
+	}
+	cards.call(t, http.MethodDelete, served["Alice Upper"].Href, "", map[string]string{"If-Match": served["Alice Upper"].ETag}, 204)
+	w.awaitIdle(t)
+	f.syncNow(t, "succeeded")
+	w.awaitIdle(t)
 
 	bakery := nativeCardsByName(t, cards, book)["Corner Bakery"]
 	cards.call(t, http.MethodDelete, bakery.Href, "", map[string]string{"If-Match": bakery.ETag}, 204)
@@ -433,7 +470,10 @@ func TestGoogleContactsOverDAVHTTP(t *testing.T) {
 	served = nativeCardsByName(t, cards, book)
 	circle, grace := served["Book circle"], served["Grace Hopper"]
 	graceUID := cardUID(t, grace.Card)
-	wantMembers := []string{bobUID, graceUID}
+	if strings.HasPrefix(strings.ToLower(graceUID), "urn:uuid:") {
+		t.Fatalf("Grace's Google card must carry a bare UID, got %q", graceUID)
+	}
+	wantMembers := []string{"urn:uuid:" + bobUID, "urn:uuid:" + graceUID}
 	slices.Sort(wantMembers)
 	if circle.Href != club.Href || !slices.Equal(memberUIDs(circle.Card), wantMembers) {
 		t.Fatalf("Google's group change should reach the same group card with Bob and Grace: %+v", served)
