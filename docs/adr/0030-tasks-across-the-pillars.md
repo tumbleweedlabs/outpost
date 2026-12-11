@@ -2,9 +2,9 @@
 status: accepted
 ---
 
-# Tasks reach the other Pillars through the Tasks calendar, Add to Tasks and two-way links
+# Tasks reach the other Apps through the Tasks calendar, Add to Tasks and two-way links
 
-Tasks live in their own Pillar ([ADR-0028](0028-tasks-storage-api-and-realtime.md), [ADR-0029](0029-tasks-pillar-ui.md)), but most tasks are about something elsewhere in Outpost: an email to answer, a meeting to prepare for, a Note to finish, a person to chase. This record covers how Tasks show up in Calendar, Mail, Notes, Drive and Contacts, how reminders reach the User, and how links to items in other Pillars survive those items moving.
+Tasks live in their own App ([ADR-0028](0028-tasks-storage-api-and-realtime.md), [ADR-0029](0029-tasks-pillar-ui.md)), but most tasks are about something elsewhere in Outpost: an email to answer, a meeting to prepare for, a Note to finish, a person to chase. This record covers how Tasks show up in Calendar, Mail, Notes, Drive and Contacts, how reminders reach the User, and how links to items in other Apps survive those items moving.
 
 ## Decision
 
@@ -101,7 +101,7 @@ Tasks live in their own Pillar ([ADR-0028](0028-tasks-storage-api-and-realtime.m
 ## Consequences
 
 - Unified Search needs a kind filter and a Tasks source, and the header search can start using it.
-- Mail, Calendar, Notes, Drive and Contacts each gain an "Add to Tasks" button and a linked-tasks list, so the Tasks build touches every Pillar's UI.
+- Mail, Calendar, Notes, Drive and Contacts each gain an "Add to Tasks" button and a linked-tasks list, so the Tasks build touches every App's UI.
 - The server needs a lookup from an item to the tasks that link to it, keyed by Message-ID for emails and UID for events.
 - A following task's due dates come from the Calendar's own occurrence expansion, so Calendar and Tasks share that code, and event sync has to tell Tasks when an event moves or disappears.
 - The Calendar sidebar cleanup and the Birthdays change are built as part of the Tasks work, not as a separate fix.
