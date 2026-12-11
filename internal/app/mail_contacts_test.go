@@ -3,6 +3,7 @@ package app_test
 import (
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,12 +18,14 @@ import (
 const mailRecipientSuggestionsPath = "/api/v1/mail/recipient-suggestions"
 
 type recipientSuggestion struct {
-	Name          string `json:"name"`
-	Address       string `json:"address"`
-	Source        string `json:"source"`
-	ContactID     string `json:"contact_id"`
-	AddressBookID string `json:"address_book_id"`
-	AddressBook   string `json:"address_book"`
+	Name          string   `json:"name"`
+	Address       string   `json:"address"`
+	Source        string   `json:"source"`
+	ContactID     string   `json:"contact_id"`
+	AddressBookID string   `json:"address_book_id"`
+	AddressBook   string   `json:"address_book"`
+	Organization  string   `json:"organization"`
+	Aliases       []string `json:"aliases"`
 }
 
 func suggestRecipients(t *testing.T, f isolationFixture, cookie *http.Cookie, query string) []recipientSuggestion {
@@ -123,7 +126,7 @@ func TestMailRecipientSuggestionsRankingHTTP(t *testing.T) {
 	if got[0].Name != "Daniel Contact" || got[0].ContactID != danielID || got[0].AddressBookID != friends.ID || got[0].AddressBook != "Friends" {
 		t.Fatalf("Contact suggestion = %+v", got[0])
 	}
-	if got[1].Name != "Danielle" || got[2].Name != "Dana Reed" || got[1].ContactID != "" || got[1].AddressBook != "" {
+	if got[1].Name != "Danielle" || got[2].Name != "Dana Reed" || got[1].ContactID != "" || got[1].AddressBook != "" || got[1].Organization != "" || len(got[1].Aliases) != 0 {
 		t.Fatalf("correspondent suggestions = %+v", got[1:])
 	}
 
@@ -171,6 +174,26 @@ func TestMailRecipientSuggestionsRankingHTTP(t *testing.T) {
 	got = suggestRecipients(t, f.isolationFixture, f.aliceCookie, suggestQ("zed")+"&limit=2")
 	if want := "contact:zed@copy.test,contact:other@person.test"; strings.Join(suggestionAddresses(got), ",") != want {
 		t.Fatalf("q=zed&limit=2 suggested %v, want %s", suggestionAddresses(got), want)
+	}
+	if got[1].Organization != "Zedcorp" || len(got[1].Aliases) != 0 {
+		t.Fatalf("q=zed org Contact = %+v, want Organization=Zedcorp and no extra aliases", got[1])
+	}
+
+	// Contact suggestions expose organization and aliases (nicknames) so the
+	// composer can keep matching items visible across keystrokes.
+	resp, raw = doJSONReq(t, f.ti, http.MethodPost, addressBooksPath+"/"+work.ID+"/contacts", map[string]any{
+		"first_name": "Jane", "last_name": "Doe", "organization": "Acme Corp",
+		"details": []map[string]any{
+			{"line": -1, "kind": "EMAIL", "label": "", "value": "jane@acme.test"},
+			{"line": -1, "kind": "NICKNAME", "label": "", "value": "Janie"},
+		},
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, raw, http.StatusCreated, "")
+	for _, query := range []string{"acm", "jani"} {
+		got = suggestRecipients(t, f.isolationFixture, f.aliceCookie, suggestQ(query))
+		if len(got) != 1 || got[0].Address != "jane@acme.test" || got[0].Organization != "Acme Corp" || !slices.Equal(got[0].Aliases, []string{"Janie"}) {
+			t.Fatalf("q=%q suggested %+v, want Jane Doe with Organization=Acme Corp and Aliases=[Janie]", query, got)
+		}
 	}
 
 	// Bob and Admin see none of Alice's correspondents or Contacts, and she none of theirs.

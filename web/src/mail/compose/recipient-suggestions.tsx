@@ -30,12 +30,17 @@ function normalizeForMatch(value: string): string {
 }
 
 // suggestionMatchesQuery checks whether a carried-over suggestion still matches
-// every typed word in name or address, so non-matching items drop out
-// immediately while a newer search is in flight.
+// every typed word in name, address, organization, or aliases, so non-matching
+// items drop out immediately while a newer search is in flight.
 export function suggestionMatchesQuery(item: RecipientSuggestion, query: string): boolean {
   const words = normalizeForMatch(query).trim().split(/[^\p{L}\p{N}@]+/u).filter(Boolean);
   if (words.length === 0) return false;
-  const haystack = normalizeForMatch(`${item.name} ${item.address}`);
+  const haystack = normalizeForMatch([
+    item.name,
+    item.address,
+    item.organization ?? '',
+    ...(item.aliases ?? []),
+  ].join(' '));
   return words.every((word) => haystack.includes(word));
 }
 
