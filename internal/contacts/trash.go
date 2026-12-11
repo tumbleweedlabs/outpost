@@ -370,8 +370,26 @@ func (s *Service) RestoreTrashContact(ctx context.Context, p *authctx.Principal,
 
 		// If the synced delete already completed or another live contact or
 		// group took this UID while the contact was in Trash, allocate a fresh
-		// UID and rewrite the vCard cleanly.
-		if reassignIdentity || EnsureAvailableAddressObjectUIDTx(ctx, q, workspace, trashed.AddressBookID, uid) != nil {
+		// ID and UID and rewrite the vCard cleanly so a pending outbox delete
+		// for the old ID is never overwritten with a mismatched UID.
+		needFreshUID := reassignIdentity
+		if !needFreshUID {
+			if uidErr := EnsureAvailableAddressObjectUIDTx(ctx, q, workspace, trashed.AddressBookID, uid); uidErr != nil {
+				var prob *httpx.Problem
+				if !errors.As(uidErr, &prob) || prob.Status != 409 {
+					return uidErr
+				}
+				needFreshUID = true
+			}
+		}
+		if needFreshUID {
+			if contactID == trashed.ID {
+				newID, genErr := id.New(id.PrefixContact)
+				if genErr != nil {
+					return genErr
+				}
+				contactID = newID
+			}
 			newUIDSource, genErr := id.New(id.PrefixContact)
 			if genErr != nil {
 				return genErr
@@ -428,6 +446,15 @@ func (s *Service) RestoreTrashContact(ctx context.Context, p *authctx.Principal,
 		if _, err := q.DeleteContactTrash(ctx, sqlcgen.DeleteContactTrashParams{
 			WorkspaceID: workspace,
 			ID:          trashed.ID,
+		}); err != nil {
+			return err
+		}
+		if err := s.RecordChangeTx(ctx, q, wsync.AppendInput{
+			WorkspaceID:  workspace,
+			Pillar:       "contacts",
+			ResourceType: "contact_trash",
+			ResourceID:   trashed.ID,
+			Op:           wsync.OpDelete,
 		}); err != nil {
 			return err
 		}

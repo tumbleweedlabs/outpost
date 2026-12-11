@@ -2,11 +2,15 @@ package calendar_test
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/id"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
 func strPtr(s string) *string { return &s }
@@ -229,5 +233,102 @@ func TestCalendarTrashProviderMirrorSkipsTrashAndSyncedRestoreReassignsUID(t *te
 	}
 	if len(h.outbox.calls) != 1 || h.outbox.calls[0].op != "upsert" {
 		t.Fatalf("expected 1 outbox upsert call on restore, got %+v", h.outbox.calls)
+	}
+}
+
+func TestCalendarTrashRestoreRecordsChangeAndDropsInvitationOnUIDClash(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t)
+	ctx := t.Context()
+	wsID := h.principal.WorkspaceID
+	userOrigin := calendar.OriginUser(h.principal.UserID, calendar.InvitationOptions{})
+
+	cal := h.createCalendar(t, "Work", false, false)
+	mailAccID := id.MustNew(id.PrefixMailAccount)
+
+	var evt sqlcgen.CalendarEvent
+	err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if _, err := q.CreateMailAccount(ctx, sqlcgen.CreateMailAccountParams{
+			ID: mailAccID, WorkspaceID: wsID, Name: "Work Mail", Email: "me@example.test",
+			Color: "#2563eb", Provider: "custom", Protocol: "imap", AuthKind: "password",
+			ImapHost: "imap.example.test", ImapPort: 993, ImapSecurity: "tls", ImapUsername: "me@example.test",
+			SmtpHost: "smtp.example.test", SmtpPort: 465, SmtpSecurity: "tls", SmtpUsername: "me@example.test",
+			CredentialCipher: "cipher", State: "ready",
+			CreatedAt: "2027-01-01T00:00:00Z", UpdatedAt: "2027-01-01T00:00:00Z",
+		}); err != nil {
+			return err
+		}
+		var err error
+		evt, err = h.svc.CreateEventTx(ctx, q, userOrigin, wsID, cal.ID, "", calendar.Fields{
+			Summary: strPtr("Invited Review"),
+			Start:   strPtr("2027-03-19T14:00:00"),
+			End:     strPtr("2027-03-19T15:00:00"),
+		})
+		if err != nil {
+			return err
+		}
+		return q.UpsertCalendarEventInvitation(ctx, sqlcgen.UpsertCalendarEventInvitationParams{
+			EventID:         evt.ID,
+			WorkspaceID:     wsID,
+			MailAccountID:   mailAccID,
+			AttendeeAddress: "me@example.test",
+			MessageIDHeader: "<invite-1@example.test>",
+			ReferencesJson:  "[]",
+			Now:             "2027-01-01T00:00:00Z",
+		})
+	})
+	if err != nil {
+		t.Fatalf("seed invited event: %v", err)
+	}
+
+	if err := h.svc.DeleteEvent(ctx, h.principal, userOrigin, evt.ID, calendar.CollectionETag(evt.ID, evt.Version), calendar.EventScope{}); err != nil {
+		t.Fatalf("trash invited event: %v", err)
+	}
+
+	// Simulate another live event taking the same UID while the original sits in Trash.
+	err = h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		payload, inspectErr := calendar.Inspect(evt.Ical)
+		if inspectErr != nil {
+			return inspectErr
+		}
+		_, insertErr := h.svc.InsertEventTx(ctx, q, userOrigin, wsID, cal.ID, id.MustNew(id.PrefixEvent), "", payload)
+		return insertErr
+	})
+	if err != nil {
+		t.Fatalf("seed conflicting UID event: %v", err)
+	}
+
+	seqBefore, err := h.store.Queries().GetWorkspaceLatestSeq(ctx, wsID)
+	if err != nil {
+		t.Fatalf("GetWorkspaceLatestSeq: %v", err)
+	}
+	restored, err := h.svc.RestoreTrashEvent(ctx, h.principal, evt.ID)
+	if err != nil {
+		t.Fatalf("RestoreTrashEvent on UID clash: %v", err)
+	}
+	if restored.Row.ID == evt.ID || restored.Row.Uid == evt.Uid {
+		t.Fatalf("expected fresh ID and UID on UID clash, got id=%q uid=%q (old id=%q uid=%q)",
+			restored.Row.ID, restored.Row.Uid, evt.ID, evt.Uid)
+	}
+	if _, invErr := h.store.Queries().GetCalendarEventInvitationRaw(ctx, sqlcgen.GetCalendarEventInvitationRawParams{
+		WorkspaceID: wsID, EventID: restored.Row.ID,
+	}); !errors.Is(invErr, sql.ErrNoRows) {
+		t.Fatalf("expected no invitation link after UID reassignment, got err=%v", invErr)
+	}
+
+	changes, err := h.store.Queries().ListWorkspaceChangesSince(ctx, sqlcgen.ListWorkspaceChangesSinceParams{
+		WorkspaceID: wsID, Seq: seqBefore, Limit: 20,
+	})
+	if err != nil {
+		t.Fatalf("ListWorkspaceChangesSince: %v", err)
+	}
+	sawTrashDelete := false
+	for _, ch := range changes {
+		if ch.ResourceType == "calendar_trash" && ch.ResourceID == evt.ID && ch.Op == string(wsync.OpDelete) {
+			sawTrashDelete = true
+		}
+	}
+	if !sawTrashDelete {
+		t.Fatalf("expected calendar_trash delete change on restore, got %+v", changes)
 	}
 }

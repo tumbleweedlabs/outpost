@@ -255,6 +255,13 @@ func (s *Service) RestoreTrashEvent(ctx context.Context, p *authctx.Principal, t
 
 		var payload Payload
 		if needFreshUID {
+			if eventID == trashed.ID {
+				newID, err := id.New(id.PrefixEvent)
+				if err != nil {
+					return err
+				}
+				eventID = newID
+			}
 			newUID, err := id.New(id.PrefixEvent)
 			if err != nil {
 				return err
@@ -307,6 +314,9 @@ func (s *Service) RestoreTrashEvent(ctx context.Context, p *authctx.Principal, t
 		}); err != nil {
 			return err
 		}
+		if err := s.RecordChangeTx(ctx, q, workspace, "calendar_trash", trashed.ID, "", "", wsync.OpDelete); err != nil {
+			return err
+		}
 
 		restored, err := s.InsertEventTx(ctx, q, OriginRestore(), workspace, trashed.CalendarID, eventID, davName, payload)
 		if err != nil {
@@ -338,7 +348,10 @@ func (s *Service) RestoreTrashEvent(ctx context.Context, p *authctx.Principal, t
 			}
 		}
 
-		if trashed.InvitationJson != "" {
+		// Only restore the organizer-invitation reply link when the event kept
+		// its original UID; a freshly generated UID would send iMIP RSVP replies
+		// that never match the organizer's meeting.
+		if !needFreshUID && trashed.InvitationJson != "" {
 			var snap trashedInvitationSnapshot
 			if err := json.Unmarshal([]byte(trashed.InvitationJson), &snap); err == nil && snap.MailAccountID != "" {
 				if _, accErr := q.GetMailAccount(ctx, sqlcgen.GetMailAccountParams{

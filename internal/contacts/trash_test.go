@@ -6,6 +6,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
 func TestContactsTrashLifecycleGroupsSearchAndCascade(t *testing.T) {
@@ -126,12 +127,31 @@ func TestContactsTrashLifecycleGroupsSearchAndCascade(t *testing.T) {
 	}
 
 	h.outbox.reset()
+	seqBeforeRestore, err := h.store.Queries().GetWorkspaceLatestSeq(ctx, wsID)
+	if err != nil {
+		t.Fatalf("GetWorkspaceLatestSeq: %v", err)
+	}
 	restored, err := h.svc.RestoreTrashContact(ctx, h.principal, userOrigin, ada.ID)
 	if err != nil {
 		t.Fatalf("RestoreTrashContact: %v", err)
 	}
 	if restored.ID != ada.ID {
 		t.Fatalf("expected restored ID %s, got %s", ada.ID, restored.ID)
+	}
+	restoreChanges, err := h.store.Queries().ListWorkspaceChangesSince(ctx, sqlcgen.ListWorkspaceChangesSinceParams{
+		WorkspaceID: wsID, Seq: seqBeforeRestore, Limit: 20,
+	})
+	if err != nil {
+		t.Fatalf("ListWorkspaceChangesSince: %v", err)
+	}
+	sawTrashDelete := false
+	for _, ch := range restoreChanges {
+		if ch.ResourceType == "contact_trash" && ch.ResourceID == ada.ID && ch.Op == string(wsync.OpDelete) {
+			sawTrashDelete = true
+		}
+	}
+	if !sawTrashDelete {
+		t.Fatalf("expected contact_trash delete change on restore, got %+v", restoreChanges)
 	}
 	// Verify outbox received both contact_upsert and group_upsert for Family.
 	calls := h.outbox.snapshot()
