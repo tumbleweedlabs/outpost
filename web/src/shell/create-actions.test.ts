@@ -39,7 +39,7 @@ describe('Universal Create actions', () => {
     const notes = getCreateMenuSections('notes', {
       'notes.fromTemplate': { hidden: true },
     });
-    expect(notes.active.map((a) => a.label)).toEqual(['New note', 'New folder', "Today's note"]);
+    expect(notes.active.map((a) => a.label)).toEqual(['New note', 'New folder']);
     expect(notes.active.some((a) => /note folder/i.test(a.label))).toBe(false);
     expect(notes.other.map((a) => a.pillar)).toEqual(['mail', 'calendar', 'contacts', 'tasks', 'drive']);
     expect(notes.other.map((a) => a.label)).toEqual(['Compose', 'New event', 'New contact', 'New task', 'Upload files']);
@@ -59,6 +59,10 @@ describe('Universal Create actions', () => {
     const tasks = getCreateMenuSections('tasks');
     expect(tasks.active.map((a) => a.label)).toEqual(['New task']);
     expect(tasks.other.map((a) => a.pillar)).toEqual(['mail', 'calendar', 'contacts', 'drive', 'notes']);
+
+    const mail = getCreateMenuSections('mail');
+    expect(mail.active.map((a) => a.label)).toEqual(['Compose', 'Meeting invite']);
+    expect(mail.other.map((a) => a.pillar)).toEqual(['calendar', 'contacts', 'tasks', 'drive', 'notes']);
   });
 
   it('lists all six primary create actions in Navigation Rail order outside any Pillar', () => {
@@ -82,7 +86,6 @@ describe('Universal Create actions', () => {
     expect(withTemplates.active.map((a) => a.label)).toEqual([
       'New note',
       'New folder',
-      "Today's note",
       'New from template',
     ]);
   });
@@ -181,7 +184,6 @@ describe('Universal Create actions', () => {
       expect(notesMatch.actions.map((a) => a.label)).toEqual([
         'New note',
         'New folder',
-        "Today's note",
         'Compose',
         'New event',
         'New contact',
@@ -211,7 +213,7 @@ describe('Universal Create actions', () => {
       expect(calNew.parsed.title).toBe('Team');
       expect(calNew.actions[0]?.id).toBe('calendar.newCalendar');
 
-      // On Notes, create:note ranks New note above Today's note.
+      // On Notes, create:note targets New note.
       const noteNew = matchCreateActions('create:note Q3 roadmap', 'notes')!;
       expect(noteNew.parsed.title).toBe('Q3 roadmap');
       expect(noteNew.actions[0]?.id).toBe('notes.newNote');
@@ -230,6 +232,14 @@ describe('Universal Create actions', () => {
 
       // Contacts address book aliases.
       expect(matchCreateActions('create:addressbook Clients', 'contacts')?.actions[0]?.id).toBe('contacts.newAddressBook');
+
+      // Mail meeting invite aliases on Mail.
+      const mailInvite = matchCreateActions('create:invite Weekly sync', 'mail')!;
+      expect(mailInvite.parsed.title).toBe('Weekly sync');
+      expect(mailInvite.actions[0]?.id).toBe('mail.meetingInvite');
+      const mailMeetingInvite = matchCreateActions('create:meeting invite Roadmap review', 'mail')!;
+      expect(mailMeetingInvite.parsed.title).toBe('Roadmap review');
+      expect(mailMeetingInvite.actions[0]?.id).toBe('mail.meetingInvite');
 
       // Partial prefix preserves active-Pillar-first order.
       const partialNew = matchCreateActions('create:new', 'drive')!;

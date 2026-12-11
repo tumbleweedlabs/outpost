@@ -61,6 +61,9 @@ func Patch(raw string, fields Fields, series bool) (Payload, error) {
 	if result.Recurring && !series {
 		return Payload{}, ErrRecurring
 	}
+	if event.Props.Get(ical.PropRecurrenceID) != nil {
+		return Payload{}, errors.New("cannot edit the series of a single-occurrence event")
+	}
 	return patch(event, result, fields, raw)
 }
 
@@ -93,6 +96,9 @@ func decodeCalendar(raw string) (*ical.Calendar, error) {
 func projectCalendar(cal *ical.Calendar, raw string) (ical.Event, Payload, error) {
 	var master ical.Event
 	events := cal.Events()
+	if len(events) == 0 {
+		return ical.Event{}, Payload{}, errors.New("expected a master event")
+	}
 	for _, event := range events {
 		if event.Props.Get(ical.PropRecurrenceID) != nil {
 			continue
@@ -102,42 +108,85 @@ func projectCalendar(cal *ical.Calendar, raw string) (ical.Event, Payload, error
 		}
 		master = event
 	}
-	if master.Component == nil {
-		return ical.Event{}, Payload{}, errors.New("expected a master event")
+	standalone := master.Component == nil
+	primary := master
+	var primaryStart *ical.Prop
+	if standalone {
+		var chosen ical.Event
+		var chosenStartProp *ical.Prop
+		var chosenStart string
+		chosenActive := false
+		for _, event := range events {
+			rid := event.Props.Get(ical.PropRecurrenceID)
+			if rid == nil || len(event.Props.Values(ical.PropRecurrenceID)) != 1 {
+				return ical.Event{}, Payload{}, errors.New("expected one recurrence ID")
+			}
+			if _, _, err := projectDateTime(rid); err != nil {
+				return ical.Event{}, Payload{}, err
+			}
+			startProp := event.Props.Get(ical.PropDateTimeStart)
+			if startProp == nil {
+				if !cancelled(event) {
+					return ical.Event{}, Payload{}, errors.New("expected one event start")
+				}
+				startProp = rid
+			} else if len(event.Props.Values(ical.PropDateTimeStart)) != 1 {
+				return ical.Event{}, Payload{}, errors.New("expected one event start")
+			}
+			sv, _, err := projectDateTime(startProp)
+			if err != nil {
+				return ical.Event{}, Payload{}, err
+			}
+			active := !cancelled(event)
+			if chosen.Component == nil ||
+				(active && !chosenActive) ||
+				(active == chosenActive && utcInstant(sv) < utcInstant(chosenStart)) {
+				chosen = event
+				chosenStartProp = startProp
+				chosenStart = sv
+				chosenActive = active
+			}
+		}
+		primary = chosen
+		primaryStart = chosenStartProp
 	}
-	uid, err := master.Props.Text(ical.PropUID)
-	if err != nil || uid == "" || len(master.Props.Values(ical.PropUID)) != 1 {
+	uid, err := primary.Props.Text(ical.PropUID)
+	if err != nil || uid == "" || len(primary.Props.Values(ical.PropUID)) != 1 {
 		return ical.Event{}, Payload{}, errors.New("expected one event UID")
 	}
 	for _, event := range events {
 		eventUID, err := event.Props.Text(ical.PropUID)
-		if err != nil || eventUID != uid {
+		if err != nil || eventUID != uid || len(event.Props.Values(ical.PropUID)) != 1 {
 			return ical.Event{}, Payload{}, errors.New("exceptions must share the master UID")
 		}
 	}
-	start := master.Props.Get(ical.PropDateTimeStart)
-	if start == nil || len(master.Props.Values(ical.PropDateTimeStart)) != 1 {
-		return ical.Event{}, Payload{}, errors.New("expected one event start")
+	start := primaryStart
+	if !standalone {
+		start = primary.Props.Get(ical.PropDateTimeStart)
+		if start == nil || len(primary.Props.Values(ical.PropDateTimeStart)) != 1 {
+			return ical.Event{}, Payload{}, errors.New("expected one event start")
+		}
 	}
 	startValue, startZone, err := projectDateTime(start)
 	if err != nil {
 		return ical.Event{}, Payload{}, err
 	}
-	summary, err := master.Props.Text(ical.PropSummary)
+	summary, err := primary.Props.Text(ical.PropSummary)
 	if err != nil {
 		return ical.Event{}, Payload{}, errors.New("invalid event summary")
 	}
-	recurring := len(events) > 1
+	hasOverrides := standalone || len(events) > 1
+	recurring := hasOverrides
 	for _, prop := range recurrenceProperties {
-		recurring = recurring || master.Props.Get(prop) != nil
+		recurring = recurring || primary.Props.Get(prop) != nil
 	}
-	end, endZone := projectEnd(master, start, startValue, startZone)
-	rule, recurrenceSummary := projectRecurrence(cal, master, start, recurring, len(events) > 1)
-	return master, Payload{
+	end, endZone := projectEnd(primary, start, startValue, startZone)
+	rule, recurrenceSummary := projectRecurrence(cal, primary, start, recurring, hasOverrides)
+	return primary, Payload{
 		Raw: raw, UID: uid, Summary: summary, Start: startValue, StartZone: startZone, End: end, EndZone: endZone,
-		EditableStart: !recurring && canChangeStart(master, start), Recurring: recurring,
+		EditableStart: !recurring && canChangeStart(primary, start), Recurring: recurring,
 		Recurrence: rule, RecurrenceSummary: recurrenceSummary,
-		Details: projectDetails(master, start, startValue, end, endZone),
+		Details: projectDetails(primary, start, startValue, end, endZone),
 	}, nil
 }
 

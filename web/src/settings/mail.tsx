@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate } from '@tanstack/react-router';
 import { AlertTriangle, ChevronRight, Inbox, KeyRound, Plus } from 'lucide-react';
-import { type CSSProperties, useEffect, useRef, useState } from 'react';
+import { type CSSProperties, useEffect, useId, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { preferencesQuery } from '../api/queries';
 import { requireData } from '../api/result';
@@ -17,6 +17,8 @@ import { AddMailAccountDialog } from './mail-add-account';
 import { MailOAuthReturn, oauthCompany } from './mail-oauth';
 import { reconnectHash } from './mail-reconnect-hash';
 import { MailRemoteImageSenders } from './mail-remote-images';
+import { MailRules } from './mail-rules';
+import { MailSignatures } from './mail-signatures';
 import { savePreferences } from './save-preferences';
 import './settings.css';
 
@@ -428,6 +430,96 @@ function StartupInboxSetting({
   );
 }
 
+type FilingMarkReadKey =
+  | 'mail_mark_read_on_trash'
+  | 'mail_mark_read_on_archive'
+  | 'mail_mark_read_on_move';
+
+const filingMarkReadOptions: readonly {
+  key: FilingMarkReadKey;
+  label: string;
+  defaultValue: boolean;
+}[] = [
+  { key: 'mail_mark_read_on_trash', label: 'Trash', defaultValue: true },
+  { key: 'mail_mark_read_on_archive', label: 'Archive', defaultValue: true },
+  { key: 'mail_mark_read_on_move', label: 'Move to folder', defaultValue: false },
+];
+
+/** Filing mark-as-read checkboxes for User Settings → Mail → Reading & sending. */
+function MarkReadOnFilingSetting({ userID }: { userID: string }) {
+  const queryClient = useQueryClient();
+  const options = preferencesQuery(userID);
+  const { data: prefs } = useQuery(options);
+  const helpID = useId();
+  const [draft, setDraft] = useState<Partial<Record<FilingMarkReadKey, boolean>> | null>(null);
+  const change = useMutation({
+    scope: { id: `settings:mail-filing:${userID}` },
+    mutationFn: async (patch: Partial<Record<FilingMarkReadKey, boolean>>) => {
+      const current = queryClient.getQueryData(options.queryKey) ?? prefs;
+      if (!current) return;
+      await savePreferences(
+        queryClient,
+        userID,
+        await apiClient.PATCH('/api/v1/me/preferences', {
+          params: { header: { 'If-Match': current.etag } },
+          body: patch,
+        }),
+        'Preferences changed in another session. Try again.',
+      );
+    },
+  });
+
+  const toggle = (key: FilingMarkReadKey, checked: boolean) => {
+    const patch = { [key]: checked };
+    setDraft(patch);
+    change.mutate(patch, { onSettled: () => setDraft(null) });
+  };
+
+  return (
+    <div className="border-t border-[var(--border-hairline)] py-3">
+      <fieldset
+        className="grid min-w-0 gap-1.5"
+        disabled={!prefs || change.isPending}
+        aria-describedby={helpID}
+        data-testid="mail-mark-read-on-filing"
+      >
+        <legend className="text-sm font-medium text-[var(--text-primary)]">
+          Mark as read when filing
+        </legend>
+        <p id={helpID} className="muted settings-help">
+          Mark unread messages as read when you file them. Spam is always marked as read.
+        </p>
+        <div className="flex flex-wrap gap-x-6 gap-y-1 pt-0.5">
+          {filingMarkReadOptions.map(({ key, label, defaultValue }) => {
+            const checked = draft?.[key] ?? prefs?.[key] ?? defaultValue;
+            return (
+              <label
+                key={key}
+                className="check-field min-h-11 cursor-pointer items-center select-none"
+              >
+                <input
+                  type="checkbox"
+                  name={key}
+                  className="mt-0 size-4 cursor-pointer"
+                  checked={checked}
+                  data-testid={`mail-filing-${key}`}
+                  onChange={(event) => toggle(key, event.currentTarget.checked)}
+                />
+                <span>{label}</span>
+              </label>
+            );
+          })}
+        </div>
+      </fieldset>
+      {change.error && (
+        <p role="alert" className="inline-error mt-1">
+          {change.error.message}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function MailSettings({ userID }: { userID: string }) {
   const accountsQuery = useMailAccounts(userID);
   const providersQuery = useMailProviders();
@@ -508,8 +600,13 @@ export function MailSettings({ userID }: { userID: string }) {
         </div>
         <div id="row-density"><MailDensitySetting userID={userID} /></div>
         <div id="undo-send"><UndoSendSetting userID={userID} /></div>
+        <div id="mark-read-on-filing"><MarkReadOnFilingSetting userID={userID} /></div>
         <div id="remote-images"><MailRemoteImageSenders userID={userID} /></div>
       </section>
+
+      <MailSignatures userID={userID} />
+
+      <MailRules userID={userID} />
 
       <MailtoHandlerSetting />
 

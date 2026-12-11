@@ -60,7 +60,7 @@ function BellTrigger({ count, tone, popoverOpen, ...props }: BellTriggerProps) {
         aria-label={label}
       >
         <span className="header-notifications-circle" aria-hidden="true">
-          <Bell size={16} strokeWidth={1.5} aria-hidden="true" />
+          <Bell size={18} strokeWidth={1.6} aria-hidden="true" />
           {count > 0 && (
             <span
               className="header-notifications-dot"

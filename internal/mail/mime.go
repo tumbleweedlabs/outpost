@@ -1,6 +1,7 @@
 package mail
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"github.com/emersion/go-message"
 	_ "github.com/emersion/go-message/charset"
 	gomail "github.com/emersion/go-message/mail"
+	msgtextproto "github.com/emersion/go-message/textproto"
 
 	"github.com/tumbleweedlabs/outpost/internal/id"
 )
@@ -24,6 +26,7 @@ const (
 	maxAttachmentBytes  = 32 << 20
 	maxSnippetRunes     = 200
 	maxSourceHeaderRows = 256
+	maxListHeaderRunes  = 2048
 )
 
 var (
@@ -55,24 +58,33 @@ type MailHeader struct {
 	Value string `json:"value"`
 }
 
+// ListHeaders holds normalized RFC 2919 List-Id and RFC 2369 List-Unsubscribe
+// header values extracted from an RFC 5322 header block or message blob.
+type ListHeaders struct {
+	ListID          string
+	ListUnsubscribe string
+}
+
 // ParsedMIME holds the structured metadata, threading headers, plain-text body,
 // attachment inventory, and header list extracted from a raw RFC 5322 message.
 type ParsedMIME struct {
-	Subject     string
-	From        []MailAddress
-	To          []MailAddress
-	Cc          []MailAddress
-	Bcc         []MailAddress
-	ReplyTo     []MailAddress
-	Date        time.Time
-	MessageID   string
-	InReplyTo   string
-	References  []string
-	TextBody    string
-	HasHTML     bool
-	Snippet     string
-	Attachments []MailAttachmentMeta
-	Headers     []MailHeader
+	Subject         string
+	From            []MailAddress
+	To              []MailAddress
+	Cc              []MailAddress
+	Bcc             []MailAddress
+	ReplyTo         []MailAddress
+	Date            time.Time
+	MessageID       string
+	InReplyTo       string
+	References      []string
+	ListID          string
+	ListUnsubscribe string
+	TextBody        string
+	HasHTML         bool
+	Snippet         string
+	Attachments     []MailAttachmentMeta
+	Headers         []MailHeader
 }
 
 // ParseMIME parses an RFC 5322 / MIME message using emersion/go-message.
@@ -89,6 +101,9 @@ func ParseMIME(raw []byte) (ParsedMIME, error) {
 		// Fall back to reading top-level headers directly so malformed MIME still yields headers/snippet.
 		ent, entErr := message.Read(bytes.NewReader(raw))
 		if entErr != nil && !message.IsUnknownCharset(entErr) {
+			lh := ExtractListHeaders(raw)
+			out.ListID = lh.ListID
+			out.ListUnsubscribe = lh.ListUnsubscribe
 			return out, fmt.Errorf("mail: parse mime: %w", err)
 		}
 		mh := gomail.Header{Header: ent.Header}
@@ -242,6 +257,10 @@ func populateMIMEHeaders(out *ParsedMIME, h gomail.Header) {
 		}
 	}
 
+	listHeaders := extractListHeadersFromHeader(h)
+	out.ListID = listHeaders.ListID
+	out.ListUnsubscribe = listHeaders.ListUnsubscribe
+
 	fields := h.Fields()
 	for fields.Next() && len(out.Headers) < maxSourceHeaderRows {
 		val, err := fields.Text()
@@ -253,6 +272,116 @@ func populateMIMEHeaders(out *ParsedMIME, h gomail.Header) {
 			Value: strings.TrimSpace(val),
 		})
 	}
+}
+
+// ExtractListHeaders parses List-Id and List-Unsubscribe from a raw RFC 5322
+// header block or full message blob without parsing the message body.
+func ExtractListHeaders(raw []byte) ListHeaders {
+	if len(raw) == 0 {
+		return ListHeaders{}
+	}
+	// Ensure a terminating blank line so header-only blocks (such as IMAP
+	// BODY.PEEK[HEADER] without a trailing CRLF) terminate cleanly.
+	reader := bufio.NewReader(io.MultiReader(bytes.NewReader(raw), strings.NewReader("\r\n\r\n")))
+	tpHeader, err := msgtextproto.ReadHeader(reader)
+	if err == nil {
+		mh := gomail.Header{Header: message.Header{Header: tpHeader}}
+		return extractListHeadersFromHeader(mh)
+	}
+	// If any header line was malformed, still read whatever headers were parsed,
+	// and fill any missing values with a tolerant header-block scan.
+	out := extractListHeadersFromHeader(gomail.Header{Header: message.Header{Header: tpHeader}})
+	if out.ListID == "" || out.ListUnsubscribe == "" {
+		fallback := scanListHeadersFallback(raw)
+		if out.ListID == "" {
+			out.ListID = fallback.ListID
+		}
+		if out.ListUnsubscribe == "" {
+			out.ListUnsubscribe = fallback.ListUnsubscribe
+		}
+	}
+	return out
+}
+
+func extractListHeadersFromHeader(h gomail.Header) ListHeaders {
+	return ListHeaders{
+		ListID:          readDecodedHeader(h, "List-Id"),
+		ListUnsubscribe: readDecodedHeader(h, "List-Unsubscribe"),
+	}
+}
+
+func readDecodedHeader(h gomail.Header, key string) string {
+	val, err := h.Text(key)
+	if err != nil {
+		raw := h.Get(key)
+		if raw == "" {
+			return ""
+		}
+		val = decodeRFC2047(raw)
+	}
+	return normalizeListHeaderValue(val)
+}
+
+func normalizeListHeaderValue(val string) string {
+	cleaned := strings.TrimSpace(whitespaceRunRe.ReplaceAllString(val, " "))
+	if cleaned == "" {
+		return ""
+	}
+	if !utf8.ValidString(cleaned) {
+		cleaned = strings.ToValidUTF8(cleaned, "")
+	}
+	if utf8.RuneCountInString(cleaned) > maxListHeaderRunes {
+		runes := []rune(cleaned)
+		cleaned = strings.TrimSpace(string(runes[:maxListHeaderRunes]))
+	}
+	return cleaned
+}
+
+func scanListHeadersFallback(raw []byte) ListHeaders {
+	var out ListHeaders
+	headerBlock := raw
+	if idx := bytes.Index(raw, []byte("\r\n\r\n")); idx >= 0 {
+		headerBlock = raw[:idx]
+	} else if idx := bytes.Index(raw, []byte("\n\n")); idx >= 0 {
+		headerBlock = raw[:idx]
+	}
+	lines := strings.Split(strings.ReplaceAll(string(headerBlock), "\r\n", "\n"), "\n")
+	var currentKey string
+	var currentVal strings.Builder
+	flush := func() {
+		if currentKey == "" {
+			return
+		}
+		switch {
+		case strings.EqualFold(currentKey, "List-Id") && out.ListID == "":
+			out.ListID = normalizeListHeaderValue(decodeRFC2047(currentVal.String()))
+		case strings.EqualFold(currentKey, "List-Unsubscribe") && out.ListUnsubscribe == "":
+			out.ListUnsubscribe = normalizeListHeaderValue(decodeRFC2047(currentVal.String()))
+		}
+		currentKey = ""
+		currentVal.Reset()
+	}
+	for _, line := range lines {
+		if line == "" {
+			break
+		}
+		if line[0] == ' ' || line[0] == '\t' {
+			if currentKey != "" {
+				currentVal.WriteByte(' ')
+				currentVal.WriteString(strings.TrimSpace(line))
+			}
+			continue
+		}
+		flush()
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		currentKey = strings.TrimSpace(k)
+		currentVal.WriteString(strings.TrimSpace(v))
+	}
+	flush()
+	return out
 }
 
 func parseAddressHeader(h gomail.Header, key string) []MailAddress {

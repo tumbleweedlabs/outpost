@@ -1,5 +1,5 @@
 import { closeCompletion, type Completion, type CompletionSource } from '@codemirror/autocomplete';
-import { syntaxTree } from '@codemirror/language';
+import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { Facet, type EditorState } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
 import { searchAttachmentImages } from './attachment-api';
@@ -16,7 +16,8 @@ export const attachmentActions = Facet.define<AttachmentActions, AttachmentActio
 
 export function canCompleteInMarkdown(state: EditorState, pos: number) {
   if (state.readOnly || !state.selection.main.empty || pos < frontmatterEnd(state)) return false;
-  const node = syntaxTree(state).resolveInner(pos, -1).cursor();
+  const tree = ensureSyntaxTree(state, pos, 50) ?? syntaxTree(state);
+  const node = tree.resolveInner(pos, -1).cursor();
   do {
     if (['FencedCode', 'CodeBlock', 'InlineCode', 'ObsidianComment', 'Frontmatter'].includes(node.name)) return false;
   } while (node.parent());

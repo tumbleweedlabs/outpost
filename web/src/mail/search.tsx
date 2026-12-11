@@ -7,6 +7,7 @@ import type { MailSelection } from './unified-nav';
 import { HighlightedTextView } from '../components/ui/highlighted-text';
 import { IconButton } from '../components/ui/icon-button';
 import { Popover } from '../components/ui/popover';
+import { useDateTimePreferences } from '../lib/date-time';
 import {
   hasCanonicalOperator,
   toggleOperatorToken,
@@ -35,10 +36,6 @@ export {
   type MailSearchHit,
 } from './search-query';
 
-function browserTimezone(): string {
-  return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-}
-
 /**
  * The search operators that keep a filter on the list the User is looking
  * at: '' for All Mail, which every search already covers, and null for
@@ -63,6 +60,7 @@ export function mailListScope(selection: MailSelection, accounts: MailAccount[])
 
 /** Runs the Email search for the query once typing pauses. */
 export function useMailSearch(userID: string, query: string) {
+  const { timezone } = useDateTimePreferences(userID);
   const q = query.trim();
   const [settled, setSettled] = useState(q);
   useEffect(() => {
@@ -71,10 +69,10 @@ export function useMailSearch(userID: string, query: string) {
   }, [q]);
   const ready = q !== '' && q === settled;
   const results = useInfiniteQuery({
-    queryKey: ['mail', userID, 'search', settled],
+    queryKey: ['mail', userID, 'search', settled, timezone],
     initialPageParam: undefined as string | undefined,
     queryFn: ready
-      ? ({ pageParam, signal }) => searchMailRequest({ q: settled, timezone: browserTimezone(), cursor: pageParam }, signal)
+      ? ({ pageParam, signal }) => searchMailRequest({ q: settled, timezone, cursor: pageParam }, signal)
       : skipToken,
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
@@ -171,6 +169,7 @@ export function MailSearchResults({
   onSelect: (id: string) => void;
 }) {
   const { results, hits, total, ready } = search;
+  const dateTimePrefs = useDateTimePreferences();
   const navigate = useNavigate();
   const routeQ = useLocation({
     select: (location) => {
@@ -257,7 +256,7 @@ export function MailSearchResults({
                 {hit.is_pinned && <Pin size={13} strokeWidth={1.75} className="mail-pin-icon" aria-label="Pinned" />}
                 {hit.is_flagged && <Star size={13} strokeWidth={1.75} className="mail-flag-icon" aria-label="Starred" />}
                 {hit.has_attachments && <Paperclip size={13} strokeWidth={1.75} aria-label="Has attachment" />}
-                <time dateTime={hit.received_at}>{formatShortDate(hit.received_at)}</time>
+                <time dateTime={hit.received_at}>{formatShortDate(hit.received_at, dateTimePrefs)}</time>
               </span>
             );
             const subject = (

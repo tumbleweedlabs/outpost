@@ -12,7 +12,7 @@
 
   .header-search-field {
     @apply flex w-full min-w-0 items-center gap-2 rounded-md px-2.5;
-    min-block-size: var(--control-size);
+    min-block-size: var(--workspace-header-control-size);
     background: var(--bg-canvas);
     border: 1px solid var(--border-strong);
     color: var(--text-muted);
@@ -250,8 +250,8 @@
 
     .header-search-phone-trigger {
       @apply inline-grid shrink-0 cursor-pointer place-items-center rounded-md;
-      min-inline-size: var(--control-size);
-      min-block-size: var(--control-size);
+      min-inline-size: var(--workspace-header-control-size);
+      min-block-size: var(--workspace-header-control-size);
       color: var(--text-secondary);
     }
 
@@ -285,8 +285,8 @@
 
     .header-search[data-phone-open="true"] .header-search-close {
       @apply inline-grid shrink-0 cursor-pointer place-items-center rounded-md;
-      min-inline-size: var(--control-size);
-      min-block-size: var(--control-size);
+      min-inline-size: var(--workspace-header-control-size);
+      min-block-size: var(--workspace-header-control-size);
       color: var(--text-secondary);
     }
 

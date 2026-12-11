@@ -37,6 +37,7 @@
     "@tiptap/pm": "3.34.0",
     "@tiptap/react": "3.34.0",
     "@tiptap/starter-kit": "3.34.0",
+    "emojibase-data": "18.0.0",
     "eventsource-parser": "4.1.3",
     "lucide-react": "1.81.0",
     "openapi-fetch": "0.17.0",

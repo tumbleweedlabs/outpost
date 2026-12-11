@@ -17,13 +17,33 @@ test('Mail gets the width: the rail shows icons with tooltips and a badge, and p
   await page.goto('/mail');
   const rail = page.getByTestId('navigation-rail');
   const reading = page.getByTestId('mail-reading-pane');
+
+  // Fresh installs default to a calm dot tucked inside the collapsed Mail entry.
+  const mailDot = rail.getByTestId('mail-rail-dot');
+  await expect(mailDot).toBeVisible();
+  await expect(rail.getByTestId('mail-rail-count')).toHaveCount(0);
+  const navMailBox = (await page.getByTestId('nav-mail').boundingBox())!;
+  const mailDotBox = (await mailDot.boundingBox())!;
+  expect(mailDotBox.y).toBeGreaterThanOrEqual(navMailBox.y);
+  expect(mailDotBox.x + mailDotBox.width).toBeLessThanOrEqual(navMailBox.x + navMailBox.width);
+
+  // In Count mode, the unread count is a readable pill that sits clear of the envelope.
+  await setPreferences(context, origin, { badge_mode: 'count' });
+  await page.reload();
+  const count = rail.getByTestId('mail-rail-count');
+  await expect(count).toHaveText('1');
+  const countBox = (await count.boundingBox())!;
+  const iconBox = (await page.getByTestId('nav-mail').locator('svg').first().boundingBox())!;
+  expect(countBox.height).toBeGreaterThanOrEqual(15);
+  expect(countBox.x).toBeGreaterThanOrEqual(iconBox.x + iconBox.width);
+  expect(countBox.x + countBox.width).toBeLessThanOrEqual((await rail.boundingBox())!.width);
+
   await page.getByTestId('mail-list-pane').getByRole('button', { name: /Friday cabin plan/ }).click();
   await expect(reading.getByRole('heading', { name: 'Friday cabin plan', exact: true })).toBeVisible();
 
   await expect(rail).toHaveAttribute('data-expanded', 'false');
   // Default Inset & Cards surface frames multi-pane Mail with an 8px inset margin + 1px border (791px at 1440px).
   expect((await reading.boundingBox())!.width).toBeGreaterThanOrEqual(790);
-  await expect(rail.locator('.mail-rail-slot')).toBeVisible();
 
   // Pillars appear in Mail, Calendar, Contacts, Tasks, Drive, Notes order; Notes uses the notebook-and-pen icon; no ? button on the rail.
   expect(
@@ -31,14 +51,6 @@ test('Mail gets the width: the rail shows icons with tooltips and a badge, and p
   ).toEqual(['nav-mail', 'nav-calendar', 'nav-contacts', 'nav-tasks', 'nav-drive', 'nav-notes']);
   await expect(page.getByTestId('nav-notes').locator('svg')).toHaveClass(/lucide-notebook-pen\b/);
   await expect(page.getByTestId('rail-shortcuts')).toHaveCount(0);
-
-  // The unread count is a readable pill that sits clear of the envelope.
-  const count = rail.getByTestId('mail-rail-count');
-  const countBox = (await count.boundingBox())!;
-  const iconBox = (await page.getByTestId('nav-mail').locator('svg').first().boundingBox())!;
-  expect(countBox.height).toBeGreaterThanOrEqual(15);
-  expect(countBox.x).toBeGreaterThanOrEqual(iconBox.x + iconBox.width);
-  expect(countBox.x + countBox.width).toBeLessThanOrEqual((await rail.boundingBox())!.width);
 
   // Pinning the rail open is a pin, not the app sidebar's panel icon beside it.
   await expect(page.getByTestId('rail-toggle').locator('svg')).toHaveClass(/lucide-pin\b/);
@@ -202,7 +214,7 @@ test('hides scrollbars on navigation chrome and reveals thin themed scrollbars o
   await expect(header).toHaveCSS('scrollbar-width', 'none');
 });
 
-test('Tasks rail badge honors Count, Dot, and Off modes, hides at zero, and skips counts fetches when Off', async ({
+test('Workspace badge mode governs Tasks rail and Workbench toggle across Dot (default), Count, and Off, and skips counts fetches when Off', async ({
   page,
   context,
   origin,
@@ -213,30 +225,37 @@ test('Tasks rail badge honors Count, Dot, and Off modes, hides at zero, and skip
 
   const rail = page.getByTestId('navigation-rail');
   const navTasks = page.getByTestId('nav-tasks');
+  const workbenchToggle = page.getByTestId('workbench-toggle');
 
-  // With zero tasks due today, the badge stays hidden.
+  // With zero tasks due today, both badges stay hidden.
   await page.goto('/drive');
   await expect(navTasks).toBeVisible();
+  await expect(workbenchToggle).toBeVisible();
   await expect(rail.getByTestId('tasks-rail-count')).toHaveCount(0);
   await expect(rail.getByTestId('tasks-rail-dot')).toHaveCount(0);
+  await expect(page.getByTestId('workbench-toggle-count')).toHaveCount(0);
+  await expect(page.getByTestId('workbench-toggle-dot')).toHaveCount(0);
   await expect(navTasks).toHaveAccessibleName('Tasks');
+  await expect(workbenchToggle).toHaveAccessibleName('Workbench');
 
-  // Create two tasks due today (UTC) and verify Count mode shows "2".
+  // Create two tasks due today (UTC) and verify default Dot mode shows subtle dots on Tasks rail and Workbench toggle.
   const todayUTC = new Date().toISOString().slice(0, 10);
   await post(context, origin, '/tasks', { title: 'First due task', due_date: todayUTC });
   await post(context, origin, '/tasks', { title: 'Second due task', due_date: todayUTC });
 
   await page.reload();
-  await expect(rail.getByTestId('tasks-rail-count')).toHaveText('2');
-  await expect(rail.getByTestId('tasks-rail-dot')).toHaveCount(0);
-  await expect(navTasks).toHaveAccessibleName('Tasks, 2 due today');
-
-  // Dot mode shows a subtle dot in both collapsed and pinned rail, and on phone.
-  await setPreferences(context, origin, { tasks_badge_mode: 'dot' });
-  await page.reload();
-  await expect(rail.getByTestId('tasks-rail-dot')).toBeVisible();
+  const tasksDot = rail.getByTestId('tasks-rail-dot');
+  await expect(tasksDot).toBeVisible();
+  const navTasksBox = (await navTasks.boundingBox())!;
+  const tasksDotBox = (await tasksDot.boundingBox())!;
+  expect(tasksDotBox.y).toBeGreaterThanOrEqual(navTasksBox.y);
+  expect(tasksDotBox.x + tasksDotBox.width).toBeLessThanOrEqual(navTasksBox.x + navTasksBox.width);
   await expect(rail.getByTestId('tasks-rail-count')).toHaveCount(0);
   await expect(navTasks).toHaveAccessibleName('Tasks, tasks due today');
+
+  await expect(page.getByTestId('workbench-toggle-dot')).toBeVisible();
+  await expect(page.getByTestId('workbench-toggle-count')).toHaveCount(0);
+  await expect(workbenchToggle).toHaveAccessibleName('Workbench, tasks due today');
 
   await page.getByTestId('rail-toggle').click();
   await expect(rail).toHaveAttribute('data-expanded', 'true');
@@ -245,17 +264,19 @@ test('Tasks rail badge honors Count, Dot, and Off modes, hides at zero, and skip
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(rail.getByTestId('tasks-rail-dot')).toBeVisible();
 
-  // Off mode hides the badge completely on desktop and avoids querying /api/v1/tasks/counts
-  // when no desktop Task List / Header toggle is mounted (e.g. phone viewport).
-  await setPreferences(context, origin, { tasks_badge_mode: 'off' });
+  // Count mode shows "2" on both Tasks rail and Workbench toggle.
+  await setPreferences(context, origin, { badge_mode: 'count' });
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto('/drive');
-  await expect(navTasks).toBeVisible();
-  await expect(rail.getByTestId('tasks-rail-count')).toHaveCount(0);
+  await page.reload();
+  await expect(rail.getByTestId('tasks-rail-count')).toHaveText('2');
   await expect(rail.getByTestId('tasks-rail-dot')).toHaveCount(0);
-  await expect(navTasks).toHaveAccessibleName('Tasks');
+  await expect(navTasks).toHaveAccessibleName('Tasks, 2 due today');
+  await expect(page.getByTestId('workbench-toggle-count')).toHaveText('2');
+  await expect(page.getByTestId('workbench-toggle-dot')).toHaveCount(0);
+  await expect(workbenchToggle).toHaveAccessibleName('Workbench, 2 tasks due today');
 
-  await page.setViewportSize({ width: 390, height: 844 });
+  // Off mode hides both badges completely and avoids querying /api/v1/tasks/counts on desktop and phone.
+  await setPreferences(context, origin, { badge_mode: 'off' });
   let countsRequests = 0;
   page.on('request', (req) => {
     if (req.url().includes('/api/v1/tasks/counts')) countsRequests++;
@@ -272,17 +293,35 @@ test('Tasks rail badge honors Count, Dot, and Off modes, hides at zero, and skip
   await expect(page).toHaveURL(/\/notes/);
   await expect(rail.getByTestId('tasks-rail-count')).toHaveCount(0);
   await expect(rail.getByTestId('tasks-rail-dot')).toHaveCount(0);
+  await expect(page.getByTestId('workbench-toggle-count')).toHaveCount(0);
+  await expect(page.getByTestId('workbench-toggle-dot')).toHaveCount(0);
+  await expect(navTasks).toHaveAccessibleName('Tasks');
+  await expect(workbenchToggle).toHaveAccessibleName('Workbench');
+  expect(countsRequests).toBe(0);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const phonePrefsLoaded = page.waitForResponse((response) =>
+    response.url().endsWith('/api/v1/me/preferences') && response.request().method() === 'GET' && response.ok(),
+  );
+  await page.goto('/drive');
+  await phonePrefsLoaded;
+  await page.getByTestId('nav-notes').click();
+  await expect(page).toHaveURL(/\/notes/);
+  await expect(rail.getByTestId('tasks-rail-count')).toHaveCount(0);
+  await expect(rail.getByTestId('tasks-rail-dot')).toHaveCount(0);
   await expect(navTasks).toHaveAccessibleName('Tasks');
   expect(countsRequests).toBe(0);
 
-  // Turning badge mode back to Count resumes fetching /api/v1/tasks/counts and shows the badge again.
-  await setPreferences(context, origin, { tasks_badge_mode: 'count' });
+  // Turning badge mode back to Count resumes fetching /api/v1/tasks/counts and shows both count badges again.
+  await setPreferences(context, origin, { badge_mode: 'count' });
+  await page.setViewportSize({ width: 1440, height: 900 });
   const countsResumed = page.waitForResponse((response) =>
     response.url().includes('/api/v1/tasks/counts') && response.ok(),
   );
   await page.reload();
   await countsResumed;
   await expect(rail.getByTestId('tasks-rail-count')).toHaveText('2');
+  await expect(page.getByTestId('workbench-toggle-count')).toHaveText('2');
   expect(countsRequests).toBeGreaterThan(0);
 });
 

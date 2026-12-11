@@ -8,8 +8,14 @@
  */
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { isolateHistory } from '@codemirror/commands';
-import { EditorSelection, type ChangeSpec, type EditorState, type SelectionRange, type StateCommand } from '@codemirror/state';
+import { EditorSelection, Text, type ChangeSpec, type EditorState, type SelectionRange, type StateCommand } from '@codemirror/state';
 import type { SyntaxNode } from '@lezer/common';
+import {
+  focusTableCellEffect,
+  interactiveTableEditorEnabled,
+  isPosInInteractiveTable,
+  isSelectionInInteractiveTable,
+} from './table-editor';
 
 export const inlineFormats = {
   bold: { label: 'Bold', glyph: 'B', open: '**', close: '**', node: 'StrongEmphasis', shortcut: 'mod+b' },
@@ -81,7 +87,7 @@ function codeDelimiters(text: string) {
 
 export function formatSelection(format: InlineFormat): StateCommand {
   return ({ state, dispatch }) => {
-    if (state.readOnly) return false;
+    if (state.readOnly || isSelectionInInteractiveTable(state)) return false;
     const spec = inlineFormats[format];
     const transaction = state.changeByRange((range) => {
       const node = format === 'wikilink' ? null : enclosing(state, range, spec.node);
@@ -154,19 +160,306 @@ export function formatSelection(format: InlineFormat): StateCommand {
 
 /** A Markdown link: wraps the selection as the link text and selects the address to type. */
 export const insertLink: StateCommand = ({ state, dispatch }) => {
-  if (state.readOnly) return false;
+  if (state.readOnly || isSelectionInInteractiveTable(state)) return false;
   const transaction = state.changeByRange((range) => {
-    const text = range.empty ? 'link text' : state.sliceDoc(range.from, range.to);
     const address = 'https://';
-    const insert = `[${text}](${address})`;
-    // Positions count a CRLF line break as one, so measure the range, not the text.
-    const start = range.from + (range.empty ? text.length : range.to - range.from) + 3;
+    if (range.empty) {
+      const text = 'link text';
+      const insert = `[${text}](${address})`;
+      const start = range.from + text.length + 3;
+      return {
+        changes: { from: range.from, to: range.to, insert },
+        range: EditorSelection.range(start, start + address.length),
+      };
+    }
+    const raw = state.sliceDoc(range.from, range.to);
+    const lead = /^\s+/.exec(raw)?.[0] ?? '';
+    const trail = /\s+$/.exec(raw)?.[0] ?? '';
+    const trimmed = raw.slice(lead.length, raw.length - trail.length);
+    const hasInner = trimmed.length > 0;
+    const text = hasInner ? trimmed : raw;
+    const prefix = hasInner ? lead : '';
+    const suffix = hasInner ? trail : '';
+    const insert = `${prefix}[${text}](${address})${suffix}`;
+    // Positions count a CRLF line break as one, so measure LF-normalized length.
+    const prefixPositions = prefix.replace(/\r\n/g, '\n').length;
+    const textPositions = text.replace(/\r\n/g, '\n').length;
+    const start = range.from + prefixPositions + textPositions + 3;
     return {
       changes: { from: range.from, to: range.to, insert },
       range: EditorSelection.range(start, start + address.length),
     };
   });
   dispatch(state.update({ ...transaction, userEvent: 'input', annotations: isolateHistory.of('full'), scrollIntoView: true }));
+  return true;
+};
+
+/**
+ * Inserts a Markdown horizontal rule (`---`) with clean blank-line separation
+ * from adjacent content (avoiding Setext heading ambiguity above) and places
+ * the caret onto a fresh empty line below in a single Undo step.
+ */
+export const insertHorizontalRule: StateCommand = ({ state, dispatch }) => {
+  if (state.readOnly) return false;
+  const { doc } = state;
+  const { from, to } = state.selection.main;
+  const isBlank = (text: string) => text.replace(/\r$/, '').trim() === '';
+
+  const hitTable = findEnclosingTableBlock(state, from, to);
+  if (hitTable) {
+    const tableEndLine = doc.lineAt(hitTable.to);
+    let replaceFrom: number;
+    let replaceTo: number;
+    let linesBefore: string[];
+    let linesAfter: string[];
+    let caretAdvanceAfterHR: number;
+
+    if (tableEndLine.number === doc.lines) {
+      replaceFrom = hitTable.to;
+      replaceTo = hitTable.to;
+      linesBefore = ['', ''];
+      linesAfter = ['', ''];
+      caretAdvanceAfterHR = 2;
+    } else {
+      const nextLine = doc.line(tableEndLine.number + 1);
+      if (isBlank(nextLine.text)) {
+        replaceFrom = nextLine.from;
+        replaceTo = nextLine.to;
+        linesBefore = [''];
+        if (nextLine.number < doc.lines) {
+          const afterBlank = doc.line(nextLine.number + 1);
+          if (isBlank(afterBlank.text)) {
+            if (afterBlank.number === doc.lines) {
+              linesAfter = [''];
+              caretAdvanceAfterHR = 2;
+            } else {
+              linesAfter = [];
+              caretAdvanceAfterHR = 1;
+            }
+          } else {
+            linesAfter = [''];
+            caretAdvanceAfterHR = 1;
+          }
+        } else {
+          linesAfter = ['', ''];
+          caretAdvanceAfterHR = 2;
+        }
+      } else {
+        replaceFrom = hitTable.to;
+        replaceTo = hitTable.to;
+        linesBefore = ['', ''];
+        linesAfter = [''];
+        caretAdvanceAfterHR = 1;
+      }
+    }
+
+    const insert = Text.of([...linesBefore, '---', ...linesAfter]);
+    const hrEnd = replaceFrom + linesBefore.length + 3;
+    const caret = hrEnd + caretAdvanceAfterHR;
+
+    dispatch(state.update({
+      changes: { from: replaceFrom, to: replaceTo, insert },
+      selection: EditorSelection.cursor(caret),
+      userEvent: 'input',
+      annotations: isolateHistory.of('full'),
+      scrollIntoView: true,
+    }));
+    return true;
+  }
+
+  const startLine = doc.lineAt(from);
+  const endLine = doc.lineAt(to);
+
+  const beforeSlice = doc.sliceString(startLine.from, from);
+  const afterSlice = doc.sliceString(to, endLine.to);
+  const hasBeforeOnLine = !isBlank(beforeSlice);
+  const hasAfterOnLine = !isBlank(afterSlice);
+
+  // Clear whitespace-only edges and horizontal spaces touching a mid-line cut
+  // so `---` starts at column 0 and remaining text never gets trailing spaces
+  // or 4-space indented code block formatting.
+  const trailingBeforeSpaces = hasBeforeOnLine ? /[ \t]+$/.exec(beforeSlice)?.[0].length ?? 0 : 0;
+  const leadingAfterSpaces = hasAfterOnLine ? /^[ \t]+/.exec(afterSlice)?.[0].length ?? 0 : 0;
+  const replaceFrom = hasBeforeOnLine ? from - trailingBeforeSpaces : startLine.from;
+  const replaceTo = hasAfterOnLine ? to + leadingAfterSpaces : endLine.to;
+
+  const linesBefore: string[] = [];
+  if (hasBeforeOnLine) {
+    linesBefore.push('', '');
+  } else if (startLine.number === 1) {
+    // Keep `---` off line 1 so YAML frontmatter parsers never treat it as an
+    // unclosed frontmatter opening fence.
+    linesBefore.push('');
+  } else if (!isBlank(doc.line(startLine.number - 1).text)) {
+    linesBefore.push('');
+  }
+
+  let linesAfter: string[];
+  let caretAdvanceAfterHR: number;
+
+  if (hasAfterOnLine) {
+    linesAfter = ['', ''];
+    caretAdvanceAfterHR = 1;
+  } else if (endLine.number < doc.lines) {
+    const nextLine = doc.line(endLine.number + 1);
+    if (isBlank(nextLine.text)) {
+      if (nextLine.number < doc.lines) {
+        const afterBlank = doc.line(nextLine.number + 1);
+        linesAfter = [];
+        caretAdvanceAfterHR = isBlank(afterBlank.text) ? nextLine.length + 2 : 1;
+      } else {
+        // Single trailing empty line at document end (`...\n`): keep a blank
+        // separator after `---` and land on a fresh line below it.
+        linesAfter = [''];
+        caretAdvanceAfterHR = 2;
+      }
+    } else {
+      linesAfter = [''];
+      caretAdvanceAfterHR = 1;
+    }
+  } else {
+    linesAfter = ['', ''];
+    caretAdvanceAfterHR = 2;
+  }
+
+  const insert = Text.of([...linesBefore, '---', ...linesAfter]);
+  const hrEnd = replaceFrom + linesBefore.length + 3;
+  const caret = hrEnd + caretAdvanceAfterHR;
+
+  dispatch(state.update({
+    changes: { from: replaceFrom, to: replaceTo, insert },
+    selection: EditorSelection.cursor(caret),
+    userEvent: 'input',
+    annotations: isolateHistory.of('full'),
+    scrollIntoView: true,
+  }));
+  return true;
+};
+
+const DEFAULT_TABLE_HEADER_A = 'Column A';
+const DEFAULT_TABLE_LINES = [
+  `| ${DEFAULT_TABLE_HEADER_A} | Column B |`,
+  '| --- | --- |',
+  '|  |  |',
+] as const;
+
+function findEnclosingTableBlock(state: EditorState, from: number, to: number): { from: number; to: number } | null {
+  const syntax = tree(state);
+  let found: SyntaxNode | null = null;
+  syntax.iterate({
+    from,
+    to,
+    enter({ name, node }) {
+      if (name === 'Table') {
+        found = node;
+        return false;
+      }
+    },
+  });
+  if (!found) {
+    for (const pos of [from, to]) {
+      for (const side of [-1, 1] as const) {
+        for (let node: SyntaxNode | null = syntax.resolveInner(pos, side); node; node = node.parent) {
+          if (node.name === 'Table') {
+            found = node;
+            break;
+          }
+        }
+        if (found) break;
+      }
+      if (found) break;
+    }
+  }
+  if (!found) return null;
+  // If the table sits inside a container block (e.g. a blockquote), exit the
+  // enclosing container so inserting a new table never splits the container.
+  let block: SyntaxNode = found;
+  while (block.parent && block.parent.name !== 'Document') {
+    block = block.parent;
+  }
+  return {
+    from: state.doc.lineAt(block.from).from,
+    to: block.to,
+  };
+}
+
+/**
+ * Inserts a clean 2x2 GFM Markdown table with blank-line separation from
+ * adjacent content (preserving CRLF line endings) in a single Undo step,
+ * selecting the first header cell in Raw mode and focusing it directly in the
+ * interactive Styled Table Editor.
+ */
+export const insertTable: StateCommand = ({ state, dispatch }) => {
+  if (state.readOnly) return false;
+  const { doc } = state;
+  const { from, to } = state.selection.main;
+  const isBlank = (text: string) => text.replace(/\r$/, '').trim() === '';
+
+  const hitTable = findEnclosingTableBlock(state, from, to);
+
+  let replaceFrom: number;
+  let replaceTo: number;
+  let linesBefore: string[];
+  let linesAfter: string[];
+
+  if (hitTable) {
+    const endLine = doc.lineAt(hitTable.to);
+    if (endLine.number < doc.lines && isBlank(doc.line(endLine.number + 1).text)) {
+      const blankLine = doc.line(endLine.number + 1);
+      replaceFrom = blankLine.to;
+      replaceTo = blankLine.to;
+      linesBefore = [''];
+      linesAfter = blankLine.number < doc.lines && !isBlank(doc.line(blankLine.number + 1).text) ? [''] : [];
+    } else {
+      replaceFrom = hitTable.to;
+      replaceTo = hitTable.to;
+      linesBefore = ['', ''];
+      linesAfter = endLine.number < doc.lines && !isBlank(doc.line(endLine.number + 1).text) ? [''] : [];
+    }
+  } else {
+    const startLine = doc.lineAt(from);
+    const endLine = doc.lineAt(to);
+    const beforeSlice = doc.sliceString(startLine.from, from);
+    const afterSlice = doc.sliceString(to, endLine.to);
+    const hasBeforeOnLine = !isBlank(beforeSlice);
+    const hasAfterOnLine = !isBlank(afterSlice);
+
+    const trailingBeforeSpaces = hasBeforeOnLine ? /[ \t]+$/.exec(beforeSlice)?.[0].length ?? 0 : 0;
+    const leadingAfterSpaces = hasAfterOnLine ? /^[ \t]+/.exec(afterSlice)?.[0].length ?? 0 : 0;
+    replaceFrom = hasBeforeOnLine ? from - trailingBeforeSpaces : startLine.from;
+    replaceTo = hasAfterOnLine ? to + leadingAfterSpaces : endLine.to;
+
+    linesBefore = [];
+    if (hasBeforeOnLine) {
+      linesBefore.push('', '');
+    } else if (startLine.number > 1 && !isBlank(doc.line(startLine.number - 1).text)) {
+      linesBefore.push('');
+    }
+
+    linesAfter = [];
+    if (hasAfterOnLine) {
+      linesAfter.push('', '');
+    } else if (endLine.number < doc.lines && !isBlank(doc.line(endLine.number + 1).text)) {
+      linesAfter.push('');
+    }
+  }
+
+  const insert = Text.of([...linesBefore, ...DEFAULT_TABLE_LINES, ...linesAfter]);
+  const tableStart = replaceFrom + linesBefore.length;
+  const headerCellFrom = tableStart + 2;
+  const headerCellTo = headerCellFrom + DEFAULT_TABLE_HEADER_A.length;
+  const interactive = state.facet(interactiveTableEditorEnabled);
+
+  dispatch(state.update({
+    changes: { from: replaceFrom, to: replaceTo, insert },
+    selection: EditorSelection.range(headerCellFrom, headerCellTo),
+    ...(interactive
+      ? { effects: focusTableCellEffect.of({ tablePos: tableStart, row: 0, col: 0, caret: 'all' }) }
+      : {}),
+    userEvent: 'input',
+    annotations: isolateHistory.of('full'),
+    scrollIntoView: true,
+  }));
   return true;
 };
 
@@ -232,6 +525,7 @@ export function setBlockStyle(style: BlockStyle): StateCommand {
     if (state.readOnly) return false;
     const lines = selectedLines(state);
     if (style === 'code') {
+      if (lines.some((line) => isPosInInteractiveTable(state, line.from))) return false;
       const fence = inCodeBlock(state, state.selection.main.head);
       if (fence) {
         // Leave the code block: drop its fence lines and keep the code.
@@ -258,9 +552,11 @@ export function setBlockStyle(style: BlockStyle): StateCommand {
       }));
       return true;
     }
-    // Lines of a code block are code: a `# ` there is text, not a heading.
-    const styled = lines.filter((line) => !inCodeBlock(state, line.from));
-    if (!styled.length) return true;
+    // Lines of a code block or interactive Styled table are never converted into headings/lists/checklists.
+    const styled = lines.filter((line) => !inCodeBlock(state, line.from) && !isPosInInteractiveTable(state, line.from));
+    if (!styled.length) {
+      return lines.some((line) => isPosInInteractiveTable(state, line.from)) ? false : true;
+    }
     const target = styled.every((line) => lineStyle(line.text) === style) ? 'body' : style;
     const changes: ChangeSpec[] = [];
     styled.forEach((line, index) => {

@@ -11,13 +11,23 @@ import (
 func init() {
 	registerIsolationCases(map[isolationOperation]idIsolationCase{
 		{http.MethodPost, mailDraftsPath}: {
-			// The account a new draft sends from: Bob cannot start a draft
-			// on Alice's account.
+			// The account and target calendar a new draft uses: Bob and Admin
+			// cannot start a draft on Alice's account or Calendar.
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				target, accountID := newMailDraftIsolationTarget(t, f)
+				aliceCal := createCalendarHTTP(t, f)
 				return isolationTarget{
-					id:              accountID,
-					payload:         map[string]any{"account_id": accountID, "subject": "Bob's draft"},
+					id: accountID,
+					payload: map[string]any{
+						"account_id": accountID,
+						"subject":    "Bob's draft",
+						"calendar_invite": map[string]any{
+							"calendar_id": aliceCal.ID,
+							"start":       "2026-12-20T10:00:00",
+							"end":         "2026-12-20T11:00:00",
+							"timezone":    "UTC",
+						},
+					},
 					assertUnchanged: target.assertUnchanged,
 				}
 			},
@@ -30,10 +40,17 @@ func init() {
 		{http.MethodPut, mailDraftsPath + "/{id}"}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				target, accountID := newMailDraftIsolationTarget(t, f)
+				aliceCal := createCalendarHTTP(t, f)
 				target.payload = map[string]any{
 					"account_id": accountID,
 					"subject":    "Overwritten",
 					"body_html":  "<p>Overwritten</p>",
+					"calendar_invite": map[string]any{
+						"calendar_id": aliceCal.ID,
+						"start":       "2026-12-20T10:00:00",
+						"end":         "2026-12-20T11:00:00",
+						"timezone":    "UTC",
+					},
 				}
 				return target
 			},

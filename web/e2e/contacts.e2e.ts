@@ -937,9 +937,13 @@ test('deletes a Contact at once and Undo brings it back untouched', async ({ pag
   await expect(bookCount).toHaveAccessibleDescription('1 contact');
   await expect(listCount).toHaveText('1 contact');
   const toast = page.getByTestId('toast').filter({ hasText: 'Moved Ada Lovelace to Trash' });
-  // The toast settles fully opaque over the card pane, clear of the list.
+  // The toast settles fully opaque at bottom-center across the viewport.
   await expect(toast).toHaveCSS('opacity', '1');
-  expect((await toast.boundingBox())!.x).toBeGreaterThanOrEqual((await page.locator('.contacts-detail').boundingBox())!.x);
+  const viewport = page.viewportSize()!;
+  const toastBox = (await toast.boundingBox())!;
+  expect(Math.abs((toastBox.x + toastBox.width / 2) - viewport.width / 2)).toBeLessThanOrEqual(2);
+  expect(toastBox.y + toastBox.height).toBeLessThanOrEqual(viewport.height);
+  expect(viewport.height - (toastBox.y + toastBox.height)).toBeLessThanOrEqual(32);
   await toast.getByRole('button', { name: 'Undo' }).click();
   await expect(list.getByRole('button', { name: 'Ada Lovelace' })).toBeVisible();
   await expect(bookCount).toHaveAccessibleDescription('2 contacts');
@@ -1307,14 +1311,13 @@ test('aligns Contacts Pillar bars across panes, uses Lucide icons with tooltips,
   await page.getByTestId('sidebar-toggle').click();
   await expect(page.getByTestId('pillar-sidebar')).toBeVisible();
 
-  // Compact 30-32px desktop icon buttons use Lucide 16px / 1.5 stroke with hover-and-focus tooltips.
+  // Workspace Header + New uses the uniform 36px header control size; Pillar bar icon buttons stay compact 30-32px.
   const newBtn = page.getByTestId('header-new-primary');
   const moreListBtn = page.locator('.contacts-list-bar').getByRole('button', { name: 'More contact actions', exact: true });
   const editBtn = page.locator('.contacts-detail-bar').getByRole('button', { name: 'Edit', exact: true });
   const moreCardBtn = page.locator('.contacts-detail-bar').getByRole('button', { name: 'Actions for this contact', exact: true });
   const newBtnBox = (await newBtn.boundingBox())!;
-  expect(newBtnBox.height).toBeGreaterThanOrEqual(30);
-  expect(newBtnBox.height).toBeLessThanOrEqual(32);
+  expect(Math.round(newBtnBox.height)).toBe(36);
   for (const btn of [moreListBtn, editBtn, moreCardBtn]) {
     const box = (await btn.boundingBox())!;
     expect(box.height).toBeGreaterThanOrEqual(30);

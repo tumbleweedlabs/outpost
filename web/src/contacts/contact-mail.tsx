@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
+import { useDateTimePreferences } from '../lib/date-time';
 import { formatAddressDisplay, formatShortDate } from '../mail/format';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
@@ -31,14 +32,15 @@ export function RecentMail({ userID, name, emails }: { userID: string; name: str
   }
   const addresses = [...byLower.values()].slice(0, looked);
   const enabled = !!accounts.data?.length;
-  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const dateTimePrefs = useDateTimePreferences(userID);
+  const { timezone } = dateTimePrefs;
   // with: matches the exact address as sender, To or Cc; repeating it finds
   // mail with any of them.
   const query = addresses.map((address) => `with:"${address}"`).join(' ');
   // Drafts open in the composer, not by a link, so the card leaves them out.
   const cardQuery = query + ' -in:drafts';
   const result = useQuery({
-    queryKey: ['mail', userID, 'search', 'contact', cardQuery],
+    queryKey: ['mail', userID, 'search', 'contact', cardQuery, timezone],
     enabled: enabled && addresses.length > 0,
     queryFn: async ({ signal }) =>
       requireData(await apiClient.GET('/api/v1/mail/search', {
@@ -67,7 +69,7 @@ export function RecentMail({ userID, name, emails }: { userID: string; name: str
               <span className="contact-mail-subject">{hit.subject || '(No subject)'}</span>
               <span className="contact-mail-meta">
                 <span>{formatAddressDisplay(hit.from)}</span>
-                <time dateTime={hit.sort_at}>{formatShortDate(hit.sort_at)}</time>
+                <time dateTime={hit.sort_at}>{formatShortDate(hit.sort_at, dateTimePrefs)}</time>
               </span>
             </Link>
           </li>

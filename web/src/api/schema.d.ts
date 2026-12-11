@@ -264,7 +264,10 @@ export interface paths {
         /** List invites */
         get: operations["listAdminInvites"];
         put?: never;
-        /** Create a single-use invite */
+        /**
+         * Create a single-use invite
+         * @description Optionally assigns a local directory or dedicated S3-compatible Storage Backend override to the invite. Plain default-storage invites do not require Step-up Re-authentication; local or S3 assignments require a recent web-session Step-up Re-authentication (including Idempotency-Key replays).
+         */
         post: operations["createAdminInvite"];
         delete?: never;
         options?: never;
@@ -284,6 +287,26 @@ export interface paths {
         post?: never;
         /** Revoke a pending invite */
         delete: operations["revokeAdminInvite"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/invites/{id}/renew": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Renew a pending or expired invite
+         * @description Preserves any pre-assigned local or S3 storage on the invite (re-verifying storage outside the database transaction when renewing an expired invite). Renewing a custom-storage invite requires recent Step-up Re-authentication.
+         */
+        post: operations["renewAdminInvite"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -769,7 +792,10 @@ export interface paths {
         /** List Users */
         get: operations["listAdminUsers"];
         put?: never;
-        /** Create a User directly */
+        /**
+         * Create a User directly
+         * @description Requires recent Step-up Re-authentication. Optionally assigns a local directory or dedicated S3-compatible Storage Backend override at creation time. S3 assignments require ListBucket and GetObject at the effective prefix; Write and Delete are optional, and Delete requires Write.
+         */
         post: operations["createAdminUser"];
         delete?: never;
         options?: never;
@@ -999,6 +1025,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/password-reset/request": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Request a self-service password reset email */
+        post: operations["requestPasswordReset"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/register": {
         parameters: {
             query?: never;
@@ -1130,6 +1173,23 @@ export interface paths {
         patch: operations["editCalendarEvent"];
         trace?: never;
     };
+    "/api/v1/calendar/events/{id}/counter": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Propose a new time for a local emailed invitation, for the whole series or a single occurrence */
+        post: operations["counterCalendarEvent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/calendar/events/{id}/duplicate": {
         parameters: {
             query?: never;
@@ -1190,7 +1250,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Answer an invitation as the synced Calendar's account, or by email for one received by email, for the whole series */
+        /** Answer an invitation as the synced Calendar's account, or by email for one received by email, for the whole series or a single occurrence */
         post: operations["respondToCalendarEvent"];
         delete?: never;
         options?: never;
@@ -2322,7 +2382,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get every message of a mail conversation once, newest first */
+        /** Get every non-draft message of a mail conversation once and its linked drafts, newest first */
         get: operations["getMailConversation"];
         put?: never;
         post?: never;
@@ -2696,6 +2756,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mail/messages/{id}/calendar-suggestion": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Infer suggested calendar date/time, meeting/body URL, and labeled location from a mail message */
+        get: operations["getMailCalendarSuggestion"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mail/messages/{id}/draft": {
         parameters: {
             query?: never;
@@ -2781,6 +2858,66 @@ export interface paths {
         put?: never;
         /** Apply an invitation update, cancellation or reply to the saved event */
         post: operations["applyMailInvitation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/messages/{id}/invitation/counter": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Propose a new time for the invitation in a message
+         * @description Saves the event at its original time if unsaved, records tentative or declined participation locally (on the series or single occurrence), and queues a METHOD:COUNTER email to the organizer.
+         */
+        post: operations["counterMailInvitation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/messages/{id}/invitation/counter/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Accept a guest's counter-proposal
+         * @description Moves the organizer's local event (or materializes/updates a single-occurrence override) to the proposed time, bumps SEQUENCE, sets the proposer ACCEPTED and other attendees NEEDS-ACTION, sends an updated METHOD:REQUEST to all attendees, and records the accepted decision.
+         */
+        post: operations["acceptMailInvitationCounter"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/messages/{id}/invitation/counter/decline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Decline a guest's counter-proposal
+         * @description Leaves the organizer's event unchanged, queues a METHOD:DECLINECOUNTER email to the proposing guest, and records the declined decision.
+         */
+        post: operations["declineMailInvitationCounter"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3096,6 +3233,76 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mail/rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List every Mail Rule in the Workspace in priority order */
+        get: operations["listMailRules"];
+        put?: never;
+        /** Create a Mail Rule in the Workspace */
+        post: operations["createMailRule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/rules/order": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set the evaluation priority order of every Mail Rule in the Workspace */
+        put: operations["reorderMailRules"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/rules/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete a Mail Rule from the Workspace */
+        delete: operations["deleteMailRule"];
+        options?: never;
+        head?: never;
+        /** Update a Mail Rule. If-Match is required */
+        patch: operations["updateMailRule"];
+        trace?: never;
+    };
+    "/api/v1/mail/rules/{id}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview or apply a single Mail Rule against current Inbox messages (up to 2,000 per run) */
+        post: operations["runMailRule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mail/scheduled": {
         parameters: {
             query?: never;
@@ -3182,6 +3389,42 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/signatures": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List every named email signature in the Workspace */
+        get: operations["listMailSignatures"];
+        put?: never;
+        /** Create a named email signature in the Workspace */
+        post: operations["createMailSignature"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/signatures/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove a named email signature and clear any Sending Identity references to it */
+        delete: operations["deleteMailSignature"];
+        options?: never;
+        head?: never;
+        /** Change a named email signature. If-Match is required */
+        patch: operations["updateMailSignature"];
         trace?: never;
     };
     "/api/v1/mail/snoozes": {
@@ -3676,6 +3919,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/notes/resolve-item-link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resolve an Outpost Item Link across Workspace Pillars
+         * @description Resolves an outpost-item:// cross-Pillar link within the authenticated Workspace, reusing Email Message-ID and Calendar UID healing logic and returning live/trashed/deleted status, canonical URI, and Pillar route metadata. Unknown or foreign Workspace IDs return status=deleted with no metadata.
+         */
+        post: operations["resolveItemLink"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/notes/scratchpad": {
         parameters: {
             query?: never;
@@ -3725,23 +3988,6 @@ export interface paths {
         get: operations["listNoteTags"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/notes/today": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Open or create the Note for the current local date */
-        post: operations["openTodayNote"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5769,6 +6015,14 @@ export interface components {
             /** @description Drive file identifier (itm_...) in the authenticated Workspace. */
             item_id: string;
         };
+        AttendeeStatus: {
+            email: string;
+            name?: string;
+            /** @enum {string} */
+            role?: "required" | "optional" | "chair" | "non_participant";
+            /** @enum {string} */
+            status: "accepted" | "tentative" | "declined" | "needs_action";
+        };
         AudioCoverArt: {
             /** @description Base64-encoded embedded raster artwork, up to 512 KiB. */
             data: string;
@@ -5864,12 +6118,18 @@ export interface components {
         };
         CalendarEventDocument: {
             alarm_offsets: components["schemas"]["AlarmOffset"][] | null;
+            /** @description Attendee participation statuses for the event or the requested recurrence_id occurrence. */
+            attendee_statuses?: components["schemas"]["AttendeeStatus"][] | null;
             attendees: string[] | null;
             /** @enum {string} */
             availability: "busy" | "free";
             calendar_id: string;
+            /** @description Whether the User can propose a new time for this invitation. */
+            can_counter: boolean;
             /** @description HTTP or HTTPS meeting URL from CONFERENCE or X-GOOGLE-CONFERENCE. */
             conference_url?: string;
+            /** @description Why proposing a new time is unavailable for this invitation. */
+            counter_blocked_reason?: string;
             description?: string;
             editable_start: boolean;
             /** @description Exclusive end as an all-day date, floating wall time, or RFC3339 UTC instant. For a timed event without a duration, equals start. */
@@ -5897,7 +6157,7 @@ export interface components {
              */
             other_alarms: number;
             /**
-             * @description On a synced Calendar whose account is invited: that account's response to the invitation.
+             * @description For an invitation on a synced Calendar or received by email: the account's response to the event or occurrence.
              * @enum {string}
              */
             participation?: "accepted" | "tentative" | "declined" | "needs_action";
@@ -5934,6 +6194,11 @@ export interface components {
             etag: string;
             id: string;
             occurrence_details?: components["schemas"]["Details"];
+            /**
+             * @description For an invitation on a synced Calendar or received by email: the account's response to the event or occurrence.
+             * @enum {string}
+             */
+            participation?: "accepted" | "tentative" | "declined" | "needs_action";
             /** @description Original instance start in the occurrence feed, even for moved exceptions. */
             recurrence_id?: string;
             recurring: boolean;
@@ -6406,6 +6671,48 @@ export interface components {
             last_name?: string;
             organization?: string;
         };
+        CounterCalendarEventRequest: {
+            /** @description Whether the proposed time is an all-day date range. */
+            all_day?: boolean;
+            /** @description Optional note to the organizer explaining the proposed time. */
+            comment?: string;
+            /** @description Proposed exclusive end in a matching format. */
+            end: string;
+            /** @description Optional occurrence identity to propose a new time for one occurrence of a recurring invitation. */
+            recurrence_id?: string;
+            /** @description Proposed start as YYYY-MM-DD (all_day), YYYY-MM-DDTHH:MM[:SS], or RFC 3339 instant. */
+            start: string;
+            /**
+             * @description Your availability for the original slot: tentative (default) or declined.
+             * @default tentative
+             * @enum {string}
+             */
+            status: "tentative" | "declined";
+            /** @description Optional IANA time zone (or UTC) for a timed proposal. */
+            timezone?: string;
+        };
+        CounterMailInvitationRequest: {
+            /** @description Whether the proposed time is an all-day date range. */
+            all_day?: boolean;
+            /** @description The local Calendar to save a new invitation in. Remembered for next time. */
+            calendar_id?: string;
+            /** @description Optional note to the organizer explaining the proposed time. */
+            comment?: string;
+            /** @description Proposed exclusive end in a matching format. */
+            end: string;
+            /** @description Optional occurrence identity to propose a new time for one occurrence of a recurring invitation. */
+            recurrence_id?: string;
+            /** @description Proposed start as YYYY-MM-DD (all_day), YYYY-MM-DDTHH:MM[:SS], or RFC 3339 instant. */
+            start: string;
+            /**
+             * @description Your availability for the original slot: tentative (default) or declined.
+             * @default tentative
+             * @enum {string}
+             */
+            status: "tentative" | "declined";
+            /** @description Optional IANA time zone (or UTC) for a timed proposal. */
+            timezone?: string;
+        };
         CountsResource: {
             /**
              * Format: int64
@@ -6470,6 +6777,8 @@ export interface components {
             /** @enum {string} */
             availability?: "busy" | "free";
             calendar_id: string;
+            /** @description HTTP or HTTPS video meeting link stored as RFC 7986 CONFERENCE. */
+            conference_url?: string;
             description?: string;
             /** @description Exclusive end date or local wall time. Empty clears the explicit end and duration. */
             end?: string;
@@ -6484,7 +6793,7 @@ export interface components {
             summary?: string;
             /** @description IANA time zone for timed events. Empty means floating time. */
             timezone?: string;
-            /** @description HTTP or HTTPS meeting URL. */
+            /** @description HTTP or HTTPS event URL (generic link, separate from conference_url). */
             url?: string;
         };
         CreateCalendarSubscriptionRequest: {
@@ -6521,6 +6830,10 @@ export interface components {
         CreateInviteInputBody: {
             /** Format: email */
             email: string;
+            /** @description Whether to email the invite link when outbound SMTP is configured. Defaults to true when SMTP is configured. */
+            send_email?: boolean;
+            /** @description Optional Storage Backend override for the invited User. Requires recent Step-up Re-authentication when assigning local or S3 storage. Omit or use backend "default" for the Instance default. */
+            storage?: components["schemas"]["StorageAssignment"];
         };
         CreateMailAccountInputBody: {
             /** @description Display color as #rrggbb. */
@@ -6571,12 +6884,37 @@ export interface components {
             display_name?: string;
             /** @description The From address. The account's mail server must let it send as this address. */
             email: string;
+            /** @description Default signature for new messages (sig_...), or empty for none. */
+            new_signature_id?: string;
+            /** @description Default signature for replies and forwards (sig_...), or empty for none. */
+            reply_signature_id?: string;
             /** @description The Reply-To address, or empty for none. */
             reply_to?: string;
+        };
+        CreateMailRuleBody: {
+            /** @description Between 1 and 6 actions to perform when the rule matches. */
+            actions: components["schemas"]["MailRuleAction"][] | null;
+            /** @description Between 1 and 20 matching conditions. */
+            conditions: components["schemas"]["MailRuleCondition"][] | null;
+            /** @description Whether the rule runs automatically on incoming mail (defaults to true). */
+            enabled?: boolean;
+            /** @description Target Mail Account identifier (mac_...), or empty string for all accounts. Required when using move_to_folder. */
+            mail_account_id?: string;
+            /**
+             * @description Whether all conditions or any single condition must match.
+             * @enum {string}
+             */
+            match_mode: "all" | "any";
+            /** @description User-chosen name for the rule (up to 100 characters after trimming). */
+            name: string;
+            /** @description Stop evaluating lower-priority rules when this rule matches. */
+            stop_processing?: boolean;
+        };
+        CreateMailSignatureBody: {
             /** @description The signature as HTML. It is cleaned like a composed body. */
-            signature_html?: string;
-            /** @description Also add the signature to replies and forwards. Defaults to true. */
-            signature_on_replies?: boolean;
+            body_html?: string;
+            /** @description User-chosen name for the signature (up to 100 characters after trimming). */
+            name: string;
         };
         CreateNoteInputBody: {
             /** @description Number the filename when a collision exists. */
@@ -6607,6 +6945,8 @@ export interface components {
         CreateResetLinkInputBody: {
             /** @enum {string} */
             kind: "password" | "totp";
+            /** @description Whether to email the reset link when outbound SMTP is configured. Defaults to true when SMTP is configured. */
+            send_email?: boolean;
         };
         CreateShareLinkInputBody: {
             /**
@@ -6667,6 +7007,20 @@ export interface components {
             /** @description Wikilink text inside the brackets. */
             target: string;
         };
+        DAVVirtualCalendar: {
+            /**
+             * @description Built-in read-only virtual Calendar identifier.
+             * @enum {string}
+             */
+            kind: "birthdays" | "tasks";
+            /** @description Display name of the virtual Calendar. */
+            name: string;
+            /**
+             * Format: uri
+             * @description Stable CalDAV collection URL for this virtual Calendar.
+             */
+            url: string;
+        };
         DavAccountInput: {
             /** @description Completed OAuth authorization to use instead of a password. */
             oauth_grant_id?: string;
@@ -6711,6 +7065,12 @@ export interface components {
             server_url: string;
             /** @description Stable username for CalDAV and CardDAV Basic authentication with an App Password. */
             username: string;
+            /** @description Built-in read-only virtual Calendars currently exposed over CalDAV. */
+            virtual_calendars: components["schemas"]["DAVVirtualCalendar"][];
+        };
+        DeclineMailInvitationCounterRequest: {
+            /** @description Optional note to the guest explaining why the proposed time was declined. */
+            comment?: string;
         };
         DefaultStorageThreshold: {
             locked: boolean;
@@ -6952,6 +7312,8 @@ export interface components {
             availability?: "busy" | "free";
             /** @description Move the event to this local Calendar. */
             calendar_id?: string;
+            /** @description HTTP or HTTPS video meeting link stored as RFC 7986 CONFERENCE. */
+            conference_url?: string;
             description?: string;
             /** @description Exclusive end date or local wall time. Empty clears the explicit end and duration. */
             end?: string;
@@ -6965,8 +7327,15 @@ export interface components {
             summary?: string;
             /** @description IANA time zone for timed events. Empty means floating time. */
             timezone?: string;
-            /** @description HTTP or HTTPS meeting URL. */
+            /** @description HTTP or HTTPS event URL (generic link, separate from conference_url). */
             url?: string;
+        };
+        EmailDelivery: {
+            /**
+             * @description Whether Outpost queued an email for this link.
+             * @enum {string}
+             */
+            status: "queued" | "skipped" | "not_configured";
         };
         EmptyMailFolderResult: {
             /**
@@ -7168,6 +7537,7 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             email: string;
+            email_delivery: components["schemas"]["EmailDelivery"];
             etag: string;
             /** Format: date-time */
             expires_at: string;
@@ -7176,6 +7546,7 @@ export interface components {
             revoked_at: string | null;
             /** @enum {string} */
             status: "pending" | "expired" | "used" | "revoked";
+            storage: components["schemas"]["InviteStorageView"];
             url: string;
             /** Format: date-time */
             used_at: string | null;
@@ -7192,8 +7563,20 @@ export interface components {
             revoked_at: string | null;
             /** @enum {string} */
             status: "pending" | "expired" | "used" | "revoked";
+            storage: components["schemas"]["InviteStorageView"];
             /** Format: date-time */
             used_at: string | null;
+        };
+        InviteStorageView: {
+            /**
+             * @description Pre-assigned Storage Backend for the invited User.
+             * @enum {string}
+             */
+            backend: "default" | "local" | "s3";
+            /** @description Pre-assigned absolute local directory path, when backend is "local". */
+            local_root?: string;
+            /** @description Non-secret pre-assigned S3 storage metadata, when backend is "s3". */
+            s3?: components["schemas"]["WorkspaceS3View"];
         };
         Item: {
             /** @description Whether a folder directly contains at least one subfolder, counted with the listing's hidden-file setting. Present on folders in Drive listings only. */
@@ -7222,6 +7605,58 @@ export interface components {
             /** Format: int64 */
             size_bytes: number;
             starred: boolean;
+        };
+        ItemLinkResolution: {
+            /** @description Resolved Mail Account ID. */
+            account_id?: string;
+            /** @description True when the resolved Task is archived. */
+            archived?: boolean;
+            /** @description Resolved Calendar ID. */
+            calendar_id?: string;
+            /** @description Durable outpost-item:// URI carrying healing metadata when available. */
+            canonical_uri: string;
+            /** @description Event or occurrence start civil date (YYYY-MM-DD). */
+            date?: string;
+            /** @description Resolved Mail Folder ID. */
+            folder_id?: string;
+            /** @description True when the Drive item is hidden (dotfile or external tool directory). */
+            hidden?: boolean;
+            /** @description True when the Drive item is an eligible Note inside the Workspace Notes tree. */
+            in_note_folder?: boolean;
+            /** @description True when the resolved email is a local draft or resides in a Drafts folder. */
+            is_draft?: boolean;
+            /** @description True when the Drive item is a folder. */
+            is_folder?: boolean;
+            /**
+             * @description Target Pillar kind.
+             * @enum {string}
+             */
+            kind: "contact" | "email" | "task" | "event" | "file" | "note";
+            /** @description Normalized RFC Message-ID header without angle brackets. */
+            message_id?: string;
+            /** @description Parent Drive folder ID (empty for Workspace root). */
+            parent_id?: string;
+            /** @description Formatted T- reference of the parent Task when target is a Subtask. */
+            parent_ref?: string;
+            /** @description Occurrence RECURRENCE-ID when targeting a recurring instance. */
+            recurrence_id?: string;
+            /** @description Formatted T- reference when kind is task. */
+            ref?: string;
+            /** @description Resolved Workspace-relative Drive path when live. */
+            rel_path?: string;
+            /**
+             * @description Resolution status of the linked item (live, trashed, or deleted).
+             * @enum {string}
+             */
+            status: "live" | "trashed" | "deleted";
+            /** @description Resolved target resource ID (or requested target_id when deleted). */
+            target_id: string;
+            /** @description Resolved Mail conversation/thread ID. */
+            thread_id?: string;
+            /** @description Current display title of the resolved item, or empty when deleted. */
+            title: string;
+            /** @description iCalendar UID of the event. */
+            uid?: string;
         };
         JobResponseBody: {
             /**
@@ -7550,8 +7985,31 @@ export interface components {
             /** Format: int64 */
             size_bytes: number;
         };
+        MailCalendarSuggestionResource: {
+            /** @description True when only a date (no explicit time) was inferred. */
+            all_day?: boolean;
+            /** @description Suggested wall-clock end in YYYY-MM-DDTHH:MM:SS (timed) or exclusive YYYY-MM-DD (all-day) in the resolved timezone. */
+            end?: string;
+            /** @description True when at least one field (date/time, url, or location) was inferred from the message. */
+            inferred: boolean;
+            /** @description Explicit labeled location line (Location:, Where:, Venue:), excluding values that only repeat url. */
+            location?: string;
+            /** @description Suggested wall-clock start in YYYY-MM-DDTHH:MM:SS (timed) or YYYY-MM-DD (all-day) in the resolved timezone. */
+            start?: string;
+            /** @description Resolved IANA timezone used for timed start/end values. */
+            timezone?: string;
+            /** @description Recognized conferencing link or first clean non-footer body link. */
+            url?: string;
+            /**
+             * @description Classification of url: conferencing or link.
+             * @enum {string}
+             */
+            url_kind?: "conferencing" | "link";
+        };
         MailConversation: {
             account_id: string;
+            /** @description Deduplicated drafts linked to this conversation, newest first. */
+            drafts: components["schemas"]["MailThreadDraftResource"][];
             id: string;
             messages: components["schemas"]["MailConversationMessage"][] | null;
             subject: string;
@@ -7560,10 +8018,18 @@ export interface components {
             account_id: string;
             /** @description Every stored copy of this message (msg_...), one per folder it is in. */
             copy_ids: string[] | null;
+            /** @description Newest saved draft linked to the conversation (drf_... or msg_...). */
+            draft_id?: string;
+            /** @description Preview of the newest saved draft linked to the conversation. */
+            draft_snippet?: string;
+            /** @description When the newest saved draft linked to the conversation was last edited. */
+            draft_updated_at?: string;
             etag: string;
             folder_id: string;
             from?: components["schemas"]["MailAddress"];
             has_attachments: boolean;
+            /** @description True when this message row represents a conversation with at least one saved draft linked to it. */
+            has_draft?: boolean;
             has_html: boolean;
             id: string;
             is_answered: boolean;
@@ -7582,7 +8048,7 @@ export interface components {
             snippet: string;
             /** @description When its snoozed conversation comes back to the Inbox. Set on messages in a Snoozed folder. */
             snoozed_until?: string;
-            /** @description Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later. */
+            /** @description Where the message sorts in lists, newest first: received_at, resurfaced_at, or draft_bumped_at, whichever is latest. */
             sort_at: string;
             subject: string;
             /** @description Conversation (thr_...) the message belongs to. */
@@ -7593,8 +8059,23 @@ export interface components {
         };
         MailConversationSummary: {
             account_id: string;
+            /** @description True in mixed unified views (All Mail, Starred) when the conversation has at least one in-scope message eligible for move_to_inbox. */
+            can_move_to_inbox?: boolean;
+            /**
+             * Format: int64
+             * @description Number of deduplicated saved drafts linked to the conversation.
+             */
+            draft_count?: number;
+            /** @description Newest saved draft linked to the conversation (drf_... or msg_...). */
+            draft_id?: string;
+            /** @description Preview of the newest saved draft linked to the conversation. */
+            draft_snippet?: string;
+            /** @description When the newest saved draft linked to the conversation was last edited. */
+            draft_updated_at?: string;
             from?: components["schemas"]["MailAddress"];
             has_attachments: boolean;
+            /** @description True when the conversation has at least one saved draft linked to it. */
+            has_draft?: boolean;
             /** @description Conversation identifier (thr_...). */
             id: string;
             is_flagged: boolean;
@@ -7620,7 +8101,7 @@ export interface components {
             snippet: string;
             /** @description When the conversation comes back to the Inbox, while it is snoozed. */
             snoozed_until?: string;
-            /** @description Where the conversation sorts, newest first: latest_at, or when it came back from Snooze if that is later. */
+            /** @description Where the conversation sorts, newest first: latest_at, when it came back from Snooze, or when its linked draft was last edited, whichever is latest. */
             sort_at: string;
             /** @description Subject of the conversation's first message. */
             subject: string;
@@ -7651,6 +8132,8 @@ export interface components {
             body_html?: string;
             /** @description The body in plain-text mode. */
             body_text?: string;
+            /** @description Optional meeting invite to send with this draft. Omit to keep the existing invite on update; send null to remove it. */
+            calendar_invite?: components["schemas"]["MailDraftCalendarInvite"] | null;
             cc?: components["schemas"]["MailAddress"][] | null;
             /** @description The Sending Identity on account_id to send as (sid_...). Leave it out to send as the account's own address. */
             identity_id?: string;
@@ -7668,6 +8151,24 @@ export interface components {
             subject?: string;
             to?: components["schemas"]["MailAddress"][] | null;
         };
+        MailDraftCalendarInvite: {
+            /** @description Whether this is an all-day event (date-only start and exclusive end). */
+            all_day?: boolean;
+            /** @description Target local, writable Calendar ID (cal_...) where the event will be saved after sending. */
+            calendar_id?: string;
+            /** @description Optional HTTP or HTTPS video meeting link stored as RFC 7986 CONFERENCE. */
+            conference_url?: string;
+            /** @description Exclusive event end date (YYYY-MM-DD when all_day is true) or local wall time (YYYY-MM-DDTHH:MM or YYYY-MM-DDTHH:MM:SS). */
+            end?: string;
+            /** @description Optional event location. */
+            location?: string;
+            /** @description Optional recurrence schedule for repeating invitations. */
+            recurrence?: components["schemas"]["RecurrenceRule"];
+            /** @description Event start date (YYYY-MM-DD when all_day is true) or local wall time (YYYY-MM-DDTHH:MM or YYYY-MM-DDTHH:MM:SS). */
+            start?: string;
+            /** @description IANA time zone for timed events. Ignored for all-day events. */
+            timezone?: string;
+        };
         MailDraftListOutputBody: {
             items: components["schemas"]["MailDraftResource"][] | null;
         };
@@ -7681,6 +8182,8 @@ export interface components {
             body_html: string;
             /** @description The plain-text body. Set only when plain_text is true. */
             body_text?: string;
+            /** @description Optional meeting invitation attached to this draft. */
+            calendar_invite?: components["schemas"]["MailDraftCalendarInvite"];
             cc: components["schemas"]["MailAddress"][] | null;
             created_at: string;
             etag: string;
@@ -7700,6 +8203,8 @@ export interface components {
             /** @description The message this draft replies to or forwards (msg_...), or empty. */
             source_message_id: string;
             subject: string;
+            /** @description Conversation this draft belongs to (thr_...), or empty for a standalone draft. */
+            thread_id?: string;
             to: components["schemas"]["MailAddress"][] | null;
             updated_at: string;
         };
@@ -7799,14 +8304,20 @@ export interface components {
             id: string;
             /** @description The account's own address. It can't be removed and its email can't change. */
             is_primary: boolean;
+            /** @description Resolved HTML of the default signature for new messages, or empty. */
+            new_signature_html: string;
+            /** @description Default signature for new messages (sig_...), or empty for none. */
+            new_signature_id: string;
+            /** @description Resolved plain text of the default signature for new messages, or empty. */
+            new_signature_text: string;
+            /** @description Resolved HTML of the default signature for replies and forwards, or empty. */
+            reply_signature_html: string;
+            /** @description Default signature for replies and forwards (sig_...), or empty for none. */
+            reply_signature_id: string;
+            /** @description Resolved plain text of the default signature for replies and forwards, or empty. */
+            reply_signature_text: string;
             /** @description The Reply-To address, or empty for none. */
             reply_to: string;
-            /** @description The signature, cleaned like a composed body. */
-            signature_html: string;
-            /** @description Also add the signature to replies and forwards, not only new messages. */
-            signature_on_replies: boolean;
-            /** @description The signature as plain text, for plain-text messages. */
-            signature_text: string;
             updated_at: string;
         };
         MailInlineImageRef: {
@@ -7817,24 +8328,49 @@ export interface components {
         };
         MailInvitation: {
             all_day: boolean;
+            /** @description Whether Outpost automatically applied this verified update, cancellation, or reply to your saved Calendar event. */
+            auto_applied?: boolean;
+            /** @description For a counter-proposal: whether the organizer can accept the proposed time. */
+            can_accept_counter: boolean;
             /** @description The update, cancellation or reply can be applied to the saved copy. */
             can_apply: boolean;
+            /** @description Whether the receiving account can propose a new time for this invitation. */
+            can_counter: boolean;
+            /** @description For a counter-proposal: whether the organizer can decline the proposed time. */
+            can_decline_counter: boolean;
             can_reply: boolean;
-            /** @description For an update: what differs from the saved copy (remote is this message, local the saved copy). */
+            /** @description For an update or counter-proposal: what differs from the saved copy (remote is this message, local the saved copy). */
             changes: components["schemas"]["FieldChange"][] | null;
             clashes: components["schemas"]["MailInvitationClash"][] | null;
+            /** @description Optional note from the proposing attendee (counter) or organizer (declinecounter). */
+            comment?: string;
             /** @description HTTP or HTTPS meeting URL from CONFERENCE or X-GOOGLE-CONFERENCE. */
             conference_url?: string;
+            /** @description Why proposing a new time is unavailable for this invitation. */
+            counter_blocked_reason?: string;
+            /**
+             * @description For a counter-proposal: the organizer's recorded decision (accepted or declined), or empty if undecided.
+             * @enum {string}
+             */
+            counter_decision: "accepted" | "declined" | "";
             description?: string;
             end: string;
             location?: string;
             /** @enum {string} */
-            method: "request" | "cancel" | "reply";
+            method: "request" | "cancel" | "reply" | "counter" | "declinecounter";
             /** @description The message is about one occurrence of a recurring event. */
             occurrence: boolean;
             organizer: components["schemas"]["MailInvitationParty"];
+            /** @description For a counter-proposal: whether the proposed time is all-day. */
+            proposed_all_day: boolean;
+            /** @description For a counter-proposal: the guest's proposed exclusive end. */
+            proposed_end?: string;
+            /** @description For a counter-proposal: the guest's proposed start (UTC RFC 3339 instant or date). */
+            proposed_start?: string;
+            /** @description Original occurrence identity when the message covers a single occurrence. */
+            recurrence_id?: string;
             recurrence_summary?: string;
-            /** @description For a reply: the attendee who answered. */
+            /** @description For a reply or counter-proposal: the attendee who answered or proposed a new time. */
             replier?: components["schemas"]["MailInvitationParty"];
             reply_blocked_reason?: string;
             saved?: components["schemas"]["MailInvitationSaved"];
@@ -7851,7 +8387,7 @@ export interface components {
              */
             status: "accepted" | "tentative" | "declined" | "needs_action" | "";
             summary: string;
-            /** @description The message comes from the organizer (or, for a reply, from the attendee who answered). */
+            /** @description The message comes from the organizer (or, for a reply or counter-proposal, from the attendee). */
             trusted: boolean;
             uid: string;
             url?: string;
@@ -7883,10 +8419,10 @@ export interface components {
         };
         MailMessageActionRequest: {
             /**
-             * @description What to do. delete removes the messages for good and is allowed only in Trash and Spam. move needs destination_folder_id. pin and unpin are Workspace-local and never reach IMAP.
+             * @description What to do. delete removes the messages for good and is allowed only in Trash and Spam. move needs destination_folder_id. move_to_inbox moves mail from Trash, Archive, or a custom folder back to its account's Inbox. pin and unpin are Workspace-local and never reach IMAP.
              * @enum {string}
              */
-            action: "archive" | "trash" | "delete" | "spam" | "not_spam" | "move" | "mark_read" | "mark_unread" | "flag" | "unflag" | "pin" | "unpin";
+            action: "archive" | "trash" | "delete" | "spam" | "not_spam" | "move_to_inbox" | "move" | "mark_read" | "mark_unread" | "flag" | "unflag" | "pin" | "unpin";
             /** @description Conversations to act on (thr_...). Moves and deletes take only the conversation's messages in folder_id or view; mark and flag take every copy; pin pins the newest message in scope and unpin clears every message. */
             conversation_ids?: string[] | null;
             /** @description Target folder for move (mfl_...), in the same Mail Account as each message. */
@@ -7913,12 +8449,20 @@ export interface components {
             bcc: components["schemas"]["MailAddress"][] | null;
             body_fetched: boolean;
             cc: components["schemas"]["MailAddress"][] | null;
+            /** @description Newest saved draft linked to the conversation (drf_... or msg_...). */
+            draft_id?: string;
+            /** @description Preview of the newest saved draft linked to the conversation. */
+            draft_snippet?: string;
+            /** @description When the newest saved draft linked to the conversation was last edited. */
+            draft_updated_at?: string;
             etag: string;
             flags: string[] | null;
             folder_id: string;
             from?: components["schemas"]["MailAddress"];
             from_list: components["schemas"]["MailAddress"][] | null;
             has_attachments: boolean;
+            /** @description True when this message row represents a conversation with at least one saved draft linked to it. */
+            has_draft?: boolean;
             has_html: boolean;
             id: string;
             in_reply_to?: string;
@@ -7927,6 +8471,8 @@ export interface components {
             is_flagged: boolean;
             is_pinned: boolean;
             is_read: boolean;
+            /** @description Normalized RFC 2919 List-Id header when present on the message. */
+            list_id?: string;
             message_id?: string;
             /** @description When the message was pinned inside Outpost (empty when not pinned). */
             pinned_at?: string;
@@ -7941,7 +8487,7 @@ export interface components {
             snippet: string;
             /** @description When its snoozed conversation comes back to the Inbox. Set on messages in a Snoozed folder. */
             snoozed_until?: string;
-            /** @description Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later. */
+            /** @description Where the message sorts in lists, newest first: received_at, resurfaced_at, or draft_bumped_at, whichever is latest. */
             sort_at: string;
             subject: string;
             text_body: string;
@@ -7989,10 +8535,18 @@ export interface components {
         };
         MailMessageSummary: {
             account_id: string;
+            /** @description Newest saved draft linked to the conversation (drf_... or msg_...). */
+            draft_id?: string;
+            /** @description Preview of the newest saved draft linked to the conversation. */
+            draft_snippet?: string;
+            /** @description When the newest saved draft linked to the conversation was last edited. */
+            draft_updated_at?: string;
             etag: string;
             folder_id: string;
             from?: components["schemas"]["MailAddress"];
             has_attachments: boolean;
+            /** @description True when this message row represents a conversation with at least one saved draft linked to it. */
+            has_draft?: boolean;
             has_html: boolean;
             id: string;
             is_answered: boolean;
@@ -8011,7 +8565,7 @@ export interface components {
             snippet: string;
             /** @description When its snoozed conversation comes back to the Inbox. Set on messages in a Snoozed folder. */
             snoozed_until?: string;
-            /** @description Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later. */
+            /** @description Where the message sorts in lists, newest first: received_at, resurfaced_at, or draft_bumped_at, whichever is latest. */
             sort_at: string;
             subject: string;
             /** @description Conversation (thr_...) the message belongs to. */
@@ -8033,6 +8587,11 @@ export interface components {
             attempts: number;
             /** @description True for a Calendar invitation, update, cancellation or reply. It has no draft, so it can't go back to one. */
             calendar?: boolean;
+            /**
+             * @description State of the local Calendar event created from a Mail-composer meeting invite.
+             * @enum {string}
+             */
+            calendar_event_state: "none" | "pending" | "created" | "skipped";
             created_at: string;
             deliver_at: string;
             /** @description The draft this message was sent from. The draft itself is gone. */
@@ -8120,21 +8679,87 @@ export interface components {
             account_id: string;
             /** @description Forward: the original's files, to list by part_id as source_part_id in the draft's attachments. Empty for a reply. */
             attachments: components["schemas"]["MailAttachmentMeta"][];
-            /** @description What the reply's body starts with in HTML: the identity's signature in a div marked data-signature, or empty. */
+            /** @description What the reply's body starts with in HTML: the identity's reply signature in a div marked data-signature, or empty. */
             body_html: string;
-            /** @description What the reply's body starts with in plain text: the signature after a "-- " line, or empty. */
+            /** @description What the reply's body starts with in plain text: the reply signature after a "-- " line, or empty. */
             body_text: string;
             cc: components["schemas"]["MailAddress"][] | null;
             /** @description The Sending Identity the reply starts from (sid_...): the address the message was sent to, else the account's own. */
             identity_id: string;
             /** @description The original message, cleaned down to plain formatting, to quote below the reply. It has no images, styles or scripts. */
             quote_html: string;
+            /** @description The default signature seeded for this reply or forward (sig_...), or empty. */
+            reply_signature_id: string;
             /** @enum {string} */
             source_kind: "reply" | "reply_all" | "forward";
             /** @description The message being answered (msg_...). Pass it with source_kind when creating the draft. */
             source_message_id: string;
             subject: string;
             to: components["schemas"]["MailAddress"][] | null;
+        };
+        MailRuleAction: {
+            /** @description Target folder identifier (mfl_...). Required for move_to_folder and forbidden for other actions. */
+            folder_id?: string;
+            /**
+             * @description Action to perform on a matching message.
+             * @enum {string}
+             */
+            type: "move_to_folder" | "archive" | "trash" | "mark_read" | "star" | "pin";
+        };
+        MailRuleCondition: {
+            /**
+             * @description Message field to inspect.
+             * @enum {string}
+             */
+            field: "from" | "to_cc" | "subject" | "body" | "has_attachment" | "mailing_list";
+            /**
+             * @description Comparison operator for the field.
+             * @enum {string}
+             */
+            operator: "contains" | "not_contains" | "equals" | "starts_with" | "ends_with" | "is_true" | "is_false";
+            /** @description Case-insensitive text to match (required for text operators; omitted for boolean operators). */
+            value?: string;
+        };
+        MailRuleListOutputBody: {
+            items: components["schemas"]["MailRuleResource"][];
+        };
+        MailRuleResource: {
+            /** @description Actions applied when the rule matches. */
+            actions: components["schemas"]["MailRuleAction"][];
+            /** @description Conditions evaluated against each message. */
+            conditions: components["schemas"]["MailRuleCondition"][];
+            created_at: string;
+            /** @description Whether the rule runs automatically on incoming mail. */
+            enabled: boolean;
+            etag: string;
+            /** @description Mail Rule identifier (mrl_...). */
+            id: string;
+            /** @description Timestamp of the most recent match, or null if never matched. */
+            last_matched_at: string | null;
+            /** @description Target Mail Account identifier (mac_...), or empty string for all accounts. */
+            mail_account_id: string;
+            /**
+             * Format: int64
+             * @description Total messages matched by this rule.
+             */
+            match_count: number;
+            /**
+             * @description Whether all conditions or any single condition must match.
+             * @enum {string}
+             */
+            match_mode: "all" | "any";
+            /** @description True when a move_to_folder target folder no longer exists or cannot hold messages. */
+            missing_folder: boolean;
+            /** @description User-chosen name for the rule. */
+            name: string;
+            /**
+             * Format: int64
+             * @description Zero-based evaluation priority order.
+             */
+            position: number;
+            /** @description Stop evaluating lower-priority rules when this rule matches. */
+            stop_processing: boolean;
+            updated_at: string;
         };
         MailScheduledPage: {
             /** @description True when additional items exist beyond this page. */
@@ -8151,6 +8776,12 @@ export interface components {
         };
         MailSearchHit: {
             account_id: string;
+            /** @description Newest saved draft linked to the conversation (drf_... or msg_...). */
+            draft_id?: string;
+            /** @description Preview of the newest saved draft linked to the conversation. */
+            draft_snippet?: string;
+            /** @description When the newest saved draft linked to the conversation was last edited. */
+            draft_updated_at?: string;
             etag: string;
             /** @description Matching text from the body, sender, recipients or attachment names. */
             excerpt?: components["schemas"]["HighlightedText"];
@@ -8161,6 +8792,8 @@ export interface components {
             folder_role: string;
             from?: components["schemas"]["MailAddress"];
             has_attachments: boolean;
+            /** @description True when this message row represents a conversation with at least one saved draft linked to it. */
+            has_draft?: boolean;
             has_html: boolean;
             id: string;
             is_answered: boolean;
@@ -8179,7 +8812,7 @@ export interface components {
             snippet: string;
             /** @description When its snoozed conversation comes back to the Inbox. Set on messages in a Snoozed folder. */
             snoozed_until?: string;
-            /** @description Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later. */
+            /** @description Where the message sorts in lists, newest first: received_at, resurfaced_at, or draft_bumped_at, whichever is latest. */
             sort_at: string;
             subject: string;
             subject_highlight: components["schemas"]["HighlightedText"];
@@ -8207,6 +8840,22 @@ export interface components {
             found: boolean;
             incoming?: components["schemas"]["DiscoveredMailServer"];
             outgoing?: components["schemas"]["DiscoveredMailServer"];
+        };
+        MailSignatureListOutputBody: {
+            items: components["schemas"]["MailSignatureResource"][] | null;
+        };
+        MailSignatureResource: {
+            /** @description The signature as HTML, cleaned like a composed body. */
+            body_html: string;
+            /** @description The signature as plain text, for plain-text messages. */
+            body_text: string;
+            created_at: string;
+            etag: string;
+            /** @description Signature identifier (sig_...). */
+            id: string;
+            /** @description User-chosen name for the signature. */
+            name: string;
+            updated_at: string;
         };
         MailSnoozeCounts: {
             /**
@@ -8245,6 +8894,25 @@ export interface components {
             moved: components["schemas"]["MovedMessage"][] | null;
             /** @description When the conversations come back to the Inbox. */
             wake_at?: string;
+        };
+        MailThreadDraftResource: {
+            cc: components["schemas"]["MailAddress"][];
+            /** @description Draft identifier (drf_...) for kind=draft or synced message identifier (msg_...) for kind=message. */
+            id: string;
+            /**
+             * @description Whether this draft lives in Outpost (draft) or is an unowned remote copy in Drafts (message).
+             * @enum {string}
+             */
+            kind: "draft" | "message";
+            snippet: string;
+            /**
+             * @description reply, reply_all, forward, or empty for a remote draft.
+             * @enum {string}
+             */
+            source_kind: "" | "reply" | "reply_all" | "forward";
+            subject: string;
+            to: components["schemas"]["MailAddress"][];
+            updated_at: string;
         };
         MailUnsnoozeRequest: {
             /** @description Snoozed conversations (thr_...). */
@@ -8292,6 +8960,8 @@ export interface components {
         MetaResponseBody: {
             /** @description Current major HTTP API version. */
             api_version: string;
+            /** @description True when signed-out Users can request a password reset email from /login. */
+            forgot_password_enabled: boolean;
             /** @description True once initial Admin setup has been completed. */
             initialized: boolean;
             /** @description True when OUTPOST_PUBLIC_URL uses http:// on a non-loopback host. */
@@ -8347,6 +9017,8 @@ export interface components {
             /** Format: email */
             email: string;
             password: string;
+            /** @description Optional Storage Backend override for the new Workspace. Omit or use backend "default" for the Instance default. */
+            storage?: components["schemas"]["StorageAssignment"];
             username?: string;
         };
         NoteAttachment: {
@@ -8426,6 +9098,11 @@ export interface components {
             items: components["schemas"]["NoteFolder"][] | null;
             /** @description Notes directly inside each folder of the Notes tree. Folders with no notes are left out. */
             note_counts: components["schemas"]["NoteFolderCount"][] | null;
+            /**
+             * Format: int64
+             * @description Pinned Markdown notes across the Workspace Notes tree.
+             */
+            pinned_count: number;
             unavailable?: string;
         };
         NoteLinkTarget: {
@@ -8615,10 +9292,6 @@ export interface components {
         OidcStartOutputBody: {
             authorization_url: string;
         };
-        OpenTodayInputBody: {
-            /** @description IANA time zone for the local calendar day. Defaults to UTC. */
-            time_zone?: string;
-        };
         PageAddressBook: {
             /** @description True when additional items exist beyond this page. */
             has_more: boolean;
@@ -8796,11 +9469,19 @@ export interface components {
             next_cursor: string | null;
         };
         PreferencePatch: {
+            /**
+             * @description Workspace-wide badge style for Mail, Tasks, and the Workbench button.
+             * @enum {string}
+             */
+            badge_mode?: "count" | "dot" | "off";
+            calendar_auto_apply_trusted_mail_updates?: boolean;
+            calendar_birthdays_dav_exposed?: boolean;
             calendar_birthdays_enabled?: boolean;
             calendar_birthdays_visible?: boolean;
             /** @description Default Calendar ID for new events and email invitations. An empty string restores automatic selection. */
             calendar_default_id?: string;
             calendar_desktop_notifications?: boolean;
+            calendar_tasks_dav_exposed?: boolean;
             calendar_tasks_enabled?: boolean;
             calendar_tasks_visible?: boolean;
             /** @enum {string} */
@@ -8809,11 +9490,19 @@ export interface components {
             calendar_timezone?: string;
             /** @enum {string} */
             calendar_week_start?: "sunday" | "monday";
+            /**
+             * @description Date display format across the Workspace.
+             * @enum {string}
+             */
+            date_format?: "auto" | "mdy" | "dmy" | "ymd";
             /** @enum {string} */
             drive_layout?: "list" | "grid";
             /** @enum {string} */
             drive_root_layout?: "default" | "list" | "grid";
-            /** @enum {string} */
+            /**
+             * @description Deprecated synced alias for badge_mode.
+             * @enum {string}
+             */
             mail_badge_mode?: "count" | "dot" | "off";
             mail_conversation_grouping?: boolean;
             /** @enum {string} */
@@ -8825,6 +9514,9 @@ export interface components {
             mail_layout?: "right_split" | "bottom_split" | "list";
             /** @enum {string} */
             mail_mark_read_delay?: "short_pause" | "immediate" | "manual";
+            mail_mark_read_on_archive?: boolean;
+            mail_mark_read_on_move?: boolean;
+            mail_mark_read_on_trash?: boolean;
             /** @description Mail Account ID for startup inbox and default From address. An empty string restores All Inboxes. */
             mail_startup_account_id?: string;
             mail_tab_title_count?: boolean;
@@ -8839,10 +9531,12 @@ export interface components {
             /** @enum {string} */
             notes_attachment_syntax?: "wiki" | "markdown";
             notes_auto_update_links?: boolean;
-            /** @description Daily Note destination ID. An empty string restores the default. */
+            /** @description Deprecated no-op (Daily Notes removed); accepted and ignored for backward compatibility. */
             notes_daily_folder_id?: string;
-            /** @description Starter template ID. An empty string clears the starter. */
+            /** @description Deprecated no-op (Daily Notes removed); accepted and ignored for backward compatibility. */
             notes_daily_template_id?: string;
+            /** @enum {string} */
+            notes_editor_width?: "standard" | "wide" | "full";
             /** @enum {string} */
             notes_layout?: "compact" | "comfortable";
             /** @enum {string} */
@@ -8854,7 +9548,10 @@ export interface components {
             surface?: "inset" | "hybrid" | "flat";
             /** @enum {string} */
             tasks_auto_archive?: "1w" | "2w" | "1m" | "never";
-            /** @enum {string} */
+            /**
+             * @description Deprecated synced alias for badge_mode.
+             * @enum {string}
+             */
             tasks_badge_mode?: "count" | "dot" | "off";
             tasks_date_reminder_time?: string;
             /** @enum {string} */
@@ -8879,6 +9576,15 @@ export interface components {
             workbench_task_tags?: string[];
         };
         Preferences: {
+            /**
+             * @description Workspace-wide badge style for Mail, Tasks, and the Workbench button.
+             * @enum {string}
+             */
+            badge_mode: "count" | "dot" | "off";
+            /** @description Automatically apply verified email updates, cancellations, and guest replies to already-saved local Calendar events. */
+            calendar_auto_apply_trusted_mail_updates: boolean;
+            /** @description Expose the read-only Birthdays Calendar over CalDAV when enabled. */
+            calendar_birthdays_dav_exposed: boolean;
             /** @description Enable the local read-only Birthdays Calendar in Settings. */
             calendar_birthdays_enabled: boolean;
             /** @description Show the Birthdays Calendar on the Calendar grid when enabled. */
@@ -8887,6 +9593,8 @@ export interface components {
             calendar_default_id?: string;
             /** @description Allow desktop Calendar reminders while an Outpost tab is open and browser permission is granted. */
             calendar_desktop_notifications: boolean;
+            /** @description Expose the read-only Tasks Calendar over CalDAV when enabled. */
+            calendar_tasks_dav_exposed: boolean;
             /** @description Enable the local read-only Tasks Calendar in Settings. */
             calendar_tasks_enabled: boolean;
             /** @description Show the Tasks Calendar on the Calendar grid when enabled. */
@@ -8897,6 +9605,11 @@ export interface components {
             calendar_timezone: string;
             /** @enum {string} */
             calendar_week_start: "sunday" | "monday";
+            /**
+             * @description Date display format across the Workspace: auto (browser locale), mdy (MM/DD/YYYY), dmy (DD/MM/YYYY), or ymd (YYYY-MM-DD).
+             * @enum {string}
+             */
+            date_format: "auto" | "mdy" | "dmy" | "ymd";
             /**
              * @description Default Drive layout for folders without a media default or saved override.
              * @enum {string}
@@ -8909,7 +9622,7 @@ export interface components {
             drive_root_layout: "default" | "list" | "grid";
             etag: string;
             /**
-             * @description Email rail unread badge style.
+             * @description Deprecated synced alias for badge_mode.
              * @enum {string}
              */
             mail_badge_mode: "count" | "dot" | "off";
@@ -8934,6 +9647,12 @@ export interface components {
              * @enum {string}
              */
             mail_mark_read_delay: "short_pause" | "immediate" | "manual";
+            /** @description Mark unread messages as read when archiving them. */
+            mail_mark_read_on_archive: boolean;
+            /** @description Mark unread messages as read when moving them to another folder. */
+            mail_mark_read_on_move: boolean;
+            /** @description Mark unread messages as read when moving them to Trash. */
+            mail_mark_read_on_trash: boolean;
             /** @description Mail Account ID whose Inbox opens on fresh arrival in Email, and whose default identity is used for new messages. Empty means All Inboxes. */
             mail_startup_account_id?: string;
             /** @description Show the Unified Inbox unread count in the browser tab title. */
@@ -8950,10 +9669,11 @@ export interface components {
             notes_attachment_syntax: "wiki" | "markdown";
             /** @description Update incoming links when renaming or moving items in Outpost. */
             notes_auto_update_links: boolean;
-            /** @description Destination inside a registered Note Folder. Defaults to the first registered Note Folder. */
-            notes_daily_folder_id?: string;
-            /** @description Markdown template used to start a new Daily Note. */
-            notes_daily_template_id?: string;
+            /**
+             * @description Reading column width for Notes, standalone Drive Markdown, and full-pane Scratchpad.
+             * @enum {string}
+             */
+            notes_editor_width: "standard" | "wide" | "full";
             /** @enum {string} */
             notes_layout: "compact" | "comfortable";
             /** @enum {string} */
@@ -8971,7 +9691,7 @@ export interface components {
              */
             tasks_auto_archive: "1w" | "2w" | "1m" | "never";
             /**
-             * @description Tasks rail due-today badge style.
+             * @description Deprecated synced alias for badge_mode.
              * @enum {string}
              */
             tasks_badge_mode: "count" | "dot" | "off";
@@ -9378,14 +10098,33 @@ export interface components {
             size_bytes: number;
             starred: boolean;
         };
+        RenewInviteInputBody: {
+            /** @description Whether to email the renewed invite link when outbound SMTP is configured. Defaults to true when SMTP is configured. */
+            send_email?: boolean;
+        };
         ReorderMailAccountsInputBody: {
             /** @description Complete ordered list of Mail Account IDs in the Workspace. */
             account_ids: string[] | null;
+        };
+        ReorderMailRulesInputBody: {
+            /** @description Complete ordered list of Mail Rule IDs in the Workspace. */
+            rule_ids: string[] | null;
         };
         ReplaceShortcutsInputBody: {
             shortcuts: {
                 [key: string]: string;
             };
+        };
+        RequestPasswordResetInputBody: {
+            /**
+             * Format: email
+             * @description Account email address.
+             */
+            email: string;
+        };
+        RequestPasswordResetOutputBody: {
+            /** @description Uniform confirmation message. */
+            message: string;
         };
         RescheduleMailScheduledInputBody: {
             /**
@@ -9395,12 +10134,28 @@ export interface components {
             deliver_at: string;
         };
         ResetLink: {
+            email_delivery: components["schemas"]["EmailDelivery"];
             /** Format: date-time */
             expires_at: string;
             id: string;
             /** @enum {string} */
             kind: "password" | "totp";
             url: string;
+        };
+        ResolveItemLinkInputBody: {
+            /** @description Optional Calendar occurrence civil date YYYY-MM-DD (?date=). */
+            date?: string;
+            /** @description Optional durable fallback key: normalized Email Message-ID (?mid=) or Calendar event UID (?uid=). */
+            fallback_key?: string;
+            /**
+             * @description Target Pillar kind (contact, email, task, event, file, or note).
+             * @enum {string}
+             */
+            kind: "contact" | "email" | "task" | "event" | "file" | "note";
+            /** @description Optional Calendar occurrence RECURRENCE-ID (?occ=). */
+            recurrence_id?: string;
+            /** @description Target resource ID (cnt_, msg_, drf_, tsk_/T- ref, evt_, or itm_). */
+            target_id: string;
         };
         ResolveTaskLinkInputBody: {
             /**
@@ -9418,8 +10173,15 @@ export interface components {
             link: components["schemas"]["TaskLinkResource"];
         };
         RespondToCalendarEventRequest: {
+            /** @description Original occurrence identity from the occurrence list. Required when scope is occurrence. */
+            recurrence_id?: string;
             /**
-             * @description The account's answer. It applies to every occurrence, and the provider tells the organizer.
+             * @description Whether the answer applies to the whole series (default) or a single occurrence.
+             * @enum {string}
+             */
+            scope?: "series" | "occurrence";
+            /**
+             * @description The account's answer.
              * @enum {string}
              */
             status: "accepted" | "tentative" | "declined";
@@ -9437,6 +10199,29 @@ export interface components {
         };
         RevealSharePasswordOutputBody: {
             password: string;
+        };
+        RunMailRuleInputBody: {
+            /** @description When true, counts matching Inbox messages without modifying messages or rule statistics. */
+            dry_run?: boolean;
+        };
+        RunMailRuleResult: {
+            /**
+             * Format: int64
+             * @description Number of matching messages the rule was applied to (0 when dry_run is true).
+             */
+            applied_count: number;
+            /**
+             * Format: int64
+             * @description Number of scanned Inbox messages that matched the rule.
+             */
+            matched_count: number;
+            /**
+             * Format: int64
+             * @description Number of matching messages skipped because they were mid-move or had an unresolvable destination folder.
+             */
+            skipped_count: number;
+            /** @description True when more than 2,000 Inbox messages exist and only the newest 2,000 were scanned. */
+            truncated: boolean;
         };
         S3JobActivity: {
             /** Format: int64 */
@@ -9990,6 +10775,17 @@ export interface components {
              */
             step_up_expires_at: string;
         };
+        StorageAssignment: {
+            /**
+             * @description Storage override mode. Omit to infer from local_root or s3.
+             * @enum {string}
+             */
+            backend?: "default" | "local" | "s3";
+            /** @description Existing absolute directory on the server. Leave empty to use the Instance default. */
+            local_root?: string;
+            /** @description Dedicated S3-compatible bucket/prefix override with credentials. */
+            s3?: components["schemas"]["StorageS3Assignment"];
+        };
         StorageBackendStatus: {
             /** @description Plain-language status or redacted failure summary. */
             detail: string;
@@ -10026,6 +10822,19 @@ export interface components {
             category: "files" | "photos" | "music" | "videos" | "notes" | "trash" | "root" | "custom";
             /** @description Custom top-level folder name, returned only to the Workspace owner. */
             folder_name?: string;
+        };
+        StorageS3Assignment: {
+            access_key_id?: string;
+            bucket: string;
+            /** @description Allow removals and relocations. Requires write. */
+            delete?: boolean;
+            endpoint: string;
+            path_style?: boolean;
+            prefix?: string;
+            region?: string;
+            secret_access_key?: string;
+            /** @description Allow uploads and edits. Read access is required. */
+            write?: boolean;
         };
         StorageSettingsPatch: {
             access_key_id?: string;
@@ -11253,15 +12062,41 @@ export interface components {
             display_name?: string;
             /** @description The From address. The primary identity's address can't change. */
             email?: string;
+            /** @description Default signature for new messages (sig_...). An empty value clears it. */
+            new_signature_id?: string;
+            /** @description Default signature for replies and forwards (sig_...). An empty value clears it. */
+            reply_signature_id?: string;
             /** @description An empty value removes the Reply-To. */
             reply_to?: string;
-            /** @description An empty value removes the signature. */
-            signature_html?: string;
-            signature_on_replies?: boolean;
         };
         UpdateMailMessageInputBody: {
             /** @description Set to true to mark read (\Seen) or false to mark unread. */
             is_read?: boolean;
+        };
+        UpdateMailRuleBody: {
+            /** @description Replacement action list (1 to 6 items). */
+            actions?: components["schemas"]["MailRuleAction"][];
+            /** @description Replacement condition list (1 to 20 items). */
+            conditions?: components["schemas"]["MailRuleCondition"][];
+            /** @description Updated enabled state. */
+            enabled?: boolean;
+            /** @description Updated Mail Account scope (mac_... or empty string for all accounts). */
+            mail_account_id?: string;
+            /**
+             * @description Updated match mode.
+             * @enum {string}
+             */
+            match_mode?: "all" | "any";
+            /** @description Updated rule name (up to 100 characters after trimming). */
+            name?: string;
+            /** @description Updated stop_processing flag. */
+            stop_processing?: boolean;
+        };
+        UpdateMailSignatureBody: {
+            /** @description Updated signature HTML. An empty value clears the body. */
+            body_html?: string;
+            /** @description Updated signature name (up to 100 characters after trimming). */
+            name?: string;
         };
         UpdateMeInputBody: {
             /** @description New display name: one line, 1 to 128 characters. Surrounding spaces are trimmed. */
@@ -13166,8 +14001,44 @@ export interface operations {
                     "application/json": components["schemas"]["InviteCreatedOutputBody"];
                 };
             };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description Conflict */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13203,6 +14074,100 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    renewAdminInvite: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional retry key, retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RenewInviteInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InviteCreatedOutputBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
             };
             /** @description Error */
             default: {
@@ -14909,8 +15874,44 @@ export interface operations {
                     "application/json": components["schemas"]["AdminUserRepresentation"];
                 };
             };
-            /** @description Error */
-            default: {
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15730,6 +16731,66 @@ export interface operations {
             };
         };
     };
+    requestPasswordReset: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RequestPasswordResetInputBody"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequestPasswordResetOutputBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     registerUser: {
         parameters: {
             query?: never;
@@ -15789,6 +16850,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
         };
     };
     redeemResetLink: {
@@ -15813,8 +16883,26 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
-            default: {
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16279,7 +17367,10 @@ export interface operations {
     };
     getCalendarEvent: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional occurrence identity. When supplied, participation and attendee_statuses reflect that occurrence. */
+                recurrence_id?: string;
+            };
             header?: never;
             path: {
                 id: string;
@@ -16555,6 +17646,135 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["EditCalendarEventRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalendarEventDocument"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    counterCalendarEvent: {
+        parameters: {
+            query?: never;
+            header?: {
+                "If-Match"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CounterCalendarEventRequest"];
             };
         };
         responses: {
@@ -28489,6 +29709,123 @@ export interface operations {
             };
         };
     };
+    getMailCalendarSuggestion: {
+        parameters: {
+            query?: {
+                /** @description Optional viewer IANA timezone (e.g. America/New_York). Falls back to user CalendarTimezone preference, then UTC. */
+                timezone?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Mail Message identifier (msg_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailCalendarSuggestionResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     openRemoteMailDraft: {
         parameters: {
             query?: never;
@@ -28966,6 +30303,299 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailInvitationOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    counterMailInvitation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CounterMailInvitationRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailInvitationOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    acceptMailInvitationCounter: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailInvitationOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    declineMailInvitationCounter: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeclineMailInvitationCounterRequest"];
+            };
+        };
         responses: {
             /** @description OK */
             200: {
@@ -29555,6 +31185,8 @@ export interface operations {
             query: {
                 /** @description Reply to the sender, reply to everyone, or forward. */
                 kind: "reply" | "reply_all" | "forward";
+                /** @description Optional IANA time zone name for the quoted date header. Falls back to the Workspace's saved time zone, then UTC. */
+                timezone?: string;
             };
             header?: never;
             path: {
@@ -31258,6 +32890,712 @@ export interface operations {
             };
         };
     };
+    listMailRules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailRuleListOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createMailRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateMailRuleBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailRuleResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    reorderMailRules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReorderMailRulesInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailRuleListOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteMailRule: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional ETag; when set, the rule is only removed if it still matches. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Mail Rule identifier (mrl_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    updateMailRule: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The rule's current ETag. Required: a change without it is refused with 428. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Mail Rule identifier (mrl_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateMailRuleBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailRuleResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    runMailRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Mail Rule identifier (mrl_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunMailRuleInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunMailRuleResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     listMailScheduled: {
         parameters: {
             query?: {
@@ -31813,6 +34151,479 @@ export interface operations {
             };
             /** @description Unprocessable Entity */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listMailSignatures: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailSignatureListOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createMailSignature: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateMailSignatureBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailSignatureResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteMailSignature: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional ETag; when set, the signature is only removed if it still matches. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Signature identifier (sig_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    updateMailSignature: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The signature's current ETag. Required: a change without it is refused with 428. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Signature identifier (sig_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateMailSignatureBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailSignatureResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -33292,6 +36103,8 @@ export interface operations {
                 tag?: string[] | null;
                 /** @description Optional Workspace Notes folder or descendant ID. */
                 parent_id?: string;
+                /** @description List only pinned notes. */
+                pinned?: boolean;
                 /** @description Include a bounded Markdown prefix for each available note. */
                 preview?: boolean;
                 /** @description List only notes directly in the selected folder. */
@@ -33498,6 +36311,58 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SuggestNotePropertiesOutputBody"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    resolveItemLink: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResolveItemLinkInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ItemLinkResolution"];
                 };
             };
             /** @description Unprocessable Entity */
@@ -33773,86 +36638,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NoteTagList"];
-                };
-            };
-            /** @description Unprocessable Entity */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Internal Server Error */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Service Unavailable */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-        };
-    };
-    openTodayNote: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["OpenTodayInputBody"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    "Cache-Control"?: string;
-                    ETag?: string;
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NoteDocument"];
-                };
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Request Entity Too Large */
-            413: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             /** @description Unprocessable Entity */

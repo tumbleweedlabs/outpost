@@ -1,5 +1,5 @@
 /*
- * The Workspace Header: one 48px bar across the top of the window, above the
+ * The Workspace Header: one 56px bar across the top of the window, above the
  * Navigation Rail. The Outpost mark sits on the left, search in the centre,
  * and + New, notifications and the User menu on the right.
  *
@@ -7,7 +7,7 @@
  * file that takes HeaderSlotProps (header-slots.ts). Fill a slot by editing
  * its file; this file stays as it is.
  */
-import { Compass } from 'lucide-react';
+import { OutpostMark } from './outpost-mark';
 import { shellNavigationProps } from './chrome';
 import { HeaderNew } from './header-new';
 import { HeaderNotifications } from './header-notifications';
@@ -24,7 +24,7 @@ export function WorkspaceHeader({ signingOut, signOut, ...slot }: HeaderSlotProp
   return (
     <header className="workspace-header" data-testid="workspace-header" {...shellNavigationProps}>
       <div className="workspace-header-brand">
-        <span className="brand-mark"><Compass aria-hidden="true" size={21} strokeWidth={1.8} /></span>
+        <span className="brand-mark"><OutpostMark size={38} /></span>
         <span className="brand-label">Outpost</span>
       </div>
       <div className="workspace-header-search" data-testid="header-search-slot"><HeaderSearch {...slot} /></div>

@@ -62,6 +62,9 @@ func (s *Service) ArchiveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspa
 	if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, row.ID); err != nil {
 		return TaskResource{}, err
 	}
+	if err := s.markTaskIDsDeletedDAVTx(ctx, q, workspaceID, updated.ID); err != nil {
+		return TaskResource{}, err
+	}
 	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert); err != nil {
 		return TaskResource{}, err
 	}
@@ -187,6 +190,9 @@ func (s *Service) UnarchiveTaskTx(ctx context.Context, q *sqlcgen.Queries, works
 	if err != nil {
 		return TaskResource{}, err
 	}
+	if err := s.syncTaskDAVTx(ctx, q, updated, false); err != nil {
+		return TaskResource{}, err
+	}
 	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert); err != nil {
 		return TaskResource{}, err
 	}
@@ -202,11 +208,16 @@ func (s *Service) UnarchiveTaskTx(ctx context.Context, q *sqlcgen.Queries, works
 		if err != nil {
 			return TaskResource{}, fmt.Errorf("tasks: unarchive subtasks: %w", err)
 		}
+		subIDs := make([]string, 0, len(subs))
 		for _, sub := range subs {
 			unarchivedIDs = append(unarchivedIDs, sub.ID)
+			subIDs = append(subIDs, sub.ID)
 			if err := s.recordTaskChangeTx(ctx, q, workspaceID, sub.ID, sub.ParentID.String, TaskETag(sub.ID, sub.Version), wsync.OpUpsert); err != nil {
 				return TaskResource{}, err
 			}
+		}
+		if err := s.syncTaskIDsDAVTx(ctx, q, workspaceID, subIDs...); err != nil {
+			return TaskResource{}, err
 		}
 	}
 	touched, err := s.notifyWaitingTasksForBlockersTx(ctx, q, workspaceID, nowStr, unarchivedIDs...)
@@ -272,6 +283,9 @@ func (s *Service) ArchiveDoneColumnTx(ctx context.Context, q *sqlcgen.Queries, w
 		}
 		allArchivedIDs = append(allArchivedIDs, cascadedSubs...)
 	}
+	if err := s.markTaskIDsDeletedDAVTx(ctx, q, workspaceID, ids...); err != nil {
+		return ArchiveDoneResult{}, err
+	}
 	if _, err := s.clearWaitingOnBlockedByTasksTx(ctx, q, workspaceID, nowStr, allArchivedIDs...); err != nil {
 		return ArchiveDoneResult{}, err
 	}
@@ -300,6 +314,9 @@ func (s *Service) cascadeArchiveSubtasksTx(ctx context.Context, q *sqlcgen.Queri
 		if err := s.recordTaskChangeTx(ctx, q, workspaceID, sub.ID, sub.ParentID.String, TaskETag(sub.ID, sub.Version), wsync.OpUpsert); err != nil {
 			return nil, err
 		}
+	}
+	if err := s.markTaskIDsDeletedDAVTx(ctx, q, workspaceID, ids...); err != nil {
+		return nil, err
 	}
 	return ids, nil
 }
@@ -340,6 +357,9 @@ func (s *Service) DeleteTask(ctx context.Context, principal *authctx.Principal, 
 			if err := s.recordTaskChangeTx(ctx, q, principal.WorkspaceID, item.ID, item.ParentID.String, TaskETag(item.ID, item.Version), wsync.OpDelete); err != nil {
 				return err
 			}
+		}
+		if err := s.markTaskIDsDeletedDAVTx(ctx, q, principal.WorkspaceID, deletedIDs...); err != nil {
+			return err
 		}
 		if _, err := s.notifyWaitingTasksForBlockersTx(ctx, q, principal.WorkspaceID, nowStr, deletedIDs...); err != nil {
 			return err
@@ -471,6 +491,9 @@ func (s *Service) RestoreTaskTx(ctx context.Context, q *sqlcgen.Queries, workspa
 	if err != nil {
 		return TaskResource{}, err
 	}
+	if err := s.syncTaskDAVTx(ctx, q, updated, false); err != nil {
+		return TaskResource{}, err
+	}
 	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert); err != nil {
 		return TaskResource{}, err
 	}
@@ -486,11 +509,16 @@ func (s *Service) RestoreTaskTx(ctx context.Context, q *sqlcgen.Queries, workspa
 		if err != nil {
 			return TaskResource{}, fmt.Errorf("tasks: restore subtasks: %w", err)
 		}
+		subIDs := make([]string, 0, len(subs))
 		for _, sub := range subs {
 			restoredIDs = append(restoredIDs, sub.ID)
+			subIDs = append(subIDs, sub.ID)
 			if err := s.recordTaskChangeTx(ctx, q, workspaceID, sub.ID, sub.ParentID.String, TaskETag(sub.ID, sub.Version), wsync.OpUpsert); err != nil {
 				return TaskResource{}, err
 			}
+		}
+		if err := s.syncTaskIDsDAVTx(ctx, q, workspaceID, subIDs...); err != nil {
+			return TaskResource{}, err
 		}
 	}
 	touched, err := s.notifyWaitingTasksForBlockersTx(ctx, q, workspaceID, nowStr, restoredIDs...)
@@ -568,6 +596,9 @@ func (s *Service) PermanentDeleteTask(ctx context.Context, principal *authctx.Pr
 					if err != nil {
 						return fmt.Errorf("tasks: detach separately trashed subtask %s: %w", child.ID, err)
 					}
+					if err := s.syncTaskIDsDAVTx(ctx, q, principal.WorkspaceID, detached.ID); err != nil {
+						return err
+					}
 					if err := s.recordTaskChangeTx(ctx, q, principal.WorkspaceID, detached.ID, "", TaskETag(detached.ID, detached.Version), wsync.OpUpsert); err != nil {
 						return err
 					}
@@ -594,6 +625,9 @@ func (s *Service) PermanentDeleteTask(ctx context.Context, principal *authctx.Pr
 			if err := s.recordTaskChangeTx(ctx, q, principal.WorkspaceID, child.ID, child.ParentID.String, TaskETag(child.ID, child.Version+1), wsync.OpDelete); err != nil {
 				return err
 			}
+		}
+		if err := s.markTaskIDsDeletedDAVTx(ctx, q, principal.WorkspaceID, purgedIDs...); err != nil {
+			return err
 		}
 		if _, err := s.clearWaitingOnBlockedByTasksTx(ctx, q, principal.WorkspaceID, nowStr, purgedIDs...); err != nil {
 			return err
@@ -623,6 +657,9 @@ func (s *Service) EmptyTrashTx(ctx context.Context, q *sqlcgen.Queries, workspac
 		if err := s.recordTaskChangeTx(ctx, q, workspaceID, item.ID, item.ParentID.String, TaskETag(item.ID, item.Version+1), wsync.OpDelete); err != nil {
 			return EmptyTrashResult{}, err
 		}
+	}
+	if err := s.markTaskIDsDeletedDAVTx(ctx, q, workspaceID, purgedIDs...); err != nil {
+		return EmptyTrashResult{}, err
 	}
 	if _, err := s.clearWaitingOnBlockedByTasksTx(ctx, q, workspaceID, nowStr, purgedIDs...); err != nil {
 		return EmptyTrashResult{}, err

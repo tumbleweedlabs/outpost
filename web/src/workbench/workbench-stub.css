@@ -2,14 +2,14 @@
 
 @layer components.workbench {
   .workbench-toggle {
-    @apply relative grid size-9 shrink-0 place-items-center rounded-full;
-    min-inline-size: var(--control-size);
-    min-block-size: var(--control-size);
+    @apply relative grid shrink-0 place-items-center rounded-full;
+    inline-size: var(--workspace-header-control-size);
+    block-size: var(--workspace-header-control-size);
     color: var(--text-secondary);
   }
 
   .workbench-toggle-circle {
-    @apply relative grid size-7 shrink-0 place-items-center rounded-full;
+    @apply relative grid size-full shrink-0 place-items-center rounded-full;
     background: var(--badge-bg);
     color: var(--badge-text);
   }
@@ -23,6 +23,17 @@
   .workbench-toggle[aria-expanded="true"] .workbench-toggle-circle {
     background: var(--accent-soft);
     color: var(--accent-text);
+  }
+
+  /* Quiet attention dot tucked onto the Workbench circle's top-right edge. */
+  .workbench-toggle-dot {
+    @apply pointer-events-none absolute rounded-full;
+    inset-block-start: 0.0625rem;
+    inset-inline-end: 0.0625rem;
+    inline-size: 0.4375rem;
+    block-size: 0.4375rem;
+    background: var(--accent);
+    box-shadow: 0 0 0 1.5px var(--bg-rail);
   }
 
   .workbench-toggle-count {
@@ -58,6 +69,7 @@
       border: 1px solid CanvasText;
     }
 
+    .workbench-toggle-dot,
     .workbench-toggle-count {
       background: Highlight;
       color: HighlightText;

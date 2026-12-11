@@ -6,9 +6,9 @@ import { SettingName } from '../components/ui/switch-row';
 import { useListing } from '../drive/listing';
 import { createNoteRequest, isMarkdownFile, renderNoteTemplate, toMarkdownFilename, type NoteDocument } from './api';
 
-export function TemplateSelect({ userID, folderID, label, value, onChange, emptyLabel, disabled, saved }: {
+function TemplateSelect({ userID, folderID, label, value, onChange, emptyLabel, disabled }: {
   userID: string; folderID: string; label: string; value: string;
-  onChange: (id: string) => void; emptyLabel: string; disabled?: boolean; saved?: number;
+  onChange: (id: string) => void; emptyLabel: string; disabled?: boolean;
 }) {
   const id = useId();
   const query = useListing(userID, folderID, false);
@@ -17,7 +17,7 @@ export function TemplateSelect({ userID, folderID, label, value, onChange, empty
   return (
     <>
       <div className="account-field">
-        <SettingName htmlFor={id} saved={saved}>{label}</SettingName>
+        <SettingName htmlFor={id}>{label}</SettingName>
         <select id={id} value={value} disabled={disabled || query.isPending} onChange={(event) => onChange(event.currentTarget.value)}>
           <option value="">{emptyLabel}</option>
           {missingSelection && <option value={value} disabled>{query.hasNextPage ? 'Selected template on another page' : 'Selected template unavailable'}</option>}

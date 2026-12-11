@@ -1,4 +1,10 @@
-# Outpost
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/outpost-logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/outpost-logo-light.svg">
+    <img alt="Outpost" src="docs/images/outpost-logo-light.svg" height="48">
+  </picture>
+</h1>
 
 *A small, distinctive place of refuge, connected to a much larger landscape of people, ideas, and possibilities.*
 
@@ -85,7 +91,7 @@ Outpost is built on open standards, fitting naturally into the world you already
       </td>
       <td valign="top" width="50%">
         <img src="docs/images/outpost-workspace.png" alt="Outpost Notes showing folders, note list, and Styled Markdown editor" />
-        <p>A native Markdown editor with Styled and Raw views that saves ordinary <code>.md</code> files right inside your Drive storage — compatible with Obsidian and any text editor. Includes wikilinks, <code>#tags</code> shared with Tasks, Daily Notes, YAML properties, and a private Scratchpad.</p>
+        <p>A native Markdown editor with Styled and Raw views that saves ordinary <code>.md</code> files right inside your Drive storage — compatible with Obsidian and any text editor. Includes wikilinks, <code>@</code> Item Links across apps, inline tables, <code>#tags</code> shared with Tasks, Pinned Notes, YAML properties, and a private Scratchpad.</p>
       </td>
     </tr>
     <tr>

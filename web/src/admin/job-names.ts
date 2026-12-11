@@ -3,6 +3,9 @@
  * secondary text, so an admin can still match it against the logs.
  */
 const JOB_NAMES: Record<string, string> = {
+  'auth.send_invite_email': 'Send an invite email',
+  'auth.send_password_reset_email': 'Send a password reset email',
+  'auth.send_totp_reset_email': 'Send a two-step verification reset email',
   'backup.restore_reconcile': 'Finish a restore',
   'calendar.import': 'Import a calendar',
   'contacts.import': 'Import contacts',

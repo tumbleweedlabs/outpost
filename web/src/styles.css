@@ -16,7 +16,7 @@
  * Workspace Header, its slots, the User menu and the Navigation Rail are the
  * `shell` feature (shell/*.css).
  */
-@layer components.shared, components.shell, components.workbench, components.ui, components.mail, components.notes, components.drive, components.calendar, components.calendar-invitations, components.contacts, components.tasks, components.settings, components.admin, components.shares, components.admin-system, components.admin-jobs, components.admin-logs, components.admin-audit, components.admin-backups, components.admin-smtp, components.admin-notices, components.admin-connected;
+@layer components.shared, components.shell, components.workbench, components.ui, components.emoji, components.mail, components.notes, components.drive, components.calendar, components.calendar-invitations, components.contacts, components.tasks, components.settings, components.admin, components.shares, components.admin-system, components.admin-jobs, components.admin-logs, components.admin-audit, components.admin-backups, components.admin-smtp, components.admin-notices, components.admin-connected;
 
 @theme {
   --font-sans: "Inter Variable", system-ui, sans-serif;
@@ -57,8 +57,9 @@
 
 @layer base {
   :root {
-    /* The Workspace Header's height. */
-    --workspace-header-size: 3rem;
+    /* The Workspace Header's height and shared control height (36px desktop; 44px touch). */
+    --workspace-header-size: 3.5rem;
+    --workspace-header-control-size: max(2.25rem, var(--control-size));
     /* How much of the top of the window the header covers while the page
        scrolls: what sticks below it starts here. Zero on a phone, where the
        header scrolls away with the page. */
@@ -172,11 +173,10 @@
   .skip-link:focus { inset-block-start: 0.75rem; }
 
   .brand-mark {
-    @apply grid size-8 shrink-0 place-items-center rounded-[0.58rem];
-    background: var(--accent-soft);
-    color: var(--accent-text);
+    @apply inline-grid shrink-0 place-items-center;
+    color: var(--text-primary);
   }
-  .brand-label { @apply text-[0.9375rem] font-semibold tracking-tight; }
+  .brand-label { @apply text-[1.1875rem] font-semibold leading-none tracking-[-0.02em]; }
 
   .icon-button {
     @apply inline-grid shrink-0 place-items-center rounded-md;

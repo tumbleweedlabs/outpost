@@ -1,29 +1,15 @@
-import { useQuery } from '@tanstack/react-query';
 import { useLocation, useNavigate } from '@tanstack/react-router';
 import { useEffect, useMemo, useState } from 'react';
-import { preferencesQuery } from '../api/queries';
-import { preferredCalendarClock, validateCalendarSearch, type WeekStart } from '../calendar/dates';
+import { validateCalendarSearch, type WeekStart } from '../calendar/dates';
 import { MiniMonth } from '../calendar/mini-month';
+import { todayKey, useDateTimePreferences } from '../lib/date-time';
 
 export function WorkbenchMiniCalendar({ userID }: { userID: string }) {
   const navigate = useNavigate();
   const { pathname, searchStr } = useLocation({
     select: (location) => ({ pathname: location.pathname, searchStr: location.searchStr }),
   });
-  const { data: prefs } = useQuery(preferencesQuery(userID));
-
-  const browserZone = useMemo(() => {
-    try {
-      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-    } catch {
-      return 'UTC';
-    }
-  }, []);
-
-  const clock = useMemo(
-    () => preferredCalendarClock(prefs?.calendar_timezone, browserZone),
-    [prefs?.calendar_timezone, browserZone],
-  );
+  const dateTimePrefs = useDateTimePreferences(userID);
 
   const [instant, setInstant] = useState(() => new Date());
   useEffect(() => {
@@ -38,8 +24,8 @@ export function WorkbenchMiniCalendar({ userID }: { userID: string }) {
     };
   }, []);
 
-  const today = clock.wallClock(instant).slice(0, 10);
-  const weekStart: WeekStart = prefs?.calendar_week_start ?? 'sunday';
+  const today = todayKey(dateTimePrefs, instant);
+  const weekStart: WeekStart = dateTimePrefs.weekStart;
 
   const calendarSearch = useMemo(() => {
     if (pathname !== '/calendar' || !searchStr) return {};

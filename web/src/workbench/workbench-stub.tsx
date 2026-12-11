@@ -9,6 +9,8 @@ import { useQuery } from '@tanstack/react-query';
 import { useLocation } from '@tanstack/react-router';
 import { PanelRight } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { preferencesQuery } from '../api/queries';
+import type { components } from '../api/schema';
 import { Tip } from '../components/ui/icon-button';
 import { LazyBoundary, lazyComponent } from '../components/ui/lazy-boundary';
 import { useMediaQuery } from '../notes/use-media-query';
@@ -27,45 +29,55 @@ import './workbench-stub.css';
 
 const LazyWorkbenchDrawer = lazyComponent(() => import('./workbench-drawer'));
 
+export type WorkbenchBadgeMode = components['schemas']['Preferences']['badge_mode'];
+
 function readViewportWidth(): number {
   return typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0
     ? window.innerWidth
     : 1440;
 }
 
-/**
- * Workspace Header Workbench toggle button with open-task count badge and
- * `Ctrl+]` shortcut tooltip. Visible on desktop across all Pillars including
- * `/tasks`; hidden on phones (`<768px`).
- */
-export function WorkbenchToggle({ user, shortcuts }: HeaderSlotProps) {
-  const isPhone = useMediaQuery(WORKBENCH_PHONE_MEDIA_QUERY);
-  const open = useWorkbenchStore((s) => s.open);
-  const timezone = useTasksTimezone(user.id);
-  const { data: counts } = useQuery({
-    ...taskCountsQuery(user.id, timezone),
-    enabled: !isPhone,
-  });
+export function workbenchToggleAriaLabel(badgeMode: WorkbenchBadgeMode | undefined, count: number): string {
+  if (count <= 0 || !badgeMode || badgeMode === 'off') return 'Workbench';
+  if (badgeMode === 'dot') return 'Workbench, tasks due today';
+  return `Workbench, ${count} ${count === 1 ? 'task' : 'tasks'} due today`;
+}
 
-  const count = counts?.today_count ?? 0;
-  const countLabel = count > 99 ? '99+' : String(count);
-  const binding = shortcutBinding('shell.toggleWorkbench', shortcuts);
-  const ariaLabel = count > 0 ? `Workbench, ${count} due today` : 'Workbench';
+export function WorkbenchToggleButton({
+  open,
+  badgeMode,
+  todayCount,
+  shortcut,
+  onToggle,
+}: {
+  open: boolean;
+  badgeMode: WorkbenchBadgeMode | undefined;
+  todayCount: number;
+  shortcut?: string;
+  onToggle: () => void;
+}) {
+  const showDot = badgeMode === 'dot' && todayCount > 0;
+  const showCount = badgeMode === 'count' && todayCount > 0;
+  const countLabel = todayCount > 99 ? '99+' : String(todayCount);
+  const ariaLabel = workbenchToggleAriaLabel(badgeMode, todayCount);
 
   return (
-    <Tip side="bottom" label="Workbench" shortcut={binding}>
+    <Tip side="bottom" label="Workbench" shortcut={shortcut}>
       <button
         type="button"
         className="workbench-toggle"
         data-testid="workbench-toggle"
-        aria-expanded={open && !isPhone}
-        aria-controls={open && !isPhone ? WORKBENCH_DRAWER_ID : undefined}
+        aria-expanded={open}
+        aria-controls={open ? WORKBENCH_DRAWER_ID : undefined}
         aria-label={ariaLabel}
-        onClick={() => requestToggleWorkbench()}
+        onClick={onToggle}
       >
         <span className="workbench-toggle-circle" aria-hidden="true">
-          <PanelRight size={16} strokeWidth={1.6} aria-hidden="true" />
-          {count > 0 && (
+          <PanelRight size={18} strokeWidth={1.6} aria-hidden="true" />
+          {showDot && (
+            <span className="workbench-toggle-dot" data-testid="workbench-toggle-dot" />
+          )}
+          {showCount && (
             <span className="workbench-toggle-count" data-testid="workbench-toggle-count">
               {countLabel}
             </span>
@@ -73,6 +85,43 @@ export function WorkbenchToggle({ user, shortcuts }: HeaderSlotProps) {
         </span>
       </button>
     </Tip>
+  );
+}
+
+/**
+ * Workspace Header Workbench toggle button with Workspace-wide badge style
+ * (`dot`, `count`, or `off`) and `Ctrl+]` shortcut tooltip. Visible on desktop
+ * across all Pillars including `/tasks`; hidden on phones (`<768px`).
+ */
+export function WorkbenchToggle({ user, shortcuts }: HeaderSlotProps) {
+  const isPhone = useMediaQuery(WORKBENCH_PHONE_MEDIA_QUERY);
+  const open = useWorkbenchStore((s) => s.open);
+  const timezone = useTasksTimezone(user.id);
+  const { data: prefs, isError: prefsError } = useQuery({
+    ...preferencesQuery(user.id),
+    enabled: !isPhone,
+  });
+  const badgeMode: WorkbenchBadgeMode | undefined = prefs
+    ? (prefs.badge_mode ?? 'dot')
+    : prefsError
+      ? 'dot'
+      : undefined;
+  const { data: counts } = useQuery({
+    ...taskCountsQuery(user.id, timezone),
+    enabled: !isPhone && badgeMode !== undefined && badgeMode !== 'off',
+  });
+
+  const count = counts?.today_count ?? 0;
+  const binding = shortcutBinding('shell.toggleWorkbench', shortcuts);
+
+  return (
+    <WorkbenchToggleButton
+      open={open && !isPhone}
+      badgeMode={badgeMode}
+      todayCount={count}
+      shortcut={binding}
+      onToggle={() => requestToggleWorkbench()}
+    />
   );
 }
 

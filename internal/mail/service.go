@@ -41,6 +41,12 @@ type Options struct {
 	Shares          *shares.Service
 	ProviderOAuth   *provideroauth.Service
 	ProviderNetwork outbound.Network
+	// CalendarInvites creates local Calendar events for Mail-composer meeting
+	// invites after SMTP acceptance.
+	CalendarInvites CalendarEventCreator
+	// CalendarAutoApply applies verified email updates, cancellations, and
+	// replies to already-saved local Calendar events when enabled.
+	CalendarAutoApply CalendarInvitationAutoApplier
 	// RemoteImageTimeout bounds one image proxy fetch. Zero means
 	// imageproxy.DefaultTimeout.
 	RemoteImageTimeout time.Duration
@@ -69,18 +75,20 @@ type NewMailArrival struct {
 // Service is the single runtime entry point for Email sync, sending, caching,
 // outbound connections, and background jobs.
 type Service struct {
-	config          func() *config.Config
-	store           *db.Store
-	crypto          *crypto.Service
-	clock           clock.Clock
-	logger          *slog.Logger
-	syncSvc         *wsync.Service
-	jobs            *jobs.Manager
-	sse             *sse.Hub
-	drive           *drive.Service
-	shares          *shares.Service
-	providerOAuth   *provideroauth.Service
-	providerNetwork outbound.Network
+	config            func() *config.Config
+	store             *db.Store
+	crypto            *crypto.Service
+	clock             clock.Clock
+	logger            *slog.Logger
+	syncSvc           *wsync.Service
+	jobs              *jobs.Manager
+	sse               *sse.Hub
+	drive             *drive.Service
+	shares            *shares.Service
+	providerOAuth     *provideroauth.Service
+	providerNetwork   outbound.Network
+	calendarInvites   CalendarEventCreator
+	calendarAutoApply CalendarInvitationAutoApplier
 	// remoteImageTimeout bounds one image proxy fetch.
 	remoteImageTimeout time.Duration
 	// imageSlots caps how many proxied images the Instance holds in memory
@@ -112,6 +120,13 @@ type Service struct {
 	// beforeApplyDeltaTx is a test hook invoked inside applyFolderDelta just
 	// before opening its WriteTx, to exercise interleaving with a User action.
 	beforeApplyDeltaTx func()
+	// beforeExecArrivalRules is a test hook invoked by executeRulesOnArrivals
+	// before ExecuteRulesOnMessages, to exercise error isolation during sync.
+	beforeExecArrivalRules func(workspaceID string, messageIDs []string) error
+	// noListHeaders remembers cached raw blob SHAs already checked for List-Id /
+	// List-Unsubscribe and found to have neither, so repeat opens avoid disk I/O.
+	noListHeadersMu sync.Mutex
+	noListHeaders   map[string]struct{}
 }
 
 // NewService constructs a Mail service bound to an Instance's collaborators.
@@ -159,6 +174,8 @@ func NewService(opts Options) (*Service, error) {
 		shares:             opts.Shares,
 		providerOAuth:      providerOAuthSvc,
 		providerNetwork:    opts.ProviderNetwork,
+		calendarInvites:    opts.CalendarInvites,
+		calendarAutoApply:  opts.CalendarAutoApply,
 		remoteImageTimeout: opts.RemoteImageTimeout,
 		imageSlots:         make(chan struct{}, remoteImageSlots),
 		onSyncActivity:     opts.OnSyncActivity,
@@ -231,6 +248,9 @@ func (s *Service) RegisterJobs(mgr *jobs.Manager) error {
 		return err
 	}
 	if err := s.registerSnoozeJobs(mgr); err != nil {
+		return err
+	}
+	if err := s.registerAutoApplyInviteJobs(mgr); err != nil {
 		return err
 	}
 	return s.registerTriageJobs(mgr)

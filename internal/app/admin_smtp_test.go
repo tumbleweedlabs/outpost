@@ -51,6 +51,9 @@ func TestAdminSMTPSettingsStepUpEncryptionAuditAndTestEmail(t *testing.T) {
 	netOpt := testutil.WithProviderNetwork(fake.ProviderNetwork(true, "smtp.example.test"))
 	f := newIsolationFixture(t, netOpt)
 	headers := sameOriginHeaders(f.ti)
+	if f.ti.Instance.Mailer() == nil {
+		t.Fatal("expected shared Instance Mailer to be initialized")
+	}
 
 	// 1. Default state: unconfigured, unlocked, password never exposed.
 	resp, body := doJSONReq(t, f.ti, http.MethodGet, adminSMTPPath, nil, f.adminCookie, nil)

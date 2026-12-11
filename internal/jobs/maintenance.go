@@ -15,6 +15,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+	"github.com/tumbleweedlabs/outpost/internal/virtualdav"
 )
 
 const (
@@ -52,6 +53,21 @@ const (
 	ContactTrashRetentionDays    = 30
 	ContactTrashRetentionWindow  = ContactTrashRetentionDays * 24 * time.Hour
 )
+
+// SetTaskDAVSyncHook registers a transactional callback used by maintenance
+// jobs (such as trash purge detaching non-expired subtasks) to reconcile
+// individual task IDs in virtual_dav_changes without resetting sync tokens.
+func (m *Manager) SetTaskDAVSyncHook(fn func(ctx context.Context, q *sqlcgen.Queries, workspaceID string, taskIDs ...string) error) {
+	m.mu.Lock()
+	m.onTasksDAVSyncTx = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) taskDAVSyncHook() func(ctx context.Context, q *sqlcgen.Queries, workspaceID string, taskIDs ...string) error {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.onTasksDAVSyncTx
+}
 
 // RegisterMaintenanceJobs registers and schedules the real daily pruning jobs
 // for workspace_changes, idempotency_keys, audit_logs, and jobs on PoolMaintenance.
@@ -149,7 +165,7 @@ func RegisterMaintenanceJobs(
 	}
 
 	if err := mgr.Register(KindPurgeTrashedTasks, PoolMaintenance, func(ctx context.Context, _ RunContext) error {
-		purged, err := runPurgeTrashedTasks(ctx, store, syncSvc, clk)
+		purged, err := runPurgeTrashedTasks(ctx, store, syncSvc, clk, mgr.taskDAVSyncHook())
 		if err != nil {
 			return fmt.Errorf("purge trashed tasks: %w", err)
 		}
@@ -310,6 +326,9 @@ func runAutoArchiveTasks(
 			}
 			for _, p := range parents {
 				wsArchived++
+				if _, err := virtualdav.MarkDeletedTx(ctx, q, wsID, virtualdav.KindTasks, virtualdav.MemberName(p.ID), nowStr); err != nil {
+					return err
+				}
 				if err := appendTaskMaintenanceChangeTx(ctx, q, clk, syncSvc, wsID, p.ID, p.ParentID.String, taskMaintenanceETag(p.ID, p.Version), wsync.OpUpsert); err != nil {
 					return err
 				}
@@ -324,6 +343,9 @@ func runAutoArchiveTasks(
 				}
 				for _, sub := range subs {
 					wsArchived++
+					if _, err := virtualdav.MarkDeletedTx(ctx, q, wsID, virtualdav.KindTasks, virtualdav.MemberName(sub.ID), nowStr); err != nil {
+						return err
+					}
 					if err := appendTaskMaintenanceChangeTx(ctx, q, clk, syncSvc, wsID, sub.ID, sub.ParentID.String, taskMaintenanceETag(sub.ID, sub.Version), wsync.OpUpsert); err != nil {
 						return err
 					}
@@ -344,6 +366,7 @@ func runPurgeTrashedTasks(
 	store *db.Store,
 	syncSvc *wsync.Service,
 	clk clock.Clock,
+	syncTasksDAVTx func(ctx context.Context, q *sqlcgen.Queries, workspaceID string, taskIDs ...string) error,
 ) (int64, error) {
 	now := clk.Now().UTC()
 	nowStr := db.FormatTime(now)
@@ -365,9 +388,22 @@ func runPurgeTrashedTasks(
 		if err != nil {
 			return err
 		}
+		detachedByWorkspace := make(map[string][]string)
 		for _, d := range detached {
+			detachedByWorkspace[d.WorkspaceID] = append(detachedByWorkspace[d.WorkspaceID], d.ID)
 			if err := appendTaskMaintenanceChangeTx(ctx, q, clk, syncSvc, d.WorkspaceID, d.ID, "", taskMaintenanceETag(d.ID, d.Version), wsync.OpUpsert); err != nil {
 				return err
+			}
+		}
+		for wsID, ids := range detachedByWorkspace {
+			if syncTasksDAVTx != nil {
+				if err := syncTasksDAVTx(ctx, q, wsID, ids...); err != nil {
+					return err
+				}
+			} else {
+				if _, err := virtualdav.RotateEpochTx(ctx, q, wsID, virtualdav.KindTasks, nowStr); err != nil {
+					return err
+				}
 			}
 		}
 		if _, err := q.DeleteExpiredTrashedTasks(ctx, cutoff); err != nil {
@@ -403,6 +439,9 @@ func runPurgeTrashedTasks(
 						affectedWaiters[wsTask{wsID: item.WorkspaceID, taskID: wid}] = struct{}{}
 					}
 				}
+			}
+			if _, err := virtualdav.MarkDeletedTx(ctx, q, item.WorkspaceID, virtualdav.KindTasks, virtualdav.MemberName(item.ID), nowStr); err != nil {
+				return err
 			}
 			if err := appendTaskMaintenanceChangeTx(ctx, q, clk, syncSvc, item.WorkspaceID, item.ID, item.ParentID.String, taskMaintenanceETag(item.ID, item.Version+1), wsync.OpDelete); err != nil {
 				return err

@@ -813,6 +813,9 @@ func (s *Service) syncSingleFollowingTaskToEventTx(
 		if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, t.ID); err != nil {
 			return err
 		}
+		if err := s.syncTaskDAVTx(ctx, q, updated, false); err != nil {
+			return err
+		}
 		return s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert)
 	}
 
@@ -902,6 +905,9 @@ func (s *Service) syncSingleFollowingTaskToEventTx(
 		if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, t.ID); err != nil {
 			return err
 		}
+	}
+	if err := s.syncTaskDAVTx(ctx, q, updated, false); err != nil {
+		return err
 	}
 	return s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert)
 }
@@ -998,6 +1004,9 @@ func (s *Service) OnCalendarEventDeleteTx(
 						return err
 					}
 				}
+				if err := s.markTaskIDsDeletedDAVTx(ctx, q, row.WorkspaceID, deletedIDs...); err != nil {
+					return err
+				}
 				if _, err := s.notifyWaitingTasksForBlockersTx(ctx, q, row.WorkspaceID, nowStr, deletedIDs...); err != nil {
 					return err
 				}
@@ -1017,6 +1026,9 @@ func (s *Service) OnCalendarEventDeleteTx(
 			})
 			if err != nil {
 				return fmt.Errorf("tasks: detach following task on local delete: %w", err)
+			}
+			if err := s.syncTaskDAVTx(ctx, q, updated, false); err != nil {
+				return err
 			}
 			if err := s.recordTaskChangeTx(ctx, q, row.WorkspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert); err != nil {
 				return err
@@ -1064,6 +1076,9 @@ func (s *Service) OnCalendarEventDeleteTx(
 		})
 		if err != nil {
 			return fmt.Errorf("tasks: detach following task on external delete: %w", err)
+		}
+		if err := s.syncTaskDAVTx(ctx, q, updated, false); err != nil {
+			return err
 		}
 		if err := s.recordTaskChangeTx(ctx, q, row.WorkspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert); err != nil {
 			return err

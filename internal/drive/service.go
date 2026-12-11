@@ -358,6 +358,124 @@ func (s *Service) ProvisionNewTx(ctx context.Context, q *sqlcgen.Queries, worksp
 	return s.seedTx(ctx, q, root, workspaceID, s.workspaceOverride(workspaceID, slug).binding())
 }
 
+// ProvisionNewWithStorageTx provisions a brand-new Workspace with a pre-verified
+// Local directory or S3 override inside the account creation WriteTx. Callers
+// must hold WithStorageUpdateLock (and operational settings lock when checking
+// pending Instance defaults) across WriteTx and the returned postCommit hook.
+func (s *Service) ProvisionNewWithStorageTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	userID, workspaceID, slug string,
+	prepared *PreparedWorkspaceStorage,
+	nextDefaultLocal string,
+	pendingS3 *config.S3Settings,
+) (func(), error) {
+	if prepared == nil || prepared.mode == "" || prepared.mode == "default" {
+		return nil, s.ProvisionNewTx(ctx, q, workspaceID, slug)
+	}
+	if err := checkSlug(slug); err != nil {
+		return nil, err
+	}
+	switch prepared.mode {
+	case StorageBackendLocal:
+		dir := prepared.localDir
+		rows, err := q.ListWorkspaceStorageOverrides(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.checkStorageOverlap(dir, workspaceID, nextDefaultLocal, rows); err != nil {
+			return nil, err
+		}
+		inviteRows, err := s.listActiveInviteLocalAssignments(ctx, q)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkInviteLocalOverlap(dir, prepared.excludeInviteID, inviteRows); err != nil {
+			return nil, err
+		}
+		if err := q.SetWorkspaceStorageOverride(ctx, sqlcgen.SetWorkspaceStorageOverrideParams{
+			ID:                workspaceID,
+			LocalRootOverride: dir.path,
+		}); err != nil {
+			return nil, err
+		}
+		root, err := dir.open()
+		if err != nil {
+			return nil, ErrStoragePath
+		}
+		defer root.Close()
+		if err := s.seedTx(ctx, q, root, workspaceID, dir.binding()); err != nil {
+			return nil, err
+		}
+		return func() {
+			s.workspaceS3.Delete(workspaceID)
+			s.workspaceRoots.Store(workspaceID, dir)
+			s.startBackgroundScan([]sqlcgen.ListDriveWorkspacesRow{{WorkspaceID: workspaceID, StorageSlug: slug}}, false)
+		}, nil
+	case StorageBackendS3:
+		if s.crypto == nil {
+			return nil, ErrUnavailable
+		}
+		target := prepared.s3Target
+		s3Rows, err := q.ListWorkspaceS3Overrides(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.checkS3Overlap(target.cfg, workspaceID, pendingS3, s3Rows); err != nil {
+			return nil, err
+		}
+		inviteS3Rows, err := s.listActiveInviteS3Assignments(ctx, q)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkInviteS3Overlap(target.cfg.Endpoint, target.cfg.Bucket, target.cfg.Prefix, prepared.excludeInviteID, inviteS3Rows); err != nil {
+			return nil, err
+		}
+		akEnc, err := s.crypto.EncryptWithUserDEKTx(ctx, q, userID, workspaceID, s3WorkspaceAKPurpose, []byte(target.cfg.AccessKeyID))
+		if err != nil {
+			return nil, err
+		}
+		skEnc, err := s.crypto.EncryptWithUserDEKTx(ctx, q, userID, workspaceID, s3WorkspaceSKPurpose, []byte(target.cfg.SecretAccessKey))
+		if err != nil {
+			return nil, err
+		}
+		psInt := int64(0)
+		if target.cfg.PathStyle {
+			psInt = 1
+		}
+		if err := q.UpsertWorkspaceS3Override(ctx, sqlcgen.UpsertWorkspaceS3OverrideParams{
+			WorkspaceID:        workspaceID,
+			Permissions:        target.permissions,
+			Endpoint:           target.cfg.Endpoint,
+			Region:             target.cfg.Region,
+			Bucket:             target.cfg.Bucket,
+			Prefix:             target.cfg.Prefix,
+			PathStyle:          psInt,
+			AccessKeyIDEnc:     akEnc,
+			SecretAccessKeyEnc: skEnc,
+			UpdatedAt:          db.FormatTime(s.clock.Now()),
+		}); err != nil {
+			return nil, err
+		}
+		if err := s.markSearchSchemaCurrentTx(ctx, q, workspaceID); err != nil {
+			return nil, err
+		}
+		if err := rememberStorageBinding(ctx, q, workspaceID, target.binding()); err != nil {
+			return nil, err
+		}
+		if err := s.enqueueS3SeedTx(ctx, q, workspaceID, target); err != nil {
+			return nil, err
+		}
+		return func() {
+			s.workspaceRoots.Delete(workspaceID)
+			s.workspaceS3.Store(workspaceID, target)
+			s.startBackgroundScan([]sqlcgen.ListDriveWorkspacesRow{{WorkspaceID: workspaceID, StorageSlug: slug}}, false)
+		}, nil
+	default:
+		return nil, ErrStorageS3Config
+	}
+}
+
 func (s *Service) seedTx(ctx context.Context, q *sqlcgen.Queries, root *os.Root, workspaceID string, binding sqlcgen.GetDriveStorageBindingRow) error {
 	// Drive remains usable when Notes cannot be created. The first scan
 	// reports the current Notes location and provisioning error.

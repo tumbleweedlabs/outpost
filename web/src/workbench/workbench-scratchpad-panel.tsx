@@ -232,6 +232,7 @@ export function WorkbenchScratchpadPanel({ userID }: WorkbenchScratchpadPanelPro
         >
           <ScratchpadMarkdownEditor
             standalone
+            surface="workbench"
             docKey={`${doc.id}:${session.source.revision}`}
             userID={userID}
             initialContent={session.draftContent}
