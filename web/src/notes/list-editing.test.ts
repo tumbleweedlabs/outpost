@@ -1,6 +1,6 @@
 import { redo, undo } from '@codemirror/commands';
-import { ensureSyntaxTree } from '@codemirror/language';
-import { Compartment, EditorSelection, EditorState } from '@codemirror/state';
+import { syntaxTree, syntaxTreeAvailable } from '@codemirror/language';
+import { Compartment, EditorSelection, EditorState, type Transaction } from '@codemirror/state';
 import { keymap, type Command, type EditorView, type KeyBinding } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
 import { describe, expect, it } from 'vitest';
@@ -9,15 +9,15 @@ import { indentListItem, markdownReturn, outdentListItem } from './list-editing'
 import { createStandaloneMarkdownState, type StandaloneEditorSurface } from './markdown-editor';
 import { ancestorListIndentEm } from './styled-markdown';
 import { BULLET_MARKER_WIDTH_EM, LIST_LEVEL_INDENT_EM, TASK_MARKER_WIDTH_EM, orderedMarkerWidthEm } from './styled-widgets';
+import { finishParse } from './test-parse';
 
 function makeNoteState(doc: string, mode: EditorMode, anchor: number, head = anchor): EditorState {
-  const base = createMarkdownEditorState({
+  const base = finishParse(createMarkdownEditorState({
     doc,
     mode,
     modeCompartment: new Compartment(),
-  });
-  ensureSyntaxTree(base, base.doc.length, 5000);
-  return base.update({ selection: EditorSelection.range(anchor, head) }).state;
+  }));
+  return finishParse(base.update({ selection: EditorSelection.range(anchor, head) }).state);
 }
 
 function makeStandaloneState(
@@ -26,9 +26,8 @@ function makeStandaloneState(
   anchor: number,
   head = anchor,
 ): EditorState {
-  const base = createStandaloneMarkdownState({ doc, surface });
-  ensureSyntaxTree(base, base.doc.length, 5000);
-  return base.update({ selection: EditorSelection.range(anchor, head) }).state;
+  const base = finishParse(createStandaloneMarkdownState({ doc, surface }));
+  return finishParse(base.update({ selection: EditorSelection.range(anchor, head) }).state);
 }
 
 /**
@@ -36,8 +35,7 @@ function makeStandaloneState(
  * EditorState (mirroring CodeMirror's keymap facet dispatch order).
  */
 function dispatchKey(state: EditorState, key: 'Enter' | 'Tab' | 'Shift-Tab' | 'Backspace'): { handled: boolean; state: EditorState } {
-  let current = state;
-  ensureSyntaxTree(current, current.doc.length, 5000);
+  let current = finishParse(state);
   const fakeView = {
     get state() { return current; },
     dispatch(specOrTr: Parameters<EditorView['dispatch']>[0]) {
@@ -50,7 +48,7 @@ function dispatchKey(state: EditorState, key: 'Enter' | 'Tab' | 'Shift-Tab' | 'B
   } as unknown as EditorView;
 
   const isShiftTab = key === 'Shift-Tab';
-  for (const group of state.facet(keymap)) {
+  for (const group of current.facet(keymap)) {
     for (const binding of group as readonly KeyBinding[]) {
       let runner: Command | undefined;
       if (isShiftTab) {
@@ -61,7 +59,7 @@ function dispatchKey(state: EditorState, key: 'Enter' | 'Tab' | 'Shift-Tab' | 'B
       }
       if (!runner) continue;
       if (runner(fakeView)) {
-        return { handled: true, state: current };
+        return { handled: true, state: finishParse(current) };
       }
     }
   }
@@ -79,8 +77,9 @@ function hasKeyBinding(state: EditorState, key: 'Tab' | 'Shift-Tab'): boolean {
 }
 
 function countListAncestorsAtLine(state: EditorState, lineNumber: number): { ordered: number; bullet: number; code: boolean } {
-  const tree = ensureSyntaxTree(state, state.doc.length, 5000)!;
-  const line = state.doc.line(lineNumber);
+  const parsed = finishParse(state);
+  const tree = syntaxTree(parsed);
+  const line = parsed.doc.line(lineNumber);
   let ordered = 0;
   let bullet = 0;
   let code = false;
@@ -242,6 +241,70 @@ describe('unified Markdown list Return across Raw, Styled, and standalone editor
       quote = dispatchKey(quote, 'Enter').state;
       expect(serializeEditorDoc(quote), `${surface} quote exit`).toBe('> Note\n\n');
     }
+  });
+
+  it('materializes the syntax tree when markdownReturn or Backspace runs past an incomplete parse', () => {
+    // CodeMirror's initial parse stops at Work.InitViewport (3000 chars),
+    // leaving syntaxTree(state) incomplete at the end of a long note — the same
+    // stale-tree state that occurs under heavy CPU contention after a 20 ms apply timeout.
+    const prefix = 'Paragraph text.\n\n'.repeat(200);
+    const doc = `${prefix}1. First\n2. `;
+    const unparsed = createMarkdownEditorState({
+      doc,
+      mode: 'styled',
+      modeCompartment: new Compartment(),
+      initialSelection: { anchor: doc.length, head: doc.length },
+    });
+    // Styled-mode fields (e.g. tableEditorField) may have called ensureSyntaxTree
+    // during state init, advancing ParseContext without updating LanguageState.tree,
+    // so syntaxTree(unparsed) still stops at Work.InitViewport (3000 chars).
+    expect(syntaxTree(unparsed).length).toBeLessThan(unparsed.doc.length);
+
+    let dispatchedTr: Transaction | null = null;
+    const handled = markdownReturn({
+      state: unparsed,
+      dispatch: (tr) => { dispatchedTr = tr; },
+    });
+    expect(handled).toBe(true);
+    expect(dispatchedTr).not.toBeNull();
+    // Rebased transaction must start from the caller's exact state so EditorView.dispatch accepts it.
+    expect(dispatchedTr!.startState).toBe(unparsed);
+    expect(serializeEditorDoc(dispatchedTr!.state)).toBe(`${prefix}1. First\n`);
+
+    // Backspace in Raw mode past the initial parse viewport also materializes the tree cleanly.
+    const quoteDoc = `${prefix}> > Inner`;
+    const quotePos = quoteDoc.length - 'Inner'.length;
+    const rawUnparsed = createMarkdownEditorState({
+      doc: quoteDoc,
+      mode: 'raw',
+      modeCompartment: new Compartment(),
+      initialSelection: { anchor: quotePos, head: quotePos },
+    });
+    expect(syntaxTreeAvailable(rawUnparsed, rawUnparsed.doc.length)).toBe(false);
+    expect(syntaxTree(rawUnparsed).length).toBeLessThan(rawUnparsed.doc.length);
+    let bsTr: Transaction | null = null;
+    const fakeView = {
+      get state() { return rawUnparsed; },
+      dispatch(specOrTr: Parameters<EditorView['dispatch']>[0]) {
+        bsTr = specOrTr && typeof specOrTr === 'object' && 'startState' in specOrTr
+          ? (specOrTr as Transaction)
+          : rawUnparsed.update(specOrTr as Parameters<EditorState['update']>[0]);
+      },
+    } as unknown as EditorView;
+    let bsHandled = false;
+    for (const group of rawUnparsed.facet(keymap)) {
+      for (const binding of group as readonly KeyBinding[]) {
+        if (binding.key === 'Backspace' && binding.run?.(fakeView)) {
+          bsHandled = true;
+          break;
+        }
+      }
+      if (bsHandled) break;
+    }
+    expect(bsHandled).toBe(true);
+    expect(bsTr).not.toBeNull();
+    expect(bsTr!.startState).toBe(rawUnparsed);
+    expect(serializeEditorDoc(bsTr!.state)).toBe(`${prefix}> Inner`);
   });
 });
 
@@ -551,12 +614,12 @@ describe('list-aware Tab and Shift+Tab indentation, ordered renumbering, and sur
     expect(indentListItem({ state: commentState, dispatch: () => {} })).toBe(false);
     expect(outdentListItem({ state: commentState, dispatch: () => {} })).toBe(false);
 
-    const readOnly = createMarkdownEditorState({
+    const readOnly = finishParse(createMarkdownEditorState({
       doc: '1. First\n2. Second',
       mode: 'styled',
       modeCompartment: new Compartment(),
       resourceExtensions: EditorState.readOnly.of(true),
-    }).update({ selection: EditorSelection.cursor(18) }).state;
+    })).update({ selection: EditorSelection.cursor(18) }).state;
     expect(indentListItem({ state: readOnly, dispatch: () => {} })).toBe(false);
     expect(outdentListItem({ state: readOnly, dispatch: () => {} })).toBe(false);
 
@@ -667,7 +730,7 @@ describe('list-aware Tab and Shift+Tab indentation, ordered renumbering, and sur
       '  - [ ] Child task',
     ].join('\n');
     const state = makeNoteState(doc, 'styled', 0);
-    const tree = ensureSyntaxTree(state, state.doc.length, 5000)!;
+    const tree = syntaxTree(state);
 
     const indentAtLine = (lineNumber: number) => {
       const line = state.doc.line(lineNumber);

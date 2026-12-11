@@ -1,25 +1,26 @@
 import { undo } from '@codemirror/commands';
-import { ensureSyntaxTree } from '@codemirror/language';
+import { syntaxTree } from '@codemirror/language';
 import { Compartment, EditorSelection, EditorState, type StateCommand, type TransactionSpec } from '@codemirror/state';
 import { describe, expect, it } from 'vitest';
 import { createMarkdownEditorState, serializeEditorDoc, type EditorMode } from './editor-buffer';
 import { activeBlockStyle, formatSelection, inlineActive, insertHorizontalRule, insertLink, insertTable, setBlockStyle } from './format-commands';
 import { selectionTouches } from './idle-source';
 import { focusTableCellEffect, tableEditorField } from './table-editor';
+import { finishParse } from './test-parse';
 
 function editor(doc: string, anchor: number, head = anchor, mode: EditorMode = 'raw') {
-  let state = createMarkdownEditorState({ doc, mode, modeCompartment: new Compartment() });
+  let state = finishParse(createMarkdownEditorState({ doc, mode, modeCompartment: new Compartment() }));
   state = state.update({ selection: EditorSelection.range(anchor, head) }).state;
   return {
     get state() { return state; },
     get text() { return serializeEditorDoc(state); },
     run(command: StateCommand) {
-      expect(command({ state, dispatch: (transaction) => { state = transaction.state; } })).toBe(true);
+      expect(command({ state, dispatch: (transaction) => { state = finishParse(transaction.state); } })).toBe(true);
     },
     type(text: string) {
       const { from, to } = state.selection.main;
       const spec: TransactionSpec = { changes: { from, to, insert: text }, selection: EditorSelection.cursor(from + text.length) };
-      state = state.update(spec).state;
+      state = finishParse(state.update(spec).state);
     },
   };
 }
@@ -237,7 +238,7 @@ describe('insertHorizontalRule', () => {
       expect(caret(e.state)).toBe(6);
 
       if (mode === 'styled') {
-        const tree = ensureSyntaxTree(e.state, e.state.doc.length, 5000)!;
+        const tree = syntaxTree(finishParse(e.state));
         let hrNode: { from: number; to: number } | null = null;
         tree.iterate({
           enter({ name, from, to }) {
@@ -399,7 +400,7 @@ describe('insertHorizontalRule', () => {
 describe('insertTable', () => {
   it('inserts a clean 2x2 GFM table on an empty doc, selects the first header cell, emits focusTableCellEffect in Styled mode, and undoes in one step', () => {
     for (const mode of ['raw', 'styled'] as const) {
-      let state = createMarkdownEditorState({ doc: '', mode, modeCompartment: new Compartment() });
+      let state = finishParse(createMarkdownEditorState({ doc: '', mode, modeCompartment: new Compartment() }));
       let focusEffect: { tablePos?: number; row: number; col: number; caret?: string } | null = null;
       expect(insertTable({
         state,
@@ -407,7 +408,7 @@ describe('insertTable', () => {
           for (const effect of tr.effects) {
             if (effect.is(focusTableCellEffect)) focusEffect = effect.value;
           }
-          state = tr.state;
+          state = finishParse(tr.state);
         },
       })).toBe(true);
 
