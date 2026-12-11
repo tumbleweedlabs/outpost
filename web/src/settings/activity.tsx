@@ -74,7 +74,7 @@ export function SecurityActivity({ userID }: { userID: string }) {
         <ul className="account-list">
           {list.items.map((event) => <ActivityRow key={event.id} event={event} />)}
         </ul>
-        <ListStatus list={list} empty="No security activity yet." />
+        <ListStatus list={list} empty="No security activity yet." testID="security-activity-list-end" />
       </section>
     </div>
   );
