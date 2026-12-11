@@ -551,7 +551,7 @@ export interface WorkbenchTasksFilterPopoverProps {
 }
 
 const SCOPE_OPTIONS: ReadonlyArray<{ value: WorkbenchTaskScope; label: string }> = [
-  { value: 'columns', label: 'Columns' },
+  { value: 'columns', label: 'All' },
   { value: 'today', label: 'Today' },
   { value: 'upcoming', label: 'Upcoming' },
 ];

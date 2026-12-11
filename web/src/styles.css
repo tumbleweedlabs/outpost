@@ -156,11 +156,15 @@
 }
 
 @layer components.shared {
-  /* The Workspace Header runs across the top; the Navigation Rail and the
-     page share the row below it (shell/workspace-header.css, shell/rail.css). */
+  /* The Workspace Header runs across the top; the Navigation Rail, the
+     page, and the optional docked Workbench track share the row below it
+     (shell/workspace-header.css, shell/rail.css, workbench/workbench-drawer.css).
+     The `workbench` track is reserved for the fixed docked Workbench drawer,
+     so any future in-flow `.workspace` child must declare `grid-area` (or
+     remain out of flow via fixed/absolute/popover/hidden). */
   .workspace {
     display: grid;
-    grid-template: "header header" auto "rail main" minmax(0, 1fr) / auto minmax(0, 1fr);
+    grid-template: "header header header" auto "rail main workbench" minmax(0, 1fr) / auto minmax(0, 1fr) var(--workbench-docked-offset, 0px);
     min-block-size: 100dvh;
   }
 
