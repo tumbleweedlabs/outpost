@@ -194,7 +194,7 @@ func TestPlanGoogleContactCreate(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"clientData":     `[{"key":"outpost-uid","value":"urn:uuid:9c1f3a52-5d0e-4c1b-8e7a-1f2b3c4d5e6f"}]`,
+		"clientData":     `[{"key":"outpost-uid","value":"9c1f3a52-5d0e-4c1b-8e7a-1f2b3c4d5e6f"}]`,
 		"names":          `[{"familyName":"Hopper","givenName":"Grace"}]`,
 		"emailAddresses": `[{"type":"work","value":"grace@example.test"}]`,
 		"phoneNumbers":   `[{"type":"mobile","value":"555 0100"},{"type":"Gym","value":"555 0200"}]`,
@@ -208,19 +208,66 @@ func TestPlanGoogleContactCreate(t *testing.T) {
 	if _, ok := body["memberships"]; ok || len(body) != len(want) {
 		t.Fatalf("the create sends more than it should: %+v", body)
 	}
+	// Bare uppercase UUIDs (iOS 27.2.1) and opaque non-UUID UIDs keep their
+	// exact spelling in clientData.
+	for _, tc := range []struct {
+		rawUID  string
+		wantUID string
+	}{
+		{rawUID: "A1B2C3D4-E5F6-4789-ABCD-0123456789AB", wantUID: "A1B2C3D4-E5F6-4789-ABCD-0123456789AB"},
+		{rawUID: "URN:UUID:A1B2C3D4-E5F6-4789-ABCD-0123456789AB", wantUID: "A1B2C3D4-E5F6-4789-ABCD-0123456789AB"},
+		{rawUID: "cnt_9c1f3a52-5d0e-4c1b-8e7a-1f2b3c4d5e6f", wantUID: "9c1f3a52-5d0e-4c1b-8e7a-1f2b3c4d5e6f"},
+		{rawUID: "imp-person-1", wantUID: "imp-person-1"},
+	} {
+		c := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:" + tc.rawUID + "\r\nFN:Test\r\nEND:VCARD\r\n"
+		b, err := PlanGoogleContactCreate(c)
+		if err != nil {
+			t.Fatalf("PlanGoogleContactCreate(%q): %v", tc.rawUID, err)
+		}
+		if got := rawField(t, b["clientData"]); got != `[{"key":"outpost-uid","value":"`+tc.wantUID+`"}]` {
+			t.Errorf("PlanGoogleContactCreate(%q) clientData = %s, want %q", tc.rawUID, got, tc.wantUID)
+		}
+	}
 	if _, err := PlanGoogleContactCreate("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:No UID\r\nEND:VCARD\r\n"); err == nil {
 		t.Fatal("a card without a UID planned a create")
 	}
 }
 
 // TestGoogleContactKeepsRawAndUID checks that a stored person keeps every
-// field Google sent and that a contact Outpost created keeps its UID.
+// field Google sent, that a contact Outpost created keeps its UID (stripping
+// legacy urn:uuid: from UUIDs so iOS matches bare UID: lines), and that bare
+// uppercase and opaque non-UUID UIDs are preserved verbatim.
 func TestGoogleContactKeepsRawAndUID(t *testing.T) {
 	created := recordedPerson(t, "person-created.json")
-	if created.UID() != "urn:uuid:9c1f3a52-5d0e-4c1b-8e7a-1f2b3c4d5e6f" {
-		t.Fatalf("the created contact's UID is %q", created.UID())
+	if created.UID() != "9c1f3a52-5d0e-4c1b-8e7a-1f2b3c4d5e6f" {
+		t.Fatalf("the created contact's UID is %q, want bare UUID", created.UID())
 	}
-	assertCard(t, "Grace", GoogleContactCard(GooglePeopleAPI, created).Data, "UID:urn:uuid:9c1f3a52-5d0e-4c1b-8e7a-1f2b3c4d5e6f")
+	graceCard := GoogleContactCard(GooglePeopleAPI, created).Data
+	assertCard(t, "Grace", graceCard, "UID:9c1f3a52-5d0e-4c1b-8e7a-1f2b3c4d5e6f")
+	if strings.Contains(strings.ToLower(graceCard), "uid:urn:uuid:") {
+		t.Fatalf("GoogleContactCard emitted urn:uuid: prefix:\n%s", graceCard)
+	}
+	for _, tc := range []struct {
+		name     string
+		stored   string
+		wantUID  string
+		wantLine string
+	}{
+		{name: "bare uppercase UUID", stored: "A1B2C3D4-E5F6-4789-ABCD-0123456789AB", wantUID: "A1B2C3D4-E5F6-4789-ABCD-0123456789AB", wantLine: "UID:A1B2C3D4-E5F6-4789-ABCD-0123456789AB"},
+		{name: "legacy urn:uuid uppercase", stored: "URN:UUID:A1B2C3D4-E5F6-4789-ABCD-0123456789AB", wantUID: "A1B2C3D4-E5F6-4789-ABCD-0123456789AB", wantLine: "UID:A1B2C3D4-E5F6-4789-ABCD-0123456789AB"},
+		{name: "legacy cnt_ UUID", stored: "cnt_9c1f3a52-5d0e-4c1b-8e7a-1f2b3c4d5e6f", wantUID: "9c1f3a52-5d0e-4c1b-8e7a-1f2b3c4d5e6f", wantLine: "UID:9c1f3a52-5d0e-4c1b-8e7a-1f2b3c4d5e6f"},
+		{name: "opaque non-UUID", stored: "imp-person-1", wantUID: "imp-person-1", wantLine: "UID:imp-person-1"},
+	} {
+		p := GoogleContact{
+			ResourceName: "people/c9999",
+			Names:        []GoogleName{{DisplayName: "Cara"}},
+			ClientData:   []GoogleClientData{{Key: GoogleUIDKey, Value: tc.stored}},
+		}
+		if got := p.UID(); got != tc.wantUID {
+			t.Errorf("%s: UID() = %q, want %q", tc.name, got, tc.wantUID)
+		}
+		assertCard(t, tc.name, GoogleContactCard(GooglePeopleAPI, p).Data, tc.wantLine)
+	}
 	ada := recordedPerson(t, "person-ada.json")
 	data, err := ada.Data()
 	if err != nil {
@@ -344,5 +391,96 @@ func TestBuildGoogleFieldSendsOneName(t *testing.T) {
 	out, err := buildGoogleField(field, entries, stored)
 	if err != nil || len(out) != 1 {
 		t.Fatalf("names = %v, %v; want exactly one name", out, err)
+	}
+}
+
+// TestFindContactNormalization checks that FindContact compares normalized UIDs
+// on both sides so bare UUIDs, legacy urn:uuid: clientData values, uppercase
+// UUID variants, cnt_ legacy UIDs, and opaque non-UUID UIDs all match without
+// creating duplicates on Google.
+func TestFindContactNormalization(t *testing.T) {
+	t.Parallel()
+	const (
+		legacyUUID = "9c1f3a52-5d0e-4c1b-8e7a-1f2b3c4d5e6f"
+		bareUpper  = "A1B2C3D4-E5F6-4789-ABCD-0123456789AB"
+		opaqueUID  = "imp-person-1"
+	)
+	contactsByResource := map[string]map[string]any{
+		"people/c2002": {
+			"resourceName": "people/c2002", "etag": "%grace",
+			"names":      []map[string]any{{"displayName": "Grace Hopper"}},
+			"clientData": []map[string]any{{"key": GoogleUIDKey, "value": "urn:uuid:" + legacyUUID}},
+		},
+		"people/c2003": {
+			"resourceName": "people/c2003", "etag": "%alice",
+			"names":      []map[string]any{{"displayName": "Alice Example"}},
+			"clientData": []map[string]any{{"key": GoogleUIDKey, "value": bareUpper}},
+		},
+		"people/c2004": {
+			"resourceName": "people/c2004", "etag": "%cara",
+			"names":      []map[string]any{{"displayName": "Cara Import"}},
+			"clientData": []map[string]any{{"key": GoogleUIDKey, "value": opaqueUID}},
+		},
+		"people/c2005": {
+			"resourceName": "people/c2005", "etag": "%deleted",
+			"metadata":   map[string]any{"deleted": true},
+			"clientData": []map[string]any{{"key": GoogleUIDKey, "value": "00000000-0000-4000-8000-000000000099"}},
+		},
+	}
+	client, _ := googleTestClient(t, func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=UTF-8")
+		switch req.URL.EscapedPath() {
+		case "/people/v1/people/me/connections":
+			list := []map[string]any{
+				contactsByResource["people/c2002"],
+				contactsByResource["people/c2003"],
+				contactsByResource["people/c2004"],
+				contactsByResource["people/c2005"],
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"connections": list})
+		default:
+			res := strings.TrimPrefix(req.URL.EscapedPath(), "/people/v1/")
+			if p, ok := contactsByResource[res]; ok {
+				_ = json.NewEncoder(w).Encode(p)
+				return
+			}
+			recorded(t, w, http.StatusNotFound, "error-not-found.json")
+		}
+	})
+
+	cases := []struct {
+		name         string
+		queryUID     string
+		wantResource string
+	}{
+		{name: "bare lowercase matches legacy urn:uuid", queryUID: legacyUUID, wantResource: "people/c2002"},
+		{name: "legacy urn:uuid matches legacy urn:uuid", queryUID: "urn:uuid:" + legacyUUID, wantResource: "people/c2002"},
+		{name: "uppercase bare matches legacy urn:uuid", queryUID: strings.ToUpper(legacyUUID), wantResource: "people/c2002"},
+		{name: "uppercase URN matches legacy urn:uuid", queryUID: "URN:UUID:" + strings.ToUpper(legacyUUID), wantResource: "people/c2002"},
+		{name: "legacy cnt_ matches legacy urn:uuid", queryUID: "cnt_" + legacyUUID, wantResource: "people/c2002"},
+		{name: "lowercase bare matches uppercase bare", queryUID: strings.ToLower(bareUpper), wantResource: "people/c2003"},
+		{name: "urn:uuid lowercase matches uppercase bare", queryUID: "urn:uuid:" + strings.ToLower(bareUpper), wantResource: "people/c2003"},
+		{name: "exact uppercase bare matches uppercase bare", queryUID: bareUpper, wantResource: "people/c2003"},
+		{name: "opaque non-UUID matches verbatim", queryUID: opaqueUID, wantResource: "people/c2004"},
+		{name: "deleted contact is skipped", queryUID: "00000000-0000-4000-8000-000000000099", wantResource: ""},
+		{name: "unknown UID returns nil", queryUID: "00000000-0000-4000-8000-000000000000", wantResource: ""},
+		{name: "whitespace UID returns nil", queryUID: "   ", wantResource: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := client.FindContact(t.Context(), tc.queryUID)
+			if err != nil {
+				t.Fatalf("FindContact(%q) error = %v", tc.queryUID, err)
+			}
+			if tc.wantResource == "" {
+				if got != nil {
+					t.Fatalf("FindContact(%q) = %+v, want nil", tc.queryUID, got)
+				}
+				return
+			}
+			if got == nil || got.ResourceName != tc.wantResource {
+				t.Fatalf("FindContact(%q) = %+v, want %s", tc.queryUID, got, tc.wantResource)
+			}
+		})
 	}
 }

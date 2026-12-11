@@ -144,6 +144,26 @@ func (p *googleProvider) renameGroup(resourceName, name string) {
 	p.stampGroup(group)
 }
 
+// setPersonClientData replaces a stored person's clientData on the fake Google
+// provider (e.g. to simulate legacy urn:uuid: outpost-uid values).
+func (p *googleProvider) setPersonClientData(resourceName string, data []map[string]any) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if person := p.people[resourceName]; person != nil {
+		person.body["clientData"] = data
+	}
+}
+
+// setGroupClientData replaces a stored group's clientData on the fake Google
+// provider (e.g. to simulate legacy urn:uuid: outpost-uid values).
+func (p *googleProvider) setGroupClientData(resourceName string, data []map[string]any) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if group := p.group(resourceName); group != nil {
+		group["clientData"] = data
+	}
+}
+
 // removeGroup deletes a group on Google, as another client would. Google
 // keeps its members and drops their memberships.
 func (p *googleProvider) removeGroup(resourceName string) {

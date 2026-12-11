@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/tumbleweedlabs/outpost/internal/contacts"
 )
 
 // Contact group writes. Google keeps a group's members on each member
@@ -67,10 +69,11 @@ func (c *GoogleClient) ContactGroup(ctx context.Context, resourceName string) (*
 // CreateContactGroup creates a group carrying a Contact Group's UID and
 // returns Google's copy.
 func (c *GoogleClient) CreateContactGroup(ctx context.Context, name, uid string) (GoogleContactGroup, error) {
+	uid = googleGroupUID(uid)
 	body := map[string]any{
 		"contactGroup": map[string]any{
 			"name":       name,
-			"clientData": []GoogleClientData{{Key: googleUIDKey, Value: uid}},
+			"clientData": []GoogleClientData{{Key: GoogleUIDKey, Value: uid}},
 		},
 		"readGroupFields": googleGroupFields,
 	}
@@ -154,9 +157,12 @@ func (c *GoogleClient) DeleteContactGroup(ctx context.Context, resourceName stri
 
 // FindContactGroup finds the group carrying a Contact Group's UID, or
 // returns nil, so a create whose answer was lost is not sent twice. The
-// group comes from the listing, without its members.
+// group comes from the listing, without its members. Both sides are compared
+// with contacts.NormalizeUID so legacy "urn:uuid:..." clientData values keep
+// matching bare or differently cased UUIDs without creating duplicates.
 func (c *GoogleClient) FindContactGroup(ctx context.Context, uid string) (*GoogleContactGroup, error) {
-	if uid == "" {
+	want := contacts.NormalizeUID(strings.TrimSpace(uid))
+	if want == "" {
 		return nil, nil
 	}
 	groups, err := c.ContactGroups(ctx)
@@ -164,7 +170,7 @@ func (c *GoogleClient) FindContactGroup(ctx context.Context, uid string) (*Googl
 		return nil, err
 	}
 	for _, group := range groups {
-		if group.UserGroup() && googleGroupResourceName.MatchString(group.ResourceName) && group.UID() == uid {
+		if group.UserGroup() && googleGroupResourceName.MatchString(group.ResourceName) && contacts.NormalizeUID(group.UID()) == want {
 			return &group, nil
 		}
 	}

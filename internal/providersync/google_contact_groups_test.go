@@ -56,22 +56,24 @@ func TestGoogleContactGroupWritesRecordedResponses(t *testing.T) {
 		t.Fatal("a malformed group name was requested")
 	}
 
-	// A new group carries the Contact Group's UID, so it keeps it.
-	uid := "urn:uuid:4b0c6a1e-2d3f-4e5a-9b8c-7d6e5f4a3b2c"
+	// A new group carries the Contact Group's UID (normalized to bare UUID for
+	// UUID URNs), so it keeps it across Google syncs and legacy urn:uuid: data.
+	bareUID := "4b0c6a1e-2d3f-4e5a-9b8c-7d6e5f4a3b2c"
+	legacyUID := "urn:uuid:" + bareUID
 	next = answer{200, "contact-group-created.json"}
-	created, err := client.CreateContactGroup(t.Context(), "Locals", uid)
-	if err != nil || created.ResourceName != "contactGroups/2f9e0c1a8b7d6e5f" || created.UID() != uid {
+	created, err := client.CreateContactGroup(t.Context(), "Locals", legacyUID)
+	if err != nil || created.ResourceName != "contactGroups/2f9e0c1a8b7d6e5f" || created.UID() != bareUID {
 		t.Fatalf("CreateContactGroup = %+v, %v", created, err)
 	}
 	if req := last(); req.Method != http.MethodPost || req.URL.EscapedPath() != "/people/v1/contactGroups" {
 		t.Fatalf("unexpected create: %s %s", req.Method, req.URL)
 	}
-	if sent := rawField(t, bodies[len(bodies)-1]["contactGroup"]); sent != `{"clientData":[{"key":"outpost-uid","value":"`+uid+`"}],"name":"Locals"}` {
+	if sent := rawField(t, bodies[len(bodies)-1]["contactGroup"]); sent != `{"clientData":[{"key":"outpost-uid","value":"`+bareUID+`"}],"name":"Locals"}` {
 		t.Fatalf("the create sent %s", sent)
 	}
 	var rejected RejectedError
 	next = answer{409, "error-group-exists.json"}
-	if _, err := client.CreateContactGroup(t.Context(), "Book club", uid); !errors.As(err, &rejected) || !strings.Contains(rejected.Message, "already has a group") {
+	if _, err := client.CreateContactGroup(t.Context(), "Book club", bareUID); !errors.As(err, &rejected) || !strings.Contains(rejected.Message, "already has a group") {
 		t.Fatalf("a taken name returned %v", err)
 	}
 
@@ -158,11 +160,14 @@ func TestGoogleContactGroupWritesRecordedResponses(t *testing.T) {
 		t.Fatalf("deleting a missing group = %v", err)
 	}
 
-	// A lost create is found again by the UID it carries.
+	// A lost create is found again by the UID it carries, whether queried as a
+	// bare UUID, legacy urn:uuid:, or uppercase variant against legacy clientData.
 	next = answer{200, "contact-groups-created.json"}
-	found, err := client.FindContactGroup(t.Context(), uid)
-	if err != nil || found == nil || found.ResourceName != "contactGroups/2f9e0c1a8b7d6e5f" {
-		t.Fatalf("FindContactGroup = %+v, %v", found, err)
+	for _, queryUID := range []string{bareUID, legacyUID, strings.ToUpper(bareUID), "URN:UUID:" + strings.ToUpper(bareUID)} {
+		found, err := client.FindContactGroup(t.Context(), queryUID)
+		if err != nil || found == nil || found.ResourceName != "contactGroups/2f9e0c1a8b7d6e5f" {
+			t.Fatalf("FindContactGroup(%q) = %+v, %v", queryUID, found, err)
+		}
 	}
 	if !strings.Contains(last().URL.Query().Get("groupFields"), "clientData") {
 		t.Fatalf("the group listing did not ask for clientData: %s", last().URL)
@@ -171,9 +176,9 @@ func TestGoogleContactGroupWritesRecordedResponses(t *testing.T) {
 		t.Fatalf("an unknown UID found %+v, %v", found, err)
 	}
 
-	// The listing keeps each group's UID too.
+	// The listing keeps each group's UID too (stripped to bare UUID).
 	groups, err := client.ContactGroups(t.Context())
-	if err != nil || len(groups) != 3 || groups[1].UID() != uid {
+	if err != nil || len(groups) != 3 || groups[1].UID() != bareUID {
 		t.Fatalf("ContactGroups = %+v, %v", groups, err)
 	}
 
@@ -191,12 +196,15 @@ func TestGoogleContactGroupWritesRecordedResponses(t *testing.T) {
 }
 
 // TestGoogleGroupCard checks that a group Outpost created on Google reads
-// back under the UID it had in Outpost, and that a single group's card
-// matches the one a full listing builds.
+// back under the bare UID it had in Outpost, emits Apple-compatible
+// X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:<raw-uid> lines matching each member's
+// raw UID when urn:uuid: is stripped, and that GoogleGroupCard rebuilds the
+// exact same card and ETag as GoogleCards.
 func TestGoogleGroupCard(t *testing.T) {
-	uid := "urn:uuid:4b0c6a1e-2d3f-4e5a-9b8c-7d6e5f4a3b2c"
+	bareUID := "4b0c6a1e-2d3f-4e5a-9b8c-7d6e5f4a3b2c"
+	legacyUID := "urn:uuid:" + bareUID
 	group := GoogleContactGroup{ResourceName: "contactGroups/2f9e0c1a8b7d6e5f", Name: "Locals", GroupType: "USER_CONTACT_GROUP",
-		ClientData: []GoogleClientData{{Key: googleUIDKey, Value: uid}}}
+		ClientData: []GoogleClientData{{Key: GoogleUIDKey, Value: legacyUID}}}
 	ada := recordedPerson(t, "person-ada.json")
 	var locals GoogleMembership
 	if err := json.Unmarshal([]byte(`{"contactGroupMembership":{"contactGroupResourceName":"`+group.ResourceName+`"}}`), &locals); err != nil {
@@ -207,8 +215,15 @@ func TestGoogleGroupCard(t *testing.T) {
 	if len(cards) != 2 {
 		t.Fatalf("expected Ada and Locals, got %d cards", len(cards))
 	}
-	assertCard(t, "Locals", cards[1].Data, "UID:"+uid, "FN:Locals", "X-ADDRESSBOOKSERVER-MEMBER:"+ada.UID(),
+	adaRawUID := CardUID(cards[0].Data)
+	if strings.HasPrefix(strings.ToLower(adaRawUID), "urn:uuid:") || adaRawUID != ada.UID() {
+		t.Fatalf("Ada card UID = %q, want bare %q", adaRawUID, ada.UID())
+	}
+	assertCard(t, "Locals", cards[1].Data, "UID:"+bareUID, "FN:Locals", "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:"+adaRawUID,
 		"X-GOOGLE-RESOURCE:contactGroups/2f9e0c1a8b7d6e5f")
+	if strings.Contains(strings.ToLower(cards[1].Data), "urn:uuid:urn:uuid:") {
+		t.Fatalf("group card doubled urn:uuid: prefix:\n%s", cards[1].Data)
+	}
 	if single := GoogleGroupCard(GooglePeopleAPI, group, []string{ada.UID()}); single != cards[1] {
 		t.Fatalf("the single group card differs from the listed one:\n%s\n%s", single.Data, cards[1].Data)
 	}
@@ -217,5 +232,197 @@ func TestGoogleGroupCard(t *testing.T) {
 	}
 	if _, ok := GoogleGroupResourceName(GooglePeopleAPI, cards[0].Href); ok {
 		t.Fatal("a contact href read as a group")
+	}
+}
+
+// TestGoogleGroupCardRebuildDeterminism checks that GoogleGroupCard handles
+// bare lowercase/uppercase UUIDs, legacy urn:uuid: prefixes (without doubling),
+// opaque non-UUIDs, duplicates, blank entries, and unsorted input order
+// deterministically without mutating the caller's slice.
+func TestGoogleGroupCardRebuildDeterminism(t *testing.T) {
+	t.Parallel()
+	group := GoogleContactGroup{
+		ResourceName: "contactGroups/5a1b",
+		Name:         "Book club",
+		GroupType:    "USER_CONTACT_GROUP",
+		ClientData:   []GoogleClientData{{Key: GoogleUIDKey, Value: "cgr_019a0000-0000-7000-8000-000000000099"}},
+	}
+	upperUUID := "A1B2C3D4-E5F6-4789-ABCD-0123456789AB"
+	lowerUUID := "9c1f3a52-5d0e-4c1b-8e7a-1f2b3c4d5e6f"
+	opaqueUID := "imp-person-1"
+
+	inputA := []string{
+		opaqueUID,
+		"URN:UUID:" + upperUUID,
+		"urn:uuid:urn:uuid:" + lowerUUID,
+		"",
+		"urn:uuid:",
+		lowerUUID, // duplicate of urn:uuid:<lowerUUID>
+		upperUUID, // duplicate of URN:UUID:<upperUUID>
+	}
+	origA := slices.Clone(inputA)
+	inputB := []string{
+		lowerUUID,
+		upperUUID,
+		"urn:uuid:" + opaqueUID,
+	}
+
+	objA := GoogleGroupCard(GooglePeopleAPI, group, inputA)
+	objB := GoogleGroupCard(GooglePeopleAPI, group, inputB)
+	if !slices.Equal(inputA, origA) {
+		t.Fatalf("GoogleGroupCard mutated caller slice: %v vs %v", inputA, origA)
+	}
+	if objA != objB {
+		t.Fatalf("GoogleGroupCard is not deterministic across equivalent inputs:\nA:\n%s\nB:\n%s", objA.Data, objB.Data)
+	}
+	assertCard(t, "rebuilt group", objA.Data,
+		"VERSION:3.0",
+		"UID:cgr_019a0000-0000-7000-8000-000000000099",
+		"FN:Book club",
+		"X-ADDRESSBOOKSERVER-KIND:group",
+		"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:"+upperUUID,
+		"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:"+lowerUUID,
+		"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:"+opaqueUID,
+		"X-GOOGLE-RESOURCE:contactGroups/5a1b",
+	)
+	if got := strings.Count(unfoldCard(objA.Data), "\r\nX-ADDRESSBOOKSERVER-MEMBER:"); got != 3 {
+		t.Fatalf("expected 3 deduplicated members, got %d:\n%s", got, objA.Data)
+	}
+	if strings.Contains(strings.ToLower(objA.Data), "urn:uuid:urn:uuid:") {
+		t.Fatalf("rebuilt group doubled urn:uuid: prefix:\n%s", objA.Data)
+	}
+
+	// Verify GoogleCards preserves exact raw person UID casing on both cards so
+	// stripping urn:uuid: from X-ADDRESSBOOKSERVER-MEMBER matches the person UID.
+	var membership GoogleMembership
+	if err := json.Unmarshal([]byte(`{"contactGroupMembership":{"contactGroupResourceName":"contactGroups/5a1b"}}`), &membership); err != nil {
+		t.Fatal(err)
+	}
+	iosPerson := GoogleContact{
+		ResourceName: "people/c1",
+		Names:        []GoogleName{{DisplayName: "Alice Example"}},
+		ClientData:   []GoogleClientData{{Key: GoogleUIDKey, Value: upperUUID}},
+		Memberships:  []GoogleMembership{membership},
+	}
+	legacyPerson := GoogleContact{
+		ResourceName: "people/c2",
+		Names:        []GoogleName{{DisplayName: "Bob Legacy"}},
+		ClientData:   []GoogleClientData{{Key: GoogleUIDKey, Value: "urn:uuid:" + lowerUUID}},
+		Memberships:  []GoogleMembership{membership},
+	}
+	opaquePerson := GoogleContact{
+		ResourceName: "people/c3",
+		Names:        []GoogleName{{DisplayName: "Cara Import"}},
+		ClientData:   []GoogleClientData{{Key: GoogleUIDKey, Value: opaqueUID}},
+		Memberships:  []GoogleMembership{membership},
+	}
+	all := GoogleCards(GooglePeopleAPI, []GoogleContact{iosPerson, legacyPerson, opaquePerson}, []GoogleContactGroup{group})
+	if len(all) != 4 {
+		t.Fatalf("expected 3 contacts + 1 group, got %d", len(all))
+	}
+	rebuilt := GoogleGroupCard(GooglePeopleAPI, group, []string{
+		CardUID(all[0].Data), CardUID(all[1].Data), CardUID(all[2].Data),
+	})
+	if rebuilt != all[3] {
+		t.Fatalf("GoogleGroupCard rebuild differs from GoogleCards:\nrebuilt:\n%s\ncards:\n%s", rebuilt.Data, all[3].Data)
+	}
+}
+
+// TestFindContactGroupNormalization verifies FindContactGroup matches bare
+// UUIDs, legacy urn:uuid: values, uppercase/lowercase UUID variants, cgr_ IDs,
+// and opaque non-UUIDs across both sides.
+func TestFindContactGroupNormalization(t *testing.T) {
+	t.Parallel()
+	const (
+		legacyUUID = "4b0c6a1e-2d3f-4e5a-9b8c-7d6e5f4a3b2c"
+		upperUUID  = "E2E67414-60F7-43D7-B182-109A82E35A4A"
+		outpostID  = "cgr_019a0000-0000-7000-8000-000000000099"
+		opaqueUID  = "import-navy"
+	)
+	client, _ := googleTestClient(t, func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=UTF-8")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"contactGroups": []map[string]any{
+				{
+					"resourceName": "contactGroups/g-legacy", "groupType": "USER_CONTACT_GROUP", "name": "Legacy",
+					"clientData": []map[string]any{{"key": GoogleUIDKey, "value": "urn:uuid:" + legacyUUID}},
+				},
+				{
+					"resourceName": "contactGroups/g-upper", "groupType": "USER_CONTACT_GROUP", "name": "Upper",
+					"clientData": []map[string]any{{"key": GoogleUIDKey, "value": upperUUID}},
+				},
+				{
+					"resourceName": "contactGroups/g-cgr", "groupType": "USER_CONTACT_GROUP", "name": "Outpost",
+					"clientData": []map[string]any{{"key": GoogleUIDKey, "value": outpostID}},
+				},
+				{
+					"resourceName": "contactGroups/g-opaque", "groupType": "USER_CONTACT_GROUP", "name": "Opaque",
+					"clientData": []map[string]any{{"key": GoogleUIDKey, "value": opaqueUID}},
+				},
+				{
+					"resourceName": "contactGroups/myContacts", "groupType": "SYSTEM_CONTACT_GROUP", "name": "myContacts",
+				},
+			},
+		})
+	})
+
+	cases := []struct {
+		name         string
+		queryUID     string
+		wantResource string
+	}{
+		{name: "bare lowercase matches legacy urn:uuid", queryUID: legacyUUID, wantResource: "contactGroups/g-legacy"},
+		{name: "legacy urn:uuid matches legacy urn:uuid", queryUID: "urn:uuid:" + legacyUUID, wantResource: "contactGroups/g-legacy"},
+		{name: "uppercase bare matches legacy urn:uuid", queryUID: strings.ToUpper(legacyUUID), wantResource: "contactGroups/g-legacy"},
+		{name: "lowercase bare matches uppercase bare", queryUID: strings.ToLower(upperUUID), wantResource: "contactGroups/g-upper"},
+		{name: "urn:uuid lowercase matches uppercase bare", queryUID: "urn:uuid:" + strings.ToLower(upperUUID), wantResource: "contactGroups/g-upper"},
+		{name: "cgr_ ID matches verbatim", queryUID: outpostID, wantResource: "contactGroups/g-cgr"},
+		{name: "opaque non-UUID matches verbatim", queryUID: opaqueUID, wantResource: "contactGroups/g-opaque"},
+		{name: "whitespace UID returns nil", queryUID: "  ", wantResource: ""},
+		{name: "unknown UID returns nil", queryUID: "00000000-0000-4000-8000-000000000000", wantResource: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := client.FindContactGroup(t.Context(), tc.queryUID)
+			if err != nil {
+				t.Fatalf("FindContactGroup(%q) error = %v", tc.queryUID, err)
+			}
+			if tc.wantResource == "" {
+				if got != nil {
+					t.Fatalf("FindContactGroup(%q) = %+v, want nil", tc.queryUID, got)
+				}
+				return
+			}
+			if got == nil || got.ResourceName != tc.wantResource {
+				t.Fatalf("FindContactGroup(%q) = %+v, want %s", tc.queryUID, got, tc.wantResource)
+			}
+		})
+	}
+}
+
+// TestLegacyGoogleETags verifies that LegacyGoogleContactETag and
+// LegacyGoogleGroupETag compute the exact pre-bare-UID ETags (distinct from
+// the new bare-UID ETags) so queued edits across an upgrade do not become
+// false Sync Conflicts.
+func TestLegacyGoogleETags(t *testing.T) {
+	t.Parallel()
+	ada := recordedPerson(t, "person-ada.json")
+	newContact := GoogleContactCard(GooglePeopleAPI, ada)
+	legacyContactCard := strings.Replace(newContact.Data, "UID:"+ada.UID(), "UID:urn:uuid:"+ada.UID(), 1)
+	wantLegacyContactETag := googleCardObject("", legacyContactCard).ETag
+	if got := LegacyGoogleContactETag(ada); got != wantLegacyContactETag || got == newContact.ETag {
+		t.Fatalf("LegacyGoogleContactETag = %q, want %q (distinct from new %q)", got, wantLegacyContactETag, newContact.ETag)
+	}
+
+	group := GoogleContactGroup{
+		ResourceName: "contactGroups/5a1b",
+		Name:         "Book club",
+		GroupType:    "USER_CONTACT_GROUP",
+	}
+	newGroup := GoogleGroupCard(GooglePeopleAPI, group, []string{ada.UID()})
+	legacyGroupCard := strings.Replace(newGroup.Data, "UID:"+group.UID(), "UID:urn:uuid:"+group.UID(), 1)
+	wantLegacyGroupETag := googleCardObject("", legacyGroupCard).ETag
+	if got := LegacyGoogleGroupETag(group, []string{LegacyGoogleContactUID(ada)}); got != wantLegacyGroupETag || got == newGroup.ETag {
+		t.Fatalf("LegacyGoogleGroupETag = %q, want %q (distinct from new %q)", got, wantLegacyGroupETag, newGroup.ETag)
 	}
 }

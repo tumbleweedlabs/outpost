@@ -82,7 +82,7 @@ func (s *Service) sendGoogleContactPush(ctx context.Context, session *Session, c
 				known = stored != nil
 			}
 			base = stored
-			current = stored != nil && card(stored).ETag == push.BaseEtag
+			current = stored != nil && (card(stored).ETag == push.BaseEtag || providersync.LegacyGoogleContactETag(*stored) == push.BaseEtag)
 		}
 		if !known {
 			found, err := landedGoogleCreate(ctx, q, collection, push, ItemContact,
@@ -289,7 +289,7 @@ func deleteGoogleContact(ctx context.Context, client *providersync.GoogleClient,
 	// Google's version, not the card: a change to a field Outpost does not
 	// show leaves the card as it was.
 	unchanged := current && base != nil && fresh.ETag == base.ETag
-	if base == nil && cardEtag != "" && card(fresh).ETag == cardEtag {
+	if base == nil && cardEtag != "" && (card(fresh).ETag == cardEtag || providersync.LegacyGoogleContactETag(*fresh) == cardEtag) {
 		unchanged = true
 	}
 	if !unchanged {
