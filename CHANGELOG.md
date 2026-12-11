@@ -1,5 +1,27 @@
 # Changelog
 
+## v1.0.1
+
+Patch release adding Workbench pin-to-dock & visual polish on wide monitors,
+restorable 30-day Trash for Calendar and Contacts, and a Notes `@` Item Link
+search fix. See the [v1.0.1 release notes](docs/releases/v1.0.1.md) for full
+details and upgrade steps.
+
+- **Workbench pin-to-dock & polish (#734):** optional Pin / Unpin docking on
+  wide screens (`>=1440px`) with live `#workspace-main` resize, per-user browser
+  persistence, narrow-window floating fallback, docked `Escape` isolation,
+  Calendar draft backdrop alignment, Notes sidebar folding, `All tasks` / `All`
+  header labels, and flush bottom-attached `Tasks` / `Scratchpad` tabs.
+- **Restorable Trash for Calendar and Contacts (#669):** 30-day restorable
+  Trash bins for local and synced Calendar events (standalone and full series)
+  and Contacts (preserving surviving Contact Group memberships on restore),
+  `in:trash` search, Calendar and two-pane Contacts Trash views, daily purge
+  maintenance jobs, and held Undo for Calendar deletes that send attendee
+  cancellation emails.
+- **Notes `@` Item Links:** omits the currently edited Note from `@` search
+  results in prose and Styled table cells so mentioning a name does not link
+  the Note to itself.
+
 ## v1.0.0
 
 The first stable release of Outpost: a single-binary, self-hosted personal
