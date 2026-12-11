@@ -4,7 +4,7 @@ status: accepted
 
 # Tasks are rows in `outpost.db` behind `/api/v1/tasks`
 
-Tasks is the sixth Pillar: one Board per User, with Columns, Cards, one level of Subtasks, Waiting On blockers, Tags and `[[` links. Unlike Notes, which live as Markdown files in Drive, Tasks have no file form to round-trip, and CalDAV `VTODO` sync is out of scope for v1. The web app and the future mobile app both use the HTTP API, so the API follows the conventions in [ADR-0013](0013-api-contract-delta-sync-streaming-and-versioning.md).
+Tasks is the sixth App: one Board per User, with Columns, Cards, one level of Subtasks, Waiting On blockers, Tags and `[[` links. Unlike Notes, which live as Markdown files in Drive, Tasks have no file form to round-trip, and CalDAV `VTODO` sync is out of scope for v1. The web app and the future mobile app both use the HTTP API, so the API follows the conventions in [ADR-0013](0013-api-contract-delta-sync-streaming-and-versioning.md).
 
 ## Decision
 
