@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { admin, expect, post, test, timeStep, totp } from './instance';
 
 const iPhone = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1';
@@ -23,7 +25,7 @@ test('Security fits on one screen, with every change in a dialog', async ({ page
     const sessions = page.getByRole('region', { name: 'Signed-in devices' });
     const rows = sessions.getByTestId('session-row');
     await expect(rows).toHaveCount(2);
-    await expect(rows.first().getByRole('strong')).toHaveText('Chrome on Linux');
+    await expect(rows.first().getByRole('strong')).toHaveText(process.platform === 'darwin' ? 'Chrome on Mac' : 'Chrome on Linux');
     await expect(rows.first().locator('p')).toHaveText('This device · Active now');
     await expect(rows.first().getByRole('button', { name: 'Sign out of this device' })).toBeVisible();
     await expect(rows.filter({ hasText: 'Safari on iPhone' }).locator('p')).toHaveText('Last active just now');
@@ -123,4 +125,121 @@ test.describe('Security at phone size', () => {
     const dialog = page.getByRole('dialog', { name: 'Change password' });
     await expect(dialog.getByRole('button', { name: 'Change password' })).toBeInViewport();
   });
+});
+
+test('Security activity auto-loads subsequent pages on scroll without a Load more button, recovers via Try again, and fits all Surface styles', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
+  // Each two-line row (with client IP) is ~68px tall, so 25 rows (~1700px) keep ListEnd well below 600px + 600px load-ahead.
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await post(context, origin, '/auth/setup', admin);
+  const meRes = await context.request.get(`${origin}/api/v1/me`);
+  expect(meRes.ok()).toBe(true);
+  const me = (await meRes.json()) as { id: string; workspace_id: string };
+
+  const seeded = 55;
+  let totalCount = 0;
+  const database = new DatabaseSync(join(dataDir, 'outpost.db'));
+  try {
+    database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+    const insert = database.prepare(
+      `INSERT INTO audit_logs (id, workspace_id, actor_type, actor_id, action, client_ip, metadata_json, created_at)
+       VALUES (?, ?, 'user', ?, 'auth.login', '203.0.113.10', '{}', ?)`,
+    );
+    for (let i = 1; i <= seeded; i++) {
+      const id = `aud_01942228-0000-7000-8000-${String(i).padStart(12, '0')}`;
+      const createdAt = new Date(Date.UTC(2026, 0, 1, 12, 0, i)).toISOString();
+      insert.run(id, me.workspace_id, me.id, createdAt);
+    }
+    const row = database
+      .prepare(
+        `SELECT COUNT(*) AS count FROM audit_logs
+         WHERE workspace_id = ? AND (action LIKE 'auth.%' OR action LIKE 'app_password.%' OR action LIKE 'share.%')`,
+      )
+      .get(me.workspace_id) as { count: number };
+    totalCount = row.count;
+    database.exec('COMMIT');
+  } finally {
+    database.close();
+  }
+  expect(totalCount).toBeGreaterThan(50);
+
+  let page3Cursor: string | null = null;
+  let failPage3 = true;
+  let page3FailureCount = 0;
+
+  await page.route(
+    (url) => url.pathname === '/api/v1/me/security/activity' && url.searchParams.has('cursor'),
+    async (route) => {
+      const cursor = new URL(route.request().url()).searchParams.get('cursor');
+      if (page3Cursor === null) {
+        const response = await route.fetch();
+        const json = (await response.json()) as { next_cursor?: string | null };
+        page3Cursor = json.next_cursor ?? null;
+        await route.fulfill({ response });
+        return;
+      }
+      if (cursor === page3Cursor && failPage3) {
+        page3FailureCount += 1;
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/problem+json',
+          body: '{"title":"Internal Server Error","status":500}',
+        });
+        return;
+      }
+      await route.continue().catch(() => {});
+    },
+  );
+
+  await page.goto('/settings/security/activity');
+  const section = page.getByTestId('security-activity');
+  const rows = section.locator('.security-activity-row');
+  const listEnd = section.getByTestId('security-activity-list-end');
+
+  await expect(rows).toHaveCount(25);
+  await expect(section.getByRole('button', { name: /Load more/i })).toHaveCount(0);
+  await expect(listEnd).toHaveText('Loading more…');
+
+  // Scrolling to the end auto-loads page 2 (25 -> 50 rows) with no manual button click.
+  await listEnd.scrollIntoViewIfNeeded();
+  await expect(rows).toHaveCount(50);
+  await expect(listEnd).toHaveText('Loading more…');
+  expect(page3Cursor).toBeTruthy();
+  expect(page3FailureCount).toBe(0);
+
+  // Scrolling to page 3 triggers a failed fetch: loaded rows stay intact, inline error + Try again appear,
+  // and no retry loop occurs (QueryClient's default retry: 1 runs 1 initial attempt + 1 retry = 2).
+  await listEnd.scrollIntoViewIfNeeded();
+  await expect(listEnd).toContainText('Could not load more.');
+  await expect(listEnd.getByRole('button', { name: 'Try again' })).toBeVisible();
+  await expect(rows).toHaveCount(50);
+  await expect(section.getByRole('alert')).toHaveCount(0);
+  expect(page3FailureCount).toBe(2);
+
+  // Verify the inline error and Try again state render cleanly across all Surface styles in Light and Dark modes.
+  for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+    for (const mode of ['light', 'dark'] as const) {
+      await page.evaluate(
+        ([s, m]) => {
+          document.documentElement.dataset.surface = s;
+          document.documentElement.dataset.mode = m;
+        },
+        [surface, mode] as const,
+      );
+      await expect(listEnd.getByRole('button', { name: 'Try again' })).toBeVisible();
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      expect(overflow, `${surface}/${mode} overflow`).toBeLessThanOrEqual(0);
+    }
+  }
+
+  // Allowing page 3 and clicking Try again loads the remaining events and clears ListEnd.
+  failPage3 = false;
+  await listEnd.getByRole('button', { name: 'Try again' }).click();
+  await expect(rows).toHaveCount(totalCount);
+  await expect(listEnd).toHaveCount(0);
+  expect(page3FailureCount).toBe(2);
 });

@@ -11,6 +11,7 @@ import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { ActionError, Field, SelectField } from '../account/controls';
 import { DateTime } from '../account/pagination';
+import { ListEnd } from '../components/ui/list-end';
 import { todayKey, useDateTimePreferences } from '../lib/date-time';
 import { useInvites } from './users';
 import './audit.css';
@@ -274,9 +275,9 @@ export function AdminAudit({ userID }: { userID: string }) {
         </div>
 
         <ActionError error={rangeError} />
-        <ActionError error={query.error} />
+        {!query.isFetchNextPageError && <ActionError error={query.error} />}
         <ActionError error={exportError} />
-        {query.error && !items.length && (
+        {!query.isFetchNextPageError && query.error && !items.length && (
           <div>
             <button type="button" className="secondary-button" onClick={() => void query.refetch()}>Retry</button>
           </div>
@@ -287,18 +288,27 @@ export function AdminAudit({ userID }: { userID: string }) {
         ) : items.length === 0 && !query.error ? (
           <p className="admin-audit-empty muted">{filtered ? 'Nothing matches these filters.' : 'Nothing has been recorded yet.'}</p>
         ) : (
-          <ol className="admin-audit-list" aria-label="Audit log entries" aria-busy={query.isFetching || undefined}>
+          <ol className="admin-audit-list" aria-label="Audit log entries" aria-busy={(query.isFetching && !query.isFetchingNextPage) || undefined}>
             {items.map((entry) => <AuditRow key={entry.id} entry={entry} inviteEmails={inviteEmails} />)}
           </ol>
         )}
 
         <div className="admin-audit-footer">
           <span>{query.isPending ? '' : `Showing ${items.length} ${items.length === 1 ? 'entry' : 'entries'}`}</span>
-          {query.hasNextPage && (
-            <button type="button" className="secondary-button" disabled={query.isFetchingNextPage}
-              onClick={() => void query.fetchNextPage()}>
-              {query.isFetchingNextPage ? 'Loading…' : 'Show more'}
-            </button>
+          {!query.isPending && !rangeError && (
+            <ListEnd
+              list={{
+                hasNextPage: !query.isPlaceholderData && query.hasNextPage,
+                isFetching: query.isFetching,
+                isFetchingNextPage: query.isFetchingNextPage,
+                isFetchNextPageError: !query.isPlaceholderData && query.isFetchNextPageError,
+                fetchNextPage: query.fetchNextPage,
+              }}
+              loading="Loading more entries…"
+              error="Could not load more entries."
+              compact
+              testID="admin-audit-list-end"
+            />
           )}
         </div>
 
