@@ -1,5 +1,52 @@
 # Changelog
 
+## v1.0.0
+
+The first stable release of Outpost: a single-binary, self-hosted personal
+cloud uniting Mail, Calendar, Contacts, Tasks, Drive, Notes, and Workbench.
+Starting with v1.0.0, `/api/v1` follows Outpost's additive-only API policy.
+See the [v1.0.0 release notes](docs/releases/v1.0.0.md) for full details and
+upgrade steps.
+
+- **Mail Rules, signatures, thread drafts & Date & Time (#701):** Outpost-run
+  Mail Rules across IMAP and POP3 (`List-Id`/`List-Unsubscribe`, dry-run/apply
+  **Run now**, automatic incremental execution, notification suppression);
+  Workspace-wide `mail_signatures` library with per-identity new/reply defaults
+  and composer insert; thread-connected drafts with list bumping and Draft
+  Cards; deterministic local **Add to calendar** suggestions; shared lazy
+  Emoji Picker and `:shortcode:` autocomplete; Workspace-wide **Date & time**
+  settings (`/settings/date-time`) with Date format (`auto`/`mdy`/`dmy`/`ymd`);
+  and Inbox navigation, **Move to Inbox**, configurable mark-read-on-filing,
+  and date-section expand/collapse fixes.
+- **Notes Styled Table Editor, `@` Item Links & polish (#702):** in-place GFM
+  pipe table editing with row/column/alignment controls, cell formatting,
+  `@` Item Links, and emoji support; `@` Item Links (`outpost-item://`) across
+  all six Pillars; clean readable links with floating `Edit` pill and selection
+  Link button; responsive Formatting Bar with Horizontal Rule and narrow-screen
+  `Insert` menu; `Standard`/`Wide`/`Full width` column widths with warm note
+  resume; and a dedicated **Pinned** view replacing Daily Notes.
+- **Calendar virtual CalDAV, single-occurrence RSVP & invites (#735):**
+  read-only virtual CalDAV collections for Birthdays (`_birthdays`) and Tasks
+  (`_tasks`); dedicated editable `conference_url` video meeting links;
+  single-occurrence RSVPs (`This event only` / `All events`) and Google
+  guest-only occurrence updates; mail-first **Add invite** strip in Mail
+  Compose and `+ New → Meeting invite`; two-way `METHOD:COUNTER` /
+  `METHOD:DECLINECOUNTER` counter-proposals with clash warnings; and opt-in
+  auto-apply for verified mail invite updates.
+- **Shell, Admin email delivery & pre-creation storage (#680, #671, #672):**
+  theme-aware fire lookout logo and uniform 36px Workspace Header;
+  Alt+Tab-style MRU Pillar switcher (`Ctrl+\``); unified **Badges** setting
+  (`dot`/`count`/`off`), grouped Keyboard Shortcuts, distinct Settings Surface
+  styles, and unified bottom-center toasts & reminder trays; Admin outbound
+  SMTP delivery for invites (with **Renew**), password resets, and TOTP resets
+  plus `/forgot-password` self-service reset; and pre-creation Local/S3 storage
+  assignment on Users and Invites.
+- **Security & packaging (#768):** upgraded to Go 1.27.5,
+  `golang.org/x/net` v0.64.0, and `github.com/go-jose/go-jose/v4` v4.1.6
+  (`GO-2026-6810`, `GO-2026-6812`, `GO-2026-6813`, `GO-2026-7037`–`7039`,
+  `GO-2026-7049`, `GO-2026-7051`, `GO-2026-7052`); included `web/public/` in
+  the Docker image build; built with Go 1.27.5.
+
 ## v1.0.0-rc.6
 
 The sixth release candidate for v1.0.0. It introduces the right-edge
