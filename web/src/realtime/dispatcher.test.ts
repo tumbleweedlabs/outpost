@@ -4,16 +4,18 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startAdminEventStream } from '../admin/events';
 import { mailFoldersKey, type MailFolder } from '../mail/api';
 import { createWorkspaceEventDispatcher, type WorkspaceEventDispatcher } from './dispatcher';
+import { recordDriveQuerySeqValue } from './drive-seq';
 import {
   createEventStreamConnector,
   StreamAuthError,
   type EventStreamConnect,
   type EventStreamConnection,
+  type EventStreamOpenInfo,
 } from './events';
 
 interface FakeConnectionHandle {
   connection: EventStreamConnection;
-  open: () => void;
+  open: (info?: EventStreamOpenInfo) => void;
   emit: (event: string, data?: unknown, id?: string) => void;
   close: () => void;
   fail: (error: Error) => void;
@@ -25,7 +27,7 @@ function createFakeTransport() {
     new Promise<void>((resolve, reject) => {
       const handle: FakeConnectionHandle = {
         connection,
-        open: () => connection.onOpen(),
+        open: (info) => (info !== undefined ? connection.onOpen(info) : connection.onOpen()),
         emit: (event, data = {}, id) => {
           const message: EventSourceMessage = {
             event,
@@ -656,7 +658,7 @@ describe('WorkspaceEventDispatcher — cross-Pillar invalidation, jobs, reconnec
 
     dispatcher.start();
     const conn = transport.latest();
-    conn.open();
+    conn.open({ latestSeq: 0n });
 
     conn.emit('job.updated', { kind: 'sync.calendar_feed', status: 'running' });
     conn.emit('job.updated', { kind: 'mail.auto_apply_calendar_invite', status: 'running' });
@@ -1017,5 +1019,273 @@ describe('WorkspaceEventDispatcher — cross-Pillar invalidation, jobs, reconnec
     expect(onOtherNoteRefresh).not.toHaveBeenCalled();
     expect(notesListFetch).not.toHaveBeenCalled();
     expect(driveListFetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('WorkspaceEventDispatcher — sequence-gated Drive initial SSE catch-up', () => {
+  it('skips initial Drive refetch when completed or in-flight Drive queries match the SSE sequence', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+
+    const completedKey = ['drive', userID, 'folder-1', false, { sort: 'name', order: 'asc' }] as const;
+    const inFlightKey = ['drive', userID, null, true, { sort: 'name', order: 'asc' }] as const;
+    const inFlightDeferred = createDeferred<string>();
+
+    const completedFetch = vi.fn(async () => {
+      recordDriveQuerySeqValue(queryClient, completedKey, 42n);
+      return 'completed-v1';
+    });
+    const inFlightSignals: AbortSignal[] = [];
+    const inFlightFetch = vi.fn(async ({ signal }: { signal: AbortSignal }) => {
+      inFlightSignals.push(signal);
+      const result = await inFlightDeferred.promise;
+      recordDriveQuerySeqValue(queryClient, inFlightKey, 42n, { signal });
+      return result;
+    });
+    const previewMetaFetch = vi.fn(async () => ({ etag: 'v1' }));
+
+    observeQuery(queryClient, completedKey, completedFetch);
+    observeQuery(queryClient, inFlightKey, inFlightFetch);
+    observeQuery(queryClient, ['drive', 'preview-metadata', userID, 'item-1', false], previewMetaFetch);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(completedFetch).toHaveBeenCalledTimes(1);
+    expect(inFlightFetch).toHaveBeenCalledTimes(1);
+    expect(previewMetaFetch).toHaveBeenCalledTimes(1);
+
+    dispatcher.start();
+    transport.latest().open({ latestSeq: 42n });
+    await vi.advanceTimersByTimeAsync(250);
+
+    // Neither completed nor in-flight query is canceled or refetched on a quiet open.
+    expect(completedFetch).toHaveBeenCalledTimes(1);
+    expect(inFlightFetch).toHaveBeenCalledTimes(1);
+    expect(inFlightSignals[0]?.aborted).toBe(false);
+    expect(previewMetaFetch).toHaveBeenCalledTimes(1);
+
+    // Resolving the in-flight query at the same sequence must not trigger a refetch.
+    inFlightDeferred.resolve('tree-v1');
+    await vi.advanceTimersByTimeAsync(250);
+    expect(completedFetch).toHaveBeenCalledTimes(1);
+    expect(inFlightFetch).toHaveBeenCalledTimes(1);
+    expect(previewMetaFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('catches up completed Drive queries when SSE reports a newer 64-bit sequence', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+
+    const listKey = ['drive', userID, 'folder-1', false, { sort: 'name', order: 'asc' }] as const;
+    let calls = 0;
+    const listFetch = vi.fn(async () => {
+      calls += 1;
+      const seq = calls === 1 ? 9007199254740998n : 9007199254740999n;
+      recordDriveQuerySeqValue(queryClient, listKey, seq);
+      return `v${calls}`;
+    });
+    const previewMetaFetch = vi.fn(async () => ({ etag: 'v1' }));
+    const versionCheckFetch = vi.fn(async () => ({ changed: false }));
+
+    const observer = observeQuery(queryClient, listKey, listFetch);
+    observeQuery(queryClient, ['drive', 'preview-metadata', userID, 'item-1', false], previewMetaFetch);
+    observeQuery(queryClient, ['drive', 'preview-version-check', '/api/v1/drive/items/item-1/content', 'v1'], versionCheckFetch);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listFetch).toHaveBeenCalledTimes(1);
+    previewMetaFetch.mockClear();
+    versionCheckFetch.mockClear();
+
+    dispatcher.start();
+    transport.latest().open({ latestSeq: 9007199254740999n });
+
+    await vi.advanceTimersByTimeAsync(119);
+    expect(listFetch).toHaveBeenCalledTimes(1);
+    expect(previewMetaFetch).toHaveBeenCalledTimes(1);
+    expect(versionCheckFetch).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(listFetch).toHaveBeenCalledTimes(2);
+    expect(observer.getCurrentResult().data).toBe('v2');
+
+    // Once caught up to 9007199254740999n, no further refetches occur.
+    await vi.advanceTimersByTimeAsync(500);
+    expect(listFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('catches up an in-flight Drive query when it resolves with a sequence older than initial SSE open', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+
+    const listKey = ['drive', userID, 'folder-large', false, { sort: 'name', order: 'asc' }] as const;
+    const staleResponse = createDeferred<string>();
+    let calls = 0;
+
+    const observer = observeQuery(queryClient, listKey, async ({ signal }) => {
+      calls += 1;
+      if (calls === 1) {
+        const value = await staleResponse.promise;
+        recordDriveQuerySeqValue(queryClient, listKey, 42n, { signal });
+        return value;
+      }
+      recordDriveQuerySeqValue(queryClient, listKey, 43n, { signal });
+      return 'fresh-after-race';
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toBe(1);
+
+    // SSE opens while the initial listing is still in flight, reporting seq 43.
+    dispatcher.start();
+    transport.latest().open({ latestSeq: 43n });
+    await vi.advanceTimersByTimeAsync(250);
+    // In-flight fetch is NOT blindly canceled before its sequence is known.
+    expect(calls).toBe(1);
+
+    // The in-flight response finally arrives with stale seq 42 (< 43).
+    staleResponse.resolve('stale-snapshot');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(observer.getCurrentResult().data).toBe('stale-snapshot');
+
+    // Coalesced Drive catch-up runs 120ms later and brings the listing to seq 43.
+    await vi.advanceTimersByTimeAsync(120);
+    expect(calls).toBe(2);
+    expect(observer.getCurrentResult().data).toBe('fresh-after-race');
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(calls).toBe(2);
+  });
+
+  it('preserves pagination when page 1 predates SSE open and page 2 resolves at the newer sequence', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+
+    type Page = { items: string[]; next?: string };
+    const queryKey = ['drive', userID, 'folder-paged', false, { sort: 'name', order: 'asc' }] as const;
+    const page2Deferred = createDeferred<Page>();
+    let page1Calls = 0;
+    let page2Calls = 0;
+
+    const observer = new InfiniteQueryObserver<
+      Page,
+      Error,
+      InfiniteData<Page, string | undefined>,
+      readonly unknown[],
+      string | undefined
+    >(queryClient, {
+      queryKey,
+      initialPageParam: undefined,
+      getNextPageParam: (page) => page.next,
+      queryFn: async ({ pageParam, signal }) => {
+        if (!pageParam) {
+          page1Calls += 1;
+          const seq = page1Calls === 1 ? 42n : 43n;
+          recordDriveQuerySeqValue(queryClient, queryKey, seq, { isNextPage: false, signal });
+          return { items: [page1Calls === 1 ? 'OldPage1' : 'NewPage1'], next: 'c2' };
+        }
+        page2Calls += 1;
+        if (page2Calls === 1) {
+          const page = await page2Deferred.promise;
+          recordDriveQuerySeqValue(queryClient, queryKey, 43n, { isNextPage: true, signal });
+          return page;
+        }
+        recordDriveQuerySeqValue(queryClient, queryKey, 43n, { isNextPage: true, signal });
+        return { items: ['FreshPage2'] };
+      },
+    });
+    cleanups.push(observer.subscribe(() => {}));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(page1Calls).toBe(1);
+
+    // User begins loading page 2 while SSE opens at seq 43 (page 1 was seq 42).
+    const nextPagePromise = observer.fetchNextPage();
+    dispatcher.start();
+    transport.latest().open({ latestSeq: 43n });
+    await vi.advanceTimersByTimeAsync(200);
+    // preservePagination waits for fetchNextPage instead of canceling it.
+    expect(page1Calls).toBe(1);
+
+    page2Deferred.resolve({ items: ['InitialPage2'] });
+    await nextPagePromise;
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(page1Calls).toBe(2);
+    expect(page2Calls).toBe(2);
+    expect(observer.getCurrentResult().data?.pages.flatMap((p) => p.items)).toEqual(['NewPage1', 'FreshPage2']);
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(page1Calls).toBe(2);
+    expect(page2Calls).toBe(2);
+  });
+
+  it('marks stale inactive Drive queries without refetching fresh active ones, isolates users, and handles sequence reset on reconnect', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+
+    // Seed an inactive stale query (seq 42) and a stale query for another user (seq 1).
+    const inactiveKey = ['drive', userID, 'folder-old', false] as const;
+    const otherUserKey = ['drive', 'other-user', 'folder-other', false] as const;
+    queryClient.setQueryData(inactiveKey, 'old-folder');
+    recordDriveQuerySeqValue(queryClient, inactiveKey, 42n);
+    const otherUserFetch = vi.fn(async () => {
+      recordDriveQuerySeqValue(queryClient, otherUserKey, 1n);
+      return 'other-user-data';
+    });
+    observeQuery(queryClient, otherUserKey, otherUserFetch);
+
+    // Active query for this user is already fresh at seq 43.
+    const activeKey = ['drive', userID, 'folder-fresh', false] as const;
+    let activeSeq = 43n;
+    const activeFetch = vi.fn(async () => {
+      recordDriveQuerySeqValue(queryClient, activeKey, activeSeq);
+      return `seq-${activeSeq}`;
+    });
+    observeQuery(queryClient, activeKey, activeFetch);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(activeFetch).toHaveBeenCalledTimes(1);
+
+    dispatcher.start();
+    const conn1 = transport.latest();
+    conn1.open({ latestSeq: 43n });
+    await vi.advanceTimersByTimeAsync(250);
+
+    // Active fresh query is NOT refetched; inactive stale query IS invalidated; other user is ignored.
+    expect(activeFetch).toHaveBeenCalledTimes(1);
+    expect(otherUserFetch).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryState(inactiveKey)?.isInvalidated).toBe(true);
+
+    // Simulate a disconnect followed by a server restart / restore with a lower sequence (seq 10).
+    // Even if a Drive query refetches while the SSE stream is still backing off in reconnecting state,
+    // clearing initialOpenDriveSeq on disconnect must prevent a refetch loop.
+    activeSeq = 10n;
+    conn1.close();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(dispatcher.getStatus()).toBe('reconnecting');
+
+    await queryClient.refetchQueries({ queryKey: activeKey });
+    expect(activeFetch).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(activeFetch).toHaveBeenCalledTimes(2);
+
+    // Reconnect still triggers refreshAll() once and never loops on the lower sequence.
+    await vi.advanceTimersByTimeAsync(500);
+    transport.latest().open({ latestSeq: 10n });
+    await vi.advanceTimersByTimeAsync(120);
+    expect(activeFetch).toHaveBeenCalledTimes(3);
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(activeFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('falls back to queueIfStarted on initial open when X-Outpost-Latest-Seq is absent', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+
+    const listKey = ['drive', userID, 'folder-no-header', false] as const;
+    const listFetch = vi.fn(async () => 'v1');
+    observeQuery(queryClient, listKey, listFetch);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listFetch).toHaveBeenCalledTimes(1);
+
+    dispatcher.start();
+    transport.latest().open();
+    await vi.advanceTimersByTimeAsync(120);
+    expect(listFetch).toHaveBeenCalledTimes(2);
   });
 });

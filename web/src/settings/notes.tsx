@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useId, useRef, useState, type ReactNode } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
+import { requireDriveData } from '../realtime/drive-seq';
 import { Dialog } from '../components/ui/dialog';
 import { SettingName, SwitchRow } from '../components/ui/switch-row';
 import { useListing } from '../drive/listing';
@@ -75,9 +76,12 @@ function AttachmentSettings({ userID }: { userID: string }) {
     queryKey: ['drive', userID, 'attachment-destination', folder_id],
     enabled: location === 'custom' && Boolean(folder_id),
     retry: false,
-    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/drive/items/{id}', {
-      params: { path: { id: folder_id! } }, signal,
-    })),
+    queryFn: async ({ client, queryKey, signal }) => requireDriveData(
+      await apiClient.GET('/api/v1/drive/items/{id}', {
+        params: { path: { id: folder_id! } }, signal,
+      }),
+      { client, queryKey, signal },
+    ),
   });
 
   function changeDestination(next: AttachmentDestination['location']) {
