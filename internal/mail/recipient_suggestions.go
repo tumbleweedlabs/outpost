@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	netmail "net/mail"
+	"slices"
 	"strings"
 
 	"github.com/tumbleweedlabs/outpost/internal/fts"
@@ -23,12 +24,14 @@ const (
 // RecipientSuggestion is one address the composer can offer while the User
 // types a recipient.
 type RecipientSuggestion struct {
-	Name          string `json:"name" doc:"Display name, empty when none is known."`
-	Address       string `json:"address" doc:"Email address."`
-	Source        string `json:"source" enum:"contact,correspondent" doc:"contact for a saved Contact, correspondent for someone the User wrote to or heard from."`
-	ContactID     string `json:"contact_id,omitempty" doc:"Contact identifier when source is contact."`
-	AddressBookID string `json:"address_book_id,omitempty" doc:"Address Book identifier when source is contact."`
-	AddressBook   string `json:"address_book,omitempty" doc:"Address Book name when source is contact."`
+	Name          string   `json:"name" doc:"Display name, empty when none is known."`
+	Address       string   `json:"address" doc:"Email address."`
+	Source        string   `json:"source" enum:"contact,correspondent" doc:"contact for a saved Contact, correspondent for someone the User wrote to or heard from."`
+	ContactID     string   `json:"contact_id,omitempty" doc:"Contact identifier when source is contact."`
+	AddressBookID string   `json:"address_book_id,omitempty" doc:"Address Book identifier when source is contact."`
+	AddressBook   string   `json:"address_book,omitempty" doc:"Address Book name when source is contact."`
+	Organization  string   `json:"organization,omitempty" doc:"Contact organization when source is contact."`
+	Aliases       []string `json:"aliases,omitempty" nullable:"false" doc:"Contact aliases and alternate name parts when source is contact."`
 }
 
 // SuggestRecipients lists the Workspace's saved Contacts whose name, alias,
@@ -188,15 +191,57 @@ func correspondentsMatching(ctx context.Context, tx *sql.Tx, workspaceID, match 
 }
 
 type suggestedContact struct {
-	id, bookID, book, name string
-	emails                 []string
+	id, bookID, book, name, organization string
+	aliases                              []string
+	emails                               []string
 }
 
 func (c suggestedContact) suggestion(address string) RecipientSuggestion {
 	return RecipientSuggestion{
-		Name: c.name, Address: address, Source: RecipientSourceContact,
-		ContactID: c.id, AddressBookID: c.bookID, AddressBook: c.book,
+		Name:          c.name,
+		Address:       address,
+		Source:        RecipientSourceContact,
+		ContactID:     c.id,
+		AddressBookID: c.bookID,
+		AddressBook:   c.book,
+		Organization:  c.organization,
+		Aliases:       slices.Clone(c.aliases),
 	}
+}
+
+// parseContactAliases extracts distinct, non-empty aliases from the FTS
+// aliases column, dropping entries whose words already appear in displayName.
+func parseContactAliases(displayName, raw string) []string {
+	nameWords := map[string]bool{}
+	for _, word := range fts.Tokenize(strings.ToLower(displayName)) {
+		nameWords[word] = true
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, part := range strings.Split(raw, "\n") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		key := strings.ToLower(part)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		partWords := fts.Tokenize(key)
+		allInName := len(partWords) > 0
+		for _, word := range partWords {
+			if !nameWords[word] {
+				allInName = false
+				break
+			}
+		}
+		if allInName {
+			continue
+		}
+		out = append(out, part)
+	}
+	return out
 }
 
 // emailsFirstMatching puts the addresses that start with the query, or whose
@@ -223,7 +268,7 @@ CROSS JOIN contacts c ON c.id = e.contact_id AND c.id = contacts_fts.contact_id
 CROSS JOIN address_books b ON b.workspace_id = c.workspace_id AND b.id = c.address_book_id
 WHERE contacts_fts MATCH ? AND c.workspace_id = ? AND contacts_fts.emails <> ''`
 
-const contactsMatchingQuery = `SELECT c.id, b.id, b.name, contacts_fts.display_name, contacts_fts.emails` +
+const contactsMatchingQuery = `SELECT c.id, b.id, b.name, c.organization, contacts_fts.display_name, contacts_fts.aliases, contacts_fts.emails` +
 	suggestedContactsFrom + `
 ORDER BY bm25(contacts_fts, 0, 0, 12, 5, 5, 4, 4, 3, 3, 1), c.id
 LIMIT ? OFFSET ?`
@@ -237,10 +282,12 @@ func contactsMatching(ctx context.Context, tx *sql.Tx, workspaceID, match string
 	var out []suggestedContact
 	for rows.Next() {
 		var contact suggestedContact
-		var emails string
-		if err := rows.Scan(&contact.id, &contact.bookID, &contact.book, &contact.name, &emails); err != nil {
+		var aliases, emails string
+		if err := rows.Scan(&contact.id, &contact.bookID, &contact.book, &contact.organization, &contact.name, &aliases, &emails); err != nil {
 			return nil, err
 		}
+		contact.organization = strings.TrimSpace(contact.organization)
+		contact.aliases = parseContactAliases(contact.name, aliases)
 		for _, email := range strings.Split(emails, "\n") {
 			if email = strings.TrimSpace(email); validSuggestionAddress(email) {
 				contact.emails = append(contact.emails, email)

@@ -12956,12 +12956,23 @@
             "description": "Address Book identifier when source is contact.",
             "type": "string"
           },
+          "aliases": {
+            "description": "Contact aliases and alternate name parts when source is contact.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "contact_id": {
             "description": "Contact identifier when source is contact.",
             "type": "string"
           },
           "name": {
             "description": "Display name, empty when none is known.",
+            "type": "string"
+          },
+          "organization": {
+            "description": "Contact organization when source is contact.",
             "type": "string"
           },
           "source": {
