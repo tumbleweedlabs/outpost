@@ -67,7 +67,21 @@ func init() {
 				}}
 			}, allowed: http.StatusOK,
 		},
+		{http.MethodPost, "/api/v1/calendar/trash/{id}/restore"}: {target: calendarTrashIsolationTarget, allowed: http.StatusOK},
+		{http.MethodDelete, "/api/v1/calendar/trash/{id}"}:       {target: calendarTrashIsolationTarget, allowed: http.StatusNoContent},
 	})
+}
+
+func calendarTrashIsolationTarget(t *testing.T, f isolationFixture) isolationTarget {
+	t.Helper()
+	target := calendarEventIsolationTarget(t, f)
+	headers := sameOriginHeaders(f.ti)
+	for k, v := range target.headers {
+		headers[k] = v
+	}
+	resp, body := doJSONReq(t, f.ti, http.MethodDelete, calendarEventsPath+"/"+target.id, nil, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, http.StatusNoContent, "")
+	return isolationTarget{id: target.id}
 }
 
 func calendarImportIsolationTarget(t *testing.T, f isolationFixture) isolationTarget {

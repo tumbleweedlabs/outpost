@@ -74,7 +74,7 @@ export function ContactSearch({ userID, activeBook, draft, setDraft, books, more
   draggingIDs?: ReadonlySet<string>;
   onDragStart?: (event: DragEvent, hit: { id: string; addressBookID: string; name: string }) => void;
   onDragEnd?: () => void;
-  onSelect: (id: string, book: string) => void;
+  onSelect: (id: string, book: string, trashed?: boolean) => void;
   onShowing: (showing: boolean) => void;
 }) {
   const held = useHeldDeletes();
@@ -88,9 +88,10 @@ export function ContactSearch({ userID, activeBook, draft, setDraft, books, more
     setGroupID('');
     takeAllBooks.current?.();
   }, [allBooks]);
-  const bookID = bookChoice ?? activeBook;
   const [groupID, setGroupID] = useState('');
   const q = draft.trim();
+  const isTrashQuery = /(?:^|\s)in:trash(?:\s|$)/i.test(q);
+  const bookID = bookChoice ?? (isTrashQuery ? '' : activeBook);
   const [settled, setSettled] = useState(q);
   const ready = q !== '' && q === settled;
   const { groups, query: groupQuery } = useBookGroups({ userID, bookID });
@@ -168,7 +169,7 @@ export function ContactSearch({ userID, activeBook, draft, setDraft, books, more
         {hits.map((hit) => {
           const name = splitHighlightedSegments(hit.name_highlight).map(({ text }) => text).join('');
           const line = hitLine(hit.snippet, hit.emails ?? [], hit.organization, name);
-          const draggable = canDrag && !disabled;
+          const draggable = canDrag && !disabled && !hit.trashed;
           return (
             <li
               key={hit.id}
@@ -179,7 +180,7 @@ export function ContactSearch({ userID, activeBook, draft, setDraft, books, more
               onDragEnd={onDragEnd}
             >
               <button type="button" disabled={disabled} aria-current={selected === hit.id || undefined}
-                onClick={() => onSelect(hit.id, hit.address_book_id)}>
+                onClick={() => onSelect(hit.id, hit.address_book_id, hit.trashed)}>
                 <ContactAvatar size={36} {...avatarLook(hit.id, name)} />
                 <span className="contact-list-text">
                   <bdi className="contact-list-name"><HighlightedTextView value={hit.name_highlight} /></bdi>
@@ -191,7 +192,11 @@ export function ContactSearch({ userID, activeBook, draft, setDraft, books, more
                       </span>
                     </Fragment>)}
                   </bdi>}
-                  {showBook && <bdi className="contact-list-detail contacts-hit-book">{hit.address_book}</bdi>}
+                  {(showBook || hit.trashed) && (
+                    <bdi className="contact-list-detail contacts-hit-book">
+                      {[hit.trashed ? 'In Trash' : '', showBook ? hit.address_book : ''].filter(Boolean).join(' · ')}
+                    </bdi>
+                  )}
                 </span>
               </button>
             </li>

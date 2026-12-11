@@ -37,6 +37,8 @@ export interface HeldDeleteOptions {
   id?: string;
   /** Undo toast message. */
   message: string;
+  /** Optional secondary Undo toast detail line. */
+  detail?: string;
   /**
    * Asynchronous commit called when the Undo toast closes without Undo or
    * during explicit `flush()` (sign-out).
@@ -212,6 +214,7 @@ export function createHeldDeleteCoordinator(deps?: {
       const toastID = toastHost.show({
         id: entry.id,
         message: entry.message,
+        ...(entry.detail ? { detail: entry.detail } : {}),
         action: {
           label: 'Undo',
           run: () => {

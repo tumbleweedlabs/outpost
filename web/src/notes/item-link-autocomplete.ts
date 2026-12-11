@@ -95,7 +95,7 @@ const ASYNC_RESOLVE_TIMEOUT_MS = 5_000;
 
 export interface ItemLinkAutocompleteScope {
   userID: string;
-  /** Optional current Note/File ID to omit from bare `@` recent items. */
+  /** Optional current Note/File ID to omit from `@` recent items and search results. */
   currentItemID?: string;
   /**
    * True when the host editor resolves `[[Note]]` wikilinks (Notes inside
@@ -629,6 +629,22 @@ const EMPTY_RECENT_HINT: ItemLinkCompletion = {
   },
 };
 
+/**
+ * True for the Note or File being edited. `@` never offers it: search matches
+ * body text, so a note that mentions "Maya" would otherwise be the top hit for
+ * `@Maya` and link to itself. Name-based `[[` suggestions are unaffected.
+ */
+function isCurrentItem(scope: ItemLinkAutocompleteScope, kind: string, id: string): boolean {
+  return Boolean(scope.currentItemID) && (kind === 'note' || kind === 'file') && id === scope.currentItemID;
+}
+
+function withoutCurrentItem(
+  scope: ItemLinkAutocompleteScope,
+  candidates: readonly LinkCandidate[],
+): readonly LinkCandidate[] {
+  return candidates.filter((candidate) => !isCurrentItem(scope, candidate.kind, candidate.targetID));
+}
+
 export interface ItemLinkOptionGroup {
   readonly section: string;
   readonly items: readonly LinkCandidate[];
@@ -653,14 +669,7 @@ export async function loadItemLinkOptionGroups(
     const rawRecent = scope.getRecentItems ? scope.getRecentItems() : readRecentItems(scope.userID);
     const filteredRecent = rawRecent.filter((item) => {
       if (!enabledSet.has(item.kind)) return false;
-      if (
-        scope.currentItemID
-        && (item.kind === 'note' || item.kind === 'file')
-        && item.id === scope.currentItemID
-      ) {
-        return false;
-      }
-      return true;
+      return !isCurrentItem(scope, item.kind, item.id);
     });
     const candidates = mapRecentItemsToLinkCandidates(filteredRecent);
     if (candidates.length === 0) return [];
@@ -676,12 +685,12 @@ export async function loadItemLinkOptionGroups(
   const groups = mapSearchResultsToLinkCandidates(results).filter((group) => enabledSet.has(group.kind));
   const siblingNotes = groups.find((group) => group.kind === 'note')?.items ?? [];
   return groups
-    .filter((group) => group.items.length > 0)
     .map((group) => ({
       section: KIND_SECTIONS[group.kind].name,
-      items: group.items,
+      items: withoutCurrentItem(scope, group.items),
       siblingNotes,
-    }));
+    }))
+    .filter((group) => group.items.length > 0);
 }
 
 /**
@@ -760,14 +769,7 @@ export const completeItemLink: CompletionSource = async (context) => {
     const rawRecent = scope.getRecentItems ? scope.getRecentItems() : readRecentItems(scope.userID);
     const filteredRecent = rawRecent.filter((item) => {
       if (!enabledSet.has(item.kind)) return false;
-      if (
-        scope.currentItemID
-        && (item.kind === 'note' || item.kind === 'file')
-        && item.id === scope.currentItemID
-      ) {
-        return false;
-      }
-      return true;
+      return !isCurrentItem(scope, item.kind, item.id);
     });
     const candidates = mapRecentItemsToLinkCandidates(filteredRecent);
     if (candidates.length === 0) {
@@ -805,7 +807,7 @@ export const completeItemLink: CompletionSource = async (context) => {
   const options: ItemLinkCompletion[] = [];
   for (const group of groups) {
     const section = KIND_SECTIONS[group.kind];
-    for (const candidate of group.items) {
+    for (const candidate of withoutCurrentItem(scope, group.items)) {
       options.push(createItemLinkCompletion(candidate, section, scope, siblingNotes));
     }
   }

@@ -198,14 +198,14 @@ describe('table-editor: surface scoping and StateField behavior', () => {
     expect(firstID).not.toBe(secondID);
 
     // Edit prose above table 1: both tables shift offsets but keep their stable IDs.
-    state = state.update({ changes: { from: 0, insert: 'Prepended line\n' } }).state;
+    state = finishParse(state.update({ changes: { from: 0, insert: 'Prepended line\n' } }).state);
     const afterPrepend = state.field(tableEditorField).tables;
     expect(afterPrepend.map((t) => t.id)).toEqual([firstID, secondID]);
 
     // Edit cell inside table 1: both tables still keep their exact IDs.
     const editSpec = buildCellEditTransactionSpec(state, afterPrepend[0]!, 1, 1, 'lf', { isolateBefore: true });
     expect(editSpec).not.toBeNull();
-    state = state.update(editSpec!).state;
+    state = finishParse(state.update(editSpec!).state);
     const afterCellEdit = state.field(tableEditorField).tables;
     expect(afterCellEdit.map((t) => t.id)).toEqual([firstID, secondID]);
     expect(getTableCellText(afterCellEdit[0]!.model, 1, 1)).toBe('lf');
@@ -220,10 +220,10 @@ describe('table-editor: surface scoping and StateField behavior', () => {
 
     // Simulate external SSE / sibling-tab update (externalSync + addToHistory: false).
     const crlfIndex = state.doc.toString().indexOf('crlf');
-    state = state.update({
+    state = finishParse(state.update({
       changes: { from: crlfIndex, to: crlfIndex + 4, insert: 'remote' },
       annotations: [externalSync.of(true), Transaction.addToHistory.of(false)],
-    }).state;
+    }).state);
 
     const syncedTable = state.field(tableEditorField).tables[0]!;
     expect(syncedTable.id).toBe(originalID);
@@ -311,22 +311,22 @@ describe('table-editor: Undo/Redo history, CRLF preservation, Raw parity, and ex
     const entry = (): TableEntry => state.field(tableEditorField).tables[0]!;
 
     // Continuous typing in one cell ('a' -> 'a|' -> 'a|b') groups into a single Undo step.
-    state = state.update(buildCellEditTransactionSpec(state, entry(), 1, 1, 'a', { isolateBefore: true })!).state;
-    state = state.update(buildCellEditTransactionSpec(state, entry(), 1, 1, 'a|', { isolateBefore: false })!).state;
-    state = state.update(buildCellEditTransactionSpec(state, entry(), 1, 1, 'a|b', { isolateBefore: false })!).state;
+    state = finishParse(state.update(buildCellEditTransactionSpec(state, entry(), 1, 1, 'a', { isolateBefore: true })!).state);
+    state = finishParse(state.update(buildCellEditTransactionSpec(state, entry(), 1, 1, 'a|', { isolateBefore: false })!).state);
+    state = finishParse(state.update(buildCellEditTransactionSpec(state, entry(), 1, 1, 'a|b', { isolateBefore: false })!).state);
     expect(serializeEditorDoc(state)).toBe(
       '# Heading\r\n\r\n| Key   | Value |\r\n| :---- | ----: |\r\n| eol   | a\\|b |',
     );
 
     // Append row -> isolated step 2.
     const append = buildAppendRowTransactionSpec(state, entry(), 0)!;
-    state = state.update(append.spec).state;
+    state = finishParse(state.update(append.spec).state);
     expect(serializeEditorDoc(state)).toBe(
       '# Heading\r\n\r\n| Key   | Value |\r\n| :---- | ----: |\r\n| eol   | a\\|b |\r\n|  |  |',
     );
 
     // Edit new row cell (2, 0) -> isolated step 3.
-    state = state.update(buildCellEditTransactionSpec(state, entry(), 2, 0, 'fresh', { isolateBefore: true })!).state;
+    state = finishParse(state.update(buildCellEditTransactionSpec(state, entry(), 2, 0, 'fresh', { isolateBefore: true })!).state);
     expect(serializeEditorDoc(state)).toBe(
       '# Heading\r\n\r\n| Key   | Value |\r\n| :---- | ----: |\r\n| eol   | a\\|b |\r\n| fresh |  |',
     );
@@ -482,7 +482,7 @@ describe('table-editor: structural row/column/alignment/delete TransactionSpecs 
     const rBelow = buildInsertRowBelowTransactionSpec(state, entry(), 0, 1)!;
     expect(rBelow.targetRow).toBe(1);
     expect(rBelow.targetCol).toBe(1);
-    state = state.update(rBelow.spec).state;
+    state = finishParse(state.update(rBelow.spec).state);
     const afterInsertBelow = serializeEditorDoc(state);
     expect(afterInsertBelow).toBe(
       '# Spec\r\n\r\n| Key   | Value |\r\n| :---- | ----: |\r\n|  |  |\r\n| eol   | crlf  |',
@@ -491,7 +491,7 @@ describe('table-editor: structural row/column/alignment/delete TransactionSpecs 
     // 2. Insert row above body row 2 -> lands at row 2.
     const rAbove = buildInsertRowAboveTransactionSpec(state, entry(), 2, 0)!;
     expect(rAbove.targetRow).toBe(2);
-    state = state.update(rAbove.spec).state;
+    state = finishParse(state.update(rAbove.spec).state);
     expect(serializeEditorDoc(state)).toBe(
       '# Spec\r\n\r\n| Key   | Value |\r\n| :---- | ----: |\r\n|  |  |\r\n|  |  |\r\n| eol   | crlf  |',
     );
@@ -503,20 +503,20 @@ describe('table-editor: structural row/column/alignment/delete TransactionSpecs 
     // 3. Delete body row 2 -> returns to 2 body rows.
     const rDel = buildDeleteRowTransactionSpec(state, entry(), 2, 0)!;
     expect(rDel.targetRow).toBe(2);
-    state = state.update(rDel.spec).state;
+    state = finishParse(state.update(rDel.spec).state);
     expect(serializeEditorDoc(state)).toBe(afterInsertBelow);
 
     // 4. Insert column right of col 0 -> new middle column at col 1.
     const cRight = buildInsertColumnRightTransactionSpec(state, entry(), 0, 0)!;
     expect(cRight.targetCol).toBe(1);
-    state = state.update(cRight.spec).state;
+    state = finishParse(state.update(cRight.spec).state);
     expect(serializeEditorDoc(state)).toBe(
       '# Spec\r\n\r\n| Key   |  | Value |\r\n| :---- | --- | ----: |\r\n|  |  |  |\r\n| eol   |  | crlf  |',
     );
 
     // 5. Set middle column alignment to center -> only delimiter col 1 changes.
     const alignCenter = buildSetColumnAlignmentTransactionSpec(state, entry(), 0, 1, 'center')!;
-    state = state.update(alignCenter.spec).state;
+    state = finishParse(state.update(alignCenter.spec).state);
     expect(serializeEditorDoc(state)).toBe(
       '# Spec\r\n\r\n| Key   |  | Value |\r\n| :---- | :---: | ----: |\r\n|  |  |  |\r\n| eol   |  | crlf  |',
     );
@@ -524,7 +524,7 @@ describe('table-editor: structural row/column/alignment/delete TransactionSpecs 
     // 6. Insert column left of col 0.
     const cLeft = buildInsertColumnLeftTransactionSpec(state, entry(), 1, 0)!;
     expect(cLeft.targetCol).toBe(0);
-    state = state.update(cLeft.spec).state;
+    state = finishParse(state.update(cLeft.spec).state);
     expect(serializeEditorDoc(state)).toBe(
       '# Spec\r\n\r\n|  | Key   |  | Value |\r\n| --- | :---- | :---: | ----: |\r\n|  |  |  |  |\r\n|  | eol   |  | crlf  |',
     );
@@ -532,7 +532,7 @@ describe('table-editor: structural row/column/alignment/delete TransactionSpecs 
     // 7. Delete col 0 -> restores 3-column table.
     const cDel = buildDeleteColumnTransactionSpec(state, entry(), 1, 0)!;
     expect(cDel.targetCol).toBe(0);
-    state = state.update(cDel.spec).state;
+    state = finishParse(state.update(cDel.spec).state);
     expect(serializeEditorDoc(state)).toBe(
       '# Spec\r\n\r\n| Key   |  | Value |\r\n| :---- | :---: | ----: |\r\n|  |  |  |\r\n| eol   |  | crlf  |',
     );
@@ -758,11 +758,11 @@ describe('applyInlineFormatToCellText and interactive table command guards', () 
     const tableStart = doc.indexOf('| Key');
     const insideTablePos = tableStart + 4;
 
-    const styledInside = createMarkdownEditorState({
+    const styledInside = finishParse(createMarkdownEditorState({
       doc,
       mode: 'styled',
       modeCompartment: new Compartment(),
-    }).update({ selection: EditorSelection.cursor(insideTablePos) }).state;
+    })).update({ selection: EditorSelection.cursor(insideTablePos) }).state;
 
     expect(isSelectionInInteractiveTable(styledInside)).toBe(true);
     expect(isPosInInteractiveTable(styledInside, insideTablePos)).toBe(true);
@@ -785,11 +785,11 @@ describe('applyInlineFormatToCellText and interactive table command guards', () 
     }
 
     // Raw mode disables the interactive table editor, so raw Markdown editing still works.
-    const rawInside = createMarkdownEditorState({
+    const rawInside = finishParse(createMarkdownEditorState({
       doc,
       mode: 'raw',
       modeCompartment: new Compartment(),
-    }).update({ selection: EditorSelection.cursor(insideTablePos) }).state;
+    })).update({ selection: EditorSelection.cursor(insideTablePos) }).state;
 
     expect(isSelectionInInteractiveTable(rawInside)).toBe(false);
     let rawDispatched = false;

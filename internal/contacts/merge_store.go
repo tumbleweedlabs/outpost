@@ -104,7 +104,9 @@ func (s *Service) MergeContacts(ctx context.Context, p *authctx.Principal, origi
 			return err
 		}
 		for _, duplicate := range duplicates {
-			if err := s.DeleteContactTx(ctx, q, origin, duplicate); err != nil {
+			// Merged duplicates were folded into the survivor, so they retire permanently
+			// instead of going into Contacts Trash.
+			if err := s.deleteContactTxWithOptions(ctx, q, origin, duplicate, ContactFollowActionDefault, false); err != nil {
 				return err
 			}
 		}

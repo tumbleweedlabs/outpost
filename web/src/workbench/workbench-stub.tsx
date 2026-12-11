@@ -18,7 +18,9 @@ import type { HeaderSlotProps } from '../shell/header-slots';
 import { shortcutBinding } from '../shortcuts/registry';
 import { taskCountsQuery, useTasksTimezone } from '../tasks/api/counts';
 import {
+  canDockWorkbench,
   clampWorkbenchWidth,
+  isWorkbenchDocked,
   requestToggleWorkbench,
   shouldMountWorkbenchDrawer,
   useWorkbenchStore,
@@ -27,7 +29,8 @@ import {
 } from './workbench-store';
 import './workbench-stub.css';
 
-const LazyWorkbenchDrawer = lazyComponent(() => import('./workbench-drawer'));
+const loadWorkbenchDrawer = () => import('./workbench-drawer');
+const LazyWorkbenchDrawer = lazyComponent(loadWorkbenchDrawer);
 
 export type WorkbenchBadgeMode = components['schemas']['Preferences']['badge_mode'];
 
@@ -35,6 +38,12 @@ function readViewportWidth(): number {
   return typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0
     ? window.innerWidth
     : 1440;
+}
+
+function readIsPhoneViewport(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia(WORKBENCH_PHONE_MEDIA_QUERY).matches
+    : false;
 }
 
 export function workbenchToggleAriaLabel(badgeMode: WorkbenchBadgeMode | undefined, count: number): string {
@@ -126,6 +135,21 @@ export function WorkbenchToggle({ user, shortcuts }: HeaderSlotProps) {
 }
 
 /**
+ * Resets transient in-memory Workbench overlays after a LazyBoundary crash
+ * without invoking store open/close actions (so persisted `pinned` and
+ * `pinnedOpen` preferences in localStorage are never overwritten).
+ */
+export function resetWorkbenchAfterCrash(): void {
+  useWorkbenchStore.setState({
+    open: false,
+    openTaskRef: null,
+    quickAddRequest: null,
+    phoneQuickAddOpen: false,
+    addToTaskPickerOpen: false,
+  });
+}
+
+/**
  * Mounted once in WorkspaceChrome. Keeps the initial shell bundle lightweight
  * while hydrating persisted width, publishing `--workbench-offset` on `:root`
  * when open on desktop, and lazy-loading `WorkbenchDrawer` on demand.
@@ -136,6 +160,7 @@ export function WorkbenchStub({ userID }: { userID: string }) {
   const [viewportWidth, setViewportWidth] = useState(readViewportWidth);
 
   const open = useWorkbenchStore((s) => s.open);
+  const pinned = useWorkbenchStore((s) => s.pinned);
   const width = useWorkbenchStore((s) => s.width);
   const openTaskRef = useWorkbenchStore((s) => s.openTaskRef);
   const quickAddRequest = useWorkbenchStore((s) => s.quickAddRequest);
@@ -146,7 +171,16 @@ export function WorkbenchStub({ userID }: { userID: string }) {
   const setAddToTaskPickerOpen = useWorkbenchStore((s) => s.setAddToTaskPickerOpen);
 
   useLayoutEffect(() => {
-    useWorkbenchStore.getState().hydrateUser(userID);
+    const currentWidth = readViewportWidth();
+    const currentIsPhone = readIsPhoneViewport();
+    useWorkbenchStore.getState().hydrateUser(userID, undefined, {
+      viewportWidth: currentWidth,
+      isPhone: currentIsPhone,
+    });
+    const hydrated = useWorkbenchStore.getState();
+    if (hydrated.open && hydrated.pinned && canDockWorkbench(currentWidth) && !currentIsPhone) {
+      void loadWorkbenchDrawer();
+    }
   }, [userID]);
 
   useEffect(() => {
@@ -156,6 +190,7 @@ export function WorkbenchStub({ userID }: { userID: string }) {
   }, []);
 
   const effectiveWidth = clampWorkbenchWidth(width, viewportWidth);
+  const isDocked = isWorkbenchDocked({ open, isPhone, pinned, viewportWidth });
 
   useLayoutEffect(() => {
     const root = document.documentElement;
@@ -164,10 +199,16 @@ export function WorkbenchStub({ userID }: { userID: string }) {
     } else {
       root.style.removeProperty('--workbench-offset');
     }
+    if (isDocked) {
+      root.style.setProperty('--workbench-docked-offset', `${effectiveWidth}px`);
+    } else {
+      root.style.removeProperty('--workbench-docked-offset');
+    }
     return () => {
       root.style.removeProperty('--workbench-offset');
+      root.style.removeProperty('--workbench-docked-offset');
     };
-  }, [effectiveWidth, isPhone, open]);
+  }, [effectiveWidth, isDocked, isPhone, open]);
 
   // Clear transient cross-pillar dialog overlays on route change while keeping
   // Workbench open state intact across Pillar navigation.
@@ -207,15 +248,7 @@ export function WorkbenchStub({ userID }: { userID: string }) {
     <LazyBoundary
       label="Workbench"
       resetKey={resetKey}
-      onError={() => {
-        useWorkbenchStore.setState({
-          open: false,
-          openTaskRef: null,
-          quickAddRequest: null,
-          phoneQuickAddOpen: false,
-          addToTaskPickerOpen: false,
-        });
-      }}
+      onError={resetWorkbenchAfterCrash}
     >
       <LazyWorkbenchDrawer userID={userID} viewportWidth={viewportWidth} isPhone={isPhone} />
     </LazyBoundary>

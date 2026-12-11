@@ -1,11 +1,11 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type TouchEvent } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { AlertTriangle, Check, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, Lock, Plus } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, Lock, Plus, Trash2 } from 'lucide-react';
 import { newIdempotencyKey } from '../api/idempotency';
 import { preferencesQuery } from '../api/queries';
 import { apiClient } from '../api/client';
-import { APIError, requireData } from '../api/result';
+import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { getBrowserTimeZone, useDateTimePreferences, type DateFormat } from '../lib/date-time';
 import { accountKinds } from '../settings/sync-accounts';
@@ -41,6 +41,7 @@ import {
 import { changeEventTiming, getCalendarEvent, patchCalendarEvent } from './event-mutation';
 import type { GridCreateTime, GridTimeChange } from './event-timing';
 import { CalendarColorChoice } from './color-choice';
+import { CalendarTrashView } from './calendar-trash-view';
 import { MiniMonth } from './mini-month';
 import { subscriptionsAttentionTarget, syncAttentionReason, syncConnectionNeedsAttention } from './sidebar-sync';
 import { AgendaList, calendarColor, CalendarScheduleContextMenu, MonthGrid, TimeGrid, type ScheduleEventActionOptions } from './schedule';
@@ -48,7 +49,7 @@ import { QuickCreate, type CreateDraft } from './quick-create';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { showToast } from '../components/ui/toast';
 import { findShellCreateMenuAnchor, findShellPrimaryCreateTrigger } from '../shell/chrome';
-import { deletePending, deleteWithUndo, usePendingDeletes, type PendingDelete } from './pending-deletes';
+import { calendarDeleteQuery, deletePending, deleteWithUndo, usePendingDeletes, type PendingDelete } from './pending-deletes';
 import { nextWholeHourRange, wallTime } from './quick-time';
 import { CalendarSearchPanel, hitKey, type CalendarSearchHit } from './search';
 import { ContextMenu } from '../components/ui/context-menu';
@@ -1087,9 +1088,85 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     }, 'preferences');
   }
 
-  // Takes an event off the Calendar at once and sends the delete when its
-  // Undo toast closes. The selection goes first, so nothing asks for the
-  // deleted event again.
+  const trashQuery = useInfiniteQuery({
+    queryKey: ['calendar', userID, 'trash'],
+    enabled: Boolean(search.trash),
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ pageParam, signal }) => requireData(await apiClient.GET('/api/v1/calendar/trash', {
+      params: { query: { cursor: pageParam, limit: 50 } },
+      signal,
+    })),
+    getNextPageParam: (page) => page.next_cursor ?? undefined,
+  });
+
+  const trashItems = useMemo(
+    () => trashQuery.data?.pages.flatMap((page) => page.items ?? []) ?? [],
+    [trashQuery.data],
+  );
+  const trashRetentionDays = trashQuery.data?.pages[0]?.retention_days ?? 30;
+
+  const restoreTrashMutation = useMutation({
+    mutationFn: async ({ eventID }: { eventID: string; silent?: boolean }) => requireData(await apiClient.POST('/api/v1/calendar/trash/{id}/restore', {
+      params: { path: { id: eventID } },
+    })),
+    onSuccess: async (_data, variables) => {
+      await client.invalidateQueries({ queryKey: ['calendar', userID] });
+      if (!variables.silent) {
+        showToast({ message: 'Event restored' });
+      }
+    },
+    onError: (failure) => {
+      showToast({
+        message: 'Could not restore the event',
+        detail: failure instanceof Error ? failure.message : undefined,
+        tone: 'error',
+      });
+    },
+  });
+
+  const permanentDeleteTrashMutation = useMutation({
+    mutationFn: async (eventID: string) => {
+      checkResponse(await apiClient.DELETE('/api/v1/calendar/trash/{id}', {
+        params: { path: { id: eventID } },
+      }));
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ['calendar', userID, 'trash'] }),
+        client.invalidateQueries({ queryKey: ['calendar', userID, 'search'] }),
+      ]);
+      showToast({ message: 'Event permanently deleted' });
+    },
+    onError: (failure) => {
+      showToast({
+        message: 'Could not delete the event permanently',
+        detail: failure instanceof Error ? failure.message : undefined,
+        tone: 'error',
+      });
+    },
+  });
+
+  const emptyTrashMutation = useMutation({
+    mutationFn: async () => requireData(await apiClient.POST('/api/v1/calendar/trash/empty', {})),
+    onSuccess: async () => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ['calendar', userID, 'trash'] }),
+        client.invalidateQueries({ queryKey: ['calendar', userID, 'search'] }),
+      ]);
+      showToast({ message: 'Calendar Trash emptied' });
+    },
+    onError: (failure) => {
+      showToast({
+        message: 'Could not empty Calendar Trash',
+        detail: failure instanceof Error ? failure.message : undefined,
+        tone: 'error',
+      });
+    },
+  });
+
+  // Standalone events and entire recurring series move immediately to Trash
+  // with an Undo toast backed by Restore. Single-occurrence (EXDATE) and
+  // following-split deletes remain non-trash edits with ETag-chained undo.
   function deleteEvent(item: PendingDelete) {
     const activeDraft = useCalendarEventDraft.getState().session;
     if (activeDraft?.userID === userID && activeDraft.selection !== 'new' && activeDraft.selection.id === item.id) {
@@ -1098,11 +1175,57 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     setSelected(undefined);
     selectedEvent.current = undefined;
     closeForms();
-    deleteWithUndo(item, async () => {
+
+    const movesToTrash = !item.scope || item.scope === 'series';
+    const sendsCancellations = Boolean(item.sendFrom && item.sendTo?.length);
+    if (!movesToTrash || sendsCancellations) {
+      deleteWithUndo(item, async () => {
+        client.removeQueries({ queryKey: ['calendar', userID, 'event', item.id] });
+        await client.invalidateQueries({ queryKey: ['calendar', userID] });
+        await client.invalidateQueries({ queryKey: ['tasks', userID] });
+      });
+      return;
+    }
+
+    void (async () => {
+      try {
+        checkResponse(await apiClient.DELETE('/api/v1/calendar/events/{id}', {
+          params: { path: { id: item.id }, query: calendarDeleteQuery(item), header: { 'If-Match': item.etag } },
+        }));
+      } catch (failure) {
+        showToast({
+          message: 'Could not delete the event',
+          detail: failure instanceof Error ? failure.message : undefined,
+          tone: 'error',
+        });
+        await client.invalidateQueries({ queryKey: ['calendar', userID] }).catch(() => {});
+        return;
+      }
       client.removeQueries({ queryKey: ['calendar', userID, 'event', item.id] });
-      await client.invalidateQueries({ queryKey: ['calendar', userID] });
-      await client.invalidateQueries({ queryKey: ['tasks', userID] });
-    });
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ['calendar', userID] }),
+        client.invalidateQueries({ queryKey: ['tasks', userID] }),
+      ]).catch(() => {});
+      const deletedTasks = item.followingTasksAction === 'delete';
+      showToast({
+        message: item.scope === 'series' ? 'Series moved to Trash' : 'Event moved to Trash',
+        detail: deletedTasks
+          ? 'Linked tasks stay in Tasks Trash; Undo restores only the event.'
+          : undefined,
+        action: {
+          label: 'Undo',
+          run: () => {
+            void restoreTrashMutation.mutateAsync({ eventID: item.id, silent: true }).catch((failure) => {
+              showToast({
+                message: 'Could not restore the event',
+                detail: failure instanceof Error ? failure.message : undefined,
+                tone: 'error',
+              });
+            });
+          },
+        },
+      });
+    })();
   }
 
   // Deletes the selected event, or the occurrence of it that has focus, only
@@ -1270,6 +1393,13 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const revealSelected = useRef(false);
   const [searchSide, setSearchSide] = useState<'start' | 'end'>('end');
   function pickResult(hit: CalendarSearchHit) {
+    if (hit.trashed) {
+      setSelected(undefined);
+      selectedEvent.current = undefined;
+      setDraft(undefined);
+      onNavigate({ view: search.view, date: search.date, trash: true });
+      return;
+    }
     setSelected(hitKey(hit));
     selectedEvent.current = undefined;
     revealSelected.current = true;
@@ -1499,23 +1629,43 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         </div>}
       </div>}
       {preferencesError && <p role="alert">Could not load Calendar preferences.</p>}
+      <div className="calendar-trash-nav">
+        <button
+          type="button"
+          className="calendar-trash-nav-btn"
+          data-testid="calendar-trash-nav"
+          aria-current={search.trash ? 'page' : undefined}
+          disabled={pending}
+          onClick={() => {
+            setCalendarsSheet(false);
+            onNavigate({ view: search.view, date: search.date, trash: true });
+          }}
+        >
+          <Trash2 size={15} strokeWidth={1.75} aria-hidden="true" />
+          <span>Trash</span>
+        </button>
+      </div>
   </>;
 
   const bar = narrow ? (
     <div className="pillar-bar-context calendar-toolbar calendar-phone-toolbar">
-      <h2 id="calendar-view-heading" className="sr-only" aria-label={periodTitle(date, view, days, dateFormat) + ', ' + viewNames[view]}>{periodTitle(date, view, days, dateFormat)}</h2>
+      <h2 id="calendar-view-heading" className="sr-only" aria-label={search.trash ? 'Calendar Trash' : periodTitle(date, view, days, dateFormat) + ', ' + viewNames[view]}>
+        {search.trash ? 'Trash' : periodTitle(date, view, days, dateFormat)}
+      </h2>
       <button type="button" className="calendar-month-button" ref={monthButton} aria-haspopup="dialog"
-        aria-label={formatDate(date, { month: 'long', year: 'numeric' }, dateFormat) + ', show month and calendars'}
+        aria-label={search.trash ? 'Trash, show calendars' : formatDate(date, { month: 'long', year: 'numeric' }, dateFormat) + ', show month and calendars'}
         onClick={() => setCalendarsSheet(true)}>
-        {formatDate(date, { month: 'short', year: 'numeric' }, dateFormat)}<ChevronDown size={16} strokeWidth={1.5} aria-hidden="true" />
+        {search.trash ? 'Trash' : formatDate(date, { month: 'short', year: 'numeric' }, dateFormat)}<ChevronDown size={16} strokeWidth={1.5} aria-hidden="true" />
       </button>
-      <div className="calendar-period" role="group" aria-label="Calendar period">
-        <IconButton icon={ChevronLeft} label="Previous period" onClick={() => goToDate(stepDate(date, view, -1))} />
-        <Tip side="bottom" label="Today" shortcut={shortcutBinding('calendar.today', shortcuts)}>
-          <button type="button" className="secondary-button" onClick={() => goToDate(todayForView(today, view))}>Today</button>
-        </Tip>
-        <IconButton icon={ChevronRight} label="Next period" onClick={() => goToDate(stepDate(date, view, 1))} />
-      </div>
+      {!search.trash && (
+        <div className="calendar-period" role="group" aria-label="Calendar period">
+          <IconButton icon={ChevronLeft} label="Previous period" onClick={() => goToDate(stepDate(date, view, -1))} />
+          <Tip side="bottom" label="Today" shortcut={shortcutBinding('calendar.today', shortcuts)}>
+            <button type="button" className="secondary-button" onClick={() => goToDate(todayForView(today, view))}>Today</button>
+          </Tip>
+          <IconButton icon={ChevronRight} label="Next period" onClick={() => goToDate(stepDate(date, view, 1))} />
+        </div>
+      )}
       <Menu side="bottom" align="end" trigger={<MenuTrigger className="secondary-button calendar-view-menu" aria-label={'View: ' + viewNames[view]}>
         {viewNames[view]}<ChevronDown size={16} strokeWidth={1.5} aria-hidden="true" /></MenuTrigger>}>
         <MenuRadioGroup value={view} onValueChange={(next) => goToView(next as CalendarView)} aria-label="Calendar view">
@@ -1529,21 +1679,25 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     <div className="pillar-bar-context calendar-toolbar">
       <span className="heading-divider" aria-hidden="true" />
       <div className="calendar-title">
-        <h2 id="calendar-view-heading" aria-label={periodTitle(date, view, days, dateFormat) + ', ' + viewNames[view]}>{periodTitle(date, view, days, dateFormat)}</h2>
+        <h2 id="calendar-view-heading" aria-label={search.trash ? 'Calendar Trash' : periodTitle(date, view, days, dateFormat) + ', ' + viewNames[view]}>
+          {search.trash ? 'Trash' : periodTitle(date, view, days, dateFormat)}
+        </h2>
         {/* Times follow the browser's zone unless the User chose another. */}
-        {clock.zone !== browserZone && <span className="calendar-zone-badge" title={zoneLabel(clock.zone)}>
+        {!search.trash && clock.zone !== browserZone && <span className="calendar-zone-badge" title={zoneLabel(clock.zone)}>
           <span className="sr-only">Times in {zoneLabel(clock.zone)}: </span><span aria-hidden="true">{zoneAbbreviation(clock.zone)}</span>
         </span>}
       </div>
-      <div className="calendar-period" role="group" aria-label="Calendar period">
-        <IconButton icon={ChevronLeft} label="Previous period" shortcut={shortcutBinding('calendar.previous', shortcuts)}
-          onClick={() => goToDate(stepDate(date, view, -1))} />
-        <Tip side="bottom" label="Today" shortcut={shortcutBinding('calendar.today', shortcuts)}>
-          <button type="button" className="secondary-button" onClick={() => goToDate(todayForView(today, view))}>Today</button>
-        </Tip>
-        <IconButton icon={ChevronRight} label="Next period" shortcut={shortcutBinding('calendar.next', shortcuts)}
-          onClick={() => goToDate(stepDate(date, view, 1))} />
-      </div>
+      {!search.trash && (
+        <div className="calendar-period" role="group" aria-label="Calendar period">
+          <IconButton icon={ChevronLeft} label="Previous period" shortcut={shortcutBinding('calendar.previous', shortcuts)}
+            onClick={() => goToDate(stepDate(date, view, -1))} />
+          <Tip side="bottom" label="Today" shortcut={shortcutBinding('calendar.today', shortcuts)}>
+            <button type="button" className="secondary-button" onClick={() => goToDate(todayForView(today, view))}>Today</button>
+          </Tip>
+          <IconButton icon={ChevronRight} label="Next period" shortcut={shortcutBinding('calendar.next', shortcuts)}
+            onClick={() => goToDate(stepDate(date, view, 1))} />
+        </div>
+      )}
       <PillarViewSwitcher
         label="Calendar view"
         mode="text"
@@ -1636,7 +1790,26 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
               <div className="sidebar-settings-footer">{settingsLink}</div>
             </div>
           </Sheet>}
-          {calendars.isSuccess && events.isSuccess && (
+          {search.trash ? (
+            <CalendarTrashView
+              items={trashItems}
+              retentionDays={trashRetentionDays}
+              timezone={clock.zone}
+              format={format}
+              loading={trashQuery.isPending}
+              error={trashQuery.error instanceof Error ? trashQuery.error : null}
+              hasNextPage={Boolean(trashQuery.hasNextPage)}
+              fetchingNextPage={trashQuery.isFetchingNextPage}
+              pendingRestore={restoreTrashMutation.isPending}
+              pendingPermanentDelete={permanentDeleteTrashMutation.isPending}
+              pendingEmptyTrash={emptyTrashMutation.isPending}
+              onRetry={() => { void trashQuery.refetch(); }}
+              onLoadMore={() => { void trashQuery.fetchNextPage(); }}
+              onRestore={(item) => { void restoreTrashMutation.mutate({ eventID: item.id }); }}
+              onPermanentDelete={async (item) => { await permanentDeleteTrashMutation.mutateAsync(item.id); }}
+              onEmptyTrash={async () => { await emptyTrashMutation.mutateAsync(); }}
+            />
+          ) : calendars.isSuccess && events.isSuccess && (
             <CalendarScheduleContextMenu
               userID={userID}
               calendars={calendars.data ?? []}

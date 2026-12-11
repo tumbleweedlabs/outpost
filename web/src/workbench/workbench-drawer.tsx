@@ -12,12 +12,13 @@
  */
 import { useQuery } from '@tanstack/react-query';
 import { useLocation } from '@tanstack/react-router';
-import { X } from 'lucide-react';
+import { Pin, PinOff, X } from 'lucide-react';
 import {
   useCallback,
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -40,9 +41,11 @@ import { TaskPhoneQuickAddDialog } from './task-phone-quick-add';
 import { useWorkbenchTaskActions } from './use-workbench-task-actions';
 import { WorkbenchMiniCalendar } from './workbench-mini-calendar';
 import {
+  canDockWorkbench,
   clampWorkbenchWidth,
   effectiveWorkbenchTab,
   isTasksPath,
+  isWorkbenchDocked,
   useWorkbenchStore,
   WORKBENCH_DRAWER_ID,
   workbenchWidthBounds,
@@ -54,11 +57,15 @@ import { WorkbenchTasksPanel } from './workbench-tasks-panel';
 import './workbench-drawer.css';
 
 const INNER_OVERLAY_SELECTOR = [
-  '.popover',
-  '.menu-popup',
-  '[role="menu"]',
-  '[role="listbox"]',
-  'dialog[open]',
+  '[data-workbench].popover',
+  '[data-workbench] .popover',
+  '[data-workbench].menu-popup',
+  '[data-workbench] .menu-popup',
+  '[data-workbench][role="menu"]',
+  '[data-workbench] [role="menu"]',
+  '[data-workbench][role="listbox"]',
+  '[data-workbench] [role="listbox"]',
+  '[data-workbench] dialog[open]',
   '[data-workbench] [popover]:popover-open',
 ].join(', ');
 
@@ -69,25 +76,36 @@ interface EscapeTargetLike {
   closest?: (selector: string) => unknown;
 }
 
-export function shouldCloseWorkbenchOnEscape(
+export type WorkbenchEscapeAction = 'close' | 'swallow' | 'passthrough';
+
+export interface WorkbenchEscapeOptions {
+  docked?: boolean;
+  doc?: Pick<Document, 'querySelector'> | null;
+}
+
+export function workbenchEscapeAction(
   event: Pick<KeyboardEvent, 'key' | 'defaultPrevented' | 'isComposing' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'> & {
     target: EventTarget | null;
   },
-  doc: Pick<Document, 'querySelector'> | null = typeof document !== 'undefined' ? document : null,
-): boolean {
-  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return false;
-  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+  options?: WorkbenchEscapeOptions,
+): WorkbenchEscapeAction {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return 'passthrough';
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return 'passthrough';
   const target = event.target && typeof event.target === 'object' ? (event.target as EscapeTargetLike) : null;
   if (target?.tagName?.toUpperCase() === 'INPUT' && target.type === 'search' && typeof target.value === 'string' && target.value.length > 0) {
-    return false;
+    return 'passthrough';
   }
   if (typeof target?.closest === 'function' && target.closest('[role="combobox"][aria-expanded="true"], [role="listbox"], [role="menu"]')) {
-    return false;
+    return 'passthrough';
   }
+  const doc = options && 'doc' in options ? options.doc : (typeof document !== 'undefined' ? document : null);
   if (doc?.querySelector(INNER_OVERLAY_SELECTOR)) {
-    return false;
+    return 'passthrough';
   }
-  return true;
+  if (options?.docked && doc?.querySelector('.ui-tooltip[data-open]')) {
+    return 'passthrough';
+  }
+  return options?.docked ? 'swallow' : 'close';
 }
 
 export interface WorkbenchDrawerProps {
@@ -100,6 +118,7 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
   const pathname = useLocation({ select: (location) => location.pathname });
   const shortcuts = useContext(ShellShortcuts);
   const open = useWorkbenchStore((s) => s.open);
+  const pinned = useWorkbenchStore((s) => s.pinned);
   const activeTab = useWorkbenchStore((s) => s.activeTab);
   const width = useWorkbenchStore((s) => s.width);
   const openTaskRef = useWorkbenchStore((s) => s.openTaskRef);
@@ -108,6 +127,7 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
   const phoneQuickAddSeed = useWorkbenchStore((s) => s.phoneQuickAddSeed);
   const phoneQuickAddPrefill = useWorkbenchStore((s) => s.phoneQuickAddPrefill);
   const closeWorkbench = useWorkbenchStore((s) => s.closeWorkbench);
+  const togglePinned = useWorkbenchStore((s) => s.togglePinned);
   const setActiveTab = useWorkbenchStore((s) => s.setActiveTab);
   const setWidth = useWorkbenchStore((s) => s.setWidth);
   const resetWidth = useWorkbenchStore((s) => s.resetWidth);
@@ -122,6 +142,8 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
   const scratchpadPanelId = useId();
 
   const drawerRef = useRef<HTMLElement>(null);
+  const pinHadFocusRef = useRef(false);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
   const tasksTabRef = useRef<HTMLButtonElement>(null);
   const scratchpadTabRef = useRef<HTMLButtonElement>(null);
 
@@ -138,8 +160,22 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
   const inTasks = isTasksPath(pathname);
   const shownTab: WorkbenchTab = effectiveWorkbenchTab(activeTab, pathname);
   const showDrawer = open && !isPhone;
+  const canDock = canDockWorkbench(viewportWidth);
+  const isDocked = isWorkbenchDocked({ open, isPhone, pinned, viewportWidth });
   const showTasksPanel = showDrawer && !inTasks && shownTab === 'tasks';
   const toggleBinding = shortcutBinding('shell.toggleWorkbench', shortcuts);
+
+  // If the Pin button holds focus when the viewport narrows below 1440px and
+  // the button unmounts, move focus to the close button so focus never drops to <body>.
+  useLayoutEffect(() => {
+    if (!canDock && showDrawer && pinHadFocusRef.current) {
+      pinHadFocusRef.current = false;
+      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      if (active === null || active === document.body) {
+        closeButtonRef.current?.focus({ preventScroll: true });
+      }
+    }
+  }, [canDock, showDrawer]);
 
   const tasksTimezone = useTasksTimezone(userID);
   const today = useLocalToday(userID, tasksTimezone);
@@ -222,8 +258,8 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
 
   const handleDrawerKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLElement>) => {
-      if (
-        !shouldCloseWorkbenchOnEscape({
+      const action = workbenchEscapeAction(
+        {
           key: event.key,
           defaultPrevented: event.defaultPrevented,
           isComposing: event.nativeEvent.isComposing,
@@ -232,15 +268,21 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
           metaKey: event.metaKey,
           shiftKey: event.shiftKey,
           target: event.target,
-        })
-      ) {
+        },
+        { docked: isDocked },
+      );
+      if (action === 'passthrough') {
+        // Any inner Workbench overlay/search/tooltip relying on passthrough must
+        // consume Escape itself (preventDefault) so it does not leak to window listeners.
         return;
       }
       event.preventDefault();
       event.stopPropagation();
-      closeWorkbench();
+      if (action === 'close') {
+        closeWorkbench();
+      }
     },
-    [closeWorkbench],
+    [closeWorkbench, isDocked],
   );
 
   function handleSeparatorPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
@@ -333,6 +375,7 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
           className="workbench-drawer"
           data-workbench="true"
           data-testid="workbench-drawer"
+          data-docked={isDocked ? 'true' : undefined}
           data-dragging={dragging ? 'true' : undefined}
           aria-labelledby={headingId}
           style={style}
@@ -364,17 +407,49 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
             <h2 id={headingId} className="workbench-title">
               Workbench
             </h2>
-            <Tip side="bottom" label="Close Workbench" shortcut={toggleBinding}>
-              <button
-                type="button"
-                className="icon-button workbench-close"
-                data-testid="workbench-close"
-                aria-label="Close Workbench"
-                onClick={closeWorkbench}
-              >
-                <X size={15} strokeWidth={1.75} aria-hidden="true" />
-              </button>
-            </Tip>
+            <div className="workbench-header-actions">
+              {canDock && (
+                <Tip
+                  side="bottom"
+                  label={pinned ? 'Unpin Workbench (float over page)' : 'Pin Workbench (dock beside page)'}
+                >
+                  <button
+                    type="button"
+                    className="icon-button workbench-pin"
+                    data-testid="workbench-pin"
+                    aria-label="Pin Workbench"
+                    aria-pressed={pinned}
+                    onFocus={() => {
+                      pinHadFocusRef.current = true;
+                    }}
+                    onBlur={(event) => {
+                      if (event.currentTarget.isConnected) {
+                        pinHadFocusRef.current = false;
+                      }
+                    }}
+                    onClick={() => togglePinned()}
+                  >
+                    {pinned ? (
+                      <PinOff size={15} strokeWidth={1.75} aria-hidden="true" />
+                    ) : (
+                      <Pin size={15} strokeWidth={1.75} aria-hidden="true" />
+                    )}
+                  </button>
+                </Tip>
+              )}
+              <Tip side="bottom" label="Close Workbench" shortcut={toggleBinding}>
+                <button
+                  ref={closeButtonRef}
+                  type="button"
+                  className="icon-button workbench-close"
+                  data-testid="workbench-close"
+                  aria-label="Close Workbench"
+                  onClick={() => closeWorkbench()}
+                >
+                  <X size={15} strokeWidth={1.75} aria-hidden="true" />
+                </button>
+              </Tip>
+            </div>
           </header>
 
           <div className="workbench-content">

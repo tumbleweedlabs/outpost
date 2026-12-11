@@ -1208,6 +1208,9 @@ func (noopAutoApplyOutbox) OnEventDeleteTx(context.Context, *sqlcgen.Queries, sq
 func (noopAutoApplyOutbox) EventSyncStateTx(context.Context, *sqlcgen.Queries, string, string) (string, string, error) {
 	return "", "", nil
 }
+func (noopAutoApplyOutbox) HasPendingEventDeleteTx(context.Context, *sqlcgen.Queries, string, string, string) (bool, error) {
+	return false, nil
+}
 
 type noopAutoApplyMailer struct{}
 
