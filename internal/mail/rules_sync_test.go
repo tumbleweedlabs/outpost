@@ -2,6 +2,8 @@ package mail
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -755,32 +757,83 @@ func TestRulesSyncIMAPEligibilityAndSuppression(t *testing.T) {
 			len(recommitRes.ruleEligible), len(recommitRes.arrivals))
 	}
 
-	// 9. Cancelled context still executes rules on already-committed arrivals
-	//    under a bounded non-cancelled context (M3).
-	cancelMsgRes, err := f.svc.commitMessageBatch(t.Context(), f.wsID, f.acctID, folders["INBOX"].ID, false, true, true, time.Time{}, []stagedMessage{{
+	// 9. Atomic rule execution inside commitMessageBatch:
+	//    (a) Concurrent readers never observe an un-ruled arrival sitting unread
+	//        in INBOX before rules archive/suppress it in the same commit.
+	//    (b) A cancelled context aborts the batch cleanly without leaving an
+	//        unprocessed arrival committed.
+	var sawRowBeforeRules bool
+	var readerChecked bool
+	f.svc.beforeExecArrivalRules = func(_ string, _ []string) error {
+		readerChecked = true
+		var folderID string
+		qerr := f.store.Reader().QueryRowContext(t.Context(),
+			`SELECT folder_id FROM mail_messages WHERE workspace_id = ? AND subject = ?`,
+			f.wsID, "Atomic rule arrival").Scan(&folderID)
+		if !errors.Is(qerr, sql.ErrNoRows) {
+			sawRowBeforeRules = true
+		}
+		return nil
+	}
+	atomicRes, err := f.svc.commitMessageBatch(t.Context(), f.wsID, f.acctID, folders["INBOX"].ID, false, true, true, time.Time{}, []stagedMessage{{
 		uid:             999002,
 		uidValidity:     folders["INBOX"].Uidvalidity,
-		envelopeSubject: "Committed before cancel",
+		envelopeSubject: "Atomic rule arrival",
 		envelopeFrom:    []MailAddress{{Name: "Alerts", Address: "alerts@vendor.test"}},
 		receivedAt:      db.FormatTime(now.Add(5 * time.Minute)),
 		sentAt:          now.Add(5 * time.Minute).Format(time.RFC3339),
 		sizeBytes:       64,
-		parsed:          ParsedMIME{MessageID: "<committed-before-cancel@vendor.test>"},
+		parsed:          ParsedMIME{MessageID: "<atomic-rule-arrival@vendor.test>"},
 	}})
-	if err != nil || len(cancelMsgRes.ruleEligible) != 1 {
-		t.Fatalf("commitMessageBatch cancel test = (%+v, %v), want 1 ruleEligible", cancelMsgRes, err)
+	f.svc.beforeExecArrivalRules = nil
+	if err != nil || len(atomicRes.ruleEligible) != 1 || len(atomicRes.arrivals) != 0 {
+		t.Fatalf("commitMessageBatch atomic rule test = (%+v, %v), want 1 ruleEligible and 0 unsuppressed arrivals", atomicRes, err)
 	}
-	cancelledCtx, cancelNow := context.WithCancel(t.Context())
-	cancelNow()
-	cancelRuleRes := f.svc.executeRulesOnArrivals(cancelledCtx, f.wsID, []string{cancelMsgRes.ruleEligible[0].messageID})
-	if !cancelRuleRes.suppressed[cancelMsgRes.ruleEligible[0].messageID] {
-		t.Fatal("cancelled-context executeRulesOnArrivals did not archive/suppress committed message")
+	if !readerChecked {
+		t.Fatal("beforeExecArrivalRules hook did not run inside commitMessageBatch")
 	}
-	if m := f.messageBySubject("Committed before cancel"); m.FolderID != folders["Archive"].ID {
-		t.Fatalf("committed-before-cancel folder = %s, want Archive", m.FolderID)
+	if sawRowBeforeRules {
+		t.Fatal("concurrent reader observed newly arrived message in INBOX before rules finished")
+	}
+	if m := f.messageBySubject("Atomic rule arrival"); m.FolderID != folders["Archive"].ID {
+		t.Fatalf("atomic-rule-arrival folder = %s, want Archive", m.FolderID)
 	}
 
-	// 10. Rule execution error isolation: a failure in executeRulesOnArrivals MUST NOT fail or abort sync.
+	// (b) Cancelling ctx inside the arrival rules savepoint fails savepoint
+	//     rollback with ErrSavepointFailed and aborts the outer WriteTx cleanly
+	//     so no unprocessed arrival is left committed.
+	cancelledCtx, cancelNow := context.WithCancel(t.Context())
+	defer cancelNow()
+	f.svc.beforeExecArrivalRules = func(_ string, _ []string) error {
+		cancelNow()
+		return errors.New("cancelled during arrival rules")
+	}
+	_, cancelErr := f.svc.commitMessageBatch(cancelledCtx, f.wsID, f.acctID, folders["INBOX"].ID, false, true, true, time.Time{}, []stagedMessage{{
+		uid:             999003,
+		uidValidity:     folders["INBOX"].Uidvalidity,
+		envelopeSubject: "Cancelled batch arrival",
+		envelopeFrom:    []MailAddress{{Name: "Alerts", Address: "alerts@vendor.test"}},
+		receivedAt:      db.FormatTime(now.Add(6 * time.Minute)),
+		sentAt:          now.Add(6 * time.Minute).Format(time.RFC3339),
+		sizeBytes:       64,
+		parsed:          ParsedMIME{MessageID: "<cancelled-batch-arrival@vendor.test>"},
+	}})
+	f.svc.beforeExecArrivalRules = nil
+	if !errors.Is(cancelErr, db.ErrSavepointFailed) {
+		t.Fatalf("mid-savepoint cancelled commitMessageBatch err = %v, want ErrSavepointFailed", cancelErr)
+	}
+	var cancelledCount int
+	if err := f.store.Reader().QueryRowContext(t.Context(),
+		`SELECT COUNT(*) FROM mail_messages WHERE workspace_id = ? AND subject = ?`,
+		f.wsID, "Cancelled batch arrival").Scan(&cancelledCount); err != nil {
+		t.Fatal(err)
+	}
+	if cancelledCount != 0 {
+		t.Fatalf("cancelled batch left %d committed rows, want 0", cancelledCount)
+	}
+
+	// 10. Rule execution error isolation: a failure inside the arrival rules
+	//     savepoint MUST roll back cleanly without failing or aborting sync.
 	f.svc.beforeExecArrivalRules = func(_ string, _ []string) error {
 		return errors.New("injected rule engine failure")
 	}
@@ -803,21 +856,105 @@ func TestRulesSyncIMAPEligibilityAndSuppression(t *testing.T) {
 		t.Fatalf("arrivals after rule failure = %v, want [Survived rule failure]", got)
 	}
 
-	// Also verify real ExecuteRulesOnMessages failure path (no hook): closed DB error is logged and swallowed cleanly.
+	// Also verify savepoint failure (e.g. calling outside WriteTx) surfaces ErrSavepointFailed.
 	f.svc.beforeExecArrivalRules = nil
-	closedStore, err := db.Open(t.Context(), db.OpenOptions{DataDir: t.TempDir()})
+	if _, err := f.svc.executeArrivalRulesSavepoint(t.Context(), f.wsID, []string{initMsg.ID}); !errors.Is(err, db.ErrSavepointFailed) {
+		t.Fatalf("executeArrivalRulesSavepoint outside WriteTx = %v, want ErrSavepointFailed", err)
+	}
+
+	// 11. CONDSTORE mod-sequence fidelity for rule-enqueued flag write-backs:
+	//     Because arrival rules now run inside commitMessageBatch (before
+	//     applyFolderDelta advances mail_folders.highest_modseq), the new
+	//     message's own fetched MODSEQ must be stored first so the queued
+	//     mail.store_flags job carries BaseModSeq >= the message's server
+	//     MODSEQ and UID STORE (UNCHANGEDSINCE) persists \Flagged without
+	//     rolling back.
+	inboxBefore, err := f.store.Queries().GetMailFolder(t.Context(), sqlcgen.GetMailFolderParams{
+		WorkspaceID: f.wsID,
+		ID:          folders["INBOX"].ID,
+	})
 	if err != nil {
+		t.Fatalf("GetMailFolder(INBOX): %v", err)
+	}
+	if _, err := f.box.DeliverMessage("INBOX", fakemail.SeedMessage{
+		From:    "Boss <boss@example.test>",
+		To:      []string{"alice@example.test"},
+		Subject: "CONDSTORE star-only-tag",
+		Body:    "Rule stars this message on arrival.",
+		Date:    now.Add(7 * time.Minute),
+		Headers: map[string]string{"Message-ID": "<condstore-rule-modseq@example.test>"},
+	}); err != nil {
 		t.Fatal(err)
 	}
-	_ = closedStore.Close()
-	brokenSvc, err := NewService(Options{Store: closedStore, Clock: f.clk})
-	if err != nil {
-		t.Fatal(err)
+	f.syncOnce()
+	modseqMsg := f.messageBySubject("CONDSTORE star-only-tag")
+	if modseqMsg.IsFlagged != 1 {
+		t.Fatalf("CONDSTORE arrival IsFlagged = %d, want 1", modseqMsg.IsFlagged)
 	}
-	t.Cleanup(func() { _ = brokenSvc.Close() })
-	brokenRes := brokenSvc.executeRulesOnArrivals(t.Context(), f.wsID, []string{initMsg.ID})
-	if len(brokenRes.suppressed) != 0 || brokenRes.notified {
-		t.Fatalf("expected empty result on real ExecuteRulesOnMessages DB error, got %+v", brokenRes)
+	if modseqMsg.Modseq <= inboxBefore.HighestModseq {
+		t.Fatalf("CONDSTORE arrival Modseq = %d, want > prior folder HighestModseq (%d)",
+			modseqMsg.Modseq, inboxBefore.HighestModseq)
+	}
+	rows, err := f.store.Reader().QueryContext(t.Context(),
+		`SELECT id, payload_json FROM jobs WHERE workspace_id = ? AND kind = ? AND status = 'queued' ORDER BY created_at DESC`,
+		f.wsID, KindStoreFlags)
+	if err != nil {
+		t.Fatalf("query store_flags jobs: %v", err)
+	}
+	var targetJobID string
+	var targetPayload string
+	var matchedItem *storeFlagsItem
+	for rows.Next() {
+		var jid, raw string
+		if err := rows.Scan(&jid, &raw); err != nil {
+			_ = rows.Close()
+			t.Fatal(err)
+		}
+		var pl storeFlagsPayload
+		if err := json.Unmarshal([]byte(raw), &pl); err != nil {
+			_ = rows.Close()
+			t.Fatal(err)
+		}
+		for i := range pl.Items {
+			if pl.Items[i].MessageID == modseqMsg.ID {
+				itemCopy := pl.Items[i]
+				matchedItem = &itemCopy
+				targetJobID = jid
+				targetPayload = raw
+				break
+			}
+		}
+		if matchedItem != nil {
+			break
+		}
+	}
+	_ = rows.Close()
+	if matchedItem == nil {
+		t.Fatalf("expected queued %s job item for message %s", KindStoreFlags, modseqMsg.ID)
+	}
+	if matchedItem.BaseModSeq < modseqMsg.Modseq {
+		t.Fatalf("store_flags BaseModSeq = %d, want >= message Modseq %d (prior folder HighestModseq %d)",
+			matchedItem.BaseModSeq, modseqMsg.Modseq, inboxBefore.HighestModseq)
+	}
+	if err := f.svc.runStoreFlagsJob(t.Context(), jobs.RunContext{
+		Job: jobs.Job{
+			ID:          targetJobID,
+			WorkspaceID: f.wsID,
+			Kind:        KindStoreFlags,
+			Payload:     json.RawMessage(targetPayload),
+		},
+	}); err != nil {
+		t.Fatalf("runStoreFlagsJob: %v", err)
+	}
+	serverFlags, err := f.box.MessageFlags("INBOX", imap.UID(modseqMsg.Uid))
+	if err != nil {
+		t.Fatalf("fakemail MessageFlags: %v", err)
+	}
+	if !slices.Contains(serverFlags, imap.FlagFlagged) {
+		t.Fatalf("fakemail server flags after store_flags = %v, want \\Flagged", serverFlags)
+	}
+	if after := f.messageBySubject("CONDSTORE star-only-tag"); after.IsFlagged != 1 {
+		t.Fatalf("local IsFlagged after store_flags = %d, want 1 (must not roll back)", after.IsFlagged)
 	}
 }
 
@@ -1158,11 +1295,46 @@ func TestRulesSyncPOP3EligibilitySuppressionAndErrorIsolation(t *testing.T) {
 		t.Fatalf("POP3 IncludeInAllInboxes=false emitted arrivals %v, want none", got)
 	}
 
-	// 4. Error isolation: injected failure in executeRulesOnArrivals MUST NOT fail POP3 sync.
+	// 4. Atomic visibility & error isolation on POP3 arrivals.
 	if _, err := h.store.Writer().ExecContext(t.Context(),
 		`UPDATE mail_accounts SET include_in_all_inboxes = 1 WHERE id = ?`, h.acctID); err != nil {
 		t.Fatal(err)
 	}
+	var sawPOP3BeforeRules bool
+	var pop3ReaderChecked bool
+	h.svc.beforeExecArrivalRules = func(_ string, _ []string) error {
+		pop3ReaderChecked = true
+		var folderID string
+		qerr := h.store.Reader().QueryRowContext(t.Context(),
+			`SELECT folder_id FROM mail_messages WHERE workspace_id = ? AND subject = ?`,
+			h.ws, "POP3 atomic archive").Scan(&folderID)
+		if !errors.Is(qerr, sql.ErrNoRows) {
+			sawPOP3BeforeRules = true
+		}
+		return nil
+	}
+	h.box.DeliverPOP3Message(fakemail.SeedMessage{
+		From: "Alerts <alerts@vendor.test>", To: []string{"alice@example.test"},
+		Subject: "POP3 atomic archive", Body: "Never visible unread in INBOX.",
+		Headers: map[string]string{"Message-ID": "<pop3-atomic-archive@vendor.test>"},
+	})
+	if _, err := h.sync(); err != nil {
+		t.Fatalf("POP3 atomic sync failed: %v", err)
+	}
+	h.svc.beforeExecArrivalRules = nil
+	if !pop3ReaderChecked {
+		t.Fatal("POP3 beforeExecArrivalRules hook did not run")
+	}
+	if sawPOP3BeforeRules {
+		t.Fatal("concurrent reader observed POP3 arrival in INBOX before rules finished")
+	}
+	if m := msgBySubject("POP3 atomic archive"); m.FolderID != archive.ID {
+		t.Fatalf("POP3 atomic archive folder = %s, want Archive", m.FolderID)
+	}
+	if got := takeArrivalSubjects(); len(got) != 0 {
+		t.Fatalf("POP3 atomic archive emitted arrivals %v, want none", got)
+	}
+
 	h.svc.beforeExecArrivalRules = func(_ string, _ []string) error {
 		return errors.New("injected POP3 rule failure")
 	}
