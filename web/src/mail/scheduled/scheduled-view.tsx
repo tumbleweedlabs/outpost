@@ -1,6 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { CalendarClock, FileEdit, Send } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
+import { ListEnd } from '../../components/ui/list-end';
 import { PillarBar } from '../../shell/pillar-frame';
 import { useDateTimePreferences } from '../../lib/date-time';
 import type { MailAccount } from '../api';
@@ -151,38 +152,37 @@ export function ScheduledView({
           <div className="mail-list-empty" role="status">
             <p>Loading scheduled messages…</p>
           </div>
-        ) : query.isError ? (
+        ) : query.isError && !query.data ? (
           <div className="mail-list-empty" role="alert">
             <p>Could not load scheduled messages.</p>
           </div>
-        ) : items.length === 0 ? (
+        ) : items.length === 0 && !query.hasNextPage ? (
           <div className="mail-list-empty">
             <CalendarClock size={20} aria-hidden="true" />
             <p>No scheduled messages.</p>
           </div>
         ) : (
-          <ul className="scheduled-list">
-            {items.map((item) => (
-              <ScheduledRow
-                key={item.id}
-                userID={userID}
-                item={item}
-                account={byID.get(item.account_id)}
-                showAccount={accounts.length > 1}
-                zone={zone}
-              />
-            ))}
-          </ul>
-        )}
-        {query.hasNextPage && (
-          <button
-            type="button"
-            className="secondary-button scheduled-more"
-            disabled={query.isFetchingNextPage}
-            onClick={() => void query.fetchNextPage()}
-          >
-            Show more
-          </button>
+          <>
+            <ul className="scheduled-list">
+              {items.map((item) => (
+                <ScheduledRow
+                  key={item.id}
+                  userID={userID}
+                  item={item}
+                  account={byID.get(item.account_id)}
+                  showAccount={accounts.length > 1}
+                  zone={zone}
+                />
+              ))}
+            </ul>
+            <ListEnd
+              list={query}
+              loading="Loading more scheduled messages…"
+              error="More scheduled messages could not be loaded."
+              end={pages.length > 1 ? 'No more scheduled messages' : undefined}
+              testID="mail-scheduled-list-end"
+            />
+          </>
         )}
       </div>
     </section>

@@ -442,3 +442,93 @@ test('renders halftone/italic draft row and top-of-reader draft card with Resume
     expect(b!.y).toBeLessThan(a!.y);
   }).toPass();
 });
+
+test('auto-loads older drafts on scroll without a Show more button, and recovers from a page failure via Try again', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  for (let i = 1; i <= 102; i++) {
+    const label = String(i).padStart(3, '0');
+    await fakeMail.deliverMessage({
+      mailbox: 'Drafts',
+      from: 'Alice <alice@example.test>',
+      to: ['Samira <samira@studio.example>'],
+      subject: `Paged draft ${label}`,
+      body: `Draft body ${label}`,
+      date: hoursAgo((103 - i) / 60),
+      flags: ['\\Draft', '\\Seen'],
+    });
+  }
+
+  const account = await connectSendingAccount(context, origin, fakeMail);
+  await triggerSync(page, origin, account.id);
+  await expect.poll(async () => (await fetchDraftsView(page, origin)).total_count).toBe(102);
+
+  await page.goto('/mail');
+  const unifiedNav = page.getByRole('navigation', { name: 'Unified views' });
+  await unifiedNav.getByRole('button', { name: /^Drafts\b/u }).click();
+
+  const draftsView = page.getByTestId('mail-drafts-view');
+  const rows = draftsView.getByTestId('mail-draft-row');
+  const listEnd = draftsView.getByTestId('mail-drafts-list-end');
+
+  await expect(draftsView.getByTestId('mail-drafts-count')).toHaveText('102');
+  await expect(rows).toHaveCount(50);
+  await expect(draftsView.getByRole('button', { name: 'Show more' })).toHaveCount(0);
+  await expect(listEnd).toHaveText('Loading more drafts…');
+
+  let page3Cursor: string | null = null;
+  let failPage3 = true;
+  let page3FailureCount = 0;
+
+  await page.route(
+    (url) => url.pathname === '/api/v1/mail/drafts/view' && url.searchParams.has('cursor'),
+    async (route) => {
+      const cursor = route.request().url() ? new URL(route.request().url()).searchParams.get('cursor') : null;
+      if (page3Cursor === null) {
+        const response = await route.fetch();
+        const json = (await response.json()) as { next_cursor?: string | null };
+        page3Cursor = json.next_cursor ?? null;
+        await route.fulfill({ response });
+        return;
+      }
+      if (cursor === page3Cursor && failPage3) {
+        page3FailureCount += 1;
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/problem+json',
+          body: '{"title":"Internal Server Error","status":500}',
+        });
+        return;
+      }
+      await route.continue().catch(() => {});
+    },
+  );
+
+  // Scrolling to the end auto-loads page 2 (50 -> 100 rows) with no manual click.
+  await listEnd.scrollIntoViewIfNeeded();
+  await expect(rows).toHaveCount(100);
+  await expect(listEnd).toHaveText('Loading more drafts…');
+  expect(page3Cursor).toBeTruthy();
+  expect(page3FailureCount).toBe(0);
+
+  // Scrolling to the end of page 2 triggers page 3, which fails: loaded rows stay intact and no retry loop occurs
+  // (QueryClient's default retry: 1 performs 1 initial attempt + 1 retry = 2 failed requests, then stops).
+  await listEnd.scrollIntoViewIfNeeded();
+  await expect(listEnd).toContainText('More drafts could not be loaded.');
+  await expect(listEnd.getByRole('button', { name: 'Try again' })).toBeVisible();
+  await expect(rows).toHaveCount(100);
+  expect(page3FailureCount).toBe(2);
+
+  // Allowing page 3 and clicking Try again loads the remaining 2 drafts and shows end-of-list status.
+  failPage3 = false;
+  await listEnd.getByRole('button', { name: 'Try again' }).click();
+  await expect(rows).toHaveCount(102);
+  await expect(listEnd).toHaveText('No more drafts');
+
+  const ids = await rows.evaluateAll((els) => els.map((el) => el.getAttribute('data-row-id')));
+  expect(new Set(ids).size).toBe(102);
+  await expect(draftsView.getByRole('button', { name: /Paged draft 001/ })).toBeVisible();
+});

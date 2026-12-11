@@ -101,6 +101,4 @@
   .drafts-bulk-discard[data-danger="true"] {
     color: var(--status-err);
   }
-
-  .drafts-more { @apply m-3; }
 }
