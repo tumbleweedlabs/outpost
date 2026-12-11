@@ -1,0 +1,8 @@
+BEGIN:VCARD
+VERSION:3.0
+PRODID:-//Outpost//Test Fixture//EN
+N:Import;Cara;;;
+FN:Cara Import
+EMAIL;TYPE=INTERNET:cara@example.test
+UID:imp-person-1
+END:VCARD
