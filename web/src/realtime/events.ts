@@ -2,10 +2,23 @@ import { EventSourceParserStream, type EventSourceMessage } from 'eventsource-pa
 
 export type ConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'closed';
 
+export const LATEST_SEQ_HEADER = 'X-Outpost-Latest-Seq';
+
+export function parseLatestSeq(raw: string | null | undefined): bigint | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!/^\d+$/u.test(trimmed)) return undefined;
+  return BigInt(trimmed);
+}
+
+export interface EventStreamOpenInfo {
+  readonly latestSeq?: bigint;
+}
+
 export interface EventStreamConnection {
   signal: AbortSignal;
   lastEventID?: string;
-  onOpen: () => void;
+  onOpen: (info?: EventStreamOpenInfo) => void;
   onEvent: (event: EventSourceMessage) => void;
 }
 
@@ -13,7 +26,7 @@ export type EventStreamConnect = (connection: EventStreamConnection) => Promise<
 
 export interface EventStreamListener {
   status: (status: ConnectionStatus) => void;
-  opened: (reconnected: boolean) => void;
+  opened: (reconnected: boolean, info?: EventStreamOpenInfo) => void;
   event: (event: EventSourceMessage) => void;
   ended: () => void;
 }
@@ -77,7 +90,12 @@ export function createEventStreamConnector(options: SSEConnectorOptions): EventS
       throw new Error(unavailableMessage);
     }
 
-    onOpen();
+    const latestSeq = parseLatestSeq(response.headers.get(LATEST_SEQ_HEADER));
+    if (latestSeq !== undefined) {
+      onOpen({ latestSeq });
+    } else {
+      onOpen();
+    }
     const reader = response.body
       .pipeThrough(new TextDecoderStream())
       .pipeThrough(new EventSourceParserStream({ maxBufferSize: 64 * 1024 }))
@@ -133,12 +151,16 @@ export function startEventStream(connect: EventStreamConnect, listener: EventStr
       await connect({
         signal: controller.signal,
         lastEventID,
-        onOpen() {
+        onOpen(info) {
           if (controller.signal.aborted) return;
           const reconnected = status === 'reconnecting';
           connectedAt = performance.now();
           setStatus('connected');
-          listener.opened(reconnected);
+          if (info !== undefined) {
+            listener.opened(reconnected, info);
+          } else {
+            listener.opened(reconnected);
+          }
         },
         onEvent(event) {
           if (controller.signal.aborted) return;

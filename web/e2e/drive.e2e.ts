@@ -2442,4 +2442,192 @@ test.describe('Drive', () => {
     await expect(searchRows).toHaveCount(102);
     await expect(searchListEnd).toHaveText('No more results');
   });
+
+  test('gates initial Drive SSE catch-up on Workspace sequence without redundant quiet refetches', async ({ page, context, origin, dataDir }) => {
+    const folderDir = join(dataDir, 'storage', 'users', 'drive-smoke', 'Files', 'SseGate');
+    await mkdir(folderDir, { recursive: true });
+    await writeFile(join(folderDir, 'Initial.txt'), 'Initial content\n');
+
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    const rootListing = await context.request.get(origin + '/api/v1/drive/items');
+    const filesID = ((await rootListing.json()).items as components['schemas']['Item'][]).find(({ name }) => name === 'Files')!.id;
+    let folderID = '';
+    await expect.poll(async () => {
+      const filesListing = await context.request.get(origin + '/api/v1/drive/items', { params: { parent_id: filesID } });
+      if (!filesListing.ok()) return '';
+      folderID = ((await filesListing.json()).items as components['schemas']['Item'][]).find(({ name }) => name === 'SseGate')?.id ?? '';
+      return folderID;
+    }).not.toBe('');
+
+    const isTargetListing = (rawURL: string) => {
+      const url = new URL(rawURL);
+      return url.pathname === '/api/v1/drive/items'
+        && url.searchParams.get('parent_id') === folderID
+        && url.searchParams.get('folders_only') !== 'true';
+    };
+    const matchEventsStream = (url: URL) => url.pathname === '/api/v1/events';
+
+    const table = page.getByRole('table', { name: 'SseGate list' });
+
+    // 1. Quiet initial load: when nothing changed before SSE opens, Drive must not refetch.
+    // Hold /api/v1/events until both the initial listing and the first /api/v1/me/storage/usage
+    // response have completed, then release SSE and wait for storage-usage's 200ms queueIfStarted
+    // refetch (strictly past Drive's 120ms coalesced refresh delay).
+    let quietListRequests = 0;
+    let quietListSeq: string | null = null;
+    let quietSSESeq: string | null = null;
+    let storageUsageResponses = 0;
+    let markFirstStorageDone!: () => void;
+    const firstStorageDone = new Promise<void>((resolve) => { markFirstStorageDone = resolve; });
+    let resolveStorageBarrier!: () => void;
+    const storageBarrier = new Promise<void>((resolve) => { resolveStorageBarrier = resolve; });
+    let releaseQuietSSE!: () => void;
+    const quietSSEGate = new Promise<void>((resolve) => { releaseQuietSSE = resolve; });
+
+    const onQuietRequest = (req: { url: () => string }) => {
+      if (isTargetListing(req.url())) quietListRequests += 1;
+    };
+    const onQuietResponse = (res: { url: () => string; headers: () => Record<string, string> }) => {
+      const url = new URL(res.url());
+      if (isTargetListing(res.url())) {
+        quietListSeq = res.headers()['x-outpost-latest-seq'] ?? null;
+      } else if (url.pathname === '/api/v1/events') {
+        quietSSESeq = res.headers()['x-outpost-latest-seq'] ?? null;
+      } else if (url.pathname === '/api/v1/me/storage/usage') {
+        storageUsageResponses += 1;
+        if (storageUsageResponses >= 1) markFirstStorageDone();
+        if (storageUsageResponses >= 2) resolveStorageBarrier();
+      }
+    };
+    page.on('request', onQuietRequest);
+    page.on('response', onQuietResponse);
+    await page.route(matchEventsStream, async (route) => {
+      await quietSSEGate;
+      await route.continue().catch(() => {});
+    });
+
+    try {
+      await page.goto('/drive?folder=' + encodeURIComponent(folderID));
+      await expect(table.getByRole('link', { name: 'Initial.txt', exact: true })).toBeVisible();
+      await firstStorageDone;
+      releaseQuietSSE();
+      await storageBarrier;
+    } finally {
+      releaseQuietSSE();
+      page.off('request', onQuietRequest);
+      page.off('response', onQuietResponse);
+      await page.unroute(matchEventsStream);
+    }
+
+    expect(quietListSeq).toBeTruthy();
+    expect(quietSSESeq).toBe(quietListSeq);
+    expect(quietListRequests).toBe(1);
+
+    // 2. Completed initial fetch + Drive mutation before SSE registers: SSE header triggers catch-up.
+    let releaseSSE!: () => void;
+    const sseGate = new Promise<void>((resolve) => { releaseSSE = resolve; });
+    let sseHeld!: () => void;
+    const sseReachedRoute = new Promise<void>((resolve) => { sseHeld = resolve; });
+    let completedPhaseListRequests = 0;
+
+    const onCompletedPhaseReq = (req: { url: () => string }) => {
+      if (isTargetListing(req.url())) completedPhaseListRequests += 1;
+    };
+    page.on('request', onCompletedPhaseReq);
+    await page.route(matchEventsStream, async (route) => {
+      sseHeld();
+      await sseGate;
+      await route.continue().catch(() => {});
+    });
+
+    try {
+      await page.goto('/drive?folder=' + encodeURIComponent(folderID));
+      await expect(table.getByRole('link', { name: 'Initial.txt', exact: true })).toBeVisible();
+      await sseReachedRoute;
+      expect(completedPhaseListRequests).toBe(1);
+
+      // Commit a Drive folder while /api/v1/events is still held before server registration.
+      await post(context, origin, '/drive/items/folders', { parent_id: folderID, name: 'MissedBeforeSSE' });
+      releaseSSE();
+
+      await expect(table.getByRole('link', { name: 'MissedBeforeSSE', exact: true })).toBeVisible();
+      expect(completedPhaseListRequests).toBe(2);
+    } finally {
+      releaseSSE();
+      page.off('request', onCompletedPhaseReq);
+      await page.unroute(matchEventsStream);
+    }
+
+    // 3. In-flight initial fetch + Drive mutation before SSE registers: hold ALL initial
+    // /api/v1/drive/items responses (listing + folder tree) so no Drive query has resolved when
+    // SSE opens, proving the late-response listener catches the stale in-flight snapshot.
+    const matchAnyDriveListing = (url: URL) => url.pathname === '/api/v1/drive/items';
+    let releaseInFlightListings!: () => void;
+    const listingGate = new Promise<void>((resolve) => { releaseInFlightListings = resolve; });
+    let markListingFetched!: () => void;
+    const listingFetchedOnServer = new Promise<void>((resolve) => { markListingFetched = resolve; });
+    let releaseInFlightSSE!: () => void;
+    const inFlightSSEGate = new Promise<void>((resolve) => { releaseInFlightSSE = resolve; });
+    let markSSEOpened!: () => void;
+    const sseOpenedInBrowser = new Promise<void>((resolve) => { markSSEOpened = resolve; });
+    let listingsReleased = false;
+    let targetListingRequestsBeforeRelease = 0;
+
+    const onInFlightResponse = (res: { url: () => string }) => {
+      if (new URL(res.url()).pathname === '/api/v1/events') markSSEOpened();
+    };
+    page.on('response', onInFlightResponse);
+
+    await page.route(
+      matchAnyDriveListing,
+      async (route) => {
+        if (listingsReleased) {
+          await route.continue().catch(() => {});
+          return;
+        }
+        const isTarget = isTargetListing(route.request().url());
+        if (isTarget) targetListingRequestsBeforeRelease += 1;
+        const response = await route.fetch();
+        if (isTarget) markListingFetched();
+        await listingGate;
+        await route.fulfill({ response }).catch(() => {});
+      },
+    );
+    await page.route(matchEventsStream, async (route) => {
+      await inFlightSSEGate;
+      await route.continue().catch(() => {});
+    });
+
+    try {
+      const gotoPromise = page.goto('/drive?folder=' + encodeURIComponent(folderID));
+      await listingFetchedOnServer;
+
+      // Commit a Drive folder AFTER the initial listing snapshot ran on the server
+      // but BEFORE /api/v1/events registers on the server.
+      await post(context, origin, '/drive/items/folders', { parent_id: folderID, name: 'MissedDuringInFlight' });
+      releaseInFlightSSE();
+      await sseOpenedInBrowser;
+
+      // Because no Drive query had resolved when SSE opened, SSE must not have canceled
+      // or retried the held listing yet.
+      expect(targetListingRequestsBeforeRelease).toBe(1);
+
+      // Now deliver the stale in-flight listing responses to the browser; the sequence
+      // listener detects the stale snapshot and queues a catch-up refetch.
+      listingsReleased = true;
+      releaseInFlightListings();
+      await gotoPromise;
+
+      await expect(table.getByRole('link', { name: 'MissedDuringInFlight', exact: true })).toBeVisible();
+    } finally {
+      listingsReleased = true;
+      releaseInFlightSSE();
+      releaseInFlightListings();
+      page.off('response', onInFlightResponse);
+      await page.unroute(matchEventsStream);
+      await page.unroute(matchAnyDriveListing);
+    }
+  });
 });

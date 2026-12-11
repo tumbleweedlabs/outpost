@@ -266,10 +266,31 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	pingTicker := h.clock.NewTicker(h.pingInterval)
 	defer pingTicker.Stop()
 
+	// Read the Workspace's latest sequence AFTER registering sub so any commit
+	// producing a higher sequence is guaranteed to fan out to sub.send.
+	var latestSeqHeader string
+	if lsp, ok := h.replayer.(latestSeqProvider); ok {
+		seq, err := lsp.LatestSeq(streamCtx, principal.WorkspaceID)
+		if err != nil {
+			if streamCtx.Err() != nil {
+				return
+			}
+			h.logger.ErrorContext(r.Context(), "sse latest seq failed", "workspace_id", principal.WorkspaceID, "error", err)
+		} else {
+			latestSeqHeader = strconv.FormatInt(seq, 10)
+		}
+	}
+	if streamCtx.Err() != nil {
+		return
+	}
+
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if latestSeqHeader != "" {
+		w.Header().Set(wsync.HeaderLatestSeq, latestSeqHeader)
+	}
 	w.WriteHeader(http.StatusOK)
 
 	rc := http.NewResponseController(w)

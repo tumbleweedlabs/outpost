@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"net/http"
+	"strconv"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -19,6 +20,7 @@ type listDriveTrashInput struct {
 
 type listDriveTrashOutput struct {
 	CacheControl string `header:"Cache-Control"`
+	LatestSeq    string `header:"X-Outpost-Latest-Seq" doc:"Latest workspace_changes sequence number visible in this Trash listing snapshot."`
 	Body         drive.TrashListing
 }
 
@@ -44,7 +46,11 @@ func registerDriveTrash(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, mapDriveError(ctx, deps, err)
 		}
-		return &listDriveTrashOutput{CacheControl: "private, no-store", Body: listing}, nil
+		return &listDriveTrashOutput{
+			CacheControl: "private, no-store",
+			LatestSeq:    strconv.FormatInt(listing.LatestSeq, 10),
+			Body:         listing,
+		}, nil
 	})
 
 	trash := driveWriteOperation("trashDriveItems", http.MethodPost, driveTrashPath, "Move a Drive selection to Trash")

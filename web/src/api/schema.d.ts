@@ -22144,6 +22144,7 @@ export interface operations {
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    "X-Outpost-Latest-Seq"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -22627,6 +22628,7 @@ export interface operations {
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    "X-Outpost-Latest-Seq"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -23968,6 +23970,7 @@ export interface operations {
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    "X-Outpost-Latest-Seq"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -24031,6 +24034,7 @@ export interface operations {
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    "X-Outpost-Latest-Seq"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -24564,6 +24568,8 @@ export interface operations {
                     "Cache-Control"?: string;
                     /** @description Always no to disable reverse-proxy buffering. */
                     "X-Accel-Buffering"?: string;
+                    /** @description Latest workspace_changes sequence number for the authenticated Workspace observed right after this SSE stream registered. */
+                    "X-Outpost-Latest-Seq"?: string;
                     [name: string]: unknown;
                 };
                 content: {

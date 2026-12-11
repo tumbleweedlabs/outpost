@@ -1,7 +1,8 @@
 import { useInfiniteQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
 import { apiClient } from '../api/client';
-import { APIError, requireData } from '../api/result';
+import { APIError } from '../api/result';
 import type { components } from '../api/schema';
+import { requireDriveData } from '../realtime/drive-seq';
 
 export type Item = components['schemas']['Item'];
 type Listing = components['schemas']['Listing'];
@@ -24,9 +25,12 @@ export function useListing(userID: string, folder: string | undefined, foldersOn
     retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
     refetchInterval: (query) => isIndexing(query.state.error) ? 1000 : false,
     getNextPageParam: (page) => page.next_cursor ?? undefined,
-    queryFn: async ({ signal, pageParam }): Promise<Listing> => requireData(await apiClient.GET('/api/v1/drive/items', {
-      signal,
-      params: { query: { parent_id: folder, folders_only: foldersOnly, cursor: pageParam, ...options } },
-    })),
+    queryFn: async ({ client, queryKey, signal, pageParam }): Promise<Listing> => requireDriveData(
+      await apiClient.GET('/api/v1/drive/items', {
+        signal,
+        params: { query: { parent_id: folder, folders_only: foldersOnly, cursor: pageParam, ...options } },
+      }),
+      { client, queryKey, isNextPage: pageParam !== undefined, signal },
+    ),
   });
 }

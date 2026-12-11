@@ -21,7 +21,12 @@ export function AttachmentPicker({ userID, initialQuery, error, pending, close, 
     queryKey: ['drive', userID, 'search', 'attachment-picker', value.trim()],
     initialPageParam: undefined,
     getNextPageParam: (page) => page.next_cursor ?? undefined,
-    queryFn: ({ signal, pageParam }) => searchAttachmentImages(value, signal, pageParam),
+    queryFn: ({ client, queryKey, signal, pageParam }) => searchAttachmentImages(
+      value,
+      signal,
+      pageParam,
+      { client, queryKey, isNextPage: pageParam !== undefined },
+    ),
   });
   const results = images.data?.pages.flatMap((page) => (page.items ?? []).filter((item) => item !== null)) ?? [];
   const showResults = results.length > 0 || images.hasNextPage || images.isFetchingNextPage || images.isFetchNextPageError;
