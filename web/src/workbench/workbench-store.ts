@@ -14,11 +14,32 @@ import type { TaskQuickAddPrefill } from '../tasks/quick-add';
 export type WorkbenchTab = 'tasks' | 'scratchpad';
 
 export const WORKBENCH_PHONE_MEDIA_QUERY = '(max-width: 767px)';
+export const WORKBENCH_DOCK_MIN_VIEWPORT = 1440;
 export const WORKBENCH_DEFAULT_WIDTH = 360;
 export const WORKBENCH_MIN_WIDTH = 300;
 export const WORKBENCH_MAX_WIDTH = 560;
 export const WORKBENCH_MAX_VIEWPORT_RATIO = 0.5;
 export const WORKBENCH_DRAWER_ID = 'workbench-drawer';
+
+export interface WorkbenchDockState {
+  open: boolean;
+  isPhone: boolean;
+  pinned: boolean;
+  viewportWidth: number;
+}
+
+export function canDockWorkbench(viewportWidth: number): boolean {
+  return Number.isFinite(viewportWidth) && viewportWidth >= WORKBENCH_DOCK_MIN_VIEWPORT;
+}
+
+export function isWorkbenchDocked({
+  open,
+  isPhone,
+  pinned,
+  viewportWidth,
+}: WorkbenchDockState): boolean {
+  return open && !isPhone && pinned && canDockWorkbench(viewportWidth);
+}
 
 export interface WorkbenchWidthBounds {
   min: number;
@@ -55,6 +76,80 @@ export function effectiveWorkbenchTab(preferredTab: WorkbenchTab, pathname: stri
 
 export function workbenchWidthStorageKey(userID: string): string {
   return `outpost:workbench-width:${userID}`;
+}
+
+export function workbenchPinnedStorageKey(userID: string): string {
+  return `outpost:workbench-pinned:${userID}`;
+}
+
+export function workbenchPinnedOpenStorageKey(userID: string): string {
+  return `outpost:workbench-pinned-open:${userID}`;
+}
+
+function defaultStorage(): Storage | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+export function readStoredWorkbenchPinned(
+  userID: string,
+  storage: Pick<Storage, 'getItem'> | null = defaultStorage(),
+): boolean {
+  if (!userID || !storage) return false;
+  try {
+    return storage.getItem(workbenchPinnedStorageKey(userID)) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function readStoredWorkbenchPinnedOpen(
+  userID: string,
+  storage: Pick<Storage, 'getItem'> | null = defaultStorage(),
+): boolean {
+  if (!userID || !storage) return false;
+  try {
+    return storage.getItem(workbenchPinnedOpenStorageKey(userID)) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function writeStoredWorkbenchPinned(
+  userID: string,
+  pinned: boolean,
+  storage: Pick<Storage, 'setItem' | 'removeItem'> | null = defaultStorage(),
+): void {
+  if (!userID || !storage) return;
+  try {
+    if (pinned) {
+      storage.setItem(workbenchPinnedStorageKey(userID), '1');
+    } else {
+      storage.removeItem(workbenchPinnedStorageKey(userID));
+    }
+  } catch {
+    // Browser storage is a convenience; Workbench still works without it.
+  }
+}
+
+export function writeStoredWorkbenchPinnedOpen(
+  userID: string,
+  open: boolean | null,
+  storage: Pick<Storage, 'setItem' | 'removeItem'> | null = defaultStorage(),
+): void {
+  if (!userID || !storage) return;
+  try {
+    if (open === null) {
+      storage.removeItem(workbenchPinnedOpenStorageKey(userID));
+    } else {
+      storage.setItem(workbenchPinnedOpenStorageKey(userID), open ? '1' : '0');
+    }
+  } catch {
+    // Browser storage is a convenience; Workbench still works without it.
+  }
 }
 
 export function workbenchWidthBounds(viewportWidth: number): WorkbenchWidthBounds {
@@ -165,9 +260,20 @@ export interface SetWorkbenchWidthOptions {
   storage?: Pick<Storage, 'setItem' | 'removeItem'> | null;
 }
 
+export interface WorkbenchHydrateOptions {
+  viewportWidth?: number;
+  isPhone?: boolean;
+}
+
+export interface WorkbenchPinStorageOptions {
+  userID?: string | null;
+  storage?: Pick<Storage, 'setItem' | 'removeItem'> | null;
+}
+
 interface WorkbenchStoreState {
   userID: string | null;
   open: boolean;
+  pinned: boolean;
   activeTab: WorkbenchTab;
   width: number;
   openTaskRef: string | null;
@@ -176,43 +282,198 @@ interface WorkbenchStoreState {
   phoneQuickAddOpen: boolean;
   phoneQuickAddSeed: string;
   phoneQuickAddPrefill: TaskQuickAddPrefill | null;
-  hydrateUser: (userID: string, storage?: Pick<Storage, 'getItem'> | null) => void;
-  setOpen: (open: boolean) => void;
-  openWorkbench: (tab?: WorkbenchTab) => void;
-  closeWorkbench: () => void;
-  toggle: (phone?: boolean) => void;
+  hydrateUser: (
+    userID: string,
+    storage?: Pick<Storage, 'getItem'> | null,
+    options?: WorkbenchHydrateOptions,
+  ) => void;
+  setOpen: (open: boolean, options?: WorkbenchPinStorageOptions) => void;
+  setPinned: (pinned: boolean, options?: WorkbenchPinStorageOptions) => void;
+  togglePinned: (options?: WorkbenchPinStorageOptions) => void;
+  openWorkbench: (tab?: WorkbenchTab, options?: WorkbenchPinStorageOptions) => void;
+  closeWorkbench: (options?: WorkbenchPinStorageOptions) => void;
+  toggle: (phone?: boolean, options?: WorkbenchPinStorageOptions) => void;
   setActiveTab: (tab: WorkbenchTab) => void;
   setWidth: (width: number, options?: SetWorkbenchWidthOptions) => void;
   resetWidth: (options?: Pick<SetWorkbenchWidthOptions, 'userID' | 'storage'>) => void;
   setOpenTaskRef: (ref: string | null) => void;
   setAddToTaskPickerOpen: (open: boolean) => void;
-  requestQuickAdd: (seed?: CreateActionSeed | TaskQuickAddPrefill, phone?: boolean) => void;
+  requestQuickAdd: (
+    seed?: CreateActionSeed | TaskQuickAddPrefill,
+    phone?: boolean,
+    options?: WorkbenchPinStorageOptions,
+  ) => void;
   clearQuickAddRequest: (id?: number) => void;
   closePhoneQuickAdd: () => void;
   reset: (forUserID?: string) => void;
 }
 
-export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
-  userID: null,
-  open: false,
-  activeTab: 'tasks',
-  width: WORKBENCH_DEFAULT_WIDTH,
-  openTaskRef: null,
-  addToTaskPickerOpen: false,
-  quickAddRequest: null,
-  phoneQuickAddOpen: false,
-  phoneQuickAddSeed: '',
-  phoneQuickAddPrefill: null,
-  hydrateUser: (userID, storage) => {
-    const storedWidth = readStoredWorkbenchWidth(userID, storage);
-    const prevUserID = get().userID;
-    const switchingUser = prevUserID !== null && prevUserID !== userID;
-    if (switchingUser) {
+export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => {
+  const persistPinnedOpenIfPinned = (open: boolean, options?: WorkbenchPinStorageOptions) => {
+    const state = get();
+    if (!state.pinned) return;
+    const effectiveUser = options?.userID ?? state.userID;
+    if (!effectiveUser) return;
+    writeStoredWorkbenchPinnedOpen(effectiveUser, open, options?.storage);
+  };
+
+  return {
+    userID: null,
+    open: false,
+    pinned: false,
+    activeTab: 'tasks',
+    width: WORKBENCH_DEFAULT_WIDTH,
+    openTaskRef: null,
+    addToTaskPickerOpen: false,
+    quickAddRequest: null,
+    phoneQuickAddOpen: false,
+    phoneQuickAddSeed: '',
+    phoneQuickAddPrefill: null,
+    hydrateUser: (userID, storage, options) => {
+      const storedWidth = readStoredWorkbenchWidth(userID, storage);
+      const storedPinned = readStoredWorkbenchPinned(userID, storage);
+      const storedPinnedOpen = readStoredWorkbenchPinnedOpen(userID, storage);
+      const viewportWidth = options?.viewportWidth ?? currentViewportWidth();
+      const isPhone = options?.isPhone ?? isPhoneViewport();
+      const shouldAutoOpen =
+        storedPinned && storedPinnedOpen && canDockWorkbench(viewportWidth) && !isPhone;
+      const prevUserID = get().userID;
+      const switchingUser = prevUserID !== null && prevUserID !== userID;
+      if (switchingUser) {
+        set({
+          userID,
+          open: shouldAutoOpen,
+          pinned: storedPinned,
+          activeTab: 'tasks',
+          width: storedWidth,
+          openTaskRef: null,
+          addToTaskPickerOpen: false,
+          quickAddRequest: null,
+          phoneQuickAddOpen: false,
+          phoneQuickAddSeed: '',
+          phoneQuickAddPrefill: null,
+        });
+        return;
+      }
+      if (prevUserID === null) {
+        set({
+          userID,
+          open: shouldAutoOpen,
+          pinned: storedPinned,
+          width: storedWidth,
+        });
+        return;
+      }
       set({
         userID,
-        open: false,
-        activeTab: 'tasks',
+        pinned: storedPinned,
         width: storedWidth,
+      });
+    },
+    setOpen: (open, options) => {
+      if (!open && get().open) restoreFocusFromWorkbench();
+      persistPinnedOpenIfPinned(open, options);
+      set({ open });
+    },
+    setPinned: (pinned, options) => {
+      const effectiveUser = options?.userID ?? get().userID;
+      if (effectiveUser) {
+        if (pinned) {
+          writeStoredWorkbenchPinned(effectiveUser, true, options?.storage);
+          writeStoredWorkbenchPinnedOpen(effectiveUser, get().open, options?.storage);
+        } else {
+          writeStoredWorkbenchPinned(effectiveUser, false, options?.storage);
+          writeStoredWorkbenchPinnedOpen(effectiveUser, null, options?.storage);
+        }
+      }
+      set({ pinned });
+    },
+    togglePinned: (options) => {
+      get().setPinned(!get().pinned, options);
+    },
+    openWorkbench: (tab, options) => {
+      persistPinnedOpenIfPinned(true, options);
+      set((state) => ({
+        open: true,
+        activeTab: tab ?? state.activeTab,
+      }));
+    },
+    closeWorkbench: (options) => {
+      if (get().open) restoreFocusFromWorkbench();
+      persistPinnedOpenIfPinned(false, options);
+      set({ open: false });
+    },
+    toggle: (phone, options) => {
+      const isPhone = phone ?? isPhoneViewport();
+      if (isPhone) return;
+      const nextOpen = !get().open;
+      if (!nextOpen) restoreFocusFromWorkbench();
+      persistPinnedOpenIfPinned(nextOpen, options);
+      set({ open: nextOpen });
+    },
+    setActiveTab: (activeTab) => set({ activeTab }),
+    setWidth: (width, options) => {
+      const viewport = options?.viewportWidth ?? currentViewportWidth();
+      const clamped = clampWorkbenchWidth(width, viewport);
+      if (options?.persist) {
+        const effectiveUser = options.userID ?? get().userID;
+        if (effectiveUser) {
+          writeStoredWorkbenchWidth(effectiveUser, clamped, options.storage);
+        }
+      }
+      set({ width: clamped });
+    },
+    resetWidth: (options) => {
+      const effectiveUser = options?.userID ?? get().userID;
+      if (effectiveUser) {
+        writeStoredWorkbenchWidth(effectiveUser, null, options?.storage);
+      }
+      set({ width: WORKBENCH_DEFAULT_WIDTH });
+    },
+    setOpenTaskRef: (openTaskRef) => set({ openTaskRef }),
+    setAddToTaskPickerOpen: (addToTaskPickerOpen) => set({ addToTaskPickerOpen }),
+    requestQuickAdd: (seed, phone, options) => {
+      const isPhone = phone ?? isPhoneViewport();
+      const id = ++nextRequestSeq;
+      const prefill = normalizeQuickAddPrefill(seed);
+      if (isPhone) {
+        set({
+          phoneQuickAddOpen: true,
+          phoneQuickAddSeed: prefill?.title ?? '',
+          phoneQuickAddPrefill: prefill ?? null,
+        });
+        return;
+      }
+      persistPinnedOpenIfPinned(true, options);
+      set({
+        open: true,
+        activeTab: 'tasks',
+        quickAddRequest: { id, seed: prefill?.title, prefill },
+      });
+    },
+    clearQuickAddRequest: (id) =>
+      set((state) => {
+        if (!state.quickAddRequest) return state;
+        if (id !== undefined && state.quickAddRequest.id !== id) return state;
+        return { quickAddRequest: null };
+      }),
+    closePhoneQuickAdd: () =>
+      set({
+        phoneQuickAddOpen: false,
+        phoneQuickAddSeed: '',
+        phoneQuickAddPrefill: null,
+      }),
+    reset: (forUserID) => {
+      // When switching directly from user A to user B in one render, React runs
+      // user B's layout effect (hydrateUser) before user A's passive cleanup.
+      // Ignoring a stale cleanup for user A preserves user B's hydrated width and pin state.
+      if (forUserID !== undefined && get().userID !== forUserID) return;
+      set({
+        userID: null,
+        open: false,
+        pinned: false,
+        activeTab: 'tasks',
+        width: WORKBENCH_DEFAULT_WIDTH,
         openTaskRef: null,
         addToTaskPickerOpen: false,
         quickAddRequest: null,
@@ -220,103 +481,9 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         phoneQuickAddSeed: '',
         phoneQuickAddPrefill: null,
       });
-      return;
-    }
-    set({
-      userID,
-      width: storedWidth,
-    });
-  },
-  setOpen: (open) => {
-    if (!open && get().open) restoreFocusFromWorkbench();
-    set({ open });
-  },
-  openWorkbench: (tab) =>
-    set((state) => ({
-      open: true,
-      activeTab: tab ?? state.activeTab,
-    })),
-  closeWorkbench: () => {
-    if (get().open) restoreFocusFromWorkbench();
-    set({ open: false });
-  },
-  toggle: (phone) => {
-    const isPhone = phone ?? isPhoneViewport();
-    if (isPhone) return;
-    const nextOpen = !get().open;
-    if (!nextOpen) restoreFocusFromWorkbench();
-    set({ open: nextOpen });
-  },
-  setActiveTab: (activeTab) => set({ activeTab }),
-  setWidth: (width, options) => {
-    const viewport = options?.viewportWidth ?? currentViewportWidth();
-    const clamped = clampWorkbenchWidth(width, viewport);
-    if (options?.persist) {
-      const effectiveUser = options.userID ?? get().userID;
-      if (effectiveUser) {
-        writeStoredWorkbenchWidth(effectiveUser, clamped, options.storage);
-      }
-    }
-    set({ width: clamped });
-  },
-  resetWidth: (options) => {
-    const effectiveUser = options?.userID ?? get().userID;
-    if (effectiveUser) {
-      writeStoredWorkbenchWidth(effectiveUser, null, options?.storage);
-    }
-    set({ width: WORKBENCH_DEFAULT_WIDTH });
-  },
-  setOpenTaskRef: (openTaskRef) => set({ openTaskRef }),
-  setAddToTaskPickerOpen: (addToTaskPickerOpen) => set({ addToTaskPickerOpen }),
-  requestQuickAdd: (seed, phone) => {
-    const isPhone = phone ?? isPhoneViewport();
-    const id = ++nextRequestSeq;
-    const prefill = normalizeQuickAddPrefill(seed);
-    if (isPhone) {
-      set({
-        phoneQuickAddOpen: true,
-        phoneQuickAddSeed: prefill?.title ?? '',
-        phoneQuickAddPrefill: prefill ?? null,
-      });
-      return;
-    }
-    set({
-      open: true,
-      activeTab: 'tasks',
-      quickAddRequest: { id, seed: prefill?.title, prefill },
-    });
-  },
-  clearQuickAddRequest: (id) =>
-    set((state) => {
-      if (!state.quickAddRequest) return state;
-      if (id !== undefined && state.quickAddRequest.id !== id) return state;
-      return { quickAddRequest: null };
-    }),
-  closePhoneQuickAdd: () =>
-    set({
-      phoneQuickAddOpen: false,
-      phoneQuickAddSeed: '',
-      phoneQuickAddPrefill: null,
-    }),
-  reset: (forUserID) => {
-    // When switching directly from user A to user B in one render, React runs
-    // user B's layout effect (hydrateUser) before user A's passive cleanup.
-    // Ignoring a stale cleanup for user A preserves user B's hydrated width.
-    if (forUserID !== undefined && get().userID !== forUserID) return;
-    set({
-      userID: null,
-      open: false,
-      activeTab: 'tasks',
-      width: WORKBENCH_DEFAULT_WIDTH,
-      openTaskRef: null,
-      addToTaskPickerOpen: false,
-      quickAddRequest: null,
-      phoneQuickAddOpen: false,
-      phoneQuickAddSeed: '',
-      phoneQuickAddPrefill: null,
-    });
-  },
-}));
+    },
+  };
+});
 
 /** Toggles Workbench open/closed on desktop (no-op on phone `<768px`). */
 export function requestToggleWorkbench(): void {

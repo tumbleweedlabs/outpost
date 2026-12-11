@@ -49,15 +49,65 @@ import './notes.css';
 
 const notesPillar = pillars.find((pillar) => pillar.path === '/notes')!;
 
-/** Below this width the folders pane folds into a picker at the top of the note list. */
+/** Below this `#workspace-main` width (matching 1100px minus the 56px collapsed rail),
+ * the folders pane folds into a picker at the top of the note list. Measuring the
+ * real container width also intentionally folds the folders pane when an expanded
+ * Navigation Rail (176px) leaves `< 1044px` at 1100–1220px window widths instead of
+ * squeezing three panes. */
+const NARROW_MAIN_WIDTH = 1044;
+/** Fallback viewport query used only before `#workspace-main` is mounted. */
 const narrowQuery = '(width < 1100px)';
 /** Below this width Notes shows one screen at a time: folders, the list, or the note. */
 const phoneQuery = '(width < 768px)';
 
+function readWorkspaceMainWidth(): number | null {
+  if (typeof document === 'undefined') return null;
+  const main = document.getElementById('workspace-main');
+  if (!main) return null;
+  const width = main.getBoundingClientRect().width;
+  return width > 0 ? width : null;
+}
+
+function useWorkspaceMainNarrow(): { narrow: boolean; ready: boolean } {
+  const mediaNarrow = useMediaQuery(narrowQuery);
+  const [measuredNarrow, setMeasuredNarrow] = useState<boolean | null>(() => {
+    const width = readWorkspaceMainWidth();
+    return width === null ? null : width < NARROW_MAIN_WIDTH;
+  });
+  const [layoutChecked, setLayoutChecked] = useState(() => measuredNarrow !== null);
+
+  useLayoutEffect(() => {
+    const main = document.getElementById('workspace-main');
+    if (!main) {
+      setMeasuredNarrow(null);
+      setLayoutChecked(true);
+      return;
+    }
+    const update = (width: number) => {
+      if (width > 0) {
+        setMeasuredNarrow(width < NARROW_MAIN_WIDTH);
+      }
+    };
+    update(main.getBoundingClientRect().width);
+    setLayoutChecked(true);
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const inlineSize = entry.borderBoxSize?.[0]?.inlineSize;
+        update(inlineSize ?? entry.contentRect.width);
+      }
+    });
+    observer.observe(main);
+    return () => observer.disconnect();
+  }, []);
+
+  return { narrow: measuredNarrow ?? mediaNarrow, ready: layoutChecked };
+}
+
 export function NotesPage({ userID, search }: { userID: string; search: NoteSearchParams }) {
   const { noteId: routeNoteID } = useParams({ strict: false });
   const openingLine = useSearch({ strict: false, select: (value) => value.line });
-  const narrow = useMediaQuery(narrowQuery);
+  const { narrow, ready: narrowReady } = useWorkspaceMainNarrow();
   const phone = useMediaQuery(phoneQuery);
   const arrivedBare = !routeNoteID && Object.values(search).every((value) => value === undefined);
   const [warmResume, setWarmResume] = useState<{ note: string; in?: string } | undefined>(() => {
@@ -613,10 +663,10 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   }, [userID, noteID, search.in]);
   const resumed = useRef(false);
   useLayoutEffect(() => {
-    if (resumed.current || !warmResume || !arrivedBare || narrow) return;
+    if (resumed.current || !warmResume || !arrivedBare || !narrowReady || narrow) return;
     resumed.current = true;
     void navigate({ to: '/notes/$noteId', params: { noteId: warmResume.note }, search: { in: warmResume.in }, replace: true });
-  }, [warmResume, arrivedBare, narrow, navigate]);
+  }, [warmResume, arrivedBare, narrowReady, narrow, navigate]);
   // Revalidate a warm-resumed note in the background so a note trashed or moved
   // out of Notes (for example from Drive or another tab) falls back to the most
   // recent valid note just like the cold `noteToResume` path.
@@ -641,7 +691,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     return () => abort.abort();
   }, [userID, router, navigate]);
   useEffect(() => {
-    if (resumed.current || !foldersQuery.isSuccess) return;
+    if (resumed.current || !foldersQuery.isSuccess || !narrowReady) return;
     resumed.current = true;
     const pending = useCreateRegistry.getState().pendingRequest;
     if (pending && pending.action.startsWith('notes.')) return;
@@ -653,7 +703,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
       void navigate({ to: '/notes/$noteId', params: { noteId: last.note }, search: { in: last.in }, replace: true });
     }).catch(() => { /* Stay on the list. */ });
     return () => abort.abort();
-  }, [foldersQuery.isSuccess, arrivedBare, narrow, root, userID, router, navigate]);
+  }, [foldersQuery.isSuccess, narrowReady, arrivedBare, narrow, root, userID, router, navigate]);
 
   function openNote(id: string, replace = false) {
     return navigate({ to: '/notes/$noteId', params: { noteId: id }, search: { in: search.in }, replace });
