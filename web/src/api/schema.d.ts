@@ -9973,10 +9973,14 @@ export interface components {
             address_book?: string;
             /** @description Address Book identifier when source is contact. */
             address_book_id?: string;
+            /** @description Contact aliases and alternate name parts when source is contact. */
+            aliases?: string[];
             /** @description Contact identifier when source is contact. */
             contact_id?: string;
             /** @description Display name, empty when none is known. */
             name: string;
+            /** @description Contact organization when source is contact. */
+            organization?: string;
             /**
              * @description contact for a saved Contact, correspondent for someone the User wrote to or heard from.
              * @enum {string}
