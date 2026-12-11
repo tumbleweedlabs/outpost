@@ -24,6 +24,9 @@ func (d calDAVRequest) report(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if d.isVirtualCalendar() {
+		return d.reportVirtual(w, r, doc)
+	}
 	var handler func(context.Context, *sqlcgen.Queries, sqlcgen.Calendar) (MultiStatus, error)
 	switch doc.XMLName {
 	case calDAVProperty("calendar-query").XMLName:

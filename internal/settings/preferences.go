@@ -16,6 +16,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/notemeta"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+	"github.com/tumbleweedlabs/outpost/internal/virtualdav"
 )
 
 const (
@@ -29,110 +30,116 @@ type NotesAttachmentDestination struct {
 }
 
 type Preferences struct {
-	Theme                        string                     `json:"theme"`
-	Mode                         string                     `json:"mode"`
-	Surface                      string                     `json:"surface"`
-	BadgeMode                    string                     `json:"badge_mode" enum:"count,dot,off" doc:"Workspace-wide badge style for Mail, Tasks, and the Workbench button."`
-	DriveLayout                  string                     `json:"drive_layout" enum:"list,grid" doc:"Default Drive layout for folders without a media default or saved override."`
-	DriveRootLayout              string                     `json:"drive_root_layout" enum:"default,list,grid" doc:"Layout override for All Files."`
-	NotesLayout                  string                     `json:"notes_layout" enum:"compact,comfortable"`
-	NotesSort                    string                     `json:"notes_sort" enum:"modified,name,created"`
-	NotesEditorWidth             string                     `json:"notes_editor_width" enum:"standard,wide,full" doc:"Reading column width for Notes, standalone Drive Markdown, and full-pane Scratchpad."`
-	NotesAttachmentDestination   NotesAttachmentDestination `json:"notes_attachment_destination"`
-	NotesAutoUpdateLinks         bool                       `json:"notes_auto_update_links" doc:"Update incoming links when renaming or moving items in Outpost."`
-	NotesAttachmentSyntax        string                     `json:"notes_attachment_syntax" enum:"wiki,markdown"`
-	NotesTemplatesFolderID       string                     `json:"notes_templates_folder_id,omitempty" doc:"Drive folder holding Markdown templates."`
-	CalendarWeekStart            string                     `json:"calendar_week_start" enum:"sunday,monday"`
-	CalendarTimeFormat           string                     `json:"calendar_time_format" enum:"12h,24h"`
-	CalendarTimezone             string                     `json:"calendar_timezone" doc:"IANA time zone name. An empty string uses the browser time zone."`
-	DateFormat                   string                     `json:"date_format" enum:"auto,mdy,dmy,ymd" doc:"Date display format across the Workspace: auto (browser locale), mdy (MM/DD/YYYY), dmy (DD/MM/YYYY), or ymd (YYYY-MM-DD)."`
-	CalendarBirthdaysEnabled     bool                       `json:"calendar_birthdays_enabled" doc:"Enable the local read-only Birthdays Calendar in Settings."`
-	CalendarBirthdaysVisible     bool                       `json:"calendar_birthdays_visible" doc:"Show the Birthdays Calendar on the Calendar grid when enabled."`
-	CalendarTasksEnabled         bool                       `json:"calendar_tasks_enabled" doc:"Enable the local read-only Tasks Calendar in Settings."`
-	CalendarTasksVisible         bool                       `json:"calendar_tasks_visible" doc:"Show the Tasks Calendar on the Calendar grid when enabled."`
-	CalendarDesktopNotifications bool                       `json:"calendar_desktop_notifications" doc:"Allow desktop Calendar reminders while an Outpost tab is open and browser permission is granted."`
-	CalendarDefaultID            string                     `json:"calendar_default_id,omitempty" doc:"Default Calendar ID for new events and email invitations. Empty uses the first writable Calendar."`
-	MailLayout                   string                     `json:"mail_layout" enum:"right_split,bottom_split,list" doc:"Desktop Email reading-pane layout."`
-	MailDensity                  string                     `json:"mail_density" enum:"compact,comfortable" doc:"Email message list row density."`
-	MailConversationGrouping     bool                       `json:"mail_conversation_grouping" doc:"Group replies into conversations in Email."`
-	MailMarkReadDelay            string                     `json:"mail_mark_read_delay" enum:"short_pause,immediate,manual" doc:"When opening an unread email marks it read."`
-	MailMarkReadOnTrash          bool                       `json:"mail_mark_read_on_trash" doc:"Mark unread messages as read when moving them to Trash."`
-	MailMarkReadOnArchive        bool                       `json:"mail_mark_read_on_archive" doc:"Mark unread messages as read when archiving them."`
-	MailMarkReadOnMove           bool                       `json:"mail_mark_read_on_move" doc:"Mark unread messages as read when moving them to another folder."`
-	MailUndoSendSeconds          int                        `json:"mail_undo_send_seconds" enum:"0,5,10,30" doc:"Undo Send hold duration in seconds (0, 5, 10, or 30)."`
-	MailBadgeMode                string                     `json:"mail_badge_mode" enum:"count,dot,off" doc:"Deprecated synced alias for badge_mode."`
-	MailTabTitleCount            bool                       `json:"mail_tab_title_count" doc:"Show the Unified Inbox unread count in the browser tab title."`
-	MailDesktopNotifications     bool                       `json:"mail_desktop_notifications" doc:"Allow desktop Email notifications while an Outpost tab is open and browser permission is granted."`
-	MailInviteCalendarID         string                     `json:"mail_invite_calendar_id,omitempty" doc:"Last Calendar chosen when answering an email invitation."`
-	MailStartupAccountID         string                     `json:"mail_startup_account_id,omitempty" doc:"Mail Account ID whose Inbox opens on fresh arrival in Email, and whose default identity is used for new messages. Empty means All Inboxes."`
-	TasksAutoArchive             string                     `json:"tasks_auto_archive" enum:"1w,2w,1m,never" doc:"Auto-archive finished tasks in Done after this duration, or never."`
-	TasksDefaultTimedReminder    string                     `json:"tasks_default_timed_reminder" enum:"none,at_time,5m,15m,30m,60m,1d" doc:"Default reminder for new tasks with a due time."`
-	TasksDefaultDateReminder     string                     `json:"tasks_default_date_reminder" enum:"none,on_day,day_before" doc:"Default reminder for new date-only tasks."`
-	TasksDateReminderTime        string                     `json:"tasks_date_reminder_time" pattern:"^([01][0-9]|2[0-3]):[0-5][0-9]$" doc:"Floating local clock time (HH:MM) for date-only task reminders."`
-	TasksFloatShown              bool                       `json:"tasks_float_shown" doc:"Legacy (replaced by workbench_task_*); kept for backward compatibility."`
-	TasksFloatSource             string                     `json:"tasks_float_source" doc:"Legacy (replaced by workbench_task_*); kept for backward compatibility."`
-	TasksDesktopNotifications    bool                       `json:"tasks_desktop_notifications" doc:"Allow desktop Task reminders while an Outpost tab is open and browser permission is granted."`
-	TasksBadgeMode               string                     `json:"tasks_badge_mode" enum:"count,dot,off" doc:"Deprecated synced alias for badge_mode."`
-	WorkbenchTaskScope           string                     `json:"workbench_task_scope" enum:"columns,today,upcoming" doc:"Task list scope shown in Workbench: columns, today, or upcoming."`
-	WorkbenchTaskColumns         []string                   `json:"workbench_task_columns" nullable:"false" doc:"Selected Task Column IDs for Workbench columns scope. Empty shows all active non-Done Columns."`
-	WorkbenchTaskTags            []string                   `json:"workbench_task_tags" nullable:"false" doc:"Normalized lowercase task tag filters (without leading #) for Workbench, max 20."`
-	ShowHiddenFiles              bool                       `json:"show_hidden_files"`
-	Shortcuts                    map[string]string          `json:"shortcuts"`
-	ETag                         string                     `json:"etag"`
-	UpdatedAt                    *time.Time                 `json:"updated_at,omitempty"`
+	Theme                               string                     `json:"theme"`
+	Mode                                string                     `json:"mode"`
+	Surface                             string                     `json:"surface"`
+	BadgeMode                           string                     `json:"badge_mode" enum:"count,dot,off" doc:"Workspace-wide badge style for Mail, Tasks, and the Workbench button."`
+	DriveLayout                         string                     `json:"drive_layout" enum:"list,grid" doc:"Default Drive layout for folders without a media default or saved override."`
+	DriveRootLayout                     string                     `json:"drive_root_layout" enum:"default,list,grid" doc:"Layout override for All Files."`
+	NotesLayout                         string                     `json:"notes_layout" enum:"compact,comfortable"`
+	NotesSort                           string                     `json:"notes_sort" enum:"modified,name,created"`
+	NotesEditorWidth                    string                     `json:"notes_editor_width" enum:"standard,wide,full" doc:"Reading column width for Notes, standalone Drive Markdown, and full-pane Scratchpad."`
+	NotesAttachmentDestination          NotesAttachmentDestination `json:"notes_attachment_destination"`
+	NotesAutoUpdateLinks                bool                       `json:"notes_auto_update_links" doc:"Update incoming links when renaming or moving items in Outpost."`
+	NotesAttachmentSyntax               string                     `json:"notes_attachment_syntax" enum:"wiki,markdown"`
+	NotesTemplatesFolderID              string                     `json:"notes_templates_folder_id,omitempty" doc:"Drive folder holding Markdown templates."`
+	CalendarWeekStart                   string                     `json:"calendar_week_start" enum:"sunday,monday"`
+	CalendarTimeFormat                  string                     `json:"calendar_time_format" enum:"12h,24h"`
+	CalendarTimezone                    string                     `json:"calendar_timezone" doc:"IANA time zone name. An empty string uses the browser time zone."`
+	DateFormat                          string                     `json:"date_format" enum:"auto,mdy,dmy,ymd" doc:"Date display format across the Workspace: auto (browser locale), mdy (MM/DD/YYYY), dmy (DD/MM/YYYY), or ymd (YYYY-MM-DD)."`
+	CalendarBirthdaysEnabled            bool                       `json:"calendar_birthdays_enabled" doc:"Enable the local read-only Birthdays Calendar in Settings."`
+	CalendarBirthdaysVisible            bool                       `json:"calendar_birthdays_visible" doc:"Show the Birthdays Calendar on the Calendar grid when enabled."`
+	CalendarBirthdaysDAVExposed         bool                       `json:"calendar_birthdays_dav_exposed" doc:"Expose the read-only Birthdays Calendar over CalDAV when enabled."`
+	CalendarTasksEnabled                bool                       `json:"calendar_tasks_enabled" doc:"Enable the local read-only Tasks Calendar in Settings."`
+	CalendarTasksVisible                bool                       `json:"calendar_tasks_visible" doc:"Show the Tasks Calendar on the Calendar grid when enabled."`
+	CalendarTasksDAVExposed             bool                       `json:"calendar_tasks_dav_exposed" doc:"Expose the read-only Tasks Calendar over CalDAV when enabled."`
+	CalendarDesktopNotifications        bool                       `json:"calendar_desktop_notifications" doc:"Allow desktop Calendar reminders while an Outpost tab is open and browser permission is granted."`
+	CalendarDefaultID                   string                     `json:"calendar_default_id,omitempty" doc:"Default Calendar ID for new events and email invitations. Empty uses the first writable Calendar."`
+	CalendarAutoApplyTrustedMailUpdates bool                       `json:"calendar_auto_apply_trusted_mail_updates" doc:"Automatically apply verified email updates, cancellations, and guest replies to already-saved local Calendar events."`
+	MailLayout                          string                     `json:"mail_layout" enum:"right_split,bottom_split,list" doc:"Desktop Email reading-pane layout."`
+	MailDensity                         string                     `json:"mail_density" enum:"compact,comfortable" doc:"Email message list row density."`
+	MailConversationGrouping            bool                       `json:"mail_conversation_grouping" doc:"Group replies into conversations in Email."`
+	MailMarkReadDelay                   string                     `json:"mail_mark_read_delay" enum:"short_pause,immediate,manual" doc:"When opening an unread email marks it read."`
+	MailMarkReadOnTrash                 bool                       `json:"mail_mark_read_on_trash" doc:"Mark unread messages as read when moving them to Trash."`
+	MailMarkReadOnArchive               bool                       `json:"mail_mark_read_on_archive" doc:"Mark unread messages as read when archiving them."`
+	MailMarkReadOnMove                  bool                       `json:"mail_mark_read_on_move" doc:"Mark unread messages as read when moving them to another folder."`
+	MailUndoSendSeconds                 int                        `json:"mail_undo_send_seconds" enum:"0,5,10,30" doc:"Undo Send hold duration in seconds (0, 5, 10, or 30)."`
+	MailBadgeMode                       string                     `json:"mail_badge_mode" enum:"count,dot,off" doc:"Deprecated synced alias for badge_mode."`
+	MailTabTitleCount                   bool                       `json:"mail_tab_title_count" doc:"Show the Unified Inbox unread count in the browser tab title."`
+	MailDesktopNotifications            bool                       `json:"mail_desktop_notifications" doc:"Allow desktop Email notifications while an Outpost tab is open and browser permission is granted."`
+	MailInviteCalendarID                string                     `json:"mail_invite_calendar_id,omitempty" doc:"Last Calendar chosen when answering an email invitation."`
+	MailStartupAccountID                string                     `json:"mail_startup_account_id,omitempty" doc:"Mail Account ID whose Inbox opens on fresh arrival in Email, and whose default identity is used for new messages. Empty means All Inboxes."`
+	TasksAutoArchive                    string                     `json:"tasks_auto_archive" enum:"1w,2w,1m,never" doc:"Auto-archive finished tasks in Done after this duration, or never."`
+	TasksDefaultTimedReminder           string                     `json:"tasks_default_timed_reminder" enum:"none,at_time,5m,15m,30m,60m,1d" doc:"Default reminder for new tasks with a due time."`
+	TasksDefaultDateReminder            string                     `json:"tasks_default_date_reminder" enum:"none,on_day,day_before" doc:"Default reminder for new date-only tasks."`
+	TasksDateReminderTime               string                     `json:"tasks_date_reminder_time" pattern:"^([01][0-9]|2[0-3]):[0-5][0-9]$" doc:"Floating local clock time (HH:MM) for date-only task reminders."`
+	TasksFloatShown                     bool                       `json:"tasks_float_shown" doc:"Legacy (replaced by workbench_task_*); kept for backward compatibility."`
+	TasksFloatSource                    string                     `json:"tasks_float_source" doc:"Legacy (replaced by workbench_task_*); kept for backward compatibility."`
+	TasksDesktopNotifications           bool                       `json:"tasks_desktop_notifications" doc:"Allow desktop Task reminders while an Outpost tab is open and browser permission is granted."`
+	TasksBadgeMode                      string                     `json:"tasks_badge_mode" enum:"count,dot,off" doc:"Deprecated synced alias for badge_mode."`
+	WorkbenchTaskScope                  string                     `json:"workbench_task_scope" enum:"columns,today,upcoming" doc:"Task list scope shown in Workbench: columns, today, or upcoming."`
+	WorkbenchTaskColumns                []string                   `json:"workbench_task_columns" nullable:"false" doc:"Selected Task Column IDs for Workbench columns scope. Empty shows all active non-Done Columns."`
+	WorkbenchTaskTags                   []string                   `json:"workbench_task_tags" nullable:"false" doc:"Normalized lowercase task tag filters (without leading #) for Workbench, max 20."`
+	ShowHiddenFiles                     bool                       `json:"show_hidden_files"`
+	Shortcuts                           map[string]string          `json:"shortcuts"`
+	ETag                                string                     `json:"etag"`
+	UpdatedAt                           *time.Time                 `json:"updated_at,omitempty"`
 }
 
 type PreferencePatch struct {
-	Theme                        *string                     `json:"theme,omitempty" enum:"graphite,cobalt,crimson,stone,evergreen,tokyo-night,catppuccin,nordic,starship,retro-82,lumon,jade-horse,hackerman,ethereal"`
-	Mode                         *string                     `json:"mode,omitempty" enum:"system,light,dark"`
-	Surface                      *string                     `json:"surface,omitempty" enum:"inset,hybrid,flat"`
-	BadgeMode                    *string                     `json:"badge_mode,omitempty" enum:"count,dot,off" doc:"Workspace-wide badge style for Mail, Tasks, and the Workbench button."`
-	DriveLayout                  *string                     `json:"drive_layout,omitempty" enum:"list,grid"`
-	DriveRootLayout              *string                     `json:"drive_root_layout,omitempty" enum:"default,list,grid"`
-	NotesLayout                  *string                     `json:"notes_layout,omitempty" enum:"compact,comfortable"`
-	NotesSort                    *string                     `json:"notes_sort,omitempty" enum:"modified,name,created"`
-	NotesEditorWidth             *string                     `json:"notes_editor_width,omitempty" enum:"standard,wide,full"`
-	NotesAttachmentDestination   *NotesAttachmentDestination `json:"notes_attachment_destination,omitempty"`
-	NotesAutoUpdateLinks         *bool                       `json:"notes_auto_update_links,omitempty"`
-	NotesAttachmentSyntax        *string                     `json:"notes_attachment_syntax,omitempty" enum:"wiki,markdown"`
-	NotesTemplatesFolderID       *string                     `json:"notes_templates_folder_id,omitempty" maxLength:"64" doc:"Drive folder ID. An empty string clears the folder."`
-	NotesDailyFolderID           *string                     `json:"notes_daily_folder_id,omitempty" maxLength:"64" doc:"Deprecated no-op (Daily Notes removed); accepted and ignored for backward compatibility."`
-	NotesDailyTemplateID         *string                     `json:"notes_daily_template_id,omitempty" maxLength:"64" doc:"Deprecated no-op (Daily Notes removed); accepted and ignored for backward compatibility."`
-	CalendarWeekStart            *string                     `json:"calendar_week_start,omitempty" enum:"sunday,monday"`
-	CalendarTimeFormat           *string                     `json:"calendar_time_format,omitempty" enum:"12h,24h"`
-	CalendarTimezone             *string                     `json:"calendar_timezone,omitempty" maxLength:"128" doc:"IANA time zone name. An empty string restores the browser time zone."`
-	DateFormat                   *string                     `json:"date_format,omitempty" enum:"auto,mdy,dmy,ymd" doc:"Date display format across the Workspace."`
-	CalendarBirthdaysEnabled     *bool                       `json:"calendar_birthdays_enabled,omitempty"`
-	CalendarBirthdaysVisible     *bool                       `json:"calendar_birthdays_visible,omitempty"`
-	CalendarTasksEnabled         *bool                       `json:"calendar_tasks_enabled,omitempty"`
-	CalendarTasksVisible         *bool                       `json:"calendar_tasks_visible,omitempty"`
-	CalendarDesktopNotifications *bool                       `json:"calendar_desktop_notifications,omitempty"`
-	CalendarDefaultID            *string                     `json:"calendar_default_id,omitempty" maxLength:"64" doc:"Default Calendar ID for new events and email invitations. An empty string restores automatic selection."`
-	MailLayout                   *string                     `json:"mail_layout,omitempty" enum:"right_split,bottom_split,list"`
-	MailDensity                  *string                     `json:"mail_density,omitempty" enum:"compact,comfortable"`
-	MailConversationGrouping     *bool                       `json:"mail_conversation_grouping,omitempty"`
-	MailMarkReadDelay            *string                     `json:"mail_mark_read_delay,omitempty" enum:"short_pause,immediate,manual"`
-	MailMarkReadOnTrash          *bool                       `json:"mail_mark_read_on_trash,omitempty"`
-	MailMarkReadOnArchive        *bool                       `json:"mail_mark_read_on_archive,omitempty"`
-	MailMarkReadOnMove           *bool                       `json:"mail_mark_read_on_move,omitempty"`
-	MailUndoSendSeconds          *int                        `json:"mail_undo_send_seconds,omitempty" enum:"0,5,10,30"`
-	MailBadgeMode                *string                     `json:"mail_badge_mode,omitempty" enum:"count,dot,off" doc:"Deprecated synced alias for badge_mode."`
-	MailTabTitleCount            *bool                       `json:"mail_tab_title_count,omitempty"`
-	MailDesktopNotifications     *bool                       `json:"mail_desktop_notifications,omitempty"`
-	MailInviteCalendarID         *string                     `json:"mail_invite_calendar_id,omitempty" maxLength:"64" doc:"Calendar ID for email invitations. An empty string clears the saved choice."`
-	MailStartupAccountID         *string                     `json:"mail_startup_account_id,omitempty" maxLength:"64" doc:"Mail Account ID for startup inbox and default From address. An empty string restores All Inboxes."`
-	TasksAutoArchive             *string                     `json:"tasks_auto_archive,omitempty" enum:"1w,2w,1m,never"`
-	TasksDefaultTimedReminder    *string                     `json:"tasks_default_timed_reminder,omitempty" enum:"none,at_time,5m,15m,30m,60m,1d"`
-	TasksDefaultDateReminder     *string                     `json:"tasks_default_date_reminder,omitempty" enum:"none,on_day,day_before"`
-	TasksDateReminderTime        *string                     `json:"tasks_date_reminder_time,omitempty" pattern:"^([01][0-9]|2[0-3]):[0-5][0-9]$" maxLength:"5"`
-	TasksFloatShown              *bool                       `json:"tasks_float_shown,omitempty" doc:"Legacy (replaced by workbench_task_*); kept for backward compatibility."`
-	TasksFloatSource             *string                     `json:"tasks_float_source,omitempty" maxLength:"64" doc:"Legacy (replaced by workbench_task_*); kept for backward compatibility."`
-	TasksDesktopNotifications    *bool                       `json:"tasks_desktop_notifications,omitempty"`
-	TasksBadgeMode               *string                     `json:"tasks_badge_mode,omitempty" enum:"count,dot,off" doc:"Deprecated synced alias for badge_mode."`
-	WorkbenchTaskScope           *string                     `json:"workbench_task_scope,omitempty" enum:"columns,today,upcoming" doc:"Task list scope shown in Workbench: columns, today, or upcoming."`
-	WorkbenchTaskColumns         []string                    `json:"workbench_task_columns,omitempty" nullable:"false" maxItems:"100" doc:"Whole-list replacement of selected Task Column IDs for Workbench columns scope; omit to leave unchanged, pass an empty array to show all active non-Done Columns."`
-	WorkbenchTaskTags            []string                    `json:"workbench_task_tags,omitempty" nullable:"false" maxItems:"20" doc:"Whole-list replacement of Workbench task tag filters (normalized lowercase, leading # stripped, max 20); omit to leave unchanged, pass an empty array to clear."`
-	ShowHiddenFiles              *bool                       `json:"show_hidden_files,omitempty"`
+	Theme                               *string                     `json:"theme,omitempty" enum:"graphite,cobalt,crimson,stone,evergreen,tokyo-night,catppuccin,nordic,starship,retro-82,lumon,jade-horse,hackerman,ethereal"`
+	Mode                                *string                     `json:"mode,omitempty" enum:"system,light,dark"`
+	Surface                             *string                     `json:"surface,omitempty" enum:"inset,hybrid,flat"`
+	BadgeMode                           *string                     `json:"badge_mode,omitempty" enum:"count,dot,off" doc:"Workspace-wide badge style for Mail, Tasks, and the Workbench button."`
+	DriveLayout                         *string                     `json:"drive_layout,omitempty" enum:"list,grid"`
+	DriveRootLayout                     *string                     `json:"drive_root_layout,omitempty" enum:"default,list,grid"`
+	NotesLayout                         *string                     `json:"notes_layout,omitempty" enum:"compact,comfortable"`
+	NotesSort                           *string                     `json:"notes_sort,omitempty" enum:"modified,name,created"`
+	NotesEditorWidth                    *string                     `json:"notes_editor_width,omitempty" enum:"standard,wide,full"`
+	NotesAttachmentDestination          *NotesAttachmentDestination `json:"notes_attachment_destination,omitempty"`
+	NotesAutoUpdateLinks                *bool                       `json:"notes_auto_update_links,omitempty"`
+	NotesAttachmentSyntax               *string                     `json:"notes_attachment_syntax,omitempty" enum:"wiki,markdown"`
+	NotesTemplatesFolderID              *string                     `json:"notes_templates_folder_id,omitempty" maxLength:"64" doc:"Drive folder ID. An empty string clears the folder."`
+	NotesDailyFolderID                  *string                     `json:"notes_daily_folder_id,omitempty" maxLength:"64" doc:"Deprecated no-op (Daily Notes removed); accepted and ignored for backward compatibility."`
+	NotesDailyTemplateID                *string                     `json:"notes_daily_template_id,omitempty" maxLength:"64" doc:"Deprecated no-op (Daily Notes removed); accepted and ignored for backward compatibility."`
+	CalendarWeekStart                   *string                     `json:"calendar_week_start,omitempty" enum:"sunday,monday"`
+	CalendarTimeFormat                  *string                     `json:"calendar_time_format,omitempty" enum:"12h,24h"`
+	CalendarTimezone                    *string                     `json:"calendar_timezone,omitempty" maxLength:"128" doc:"IANA time zone name. An empty string restores the browser time zone."`
+	DateFormat                          *string                     `json:"date_format,omitempty" enum:"auto,mdy,dmy,ymd" doc:"Date display format across the Workspace."`
+	CalendarBirthdaysEnabled            *bool                       `json:"calendar_birthdays_enabled,omitempty"`
+	CalendarBirthdaysVisible            *bool                       `json:"calendar_birthdays_visible,omitempty"`
+	CalendarBirthdaysDAVExposed         *bool                       `json:"calendar_birthdays_dav_exposed,omitempty"`
+	CalendarTasksEnabled                *bool                       `json:"calendar_tasks_enabled,omitempty"`
+	CalendarTasksVisible                *bool                       `json:"calendar_tasks_visible,omitempty"`
+	CalendarTasksDAVExposed             *bool                       `json:"calendar_tasks_dav_exposed,omitempty"`
+	CalendarDesktopNotifications        *bool                       `json:"calendar_desktop_notifications,omitempty"`
+	CalendarDefaultID                   *string                     `json:"calendar_default_id,omitempty" maxLength:"64" doc:"Default Calendar ID for new events and email invitations. An empty string restores automatic selection."`
+	CalendarAutoApplyTrustedMailUpdates *bool                       `json:"calendar_auto_apply_trusted_mail_updates,omitempty"`
+	MailLayout                          *string                     `json:"mail_layout,omitempty" enum:"right_split,bottom_split,list"`
+	MailDensity                         *string                     `json:"mail_density,omitempty" enum:"compact,comfortable"`
+	MailConversationGrouping            *bool                       `json:"mail_conversation_grouping,omitempty"`
+	MailMarkReadDelay                   *string                     `json:"mail_mark_read_delay,omitempty" enum:"short_pause,immediate,manual"`
+	MailMarkReadOnTrash                 *bool                       `json:"mail_mark_read_on_trash,omitempty"`
+	MailMarkReadOnArchive               *bool                       `json:"mail_mark_read_on_archive,omitempty"`
+	MailMarkReadOnMove                  *bool                       `json:"mail_mark_read_on_move,omitempty"`
+	MailUndoSendSeconds                 *int                        `json:"mail_undo_send_seconds,omitempty" enum:"0,5,10,30"`
+	MailBadgeMode                       *string                     `json:"mail_badge_mode,omitempty" enum:"count,dot,off" doc:"Deprecated synced alias for badge_mode."`
+	MailTabTitleCount                   *bool                       `json:"mail_tab_title_count,omitempty"`
+	MailDesktopNotifications            *bool                       `json:"mail_desktop_notifications,omitempty"`
+	MailInviteCalendarID                *string                     `json:"mail_invite_calendar_id,omitempty" maxLength:"64" doc:"Calendar ID for email invitations. An empty string clears the saved choice."`
+	MailStartupAccountID                *string                     `json:"mail_startup_account_id,omitempty" maxLength:"64" doc:"Mail Account ID for startup inbox and default From address. An empty string restores All Inboxes."`
+	TasksAutoArchive                    *string                     `json:"tasks_auto_archive,omitempty" enum:"1w,2w,1m,never"`
+	TasksDefaultTimedReminder           *string                     `json:"tasks_default_timed_reminder,omitempty" enum:"none,at_time,5m,15m,30m,60m,1d"`
+	TasksDefaultDateReminder            *string                     `json:"tasks_default_date_reminder,omitempty" enum:"none,on_day,day_before"`
+	TasksDateReminderTime               *string                     `json:"tasks_date_reminder_time,omitempty" pattern:"^([01][0-9]|2[0-3]):[0-5][0-9]$" maxLength:"5"`
+	TasksFloatShown                     *bool                       `json:"tasks_float_shown,omitempty" doc:"Legacy (replaced by workbench_task_*); kept for backward compatibility."`
+	TasksFloatSource                    *string                     `json:"tasks_float_source,omitempty" maxLength:"64" doc:"Legacy (replaced by workbench_task_*); kept for backward compatibility."`
+	TasksDesktopNotifications           *bool                       `json:"tasks_desktop_notifications,omitempty"`
+	TasksBadgeMode                      *string                     `json:"tasks_badge_mode,omitempty" enum:"count,dot,off" doc:"Deprecated synced alias for badge_mode."`
+	WorkbenchTaskScope                  *string                     `json:"workbench_task_scope,omitempty" enum:"columns,today,upcoming" doc:"Task list scope shown in Workbench: columns, today, or upcoming."`
+	WorkbenchTaskColumns                []string                    `json:"workbench_task_columns,omitempty" nullable:"false" maxItems:"100" doc:"Whole-list replacement of selected Task Column IDs for Workbench columns scope; omit to leave unchanged, pass an empty array to show all active non-Done Columns."`
+	WorkbenchTaskTags                   []string                    `json:"workbench_task_tags,omitempty" nullable:"false" maxItems:"20" doc:"Whole-list replacement of Workbench task tag filters (normalized lowercase, leading # stripped, max 20); omit to leave unchanged, pass an empty array to clear."`
+	ShowHiddenFiles                     *bool                       `json:"show_hidden_files,omitempty"`
 }
 
 type PreferenceConflict struct {
@@ -146,36 +153,38 @@ func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string
 	prefs := Preferences{
 		Theme: "graphite", Mode: "system", Surface: "inset", BadgeMode: "dot", DriveLayout: "list", DriveRootLayout: "default",
 		NotesLayout: "compact", NotesSort: "modified", NotesEditorWidth: "standard",
-		NotesAttachmentDestination: NotesAttachmentDestination{Location: "note_folder"},
-		NotesAttachmentSyntax:      "wiki",
-		NotesAutoUpdateLinks:       true,
-		CalendarWeekStart:          "sunday",
-		CalendarTimeFormat:         "12h",
-		DateFormat:                 "auto",
-		CalendarBirthdaysEnabled:   true,
-		CalendarBirthdaysVisible:   true,
-		CalendarTasksEnabled:       true,
-		CalendarTasksVisible:       true,
-		MailLayout:                 "right_split",
-		MailDensity:                "compact",
-		MailConversationGrouping:   true,
-		MailMarkReadDelay:          "short_pause",
-		MailMarkReadOnTrash:        true,
-		MailMarkReadOnArchive:      true,
-		MailMarkReadOnMove:         false,
-		MailUndoSendSeconds:        5,
-		MailBadgeMode:              "dot",
-		TasksAutoArchive:           "2w",
-		TasksDefaultTimedReminder:  "at_time",
-		TasksDefaultDateReminder:   "none",
-		TasksDateReminderTime:      "09:00",
-		TasksFloatShown:            true,
-		TasksFloatSource:           "today",
-		TasksBadgeMode:             "dot",
-		WorkbenchTaskScope:         "columns",
-		WorkbenchTaskColumns:       []string{},
-		WorkbenchTaskTags:          []string{},
-		Shortcuts:                  map[string]string{}, ETag: preferenceETag(0),
+		NotesAttachmentDestination:  NotesAttachmentDestination{Location: "note_folder"},
+		NotesAttachmentSyntax:       "wiki",
+		NotesAutoUpdateLinks:        true,
+		CalendarWeekStart:           "sunday",
+		CalendarTimeFormat:          "12h",
+		DateFormat:                  "auto",
+		CalendarBirthdaysEnabled:    true,
+		CalendarBirthdaysVisible:    true,
+		CalendarBirthdaysDAVExposed: true,
+		CalendarTasksEnabled:        true,
+		CalendarTasksVisible:        true,
+		CalendarTasksDAVExposed:     true,
+		MailLayout:                  "right_split",
+		MailDensity:                 "compact",
+		MailConversationGrouping:    true,
+		MailMarkReadDelay:           "short_pause",
+		MailMarkReadOnTrash:         true,
+		MailMarkReadOnArchive:       true,
+		MailMarkReadOnMove:          false,
+		MailUndoSendSeconds:         5,
+		MailBadgeMode:               "dot",
+		TasksAutoArchive:            "2w",
+		TasksDefaultTimedReminder:   "at_time",
+		TasksDefaultDateReminder:    "none",
+		TasksDateReminderTime:       "09:00",
+		TasksFloatShown:             true,
+		TasksFloatSource:            "today",
+		TasksBadgeMode:              "dot",
+		WorkbenchTaskScope:          "columns",
+		WorkbenchTaskColumns:        []string{},
+		WorkbenchTaskTags:           []string{},
+		Shortcuts:                   map[string]string{}, ETag: preferenceETag(0),
 	}
 	row, err := q.GetPreferences(ctx, workspaceID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -286,6 +295,13 @@ func (s *Service) Preferences(ctx context.Context, workspaceID string) (Preferen
 	return prefs, err
 }
 
+// PreferencesTx loads Workspace preferences inside the caller's existing
+// transaction (for example a strict DAV ReadTx).
+func (s *Service) PreferencesTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) (Preferences, error) {
+	prefs, _, err := readPreferences(ctx, q, workspaceID)
+	return prefs, err
+}
+
 func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, ifMatch string, patch PreferencePatch, shortcuts *map[string]string) (Preferences, error) {
 	if shortcuts != nil {
 		if strings.TrimSpace(ifMatch) == "" {
@@ -315,6 +331,11 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 		if ifMatch != "" && !matchesPreferences(ifMatch, prefs.ETag) {
 			return &PreferenceConflict{ETag: prefs.ETag, UpdatedAt: prefs.UpdatedAt}
 		}
+		prevBirthdaysEnabled := prefs.CalendarBirthdaysEnabled
+		prevBirthdaysDAVExposed := prefs.CalendarBirthdaysDAVExposed
+		prevTasksEnabled := prefs.CalendarTasksEnabled
+		prevTasksDAVExposed := prefs.CalendarTasksDAVExposed
+		prevCalendarTimezone := prefs.CalendarTimezone
 		if patch.Theme != nil {
 			if !isValidTheme(*patch.Theme) {
 				return fmt.Errorf("%w: invalid theme", ErrValidation)
@@ -431,11 +452,17 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 		if patch.CalendarBirthdaysVisible != nil {
 			prefs.CalendarBirthdaysVisible = *patch.CalendarBirthdaysVisible
 		}
+		if patch.CalendarBirthdaysDAVExposed != nil {
+			prefs.CalendarBirthdaysDAVExposed = *patch.CalendarBirthdaysDAVExposed
+		}
 		if patch.CalendarTasksEnabled != nil {
 			prefs.CalendarTasksEnabled = *patch.CalendarTasksEnabled
 		}
 		if patch.CalendarTasksVisible != nil {
 			prefs.CalendarTasksVisible = *patch.CalendarTasksVisible
+		}
+		if patch.CalendarTasksDAVExposed != nil {
+			prefs.CalendarTasksDAVExposed = *patch.CalendarTasksDAVExposed
 		}
 		if patch.CalendarDesktopNotifications != nil {
 			prefs.CalendarDesktopNotifications = *patch.CalendarDesktopNotifications
@@ -454,6 +481,9 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 				}
 			}
 			prefs.CalendarDefaultID = *calID
+		}
+		if patch.CalendarAutoApplyTrustedMailUpdates != nil {
+			prefs.CalendarAutoApplyTrustedMailUpdates = *patch.CalendarAutoApplyTrustedMailUpdates
 		}
 		if patch.MailLayout != nil {
 			switch *patch.MailLayout {
@@ -642,10 +672,21 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 		if err != nil {
 			return err
 		}
+		nowStr := db.FormatTime(now)
 		if err := q.SavePreferences(ctx, sqlcgen.SavePreferencesParams{
-			WorkspaceID: p.WorkspaceID, Document: string(raw), Revision: revision + 1, UpdatedAt: db.FormatTime(now),
+			WorkspaceID: p.WorkspaceID, Document: string(raw), Revision: revision + 1, UpdatedAt: nowStr,
 		}); err != nil {
 			return err
+		}
+		if prefs.CalendarBirthdaysEnabled != prevBirthdaysEnabled || prefs.CalendarBirthdaysDAVExposed != prevBirthdaysDAVExposed {
+			if _, err := virtualdav.RotateEpochTx(ctx, q, p.WorkspaceID, virtualdav.KindBirthdays, nowStr); err != nil {
+				return err
+			}
+		}
+		if prefs.CalendarTasksEnabled != prevTasksEnabled || prefs.CalendarTasksDAVExposed != prevTasksDAVExposed || prefs.CalendarTimezone != prevCalendarTimezone {
+			if _, err := virtualdav.RotateEpochTx(ctx, q, p.WorkspaceID, virtualdav.KindTasks, nowStr); err != nil {
+				return err
+			}
 		}
 		change, err = wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
 			WorkspaceID: p.WorkspaceID, Pillar: "settings", ResourceType: "preferences", ResourceID: p.UserID,

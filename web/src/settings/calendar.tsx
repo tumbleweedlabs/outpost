@@ -17,7 +17,12 @@ import './settings.css';
 
 type CalendarPreferencePatch = Pick<
   components['schemas']['PreferencePatch'],
-  'calendar_birthdays_enabled' | 'calendar_tasks_enabled' | 'calendar_default_id'
+  | 'calendar_birthdays_enabled'
+  | 'calendar_birthdays_dav_exposed'
+  | 'calendar_tasks_enabled'
+  | 'calendar_tasks_dav_exposed'
+  | 'calendar_default_id'
+  | 'calendar_auto_apply_trusted_mail_updates'
 >;
 
 const WEBCAL_HANDLER_STORAGE_KEY = 'outpost.protocolHandler.webcal';
@@ -177,6 +182,14 @@ export function CalendarSettings({ userID }: { userID: string }) {
     },
     onSuccess: (_data, body) => {
       for (const key of Object.keys(body)) marks.saved(key);
+      if (
+        'calendar_birthdays_enabled' in body
+        || 'calendar_birthdays_dav_exposed' in body
+        || 'calendar_tasks_enabled' in body
+        || 'calendar_tasks_dav_exposed' in body
+      ) {
+        void client.invalidateQueries({ queryKey: ['dav-setup', userID] });
+      }
     },
     onError: () => {
       setDraft({});
@@ -187,7 +200,11 @@ export function CalendarSettings({ userID }: { userID: string }) {
   });
 
   const birthdaysEnabled = draft.calendar_birthdays_enabled ?? prefs?.calendar_birthdays_enabled ?? true;
+  const birthdaysDAVExposed = draft.calendar_birthdays_dav_exposed ?? prefs?.calendar_birthdays_dav_exposed ?? true;
   const tasksEnabled = draft.calendar_tasks_enabled ?? prefs?.calendar_tasks_enabled ?? true;
+  const tasksDAVExposed = draft.calendar_tasks_dav_exposed ?? prefs?.calendar_tasks_dav_exposed ?? true;
+  const autoApplyTrustedMailUpdates =
+    draft.calendar_auto_apply_trusted_mail_updates ?? prefs?.calendar_auto_apply_trusted_mail_updates ?? false;
   const [importOpen, setImportOpen] = useState(false);
   const importButton = useRef<HTMLButtonElement>(null);
   const retry = useRef<{ body: string; key: string } | undefined>(undefined);
@@ -209,6 +226,18 @@ export function CalendarSettings({ userID }: { userID: string }) {
 
   const defaultCalendarFieldID = useId();
 
+  const calendarsSectionError = Boolean(
+    change.error && change.variables && (
+      'calendar_default_id' in change.variables
+      || 'calendar_birthdays_enabled' in change.variables
+      || 'calendar_birthdays_dav_exposed' in change.variables
+      || 'calendar_tasks_enabled' in change.variables
+      || 'calendar_tasks_dav_exposed' in change.variables
+    ),
+  );
+  const invitationsSectionError = Boolean(
+    change.error && change.variables && 'calendar_auto_apply_trusted_mail_updates' in change.variables,
+  );
   function save(patch: CalendarPreferencePatch) {
     setDraft((current) => ({ ...current, ...patch }));
     change.mutate(patch);
@@ -240,27 +269,74 @@ export function CalendarSettings({ userID }: { userID: string }) {
           </p>
           {calendarsQuery.isError && <p role="alert" className="inline-error">Could not load calendars.</p>}
         </div>
-        <div id="calendar-birthdays">
-          <SwitchRow
-            label="Show Birthdays calendar"
-            description="Display birthdays from your Contacts as a read-only calendar."
-            checked={birthdaysEnabled}
-            disabled={!prefs}
-            saved={marks.count('calendar_birthdays_enabled')}
-            onChange={(on) => save({ calendar_birthdays_enabled: on })}
-          />
+        <div className="calendar-virtual-group">
+          <div id="calendar-birthdays">
+            <SwitchRow
+              label="Show Birthdays calendar"
+              description="Display birthdays from your Contacts as a read-only calendar."
+              checked={birthdaysEnabled}
+              disabled={!prefs}
+              saved={marks.count('calendar_birthdays_enabled')}
+              onChange={(on) => save({ calendar_birthdays_enabled: on })}
+            />
+          </div>
+          <div id="calendar-birthdays-dav" className="calendar-nested-switch">
+            <SwitchRow
+              label={<><span aria-hidden="true">Show on other devices</span><span className="sr-only">Show on other devices: Birthdays</span></>}
+              description={birthdaysEnabled
+                ? 'Include Birthdays as a read-only calendar in CalDAV apps such as Apple Calendar, DAVx⁵ or Thunderbird.'
+                : 'Turn on the Birthdays calendar first to show it on other devices.'}
+              checked={birthdaysDAVExposed}
+              disabled={!prefs || !birthdaysEnabled}
+              saved={marks.count('calendar_birthdays_dav_exposed')}
+              onChange={(on) => save({ calendar_birthdays_dav_exposed: on })}
+            />
+          </div>
         </div>
-        <div id="calendar-tasks">
-          <SwitchRow
-            label="Show Tasks calendar"
-            description="Display tasks with due dates from Tasks as a read-only calendar."
-            checked={tasksEnabled}
-            disabled={!prefs}
-            saved={marks.count('calendar_tasks_enabled')}
-            onChange={(on) => save({ calendar_tasks_enabled: on })}
-          />
+        <div className="calendar-virtual-group">
+          <div id="calendar-tasks">
+            <SwitchRow
+              label="Show Tasks calendar"
+              description="Display tasks with due dates from Tasks as a read-only calendar."
+              checked={tasksEnabled}
+              disabled={!prefs}
+              saved={marks.count('calendar_tasks_enabled')}
+              onChange={(on) => save({ calendar_tasks_enabled: on })}
+            />
+          </div>
+          <div id="calendar-tasks-dav" className="calendar-nested-switch">
+            <SwitchRow
+              label={<><span aria-hidden="true">Show on other devices</span><span className="sr-only">Show on other devices: Tasks</span></>}
+              description={tasksEnabled
+                ? 'Include Tasks as a read-only calendar in CalDAV apps such as Apple Calendar, DAVx⁵ or Thunderbird.'
+                : 'Turn on the Tasks calendar first to show it on other devices.'}
+              checked={tasksDAVExposed}
+              disabled={!prefs || !tasksEnabled}
+              saved={marks.count('calendar_tasks_dav_exposed')}
+              onChange={(on) => save({ calendar_tasks_dav_exposed: on })}
+            />
+          </div>
         </div>
         {change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
+      </section>
+
+      <section
+        className="settings-group"
+        aria-labelledby="settings-calendar-invitations"
+        data-testid="calendar-invitations-section"
+      >
+        <h2 id="settings-calendar-invitations">Email invitations</h2>
+        <div id="calendar-auto-apply-trusted-mail-updates">
+          <SwitchRow
+            label="Automatically apply trusted invite updates"
+            description="Apply verified email updates, cancellations, and guest replies automatically to events already in your local Calendars. Brand-new invites and time proposals wait for your review."
+            checked={autoApplyTrustedMailUpdates}
+            disabled={!prefs}
+            saved={marks.count('calendar_auto_apply_trusted_mail_updates')}
+            onChange={(on) => save({ calendar_auto_apply_trusted_mail_updates: on })}
+          />
+        </div>
+        {invitationsSectionError && change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
       </section>
 
       <section

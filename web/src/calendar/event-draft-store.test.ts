@@ -19,6 +19,8 @@ describe('calendar event draft store', () => {
 
     expect(isCalendarDraftDirty({ ...baseline, summary: 'Team sync' }, baseline, 'quick')).toBe(true);
     expect(isCalendarDraftDirty({ ...baseline, location: 'Room 4' }, baseline, 'create')).toBe(true);
+    expect(isCalendarDraftDirty({ ...baseline, conference_url: 'https://video.example.test/room' }, baseline, 'create')).toBe(true);
+    expect(isCalendarDraftDirty({ ...baseline, url: 'https://docs.example.test/brief' }, baseline, 'create')).toBe(true);
     expect(isCalendarDraftDirty({ ...baseline, attendees: ['ada@example.test'] }, baseline, 'create')).toBe(true);
     expect(isCalendarDraftDirty({ ...baseline, attendeeText: 'grace@example.test' }, baseline, 'create')).toBe(true);
     expect(isCalendarDraftDirty({ ...baseline, attendeeText: '   ' }, baseline, 'create')).toBe(false);
@@ -148,5 +150,26 @@ describe('calendar event draft store', () => {
     expect(isSameCalendarDraftTarget('new', eventA)).toBe(false);
     expect(isSameCalendarDraftTarget(eventA, eventA)).toBe(true);
     expect(isSameCalendarDraftTarget(eventA, eventB)).toBe(false);
+  });
+
+  it('seeds conference_url and url independently from an existing event', () => {
+    const fields = createCalendarDraftFields('2027-03-14', 'cal-1', 'UTC', {
+      summary: 'Design review',
+      calendar_id: 'cal-2',
+      start: '2027-03-14T15:00:00Z',
+      wall_start: '2027-03-14T15:00:00',
+      wall_end: '2027-03-14T16:00:00',
+      timezone: 'UTC',
+      conference_url: 'https://video.example.test/design',
+      url: 'https://docs.example.test/design',
+      availability: 'busy',
+      attendees: [],
+      alarm_offsets: [],
+      other_alarms: 0,
+    });
+    expect(fields.conference_url).toBe('https://video.example.test/design');
+    expect(fields.url).toBe('https://docs.example.test/design');
+    expect(isCalendarDraftDirty(fields, fields, 'edit')).toBe(false);
+    expect(isCalendarDraftDirty({ ...fields, conference_url: '' }, fields, 'edit')).toBe(true);
   });
 });

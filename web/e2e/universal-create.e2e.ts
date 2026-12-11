@@ -71,6 +71,28 @@ test.describe('Universal Create (Split + New)', () => {
     await page.getByTestId('compose-sheet').getByRole('button', { name: 'Discard draft' }).click();
     await expect(page.getByTestId('compose-sheet')).toHaveCount(0);
 
+    // Mail + New chevron menu offers Meeting invite right below Compose and opens Compose with invite strip active.
+    await chevron.click();
+    await expect(menu).toBeVisible();
+    expect(await menu.getByRole('menuitem').evaluateAll((items) =>
+      items.map((el) => el.getAttribute('aria-label') ?? el.textContent?.trim() ?? ''),
+    )).toEqual([
+      'Compose',
+      'Meeting invite',
+      'New event',
+      'New contact',
+      'New task',
+      'Upload files',
+      'New note',
+    ]);
+    await menu.getByRole('menuitem', { name: 'Meeting invite', exact: true }).click();
+    const inviteSheet = page.getByTestId('compose-sheet');
+    await expect(inviteSheet).toBeVisible();
+    await expect(inviteSheet.getByTestId('compose-invite-strip')).toBeVisible();
+    await expect(inviteSheet.getByTestId('compose-invite-toggle')).toHaveAttribute('aria-pressed', 'true');
+    await inviteSheet.getByRole('button', { name: 'Discard draft' }).click();
+    await expect(inviteSheet).toHaveCount(0);
+
     // 2. Notes: New note left button, right menu has active Pillar actions on top with "New folder"
     //    (never "New Note Folder"), horizontal rule, and unfocused Pillars in Navigation Rail order.
     await page.goto('/notes');

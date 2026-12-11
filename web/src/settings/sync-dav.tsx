@@ -332,8 +332,12 @@ function DAVSetupDetails({ userID, setup }: { userID: string; setup: DAVSetup })
     <details className="sync-collection-urls">
       <summary>Collection URLs for clients that ask for one</summary>
       <p>These URLs stay the same when you rename a collection or change your profile. Calendars and Address Books from
-        a connected account appear once you turn on "Show on other devices" on that account's page.</p>
+        a connected account appear once you turn on "Show on other devices" on that account's page. Birthdays and Tasks
+        appear here while their "Show on other devices" switches are on in <Link to="/settings/calendar">Calendar settings</Link>.</p>
       <CopyValue label="Calendars URL" value={setup.calendar_home_url} />
+      {(setup.virtual_calendars ?? []).map((calendar) => (
+        <CopyValue key={calendar.kind} label={'Calendar URL for ' + calendar.name} value={calendar.url} />
+      ))}
       <CopyValue label="Address Books URL" value={setup.contacts_home_url} />
       {books.isError && <p role="alert">Could not load Address Books.</p>}
       {books.data?.filter(({ dav_exposed }) => dav_exposed).map((book) => (

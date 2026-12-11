@@ -8,6 +8,7 @@
 import { useNavigate } from '@tanstack/react-router';
 import {
   BookUser,
+  CalendarClock,
   CalendarDays,
   CalendarPlus,
   FilePlus2,
@@ -37,6 +38,7 @@ import {
 
 export const createActionIcons: Record<CreateActionId, LucideIcon> = {
   'mail.compose': SquarePen,
+  'mail.meetingInvite': CalendarClock,
   'drive.upload': Upload,
   'drive.uploadFolder': FolderUp,
   'drive.newFolder': FolderPlus,
@@ -88,6 +90,14 @@ export function useCreateActions(path: string) {
     if (action.id === 'mail.compose') {
       if (activePillar !== 'mail') void navigate({ to: '/mail' });
       void openCompose(normalizedSeed ? { subject: normalizedSeed.title } : undefined);
+      return;
+    }
+    if (action.id === 'mail.meetingInvite') {
+      if (activePillar !== 'mail') void navigate({ to: '/mail' });
+      void openCompose({
+        ...(normalizedSeed?.title ? { subject: normalizedSeed.title } : {}),
+        startWithInvite: true,
+      });
       return;
     }
     if (action.id === 'tasks.newTask') {

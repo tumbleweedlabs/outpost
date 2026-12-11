@@ -112,7 +112,7 @@ func ReminderDetailForOccurrence(raw, recurrenceID string, zone *time.Location) 
 	}
 	// When a detached exception overrides this occurrence, use its moved DTSTART;
 	// otherwise format the occurrence key (or master DTSTART for single events).
-	if comp != master.Component {
+	if comp != master.Component || comp.Props.Get(ical.PropRecurrenceID) != nil {
 		if startProp := comp.Props.Get(ical.PropDateTimeStart); startProp != nil {
 			if projected, _, perr := projectDateTime(startProp); perr == nil {
 				date = projectedDateInZone(projected, zone)

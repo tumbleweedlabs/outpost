@@ -275,7 +275,7 @@ func (q *Queries) GetMailFolderByIMAPName(ctx context.Context, arg GetMailFolder
 }
 
 const getMailMessage = `-- name: GetMailMessage :one
-SELECT id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at, modseq, resurfaced_at, sort_at, pre_move_modseq, move_modseq_json, auth_dmarc_pass, auth_bimi_selector, pinned_at, draft_bumped_at, list_id, list_unsubscribe
+SELECT id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at, modseq, resurfaced_at, sort_at, pre_move_modseq, move_modseq_json, auth_dmarc_pass, auth_bimi_selector, pinned_at, draft_bumped_at, list_id, list_unsubscribe, auth_sender_verified
 FROM mail_messages
 WHERE workspace_id = ?1 AND id = ?2
 `
@@ -337,6 +337,7 @@ func (q *Queries) GetMailMessage(ctx context.Context, arg GetMailMessageParams) 
 		&i.DraftBumpedAt,
 		&i.ListID,
 		&i.ListUnsubscribe,
+		&i.AuthSenderVerified,
 	)
 	return i, err
 }
@@ -564,7 +565,7 @@ func (q *Queries) ListMailFolders(ctx context.Context, arg ListMailFoldersParams
 }
 
 const listMailMessages = `-- name: ListMailMessages :many
-SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, m.pre_move_modseq, m.move_modseq_json, m.auth_dmarc_pass, m.auth_bimi_selector, m.pinned_at, m.draft_bumped_at, m.list_id, m.list_unsubscribe
+SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, m.pre_move_modseq, m.move_modseq_json, m.auth_dmarc_pass, m.auth_bimi_selector, m.pinned_at, m.draft_bumped_at, m.list_id, m.list_unsubscribe, m.auth_sender_verified
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = ?1
@@ -661,6 +662,7 @@ func (q *Queries) ListMailMessages(ctx context.Context, arg ListMailMessagesPara
 			&i.DraftBumpedAt,
 			&i.ListID,
 			&i.ListUnsubscribe,
+			&i.AuthSenderVerified,
 		); err != nil {
 			return nil, err
 		}
@@ -859,7 +861,7 @@ SET is_read = ?1,
     version = version + 1,
     updated_at = ?3
 WHERE workspace_id = ?4 AND id = ?5
-RETURNING id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at, modseq, resurfaced_at, sort_at, pre_move_modseq, move_modseq_json, auth_dmarc_pass, auth_bimi_selector, pinned_at, draft_bumped_at, list_id, list_unsubscribe
+RETURNING id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at, modseq, resurfaced_at, sort_at, pre_move_modseq, move_modseq_json, auth_dmarc_pass, auth_bimi_selector, pinned_at, draft_bumped_at, list_id, list_unsubscribe, auth_sender_verified
 `
 
 type UpdateMailMessageReadStateParams struct {
@@ -928,6 +930,7 @@ func (q *Queries) UpdateMailMessageReadState(ctx context.Context, arg UpdateMail
 		&i.DraftBumpedAt,
 		&i.ListID,
 		&i.ListUnsubscribe,
+		&i.AuthSenderVerified,
 	)
 	return i, err
 }
@@ -1106,7 +1109,7 @@ INSERT INTO mail_messages (
     sent_at, received_at, size_bytes, flags_json,
     is_read, is_flagged, is_answered, is_draft, has_attachments,
     body_structure_json, attachments_json, snippet, text_body, has_html,
-    raw_blob_sha256, body_fetched, auth_dmarc_pass, auth_bimi_selector,
+    raw_blob_sha256, body_fetched, auth_dmarc_pass, auth_bimi_selector, auth_sender_verified,
     list_id, list_unsubscribe,
     version, created_at, updated_at, sort_at
 ) VALUES (
@@ -1118,9 +1121,9 @@ INSERT INTO mail_messages (
     ?19, ?20, ?21, ?22,
     ?23, ?24, ?25, ?26, ?27,
     ?28, ?29, ?30, ?31, ?32,
-    ?33, ?34, ?35, ?36,
-    ?37, ?38,
-    1, ?39, ?40, ?20
+    ?33, ?34, ?35, ?36, ?37,
+    ?38, ?39,
+    1, ?40, ?41, ?20
 )
 ON CONFLICT(folder_id, uidvalidity, uid) DO UPDATE SET
     message_id_header = excluded.message_id_header,
@@ -1155,54 +1158,56 @@ ON CONFLICT(folder_id, uidvalidity, uid) DO UPDATE SET
     body_fetched = max(excluded.body_fetched, mail_messages.body_fetched),
     auth_dmarc_pass = excluded.auth_dmarc_pass,
     auth_bimi_selector = excluded.auth_bimi_selector,
+    auth_sender_verified = excluded.auth_sender_verified,
     list_id = CASE WHEN excluded.list_id <> '' THEN excluded.list_id ELSE mail_messages.list_id END,
     list_unsubscribe = CASE WHEN excluded.list_unsubscribe <> '' THEN excluded.list_unsubscribe ELSE mail_messages.list_unsubscribe END,
     version = version + 1,
     updated_at = excluded.updated_at
-RETURNING id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at, modseq, resurfaced_at, sort_at, pre_move_modseq, move_modseq_json, auth_dmarc_pass, auth_bimi_selector, pinned_at, draft_bumped_at, list_id, list_unsubscribe
+RETURNING id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at, modseq, resurfaced_at, sort_at, pre_move_modseq, move_modseq_json, auth_dmarc_pass, auth_bimi_selector, pinned_at, draft_bumped_at, list_id, list_unsubscribe, auth_sender_verified
 `
 
 type UpsertMailMessageParams struct {
-	ID                string `json:"id"`
-	WorkspaceID       string `json:"workspace_id"`
-	MailAccountID     string `json:"mail_account_id"`
-	FolderID          string `json:"folder_id"`
-	Uidvalidity       int64  `json:"uidvalidity"`
-	Uid               int64  `json:"uid"`
-	ThreadID          string `json:"thread_id"`
-	MessageIDHeader   string `json:"message_id_header"`
-	InReplyTo         string `json:"in_reply_to"`
-	ReferencesJson    string `json:"references_json"`
-	Subject           string `json:"subject"`
-	FromName          string `json:"from_name"`
-	FromAddress       string `json:"from_address"`
-	FromJson          string `json:"from_json"`
-	ToJson            string `json:"to_json"`
-	CcJson            string `json:"cc_json"`
-	BccJson           string `json:"bcc_json"`
-	ReplyToJson       string `json:"reply_to_json"`
-	SentAt            string `json:"sent_at"`
-	ReceivedAt        string `json:"received_at"`
-	SizeBytes         int64  `json:"size_bytes"`
-	FlagsJson         string `json:"flags_json"`
-	IsRead            int64  `json:"is_read"`
-	IsFlagged         int64  `json:"is_flagged"`
-	IsAnswered        int64  `json:"is_answered"`
-	IsDraft           int64  `json:"is_draft"`
-	HasAttachments    int64  `json:"has_attachments"`
-	BodyStructureJson string `json:"body_structure_json"`
-	AttachmentsJson   string `json:"attachments_json"`
-	Snippet           string `json:"snippet"`
-	TextBody          string `json:"text_body"`
-	HasHtml           int64  `json:"has_html"`
-	RawBlobSha256     string `json:"raw_blob_sha256"`
-	BodyFetched       int64  `json:"body_fetched"`
-	AuthDmarcPass     int64  `json:"auth_dmarc_pass"`
-	AuthBimiSelector  string `json:"auth_bimi_selector"`
-	ListID            string `json:"list_id"`
-	ListUnsubscribe   string `json:"list_unsubscribe"`
-	CreatedAt         string `json:"created_at"`
-	UpdatedAt         string `json:"updated_at"`
+	ID                 string `json:"id"`
+	WorkspaceID        string `json:"workspace_id"`
+	MailAccountID      string `json:"mail_account_id"`
+	FolderID           string `json:"folder_id"`
+	Uidvalidity        int64  `json:"uidvalidity"`
+	Uid                int64  `json:"uid"`
+	ThreadID           string `json:"thread_id"`
+	MessageIDHeader    string `json:"message_id_header"`
+	InReplyTo          string `json:"in_reply_to"`
+	ReferencesJson     string `json:"references_json"`
+	Subject            string `json:"subject"`
+	FromName           string `json:"from_name"`
+	FromAddress        string `json:"from_address"`
+	FromJson           string `json:"from_json"`
+	ToJson             string `json:"to_json"`
+	CcJson             string `json:"cc_json"`
+	BccJson            string `json:"bcc_json"`
+	ReplyToJson        string `json:"reply_to_json"`
+	SentAt             string `json:"sent_at"`
+	ReceivedAt         string `json:"received_at"`
+	SizeBytes          int64  `json:"size_bytes"`
+	FlagsJson          string `json:"flags_json"`
+	IsRead             int64  `json:"is_read"`
+	IsFlagged          int64  `json:"is_flagged"`
+	IsAnswered         int64  `json:"is_answered"`
+	IsDraft            int64  `json:"is_draft"`
+	HasAttachments     int64  `json:"has_attachments"`
+	BodyStructureJson  string `json:"body_structure_json"`
+	AttachmentsJson    string `json:"attachments_json"`
+	Snippet            string `json:"snippet"`
+	TextBody           string `json:"text_body"`
+	HasHtml            int64  `json:"has_html"`
+	RawBlobSha256      string `json:"raw_blob_sha256"`
+	BodyFetched        int64  `json:"body_fetched"`
+	AuthDmarcPass      int64  `json:"auth_dmarc_pass"`
+	AuthBimiSelector   string `json:"auth_bimi_selector"`
+	AuthSenderVerified int64  `json:"auth_sender_verified"`
+	ListID             string `json:"list_id"`
+	ListUnsubscribe    string `json:"list_unsubscribe"`
+	CreatedAt          string `json:"created_at"`
+	UpdatedAt          string `json:"updated_at"`
 }
 
 func (q *Queries) UpsertMailMessage(ctx context.Context, arg UpsertMailMessageParams) (MailMessage, error) {
@@ -1243,6 +1248,7 @@ func (q *Queries) UpsertMailMessage(ctx context.Context, arg UpsertMailMessagePa
 		arg.BodyFetched,
 		arg.AuthDmarcPass,
 		arg.AuthBimiSelector,
+		arg.AuthSenderVerified,
 		arg.ListID,
 		arg.ListUnsubscribe,
 		arg.CreatedAt,
@@ -1298,6 +1304,7 @@ func (q *Queries) UpsertMailMessage(ctx context.Context, arg UpsertMailMessagePa
 		&i.DraftBumpedAt,
 		&i.ListID,
 		&i.ListUnsubscribe,
+		&i.AuthSenderVerified,
 	)
 	return i, err
 }

@@ -34,6 +34,7 @@ export const CREATE_PILLAR_LABELS: Record<CreatePillar, string> = {
 
 export type CreateActionId =
   | 'mail.compose'
+  | 'mail.meetingInvite'
   | 'calendar.newEvent'
   | 'calendar.newCalendar'
   | 'contacts.newContact'
@@ -128,6 +129,17 @@ export const createActions: readonly CreateActionDefinition[] = [
     path: '/mail',
     keywords: ['mail', 'email', 'compose', 'message', 'write'],
     primaryTokens: ['compose', 'email', 'mail', 'message'],
+    seedLabel: 'Subject',
+  },
+  {
+    id: 'mail.meetingInvite',
+    pillar: 'mail',
+    primary: false,
+    label: 'Meeting invite',
+    path: '/mail',
+    keywords: ['mail', 'email', 'meeting', 'invite', 'invitation', 'calendar'],
+    primaryTokens: ['invite', 'invitation'],
+    multiWordAliases: ['meeting invite'],
     seedLabel: 'Subject',
   },
   {

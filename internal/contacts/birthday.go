@@ -112,6 +112,17 @@ var birthdayTime = regexp.MustCompile(`^(?:[01][0-9]|2[0-3])(?::?[0-5][0-9](?::?
 // Birthday returns the month and day of the first usable BDAY in a canonical
 // vCard. Text and dates missing a month or day cannot place an occurrence.
 func Birthday(card string) (time.Month, int) {
+	_, month, day, ok := BirthdayDate(card)
+	if !ok {
+		return 0, 0
+	}
+	return month, day
+}
+
+// BirthdayDate returns the year, month, and day of the first usable BDAY in a
+// canonical vCard. Yearless dates (--MM-DD / --MMDD) and unknown-year dates
+// (0000-MM-DD) normalize to year 2000 so February 29 stays valid in RFC 5545.
+func BirthdayDate(card string) (int, time.Month, int, bool) {
 	for line := range cardLines(card) {
 		// Skip unrelated properties before unfolding values such as large PHOTO data.
 		headEnd := strings.IndexAny(line, ":;\r\n")
@@ -136,7 +147,9 @@ func Birthday(card string) (time.Month, int) {
 			continue
 		}
 		// A leap year validates a month and day supplied without a year.
+		yearless := false
 		if monthDay, partial := strings.CutPrefix(date, "--"); partial {
+			yearless = true
 			switch len(monthDay) {
 			case 4:
 				date = "2000" + monthDay
@@ -146,9 +159,13 @@ func Birthday(card string) (time.Month, int) {
 		}
 		for _, layout := range []string{time.DateOnly, "20060102"} {
 			if parsed, err := time.Parse(layout, date); err == nil {
-				return parsed.Month(), parsed.Day()
+				year := parsed.Year()
+				if yearless || year <= 0 {
+					year = 2000
+				}
+				return year, parsed.Month(), parsed.Day(), true
 			}
 		}
 	}
-	return 0, 0
+	return 0, 0, 0, false
 }

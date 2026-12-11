@@ -5,6 +5,7 @@ import { PillarBar } from '../../shell/pillar-frame';
 import { useDateTimePreferences } from '../../lib/date-time';
 import type { MailAccount } from '../api';
 import { outboxKey, sendNow, undoAndReopen } from '../outbox/outbox';
+import { useCompose } from '../compose/store';
 import { formatScheduledTime } from '../time-presets';
 import { ScheduleMenu } from './schedule-menu';
 import { rescheduleScheduled, scheduledKey, useScheduledMessages, type ScheduledEntry } from './scheduled';
@@ -83,7 +84,12 @@ function ScheduledRow({
           type="button"
           className="secondary-button"
           disabled={busy}
-          onClick={() => void run(() => sendNow(item.id))}
+          onClick={() => void run(async () => {
+            await sendNow(item.id);
+            if (item.calendar_event_state === 'pending') {
+              useCompose.getState().setSending({ kind: 'outbox', outboxID: item.id });
+            }
+          })}
         >
           <Send size={14} aria-hidden="true" />
           <span>Send now</span>

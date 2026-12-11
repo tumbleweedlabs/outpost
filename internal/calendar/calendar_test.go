@@ -702,4 +702,64 @@ func TestCalendarConferenceFieldsHTTP(t *testing.T) {
 	if unsafe.ConferenceURL != "" {
 		t.Fatalf("unsafe conference_url leaked: %q", unsafe.ConferenceURL)
 	}
+
+	// POST with structured fields sets conference_url and url independently.
+	structured := createCalendarEventHTTP(t, f, map[string]any{
+		"calendar_id":    cal.ID,
+		"summary":        "Quarterly sync",
+		"start":          "2027-03-16T15:00:00",
+		"end":            "2027-03-16T16:00:00",
+		"timezone":       "UTC",
+		"url":            "https://docs.example.test/q1",
+		"conference_url": "https://video.example.test/q1",
+	}, "")
+	if structured.ConferenceURL != "https://video.example.test/q1" || structured.URL != "https://docs.example.test/q1" {
+		t.Fatalf("structured POST details = %+v", structured.Details)
+	}
+	if !strings.Contains(structured.ICalendar, "CONFERENCE;VALUE=URI;FEATURE=VIDEO:https://video.example.test/q1\r\n") {
+		t.Fatalf("structured POST missing RFC 7986 CONFERENCE:\n%s", structured.ICalendar)
+	}
+
+	// PATCH edits conference_url while keeping url intact.
+	patchHeaders := func(etag string) map[string]string {
+		h := apiclient.SameOriginHeaders(f.TI)
+		h["If-Match"] = etag
+		return h
+	}
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPatch, calendarEventsPath+"/"+structured.ID, map[string]any{
+		"conference_url": "https://video.example.test/q1-updated",
+	}, f.AliceCookie, patchHeaders(structured.ETag))
+	apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
+	edited := apiclient.Decode[httpapi.CalendarEventDocument](t, body)
+	if edited.ConferenceURL != "https://video.example.test/q1-updated" || edited.URL != "https://docs.example.test/q1" {
+		t.Fatalf("PATCH conference_url details = %+v", edited.Details)
+	}
+
+	// PATCH clears conference_url with empty string while keeping url intact.
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPatch, calendarEventsPath+"/"+structured.ID, map[string]any{
+		"conference_url": "",
+	}, f.AliceCookie, patchHeaders(edited.ETag))
+	apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
+	cleared := apiclient.Decode[httpapi.CalendarEventDocument](t, body)
+	if cleared.ConferenceURL != "" || cleared.URL != "https://docs.example.test/q1" {
+		t.Fatalf("PATCH clear conference_url details = %+v", cleared.Details)
+	}
+	if strings.Contains(cleared.ICalendar, "CONFERENCE") {
+		t.Fatalf("cleared event still has CONFERENCE:\n%s", cleared.ICalendar)
+	}
+
+	// POST and PATCH reject invalid conference_url with 422.
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPost, calendarEventsPath, map[string]any{
+		"calendar_id":    cal.ID,
+		"summary":        "Bad link",
+		"start":          "2027-03-16T17:00:00",
+		"timezone":       "UTC",
+		"conference_url": "https://user:pass@video.example.test/room",
+	}, f.AliceCookie, apiclient.SameOriginHeaders(f.TI))
+	apiclient.AssertStatus(t, resp, body, http.StatusUnprocessableEntity, "invalid_calendar_event")
+
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPatch, calendarEventsPath+"/"+cleared.ID, map[string]any{
+		"conference_url": "javascript:alert(1)",
+	}, f.AliceCookie, patchHeaders(cleared.ETag))
+	apiclient.AssertStatus(t, resp, body, http.StatusUnprocessableEntity, "invalid_calendar_event")
 }

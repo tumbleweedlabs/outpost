@@ -375,7 +375,7 @@ test('opens, edits and duplicates Calendar event details with the keyboard', asy
   await expect(full.getByRole('option', { name: /Eastern Time — New York/ })).toBeVisible();
   expect((await location.boundingBox())!.y).toBe(locationY);
   await full.getByRole('option', { name: /Eastern Time — New York/ }).click();
-  await full.getByLabel('Meeting URL').fill('https://meet.example.test/team');
+  await full.getByLabel('URL', { exact: true }).fill('https://meet.example.test/team');
   await full.getByLabel('Description').fill('Read the brief');
   await full.getByRole('combobox', { name: 'Availability' }).selectOption('free');
   await full.getByRole('combobox', { name: 'Add attendee' }).fill('alex@example.test, pat@example.test');
@@ -682,7 +682,10 @@ test('suggests Contact addresses when adding event attendees', async ({ page, co
   await page.reload();
   await page.getByRole('button', { name: 'Standup', exact: true }).press('Enter');
   const details = page.getByRole('dialog', { name: 'Standup' });
-  await expect(details.getByText('alex.r@home.test, sam@example.test, lee@example.test')).toBeVisible();
+  const detailAttendees = details.getByRole('list', { name: 'Attendees' });
+  await expect(detailAttendees.getByRole('button', { name: 'alex.r@home.test', exact: true })).toBeVisible();
+  await expect(detailAttendees.getByRole('button', { name: 'sam@example.test', exact: true })).toBeVisible();
+  await expect(detailAttendees.getByRole('button', { name: 'lee@example.test', exact: true })).toBeVisible();
   await details.getByRole('button', { name: 'Edit event' }).press('Enter');
   await editor.getByRole('button', { name: 'More options' }).press('Enter');
   await expect(attendees.getByRole('listitem')).toHaveText(['alex.r@home.test', 'sam@example.test', 'lee@example.test']);
@@ -2486,4 +2489,122 @@ test('pre-selects Default Calendar in quick-create and event editor while keepin
   await newEventBtn.click();
   const fallbackDialog = page.getByRole('dialog', { name: 'New event' });
   await expect(fallbackDialog.getByRole('combobox', { name: 'Calendar' })).toHaveValue(initialCalendar.id);
+});
+
+test('creates, preserves in draft, edits, validates, and clears Video meeting link independently of URL', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const calendar = await post<components['schemas']['CalendarResource']>(context, origin, '/calendars', { name: 'Work' });
+
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.goto('/calendar?view=day&date=2027-03-16');
+
+  // Open full event editor and fill Video meeting link + generic URL.
+  await page.getByRole('button', { name: 'New event', exact: true }).click();
+  const quick = page.getByRole('dialog', { name: 'New event' });
+  await quick.getByLabel('Event title').fill('Video sync');
+  await quick.getByRole('combobox', { name: 'Calendar', exact: true }).selectOption(calendar.id);
+  await quick.getByRole('button', { name: 'More options' }).click();
+
+  const full = page.getByRole('dialog', { name: 'Event options' });
+  await full.getByLabel('Start', { exact: true }).fill('2027-03-16T10:00');
+  await full.getByLabel('End', { exact: true }).fill('2027-03-16T11:00');
+  const videoInput = full.getByLabel('Video meeting link', { exact: true });
+  const urlInput = full.getByLabel('URL', { exact: true });
+  await videoInput.fill('https://video.example.test/standup');
+  await urlInput.fill('https://docs.example.test/agenda');
+
+  // Layout and overflow smoke check across all 3 Surface styles in Light and Dark modes.
+  for (const surface of ['inset', 'hybrid', 'flat'] as const) {
+    for (const mode of ['light', 'dark'] as const) {
+      await page.evaluate(({ s, m }) => {
+        document.documentElement.setAttribute('data-surface', s);
+        document.documentElement.setAttribute('data-mode', m);
+      }, { s: surface, m: mode });
+      const box = await videoInput.boundingBox();
+      expect(box).not.toBeNull();
+      expect(box!.width).toBeGreaterThan(150);
+      expect(box!.height).toBeGreaterThan(20);
+      const overflows = await full.evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+      expect(overflows).toBe(false);
+    }
+  }
+  await page.evaluate(() => {
+    document.documentElement.setAttribute('data-surface', 'inset');
+    document.documentElement.setAttribute('data-mode', 'light');
+  });
+
+  // Draft state persists Video meeting link & URL across Pillar navigation.
+  const nav = page.getByRole('navigation', { name: 'Workspace navigation' });
+  await expect(nav.getByRole('link', { name: 'Calendar, unsaved draft' })).toBeVisible();
+  await nav.getByRole('link', { name: 'Contacts' }).click();
+  await expect(page).toHaveURL(/\/contacts/);
+  await nav.getByRole('link', { name: /^Calendar/ }).click();
+  await expect(page).toHaveURL(/\/calendar/);
+  const restored = page.getByRole('dialog', { name: 'Event options' });
+  await expect(restored.getByLabel('Video meeting link', { exact: true })).toHaveValue('https://video.example.test/standup');
+  await expect(restored.getByLabel('URL', { exact: true })).toHaveValue('https://docs.example.test/agenda');
+
+  // Save event and verify POST payload + RFC 7986 CONFERENCE.
+  const createdResPromise = page.waitForResponse(
+    (res) => res.url().endsWith('/api/v1/calendar/events') && res.request().method() === 'POST' && res.ok(),
+  );
+  await restored.getByRole('button', { name: 'Save event', exact: true }).click();
+  const created = (await (await createdResPromise).json()) as components['schemas']['CalendarEventDocument'];
+  expect(created.conference_url).toBe('https://video.example.test/standup');
+  expect(created.url).toBe('https://docs.example.test/agenda');
+  expect(created.icalendar).toContain('CONFERENCE;VALUE=URI;FEATURE=VIDEO:https://video.example.test/standup');
+  expect(created.icalendar).toContain('URL:https://docs.example.test/agenda');
+
+  // Event details popover shows Join meeting for Video meeting link AND generic URL separately.
+  const timed = page.getByRole('region', { name: 'Timed events' });
+  await timed.getByRole('button', { name: 'Video sync' }).click();
+  const popover = page.getByTestId('calendar-event-popover');
+  const join = popover.getByRole('link', { name: 'Join meeting', exact: true });
+  await expect(join).toHaveAttribute('href', 'https://video.example.test/standup');
+  await expect(popover.getByText('video.example.test', { exact: true })).toBeVisible();
+  await expect(popover.getByRole('link', { name: 'https://docs.example.test/agenda', exact: true })).toHaveAttribute('href', 'https://docs.example.test/agenda');
+
+  // Edit event: reject invalid link, then update Video meeting link while preserving URL.
+  await popover.getByRole('button', { name: 'Edit event' }).click();
+  const quickEdit = page.getByRole('dialog', { name: 'Edit event' });
+  await quickEdit.getByRole('button', { name: 'More options' }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit event' });
+  await expect(editor.getByLabel('Video meeting link', { exact: true })).toHaveValue('https://video.example.test/standup');
+  await expect(editor.getByLabel('URL', { exact: true })).toHaveValue('https://docs.example.test/agenda');
+
+  await editor.getByLabel('Video meeting link', { exact: true }).fill('javascript:alert(1)');
+  await editor.getByRole('button', { name: 'Save event', exact: true }).click();
+  await expect(editor.getByRole('alert')).toContainText(/HTTP or HTTPS/i);
+
+  const patchedResPromise = page.waitForResponse(
+    (res) => res.url().endsWith(`/api/v1/calendar/events/${created.id}`) && res.request().method() === 'PATCH' && res.ok(),
+  );
+  await editor.getByLabel('Video meeting link', { exact: true }).fill('https://video.example.test/room-2');
+  await editor.getByRole('button', { name: 'Save event', exact: true }).click();
+  const patched = (await (await patchedResPromise).json()) as components['schemas']['CalendarEventDocument'];
+  expect(patched.conference_url).toBe('https://video.example.test/room-2');
+  expect(patched.url).toBe('https://docs.example.test/agenda');
+  await expect(editor).toBeHidden();
+
+  await timed.getByRole('button', { name: 'Video sync' }).click();
+  await expect(popover.getByRole('link', { name: 'Join meeting', exact: true })).toHaveAttribute('href', 'https://video.example.test/room-2');
+  await expect(popover.getByRole('link', { name: 'https://docs.example.test/agenda', exact: true })).toBeVisible();
+
+  // Clear Video meeting link: Join meeting disappears while generic URL stays intact.
+  await popover.getByRole('button', { name: 'Edit event' }).click();
+  await page.getByRole('dialog', { name: 'Edit event' }).getByRole('button', { name: 'More options' }).click();
+  const clearEditor = page.getByRole('dialog', { name: 'Edit event' });
+  const clearedResPromise = page.waitForResponse(
+    (res) => res.url().endsWith(`/api/v1/calendar/events/${created.id}`) && res.request().method() === 'PATCH' && res.ok(),
+  );
+  await clearEditor.getByLabel('Video meeting link', { exact: true }).fill('');
+  await clearEditor.getByRole('button', { name: 'Save event', exact: true }).click();
+  const cleared = (await (await clearedResPromise).json()) as components['schemas']['CalendarEventDocument'];
+  expect(cleared.conference_url ?? '').toBe('');
+  expect(cleared.url).toBe('https://docs.example.test/agenda');
+  await expect(clearEditor).toBeHidden();
+
+  await timed.getByRole('button', { name: 'Video sync' }).click();
+  await expect(popover.getByRole('link', { name: 'Join meeting', exact: true })).toHaveCount(0);
+  await expect(popover.getByRole('link', { name: 'https://docs.example.test/agenda', exact: true })).toBeVisible();
 });
