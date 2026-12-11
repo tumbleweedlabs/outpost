@@ -118,6 +118,9 @@ func TestGoogleContactsRecordedResponses(t *testing.T) {
 	}
 	ada, bakery, club := objects[0].Data, objects[1].Data, objects[2].Data
 	adaUID, bakeryUID := GoogleUID("people/c1001"), GoogleUID("people/c1002")
+	if strings.HasPrefix(strings.ToLower(adaUID), "urn:uuid:") || strings.HasPrefix(strings.ToLower(bakeryUID), "urn:uuid:") {
+		t.Fatalf("GoogleUID must emit a bare UUID without urn:uuid: prefix, got %q, %q", adaUID, bakeryUID)
+	}
 	assertCard(t, "Ada", ada,
 		"VERSION:4.0",
 		"UID:"+adaUID,
@@ -152,7 +155,10 @@ func TestGoogleContactsRecordedResponses(t *testing.T) {
 		t.Errorf("a contact without names should not get an N property:\n%s", bakery)
 	}
 	assertCard(t, "Book club", club, "VERSION:3.0", "UID:"+GoogleUID("contactGroups/5a1b"), "FN:Book club",
-		"X-ADDRESSBOOKSERVER-KIND:group", "X-ADDRESSBOOKSERVER-MEMBER:"+adaUID, "X-ADDRESSBOOKSERVER-MEMBER:"+bakeryUID)
+		"X-ADDRESSBOOKSERVER-KIND:group", "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:"+adaUID, "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:"+bakeryUID)
+	if strings.Contains(strings.ToLower(club), "urn:uuid:urn:uuid:") {
+		t.Errorf("Book club doubled urn:uuid: prefix:\n%s", club)
+	}
 	for _, object := range objects {
 		if strings.Contains(object.Data, "Old") || strings.Contains(object.Data, "My Contacts") {
 			t.Errorf("deleted and system groups should not become group cards:\n%s", object.Data)

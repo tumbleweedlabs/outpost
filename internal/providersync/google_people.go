@@ -246,16 +246,20 @@ func (c GoogleContact) Data() ([]byte, error) {
 
 func (c GoogleContact) Deleted() bool { return c.Metadata != nil && c.Metadata.Deleted }
 
-// googleUIDKey is the clientData key that keeps the UID of a contact Outpost
-// created on Google, so the card keeps the UID it had in Outpost.
-const googleUIDKey = "outpost-uid"
+// GoogleUIDKey is the clientData key that keeps the UID of a contact or
+// contact group Outpost created on Google, so its card keeps the UID it had
+// in Outpost.
+const GoogleUIDKey = "outpost-uid"
 
-// UID is the vCard UID of the contact: the one Outpost stored on it, or one
-// derived from its resource name.
+// UID is the vCard UID of the contact: the one Outpost stored on it (with any
+// legacy "urn:uuid:" or "cnt_" prefix stripped from a UUID so Apple Contacts
+// matches it), or one derived from its resource name.
 func (c GoogleContact) UID() string {
 	for _, data := range c.ClientData {
-		if data.Key == googleUIDKey && strings.TrimSpace(data.Value) != "" {
-			return data.Value
+		if data.Key == GoogleUIDKey {
+			if uid := googleContactUID(data.Value); uid != "" {
+				return uid
+			}
 		}
 	}
 	return GoogleUID(c.ResourceName)
@@ -279,12 +283,15 @@ type GoogleContactGroup struct {
 	MemberCount         int                `json:"memberCount,omitempty"`
 }
 
-// UID is the vCard UID of the group: the one Outpost stored on it, or one
-// derived from its resource name.
+// UID is the vCard UID of the group: the one Outpost stored on it (with any
+// legacy "urn:uuid:" prefix stripped from a UUID), or one derived from its
+// resource name.
 func (g GoogleContactGroup) UID() string {
 	for _, data := range g.ClientData {
-		if data.Key == googleUIDKey && strings.TrimSpace(data.Value) != "" {
-			return data.Value
+		if data.Key == GoogleUIDKey {
+			if uid := googleGroupUID(data.Value); uid != "" {
+				return uid
+			}
 		}
 	}
 	return GoogleUID(g.ResourceName)
