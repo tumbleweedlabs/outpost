@@ -240,9 +240,15 @@ func TestInteropRadicaleContactsTwoWay(t *testing.T) {
 	f.settled(t)
 
 	data, _ := server.MustGet(t, "alice", "/alice/people/"+erin.ID+".vcf")
-	assertContains(t, data, "VERSION:3.0", "FN:Erin")
+	assertContains(t, data, "VERSION:3.0", "FN:Erin", "UID:"+strings.TrimPrefix(erin.ID, "cnt_"))
+	if strings.Contains(data, "UID:urn:uuid:") {
+		t.Fatalf("Erin pushed to Radicale should carry bare UID without urn:uuid::\n%s", data)
+	}
 	data, _ = server.MustGet(t, "alice", "/alice/work/"+fay.ID+".vcf")
-	assertContains(t, data, "VERSION:4.0", "FN:Fay")
+	assertContains(t, data, "VERSION:4.0", "FN:Fay", "UID:"+strings.TrimPrefix(fay.ID, "cnt_"))
+	if strings.Contains(data, "UID:urn:uuid:") {
+		t.Fatalf("Fay pushed to Radicale should carry bare UID without urn:uuid::\n%s", data)
+	}
 	data, _ = server.MustGet(t, "alice", "/alice/people/ada.vcf")
 	assertContains(t, data, "VERSION:3.0", "FN:Ada Byron", "X-PROVIDER-NOTE:keep me")
 	data, _ = server.MustGet(t, "alice", "/alice/people/"+hikers.ID+".vcf")

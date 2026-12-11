@@ -361,7 +361,7 @@ func (s *Service) CreateContactTx(ctx context.Context, q *sqlcgen.Queries, origi
 	if err := EnsureAvailableAddressObjectUIDTx(ctx, q, workspaceID, bookID, uid); err != nil {
 		return sqlcgen.Contact{}, err
 	}
-	card, err := EditCard(NewCard("urn:uuid:"+uid), edit)
+	card, err := EditCard(NewCard(uid), edit)
 	if err != nil {
 		return sqlcgen.Contact{}, err
 	}

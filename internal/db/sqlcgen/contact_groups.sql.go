@@ -144,6 +144,29 @@ func (q *Queries) GetContactGroup(ctx context.Context, arg GetContactGroupParams
 	return i, err
 }
 
+const getContactUIDAndCardInBook = `-- name: GetContactUIDAndCardInBook :one
+SELECT uid, card FROM contacts
+WHERE workspace_id = ? AND address_book_id = ? AND id = ?
+`
+
+type GetContactUIDAndCardInBookParams struct {
+	WorkspaceID   string `json:"workspace_id"`
+	AddressBookID string `json:"address_book_id"`
+	ID            string `json:"id"`
+}
+
+type GetContactUIDAndCardInBookRow struct {
+	Uid  string `json:"uid"`
+	Card string `json:"card"`
+}
+
+func (q *Queries) GetContactUIDAndCardInBook(ctx context.Context, arg GetContactUIDAndCardInBookParams) (GetContactUIDAndCardInBookRow, error) {
+	row := q.db.QueryRowContext(ctx, getContactUIDAndCardInBook, arg.WorkspaceID, arg.AddressBookID, arg.ID)
+	var i GetContactUIDAndCardInBookRow
+	err := row.Scan(&i.Uid, &i.Card)
+	return i, err
+}
+
 const getContactUIDInBook = `-- name: GetContactUIDInBook :one
 SELECT uid FROM contacts
 WHERE workspace_id = ? AND address_book_id = ? AND id = ?

@@ -336,14 +336,18 @@ func (s *Service) applyImportTx(ctx context.Context, q *sqlcgen.Queries, origin 
 				return err
 			}
 			_, uuidPart, _ := strings.Cut(newID, "_")
-			action.UIDToWrite = "urn:uuid:" + uuidPart
+			action.UIDToWrite = uuidPart
 			action.UID = uuidPart
 		}
 		occupied[action.UID] = entry.Group
 		// Multiple source cards with one UID have ambiguous membership. Point
 		// the imported groups at the first imported Contact with that UID.
 		if _, seen := members[entry.UID]; !entry.Group && entry.UID != "" && !seen {
-			members[entry.UID] = action.UIDToWrite
+			if action.UIDToWrite != "" {
+				members[entry.UID] = "urn:uuid:" + action.UIDToWrite
+			} else {
+				members[entry.UID] = ""
+			}
 		}
 		actions = append(actions, action)
 	}
