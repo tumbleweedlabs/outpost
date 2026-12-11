@@ -189,7 +189,7 @@ func (d cardDAVRequest) createCard(ctx context.Context, q *sqlcgen.Queries, book
 // replaceCard keeps the card's identity. A Contact stays a Contact and a
 // Contact Group stays a Contact Group.
 func (d cardDAVRequest) replaceCard(ctx context.Context, q *sqlcgen.Queries, current davAddressObject, entry contacts.ImportEntry) (etag, stored string, err error) {
-	if current.uid() != entry.UID {
+	if contacts.NormalizeUID(current.uid()) != entry.UID {
 		return "", "", cardDAVError(http.StatusForbidden, "no-uid-conflict", TextProperty("href", d.target.href))
 	}
 	if current.isGroup() != entry.Group {

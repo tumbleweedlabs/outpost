@@ -395,7 +395,7 @@ func (s *Service) RestoreTrashContact(ctx context.Context, p *authctx.Principal,
 				return genErr
 			}
 			uid = NormalizeUID(newUIDSource)
-			card = RewriteImportCard(card, "urn:uuid:"+uid, nil)
+			card = RewriteImportCard(card, uid, nil)
 			davName = ""
 		}
 
@@ -487,8 +487,7 @@ func (s *Service) RestoreTrashContact(ctx context.Context, p *authctx.Principal,
 			if group.AddressBookID != restored.AddressBookID {
 				continue
 			}
-			updatedCard := EditGroupCard(group.Card, nil, []string{restored.Uid}, nil)
-			if _, err := s.UpdateContactGroupTx(ctx, q, origin, group, group.Name, updatedCard, []string{restored.Uid}, nil); err != nil {
+			if _, err := s.patchContactGroupTx(ctx, q, origin, group, nil, []groupMemberRef{memberRefFromContact(restored)}, nil); err != nil {
 				return err
 			}
 		}

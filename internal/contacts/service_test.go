@@ -697,6 +697,9 @@ func TestOriginProviderMirrorSkipsOutboxAndAllowsReadOnlyBook(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ProviderMirror writes: %v", err)
 	}
+	if !strings.Contains(groupCard, "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:"+uid+"\r\n") {
+		t.Fatalf("expected Apple group member with urn:uuid:%s, got:\n%s", uid, groupCard)
+	}
 	if calls := h.outbox.snapshot(); len(calls) != 0 {
 		t.Fatalf("ProviderMirror produced outbox calls: %+v", calls)
 	}

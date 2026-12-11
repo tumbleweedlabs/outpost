@@ -153,7 +153,7 @@ func (s *Service) copyContactTx(ctx context.Context, q *sqlcgen.Queries, origin 
 		return err
 	}
 	_, err = s.InsertContactTx(ctx, q, origin, current.WorkspaceID, dest, contactID, uid, "",
-		RewriteImportCard(current.Card, "urn:uuid:"+uid, nil))
+		RewriteImportCard(current.Card, uid, nil))
 	return err
 }
 
