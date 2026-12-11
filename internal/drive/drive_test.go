@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -25,6 +26,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/settings"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
@@ -753,5 +755,89 @@ func assertPhaseZeroBackup(t *testing.T, ti *testutil.TestInstance, userID, slug
 	}
 	if err := backup.QueryRowContext(ctx, "SELECT storage_slug FROM users WHERE id = ?", userID).Scan(&backupSlug); err != nil || backupSlug != slug {
 		t.Fatalf("backup lost the legacy account mapping: %q, error %v", backupSlug, err)
+	}
+}
+
+func TestDriveReadEndpointsEmitLatestSeqHeaderMatchingSSE(t *testing.T) {
+	t.Parallel()
+
+	f := newDriveFixture(t)
+	folder := driveCreateFolder(t, f, "", "SeqCheck", nil)
+
+	parseSeqHeader := func(res *http.Response, label string) int64 {
+		t.Helper()
+		raw := res.Header.Get(wsync.HeaderLatestSeq)
+		seq, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || seq < 0 {
+			t.Fatalf("%s: invalid %s header %q (err=%v)", label, wsync.HeaderLatestSeq, raw, err)
+		}
+		return seq
+	}
+
+	sseSeq := func(cookie *http.Cookie) int64 {
+		t.Helper()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.TI.URL+"/api/v1/events", nil)
+		if err != nil {
+			t.Fatalf("NewRequest SSE: %v", err)
+		}
+		req.AddCookie(cookie)
+		resp, err := f.TI.Client.Do(req)
+		if err != nil {
+			t.Fatalf("GET /api/v1/events: %v", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /api/v1/events status = %d", resp.StatusCode)
+		}
+		seq := parseSeqHeader(resp, "GET /api/v1/events")
+		cancel()
+		return seq
+	}
+
+	// All four Drive read endpoints emit the same snapshot sequence as SSE when quiet.
+	listRes, listRaw := driveGetAfterIndex(t, f.TI, f.AliceCookie, driveItemsPath)
+	apiclient.AssertStatus(t, listRes, listRaw, http.StatusOK, "")
+	listSeq := parseSeqHeader(listRes, "GET /api/v1/drive/items")
+
+	itemRes, itemRaw := driveGetAfterIndex(t, f.TI, f.AliceCookie, driveItemsPath+"/"+folder.ID)
+	apiclient.AssertStatus(t, itemRes, itemRaw, http.StatusOK, "")
+	itemSeq := parseSeqHeader(itemRes, "GET /api/v1/drive/items/{id}")
+
+	searchRes, searchRaw := driveGetAfterIndex(t, f.TI, f.AliceCookie, driveSearchPath+"?q=SeqCheck")
+	apiclient.AssertStatus(t, searchRes, searchRaw, http.StatusOK, "")
+	searchSeq := parseSeqHeader(searchRes, "GET /api/v1/drive/search")
+
+	trashRes, trashRaw := driveGetAfterIndex(t, f.TI, f.AliceCookie, driveTrashPath)
+	apiclient.AssertStatus(t, trashRes, trashRaw, http.StatusOK, "")
+	trashSeq := parseSeqHeader(trashRes, "GET /api/v1/drive/trash")
+
+	initialSSESeq := sseSeq(f.AliceCookie)
+	if listSeq != initialSSESeq || itemSeq != initialSSESeq || searchSeq != initialSSESeq || trashSeq != initialSSESeq {
+		t.Fatalf("quiet read seqs (list=%d item=%d search=%d trash=%d) != SSE seq (%d)",
+			listSeq, itemSeq, searchSeq, trashSeq, initialSSESeq)
+	}
+
+	// A Drive mutation in Bob's workspace must NOT advance Alice's sequence.
+	bobRes, bobRaw := apiclient.DoJSON(t, f.TI, http.MethodPost, driveItemsPath+"/folders",
+		map[string]string{"name": "BobOnly"}, f.BobCookie, apiclient.SameOriginHeaders(f.TI))
+	apiclient.AssertStatus(t, bobRes, bobRaw, http.StatusCreated, "")
+	if got := sseSeq(f.AliceCookie); got != initialSSESeq {
+		t.Fatalf("Bob mutation advanced Alice SSE seq: got %d, want %d", got, initialSSESeq)
+	}
+
+	// A Drive mutation in Alice's workspace between a Drive read and SSE open
+	// produces a strictly newer SSE sequence, and the catch-up read matches it.
+	driveCreateFolder(t, f, folder.ID, "RaceChild", nil)
+	afterMutationSSESeq := sseSeq(f.AliceCookie)
+	if afterMutationSSESeq <= listSeq {
+		t.Fatalf("expected SSE seq (%d) > stale listing seq (%d) after Drive mutation", afterMutationSSESeq, listSeq)
+	}
+
+	catchUpRes, catchUpRaw := driveGetAfterIndex(t, f.TI, f.AliceCookie, driveItemsPath+"?parent_id="+folder.ID)
+	apiclient.AssertStatus(t, catchUpRes, catchUpRaw, http.StatusOK, "")
+	if got := parseSeqHeader(catchUpRes, "catch-up GET /api/v1/drive/items"); got != afterMutationSSESeq {
+		t.Fatalf("catch-up listing seq = %d, want %d", got, afterMutationSSESeq)
 	}
 }

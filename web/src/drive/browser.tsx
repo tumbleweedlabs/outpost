@@ -5,6 +5,7 @@ import { ChevronLeft, Clock, Download, Ellipsis, HardDrive, FolderInput, Library
 import { Fragment, useEffect, useId, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
+import { requireDriveData } from '../realtime/drive-seq';
 import { SelectionCount, useSelectionController } from '../components/selection';
 import { defineContextMenuActions } from '../components/ui/context-menu';
 import { IconButton, IconToolbar, Tip } from '../components/ui/icon-button';
@@ -136,9 +137,12 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
   const showHidden = Boolean(showHiddenPreview || prefs.showHidden);
   const previewQuery = useQuery({
     queryKey: ['drive', userID, 'item', previewFileID, showHidden],
-    queryFn: previewFileID ? async ({ signal }) => requireData(await apiClient.GET('/api/v1/drive/items/{id}', {
-      signal, params: { path: { id: previewFileID }, query: { show_hidden: showHidden || undefined } },
-    })) : skipToken,
+    queryFn: previewFileID ? async ({ client, queryKey, signal }) => requireDriveData(
+      await apiClient.GET('/api/v1/drive/items/{id}', {
+        signal, params: { path: { id: previewFileID }, query: { show_hidden: showHidden || undefined } },
+      }),
+      { client, queryKey, signal },
+    ) : skipToken,
     retry: false,
     refetchInterval: (query) => isIndexing(query.state.error) ? 1000 : false,
   });

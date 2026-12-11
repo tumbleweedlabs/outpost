@@ -33204,6 +33204,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "X-Outpost-Latest-Seq": {
+                "schema": {
+                  "description": "Latest workspace_changes sequence number visible in this listing snapshot.",
+                  "type": "string"
+                }
               }
             }
           },
@@ -33907,6 +33913,12 @@
             "headers": {
               "Cache-Control": {
                 "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Outpost-Latest-Seq": {
+                "schema": {
+                  "description": "Latest workspace_changes sequence number visible in this item snapshot.",
                   "type": "string"
                 }
               }
@@ -36268,6 +36280,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "X-Outpost-Latest-Seq": {
+                "schema": {
+                  "description": "Latest workspace_changes sequence number visible in this search snapshot.",
+                  "type": "string"
+                }
               }
             }
           },
@@ -36497,6 +36515,12 @@
             "headers": {
               "Cache-Control": {
                 "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Outpost-Latest-Seq": {
+                "schema": {
+                  "description": "Latest workspace_changes sequence number visible in this Trash listing snapshot.",
                   "type": "string"
                 }
               }
@@ -37148,6 +37172,12 @@
               },
               "X-Accel-Buffering": {
                 "description": "Always no to disable reverse-proxy buffering.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Outpost-Latest-Seq": {
+                "description": "Latest workspace_changes sequence number for the authenticated Workspace observed right after this SSE stream registered.",
                 "schema": {
                   "type": "string"
                 }

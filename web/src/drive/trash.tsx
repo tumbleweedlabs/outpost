@@ -5,6 +5,7 @@ import { useRef, useState, type RefObject } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
+import { requireDriveData } from '../realtime/drive-seq';
 import { Dialog } from '../components/ui/dialog';
 import { ListEnd } from '../components/ui/list-end';
 import { formatDateTime, useDateTimePreferences } from '../lib/date-time';
@@ -38,10 +39,13 @@ export function DriveTrash({ userID, title, readOnly = false }: {
     retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
     refetchInterval: (query) => isIndexing(query.state.error) ? 1000 : 60_000,
     getNextPageParam: (page) => page.next_cursor ?? undefined,
-    queryFn: async ({ signal, pageParam }) => requireData(await apiClient.GET('/api/v1/drive/trash', {
-      signal,
-      params: { query: { cursor: pageParam } },
-    })),
+    queryFn: async ({ client, queryKey, signal, pageParam }) => requireDriveData(
+      await apiClient.GET('/api/v1/drive/trash', {
+        signal,
+        params: { query: { cursor: pageParam } },
+      }),
+      { client, queryKey, isNextPage: pageParam !== undefined, signal },
+    ),
   });
   const items = query.data?.pages.flatMap((page) => page.items ?? []) ?? [];
   const retention = query.data?.pages[0]?.retention_days;

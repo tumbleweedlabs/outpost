@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"net/http"
+	"strconv"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -26,6 +27,7 @@ type searchDriveInput struct {
 
 type searchDriveOutput struct {
 	CacheControl string `header:"Cache-Control"`
+	LatestSeq    string `header:"X-Outpost-Latest-Seq" doc:"Latest workspace_changes sequence number visible in this search snapshot."`
 	Body         drive.SearchResults
 }
 
@@ -53,6 +55,10 @@ func registerDriveSearch(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, mapDriveError(ctx, deps, err)
 		}
-		return &searchDriveOutput{CacheControl: "private, no-store", Body: results}, nil
+		return &searchDriveOutput{
+			CacheControl: "private, no-store",
+			LatestSeq:    strconv.FormatInt(results.LatestSeq, 10),
+			Body:         results,
+		}, nil
 	})
 }

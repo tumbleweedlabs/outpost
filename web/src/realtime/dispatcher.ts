@@ -4,7 +4,14 @@ import { applyMailCounts, mailFoldersKey, type MailFolder } from '../mail/api';
 import { storageUsageKey } from '../settings/storage-queries';
 import { syncConnectionsKey } from '../settings/sync-queries';
 import { hasFlaggedEventDeletedNotices } from '../tasks/api/cache';
-import { connectEvents, startEventStream, type ConnectionStatus, type EventStreamConnect } from './events';
+import { getDriveQuerySeq, subscribeDriveQuerySeq } from './drive-seq';
+import {
+  connectEvents,
+  startEventStream,
+  type ConnectionStatus,
+  type EventStreamConnect,
+  type EventStreamOpenInfo,
+} from './events';
 
 export interface NoteRefreshSignal {
   readonly itemID?: string;
@@ -260,10 +267,57 @@ export function createWorkspaceEventDispatcher(
     // Reconciliation and folder operations can emit batches of item changes.
     const storageUsage = coalescedRefresher(queryClient, storageUsageKey(userID), { delayMs: storageUsageRefreshDelayMs });
     let searchRefresh: ReturnType<typeof setTimeout> | undefined;
+    let initialOpenDriveSeq: bigint | undefined;
     let active = true;
+
+    function triggerDriveInitialCatchUp() {
+      drive.queue();
+      void queryClient.invalidateQueries({ queryKey: ['drive', 'preview-metadata', userID] });
+      void queryClient.invalidateQueries({ queryKey: ['drive', 'preview-version-check'] });
+    }
+
+    // Catches Drive queries that were still in-flight when the initial SSE
+    // stream opened and resolved with an older Workspace sequence snapshot.
+    const unsubDriveSeq = subscribeDriveQuerySeq(queryClient, (queryKey, observedSeq) => {
+      if (!active || initialOpenDriveSeq === undefined) return;
+      if (queryKey[0] !== 'drive' || queryKey[1] !== userID) return;
+      if (observedSeq >= initialOpenDriveSeq) return;
+      const query = queryClient.getQueryCache().find({ queryKey, exact: true });
+      if (query && query.getObserversCount() === 0) {
+        void queryClient.invalidateQueries({ queryKey, exact: true, refetchType: 'none' });
+      } else {
+        triggerDriveInitialCatchUp();
+      }
+    });
+
+    function catchUpDriveOnInitialOpen(latestSeq: bigint) {
+      initialOpenDriveSeq = latestSeq;
+      let hasStaleActive = false;
+      const staleInactiveHashes = new Set<string>();
+      for (const query of queryClient.getQueryCache().findAll({ queryKey: ['drive', userID] })) {
+        const observedSeq = getDriveQuerySeq(queryClient, query.queryHash);
+        if (observedSeq === undefined || observedSeq >= latestSeq) continue;
+        if (query.getObserversCount() > 0) {
+          hasStaleActive = true;
+          break;
+        }
+        staleInactiveHashes.add(query.queryHash);
+      }
+      if (hasStaleActive) {
+        triggerDriveInitialCatchUp();
+      } else if (staleInactiveHashes.size > 0) {
+        void queryClient.invalidateQueries({
+          queryKey: ['drive', userID],
+          refetchType: 'none',
+          predicate: (query) => staleInactiveHashes.has(query.queryHash),
+        });
+      }
+    }
 
     function cleanupResources() {
       active = false;
+      initialOpenDriveSeq = undefined;
+      unsubDriveSeq();
       clearTimeout(searchRefresh);
       searchRefresh = undefined;
       birthdays.stop();
@@ -392,6 +446,7 @@ export function createWorkspaceEventDispatcher(
       if (!active) return;
       switch (event) {
         case 'resync.required':
+          initialOpenDriveSeq = undefined;
           refreshAll();
           notifyNoteRefresh({ reconnect: true });
           break;
@@ -415,13 +470,27 @@ export function createWorkspaceEventDispatcher(
     const stopStream = startEventStream(connect, {
       status(next) {
         if (!active) return;
+        if (next !== 'connected') {
+          initialOpenDriveSeq = undefined;
+        }
         setStatus(next);
       },
-      opened(reconnected) {
+      opened(reconnected, info?: EventStreamOpenInfo) {
         if (!active) return;
         if (reconnected) {
+          initialOpenDriveSeq = undefined;
           refreshAll();
         } else {
+          // Only refetch Drive on initial open if a query observed an older
+          // Workspace change sequence than the newly registered SSE stream.
+          // If the stream omitted X-Outpost-Latest-Seq (degraded server or
+          // header-stripping proxy), fall back to queueIfStarted so changes in
+          // the startup window are never missed.
+          if (info?.latestSeq !== undefined) {
+            catchUpDriveOnInitialOpen(info.latestSeq);
+          } else {
+            drive.queueIfStarted();
+          }
           // A query that already started may have missed a change before the stream opened.
           birthdays.queueIfStarted();
           mail.queueIfStarted();
