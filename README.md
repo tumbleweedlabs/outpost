@@ -12,7 +12,7 @@ A self-hosted personal cloud for individuals, families, and small teams. Outpost
 
 **[User Guide (GitHub Wiki)](https://github.com/tumbleweedlabs/outpost/wiki)** · **[Install](docs/install.md)** · **[Changelog](CHANGELOG.md)** · **[Discussions](https://github.com/tumbleweedlabs/outpost/discussions)**
 
-> **Latest release:** [v1.0.0-rc.6](https://github.com/tumbleweedlabs/outpost/releases/tag/v1.0.0-rc.6) — introduces the right-edge **Workbench** drawer (Mini Calendar, grouped Tasks list, and private on-disk **Scratchpad**), an inline multi-pill Universal Search bar with Spotlight app launching, private **Linked Email** support on Calendar events, and a ~75% cut in frontend entry JS. See the [v1.0.0-rc.6 release notes](docs/releases/v1.0.0-rc.6.md) for what's new and upgrade steps.
+> **Latest release:** [v1.0.0](https://github.com/tumbleweedlabs/outpost/releases/tag/v1.0.0) — the first stable release of Outpost, adding Outpost-run Mail Rules, multiple signatures, thread-connected drafts, an inline Styled Table Editor and `@` Item Links in Notes, virtual CalDAV Birthdays & Tasks, mail-first meeting invites and counter-proposals, Admin email delivery with self-service Forgot Password, and pre-creation storage assignment. See the [v1.0.0 release notes](docs/releases/v1.0.0.md) for what's new and upgrade steps.
 
 ![Outpost workspace showing Notes alongside Mail, Calendar, Contacts, Tasks, and Drive](docs/images/outpost-workspace.png)
 
